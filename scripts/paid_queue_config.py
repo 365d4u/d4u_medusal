@@ -1,4 +1,5 @@
 from pathlib import Path
+import shlex
 
 ROOT = Path(__file__).resolve().parents[1]
 SNIPPET = 'include /etc/nginx/snippets/d365-order-paid-relay.conf;'
@@ -20,7 +21,14 @@ def install_client(sftp, run, environment):
     template = ROOT/'deploy'/'paid-queue'/environment/'65-order-paid-relay.conf'
     target = '/etc/systemd/system/d4u-medusa-backend.service.d'
     identity = '/etc/order-paid-relay/medusa'+('-test' if environment == 'test' else '')+'-client.env'
-    run('test -s '+identity+' && test "$(stat -c %a '+identity+')" = 600 && mkdir -p '+target)
+    expected = 'https://medusa.365d4u.com/v1/order-paid'+('-test' if environment == 'test' else '')
+    # Validate the protected host file without returning any of its contents to the deploy client.
+    validate = ("import sys,shlex; from pathlib import Path; "
+                "fields=dict(word.split('=',1) for word in shlex.split(Path(sys.argv[1]).read_text(),comments=True)); "
+                "sys.exit(0 if fields.get('PAID_RABBIT_PUBLISH_URL')==sys.argv[2] and "
+                "fields.get('PAID_RABBIT_USER') and fields.get('PAID_RABBIT_PASSWORD') else 1)")
+    run('test -s '+identity+' && test "$(stat -c %a '+identity+')" = 600 && python3 -c '
+        +shlex.quote(validate)+' '+identity+' '+shlex.quote(expected)+' && mkdir -p '+target)
     with sftp.open(target+'/65-order-paid-relay.conf.tmp', 'wb') as file:
         file.write(template.read_bytes().replace(b'\r\n', b'\n'))
     sftp.posix_rename(target+'/65-order-paid-relay.conf.tmp',target+'/65-order-paid-relay.conf')

@@ -119,6 +119,8 @@ def main():
         print('Issuing HTTPS certificate for ' + NEW, flush=True)
         run('certbot certonly --webroot -w ' + REMOTE + '/shared/acme -d ' + NEW + ' --cert-name ' + CERT_NAME + ' --non-interactive --agree-tos --keep-until-expiring')
         new_conf = old_conf.replace(OLD, NEW).replace('/live/' + NEW + '/', '/live/' + CERT_NAME + '/')
+        from paid_queue_config import add_relay_locations, SNIPPET, TEST_SNIPPET
+        new_conf = ''.join(line for line in new_conf.splitlines(True) if line.strip() not in (SNIPPET,TEST_SNIPPET))
         write(VHOST + NEW + '.conf', new_conf)
         old_retired = '''server {
     listen 80;
@@ -138,7 +140,6 @@ server {
     location / { return 410; }
 }
 '''.replace('OLD', OLD).replace('ROOT', REMOTE)
-        from paid_queue_config import add_relay_locations
         old_retired = add_relay_locations(old_retired)
         write(VHOST + OLD + '.conf', old_retired)
         # Test before activating; both vhosts refer to the single existing rate-limit zones.
