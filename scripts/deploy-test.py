@@ -37,6 +37,9 @@ def environments(c):
         (ROOT/'.private/deployment.json').write_text(json.dumps(saved))
     def parse(file):return dict(line.split('=',1) for line in file.read_text().splitlines() if '=' in line and not line.startswith('#'))
     backend=parse(ROOT/'apps/backend/.env')
+    for field in ('PAID_RABBIT_USER','PAID_RABBIT_PASSWORD','PAID_RABBIT_PUBLISH_URL'):
+        backend.pop(field, None)
+    backend.update(BUSINESS_ENVIRONMENT='test', PAID_RABBIT_PUBLISH_URL='https://medusa.365d4u.com/v1/order-paid-test')
     backend.update(NODE_ENV='production',HOST='127.0.0.1',PORT='9055',DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS='https://testmedusa.365d4u.com',ADMIN_CORS='https://testmedusa.365d4u.com',AUTH_CORS='https://testmedusa.365d4u.com',STOREFRONT_URL='https://testmedusa.365d4u.com',PUBLIC_BACKEND_URL='https://testmedusa.365d4u.com')
     frontend=parse(ROOT/'apps/storefront/.env')
     frontend.pop('REVIEW_MEDIA_DIR',None)
@@ -56,6 +59,8 @@ def infrastructure(c):
     s=c.open_sftp()
     with s.file(REMOTE+'/shared/redis.conf','w') as f:f.write(redis)
     s.chmod(REMOTE+'/shared/redis.conf',0o600)
+    from paid_queue_config import install_client
+    install_client(s, lambda command: run(c, command), 'test')
     definitions={
         'd4u-medusa-redis':('Dedicated Medusa Redis',REMOTE+'/shared','/usr/bin/redis-server '+REMOTE+'/shared/redis.conf',''),
         'd4u-medusa-backend':('365D4U Medusa Backend',REMOTE+'/apps/backend/.medusa/server','/usr/bin/node '+REMOTE+'/apps/backend/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port 9055',REMOTE+'/apps/backend/.env'),

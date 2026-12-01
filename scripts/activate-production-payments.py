@@ -13,6 +13,9 @@ def main():
     deploy=runpy.run_path(str(ROOT/'scripts/deploy-production.py'))
     client,cfg=deploy['connect']();sftp=client.open_sftp()
     try:
+        from paid_queue_config import install_client
+        install_client(sftp, lambda cmd: deploy["run"](client, cmd), "production")
+        deploy["run"](client, "systemctl daemon-reload")
         for file in ['src/lib/paid-notifications.ts','src/modules/paypal/service.ts','src/modules/oceanpayment/index.ts']:
             for rel in [file,'.medusa/server/'+file.replace('.ts','.js')]:
                 target=REMOTE+'/apps/backend/'+rel

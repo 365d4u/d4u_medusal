@@ -62,6 +62,9 @@ def main():
                 contents = '\n'.join(lines + [key+'='+json.dumps(old[key]) for key in keys]) + '\n'
                 write(path, contents)
             else:
+                if path.endswith('/medusa.365d4u.com.conf'):
+                    from paid_queue_config import add_relay_locations
+                    contents = add_relay_locations(contents)
                 write(path, contents, 0o644)
         try: s.remove('/etc/nginx/sites-enabled/' + NEW + '.conf')
         except FileNotFoundError: pass

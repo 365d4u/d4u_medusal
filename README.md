@@ -45,7 +45,7 @@ update a running server.
 
 1. Use Node.js 20 and run `npm install` at the root and in both `apps/backend` and `apps/storefront`.
 2. Configure ignored `.env` files from the examples. Never commit credentials, raw customer exports or payment receipts.
-3. Run `npm run dev:backend` and `npm run dev:storefront`; the backend requires PostgreSQL. Production also requires Redis.
+3. Run `npm run dev:backend` and `npm run dev:storefront`; the backend requires PostgreSQL. Local test queue setup is in docs/payment-business-rules.md. Production also requires Redis.
 4. Run `npm test` and `npm run build:backend`. Browser smoke checks are in `scripts/check-pages.cjs` and `scripts/check-mobile.cjs`.
 
 ### Generated storefront files

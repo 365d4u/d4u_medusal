@@ -138,6 +138,8 @@ server {
     location / { return 410; }
 }
 '''.replace('OLD', OLD).replace('ROOT', REMOTE)
+        from paid_queue_config import add_relay_locations
+        old_retired = add_relay_locations(old_retired)
         write(VHOST + OLD + '.conf', old_retired)
         # Test before activating; both vhosts refer to the single existing rate-limit zones.
         run('nginx -t && systemctl reload nginx')

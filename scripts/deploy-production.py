@@ -28,6 +28,9 @@ def run(client,command):
     return text
 
 def package():
+    publisher=ROOT/'apps/backend/src/lib/paid-notifications.ts'
+    if not publisher.is_file() or 'response.ok' not in publisher.read_text(encoding='utf8'):
+        raise RuntimeError('Production requires the deployed storefront outbox implementation')
     archive=ROOT/'.private/production-release.tar.gz'
     with tarfile.open(archive,'w:gz') as tar:
         for app in ['backend','storefront']:
@@ -68,6 +71,8 @@ def main():
         redis='bind 127.0.0.1\nport 6389\nprotected-mode yes\nrequirepass '+cfg['redis_password']+'\ndir '+REMOTE+'/shared/redis\nappendonly yes\nmaxmemory 192mb\nmaxmemory-policy noeviction\ndaemonize no\n'
         with sftp.open(REMOTE+'/shared/redis.conf','w') as f:f.write(redis)
         sftp.chmod(REMOTE+'/shared/redis.conf',0o600)
+        from paid_queue_config import install_client
+        install_client(sftp, lambda command: run(client, command), 'production')
         definitions={
             'd4u-medusa-redis':(REMOTE+'/shared',REDIS+' '+REMOTE+'/shared/redis.conf',None),
             'd4u-medusa-backend':(REMOTE+'/apps/backend/.medusa/server',RUNTIME+'/node '+REMOTE+'/apps/backend/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port 9055',REMOTE+'/apps/backend/.env'),

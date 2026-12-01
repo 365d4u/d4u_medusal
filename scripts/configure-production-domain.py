@@ -16,6 +16,8 @@ def main():
             (ROOT/'.private/medusa-nginx-before-domain.conf').write_bytes(original)
         except FileNotFoundError:pass
         run(client,'mkdir -p '+REMOTE+'/shared/acme/.well-known/acme-challenge')
+        if '--http-only' in sys.argv and 'original' in locals() and b'd365-order-paid-relay' in original:
+            raise RuntimeError('Active payment relay requires the HTTPS configuration')
         if '--http-only' in sys.argv:
             conf='server { listen 80; server_name '+HOST+'; location ^~ /.well-known/acme-challenge/ { root '+REMOTE+'/shared/acme; } location / { return 503; } }\n'
         else:
@@ -23,6 +25,8 @@ def main():
             conf=runpy.run_path(str(ROOT/'scripts/configure-nginx.py'))['conf']
             conf=conf.replace('testmedusa.365d4u.com',HOST).replace('/var/www/d4u_medusa',REMOTE).replace('d4u_auth','d4u_prod_auth').replace('d4u_invoice','d4u_prod_invoice')
             conf=conf.replace('/live/'+HOST+'/', '/live/'+CERT_NAME+'/')
+            from paid_queue_config import add_relay_locations
+            conf=add_relay_locations(conf)
         with s.open(target,'w') as f:f.write(conf)
         run(client,'ln -sfn '+shlex.quote(target)+' /etc/nginx/sites-enabled/'+HOST+'.conf && nginx -t && systemctl reload nginx')
         if '--http-only' not in sys.argv:

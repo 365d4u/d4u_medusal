@@ -2,12 +2,10 @@
 
 function readinessUrl(publishUrl, queue) {
   const target = new URL(publishUrl)
-  if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash) {
-    throw new Error('Invalid paid queue HTTPS endpoint')
-  }
-  if (!['order_paid', 'order_paid_test'].includes(queue)) throw new Error('Unexpected paid queue')
-  return new URL(target.pathname === '/v1/order-paid' ? '/v1/order-paid/readiness' :
-    '/api/queues/%2F/' + queue, target)
+  if (!['order_paid','order_paid_test'].includes(queue)) throw new Error('Unexpected queue')
+  const path = queue === 'order_paid' ? '/v1/order-paid' : '/v1/order-paid-test'
+  if (target.href !== 'https://medusa.365d4u.com'+path) throw new Error('Paid queue endpoint mismatch')
+  return new URL(path+'/readiness',target)
 }
 
 async function checkPaidQueue(env, queue, request = fetch) {
@@ -18,7 +16,7 @@ async function checkPaidQueue(env, queue, request = fetch) {
     signal: AbortSignal.timeout(20000) })
   if (!response.ok) throw new Error('Paid queue readiness HTTP ' + response.status)
   const result = await response.json()
-  if (result.name !== queue || (target.pathname === '/v1/order-paid/readiness' && result.ready !== true)) {
+  if (result.name !== queue || result.ready !== true) {
     throw new Error('Paid queue identity or readiness mismatch')
   }
 }

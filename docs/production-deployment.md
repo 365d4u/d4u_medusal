@@ -100,3 +100,5 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 用户随后确认恢复解析，已通过 1.1.1.1、223.5.5.5 和本机正常 DNS 确认 A 记录为 `165.154.134.51`；不使用 DNS 覆盖的公网 HTTPS 首页、健康、后台和账单页面均返回 200。管理员登录/CORS、Woo 查询和状态接口验证通过，PayPal webhook 已核实恢复原地址，三个应用服务均 active。回退备份为 `/data/d4u_medusal/shared/backups/domain-revert-20260926-024852`。
 
 飞书登录接入仅进行了源码和说明排查，没有发布 Medusa 登录代码、修改 SSO 服务或修改飞书应用配置。
+
+正式收款发布从 /etc/order-paid-relay/medusa-client.env 加载三个客户端配置项。生产、测试 systemd drop-in 和客户端文件模板在 deploy/paid-queue。常规重建前先恢复对应环境的私有文件，再运行部署。生产域名重建保留独立的正式和测试 relay 路由。测试只投 chatmq/test/order_paid_test。
