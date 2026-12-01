@@ -14,7 +14,6 @@ const {Client}=require(root+'/apps/backend/node_modules/pg');
  }finally{await db.end()}
  const mail=require(root+'/apps/backend/node_modules/nodemailer').createTransport({host:process.env.PAID_SMTP_HOST,port:Number(process.env.PAID_SMTP_PORT||465),secure:process.env.PAID_SMTP_SECURE!=='false',requireTLS:true,auth:{user:process.env.PAID_SMTP_USER,pass:process.env.PAID_SMTP_PASSWORD},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:20000});
  try{report.smtp_authentication=await mail.verify()}finally{mail.close()}
- const queue=new URL('/api/queues/%2F/order_paid',process.env.PAID_RABBIT_PUBLISH_URL);
- const response=await fetch(queue,{headers:{Authorization:'Basic '+Buffer.from(process.env.PAID_RABBIT_USER+':'+process.env.PAID_RABBIT_PASSWORD).toString('base64')},signal:AbortSignal.timeout(20000)});assert.equal(response.status,200);const result=await response.json();assert.equal(result.name,'order_paid');report.production_queue_exists=true;
+ await require('./paid-queue-readiness.cjs').checkPaidQueue(process.env,'order_paid');report.production_queue_exists=true;
  fs.writeFileSync(root+'/shared/production-readiness-verification.json',JSON.stringify(report,null,2),{mode:0o600});console.log(JSON.stringify(report));
 })().catch(e=>{console.error(e.message);process.exit(1)});
