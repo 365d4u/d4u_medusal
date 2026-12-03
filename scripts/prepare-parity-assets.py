@@ -1,9 +1,13 @@
 """Localize the live site's exact font files and cart SVG across captured templates."""
+from collections import Counter
 from pathlib import Path
 import concurrent.futures,json,re
 from bs4 import BeautifulSoup
 import requests
+from rewrite_legacy_media import rewrite_media, source_identity, verified_map
 ROOT=Path(__file__).resolve().parents[1]
+media_mappings=verified_map(ROOT/'.private/storefront-verified-media.json')
+media_counts=Counter()
 source_file=ROOT/'.private/storefront-parity/home.html'
 if not source_file.exists():
     manifest=json.loads((ROOT/'.private/rendered/manifest.json').read_text())
@@ -12,6 +16,7 @@ SOURCE=source_file.read_text(encoding='utf8')
 icon=str(BeautifulSoup(SOURCE,'html.parser').select_one('.wc-block-mini-cart__icon')).replace('viewbox=','viewBox=')
 icon=icon.replace('<svg ','<svg width="24" height="24" aria-hidden="true" ')
 urls=set(re.findall(r"https://img\.365d4u\.com/c365/fonts/[^'\")]+\.woff2",SOURCE))
+urls={url for url in urls if source_identity(url) not in media_mappings}
 def download(url):
     dest=ROOT/'apps/storefront/public/assets/fonts'/url.rsplit('/',1)[-1];dest.parent.mkdir(parents=True,exist_ok=True)
     if not dest.exists():
@@ -22,6 +27,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:list(pool.map(
 count=0
 for f in (ROOT/'apps/storefront/templates').glob('*.html'):
     s=f.read_text(encoding='utf8');old=s
+    s=rewrite_media(s,media_mappings,media_counts)
     for url in urls:s=s.replace(url,'/assets/fonts/'+url.rsplit('/',1)[-1])
     s=re.sub(r'(<a[^>]+class="d4u-cart-link"[^>]*>)<svg.*?</svg>',lambda m:m[1]+icon,s,flags=re.S)
     # Scope source About-only h1 hiding to its original page, not product/cart shells.

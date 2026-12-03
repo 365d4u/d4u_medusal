@@ -30,26 +30,51 @@ def upload(c,include_build=False):
         if '--history' in sys.argv and (ROOT/'.private/history').exists():tar.add(ROOT/'.private/history',arcname='shared/history')
     s=c.open_sftp();s.put(str(package),REMOTE+'/deploy.tar.gz');s.close()
     run(c,f'cd {REMOTE} && tar -xzf deploy.tar.gz && chmod 700 shared/history')
+
+def preserve_media_environment(local, remote, names, prefixes=()):
+    def is_media(name):
+        return name in names or name.startswith(prefixes)
+
+    if any(is_media(name) for name in remote):
+        local = {name: value for name, value in local.items() if not is_media(name)}
+        local.update({name: value for name, value in remote.items() if is_media(name)})
+    return local
+
 def environments(c):
     saved=json.loads((ROOT/'.private/deployment.json').read_text())
     if 'redis_password' not in saved:
         saved['redis_password']=secrets.token_hex(32)
         (ROOT/'.private/deployment.json').write_text(json.dumps(saved))
-    def parse(file):return dict(line.split('=',1) for line in file.read_text().splitlines() if '=' in line and not line.startswith('#'))
-    backend=parse(ROOT/'apps/backend/.env')
+    def parse(text):return dict(line.split('=',1) for line in text.splitlines() if '=' in line and not line.startswith('#'))
+    backend=parse((ROOT/'apps/backend/.env').read_text())
     for field in ('PAID_RABBIT_USER','PAID_RABBIT_PASSWORD','PAID_RABBIT_PUBLISH_URL'):
         backend.pop(field, None)
     backend.update(BUSINESS_ENVIRONMENT='test', PAID_RABBIT_PUBLISH_URL='https://medusa.365d4u.com/v1/order-paid-test')
-    backend.update(NODE_ENV='production',HOST='127.0.0.1',PORT='9055',DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS='https://testmedusa.365d4u.com',ADMIN_CORS='https://testmedusa.365d4u.com',AUTH_CORS='https://testmedusa.365d4u.com',STOREFRONT_URL='https://testmedusa.365d4u.com',PUBLIC_BACKEND_URL='https://testmedusa.365d4u.com')
-    frontend=parse(ROOT/'apps/storefront/.env')
+    backend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',HOST='127.0.0.1',PORT='9055',DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS='https://testmedusa.365d4u.com',ADMIN_CORS='https://testmedusa.365d4u.com',AUTH_CORS='https://testmedusa.365d4u.com',STOREFRONT_URL='https://testmedusa.365d4u.com',PUBLIC_BACKEND_URL='https://testmedusa.365d4u.com')
+    frontend=parse((ROOT/'apps/storefront/.env').read_text())
     frontend.pop('REVIEW_MEDIA_DIR',None)
-    frontend.update(NODE_ENV='production',PORT='8100',HOST='127.0.0.1',COOKIE_SECURE='true',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',PAYPAL_CLIENT_ID=backend.get('PAYPAL_CLIENT_ID',''),OCEAN_ENVIRONMENT=backend.get('OCEAN_ENVIRONMENT','sandbox'),COS_MEDIA_BASE_URL=backend['COS_PUBLIC_URL'].rstrip('/')+'/'+backend['COS_PREFIX'])
-    s=c.open_sftp()
-    for name,data in [('backend',backend),('storefront',frontend)]:
-        file=REMOTE+'/apps/'+name+'/.env'
-        with s.file(file,'w') as f:f.write('\n'.join(k+'='+v for k,v in data.items())+'\n')
-        s.chmod(file,0o600)
-    s.close()
+    frontend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',PORT='8100',HOST='127.0.0.1',COOKIE_SECURE='true',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',PAYPAL_CLIENT_ID=backend.get('PAYPAL_CLIENT_ID',''),OCEAN_ENVIRONMENT=backend.get('OCEAN_ENVIRONMENT','sandbox'))
+    with c.open_sftp() as s:
+        def remote_environment(app):
+            try:
+                with s.file(f'{REMOTE}/apps/{app}/.env') as source:
+                    return parse(source.read().decode('utf-8-sig'))
+            except FileNotFoundError:
+                return {}
+
+        backend = preserve_media_environment(backend, remote_environment('backend'),
+            {'MEDUSA_MEDIA_PROVIDER', 'MEDUSA_NONMEDIA_PROVIDER'}, ('R2_',))
+        backend = {name: value for name, value in backend.items() if not name.startswith('COS_')}
+        backend['MEDUSA_MEDIA_PROVIDER'] = 'r2'
+        if not all(backend.get(name) for name in ('R2_ENDPOINT', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY')):
+            raise RuntimeError('Test Medusa requires its existing R2 credentials before deployment')
+        frontend = preserve_media_environment(frontend, remote_environment('storefront'),
+            {'LEGACY_REVIEW_MEDIA_BASE_URL', 'LEGACY_REVIEW_MEDIA_FILES'})
+        frontend.pop('COS_MEDIA_BASE_URL', None)
+        for name,data in [('backend',backend),('storefront',frontend)]:
+            file=REMOTE+'/apps/'+name+'/.env'
+            with s.file(file,'w') as f:f.write('\n'.join(k+'='+v for k,v in data.items())+'\n')
+            s.chmod(file,0o600)
 
 def infrastructure(c):
     saved=json.loads((ROOT/'.private/deployment.json').read_text())

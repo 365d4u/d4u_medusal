@@ -1,10 +1,33 @@
 import express from 'express'
 
-export function mountReviewMedia(app,{backend,publishableKey,mediaBase}){
- app.get('/review-media/:name',(req,res)=>{
-  if(!mediaBase||! /^[a-f0-9-]{36}\.(jpg|png|webp|gif|mp4)$/.test(req.params.name))return res.sendStatus(404)
-  res.redirect(302,mediaBase.replace(/\/?$/,'/')+'legacy-reviews/'+req.params.name)
+const legacyName=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(jpg|png|webp|gif|mp4)$/
+const cosLegacy=/^https:\/\/img\.365d4u\.com\/c365\/medusa\/(test|production)\/?$/
+const r2Legacy=/^https:\/\/img\.3654u\.top\/(test_c365|c365)\/medusa\/?$/
+
+export function mountReviewMedia(app,{backend,publishableKey,legacyMediaBase,legacyMediaFiles,environment}){
+ const verifiedFiles=legacyMediaFiles===undefined?undefined:new Set(legacyMediaFiles.split(',').map(name=>name.trim()))
+ const cos=cosLegacy.exec(legacyMediaBase??''),r2=r2Legacy.exec(legacyMediaBase??'')
+ const acceptableCos=cos?.[0]===legacyMediaBase&&!!cos&&(!environment||cos[1]===environment)
+ const acceptableR2=r2?.[0]===legacyMediaBase&&!!r2&&!!verifiedFiles&&environment===(r2[1]==='test_c365'?'test':'production')
+ const legacyBase=acceptableCos||acceptableR2?legacyMediaBase.replace(/\/?$/,'/'):undefined
+ app.get('/review-media/:name',async(req,res)=>{
+  const name=req.params.name,match=legacyName.exec(name)
+  if(!legacyBase||!match||match[0]!==name)return res.sendStatus(404)
+  const target=legacyBase+'legacy-reviews/'+name
+  if(verifiedFiles){
+   if(!verifiedFiles.has(name))return res.sendStatus(404)
+  }else{
+   try{
+    const media=await fetch(target,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(4000)})
+    if(!media.ok||!media.headers.get('content-type')?.startsWith(match[1]==='mp4'?'video/':'image/'))return res.sendStatus(404)
+   }catch{return res.sendStatus(502)}
+  }
+  res.redirect(302,target)
  })
+ mountReviewMediaUpload(app,{backend,publishableKey})
+}
+
+export function mountReviewMediaUpload(app,{backend,publishableKey}){
  app.post('/api/review-media',express.raw({type:'application/octet-stream',limit:'10mb'}),async(req,res)=>{
   if(!Buffer.isBuffer(req.body))return res.status(400).json({message:'Please choose an image or MP4 video.'})
   try{

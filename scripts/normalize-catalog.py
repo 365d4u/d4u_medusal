@@ -8,6 +8,7 @@ from urllib.parse import unquote
 from pathlib import Path
 import phpserialize
 from catalog_description import readable_description
+from rewrite_legacy_media import rewrite_media, verified_map
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = Path(os.environ.get('EXPORT_DIR', str(ROOT / '.private')))
@@ -116,6 +117,10 @@ reviews_raw = json.loads((api/'reviews.json').read_text(encoding='utf-8'))
 reviews = [{k: v for k,v in review.items() if k in ['id','reviewer_name','rating','title','content','review_date','product_id','product_handle','media','helpful_count']} for review in reviews_raw.get('reviews', [])]
 content = {'homepage_settings': {'status': 200, 'msg': 'success', 'data': home}, 'category_tree_all': local_links(json.loads((api/'category_tree_all.json').read_text(encoding='utf-8'))), 'all_tags': local_links(json.loads((api/'all_tags.json').read_text(encoding='utf-8'))), 'reviews': {'reviews': reviews, 'total': len(reviews), 'max_pages': 1}, 'live_sale_products': local_links(json.loads((api/'live_sale_products.json').read_text(encoding='utf-8')))}
 output = {'exported_at': data['exported_at'], 'products': products, 'categories': [term(t) for t in data['terms'] if t['taxonomy']=='product_cat'], 'content': content}
+if media_map := os.environ.get('WORDPRESS_MEDIA_MAP'):
+    media_counts = collections.Counter()
+    output = rewrite_media(output, verified_map(Path(media_map)), media_counts)
+    print('WordPress media URLs:', dict(media_counts))
 target = SOURCE / 'medusa-import.json'
 target.write_text(json.dumps(output, ensure_ascii=False), encoding='utf-8')
 print('Normalized:',len(products),'products,',sum(len(p['variants']) for p in products),'sellable variant records; private review fields excluded')

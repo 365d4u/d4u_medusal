@@ -43,10 +43,29 @@ def package():
         tar.add(ROOT/'.private/production-import/history',arcname='shared/history')
     return archive
 
+def initial_media_environment(client):
+    with client.open_sftp() as sftp:
+        try:
+            sftp.stat(REMOTE + '/apps/backend/.env')
+            return {}
+        except FileNotFoundError:
+            pass
+    required = ('R2_ENDPOINT', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY')
+    missing = [name for name in required if not os.environ.get(name, '').strip()]
+    if missing:
+        raise RuntimeError('New production media configuration requires ' + ', '.join(missing))
+    return {
+        **{name: os.environ[name] for name in required},
+        'MEDUSA_MEDIA_PROVIDER': 'r2',
+        'MEDUSA_NONMEDIA_PROVIDER': 'medusa-local',
+        'R2_PREFIX': 'c365/medusa/',
+    }
+
 def main():
     client,cfg=connect()
     try:
         run(client,'test -x '+RUNTIME+'/node && test -x '+REDIS+' && test -d '+REMOTE)
+        media_environment=initial_media_environment(client)
         archive=package();sftp=client.open_sftp();sftp.put(str(archive),REMOTE+'/production-release.tar.gz');sftp.chmod(REMOTE+'/production-release.tar.gz',0o600);sftp.close()
         run(client,'cd '+REMOTE+' && tar -xzf production-release.tar.gz && chmod 700 shared/history')
         run(client,'id d4umedusa >/dev/null 2>&1 || useradd --system --home '+REMOTE+' --shell /usr/sbin/nologin d4umedusa')
@@ -56,6 +75,7 @@ def main():
         database_url='postgres://'+quote(cfg['database_user'],safe='')+':'+quote(cfg['database_password'],safe='')+'@'+cfg['database_host']+':5432/'+cfg['database_name']+'?sslmode=disable'
         origin='https://medusa.365d4u.com'
         backend=dict(NODE_ENV='production',HOST='127.0.0.1',PORT='9055',DATABASE_URL=database_url,REDIS_URL='redis://:'+cfg['redis_password']+'@127.0.0.1:6389/0',JWT_SECRET=cfg['jwt_secret'],COOKIE_SECRET=cfg['cookie_secret'],STOREFRONT_URL=origin,PUBLIC_BACKEND_URL=origin,STORE_CORS=origin,ADMIN_CORS=origin,AUTH_CORS=origin,WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',ADMIN_BOOTSTRAP_FILE=REMOTE+'/shared/admin-bootstrap.json',PAYPAL_ENABLED='false',OCEAN_ENABLED='false',APPLEPAY_ENABLED='false',BUSINESS_ENVIRONMENT='production',PAID_NOTIFICATIONS_ENABLED='false',OCEAN_LIMIT_ENABLED='true',OCEAN_ORDER_LIMIT='1000')
+        backend.update(media_environment)
         frontend=dict(NODE_ENV='production',HOST='127.0.0.1',PORT='8100',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',MEDUSA_PUBLISHABLE_KEY='',COOKIE_SECURE='true',COOKIE_SECRET=cfg['session_secret'],STOREFRONT_URL=origin,CHECKOUT_ENABLED='false',APPLEPAY_ENABLED='false',OCEAN_ENVIRONMENT='production',REVIEW_MEDIA_DIR=REMOTE+'/shared/review-media')
         sftp=client.open_sftp()
         with sftp.open(REMOTE+'/shared/admin-bootstrap.json','w') as f:f.write(json.dumps({'email':'admin@365d4u.com','password':cfg['admin_password']}))

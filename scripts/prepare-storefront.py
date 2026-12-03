@@ -3,6 +3,7 @@
 Preserve source markup/styles and browser catalog code; remove WordPress
 commerce/payment/analytics runtime. Commerce is implemented by our own BFF.
 """
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
 import concurrent.futures
@@ -11,10 +12,13 @@ import re
 import requests
 import runpy
 from bs4 import BeautifulSoup
+from rewrite_legacy_media import rewrite_media, verified_map
 
 ROOT = Path(__file__).resolve().parent.parent
 source = ROOT / '.private/rendered'
 target = ROOT / 'apps/storefront'
+media_mappings = verified_map(ROOT / '.private/storefront-verified-media.json')
+media_counts = Counter()
 (target/'templates').mkdir(parents=True, exist_ok=True)
 (target/'public').mkdir(exist_ok=True)
 assets = set()
@@ -71,6 +75,7 @@ for item in manifest:
     rendered = str(document).replace('https://www.365d4u.com', '').replace('http://www.365d4u.com', '').replace('https:\\/\\/www.365d4u.com', '')
     rendered = rendered.replace('https://test.365d4u.com', '').replace('http://ecom365d4u.local', '')
     rendered = rendered.replace('Subscribed! Please check your inbox for confirmation.','Thanks for subscribing!')
+    rendered = rewrite_media(rendered, media_mappings, media_counts)
     (target/'templates'/item['file']).write_text(rendered, encoding='utf-8')
     routes[item['path']] = item['file']
 (target/'templates/routes.json').write_text(json.dumps(routes, indent=2), encoding='utf-8')
@@ -103,5 +108,6 @@ for name,url in vendors.items():
     if not file.exists():
         response=requests.get(url,timeout=30);response.raise_for_status();file.write_bytes(response.content)
 print('Prepared',len(routes),'page templates and',len(assets),'source stylesheet/script assets')
+print('Template media URLs:', dict(media_counts))
 # Keep source fonts, mini-cart, Fresh Drops context and shell fixes on regeneration.
 runpy.run_path(str(ROOT/'scripts/prepare-parity-assets.py'))

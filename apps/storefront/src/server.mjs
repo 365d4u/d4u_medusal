@@ -43,7 +43,13 @@ app.use((req,res,next)=>{
   next()
 })
 app.use(express.static(path.join(root,'public'), {index:false, dotfiles:'deny', maxAge:'1h',setHeaders(res,file){if(/oceanpayment-(?:applepay-)?[a-f0-9]{12}\.js$/.test(file))res.setHeader('Cache-Control','public, max-age=31536000, immutable')}}))
-mountReviewMedia(app,{backend,publishableKey:key,mediaBase:process.env.COS_MEDIA_BASE_URL})
+mountReviewMedia(app,{
+  backend,
+  publishableKey:key,
+  legacyMediaBase:process.env.LEGACY_REVIEW_MEDIA_BASE_URL??process.env.COS_MEDIA_BASE_URL,
+  legacyMediaFiles:process.env.LEGACY_REVIEW_MEDIA_FILES,
+  environment:process.env.BUSINESS_ENVIRONMENT,
+})
 
 const sign = value => createHmac('sha256',secret).update(value).digest('hex')
 function cookie(req,name) {

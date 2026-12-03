@@ -1,5 +1,40 @@
 # 图片与视频存储
 
+## Medusa 新上传接入 Cloudflare R2
+
+商品后台的 `/admin/uploads`、首页和内容管理的媒体选择器，以及商品评论和全站评价的 `/api/review-media` 共用 Medusa File Module。新公开图片和视频使用 R2，同一文件的对象键和访问地址由 S3 provider 生成。
+
+| 环境 | `BUSINESS_ENVIRONMENT` | R2 对象前缀 | 公开地址前缀 |
+| --- | --- | --- | --- |
+| 本地和测试 | `test` | `test_c365/medusa/` | `https://img.3654u.top/test_c365/medusa/` |
+| 正式 | `production` | `c365/medusa/` | `https://img.3654u.top/c365/medusa/` |
+
+后端环境配置使用 `MEDUSA_MEDIA_PROVIDER=r2`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。`R2_PUBLIC_URL` 默认为 `https://img.3654u.top`。账号 S3 API endpoint 必须为 HTTPS，使用 `auto` region 和 path-style 请求。应用按业务环境指定固定前缀，若设置 `R2_PREFIX` 则必须与其一致。部署分别配置测试和正式的后端服务环境变量。前端只接收公开 URL。 [R2 JavaScript SDK](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/)
+
+评价保持 JPG、PNG、WebP、GIF、MP4 和单个文件 10 MB 上限。评价提交检查当前环境的上传地址和媒体类型。后台商品媒体走 Medusa 原生上传校验。保存到既有评价或商品记录的旧绝对地址继续由浏览器直接读取。
+
+旧 `/review-media/<文件名>` 通过 `LEGACY_REVIEW_MEDIA_BASE_URL` 单独指定历史位置。切往 R2 前需逐件核对字节和迁移表，将核验通过的文件名填入 `LEGACY_REVIEW_MEDIA_FILES`，逗号分隔。已有 `COS_MEDIA_BASE_URL` 可继续提供旧前缀。COS 未配置文件名单时，短链接只有在对应 COS 对象可公开读取且返回媒体类型时才跳转。
+
+原生商品导入和商品/订单 CSV 导出可沿用当前 Medusa 默认本地 File provider，配置 `MEDUSA_NONMEDIA_PROVIDER=medusa-local`。公开图片和视频使用 R2，已有本地文件键和非媒体流程继续使用原来的路径及 URL。默认本地 provider 的 `/static` 可公开访问，请沿用现有部署范围处理旧文件。需要把这些业务文件改用私有 R2 的环境，配置另一个 **未绑定公开域名且关闭公共访问** 的桶，以及 `R2_PRIVATE_BUCKET`、`R2_PRIVATE_ACCESS_KEY_ID`、`R2_PRIVATE_SECRET_ACCESS_KEY`。启用后台浏览器直传导入时，在私有桶 CORS 中允许对应后台来源发起 `PUT`。公开媒体模式可以独立运行，未配置非媒体后端的环境会拒绝私有操作。
+
+测试部署的私有环境文件位于 `/var/www/d4u_medusa/apps/backend/.env` 和 `/var/www/d4u_medusa/apps/storefront/.env`。正式位置为 `/data/d4u_medusal/apps/backend/.env` 和 `/data/d4u_medusal/apps/storefront/.env`。部署时沿用各环境已有的配置管理和后台构建步骤。
+
+`scripts/deploy-test.py` 保留测试服务器当前使用的媒体配置组合。`scripts/deploy-production.py` 是首次部署入口，首次初始化从调用环境读取 R2 配置并使用 `c365/medusa/`。已存在的正式环境文件保持原样。现有站点仅更新媒体功能时使用对应服务的增量发布及受保护的备份，避免重新执行初始化和历史导入。
+
+### 2026-11-18 发布验证
+
+- 测试使用 `test_c365/medusa/`。实际前台评价 PNG 和 MP4 上传通过，后台原生上传工作流在测试服务器验证通过。普通测试后台账号无上传权限，验证保留该权限设置。视频 HTTPS 分段请求返回 206。两个旧短链接已迁到测试 R2，COS 原件保留。
+- 正式使用 `c365/medusa/`，通过 `MEDUSA_NONMEDIA_PROVIDER=medusa-local` 沿用原生非媒体流程。实际后台上传 PNG、前台评价 PNG 和 MP4 的签名读取及 HTTPS 读回 SHA-256 全部一致，视频分段请求返回 206，正式评价校验拒绝测试前缀。验证只使用合成文件，已清理验证对象。
+- 回滚正式发布时，使用 `/data/d4u_medusal/shared/backups/r2-media-production-_z6vq88t` 中的现场备份恢复源码、编译产物和原私有环境，再验证后台和前台健康。测试前一版本备份为 `/var/www/d4u_medusa/shared/backups/r2-media-test-zj8fl05s`。测试恢复旧 COS 上传使用原有 `COS_*` 配置。已写入 R2 的正式媒体仍由原公开地址读取。
+
+### 复用 WordPress 历史媒体
+
+WordPress 历史图片、商品相册、评论附件及视频复用原路径下已通过迁移表和 SHA-256 核验的 R2 对象。既有 Medusa 数据用 `scripts/migrate-existing-media.cjs` 生成只读计划，按环境校验数据库身份，并按同一计划和字段摘要应用或回滚。命中验证表的旧 URL 改用 R2 地址，其余引用继续用旧地址。具体参数见 `node scripts/migrate-existing-media.cjs --help`。
+
+新一轮 WordPress 数据导入可在执行 `scripts/normalize-catalog.py` 时通过 `WORDPRESS_MEDIA_MAP` 读取同一份核验映射。商品原始视频、播放版和预览版分别按已有对象核验，再更新对应引用。映射、计划和回执放在私有目录。
+
+## 腾讯云历史部署记录
+
 2026-09-24 测试站已切换为腾讯云 COS。原站桶及访问域名从 WordPress 的 `tencent-cloud-cos` 实际配置只读取得；没有修改 WordPress。
 
 - 存储桶：`c365d4ut-1325693478`，地域：`na-siliconvalley`。
