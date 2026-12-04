@@ -28,6 +28,22 @@ export function mountReviewMedia(app,{backend,publishableKey,legacyMediaBase,leg
 }
 
 export function mountReviewMediaUpload(app,{backend,publishableKey}){
+ app.post('/api/review-video-upload',express.json({limit:'4kb'}),async(req,res)=>{
+  res.set('Cache-Control','no-store')
+  const {action,bytes,receipt}=req.body??{}
+  const command=action==='prepare'&&Number.isSafeInteger(bytes)?{action,bytes}
+   :action==='complete'&&typeof receipt==='string'&&receipt.length<=560?{action,receipt}:null
+  if(!command)return res.status(400).json({message:'Invalid review video upload.'})
+  try{
+   const result=await fetch(backend+'/store/review-video-upload',{
+    method:'POST',headers:{'Content-Type':'application/json','x-publishable-api-key':publishableKey},
+    body:JSON.stringify(command),signal:AbortSignal.timeout(40_000),
+   })
+   const data=await result.json()
+   const status=result.ok?200:[400,409,413,429,503].includes(result.status)?result.status:502
+   return res.status(status).json(data)
+  }catch{return res.status(502).json({message:'R2 video upload could not be confirmed. Please try again.'})}
+ })
  app.post('/api/review-media',express.raw({type:'application/octet-stream',limit:'10mb'}),async(req,res)=>{
   if(!Buffer.isBuffer(req.body))return res.status(400).json({message:'Please choose an image or MP4 video.'})
   try{

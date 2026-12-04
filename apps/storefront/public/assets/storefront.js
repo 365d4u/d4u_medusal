@@ -20,6 +20,7 @@
   if(location.pathname==='/payment/return/')sessionStorage.removeItem('d4u_ocean_return');
   const reviewForm=$('#custom365d-review-form');
   if(reviewForm){
+    reviewForm.querySelector('#review_media')?.setAttribute('accept','image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,.mp4,.m4v,.mov');
     $('.write-review-btn').onclick=()=>{$('.custom365d-review-form-container').style.display='block';reviewForm.scrollIntoView({behavior:'smooth',block:'start'});};
     $('.btn-cancel').onclick=()=>{$('.custom365d-review-form-container').style.display='none';};
     reviewForm.addEventListener('submit',async event=>{
@@ -28,7 +29,7 @@
         const fields=Object.fromEntries(new FormData(reviewForm)),files=[...$('#review_media').files],media=[];
         if(files.length>5)throw new Error('Please select up to five images or videos.');
         if(!fields.reviewer_name?.trim()||!Number(fields.rating))throw new Error('Please provide your display name and rating.');
-        for(const file of files){if(file.size>10*1024*1024)throw new Error('Each file must be 10 MB or smaller.');const r=await fetch('/api/review-media',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});const data=await r.json();if(!r.ok)throw new Error(data.message||'Upload failed');media.push(data);}
+        if(files.length){const {uploadReviewMedia}=await import('/assets/r2-video/upload.js');for(const file of files)media.push(await uploadReviewMedia(file,text=>{status.textContent=text}));}
         await api('/api/reviews',{name:fields.reviewer_name,email:fields.reviewer_email,rating:Number(fields.rating),content:fields.body,media});
         location.href='/customer-says/';
       }catch(error){status.textContent=error.message;}finally{button.disabled=false;}

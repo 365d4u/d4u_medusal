@@ -9,7 +9,7 @@
 | 本地和测试 | `test` | `test_c365/medusa/` | `https://img.3654u.top/test_c365/medusa/` |
 | 正式 | `production` | `c365/medusa/` | `https://img.3654u.top/c365/medusa/` |
 
-后端环境配置使用 `MEDUSA_MEDIA_PROVIDER=r2`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。`R2_PUBLIC_URL` 默认为 `https://img.3654u.top`。账号 S3 API endpoint 必须为 HTTPS，使用 `auto` region 和 path-style 请求。应用按业务环境指定固定前缀，若设置 `R2_PREFIX` 则必须与其一致。部署分别配置测试和正式的后端服务环境变量。前端只接收公开 URL。 [R2 JavaScript SDK](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/)
+后端环境配置使用 `MEDUSA_MEDIA_PROVIDER=r2`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。`R2_PUBLIC_URL` 默认为 `https://img.3654u.top`。账号 S3 API endpoint 必须为 HTTPS，使用 `auto` region 和 path-style 请求。应用按业务环境指定固定前缀，若设置 `R2_PREFIX` 则必须与其一致。部署分别配置测试和正式的后端服务环境变量。内容记录保存公开 URL。 [R2 JavaScript SDK](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/)
 
 评价保持 JPG、PNG、WebP、GIF、MP4 和单个文件 10 MB 上限。评价提交检查当前环境的上传地址和媒体类型。后台商品媒体走 Medusa 原生上传校验。保存到既有评价或商品记录的旧绝对地址继续由浏览器直接读取。
 
@@ -20,6 +20,12 @@
 测试部署的私有环境文件位于 `/var/www/d4u_medusa/apps/backend/.env` 和 `/var/www/d4u_medusa/apps/storefront/.env`。正式位置为 `/data/d4u_medusal/apps/backend/.env` 和 `/data/d4u_medusal/apps/storefront/.env`。部署时沿用各环境已有的配置管理和后台构建步骤。
 
 `scripts/deploy-test.py` 保留测试服务器当前使用的媒体配置组合。`scripts/deploy-production.py` 是首次部署入口，首次初始化从调用环境读取 R2 配置并使用 `c365/medusa/`。已存在的正式环境文件保持原样。现有站点仅更新媒体功能时使用对应服务的增量发布及受保护的备份，避免重新执行初始化和历史导入。
+
+### 浏览器视频直传
+
+后台媒体选择器、商品评价和全站评价支持 MP4 和 MOV。浏览器先将 H.265 转成 H.264/AAC 并压缩，再用 15 分钟有效的签名地址把成品 PUT 到 R2。评价视频成品上限为 10 MiB，后台为 50 MiB。应用从 R2 核验文件大小和 MP4 文件头，在桶内发布后返回 `img.3654u.top` 地址。
+
+公开媒体桶的 CORS 需允许前台和后台来源发送带 `Content-Type` 的 `PUT`。按环境使用 `pending-video/` 暂存路径，发布成功后清理对应暂存对象。 [R2 CORS 配置](https://developers.cloudflare.com/r2/buckets/cors/)
 
 ### 2026-11-18 发布验证
 
