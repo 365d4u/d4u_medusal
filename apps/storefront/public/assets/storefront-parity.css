@@ -1,10 +1,10 @@
-/* Components owned by the Medusa storefront; source theme typography is retained. */
+/* Components owned by the Medusa storefront; shared storefront typography is used. */
 .d4u-main a.d4u-button,.d4u-button:visited{color:#fff;background:#111}
 /* Match the source mini-cart button, including its font-relative hit area.
    The icon's standalone Woo rule has a negative margin; the source button resets it. */
 .nav_cart_icon{display:inline-flex;align-items:center;width:auto!important;height:auto;flex:0 0 auto;line-height:1}
 .nav_cart_icon .d4u-cart-link{display:flex;align-items:center;justify-content:center;box-sizing:content-box;width:auto!important;height:auto!important;padding:.5em;margin:0;border:0;background:transparent;color:inherit;font:inherit;line-height:1;text-decoration:none}
-.nav_cart_icon .d4u-cart-link .wc-block-mini-cart__icon{display:block;width:1.5em!important;height:1.5em!important;max-width:none;margin:0;flex-shrink:0}
+.nav_cart_icon .d4u-cart-link .cart-icon{display:block;width:1.5em!important;height:1.5em!important;max-width:none;margin:0;flex-shrink:0}
 .d4u-product-info h1{margin-bottom:10px}
 .d4u-product-tags{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .d4u-product-info .d4u-tag{color:#b36b00;font-size:13px}

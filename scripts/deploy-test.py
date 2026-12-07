@@ -4,6 +4,7 @@ Requires DEPLOY_SSH_PASSWORD. Local secret files are never packaged as public as
 import os,sys,tarfile,json,shlex,secrets
 from pathlib import Path
 import paramiko
+from storefront_release import add_storefront
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
@@ -20,13 +21,13 @@ def run(c,command):
 def upload(c,include_build=False):
     package=ROOT/'.private/deploy.tar.gz'
     with tarfile.open(package,'w:gz') as tar:
-        for app in ['backend','storefront']:
-            for base,dirs,files in os.walk(ROOT/'apps'/app):
-                dirs[:]=[d for d in dirs if d not in ['node_modules','.git','.next'] and (d!='.medusa' or include_build)]
-                for name in files:
-                    if name.startswith('.env') or name.endswith('.log'):continue
-                    file=Path(base)/name
-                    tar.add(file,arcname=str(file.relative_to(ROOT)).replace('\\','/'))
+        for base,dirs,files in os.walk(ROOT/'apps/backend'):
+            dirs[:]=[d for d in dirs if d not in ['node_modules','.git','.next'] and (d!='.medusa' or include_build)]
+            for name in files:
+                if name.startswith('.env') or name.endswith('.log'):continue
+                file=Path(base)/name
+                tar.add(file,arcname=file.relative_to(ROOT).as_posix())
+        add_storefront(tar, ROOT)
         if '--history' in sys.argv and (ROOT/'.private/history').exists():tar.add(ROOT/'.private/history',arcname='shared/history')
     s=c.open_sftp();s.put(str(package),REMOTE+'/deploy.tar.gz');s.close()
     run(c,f'cd {REMOTE} && tar -xzf deploy.tar.gz && chmod 700 shared/history')

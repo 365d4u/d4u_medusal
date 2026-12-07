@@ -1,6 +1,5 @@
 import express from 'express'
 import helmet from 'helmet'
-import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -8,6 +7,8 @@ import { renderProduct, renderCart, renderCheckout, renderAccount, renderWishlis
 import { mountInvoiceRoutes } from './invoice-routes.mjs'
 import { mountFeishuLogin } from './feishu-login.mjs'
 import { mountReviewMedia } from './review-media.mjs'
+import { renderContentPage, renderStorefront } from './pages.mjs'
+import { shopContent, shopSort } from './shop-view.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const app = express(), port = Number(process.env.PORT || 8000)
@@ -15,10 +16,7 @@ const backend = process.env.MEDUSA_BACKEND_URL || 'http://localhost:9000'
 const key = process.env.MEDUSA_PUBLISHABLE_KEY
 const secret = process.env.COOKIE_SECRET
 if (!secret) throw new Error('COOKIE_SECRET is required')
-const routes = JSON.parse(fs.readFileSync(path.join(root,'templates/routes.json'),'utf8'))
-const shell = fs.readFileSync(path.join(root,'templates/shell.html'),'utf8')
-const escape = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const html = (content,title='365D4U') => shell.replace('__D4U_CONTENT__',content).replace(/<title>[\s\S]*?<\/title>/,`<title>${escape(title)} – 365D4U</title>`)
+const html = (content, title = '365D4U') => renderStorefront(`<main class="d4u-main" id="main-content">${content}</main>`, `${title} – 365D4U`)
 app.disable('x-powered-by')
 app.set('trust proxy','loopback')
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false, crossOriginResourcePolicy: {policy:'cross-origin'} }))
@@ -42,7 +40,8 @@ app.use((req,res,next)=>{
   }
   next()
 })
-app.use(express.static(path.join(root,'public'), {index:false, dotfiles:'deny', maxAge:'1h',setHeaders(res,file){if(/oceanpayment-(?:applepay-)?[a-f0-9]{12}\.js$/.test(file))res.setHeader('Cache-Control','public, max-age=31536000, immutable')}}))
+app.use('/assets/invoice-source', (req, res) => res.sendStatus(404))
+app.use('/assets', express.static(path.join(root,'public/assets'), {index:false, dotfiles:'deny', maxAge:'1h',setHeaders(res,file){if(/oceanpayment-(?:applepay-)?[a-f0-9]{12}\.js$/.test(file))res.setHeader('Cache-Control','public, max-age=31536000, immutable')}}))
 mountReviewMedia(app,{
   backend,
   publishableKey:key,
@@ -87,15 +86,16 @@ app.get('/health',async(req,res)=>{
   try {const r=await fetch(backend+'/health',{signal:AbortSignal.timeout(3000)});res.status(r.ok?200:503).json({storefront:'ok',backend:r.ok?'ok':'unavailable'})}
   catch {res.status(503).json({storefront:'ok',backend:'unavailable'})}
 })
-app.get('/custom-api.php',async(req,res)=>res.json(await legacy({...req.query,...(req.query.action==='reviews'?{context:'home'}:{})})))
-app.post('/custom-api.php',async(req,res)=>{
+const catalogRoutes = ['/api/catalog', '/custom-api.php']
+app.get(catalogRoutes,async(req,res)=>res.json(await legacy({...req.query,...(req.query.action==='reviews'?{context:'home'}:{})})))
+app.post(catalogRoutes,async(req,res)=>{
   if(req.query.action!=='subscribe_newsletter')return res.status(400).json({status:400,msg:'Unsupported form.'})
   await medusa('/store/feedback',{method:'POST',body:{type:'newsletter',email:req.body.email}})
   res.json({status:200,msg:'Thanks for subscribing!'})
 })
 app.post('/api/product-reviews',async(req,res)=>res.json(await medusa('/store/feedback',{method:'POST',body:{...req.body,type:'product_review'}})))
 app.post('/api/reviews',async(req,res)=>res.json(await medusa('/store/feedback',{method:'POST',body:{...req.body,type:'review'}})))
-app.get('/wp-json/myshop/v1/product/:id',async(req,res)=>{
+app.get(['/api/catalog/items/:id','/wp-json/myshop/v1/product/:id'],async(req,res)=>{
   const product=await legacy({action:'product',id:req.params.id})
   res.json({...product,gallery:(product.gallery_images||product.gallery||[]).filter(m=>m.type==='image').map(m=>m.url),price_html:product.price||''})
 })
@@ -110,7 +110,7 @@ async function savedProducts(req){
   return (await legacy({action:'wishlist',ids:ids.join(',')})).products
 }
 const wishlistShape=p=>({...p,id:p.id,image:[p.image],permalink:p.url,short_description:p.description,stock_status:p.stock_status||'instock',in_stock:p.stock_status!=='outofstock'})
-app.all('/wp-admin/admin-ajax.php',async(req,res)=>{
+app.all(['/api/collection','/wp-admin/admin-ajax.php'],async(req,res)=>{
   const input={...req.query,...req.body},action=input.action,token=cookie(req,'d4u_customer')
   if(action==='get_wishlist'||action==='get_wishlist_products'){
     if(!token)return res.json({success:false,data:'Please sign in'})
@@ -230,14 +230,22 @@ app.get('/payment/return/',(req,res)=>res.send(html('<section class="d4u-panel">
 app.get('/product-category/{*path}',(req,res)=>res.redirect('/list/?category='+encodeURIComponent(req.params.path.at(-1))))
 app.get('/product-tag/:tag/',(req,res)=>res.redirect('/list/?tags='+encodeURIComponent(req.params.tag)))
 app.get('/robots.txt',(req,res)=>res.type('text').send('User-agent: *\nDisallow: /\n'))
+app.get('/shop/', async (req, res) => {
+  const page = Math.max(1, Number.parseInt(req.query.paged, 10) || 1)
+  const size = 12
+  const order = shopSort(req.query.orderby)
+  const search = String(req.query.s || '').trim()
+  const products = await legacy({ action: 'products', page, per_page: size, orderby: order, search })
+  res.send(renderContentPage('/shop/', shopContent(products, { page, size, order, search })))
+})
 app.get('/customer-says/',async(req,res)=>{
   const data=await legacy({action:'reviews',per_page:20,page:Math.max(1,Number(req.query.rvpage)||1)})
-  const rendered=renderReviews(data),template=fs.readFileSync(path.join(root,'templates',routes['/customer-says/']),'utf8')
-  res.send(template.replace('__D4U_REVIEW_LIST__',rendered.list).replace('__D4U_REVIEW_PAGINATION__',rendered.pagination).replace('__D4U_REVIEW_INFO__',rendered.info))
+  const {list,pagination,info}=renderReviews(data)
+  res.send(renderContentPage('/customer-says/', { REVIEW_LIST: list, REVIEW_PAGINATION: pagination, REVIEW_INFO: info }))
 })
 app.get('/{*path}',(req,res)=>{
-  const name=routes[req.path.endsWith('/')?req.path:req.path+'/']
-  if(name)return res.sendFile(path.join(root,'templates',name))
+  const page=renderContentPage(req.path)
+  if(page)return res.send(page)
   res.status(404).send(html('<section class="d4u-panel"><h1>Page not found</h1><a href="/">Back to the store</a></section>'))
 })
 app.use((error,req,res,next)=>{

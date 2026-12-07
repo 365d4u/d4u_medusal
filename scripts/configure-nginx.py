@@ -82,7 +82,7 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
-    location = /wp-admin/admin-ajax.php {
+    location ~ ^/(?:wp-admin/admin-ajax[.]php|api/collection)$ {
         limit_req zone=d4u_auth burst=10 nodelay;
         limit_req_status 429;
         proxy_pass http://127.0.0.1:8100;

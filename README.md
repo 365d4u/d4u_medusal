@@ -48,30 +48,16 @@ update a running server.
 3. Run `npm run dev:backend` and `npm run dev:storefront`; the backend requires PostgreSQL. Local test queue setup is in docs/payment-business-rules.md. Production also requires Redis.
 4. Run `npm test` and `npm run build:backend`. Browser smoke checks are in `scripts/check-pages.cjs` and `scripts/check-mobile.cjs`.
 
-### Generated storefront files
+### Storefront source
 
-Captured page templates (the hash-named HTML files), `shell.html`, `routes.json`,
-and `invoice-payment.html` are generated migration artifacts and are ignored by
-Git. Downloaded fonts, WordPress assets, invoice reference assets, and the
-Masonry / ImagesLoaded vendor copies are also ignored. The handwritten
-`templates/invoice-builder.html` and application JavaScript / CSS remain source files.
-
-Before starting or packaging a fresh checkout, restore the private migration
-inputs (`.private/rendered/manifest.json` and its captured HTML files,
-`.private/invoice-reference.html`, and `.private/storefront-verified-media.json`)
-and install Python's `requests` and
-`beautifulsoup4` packages. Run these commands from the repository root:
-
-```sh
-python scripts/prepare-storefront.py
-python scripts/prepare-invoice-template.py
-python scripts/prepare-parity-assets.py
-```
-
-Preparation downloads missing assets from the source sites; those sites must be
-reachable. The final parity pass also localizes fonts in the invoice template.
-These files are required at runtime and must still be included in deployment
-packages. `npm install` and the backend build do not generate them.
+The Express storefront renders its shared layout and invoice payment view in
+`apps/storefront/src/pages.mjs`. Its content pages and route metadata live under
+`apps/storefront/templates`, with browser code, styles, and packaged assets in
+`apps/storefront/public/assets`. A fresh checkout can run and package the
+storefront using these files and its npm dependencies. Page preparation, private
+HTML captures, and WordPress theme or plugin directories are no longer part of
+the storefront runtime or release package. Media content still uses its existing
+CDN addresses and commerce data still comes from Medusa.
 
 The shipment content import reads `.private/shipment-verified-media.json` when
 the source export contains legacy shipment image URLs.

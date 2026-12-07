@@ -81,7 +81,33 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   if(action==='products_by_high_custom_name')catalog=catalog.filter(p=>p.category_slugs.includes('high-custom')&&p.categories.some(c=>c.name.trim().toLowerCase()===String(req.query.name||'').trim().toLowerCase()))
   const search = String(req.query.search || (action==='products_by_high_custom_name'?'':req.query.name) || "").trim().toLowerCase()
   if (search) catalog = catalog.filter(p => (p.name + " " + p.description).toLowerCase().includes(search))
-  catalog.sort((a,b) => req.query.orderby === "myshop_sort"||['products_by_tags','products_by_collection'].includes(action) ? b.sort-a.sort || b.id-a.id : String(b.created_at||'').localeCompare(String(a.created_at||''))||b.id-a.id)
+  const sort = req.query.orderby
+  if (sort === 'rating') {
+    const ratings = new Map<string, {total: number; count: number}>()
+    for (const {product_id, rating, parent_id} of await publicReviews('product-reviews')) {
+      const value = Number(rating)
+      if (parent_id || !(value >= 1 && value <= 5)) continue
+      const id = String(product_id)
+      const summary = ratings.get(id) ?? {total: 0, count: 0}
+      summary.total += value
+      summary.count += 1
+      ratings.set(id, summary)
+    }
+    const average = (product: any) => {
+      const current = ratings.get(product.medusa_id)
+      const imported = ratings.get(String(product.id))
+      const count = (current?.count ?? 0) + (imported?.count ?? 0)
+      return count ? ((current?.total ?? 0) + (imported?.total ?? 0)) / count : 0
+    }
+    catalog.sort((a,b) => average(b) - average(a) || b.id-a.id)
+  } else if (sort === 'price' || sort === 'price-desc') {
+    const direction = sort === 'price' ? 1 : -1
+    catalog.sort((a,b) => direction * (Number(a.price) - Number(b.price)) || b.id-a.id)
+  } else if (sort === 'popularity') {
+    catalog.sort((a,b) => Number(b.total_sales ?? b.favorites_count ?? 0) - Number(a.total_sales ?? a.favorites_count ?? 0) || b.id-a.id)
+  } else {
+    catalog.sort((a,b) => sort === 'myshop_sort' || sort === 'menu_order' || ['products_by_tags','products_by_collection'].includes(action) ? b.sort-a.sort || b.id-a.id : String(b.created_at||'').localeCompare(String(a.created_at||''))||b.id-a.id)
+  }
   const perPage = Math.max(1, Math.min(100, Number(req.query.per_page) || 20)), page = Math.max(1, Number(req.query.page) || 1)
   const result = { products: catalog.slice((page-1)*perPage, page*perPage), max_pages: Math.ceil(catalog.length/perPage), total: catalog.length, use_cache: false }
   return res.json(["products_by_date","products_by_tags","products_by_collection","products_by_high_custom_name"].includes(action) ? { status:200, data: result } : result)

@@ -1,6 +1,6 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import {escape,money} from './views.mjs'
+import {renderInvoicePayment} from './pages.mjs'
 
 export function mountInvoiceRoutes(app,{root,medusa,cookie,setCookie}){
  app.use(['/api/staff','/api/invoices'],(req,res,next)=>{res.set('Cache-Control','private, no-store');next()})
@@ -52,10 +52,8 @@ export function mountInvoiceRoutes(app,{root,medusa,cookie,setCookie}){
   res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'})
   const {invoice}=await invoiceApi(req)
   if(req.path!==invoice.payment_path)return res.redirect(302,invoice.payment_path+(req.query.payment_return==='1'?'?payment_return=1':''))
-  let html=fs.readFileSync(path.join(root,'templates/invoice-payment.html'),'utf8')
   const rows=invoice.items.map((i,index)=>`<tr class="invoice-line"><th colspan="2" scope="row"><table class="innerTable" style="width:100%"><tbody><tr><td style="padding:0;width:65%"><span class="${invoice.customer_note?'cusfeeNameBold':'cusfeeName'}">${i.thumbnail?`<img src="${escape(i.thumbnail)}" alt="" style="width:70px;height:70px;object-fit:cover;vertical-align:middle;margin-right:14px">`:''}${escape(i.title)}</span>${index===0&&invoice.customer_note?`<div class="cus_note" style="font-size:12px;font-weight:normal;white-space:pre-wrap;overflow-wrap:anywhere">${escape(invoice.customer_note)}</div>`:''}</td><td><span class="cusFeeQty">${i.quantity}</span></td></tr></tbody></table></th><td class="product-total"><span class="woocommerce-Price-amount amount cusFeePriceVal"><bdi>${money(i.unit_price*i.quantity,invoice.currency_code)}</bdi></span></td></tr>`).join('')
   const data=JSON.stringify({invoice,ocean_sandbox:invoice.payment_config?.ocean_sandbox!==false,applepay_enabled:invoice.payment_config?.applepay_enabled===true,key:invoiceKey(req),returning:req.query.payment_return==='1'}).replace(/</g,'\\u003c')
-  html=html.replaceAll('__INVOICE_NUMBER__',String(invoice.display_id)).replace('__INVOICE_ROWS__',rows).replaceAll('__INVOICE_TOTAL__',money(invoice.amount,invoice.currency_code)).replace('__INVOICE_DATA__',data)
-  res.send(html)
+  res.send(renderInvoicePayment({number:invoice.display_id,rows,total:money(invoice.amount,invoice.currency_code),data}))
  })
 }

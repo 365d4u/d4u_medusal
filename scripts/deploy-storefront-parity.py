@@ -2,18 +2,17 @@
 import hashlib,json,runpy,shlex,tarfile,time
 from pathlib import Path
 import requests
+from storefront_release import add_storefront
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
 BACKEND=['lib/catalog-pricing.ts','lib/catalog-checkout.ts','api/store/legacy/route.ts','api/store/carts/[id]/refresh/route.ts','modules/paypal/service.ts','modules/oceanpayment/service.ts','subscribers/catalog-sales.ts','scripts/import-storefront-parity.ts']
 def main():
     d=runpy.run_path(str(ROOT/'scripts/deploy-test.py'));c=d['connect']();s=c.open_sftp()
     files=[Path('apps/backend/src')/p for p in BACKEND]+[Path('apps/backend/.medusa/server/src')/p.replace('.ts','.js') for p in BACKEND]
-    files += [Path('apps/storefront/src')/p for p in ['server.mjs','views.mjs','product-view.mjs']]
-    files += [Path('apps/storefront/public/assets')/p for p in ['storefront.css','storefront-parity.css','storefront.js','fonts']]
-    files += [Path('apps/storefront/templates')]
     archive=ROOT/'.private/storefront-parity/release.tar.gz'
     with tarfile.open(archive,'w:gz') as tar:
         for f in files:tar.add(ROOT/f,arcname=f.as_posix())
+        add_storefront(tar, ROOT)
     backup=REMOTE+'/shared/backups/storefront-parity-'+time.strftime('%Y%m%d-%H%M%S')
     stopped=False
     try:

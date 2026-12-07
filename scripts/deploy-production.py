@@ -8,6 +8,7 @@ import json, os, secrets, shlex, tarfile
 from pathlib import Path
 from urllib.parse import quote
 import paramiko
+from storefront_release import add_storefront
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/data/d4u_medusal'
@@ -33,12 +34,13 @@ def package():
         raise RuntimeError('Production requires the deployed storefront outbox implementation')
     archive=ROOT/'.private/production-release.tar.gz'
     with tarfile.open(archive,'w:gz') as tar:
-        for app in ['backend','storefront']:
-            for base,dirs,files in os.walk(ROOT/'apps'/app):
-                dirs[:]=[d for d in dirs if d not in ['node_modules','.git','.next']]
-                for name in files:
-                    if name.startswith('.env') or name.endswith('.log'):continue
-                    file=Path(base)/name;tar.add(file,arcname=str(file.relative_to(ROOT)).replace('\\','/'))
+        for base,dirs,files in os.walk(ROOT/'apps/backend'):
+            dirs[:]=[d for d in dirs if d not in ['node_modules','.git','.next']]
+            for name in files:
+                if name.startswith('.env') or name.endswith('.log'):continue
+                file=Path(base)/name
+                tar.add(file,arcname=file.relative_to(ROOT).as_posix())
+        add_storefront(tar, ROOT)
         tar.add(ROOT/'.private/production-import/medusa-import.json',arcname='shared/medusa-import.json')
         tar.add(ROOT/'.private/production-import/history',arcname='shared/history')
     return archive
