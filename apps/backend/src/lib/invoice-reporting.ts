@@ -1,0 +1,79 @@
+import { MedusaError } from '@medusajs/framework/utils'
+import { database } from '../modules/payment-shared/security'
+import { invoiceOrder,invoiceRecord,invoiceView } from './invoices'
+
+const db=()=>database(process.env.DATABASE_URL!)
+export const INVOICE_TIMEZONE='Asia/Shanghai'
+export function invoiceReportDate(value:unknown,now=new Date()){
+ const date=value?String(value):new Intl.DateTimeFormat('en-CA',{timeZone:INVOICE_TIMEZONE,year:'numeric',month:'2-digit',day:'2-digit'}).format(now)
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)throw new MedusaError(MedusaError.Types.INVALID_DATA,'Choose a valid date.')
+ return date
+}
+// A completed invoice contributes its fixed amount once, on the first capture
+// that brings its accumulated captured amount up to that amount. Refunds are
+// shown separately in detail; this is a gross paid-invoice total.
+export const invoiceReportCTE=`WITH records AS (
+ SELECT payload,created_at FROM d4u_content_record WHERE key LIKE 'invoice:%' AND deleted_at IS NULL
+), capture_events AS (
+ SELECT p.payment_collection_id,c.id,c.created_at AS paid_at,c.amount FROM capture c JOIN payment p ON p.id=c.payment_id
+ WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
+ UNION ALL
+ SELECT p.payment_collection_id,p.id,p.captured_at,p.amount FROM payment p
+ WHERE p.deleted_at IS NULL AND p.captured_at IS NOT NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
+ AND NOT EXISTS(SELECT 1 FROM capture c WHERE c.payment_id=p.id AND c.deleted_at IS NULL)
+), cumulative AS (
+ SELECT *,sum(amount) OVER(PARTITION BY payment_collection_id ORDER BY paid_at,id ROWS UNBOUNDED PRECEDING) AS running_amount FROM capture_events
+), invoice_report AS (
+ SELECT r.*,p.paid_at FROM records r LEFT JOIN LATERAL (
+  SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
+ ) p ON true
+)`
+export async function listInvoiceReport(scope:any,query:any){
+ const date=invoiceReportDate(query.date),limit=Math.min(100,Math.max(1,Math.trunc(Number(query.limit)||20))),offset=Math.max(0,Math.trunc(Number(query.offset)||0)),search=String(query.search||'').replace(/^#/,''),paidOnly=query.paid_only==='true'
+ const params=[search,paidOnly,date,INVOICE_TIMEZONE]
+ const where=`($1='' OR payload->>'order_id'=$1 OR payload->>'display_id'=$1) AND (NOT $2::boolean OR (paid_at AT TIME ZONE $4)::date=$3::date)`
+ const [page,totals]=await Promise.all([
+  db().query(invoiceReportCTE+` SELECT payload,paid_at FROM invoice_report WHERE ${where} ORDER BY created_at DESC,payload->>'display_id' DESC LIMIT $5 OFFSET $6`,[...params,limit,offset]),
+  db().query(invoiceReportCTE+` SELECT (SELECT count(*) FROM invoice_report WHERE ${where}) AS count,
+   count(*) FILTER(WHERE (paid_at AT TIME ZONE $4)::date=$3::date) AS paid_count,
+   COALESCE(sum((payload->>'amount')::numeric) FILTER(WHERE (paid_at AT TIME ZONE $4)::date=$3::date),0) AS total FROM invoice_report`,params)
+ ])
+ const invoices=await Promise.all(page.rows.map(async r=>({...invoiceView(r.payload,await invoiceOrder(scope,r.payload),true),paid_at:r.paid_at})))
+ return {invoices,count:Number(totals.rows[0].count),limit,offset,summary:{date,time_zone:INVOICE_TIMEZONE,currency_code:'usd',paid_count:Number(totals.rows[0].paid_count),total:Number(totals.rows[0].total)}}
+}
+const pick=(value:any,keys:string[])=>Object.fromEntries(keys.filter(k=>value?.[k]!==undefined&&value?.[k]!==null).map(k=>[k,value[k]]))
+const address=(a:any)=>a?pick(a,['first_name','last_name','company','address_1','address_2','city','province','postal_code','country_code','phone']):null
+const safeText=(value:any)=>typeof value==='string'?value.slice(0,500).replace(/(?:\d[ -]?){13,19}/g,'[redacted]'):typeof value==='number'?value:null
+export function paymentDetails(payment:any,receipt:any=null){
+ const data=payment.data||{},binding=data.binding||{}
+ return {...pick(payment,['id','provider_id','amount','currency_code','status','created_at','authorized_at','captured_at','canceled_at','deleted_at','payment_session_id']),
+  transaction_id:data.capture_id||data.ocean_payment_id||receipt?.payment_id||null,
+  provider_order_id:payment.provider_id==='pp_paypal_paypal'?binding.order_id:null,
+  refund_id:data.last_refund_id||null,
+  receipt:receipt?{...pick(receipt,['payment_id','order_number','order_currency','order_amount','payment_status','payment_authType']),details:safeText(receipt.payment_details),risk:safeText(receipt.payment_risk),card_last_four:String(receipt.card_number||'').replace(/\D/g,'').slice(-4)||null}:null}
+}
+export async function invoiceHistory(number:string,before?:unknown){
+ if(before!==undefined&&!/^\d+$/.test(String(before)))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Invalid history cursor.')
+ const {rows}=await db().query(`SELECT a.*,COALESCE(a.actor_name_snapshot,d4u_invoice_actor_name(a.actor)) AS actor_name FROM d4u_invoice_audit a
+ WHERE a.invoice_number=$1 AND a.operation<>'BASELINE' AND ($2::bigint IS NULL OR (a.occurred_at,a.id)<(SELECT occurred_at,id FROM d4u_invoice_audit WHERE id=$2::bigint AND invoice_number=$1)) ORDER BY a.occurred_at DESC,a.id DESC LIMIT 51`,[number,before||null])
+ return {events:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null}
+}
+export async function invoiceStaffDetail(scope:any,number:string){
+ const record=await invoiceRecord(number),order=await invoiceOrder(scope,record)
+ const [sessions,payments,receipts,refunds,notifications,history,paid,captures]=await Promise.all([
+  db().query('SELECT * FROM payment_session WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
+  db().query('SELECT * FROM payment WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
+  db().query(`SELECT r.payload FROM d4u_content_record r JOIN payment_session s ON r.key='ocean-receipt:'||s.id WHERE s.payment_collection_id=$1 AND r.deleted_at IS NULL`,[record.payment_collection_id]),
+  db().query('SELECT r.id,r.amount,r.created_at,r.note,r.payment_id FROM refund r JOIN payment p ON p.id=r.payment_id WHERE p.payment_collection_id=$1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC',[record.payment_collection_id]),
+  db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[record.order_id]),
+  invoiceHistory(number),db().query(invoiceReportCTE+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
+  db().query('SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL ORDER BY c.created_at',[record.payment_collection_id])
+ ])
+ const receiptMap=new Map(receipts.rows.map(r=>[r.payload.order_number,r.payload]))
+ const creator=await db().query(`SELECT d4u_invoice_actor_name($1) AS first_name`,[record.created_by])
+ return {invoice:{...invoiceView(record,order,true),shipping_address:address(order.shipping_address),billing_address:address(order.billing_address),paid_at:paid.rows[0]?.paid_at||null,creator_name:creator.rows[0]?.first_name||record.created_by,order_status:order.status},
+  payments:payments.rows.map(p=>({...paymentDetails(p,receiptMap.get(p.payment_session_id||p.data?.binding?.session_id)),captures:captures.rows.filter(c=>c.payment_id===p.id)})),
+  attempts:sessions.rows.map(p=>paymentDetails(p,receiptMap.get(p.id))),
+  captured_amount:(order.payment_collections||[]).reduce((n:number,p:any)=>n+Number(p.captured_amount||0),0),
+  refunded_amount:refunds.rows.reduce((n:number,r:any)=>n+Number(r.amount),0),refunds:refunds.rows,notifications:notifications.rows,history,time_zone:INVOICE_TIMEZONE}
+}

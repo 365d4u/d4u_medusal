@@ -1,0 +1,106 @@
+import {randomUUID} from 'node:crypto'
+import {MedusaError} from '@medusajs/framework/utils'
+import {database} from '../modules/payment-shared/security'
+import {publicMediaLocation} from './media-storage'
+import {paymentConnections,connectionAvailability} from './payment-connections'
+export const managementDb=()=>database(process.env.DATABASE_URL!)
+export const bad=(message:string)=>new MedusaError(MedusaError.Types.INVALID_DATA,message)
+export async function contentRecord(key:string,client:any=managementDb()){
+ return (await client.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])).rows[0]?.payload
+}
+export async function managementAudit(client:any,actor:string,subject:string,before:any,after:any){
+ const name=(await client.query('SELECT d4u_invoice_actor_name($1) AS name',[actor])).rows[0]?.name||actor
+ await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())`,['audit_'+randomUUID(),'admin-event:'+randomUUID(),JSON.stringify({actor,actor_name:name,subject,before,after,at:new Date().toISOString()})])
+}
+export async function editContent(key:string,actor:string,edit:(value:any,client:any)=>any){
+ const client=await managementDb().connect()
+ try{
+  await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[key])
+  const before=await contentRecord(key,client),after=await edit(before,client)
+  await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now()`,['content_'+randomUUID(),key,JSON.stringify(after)])
+  await managementAudit(client,actor,key,before,after);await client.query('COMMIT');return after
+ }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+}
+export const PAYMENT_METHODS=[{id:'pp_oceanpayment-applepay_oceanpayment',label:'ApplePay Payment'},{id:'pp_oceanpayment_oceanpayment',label:'Debit or Credit Card Payment'},{id:'pp_paypal_paypal',label:'PayPal'}]
+export async function paymentSettings(url?:string){
+ const saved=await contentRecord('settings:payments',url?database(url):undefined)
+ return saved||{revision:0,methods:PAYMENT_METHODS.map(p=>({...p,enabled:true})),ocean:{enabled:process.env.OCEAN_LIMIT_ENABLED!=='false',threshold:Number(process.env.OCEAN_ORDER_LIMIT||1000),currency:'usd'}}
+}
+export async function checkoutPaymentSettings(url?:string){
+ const [settings,connections]=await Promise.all([paymentSettings(url),paymentConnections(url)])
+ const available=connectionAvailability(connections)
+ return {...settings,methods:settings.methods.map((method:any)=>({...method,enabled:method.enabled&&available[method.id]===true})),ocean_sandbox:connections.ocean.environment!=='production',applepay_enabled:connections.applepay.enabled}
+}
+export function validatePaymentSettings(input:any){
+ if(!Array.isArray(input.methods)||input.methods.length!==3||new Set(input.methods.map((m:any)=>m.id)).size!==3)throw bad('Include each payment method once.')
+ const methods=input.methods.map((m:any)=>{if(!PAYMENT_METHODS.some(p=>p.id===m.id)||typeof m.enabled!=='boolean'||!String(m.label||'').trim()||String(m.label).length>80)throw bad('Invalid payment method.');return {id:m.id,label:String(m.label).trim(),enabled:m.enabled}})
+ if(!methods.some((m:any)=>m.enabled))throw bad('Keep at least one payment method enabled.')
+ const threshold=Number(input.ocean?.threshold)
+ if(!Number.isFinite(threshold)||threshold<=0||threshold>1000000||typeof input.ocean?.enabled!=='boolean')throw bad('Enter a valid Oceanpayment limit.')
+ return {methods,ocean:{enabled:input.ocean.enabled,threshold,currency:'usd'}}
+}
+export async function assertMethodEnabled(provider:string,url?:string){
+ const settings=await paymentSettings(url)
+ if(!settings.methods.some((m:any)=>m.id===provider&&m.enabled))throw bad('This payment method is no longer available. Please choose another method.')
+ return settings
+}
+export const WEBSITE_CONTENT=['homepage_settings','waterfall_ads','category_tree_all','all_tags','live_sale_products']
+export function validateWebsiteContent(value:any){
+ if(!value||typeof value!=='object'||JSON.stringify(value).length>300000)throw bad('Invalid website content.')
+ function walk(v:any){if(typeof v==='string'&&(/<\s*(script|iframe|object|embed)\b|\bon\w+\s*=|javascript\s*:|data\s*:\s*text\/html/i.test(v)))throw bad('Active scripts are not allowed in website settings.');if(v&&typeof v==='object')for(const x of Object.values(v))walk(x)}walk(value);return value
+}
+
+const legacyMediaOrigin = 'https://img.365d4u.com'
+
+export function validAdminMediaUrl(value: unknown, env: NodeJS.ProcessEnv = process.env): value is string {
+ if (typeof value !== 'string' || /[\\\x00-\x1f\x7f]/.test(value) || value.trim() !== value) return false
+ try {
+  const url = new URL(value)
+  if (value.startsWith(legacyMediaOrigin + '/') && url.origin === legacyMediaOrigin) {
+   return url.pathname.length > 1 && !url.pathname.startsWith('//')
+  }
+  // Files already uploaded to this environment's R2 remain editable during a COS rollback.
+  const {fileUrl, prefix} = publicMediaLocation({...env, MEDUSA_MEDIA_PROVIDER: 'r2'})
+  const base = fileUrl + '/' + prefix
+  if (url.origin !== fileUrl || !value.startsWith(base) || /[?#]/.test(value)) return false
+  return value.slice(base.length).split('/').every(segment => {
+   const name = decodeURIComponent(segment)
+   return name !== '' && name !== '.' && name !== '..' && !/[/\\\x00-\x1f\x7f]|%[a-f\d]{2}/i.test(name)
+  })
+ } catch {
+  return false
+ }
+}
+export async function publicReviews(kind:'reviews'|'product-reviews'='reviews'){const data=await contentRecord(kind);return (data?.reviews||[]).filter((r:any)=>!r.status||r.status==='approved').map(({reviewer_email,email,ip_address,...r}:any)=>r)}
+export async function reviewOptions(product=false){return await contentRecord('settings:'+(product?'product-reviews':'reviews'))||{revision:0,require_approval:false,blocked_words:product?[]:['fake','scam','scammer','fraud','spam']}}
+export function validateReviewOptions(input:any,product=false){
+ if(typeof input.require_approval!=='boolean'||!Array.isArray(input.blocked_words)||input.blocked_words.length>200||input.blocked_words.some((w:any)=>typeof w!=='string'||w.length>100))throw bad('Invalid review moderation settings.')
+ return {require_approval:input.require_approval,blocked_words:product?[]:[...new Set(input.blocked_words.map((w:string)=>w.trim().toLowerCase()).filter(Boolean))]}
+}
+export function validateCommentThreads(reviews:any[]){
+ const records=new Map(reviews.map(r=>[String(r.id),r]))
+ for(const review of reviews){
+  const visited=new Set([String(review.id)]);let current=review
+  while(current.parent_id){
+   const parent=records.get(String(current.parent_id))
+   if(!parent||String(parent.product_id)!==String(review.product_id))throw bad('Replies must belong to an existing comment on the same product.')
+   if(visited.has(String(parent.id)))throw bad('A comment cannot reply to itself or one of its replies.')
+   visited.add(String(parent.id));current=parent
+  }
+ }
+}
+export function reviewImport(body:any,product:boolean){
+ const kind=product?'product-comments':'store-reviews'
+ if(body.kind&&body.kind!==kind)throw bad('This file belongs to the other review type. Use its separate management page.')
+ if(!Array.isArray(body.reviews)||body.reviews.length>5000)throw bad('Import up to 5,000 entries at a time.')
+ if(body.reviews.some((r:any)=>r.review_kind&&r.review_kind!==kind))throw bad('Store reviews and product comments cannot be mixed.')
+ return body.reviews
+}
+export function validateReview(input:any,product=false,priorMedia: readonly {type?:unknown;url?:unknown}[] = []){
+ const reviewer_name=String(input.reviewer_name||'').trim(),content=String(input.content||'').trim(),rating=product?null:Number(input.rating),status=input.status||'approved'
+ if(!reviewer_name||reviewer_name.length>100||content.length<1||content.length>5000||!product&&(!Number.isInteger(rating)||rating!<1||rating!>5)||!['approved','pending','spam','trash'].includes(status))throw bad('Invalid review name, text, rating or status.')
+ const media=input.media||[]
+ if(!Array.isArray(media)||media.length>(product?20:10)||media.some((m:any)=>!m||!['image','video'].includes(m.type)||typeof m.url!=='string'||
+   !(validAdminMediaUrl(m.url)||(/^https?:\/\//.test(m.url)&&priorMedia.some(prior=>prior?.type===m.type&&prior.url===m.url)))))throw bad('Upload review media to the store media library.')
+ return {reviewer_name,content,rating,status,review_kind:product?'product-comments':'store-reviews',parent_id:product?String(input.parent_id||''):'',title:String(input.title||'').slice(0,200),product_id:product?String(input.product_id||''):'',review_date:input.review_date&&Number.isFinite(Date.parse(input.review_date))?new Date(input.review_date).toISOString():new Date().toISOString(),media:media.map((m:any)=>({type:m.type,url:m.url})),helpful_count:product?0:Math.max(0,Math.trunc(Number(input.helpful_count)||0))}
+}

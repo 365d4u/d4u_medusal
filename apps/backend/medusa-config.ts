@@ -1,0 +1,60 @@
+import { loadEnv, defineConfig } from '@medusajs/framework/utils'
+import { staffAdminPlugin } from './src/lib/staff-admin-vite'
+import { adminWorkspacePlugin } from './src/lib/admin-workspace-vite'
+import { mediaFileProvider } from './src/lib/media-storage'
+import { registerWooLogRedaction } from './src/lib/woocommerce-logging'
+
+loadEnv(process.env.NODE_ENV || 'development', process.cwd())
+registerWooLogRedaction()
+
+const providers: any[] = []
+providers.push({
+  resolve: "./src/modules/paypal", id: "paypal", options: {
+    client_id: process.env.PAYPAL_CLIENT_ID, client_secret: process.env.PAYPAL_CLIENT_SECRET,
+    webhook_id: process.env.PAYPAL_WEBHOOK_ID, environment: process.env.PAYPAL_ENVIRONMENT || "sandbox",
+    storefront_url: process.env.STOREFRONT_URL, database_url: process.env.DATABASE_URL, session_secret: process.env.COOKIE_SECRET,
+    runtime_config: true,
+  },
+})
+providers.push({
+  resolve: "./src/modules/oceanpayment", id: "oceanpayment", options: {
+    account: process.env.OCEAN_ACCOUNT, terminal: process.env.OCEAN_TERMINAL, secure_code: process.env.OCEAN_SECURE_CODE,
+    public_key: process.env.OCEAN_PUBLIC_KEY,
+    applepay_terminal: process.env.OCEAN_APPLEPAY_TERMINAL, applepay_secure_code: process.env.OCEAN_APPLEPAY_SECURE_CODE,
+    environment: process.env.OCEAN_ENVIRONMENT || "sandbox", storefront_url: process.env.STOREFRONT_URL,
+    backend_url: process.env.PUBLIC_BACKEND_URL, database_url: process.env.DATABASE_URL, session_secret: process.env.COOKIE_SECRET,
+    runtime_config: true,
+  },
+})
+
+module.exports = defineConfig({
+  admin: { vite: config=>({...config,plugins:[...(config.plugins||[]),staffAdminPlugin(),adminWorkspacePlugin()]}) },
+  projectConfig: {
+    databaseUrl: process.env.DATABASE_URL,
+    redisUrl: process.env.REDIS_URL,
+    http: {
+      storeCors: process.env.STORE_CORS!,
+      adminCors: process.env.ADMIN_CORS!,
+      authCors: process.env.AUTH_CORS!,
+      jwtSecret: process.env.JWT_SECRET!,
+      cookieSecret: process.env.COOKIE_SECRET!,
+      authMethodsPerActor: { user: ['emailpass','feishu'], customer: ['customer-emailpass','wordpress'], invoice_staff: ['feishu'] },
+    }
+  },
+  modules: [
+    { resolve: '@medusajs/medusa/file', options: { providers: [mediaFileProvider()] } },
+    { resolve: "./src/modules/legacy-content" },
+    { resolve: "@medusajs/medusa/auth", options: { providers: [
+      { resolve: "@medusajs/medusa/auth-emailpass", id: "emailpass" },
+      { resolve: "./src/modules/customer-emailpass", id: "customer-emailpass" },
+      { resolve: "./src/modules/wordpress-auth", id: "wordpress" },
+      ...(process.env.FEISHU_ENABLED === 'true' ? [{ resolve: './src/modules/feishu-auth', id: 'feishu' }] : []),
+    ] } },
+    { resolve: "@medusajs/medusa/payment", options: { providers } },
+    ...(process.env.REDIS_URL ? [
+      { resolve: "@medusajs/medusa/event-bus-redis", options: { redisUrl: process.env.REDIS_URL, queueName: "d4u-medusa-events" } },
+      { resolve: "@medusajs/medusa/workflow-engine-redis", options: { redis: { redisUrl: process.env.REDIS_URL, queueName: "d4u-medusa-workflows", jobQueueName: "d4u-medusa-jobs" } } },
+      { resolve: "@medusajs/medusa/locking", options: { providers: [{ resolve: "@medusajs/medusa/locking-redis", id: "redis", is_default: true, options: { redisUrl: process.env.REDIS_URL, namespace: "d4u-medusa-lock:" } }] } },
+    ] : []),
+  ],
+})

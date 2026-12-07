@@ -1,0 +1,65 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {allowsStaffRequest,currentFeishuPermissions,requireStaffAccess,StaffGrant,isFeishuAdministrator,defaultFeishuGrant,currentStaffGrant} from '../src/lib/staff-access'
+import {database} from '../src/modules/payment-shared/security'
+import {CustomerEmailPass} from '../src/modules/customer-emailpass'
+
+const viewer:StaffGrant={enabled:true,super_admin:false,pages:['invoices'],create_invoices:false,manage_payment_limit:false}
+test('Page access fails closed and view permissions never imply write or account management',()=>{
+ assert.equal(allowsStaffRequest(null,'GET','/admin/invoices'),false)
+ assert.equal(allowsStaffRequest(viewer,'GET','/admin/invoices?limit=20'),true)
+ for(const path of ['/admin/customers','/admin/users','/admin/staff-access','/admin/invoices-export','/admin/api-keys'])assert.equal(allowsStaffRequest(viewer,'GET',path),false)
+ for(const path of ['/admin/invoices','/admin/invoices/200005/payment-policy','/admin/users/me','/admin/staff-access'])assert.equal(allowsStaffRequest(viewer,'POST',path),false)
+ assert.equal(allowsStaffRequest({...viewer,create_invoices:true},'POST','/admin/invoices'),true)
+ assert.equal(allowsStaffRequest({...viewer,manage_payment_limit:true},'POST','/admin/invoices/200005/payment-policy'),true)
+ assert.equal(allowsStaffRequest({...viewer,enabled:false,super_admin:true},'GET','/admin/users'),false)
+ assert.equal(allowsStaffRequest({...viewer,super_admin:true},'POST','/admin/staff-access'),true)
+ assert.equal(allowsStaffRequest({...viewer,pages:['products']},'GET','/admin/collections'),true)
+ assert.equal(allowsStaffRequest(viewer,'GET','/admin/collections'),false)
+})
+test('Customer email credentials use an independent provider namespace',()=>{
+ assert.equal(CustomerEmailPass.identifier,'customer-emailpass')
+ const provider=new CustomerEmailPass({logger:{} as any},{})
+ assert.equal(provider.provider,'customer-emailpass')
+})
+test('Current account assignments revoke existing tokens and reject customer actors',async t=>{
+ const original={...process.env};Object.assign(process.env,{STAFF_ACCESS_ENABLED:'true',DATABASE_URL:'postgres://staff-access-fixture'})
+ let grant:any=viewer
+ t.mock.method(database(process.env.DATABASE_URL!),'query',async()=>({rows:[{payload:grant}]}))
+ try{
+  let next=0;const req={auth_context:{actor_type:'user',actor_id:'user_test'},method:'GET',originalUrl:'/admin/invoices'}
+  await requireStaffAccess(req,{},()=>next++);assert.equal(next,1)
+  grant={...viewer,enabled:false};await assert.rejects(requireStaffAccess(req,{},()=>next++))
+  await assert.rejects(requireStaffAccess({...req,auth_context:{actor_type:'customer',actor_id:'cus_test'}},{},()=>next++))
+  assert.equal(next,1)
+ }finally{for(const k of Object.keys(process.env))if(!(k in original))delete process.env[k];Object.assign(process.env,original)}
+})
+test('Feishu login resolves only explicitly allocated accounts and observes revocations',async t=>{
+ const original={...process.env};Object.assign(process.env,{FEISHU_ENABLED:'true',FEISHU_TENANT_KEY:'test-tenant',FEISHU_INVOICE_ACCESS:'app',FEISHU_ADMIN_BINDINGS:'{}',STAFF_ACCESS_ENABLED:'true',DATABASE_URL:'postgres://staff-feishu-fixture'})
+ let binding:any=null,grant:any=null
+ t.mock.method(database(process.env.DATABASE_URL!),'query',async(sql:string)=>({rows:sql.includes('FROM "user"')?(grant?[{payload:grant}]:[]):binding?[{payload:binding}]:[]}))
+ const user={tenant_key:'test-tenant',open_id:'ou_example'}
+ try{
+  assert.equal((await currentFeishuPermissions(user)).admin_id,null)
+  binding={enabled:true,user_id:'user_allocated'};grant={...viewer};assert.equal((await currentFeishuPermissions(user)).admin_id,'user_allocated')
+  grant.enabled=false;assert.equal((await currentFeishuPermissions(user)).admin_id,null)
+  grant.enabled=true;binding.enabled=false;assert.equal((await currentFeishuPermissions(user)).admin_id,null)
+ }finally{for(const k of Object.keys(process.env))if(!(k in original))delete process.env[k];Object.assign(process.env,original)}
+})
+test('Automatic staff access never grants administrator status based on a name or saved manual grant',async t=>{
+ const original={...process.env};Object.assign(process.env,{FEISHU_DEFAULT_ROLE:'invoice',FEISHU_TENANT_KEY:'tenant',FEISHU_ADMIN_IDENTITIES:'["open:ou_authorized","user:employee_verified"]',DATABASE_URL:'postgres://auto-staff-fixture'})
+ let saved:any={enabled:true,super_admin:true,pages:['customers']},users:any[]=[]
+ t.mock.method(database(process.env.DATABASE_URL!),'query',async(sql:string)=>sql.includes('FROM "user"')?{rows:[{id:'user_test',payload:saved}]}:{rows:users.map(feishu=>({feishu}))})
+ try{
+  const ordinary={tenant_key:'tenant',open_id:'ou_ordinary',name:'张胜超'}
+  assert.equal(isFeishuAdministrator(ordinary),false)
+  assert.equal(isFeishuAdministrator({...ordinary,name:'ada'}),false)
+  assert.equal(isFeishuAdministrator({...ordinary,open_id:'ou_authorized'}),true)
+  assert.equal(isFeishuAdministrator({...ordinary,user_id:'employee_verified'}),true)
+  assert.equal(isFeishuAdministrator({...ordinary,tenant_key:'external',open_id:'ou_authorized'}),false)
+  assert.deepEqual(await currentStaffGrant('user_test'),defaultFeishuGrant())
+  users=[ordinary];assert.equal((await currentStaffGrant('user_test'))?.super_admin,false)
+  users=[{...ordinary,open_id:'ou_authorized'}];assert.equal((await currentStaffGrant('user_test'))?.super_admin,true)
+  saved={enabled:false,super_admin:true};assert.equal((await currentStaffGrant('user_test'))?.enabled,false)
+ }finally{for(const k of Object.keys(process.env))if(!(k in original))delete process.env[k];Object.assign(process.env,original)}
+})

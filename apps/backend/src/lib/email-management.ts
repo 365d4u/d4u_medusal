@@ -1,0 +1,39 @@
+import {bad,contentRecord,managementDb} from './store-management'
+import {invoiceEmailTemplate} from './invoice-email-template'
+export const EMAIL_DEFAULTS:any={
+ invoice:{name:'Invoice / payment link',enabled:true,subject:'Invoice #{{ORDER_ID}}',html:invoiceEmailTemplate,trigger:'Explicit invoice Email field; unpaid invoice only',recipient:'Invoice Email'},
+ invoice_copy:{name:'Invoice sent - internal copy',enabled:true,subject:'We sent your invoice #{{ORDER_ID}}',html:'<p>Invoice #{{ORDER_ID}} was sent to {{EMAIL}} for {{AMOUNT}}.</p>{{CONTENT}}',trigger:'After customer invoice email is accepted',recipient:'Existing environment-specific invoice copy address'},
+ paid_notification:{name:'Internal payment success',enabled:true,subject:'Order Pay Success#{{ORDER_ID}}',html:'{{CONTENT}}',trigger:'Verified full capture; existing paid-notification outbox',recipient:'Existing environment-specific payment notification address'},
+ customer_processing_order:{name:'Payment received - customer',enabled:true,subject:'Your 365D4U order has been received!',html:'{{CONTENT}}',trigger:'Verified full payment after customer email activation; excludes manual Paypal Direct',recipient:'Payer email saved at checkout'},
+ new_order:{name:'New order',enabled:false,subject:'[365D4U]: New order #{{ORDER_ID}}',html:'<h2>New order #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
+ failed_order:{name:'Failed order - administrator',enabled:false,subject:'[365D4U]: Order #{{ORDER_ID}} has failed',html:'<h2>Order failed: #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
+ customer_failed_order:{name:'Failed order - customer',enabled:false,subject:'Your order at 365D4U was unsuccessful',html:'<h2>Sorry, your order was unsuccessful</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'},
+ cancelled_order:{name:'Cancelled order',enabled:false,subject:'[365D4U]: Order #{{ORDER_ID}} cancelled',html:'<h2>Order cancelled</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
+ customer_on_hold_order:{name:'On-hold order',enabled:false,subject:'Your 365D4U order #{{ORDER_ID}} is on hold',html:'<h2>Order on hold</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'},
+ customer_completed_order:{name:'Completed order',enabled:false,subject:'Your 365D4U order is now complete',html:'<h2>Order complete</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'},
+ customer_refunded_order:{name:'Refunded order',enabled:false,subject:'Your 365D4U order #{{ORDER_ID}} has been refunded',html:'<h2>Refund</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'}
+}
+export async function emailTemplates(){const saved=await contentRecord('settings:email-templates');return {revision:saved?.revision||0,templates:Object.entries(EMAIL_DEFAULTS).map(([id,value]:any)=>({id,...value,...saved?.templates?.find((t:any)=>t.id===id),enabled:value.enabled}))}}
+export function validateTemplates(input:any){
+ if(!Array.isArray(input.templates)||input.templates.length!==Object.keys(EMAIL_DEFAULTS).length||new Set(input.templates.map((t:any)=>t.id)).size!==input.templates.length)throw bad('Include every email template once.')
+ return input.templates.map((t:any)=>{
+  const base=EMAIL_DEFAULTS[t.id];if(!base)throw bad('Unknown template.')
+  if(t.enabled!==base.enabled)throw bad('The original email enable/disable rules must remain unchanged.')
+  if(typeof t.subject!=='string'||!t.subject.trim()||t.subject.length>200||/[\r\n]/.test(t.subject)||typeof t.html!=='string'||t.html.length>100000||/<\s*(script|iframe|object|embed|form)\b|\bon\w+\s*=|javascript\s*:/i.test(t.html))throw bad('Invalid email subject or HTML.')
+  const tokens=(t.subject+t.html).matchAll(/\{\{([^}]+)\}\}/g);for(const token of tokens)if(!['ORDER_ID','PAY_URL','PRICE','PRODUCT','NOTE','SITE_URL','EMAIL','AMOUNT','CONTENT'].includes(token[1]))throw bad('Unknown placeholder: '+token[1])
+  return {id:t.id,enabled:base.enabled,subject:t.subject,html:t.html}
+ })
+}
+export const mailEscape=(v:any)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
+export function renderMailTemplate(template:any,values:any,content=''){
+ const replace=(s:string,html:boolean)=>s.replace(/\{\{([A-Z_]+)\}\}/g,(_:string,k:string)=>k==='CONTENT'?(html?content:''):html?mailEscape(values[k]):String(values[k]??''))
+ return {subject:replace(template.subject,false),html:replace(template.html,true)}
+}
+export async function customizedMail(id:string,values:any,fallback:any){const saved=await contentRecord('settings:email-templates'),t=saved?.templates?.find((t:any)=>t.id===id);return t?{...fallback,...renderMailTemplate(t,values,fallback.html)}:fallback}
+export async function listEmailLog(query:any){
+ const limit=Math.min(100,Math.max(1,Number(query.limit)||25)),offset=Math.max(0,Number(query.offset)||0),q=String(query.q||'').slice(0,200),state=String(query.state||'')
+ const cte=`WITH emails AS(SELECT id,key,created_at,updated_at,CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice' WHEN payload->>'channel'='customer_email' THEN 'Payment received - customer' ELSE 'Payment success - internal' END AS type,COALESCE(payload->>'recipient',payload->>'email') AS recipient,COALESCE(payload->>'invoice_number',payload->>'order_no') AS order_number,payload->>'order_id' AS order_id,payload->>'channel' AS channel,payload->>'state' AS state,payload->>'attempts' AS attempts,payload->>'sent_at' AS sent_at,payload->>'last_error' AS last_error,payload->>'message_id' AS message_id,(COALESCE(payload->'mail',payload->'email_body') - 'attachments') AS mail FROM d4u_content_record WHERE deleted_at IS NULL AND (key LIKE 'invoice-mail:%' OR key LIKE 'paid-notification:%' AND payload->>'channel' IN ('email','customer_email')))`
+ const where=`($1='' OR recipient ILIKE '%'||$1||'%' OR order_number=$1 OR mail->>'subject' ILIKE '%'||$1||'%') AND ($2='' OR state=$2)`
+ const [rows,count]=await Promise.all([managementDb().query(cte+` SELECT * FROM emails WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`,[q,state,limit,offset]),managementDb().query(cte+` SELECT count(*) FROM emails WHERE ${where}`,[q,state])])
+ return {emails:rows.rows,count:Number(count.rows[0].count),limit,offset}
+}

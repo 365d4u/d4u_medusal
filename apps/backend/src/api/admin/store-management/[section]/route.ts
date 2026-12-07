@@ -1,0 +1,98 @@
+import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
+import {Modules} from '@medusajs/framework/utils'
+import {randomUUID,createHash} from 'node:crypto'
+import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
+import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,validAdminMediaUrl,WEBSITE_CONTENT} from '../../../../lib/store-management'
+const actor=(req:any)=>req.auth_context.actor_id
+export async function GET(req:MedusaRequest,res:MedusaResponse){
+ const section=req.params.section
+ res.setHeader('Cache-Control','private, no-store')
+ if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
+ if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:process.env.STAFF_ACCESS_ENABLED!=='true'||(req as any).staff_grant?.super_admin===true,webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
+ if(section==='website'){
+  const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{const value=await contentRecord(key)||{};return {key,value,version:createHash('sha256').update(JSON.stringify(value)).digest('hex')}}))
+  return res.json({records})
+ }
+ if(['reviews','product-reviews'].includes(section)){
+  if(req.query.settings==='true')return res.json({settings:await reviewOptions(section==='product-reviews')})
+  const data=await contentRecord(section)||{reviews:[]},status=String(req.query.status||''),q=String(req.query.q||'').toLowerCase(),product=String(req.query.product_id||'')
+  let reviews=data.reviews.filter((r:any)=>(!status||(r.status||'approved')===status)&&(!q||[r.id,r.reviewer_name,r.content,r.title].join(' ').toLowerCase().includes(q))&&(!product||String(r.product_id)===product))
+  reviews.sort((a:any,b:any)=>String(b.review_date).localeCompare(String(a.review_date)))
+  const limit=Math.min(100,Math.max(1,Number(req.query.limit)||25)),offset=Math.max(0,Number(req.query.offset)||0),count=reviews.length
+  const page=req.query.export==='true'?reviews:reviews.slice(offset,offset+limit)
+  const privateRows=await managementDb().query(`SELECT payload FROM d4u_content_record WHERE key=ANY($1::text[]) AND deleted_at IS NULL`,[page.map((r:any)=>'review-private:'+section+':'+r.id)])
+  const emails=new Map(privateRows.rows.map(r=>[String(r.payload.review_id),r.payload.email]))
+  const kind=section==='product-reviews'?'product-comments':'store-reviews'
+  return res.json({kind,reviews:page.map((r:any)=>({...r,review_kind:kind,status:r.status||'approved',email:emails.get(String(r.id))||''})),count,revision:data.revision||0,limit,offset})
+ }
+ if(section==='product-attributes'){
+  const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})
+  return res.json({product:p,attributes:p.metadata?.legacy||{}})
+ }
+ return res.status(404).json({message:'Page not found'})
+}
+export async function POST(req:MedusaRequest,res:MedusaResponse){
+ const section=req.params.section,body=req.body as any
+ if(section==='payment-connections'){
+  res.setHeader('Cache-Control','private, no-store')
+  return res.json({connections:await savePaymentConnections(body,actor(req))})
+ }
+ if(section==='payments'){
+  const settings=validatePaymentSettings(body)
+  return res.json({settings:await editContent('settings:payments',actor(req),old=>{if(Number(body.revision)!==Number(old?.revision||0))throw bad('Settings changed. Refresh before saving.');return {...settings,revision:Number(old?.revision||0)+1}})})
+ }
+ if(section==='website'){
+  if(!WEBSITE_CONTENT.includes(body.key))throw bad('Unsupported website section.')
+  const value=validateWebsiteContent(body.value)
+  // Revision is kept with the document for an atomic compare-and-save.
+  const result=await editContent(body.key,actor(req),old=>{if(body.revision!==createHash('sha256').update(JSON.stringify(old||{})).digest('hex'))throw bad('This section changed. Reload it first.');return value})
+  return res.json({value:result})
+ }
+ if(['reviews','product-reviews'].includes(section)){
+  if(body.action==='settings'){
+   const settings=validateReviewOptions(body.settings,section==='product-reviews')
+   return res.json({settings:await editContent('settings:'+section,actor(req),old=>{if(Number(body.settings.revision)!==Number(old?.revision||0))throw bad('Settings changed. Reload first.');return {...settings,revision:Number(old?.revision||0)+1}})})
+  }
+  const input=body.action==='import'?reviewImport(body,section==='product-reviews'):[body.review]
+  if(input.some((r:any)=>!r||typeof r!=='object'))throw bad('Invalid review.')
+  if(section==='product-reviews'&&input.some((r:any)=>!r?.product_id))throw bad('Product reviews require a product ID.');
+  const prior=await contentRecord(section)
+  const priorById=new Map<string,any>((Array.isArray(prior?.reviews)?prior.reviews:[]).map((r:any)=>[String(r.id),r]))
+  const validated=input.map((r:any)=>{
+   const id=String(r.id||randomUUID()), previous=priorById.get(id)?.media
+   return {...validateReview(r,section==='product-reviews',Array.isArray(previous)?previous:[]),id}
+  })
+  const emails=input.map((r:any)=>r.email===undefined?undefined:String(r.email).trim().toLowerCase())
+  if(emails.some((email:any)=>email!==undefined&&email!==''&&(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))))throw bad('Invalid reviewer email.')
+  if(section==='product-reviews'){
+   const ids=[...new Set(validated.map(r=>r.product_id))],rows=await managementDb().query(`SELECT id,metadata FROM product WHERE deleted_at IS NULL AND (id=ANY($1::text[]) OR metadata->>'legacy_id'=ANY($1::text[]) OR metadata->'legacy'->>'id'=ANY($1::text[]))`,[ids])
+   const mapping=new Map<string,string>();for(const p of rows.rows)for(const id of [p.id,p.metadata?.legacy_id,p.metadata?.legacy?.id].filter(Boolean))mapping.set(String(id),String(p.metadata?.legacy?.id||p.id))
+   for(const r of validated){const canonical=mapping.get(r.product_id);if(canonical)r.product_id=canonical;else if(!prior?.reviews?.some((p:any)=>p.id===r.id&&p.product_id===r.product_id))throw bad('Product not found. Choose an existing product.')}
+  }
+  if(new Set(validated.map(r=>r.id)).size!==validated.length)throw bad('Duplicate review IDs in import.')
+  const result=await editContent(section,actor(req),async(old,client)=>{
+   if(Number(body.revision)!==Number(old?.revision||0))throw bad('Reviews changed. Refresh before saving.')
+   const reviews=[...(old?.reviews||[])]
+   for(const r of validated){const i=reviews.findIndex(x=>String(x.id)===r.id);if(i<0)reviews.unshift(r);else reviews[i]={...reviews[i],...r}}
+   if(section==='product-reviews')validateCommentThreads(reviews)
+   for(let i=0;i<validated.length;i++)if(emails[i]!==undefined)await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now()`,['review_private_'+randomUUID(),'review-private:'+section+':'+validated[i].id,JSON.stringify({review_id:validated[i].id,email:emails[i]})])
+   return {...old,reviews,revision:Number(old?.revision||0)+1,total:reviews.length}
+  })
+  return res.json({success:true,revision:result.revision})
+ }
+ if(section==='product-attributes'){
+  const service=req.scope.resolve(Modules.PRODUCT),p=await service.retrieveProduct(body.id),old:any=p.metadata?.legacy||{},input=body.attributes||{},patch:any={}
+  for(const key of ['specifications','short_description','personal_summary','checkout_summary','cd_no']){if(typeof input[key]!=='string'||input[key].length>20000)throw bad('Invalid '+key);patch[key]=input[key]}
+  for(const key of ['is_semi','is_ready_to_ship','semi_deposit','full_payment_only','show_on_checkout']){if(typeof input[key]!=='boolean')throw bad('Invalid '+key);patch[key]=input[key]}
+  if(!Number.isFinite(Number(input.sort)))throw bad('Invalid sort order.');patch.sort=Number(input.sort)
+  const video=String(input.video||'')
+  const retainsSavedVideo=video===old.video&&/^https?:\/\//.test(video)
+  if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
+  patch.video=video
+  // Native product/options/prices/inventory continue to use Medusa's workflows.
+  const updated=await service.updateProducts(p.id,{metadata:{...p.metadata,legacy:{...old,...patch}}})
+  await editContent('product-attribute-history:'+p.id,actor(req),r=>({revision:(r?.revision||0)+1,attributes:patch}))
+  return res.json({product:updated})
+ }
+ return res.status(404).json({message:'Page not found'})
+}
