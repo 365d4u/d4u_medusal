@@ -1,0 +1,191 @@
+# 365D4U 非标定制订单与聚合收款架构与 API 契约规范（Phase 1 冻结版）
+
+> **包位置**：[`packages/contracts/`](../packages/contracts/) · [`packages/customization-core/`](../packages/customization-core/)
+> **Medusa 升级安全红线**：`packages/contracts/` 与 `packages/customization-core/` **严格 0 依赖 `@medusajs/*`**，全部金额采用 **精确整数美分（integer cents）** 与 **整数万分比（basis points，`10000 = 100.00%`）** 运算，彻底杜绝浮点误差。
+
+---
+
+## 一、核心架构原则
+
+1. **Medusa 框架解耦**：所有类型定义、运行时校验器、错误码、水位线计算、门控放行、改价修订、取消退款、聚合卡片拆账与混单拆分引擎均沉淀在纯 TypeScript 包中，后续 Medusa 版本升级仅需维护薄适配层。
+2. **iOS App Store Guideline 3.1.3(e) 实体珠宝合规防线**：
+   - 严禁创建“无实体商品的纯设计费/裸账单”或虚拟商品收款项。
+   - 任何可计费定制单、合并付款卡或混单行项都必须通过 `assertPhysicalJewelryAnchor(...)` 强校验，绑定具备 `requires_shipping: true`、`is_billable_digital_good: false` 的真实实体珠宝 SKU。
+   - CRM/C 端尚未确定具体参考款时，默认自动挂靠通用实体占位 SKU：`CUSTOM-JEWELRY-GENERIC`（`product_classification: 'physical_custom_jewelry'`）。
+3. **废弃“支付分阶归属”，统一为“订单总收款进度池 vs 阶段放行水位线”**：
+   - 客户可按任意金额、任意次数、任意渠道（全款 / 零散部分付 / BNPL 分期）向订单付款；所有已捕获实付流水累加进唯一的 `total_paid_cents` 进度池。
+   - 履约固定 4 个阶段，系统只校验**跨入下一阶段**的放行门控（前置交付物确认 + 累计实付达到目标阶段水位线）。
+4. **方案 B：1 件 1 独立定制单，付款可合并**：
+   - 每件定制/半定制珠宝独立建单、独立走设计/生产/QC/发货生命周期；
+   - 付款侧可通过结构化「聚合收款卡片（Combined Payment Card）」自由混勾同一客户名下的新 Draft 与老单待付项一次刷卡，后端按明细自动拆账入对应订单。
+
+---
+
+## 二、非标定制订单全生命周期状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft : CRM/C端发起草稿\n(预估价 + 通用实体SKU)
+    draft --> paid_pending_onboarding : 首笔任意有效付款捕获\n(自动转正进跟单池)
+    draft --> in_concept_design : 首付即达Stage 1水位线\n(直接进入平面概念)
+    draft --> cancelled : 未付款取消
+
+    paid_pending_onboarding --> in_concept_design : 累计实付 >= Stage 1水位线\n或 主管特批(含原因留痕)
+    paid_pending_onboarding --> cancelled : 取消并按已开工阶段核算退款
+
+    in_concept_design --> in_3d_design : Stage 1交付物确认通过\nAND (累计实付 >= Stage 2水位线 OR 主管特批)
+    in_concept_design --> cancelled : 取消(参考消耗=Stage 1水位线)
+
+    in_3d_design --> in_production : Stage 2(3D)交付物确认通过\nAND (累计实付 >= Stage 3水位线 OR 主管特批)
+    in_3d_design --> cancelled : 取消(参考消耗=Stage 2水位线)
+
+    in_production --> ready_to_ship : Stage 3成品QC确认通过\nAND (100%含运费全清 OR 超管特权发货特批)
+    in_production --> cancelled : 取消(参考消耗=Stage 3水位线)
+
+    ready_to_ship --> shipped : 物流发运出库
+    ready_to_ship --> cancelled : 发货前取消(需财务审批)
+
+    shipped --> completed : 客户签收完成
+    completed --> [*]
+    cancelled --> [*]
+```
+
+---
+
+## 三、可配置阶段放行水位线策略（Milestone Threshold Policy）
+
+### 3.1 四大履约阶段定义
+
+| Stage | 代码 (`FulfillmentStageCode`) | 中文名称 | 前置交付物确认要求 | 放行水位线基数 |
+|---:|---|---|---|---|
+| 1 | `CONCEPT_DESIGN` | 平面概念设计 | 无 | `product_total_cents` |
+| 2 | `DESIGN_3D` | 3D 设计 | 需 Stage 1 平面概念确认 | `product_total_cents`（不含运费） |
+| 3 | `PRODUCTION` | 工厂生产与成品 QC | 需 Stage 2 3D 设计确认 | `product_total_cents`（不含运费） |
+| 4 | `FINAL_SHIPMENT` | 成品发货交付 | 需 Stage 3 成品 QC 确认 | `product_total_cents + shipping_fee_cents`（100% 含运费全清） |
+
+> **关键约束**：所有比例百分比（Stage 2 `20%`、Stage 3 `50%`）严格仅以**定制商品总价 `product_total_cents`**为基数（不含运费），且受 `min(product_total_cents, ...)` 低客单封顶保护，确保水位线单调非递减（`0 <= S1 <= S2 <= S3 <= S4`）且永不超过最终应付总额。
+
+### 3.2 内置策略模板对比与算例表
+
+- **口径 B（默认：`policy_b_default`，`mode: 'deposit_plus_ratio'`）**：
+  - Stage 1：`min(product_total, fixed_deposit)`（默认 `$100`）
+  - Stage 2：`min(product_total, fixed_deposit + round(product_total * 20%))`
+  - Stage 3：`min(product_total, fixed_deposit + round(product_total * 50%))`
+  - Stage 4：`product_total + shipping_fee`
+- **口径 A（可选：`policy_a_cumulative`，`mode: 'cumulative_ratio'`）**：
+  - Stage 1：`min(product_total, fixed_deposit)`（默认 `$100`）
+  - Stage 2：`min(product_total, max(Stage 1, round(product_total * 20%)))`
+  - Stage 3：`min(product_total, max(Stage 2, round(product_total * 50%)))`
+  - Stage 4：`product_total + shipping_fee`
+- **单单自定义覆盖**：任何模板均支持附加 `custom_stage_thresholds_cents` 覆盖，或直接使用 `mode: 'custom'`；引擎强制校验单调性与总价上限。
+
+| 场景（商品总价 + 运费） | 策略模板 | Stage 1 平面概念 | Stage 2 3D 设计 | Stage 3 工厂生产 | Stage 4 正式发货 |
+|---|---|---:|---:|---:|---:|
+| `$1,500 + $35` | **口径 B（默认）** | `$100.00` | `$400.00` | `$850.00` | `$1,535.00` |
+| `$1,500 + $35` | 口径 A（累计占比） | `$100.00` | `$300.00` | `$750.00` | `$1,535.00` |
+| `$2,000 + $35`（涨价后） | **口径 B（默认）** | `$100.00` | `$500.00` | `$1,100.00` | `$2,035.00` |
+| `$180 + $0`（低客单封顶） | **口径 B（默认）** | `$100.00` | `$136.00` | `$180.00` | `$180.00` |
+| `$80 + $20`（超低客单封顶） | **口径 B（默认）** | `$80.00` | `$80.00` | `$80.00` | `$100.00` |
+
+---
+
+## 四、改价不倒扣、主管特批放行与取消退款规则
+
+### 4.1 改价修订铁律（`applyQuoteRevision`）
+1. 仅允许对未发货/未完成/未取消订单修订报价，必须记录 `revised_by_staff_id` 与 `revision_reason`。
+2. 修订后按新总价重算 4 阶段水位线与 `remaining_balance_cents`，**绝不倒扣、绝不回退、绝不锁死已经放行开工的当前阶段（`current_unlocked_stage`）**。
+3. **典型算例**：`$1,500` 订单已实付 `$400` 正在做 Stage 2（3D），因主石升级涨价至 `$2,000`（`+$35` 运费）：
+   - 3D 新水位线变为 `$500`，实付比例降至 `19.66%`（`1966 bps`），但 Stage 2 保持 `is_already_unlocked: true` 且 `blocking_reasons: []`（仅标记信息字段 `is_underfunded_after_repricing: true`）；
+   - 下一阶段 Stage 3（工厂生产）新水位线变为 `$1,100`，系统精确提示还差 `$700.00`。
+
+### 4.2 主管特批放行与 Stage 4 发货硬锁（`evaluateStageRelease`）
+- **常规门控**：跨入 `next_stage` 需同时满足前置阶段交付物已通过审阅（`customer` 自助确认，或 `staff_proxy` 客服代确认并强制校验 `acted_by_staff_id` + `evidence_note` / `crm_message_ref`）以及 `total_paid_cents >= unlock_threshold_cents`。
+- **Stage 1–3 主管特批**：当存在差额（如距进生产差 `$50`）时默认拦截返回 `STAGE_GATE_NOT_MET`（HTTP `409`）；主管提交 `ApproveStageOverrideRequest`（必填 `approved_by_staff_id` 与 `override_reason`）后可放行并生成不可篡改审计对象 `StageOverrideAuditDTO`。
+- **Stage 4 正式发货默认锁死**：当 `total_paid_cents < product_total_cents + shipping_fee_cents`（哪怕只差 `$35` 运费），**常规主管特批一律拒绝并返回 `FINAL_SHIPMENT_OVERRIDE_LOCKED`（HTTP `403`）**；仅当显式开启超管特权标记 `allow_final_shipment_override: true` 并留痕时方可特批放行。
+
+### 4.3 中途取消与退款参考核算（`calculateCancellationRefund`）
+- 消耗基准按**当前已放行开工的最高阶段（`highest_started_stage_no`）对应的放行水位线**计算：
+  - `reference_consumed_cents = min(total_paid_cents, highest_started_stage_threshold_cents)`
+  - `reference_refundable_cents = total_paid_cents - reference_consumed_cents`
+- **算例**：`$1,500` 订单已实付 `$500`，仅开工 Stage 1 平面概念（水位线 `$100`）尚未进 3D 时取消 → 消耗参考 `$100.00`，可退参考 `$400.00`。
+- 财务/主管可在 `[0, total_paid_cents]` 闭区间内覆盖最终实退金额 `approved_refund_cents` 并记录原因；超出区间严格报错 `INVALID_REFUND_AMOUNT`。
+
+---
+
+## 五、聚合收款卡片（方案 B）与标品混单结账契约
+
+### 5.1 结构化聚合收款卡片（`CombinedPaymentCard`）
+- 允许客服将同一客户名下的 `new_draft_deposit`（新草稿首付）、`active_order_installment`（进行中老单分批款）、`active_order_balance`（老单尾款）自由组合为一张卡片。
+- 客户支付前可取消勾选 `allow_customer_deselect: true` 的明细项，一次刷卡/BNPL 分期后由后端按 `allocations[]` 精确拆账，每笔生成幂等键 `${batch_idempotency_key}:${custom_order_id}`。
+- **并发防重付（HTTP `409` `COMBINED_PAYMENT_CONFLICT`）**：执行前实时校验所有选中订单，若任一订单已付清（`ORDER_ALREADY_PAID_IN_FULL`）、草稿已转正（`ORDER_ALREADY_PROMOTED`）、已取消（`ORDER_CANCELLED`）、请求额超剩余欠款（`AMOUNT_EXCEEDS_REMAINING_BALANCE`）或卡片过期（`CARD_EXPIRED`），整批拦截并返回精确冲突清单。
+- **Oceanpayment `$1,000` 限额**：单笔实付或合并卡片总额 `>= 100,000 cents`（`$1,000.00`）自动置 `requires_ocean_limit_waiver: true` 并输出提示。
+
+### 5.2 标品 + 半定制混单结账（`MixedCheckout`）
+- **国际 `$300`（`30,000 cents`）免邮门槛严格隔离**：仅统计 `kind === 'standard'` 的实体标品小计，**严格排除** `semi_custom_deposit` 与 `semi_custom_full` 定制项。
+  - 例：`$220` 标品 + `$100` 半定制前期定金（总应付 `$320`）→ 标品小计 `$220 < $300`，**不触发免邮**，仍需补齐 `$80` 标品或支付标准运费。
+- **拆单计划**：标品聚合为 1 个标准订单；每件半定制按方案 B 拆分为独立的定制订单（数量为 2 则拆出 `line_id#1`、`line_id#2` 两个独立定制单）。
+
+---
+
+## 六、REST API 与下游事件契约清单
+
+### 6.1 冻结 REST API 端点映射（Phase 2/3 实现依据）
+
+| 领域 | 计划端点 | 请求契约 DTO | 响应 / 错误契约 |
+|---|---|---|---|
+| 定制单草稿 | `POST /admin/custom-orders` / `POST /store/custom-orders` | `CreateCustomOrderDraftRequest` | 校验 `PhysicalJewelryAnchor`、`422` 合规拦截 |
+| 跟单补录规格 | `PATCH /admin/custom-orders/:id/specs` | `RefineCustomOrderSpecsRequest` | 更新规格与可选实体参考 SKU |
+| 中途报价修订 | `POST /admin/custom-orders/:id/quote-revisions` | `ReviseCustomQuoteRequest` | `QuoteRevisionDTO`（保留当前已放行阶段） |
+| 交付物上传 | `POST /admin/custom-orders/:id/artifacts` | `SubmitArtifactRequest` | `ArtifactDTO` |
+| 交付物双通道审阅 | `POST /store/custom-orders/:id/artifacts/:aid/review` / `POST /admin/custom-orders/:id/artifacts/:aid/proxy-review` | `ReviewArtifactRequest` | `ArtifactReviewDTO`（代确认强校验 `STAFF_PROXY_AUDIT_REQUIRED`） |
+| 自由付款入账 | `POST /store/custom-orders/:id/payments` / `POST /admin/custom-orders/:id/payments` | `RecordPaymentTrancheRequest` | `PaymentTrancheDTO` + 进度评估 |
+| 阶段放行 / 主管特批 | `POST /admin/custom-orders/:id/stages/:stageNo/release` | `ApproveStageOverrideRequest`（可选） | `StageReleaseDecision`（`409` / `403 FINAL_SHIPMENT_OVERRIDE_LOCKED`） |
+| 中途取消与退款核算 | `POST /admin/custom-orders/:id/cancel` | `CancelCustomOrderRequest` | `CancellationRefundBreakdownDTO` |
+| 聚合收款卡片 | `POST /admin/combined-payment-cards` · `POST /store/combined-payment-cards/:id/execute` | `CreateCombinedPaymentCardRequest` · `ExecuteCombinedPaymentCardRequest` | `CombinedPaymentCardDTO` · `ExecuteCombinedPaymentCardResponse` · `409 COMBINED_PAYMENT_CONFLICT` |
+| 标品混单结账 | `POST /store/mixed-checkout/preview` · `POST /store/mixed-checkout/split` | `MixedCheckoutPreviewRequest` · `MixedCheckoutSplitRequest` | `MixedCheckoutPreviewResponse` · `MixedCheckoutSplitResponse` |
+
+### 6.2 `order_paid` v1.1 向后兼容队列契约
+
+完全保留现有 RabbitMQ `order_paid` / `order_paid_test` v1.0 的 12 个字段（`email`, `transaction_id`, `paypal_transaction_id`, `ocean_transaction_id`, `order_no`, `pay_time`, `shipping`, `billing`, `amount`, `method`, `source_type`, `order_date`），仅新增可选扩展字段：
+
+| 新增可选字段 | 类型 | 说明 |
+|---|---|---|
+| `event_schema_version` | `'1.1'` | 契约版本号（老事件省略即视为 `1.0`） |
+| `order_kind` | `'standard' \| 'invoice' \| 'custom_tranche'` | 区分标品订单、老账单、定制分批收款 |
+| `custom_order_id` | `string?` | 定制订单主键 |
+| `custom_order_no` | `string?` | 定制订单业务单号 |
+| `payment_tranche_id` | `string?` | 本次实付流水 ID |
+| `batch_payment_id` | `string?` | 若来自聚合收款卡或混单，记录合单批次 ID |
+| `paid_ratio_bps` | `number?` | 本次入账后的累计已付万分比（`10000 = 100%`） |
+| `is_fully_paid` | `boolean?` | 本次入账后是否已 100% 结清 |
+
+### 6.3 CRM / OMS 标准领域 Webhook 事件
+
+统一信封结构 `CustomOrderWebhookEnvelope`（含 `event_id`, `event_type`, `event_schema_version: '1.0'`, `occurred_at`, `idempotency_key`, `custom_order_id`, `custom_order_no`, `customer_email`, `payload`）：
+
+1. `custom_order.promoted`：草稿收到首笔有效付款自动转正进入跟单池。
+2. `custom_order.payment_recorded`：单笔自由付款或聚合拆账入账。
+3. `custom_order.stage_unlocked`：自动达标放行或主管/超管特批放行进入下一阶段。
+4. `custom_order.quote_revised`：中途需求变更报价修订（附最新水位线与保留的当前阶段）。
+5. `custom_order.cancelled`：订单取消及参考消耗/可退/实退金额明细。
+
+---
+
+## 七、核心错误码一览
+
+| 错误码 (`ContractErrorCode`) | HTTP 状态码 | 触发场景 |
+|---|---:|---|
+| `PHYSICAL_ANCHOR_REQUIRED` | `422` | 缺失实体珠宝商品/变体/SKU 锚点 |
+| `PHYSICAL_ANCHOR_SHIPPING_REQUIRED` | `422` | `requires_shipping !== true` |
+| `DIGITAL_GOOD_FORBIDDEN` | `422` | `is_billable_digital_good !== false` |
+| `INVALID_PRODUCT_CLASSIFICATION` | `422` | 非实体定制/标品珠宝分类 |
+| `INVALID_AMOUNT_CENTS` | `400` | 非安全整数美分或负数/非正数金额 |
+| `THRESHOLD_NON_MONOTONIC` | `400` | 自定义水位线违反 `S1 <= S2 <= S3 <= S4` |
+| `THRESHOLD_EXCEEDS_GRAND_TOTAL` | `400` | 水位线超过订单总应付额 |
+| `STAFF_PROXY_AUDIT_REQUIRED` | `422` | 客服代确认缺少操作人或沟通证据留痕 |
+| `STAGE_GATE_NOT_MET` | `409` | 累计实付未达目标阶段水位线 |
+| `PREVIOUS_STAGE_NOT_APPROVED` | `409` | 上一阶段交付物尚未通过确认 |
+| `OVERRIDE_AUDIT_REQUIRED` | `422` | 主管特批缺少审批人或特批原因 |
+| `FINAL_SHIPMENT_OVERRIDE_LOCKED` | `403` | 未收满 100% 含运费时常规特批尝试放行发货 |
+| `COMBINED_PAYMENT_CONFLICT` | `409` | 聚合收款卡存在已付清/已转正/已取消/超额冲突 |
+| `INVALID_REFUND_AMOUNT` | `400` | 审批实退金额超出 `[0, total_paid_cents]` |

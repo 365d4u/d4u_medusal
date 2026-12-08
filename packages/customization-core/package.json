@@ -1,0 +1,14 @@
+{
+  "name": "@d4u/customization-core",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pure TypeScript customization billing & fulfillment domain engine (zero Medusa framework dependencies)",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "../../apps/backend/node_modules/.bin/tsc -p tsconfig.json --noEmit",
+    "test": "TS_NODE_PROJECT=tsconfig.json node --require ../../apps/backend/node_modules/ts-node/register --test tests/*.test.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
