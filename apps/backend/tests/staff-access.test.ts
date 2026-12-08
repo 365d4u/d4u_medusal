@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {allowsStaffRequest,currentFeishuPermissions,requireStaffAccess,StaffGrant,isFeishuAdministrator,defaultFeishuGrant,currentStaffGrant} from '../src/lib/staff-access'
 import {database} from '../src/modules/payment-shared/security'
-import {CustomerEmailPass} from '../src/modules/customer-emailpass'
+import {CustomerEmailPass,resolveEmailPassAuthService} from '../src/modules/customer-emailpass'
 
 const viewer:StaffGrant={enabled:true,super_admin:false,pages:['invoices'],create_invoices:false,manage_payment_limit:false}
 test('Page access fails closed and view permissions never imply write or account management',()=>{
@@ -18,9 +18,39 @@ test('Page access fails closed and view permissions never imply write or account
  assert.equal(allowsStaffRequest(viewer,'GET','/admin/collections'),false)
 })
 test('Customer email credentials use an independent provider namespace',()=>{
+ const base=resolveEmailPassAuthService()
+ assert.equal(typeof base,'function')
+ assert.equal((base as any).identifier,'emailpass')
  assert.equal(CustomerEmailPass.identifier,'customer-emailpass')
+ assert.equal(CustomerEmailPass.DISPLAY_NAME,'Customer email/password')
  const provider=new CustomerEmailPass({logger:{} as any},{})
  assert.equal(provider.provider,'customer-emailpass')
+ assert.equal(typeof provider.authenticate,'function')
+ assert.equal(typeof provider.register,'function')
+ assert.equal(typeof provider.update,'function')
+ assert.throws(()=>resolveEmailPassAuthService({services:[]}),/Unable to resolve EmailPassAuthService/)
+})
+test('Product managers can access product-attributes and r2-video-upload while unauthorized staff fail closed',()=>{
+ const productManager:StaffGrant={enabled:true,super_admin:false,pages:['products'],create_invoices:false,manage_payment_limit:false}
+ assert.equal(allowsStaffRequest(productManager,'GET','/admin/store-management/product-attributes?id=prod_1'),true)
+ assert.equal(allowsStaffRequest(productManager,'POST','/admin/store-management/product-attributes'),true)
+ assert.equal(allowsStaffRequest(productManager,'POST','/admin/r2-video-upload'),true)
+ // Fail-closed on unsupported methods or unrelated admin mutations
+ assert.equal(allowsStaffRequest(productManager,'DELETE','/admin/store-management/product-attributes'),false)
+ assert.equal(allowsStaffRequest(productManager,'POST','/admin/store-management/payment-connections'),false)
+ assert.equal(allowsStaffRequest(productManager,'POST','/admin/store-management/payments'),false)
+ assert.equal(allowsStaffRequest(productManager,'POST','/admin/products'),false)
+ // Staff without products page permission are rejected
+ for(const grant of [
+  viewer,
+  {...viewer,pages:['orders']},
+  {...viewer,pages:['store-settings']},
+  {...productManager,enabled:false},
+ ]){
+  assert.equal(allowsStaffRequest(grant,'GET','/admin/store-management/product-attributes?id=prod_1'),false)
+  assert.equal(allowsStaffRequest(grant,'POST','/admin/store-management/product-attributes'),false)
+  assert.equal(allowsStaffRequest(grant,'POST','/admin/r2-video-upload'),false)
+ }
 })
 test('Current account assignments revoke existing tokens and reject customer actors',async t=>{
  const original={...process.env};Object.assign(process.env,{STAFF_ACCESS_ENABLED:'true',DATABASE_URL:'postgres://staff-access-fixture'})

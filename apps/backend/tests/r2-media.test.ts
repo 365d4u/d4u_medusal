@@ -9,10 +9,10 @@ import { Modules, createMedusaContainer } from '@medusajs/framework/utils'
 import { asValue } from 'awilix'
 import type { LocalFileServiceOptions } from '@medusajs/framework/types'
 import { FileModuleService } from '@medusajs/file/dist/services'
-import { LocalFileService } from '@medusajs/file-local/dist/services/local-file'
 import { POST as uploadReviewMedia } from '../src/api/store/review-media/route'
 import { mediaFileProvider, publicMediaLocation, r2FileOptions, validReviewMedia } from '../src/lib/media-storage'
 import R2FileProvider from '../src/modules/r2-file/service'
+import { LocalFileService, resolveS3FileService } from '../src/lib/medusa-file-providers'
 
 const { POST: uploadAdminMedia } = require(join(dirname(require.resolve('@medusajs/medusa/package.json')),
   'dist/api/admin/uploads/route.js'))
@@ -232,4 +232,12 @@ test('Production can retain the original Medusa local import/export backend and 
   await provider.delete([{fileKey:oldReport.key},{fileKey:report.key},{fileKey:media.key}])
   await assert.rejects(provider.getAsBuffer({fileKey:oldReport.key}),{ code:'ENOENT' })
   assert.equal(requests[1].method,'DELETE')
+})
+
+test('Medusa file provider adapters resolve public exports and fail closed on invalid modules',()=>{
+  const s3=resolveS3FileService()
+  assert.equal(typeof s3,'function')
+  assert.equal((s3 as any).identifier,'s3')
+  assert.equal(typeof LocalFileService,'function')
+  assert.throws(()=>resolveS3FileService({services:[]}),/Unable to resolve S3FileService/)
 })

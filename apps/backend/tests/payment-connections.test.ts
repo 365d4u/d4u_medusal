@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
-import { database, seal, sha256 } from '../src/modules/payment-shared/security'
+import { DEFAULT_RAW_POOL_MAX, database, rawPoolMax, seal, sha256 } from '../src/modules/payment-shared/security'
+import { enqueuePaidOrder } from '../src/lib/paid-notifications'
 import { configuredPaymentOptions, decryptConnections, encryptConnections, environmentConnections, paymentConnections, redactConnections, savePaymentConnections, validateConnections } from '../src/lib/payment-connections'
 import { checkoutPaymentSettings } from '../src/lib/store-management'
 import { allowsStaffRequest } from '../src/lib/staff-access'
@@ -107,6 +108,123 @@ test('Persisted configuration changes preserve original sessions, provider isola
     const verification = [...calls].reverse().find(c => c.url.includes('verify-webhook-signature'))
     assert.ok(verification.url.startsWith('https://api-m.sandbox.paypal.com/'))
     assert.equal(JSON.parse(verification.init.body).webhook_id, 'webhook-old')
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]
+    Object.assign(process.env, previous); await pg.close(); await pool.end()
+  }
+})
+
+test('PG_RAW_POOL_MAX configures raw pool ceiling with safe positive integer validation', () => {
+  assert.equal(DEFAULT_RAW_POOL_MAX, 15)
+  assert.equal(rawPoolMax({}), 15)
+  assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: '24' }), 24)
+  assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: ' 30 ' }), 30)
+  for (const invalid of ['', '0', '-5', '3.5', 'abc', '10px']) {
+    assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: invalid }), 15, `expected default for "${invalid}"`)
+  }
+})
+
+test('Paid notification Ocean receipt recovery verifies rotated encrypted credentials different from env', async t => {
+  const url = 'postgres://paid-notif-rotated-ocean-fixture'
+  const previous = { ...process.env }
+  Object.assign(process.env, {
+    ...env,
+    DATABASE_URL: url,
+    BUSINESS_ENVIRONMENT: 'test',
+    STOREFRONT_URL: 'https://testmedusa.365d4u.com',
+    PAID_NOTIFICATIONS_ENABLED: 'true',
+    PAID_NOTIFICATIONS_START_AT: '2026-01-01T00:00:00Z',
+  })
+  const pg = new PGlite(), pool = database(url)
+  await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz); CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;`)
+  const query = async (sql: string, args?: any[]) => (sql.includes('pg_advisory_xact_lock') ? { rows: [] } : pg.query(sql, args))
+  t.mock.method(pool, 'query', query)
+  t.mock.method(pool, 'connect', async () => ({ query, release() {} }))
+  try {
+    // Rotate Ocean encrypted credentials in DB to values completely different from process.env.OCEAN_*
+    const before = await paymentConnections(url)
+    const rotated = await savePaymentConnections(
+      {
+        ...before,
+        ocean: {
+          ...before.ocean,
+          account: '999888',
+          terminal: 'card-rotated',
+          secure_code: 'rotated-encrypted-secret',
+        },
+      },
+      'user_admin'
+    )
+    assert.equal(rotated.revision, 1)
+    assert.notEqual(process.env.OCEAN_SECURE_CODE, 'rotated-encrypted-secret')
+
+    const sessionId = 'payses_rotated_ocean_1'
+    const binding = {
+      session_id: sessionId,
+      amount: '55.00',
+      currency: 'USD',
+      method: 'Credit Card',
+      config_revision: '1',
+    }
+    const receipt: any = {
+      account: '999888',
+      terminal: 'card-rotated',
+      order_number: sessionId,
+      order_currency: 'USD',
+      order_amount: '55.00',
+      order_notes: '',
+      card_number: '411111***1111',
+      payment_id: 'ocean_rotated_tx_9001',
+      payment_authType: '0',
+      payment_status: '1',
+      payment_details: 'Success',
+      payment_risk: '',
+    }
+    receipt.signValue = sha256(RESPONSE_FIELDS.map(key => receipt[key]).join('') + 'rotated-encrypted-secret')
+    await pg.query(
+      'INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())',
+      ['ocean_' + sessionId, 'ocean-receipt:' + sessionId, JSON.stringify(receipt)]
+    )
+
+    const order = {
+      id: 'order_rotated_ocean_1',
+      display_id: 200555,
+      status: 'pending',
+      created_at: '2026-06-01T00:00:00Z',
+      email: 'buyer@example.invalid',
+      currency_code: 'usd',
+      total: 55,
+      metadata: {},
+      items: [{ title: 'Ring', quantity: 1, unit_price: 55 }],
+      shipping_address: { first_name: 'Ada', last_name: 'L', country_code: 'us' },
+      billing_address: { first_name: 'Ada', last_name: 'L', phone: '123456', country_code: 'us' },
+      payment_collections: [
+        {
+          captured_amount: 55,
+          payments: [
+            {
+              provider_id: 'pp_oceanpayment_oceanpayment',
+              amount: 55,
+              captured_at: '2026-06-01T00:01:00Z',
+              data: { binding, seal: seal(binding, env.COOKIE_SECRET) },
+            },
+          ],
+        },
+      ],
+    }
+    const scope = {
+      resolve: (name: string) => {
+        if (name === 'query') return { graph: async () => ({ data: [structuredClone(order)] }) }
+        return { warn() {} }
+      },
+    }
+
+    await enqueuePaidOrder(scope, order.id)
+
+    const queued = (await pg.query(`SELECT key, payload FROM d4u_content_record WHERE key LIKE 'paid-notification:test:order_rotated_ocean_1:%' AND deleted_at IS NULL`)).rows as any[]
+    assert.equal(queued.length, 2)
+    assert.equal(queued[0].payload.payload.ocean_transaction_id, 'ocean_rotated_tx_9001')
+    assert.equal(queued[0].payload.payload.transaction_id, 'ocean_rotated_tx_9001')
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]
     Object.assign(process.env, previous); await pg.close(); await pool.end()

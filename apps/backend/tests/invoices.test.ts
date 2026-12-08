@@ -1,7 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { validateInvoice,cleanInvoiceAddress,invoiceShortKey,invoicePayPath,validInvoiceKey,invoicePaymentChoice,assertInvoiceChoice,currentInvoiceSession,validateInvoiceProvider,OCEAN_INVOICE_PROVIDERS } from "../src/lib/invoices"
-import { paymentReturnUrl } from "../src/modules/payment-shared/security"
+import { PGlite } from "@electric-sql/pglite"
+import { Modules } from "@medusajs/framework/utils"
+import { beginInvoicePayment,validateInvoice,cleanInvoiceAddress,invoiceShortKey,invoicePayPath,validInvoiceKey,invoicePaymentChoice,assertInvoiceChoice,currentInvoiceSession,validateInvoiceProvider,OCEAN_INVOICE_PROVIDERS } from "../src/lib/invoices"
+import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
 test('Invoice amount is calculated from validated line items, ignoring supplied totals',()=>{
   const invoice=validateInvoice({items:[{title:'Custom deposit',quantity:3,unit_price:'0.10'},{title:'Delivery',quantity:1,unit_price:'0.20'}],amount:0.01})
   assert.equal(invoice.amount,.5)
@@ -59,4 +61,99 @@ test('Apple Pay invoices require enablement and retain the same version protecti
  assert.ok(OCEAN_INVOICE_PROVIDERS.includes(provider))
  assert.throws(()=>validateInvoiceProvider('pp_untrusted',true),/Choose/)
  assert.equal(currentInvoiceSession({payment_provider:provider,payment_version:2},{provider_id:provider,data:{invoice_payment_version:1}}),false)
+})
+
+test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspecting open sessions', async t => {
+  const url = 'postgres://invoice-soft-delete-receipt-fixture'
+  const prev = { DATABASE_URL: process.env.DATABASE_URL, OCEAN_ENABLED: process.env.OCEAN_ENABLED, OCEAN_LIMIT_ENABLED: process.env.OCEAN_LIMIT_ENABLED }
+  process.env.DATABASE_URL = url
+  process.env.OCEAN_ENABLED = 'true'
+  process.env.OCEAN_LIMIT_ENABLED = 'false'
+  const pg = new PGlite(), pool = database(url)
+  await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);`)
+  t.mock.method(pool, 'query', (sql: string, args?: any[]) => pg.query(sql, args))
+  try {
+    const record = {
+      order_id: 'order_inv_sd_1',
+      display_id: 200777,
+      token: 'c'.repeat(64),
+      payment_collection_id: 'pay_col_sd_1',
+      amount: 120,
+      currency_code: 'usd',
+      payment_provider: 'pp_oceanpayment_oceanpayment',
+      payment_version: 1,
+      created_at: '2026-06-01T00:00:00Z',
+    }
+    await pg.query(
+      `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),NULL)`,
+      ['inv_sd_1', 'invoice:200777', JSON.stringify(record)]
+    )
+    // Soft-deleted failed receipt should NOT trigger session deletion
+    await pg.query(
+      `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),now())`,
+      ['rcpt_deleted', 'ocean-receipt:payses_sd_1', JSON.stringify({ payment_status: '0' })]
+    )
+    const billing = { first_name: 'Test', last_name: 'Buyer', address_1: '1 Main St', address_2: '', city: 'San Jose', province: 'CA', postal_code: '95110', country_code: 'us', phone: '2025550100' }
+    const existingSession = {
+      id: 'payses_sd_1',
+      provider_id: 'pp_oceanpayment_oceanpayment',
+      status: 'pending',
+      data: { invoice_payment_version: 1, billing_address: billing, email: 'buyer@example.invalid' },
+    }
+    const deletedSessions: string[] = []
+    const createdSessions: any[] = []
+    const scope = {
+      resolve: (name: string) => {
+        if (name === Modules.LOCKING) return { execute: async (_k: string, fn: any) => fn() }
+        if (name === 'query') return {
+          graph: async () => ({
+            data: [{
+              id: record.order_id,
+              display_id: record.display_id,
+              status: 'pending',
+              created_at: record.created_at,
+              email: 'buyer@example.invalid',
+              currency_code: 'usd',
+              total: 120,
+              metadata: {},
+              items: [{ title: 'Item', quantity: 1, unit_price: 120 }],
+              payment_collections: [{ id: record.payment_collection_id, captured_amount: 0, payment_sessions: [existingSession], payments: [] }],
+            }],
+          }),
+        }
+        if (name === Modules.PAYMENT) return {
+          listPaymentSessions: async () => [existingSession],
+          deletePaymentSession: async (id: string) => { deletedSessions.push(id) },
+          createPaymentSession: async (_col: string, input: any) => { createdSessions.push(input); return { id: 'payses_sd_2', provider_id: input.provider_id, data: input.data } },
+        }
+        if (name === Modules.ORDER) return { updateOrders: async () => ({}) }
+        throw new Error('Unexpected resolve: ' + name)
+      },
+    }
+    const input = {
+      provider_id: 'pp_oceanpayment_oceanpayment',
+      payment_version: 1,
+      email: 'buyer@example.invalid',
+      same_address: true,
+      shipping_address: billing,
+    }
+    // Soft-deleted receipt is ignored -> existing open session is reused without deletion
+    const reused = await beginInvoicePayment(scope, record, input, '192.0.2.10')
+    assert.equal(reused.session.id, 'payses_sd_1')
+    assert.deepEqual(deletedSessions, [])
+    assert.equal(createdSessions.length, 0)
+
+    // Non-deleted failed receipt IS honored -> failed session is deleted and a new session is created
+    await pg.query(
+      `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),NULL)`,
+      ['rcpt_active', 'ocean-receipt:payses_sd_1', JSON.stringify({ payment_status: '0' })]
+    )
+    const recreated = await beginInvoicePayment(scope, record, input, '192.0.2.10')
+    assert.deepEqual(deletedSessions, ['payses_sd_1'])
+    assert.equal(recreated.session.id, 'payses_sd_2')
+  } finally {
+    for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    await pg.close()
+    await pool.end()
+  }
 })

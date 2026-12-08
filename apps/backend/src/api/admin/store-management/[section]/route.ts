@@ -2,6 +2,7 @@ import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
 import {Modules} from '@medusajs/framework/utils'
 import {randomUUID,createHash} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
+import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
 import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,validAdminMediaUrl,WEBSITE_CONTENT} from '../../../../lib/store-management'
 const actor=(req:any)=>req.auth_context.actor_id
 export async function GET(req:MedusaRequest,res:MedusaResponse){
@@ -27,7 +28,9 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
  }
  if(section==='product-attributes'){
   const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})
-  return res.json({product:p,attributes:p.metadata?.legacy||{}})
+  const legacy:any=p.metadata?.legacy||{}
+  const fullPaymentOnly=isSemiFullPaymentOnly(legacy)
+  return res.json({product:p,attributes:{...legacy,full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
  }
  return res.status(404).json({message:'Page not found'})
 }
@@ -83,7 +86,11 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  if(section==='product-attributes'){
   const service=req.scope.resolve(Modules.PRODUCT),p=await service.retrieveProduct(body.id),old:any=p.metadata?.legacy||{},input=body.attributes||{},patch:any={}
   for(const key of ['specifications','short_description','personal_summary','checkout_summary','cd_no']){if(typeof input[key]!=='string'||input[key].length>20000)throw bad('Invalid '+key);patch[key]=input[key]}
-  for(const key of ['is_semi','is_ready_to_ship','semi_deposit','full_payment_only','show_on_checkout']){if(typeof input[key]!=='boolean')throw bad('Invalid '+key);patch[key]=input[key]}
+  for(const key of ['is_semi','is_ready_to_ship','semi_deposit','show_on_checkout']){if(typeof input[key]!=='boolean')throw bad('Invalid '+key);patch[key]=input[key]}
+  const fullPaymentOnly=typeof input.full_payment_only==='boolean'?input.full_payment_only:typeof input.semi_full_payment_only==='boolean'?input.semi_full_payment_only:null
+  if(fullPaymentOnly===null)throw bad('Invalid full_payment_only')
+  patch.full_payment_only=fullPaymentOnly
+  patch.semi_full_payment_only=fullPaymentOnly
   if(!Number.isFinite(Number(input.sort)))throw bad('Invalid sort order.');patch.sort=Number(input.sort)
   const video=String(input.video||'')
   const retainsSavedVideo=video===old.video&&/^https?:\/\//.test(video)

@@ -178,7 +178,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     for(const session of sessions.filter((s:any)=>currentInvoiceSession(record,s))){
       let failed=session.status==='error'||session.status==='canceled'
       if(OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)){
-        const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1",['ocean-receipt:'+session.id])).rows[0]?.payload
+        const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+session.id])).rows[0]?.payload
         failed ||= receipt?.payment_status==='0'
       }
       if(failed){await service.deletePaymentSession(session.id);continue}

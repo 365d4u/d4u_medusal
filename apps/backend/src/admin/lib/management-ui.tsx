@@ -24,7 +24,7 @@ export function MediaUpload({onChange,video=false}:{onChange:(url:string,type:'v
     try{
      if(file.size>50*1024*1024)throw Error('Maximum size: 50 MB')
      if(video || file.type.startsWith('video/') || /\.(mp4|m4v|mov)$/i.test(file.name)){
-      const {uploadR2Video}=await import('../../../../storefront/public/assets/r2-video/upload.js')
+      const {uploadR2Video}=await import('./r2-video-upload-client.js')
       const result=await uploadR2Video(file,{endpoint:'/admin/r2-video-upload',maxBytes:50*1024*1024,onStatus:setStatus})
       onChange(result.url,result.type)
       return

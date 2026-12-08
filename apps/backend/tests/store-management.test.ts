@@ -2,7 +2,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {database} from '../src/modules/payment-shared/security'
 import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
-import {POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
+import {GET as getManagement,POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
+import {isSemiFullPaymentOnly} from '../src/lib/catalog-pricing'
+import {assertCatalogSession} from '../src/lib/catalog-checkout'
 import {EMAIL_DEFAULTS,validateTemplates,renderMailTemplate} from '../src/lib/email-management'
 import {allowsStaffRequest,STAFF_PAGES} from '../src/lib/staff-access'
 import {reportFilter} from '../src/lib/admin-order-report'
@@ -123,5 +125,55 @@ test('One Orders permission covers both order sources without granting mutation 
   assert.equal(allowsStaffRequest(grant,'GET',endpoint),true)
   assert.equal(allowsStaffRequest(grant,'POST',endpoint),false)
   assert.equal(allowsStaffRequest({...grant,pages:['invoices']},'GET',endpoint),false)
+ }
+})
+
+test('Full payment only toggle dual-writes legacy fields and immediately blocks deposit checkout',async t=>{
+ assert.equal(isSemiFullPaymentOnly({semi_full_payment_only:true}),true)
+ assert.equal(isSemiFullPaymentOnly({full_payment_only:true}),true)
+ assert.equal(isSemiFullPaymentOnly({semi_full_payment_only:false,full_payment_only:true}),false)
+ assert.equal(isSemiFullPaymentOnly({}),false)
+
+ const url='postgres://full-payment-only-fixture'
+ const prevDb=process.env.DATABASE_URL
+ process.env.DATABASE_URL=url
+ try{
+  let storedMetadata:any={legacy:{parity_version:1,id:9001,semi_full_payment_only:true}}
+  t.mock.method(database(url),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
+  const service={
+   retrieveProduct:async()=>({id:'prod_semi_1',title:'Semi product',metadata:storedMetadata}),
+   updateProducts:async(_id:string,update:any)=>{storedMetadata=update.metadata;return {id:'prod_semi_1',metadata:storedMetadata}},
+  }
+  const reqBase={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+  const res={setHeader(){},json:(value:any)=>value} as any
+
+  // GET normalizes legacy semi_full_payment_only into full_payment_only for admin UI
+  const loaded:any=await getManagement({...reqBase,query:{id:'prod_semi_1'}},res)
+  assert.equal(loaded.attributes.full_payment_only,true)
+  assert.equal(loaded.attributes.semi_full_payment_only,true)
+
+  const baseAttributes={specifications:'',short_description:'',personal_summary:'',checkout_summary:'',cd_no:'',
+   is_semi:true,is_ready_to_ship:false,semi_deposit:true,show_on_checkout:false,sort:0,video:''}
+
+  // Admin saves full_payment_only: true -> dual-writes both keys
+  await saveManagement({...reqBase,body:{id:'prod_semi_1',attributes:{...baseAttributes,full_payment_only:true}}},res)
+  assert.equal(storedMetadata.legacy.full_payment_only,true)
+  assert.equal(storedMetadata.legacy.semi_full_payment_only,true)
+
+  // catalog-checkout immediately rejects deposit variant
+  const depositVariant={title:'Deposit',regular_price:100,price:100,options:{Payment:'Deposit'}}
+  t.mock.method(database(url),'query',async()=>({
+   rows:[{quantity:1,unit_price:100,title:'Deposit',variant_metadata:{catalog_pricing:depositVariant},product_metadata:storedMetadata}],
+  }))
+  await assert.rejects(()=>assertCatalogSession(url,'payses_deposit_1'),/requires full payment/)
+
+  // Admin unchecks full_payment_only: false -> clears both keys and deposit checkout passes
+  await saveManagement({...reqBase,body:{id:'prod_semi_1',attributes:{...baseAttributes,full_payment_only:false}}},res)
+  assert.equal(storedMetadata.legacy.full_payment_only,false)
+  assert.equal(storedMetadata.legacy.semi_full_payment_only,false)
+  await assert.doesNotReject(()=>assertCatalogSession(url,'payses_deposit_1'))
+ }finally{
+  if(prevDb===undefined)delete process.env.DATABASE_URL
+  else process.env.DATABASE_URL=prevDb
  }
 })

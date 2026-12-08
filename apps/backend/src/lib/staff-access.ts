@@ -10,7 +10,7 @@ export const STAFF_PAGES = [
   {id:'store-settings',label:'Store settings',paths:['/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
   {id:'invoices',label:'Invoices',paths:['/billing'],api:['invoices']},
   {id:'orders',label:'Orders',paths:['/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
-  {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types']},
+  {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
   {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
   {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
 ]
@@ -83,6 +83,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(method==='POST'&&clean==='/admin/invoices')return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+\/payment-policy$/.test(clean))return grant.pages.includes('invoices')&&grant.manage_payment_limit===true
+  if(method==='POST'&&(clean==='/admin/store-management/product-attributes'||clean==='/admin/r2-video-upload'))return grant.pages.includes('products')
   return false
 }
 export async function requireStaffAccess(req:any,_res:any,next:any){

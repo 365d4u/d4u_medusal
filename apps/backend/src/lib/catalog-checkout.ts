@@ -1,6 +1,6 @@
 import {database} from '../modules/payment-shared/security'
 import {MedusaError} from '@medusajs/framework/utils'
-import {activeSale,isDeposit,variantPrice} from './catalog-pricing'
+import {activeSale,isDeposit,isSemiFullPaymentOnly,variantPrice} from './catalog-pricing'
 
 // Run at provider initiation too, so native Store API callers cannot bypass it.
 // Invoices have no cart and keep their existing, separately validated pricing.
@@ -16,7 +16,7 @@ export async function assertCatalogSession(url:string,sessionId:string){
  for(const row of rows){
   const legacy=row.product_metadata?.legacy,variant=row.variant_metadata?.catalog_pricing
   if(!legacy?.parity_version||!variant)continue
-  if(legacy.semi_full_payment_only&&isDeposit(variant))throw new MedusaError(MedusaError.Types.INVALID_DATA,'This product requires full payment. Please update your shopping bag.')
+  if(isSemiFullPaymentOnly(legacy)&&isDeposit(variant))throw new MedusaError(MedusaError.Types.INVALID_DATA,'This product requires full payment. Please update your shopping bag.')
   const expected=variantPrice(variant,legacy.seckill)
   if(Math.abs(Number(row.unit_price)-expected)>.005)throw new MedusaError(MedusaError.Types.INVALID_DATA,'The offer or product price has changed. Please refresh your shopping bag before payment.')
   if(activeSale(legacy.seckill)&&!isDeposit(variant)&&expected<Number(variant.regular_price)){

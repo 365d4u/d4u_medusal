@@ -2,6 +2,7 @@ import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
 import { database, decimal } from "../modules/payment-shared/security"
 import { verifyNotification } from "../modules/oceanpayment/protocol"
+import { configuredPaymentOptions } from "./payment-connections"
 import { invoiceOrder } from "./invoices"
 import { orderSource } from './woocommerce-contract'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
@@ -47,8 +48,23 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(payment.provider_id.startsWith('pp_oceanpayment')&&!payment.data?.ocean_payment_id){
     const sessionId=payment.data?.binding?.session_id
     const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+sessionId])).rows[0]?.payload
+    if(!receipt)throw new Error('Paid notification receipt is missing')
     const apple=payment.provider_id==='pp_oceanpayment-applepay_oceanpayment'
-    verifyNotification(receipt,process.env.OCEAN_ACCOUNT!,apple?(process.env.OCEAN_APPLEPAY_TERMINAL||process.env.OCEAN_TERMINAL!):process.env.OCEAN_TERMINAL!,apple?(process.env.OCEAN_APPLEPAY_SECURE_CODE||process.env.OCEAN_SECURE_CODE!):process.env.OCEAN_SECURE_CODE!)
+    const envBase={
+      account:process.env.OCEAN_ACCOUNT||'',
+      terminal:process.env.OCEAN_TERMINAL||'',
+      secure_code:process.env.OCEAN_SECURE_CODE||'',
+      applepay_terminal:process.env.OCEAN_APPLEPAY_TERMINAL||process.env.OCEAN_TERMINAL||'',
+      applepay_secure_code:process.env.OCEAN_APPLEPAY_SECURE_CODE||process.env.OCEAN_SECURE_CODE||'',
+      database_url:process.env.DATABASE_URL!,
+      session_secret:process.env.COOKIE_SECRET||'',
+      runtime_config:Boolean(process.env.COOKIE_SECRET),
+    }
+    const resolved=await configuredPaymentOptions(apple?'applepay':'ocean',envBase,payment.data)
+    const account=resolved.account||envBase.account
+    const terminal=apple?(resolved.applepay_terminal||resolved.terminal||envBase.applepay_terminal):(resolved.terminal||envBase.terminal)
+    const secureCode=apple?(resolved.applepay_secure_code||resolved.secure_code||envBase.applepay_secure_code):(resolved.secure_code||envBase.secure_code)
+    verifyNotification(receipt,account,terminal,secureCode)
     if(receipt.payment_status!=='1'||receipt.order_number!==sessionId||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }

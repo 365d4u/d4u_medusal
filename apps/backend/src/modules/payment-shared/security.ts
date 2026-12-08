@@ -1,9 +1,17 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 import { Pool } from "pg"
 
+export const DEFAULT_RAW_POOL_MAX = 15
+export function rawPoolMax(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.PG_RAW_POOL_MAX?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_RAW_POOL_MAX
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_RAW_POOL_MAX
+}
+
 const pools = new Map<string, Pool>()
 export function database(url: string): Pool {
-  if (!pools.has(url)) pools.set(url, new Pool({ connectionString: url, max: 3 }))
+  if (!pools.has(url)) pools.set(url, new Pool({ connectionString: url, max: rawPoolMax() }))
   return pools.get(url)!
 }
 export function decimal(value: unknown): string {
