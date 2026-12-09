@@ -99,12 +99,14 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
    if(!rows.length)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
    const retainsSavedVideo=video===rows[0].metadata?.legacy?.video&&/^https?:\/\//.test(video)
    if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
-   await client.query(`UPDATE product SET metadata=jsonb_set(COALESCE(metadata,'{}'::jsonb),'{legacy}',
-     COALESCE(NULLIF(metadata->'legacy','null'::jsonb),'{}'::jsonb) || $2::jsonb), updated_at=now() WHERE id=$1`,
+   await client.query(`UPDATE product SET metadata=jsonb_set(
+     CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END, '{legacy}',
+     CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb),
+     updated_at=now() WHERE id=$1`,
     [body.id,JSON.stringify(patch)])
    return {revision:(history?.revision||0)+1,attributes:patch}
   })
-  const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id)
+  const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id,{relations:['options','options.values','tags']})
   return res.json({product})
  }
  return res.status(404).json({message:'Page not found'})

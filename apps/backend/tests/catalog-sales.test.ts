@@ -6,7 +6,10 @@ import { Modules, PriceListStatus, createMedusaContainer } from '@medusajs/frame
 import { database } from '../src/modules/payment-shared/security'
 import catalogSalesHandler, { deactivateSalePriceLists } from '../src/subscribers/catalog-sales'
 
-for (const scenario of ['success', 'retry', 'reenabled', 'zero-quota', 'expired', 'already-disabled', 'unrelated-failure'] as const) {
+const reopenedTotals = new Map<string, number | boolean | number[]>([
+  ['reenabled', 3], ['zero-quota', 0], ['expired', 3], ['boolean-quota', true], ['array-quota', [1]],
+])
+for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-disabled', 'unrelated-failure']) {
   test(`catalog sales exhausts quota once and drains pending price list (${scenario})`, async t => {
     const url = 'postgres://catalog-sales-fixture-' + scenario
     const prevDb = process.env.DATABASE_URL
@@ -63,7 +66,8 @@ for (const scenario of ['success', 'retry', 'reenabled', 'zero-quota', 'expired'
       ['plist_sale_1', { id: 'plist_sale_1', status: PriceListStatus.ACTIVE }],
       ['plist_sale_2', { id: 'plist_sale_2', status: PriceListStatus.ACTIVE }],
     ])
-    const reopened = scenario === 'reenabled' || scenario === 'zero-quota' || scenario === 'expired'
+    const reopened = reopenedTotals.has(scenario)
+    const totalAfterDrain = reopenedTotals.get(scenario) ?? 0
     let failOnce = scenario === 'retry' || reopened
     const pricingService = {
       listPriceLists: async ({ id }: { id: string[] }) =>
@@ -142,7 +146,7 @@ for (const scenario of ['success', 'retry', 'reenabled', 'zero-quota', 'expired'
         assert.deepEqual((await pending()).rows, [{ deleted_at: null }])
         assert.equal(pricingState.get('plist_sale_1')?.status, PriceListStatus.ACTIVE)
         if (reopened) {
-          const sale = { enabled: true, sold: 7, total: scenario === 'zero-quota' ? 0 : 3, end_ts: scenario === 'expired' ? 1 : 0 }
+          const sale = { enabled: true, sold: 7, total: totalAfterDrain, end_ts: scenario === 'expired' ? 1 : 0 }
           await pg.query("UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill}', $1::jsonb) WHERE id='prod_seckill_1'", [JSON.stringify(sale)])
         }
       }
@@ -159,7 +163,7 @@ for (const scenario of ['success', 'retry', 'reenabled', 'zero-quota', 'expired'
       // Product 1 quota reached 0 -> disabled and price list deactivated via workflow
       const prod1 = (await pg.query('SELECT metadata FROM product WHERE id=$1', ['prod_seckill_1'])).rows[0] as any
       assert.equal(prod1.metadata.legacy.seckill.sold, 7)
-      assert.equal(prod1.metadata.legacy.seckill.total, scenario === 'reenabled' || scenario === 'expired' ? 3 : 0)
+      assert.deepEqual(prod1.metadata.legacy.seckill.total, totalAfterDrain)
       assert.equal(prod1.metadata.legacy.seckill.enabled, reopened)
 
       // Product 2 quota still > 0 -> remains enabled and price list stays active

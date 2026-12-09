@@ -10,7 +10,10 @@ import {EMAIL_DEFAULTS,validateTemplates,renderMailTemplate} from '../src/lib/em
 import {allowsStaffRequest,STAFF_PAGES} from '../src/lib/staff-access'
 import {reportFilter} from '../src/lib/admin-order-report'
 
-async function productFixture(t:TestContext,url:string,id:string,metadata:Record<string,unknown>,beforeSave?:(pg:PGlite)=>Promise<void>){
+const productAttributes={specifications:'ring size',short_description:'',personal_summary:'',checkout_summary:'',cd_no:'',
+ is_semi:true,is_ready_to_ship:false,semi_deposit:true,show_on_checkout:false,full_payment_only:true,sort:0,video:''}
+
+async function productFixture(t:TestContext,url:string,id:string,metadata:Record<string,unknown>|null,beforeSave?:(pg:PGlite)=>Promise<void>){
  const pg=new PGlite()
  t.after(()=>pg.close())
  await pg.exec(`
@@ -20,7 +23,15 @@ async function productFixture(t:TestContext,url:string,id:string,metadata:Record
   CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE SQL AS 'SELECT $1';
  `)
  await pg.query('INSERT INTO product(id,title,metadata) VALUES ($1,$2,$3)',[id,'Fixture product',JSON.stringify(metadata)])
- const retrieveProduct=async()=>(await pg.query<{id:string,title:string,metadata:any}>('SELECT id,title,metadata FROM product WHERE id=$1',[id])).rows[0]
+ const retrieveProduct=t.mock.fn(async(productId=id,{relations=[]}:{relations?:string[]}={})=>{
+  const product=(await pg.query<{id:string,title:string,metadata:any}>('SELECT id,title,metadata FROM product WHERE id=$1',[productId])).rows[0]
+  const option=relations.includes('options.values')?{title:'Metal',values:[{value:'Gold'}]}:{title:'Metal'}
+  return {
+   ...product,
+   ...(relations.includes('options')&&{options:[option]}),
+   ...(relations.includes('tags')&&{tags:[{value:'Fixture tag'}]}),
+  }
+ })
  // Interleave a committed payment immediately before the first admin write, through either API.
  const beforeWrite=async()=>{
   const commit=beforeSave
@@ -179,15 +190,20 @@ test('Full payment only toggle preserves a concurrent quota deduction, records h
   assert.equal(loaded.attributes.full_payment_only,true)
   assert.equal(loaded.attributes.semi_full_payment_only,true)
 
-  const baseAttributes={...loaded.attributes,specifications:'ring size',short_description:'',personal_summary:'',checkout_summary:'',cd_no:'',
-   is_semi:true,is_ready_to_ship:false,semi_deposit:true,show_on_checkout:false,sort:0,video:''}
+  const baseAttributes={...loaded.attributes,...productAttributes}
 
   // Admin saves full_payment_only: true -> dual-writes both keys
   assert.deepEqual(loaded.attributes.seckill,{enabled:true,total:1,sold:4})
+  service.retrieveProduct.mock.resetCalls()
   const saved=await saveManagement({...reqBase,body:{id:'prod_semi_1',attributes:{...baseAttributes,full_payment_only:true}}},res) as any
+  assert.deepEqual(service.retrieveProduct.mock.calls[0].arguments,['prod_semi_1',{relations:['options','options.values','tags']}])
+  assert.deepEqual(Object.keys(saved),['product'])
+  assert.deepEqual(saved.product.options,[{title:'Metal',values:[{value:'Gold'}]}])
+  assert.deepEqual(saved.product.tags,[{value:'Fixture tag'}])
   let storedMetadata=(await service.retrieveProduct()).metadata
   assert.deepEqual(saved.product.metadata,storedMetadata)
   assert.deepEqual(storedMetadata.legacy.seckill,soldOut)
+  assert.equal(storedMetadata.legacy.id,9001)
   assert.equal(storedMetadata.source,'legacy')
   assert.equal(storedMetadata.legacy.specifications,'ring size')
   const history=(await pg.query<{payload:any}>('SELECT payload FROM d4u_content_record WHERE key=$1',['product-attribute-history:prod_semi_1'])).rows[0].payload
@@ -218,3 +234,22 @@ test('Full payment only toggle preserves a concurrent quota deduction, records h
   else process.env.DATABASE_URL=prevDb
  }
 })
+
+for(const metadata of [null,{legacy:[]},{legacy:''}]){
+ test(`Product attributes round-trip through POST and GET with stored metadata ${JSON.stringify(metadata)}`,async t=>{
+  const url='postgres://product-attributes-json-fixture',id='prod_attr'
+  const prevDb=process.env.DATABASE_URL
+  process.env.DATABASE_URL=url
+  try{
+   const {service}=await productFixture(t,url,id,metadata)
+   const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+   const res={setHeader(){},json:(value:any)=>value} as any
+   await saveManagement({...req,body:{id,attributes:productAttributes}},res)
+   const loaded=await getManagement({...req,query:{id}},res) as any
+   assert.deepEqual(loaded.attributes,{...productAttributes,semi_full_payment_only:true})
+  }finally{
+   if(prevDb===undefined)delete process.env.DATABASE_URL
+   else process.env.DATABASE_URL=prevDb
+  }
+ })
+}

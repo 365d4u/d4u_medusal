@@ -49,7 +49,7 @@ export async function drainPendingSalePriceListDeactivations(container: any, dbU
         const legacy = product.rows[0]?.metadata?.legacy
         const sale = legacy?.seckill
         const reenabled = legacy?.sale_price_list_id === listId && sale?.enabled === true &&
-          Number(sale.total) > 0 && activeSale(sale)
+          typeof sale.total === 'number' && Number.isFinite(sale.total) && sale.total > 0 && activeSale(sale)
         if (!reenabled) await deactivateSalePriceLists(container, [listId])
         await client.query(
           'UPDATE d4u_content_record SET deleted_at=now(), updated_at=now() WHERE id=$1', [record.id]
