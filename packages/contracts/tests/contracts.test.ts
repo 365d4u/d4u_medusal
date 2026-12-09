@@ -340,6 +340,15 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
     assert.equal(v11.event_schema_version, '1.1')
     assert.equal(v11.order_kind, 'custom_tranche')
     assert.equal(v11.paid_ratio_bps, 10_000)
+    assert.equal(assertOrderPaidQueueEventV11({ ...v11, paid_ratio_bps: 11_000 }).paid_ratio_bps, 11_000)
+    const invalidEvent = { code: ContractErrorCode.INVALID_EVENT_PAYLOAD }
+    assert.throws(() => assertOrderPaidQueueEventV11({ ...v11, order_kind: undefined, is_fully_paid: false }), invalidEvent)
+    assert.throws(() => assertOrderPaidQueueEventV11({ ...v11, paid_ratio_bps: 5_000 }), invalidEvent)
+    for (const field of ['custom_order_id', 'custom_order_no', 'payment_tranche_id', 'batch_payment_id', 'paid_ratio_bps', 'is_fully_paid'] as const) {
+      for (const order_kind of [undefined, 'standard', 'invoice']) {
+        assert.throws(() => assertOrderPaidQueueEventV11({ ...legacyV10, order_kind, [field]: v11[field] }), invalidEvent)
+      }
+    }
     for (const is_fully_paid of [undefined, false, 1, 'true']) {
       assert.throws(() => assertOrderPaidQueueEventV11({ ...v11, is_fully_paid }), { code: ContractErrorCode.INVALID_EVENT_PAYLOAD })
     }
@@ -433,8 +442,51 @@ describe('Draft, refund and payment card boundaries', () => {
       approved_refund_cents: 0, refund_approved_by_staff_id: 'finance', refund_decision_note: 'Approved based on production cost',
     }
     assert.equal(assertCancelCustomOrderRequest(request).approved_refund_cents, 0)
+    const customer = { custom_order_id: 'co_1', cancelled_by_actor: 'customer', actor_id: 'buyer', cancellation_reason: 'Requested' }
+    for (const field of ['refund_approved_by_staff_id', 'refund_decision_note']) {
+      assert.throws(() => assertCancelCustomOrderRequest({ ...customer, [field]: 'forged' }), { code: ContractErrorCode.INVALID_CANCELLATION_REQUEST })
+    }
     for (const fields of [{ cancelled_by_actor: 'customer' }, { refund_decision_note: ' ' }, { refund_approved_by_staff_id: undefined }]) {
       assert.throws(() => assertCancelCustomOrderRequest({ ...request, ...fields }), { code: ContractErrorCode.INVALID_CANCELLATION_REQUEST })
+    }
+  })
+
+  it('requires boolean values for payment, acknowledgement and override decisions', () => {
+    const item = { custom_order_id: 'co_a', item_kind: 'active_order_balance', suggested_amount_cents: 500 }
+    const card = { customer_email: 'vip@example.com', created_by_staff_id: 'staff' }
+    const revise = { custom_order_id: 'co_a', revised_by_staff_id: 'staff', revision_reason: 'Resize', new_product_total_cents: 500 }
+    const override = { custom_order_id: 'co_a', target_stage_no: 4, approved_by_staff_id: 'staff', override_reason: 'Approved' }
+    const payment = { payment_mode: 'partial', payment_provider: 'paypal_ppcp', idempotency_key: 'pay' }
+    for (const value of ['false', 1, null]) {
+      for (const field of ['allow_customer_deselect', 'allow_amount_edit']) {
+        assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...card, items: [{ ...item, [field]: value }] }),
+          { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
+      }
+      assert.throws(() => assertReviseCustomQuoteRequest({ ...revise, customer_acknowledged: value }), { code: ContractErrorCode.INVALID_QUOTE_REVISION })
+      for (const field of ['request_final_shipment_override', 'allow_final_shipment_override']) {
+        assert.throws(() => assertApproveStageOverrideRequest({ ...override, request_final_shipment_override: true, allow_final_shipment_override: true, [field]: value }),
+          { code: ContractErrorCode.OVERRIDE_AUDIT_REQUIRED })
+      }
+      assert.throws(() => assertRecordPaymentTrancheRequest({ ...payment, custom_order_id: 'co_a', amount_cents: 500, no_ocean_limit_waiver_granted: value }),
+        { code: ContractErrorCode.INVALID_PAYMENT_TRANCHE })
+      assert.throws(() => assertExecuteCombinedPaymentCardRequest({ ...payment, card_id: 'card', selected_order_ids: ['co_a'], no_ocean_limit_waiver_granted: value }),
+        { code: ContractErrorCode.INVALID_PAYMENT_TRANCHE })
+    }
+    assert.equal(assertCreateCombinedPaymentCardRequest({ ...card, items: [{ ...item, allow_customer_deselect: false }] }).items[0].allow_customer_deselect, false)
+  })
+
+  it('validates paid_at and projects only installment fields with the expected scalar types', () => {
+    const tranche = { custom_order_id: 'co_a', amount_cents: 500, payment_mode: 'installment', payment_provider: 'klarna', idempotency_key: 'pay' }
+    const metadata = { bnpl_provider: 'klarna', installment_count: 4, merchant_settled_full_upfront: false, plan_reference: 'plan' }
+    const paid_at = '2028-02-29T12:34:56.123+08:00'
+    const validated = assertRecordPaymentTrancheRequest({ ...tranche, paid_at, installment_metadata: { ...metadata, extra: { approved: true } } })
+    assert.deepEqual(validated.installment_metadata, metadata)
+    assert.equal(validated.paid_at, paid_at)
+    for (const invalid of ['yesterday', '2027-02-29T12:34:56Z', '2028-02-29', '2028-02-29T12:34:56', null]) {
+      assert.throws(() => assertRecordPaymentTrancheRequest({ ...tranche, paid_at: invalid }), { code: ContractErrorCode.INVALID_PAYMENT_TRANCHE })
+    }
+    for (const invalid of [[], null, { installment_count: 0 }, { installment_count: 1.5 }, { merchant_settled_full_upfront: 'false' }, { plan_reference: {} }, { bnpl_provider: 1 }]) {
+      assert.throws(() => assertRecordPaymentTrancheRequest({ ...tranche, installment_metadata: invalid }), { code: ContractErrorCode.INVALID_PAYMENT_TRANCHE })
     }
   })
 

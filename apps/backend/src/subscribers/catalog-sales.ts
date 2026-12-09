@@ -1,7 +1,9 @@
 import type { SubscriberArgs, SubscriberConfig } from '@medusajs/framework'
 import { Modules, PriceListStatus } from '@medusajs/framework/utils'
 import { updatePriceListsWorkflow } from '@medusajs/medusa/core-flows'
+import type { PoolClient } from 'pg'
 import { database } from '../modules/payment-shared/security'
+import { activeSale } from '../lib/catalog-pricing'
 import { invoiceOrder } from '../lib/invoices'
 
 const pendingPrefix = 'catalog-price-list-pending:'
@@ -28,8 +30,10 @@ export async function drainPendingSalePriceListDeactivations(container: any, dbU
   const failures: unknown[] = []
   for (const record of pending.rows) {
     const listId = record.key.slice(pendingPrefix.length)
-    const client = await db.connect()
+    let client: PoolClient | undefined
+    let discardClient = false
     try {
+      client = await db.connect()
       await client.query('BEGIN')
       // Take locks in the same order as quota deduction. A concurrent re-enable either
       // completes before this check or waits until its previous campaign has been drained.
@@ -43,7 +47,9 @@ export async function drainPendingSalePriceListDeactivations(container: any, dbU
       )
       if (current.rows.length) {
         const legacy = product.rows[0]?.metadata?.legacy
-        const reenabled = legacy?.sale_price_list_id === listId && legacy.seckill?.enabled === true
+        const sale = legacy?.seckill
+        const reenabled = legacy?.sale_price_list_id === listId && sale?.enabled === true &&
+          Number(sale.total) > 0 && activeSale(sale)
         if (!reenabled) await deactivateSalePriceLists(container, [listId])
         await client.query(
           'UPDATE d4u_content_record SET deleted_at=now(), updated_at=now() WHERE id=$1', [record.id]
@@ -51,20 +57,25 @@ export async function drainPendingSalePriceListDeactivations(container: any, dbU
       }
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK')
       console.error(`Catalog price list ${listId} deactivation failed; pending record ${record.id} will be retried`, error)
       failures.push(error)
+      if (client) {
+        try {
+          await client.query('ROLLBACK')
+        } catch (rollbackError) {
+          discardClient = true
+          console.error(`Could not roll back pending price list ${listId} (record ${record.id})`, rollbackError)
+        }
+      }
     } finally {
-      client.release()
+      client?.release(discardClient)
     }
   }
   if (failures.length) throw new AggregateError(failures, 'Catalog sale price list deactivation failed')
 }
 
-export default async function catalogSalesHandler({ event, container }: SubscriberArgs<{ id: string }>) {
-  const dbUrl = process.env.DATABASE_URL!
+async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id: string }>, dbUrl: string) {
   const db = database(dbUrl)
-  await drainPendingSalePriceListDeactivations(container, dbUrl)
   const settings = (await db.query(
     "SELECT payload FROM d4u_content_record WHERE key='settings:catalog-parity' AND deleted_at IS NULL"
   )).rows[0]?.payload
@@ -86,7 +97,6 @@ export default async function catalogSalesHandler({ event, container }: Subscrib
     }
     if (!quantities.size) continue
     const client = await db.connect()
-    let hasPending = false
     try {
       await client.query('BEGIN')
       const paidKey = 'catalog-paid:' + id
@@ -113,7 +123,6 @@ export default async function catalogSalesHandler({ event, container }: Subscrib
              ON CONFLICT (id) DO UPDATE SET payload=EXCLUDED.payload, deleted_at=NULL, updated_at=now()`,
             [pendingKey, JSON.stringify({ product_id: productId })]
           )
-          hasPending = true
         }
       }
       await client.query('INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())',
@@ -125,8 +134,13 @@ export default async function catalogSalesHandler({ event, container }: Subscrib
     } finally {
       client.release()
     }
-    if (hasPending) await drainPendingSalePriceListDeactivations(container, dbUrl)
   }
+}
+
+export default async function catalogSalesHandler(args: SubscriberArgs<{ id: string }>) {
+  const dbUrl = process.env.DATABASE_URL!
+  await recordPaidCatalogSales(args, dbUrl)
+  await drainPendingSalePriceListDeactivations(args.container, dbUrl)
 }
 
 export const config: SubscriberConfig = {

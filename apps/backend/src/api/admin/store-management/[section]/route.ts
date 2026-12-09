@@ -1,5 +1,5 @@
 import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
-import {Modules} from '@medusajs/framework/utils'
+import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID,createHash} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
 import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
@@ -84,7 +84,7 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   return res.json({success:true,revision:result.revision})
  }
  if(section==='product-attributes'){
-  const service=req.scope.resolve(Modules.PRODUCT),p=await service.retrieveProduct(body.id),old:any=p.metadata?.legacy||{},input=body.attributes||{},patch:any={}
+  const input=body.attributes||{},patch:any={}
   for(const key of ['specifications','short_description','personal_summary','checkout_summary','cd_no']){if(typeof input[key]!=='string'||input[key].length>20000)throw bad('Invalid '+key);patch[key]=input[key]}
   for(const key of ['is_semi','is_ready_to_ship','semi_deposit','show_on_checkout']){if(typeof input[key]!=='boolean')throw bad('Invalid '+key);patch[key]=input[key]}
   const fullPaymentOnly=typeof input.full_payment_only==='boolean'?input.full_payment_only:typeof input.semi_full_payment_only==='boolean'?input.semi_full_payment_only:null
@@ -93,13 +93,19 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   patch.semi_full_payment_only=fullPaymentOnly
   if(!Number.isFinite(Number(input.sort)))throw bad('Invalid sort order.');patch.sort=Number(input.sort)
   const video=String(input.video||'')
-  const retainsSavedVideo=video===old.video&&/^https?:\/\//.test(video)
-  if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
   patch.video=video
-  // Native product/options/prices/inventory continue to use Medusa's workflows.
-  const updated=await service.updateProducts(p.id,{metadata:{...p.metadata,legacy:{...old,...patch}}})
-  await editContent('product-attribute-history:'+p.id,actor(req),r=>({revision:(r?.revision||0)+1,attributes:patch}))
-  return res.json({product:updated})
+  await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{
+   const {rows}=await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[body.id])
+   if(!rows.length)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
+   const retainsSavedVideo=video===rows[0].metadata?.legacy?.video&&/^https?:\/\//.test(video)
+   if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
+   await client.query(`UPDATE product SET metadata=jsonb_set(COALESCE(metadata,'{}'::jsonb),'{legacy}',
+     COALESCE(NULLIF(metadata->'legacy','null'::jsonb),'{}'::jsonb) || $2::jsonb), updated_at=now() WHERE id=$1`,
+    [body.id,JSON.stringify(patch)])
+   return {revision:(history?.revision||0)+1,attributes:patch}
+  })
+  const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id)
+  return res.json({product})
  }
  return res.status(404).json({message:'Page not found'})
 }

@@ -404,8 +404,7 @@ export function evaluateStageRelease(
     assertNonEmptyString(validatedOverride.superadmin_approval_ref, 'superadmin_approval_ref', ContractErrorCode.OVERRIDE_AUDIT_REQUIRED)
   }
 
-  // Stages 1-3: check policy allows override for this stage
-  if (input.target_stage_no !== 4 && !policy.allow_stage_override_for_stages.includes(input.target_stage_no)) {
+  if (!needsSuperadmin && !policy.allow_stage_override_for_stages.includes(input.target_stage_no)) {
     return {
       allowed: false,
       target_stage_no: input.target_stage_no,

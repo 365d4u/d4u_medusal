@@ -6,7 +6,7 @@ import { Modules, PriceListStatus, createMedusaContainer } from '@medusajs/frame
 import { database } from '../src/modules/payment-shared/security'
 import catalogSalesHandler, { deactivateSalePriceLists } from '../src/subscribers/catalog-sales'
 
-for (const scenario of ['success', 'retry', 'reenabled', 'already-disabled'] as const) {
+for (const scenario of ['success', 'retry', 'reenabled', 'zero-quota', 'expired', 'already-disabled', 'unrelated-failure'] as const) {
   test(`catalog sales exhausts quota once and drains pending price list (${scenario})`, async t => {
     const url = 'postgres://catalog-sales-fixture-' + scenario
     const prevDb = process.env.DATABASE_URL
@@ -63,12 +63,13 @@ for (const scenario of ['success', 'retry', 'reenabled', 'already-disabled'] as 
       ['plist_sale_1', { id: 'plist_sale_1', status: PriceListStatus.ACTIVE }],
       ['plist_sale_2', { id: 'plist_sale_2', status: PriceListStatus.ACTIVE }],
     ])
-    let failOnce = scenario === 'retry' || scenario === 'reenabled'
+    const reopened = scenario === 'reenabled' || scenario === 'zero-quota' || scenario === 'expired'
+    let failOnce = scenario === 'retry' || reopened
     const pricingService = {
       listPriceLists: async ({ id }: { id: string[] }) =>
         id.map(item => pricingState.get(item)).filter(Boolean),
       updatePriceLists: async (data: any[]) => {
-        if (failOnce) {
+        if (failOnce || (scenario === 'unrelated-failure' && data.some(list => list.id === 'plist_sale_1'))) {
           failOnce = false
           throw new Error('Simulated pricing workflow failure')
         }
@@ -105,6 +106,31 @@ for (const scenario of ['success', 'retry', 'reenabled', 'already-disabled'] as 
       const pending = () => pg.query<{ deleted_at: string | null }>(
         "SELECT deleted_at FROM d4u_content_record WHERE key='catalog-price-list-pending:plist_sale_1'"
       )
+      if (scenario === 'unrelated-failure') {
+        const captured = { ...event, event: { name: 'payment.captured', data: { id: 'pay_new' } } }
+        await pg.exec(`
+          CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
+          CREATE TABLE payment(id text,payment_collection_id text,deleted_at timestamptz);
+          INSERT INTO payment(id,payment_collection_id) VALUES ('pay_new','collection_new');
+        `)
+        await pg.query("INSERT INTO order_payment_collection(order_id,payment_collection_id) VALUES ($1,'collection_new')", [orderData.id])
+        orderData.items = [{ product_id: 'prod_seckill_2', quantity: 2 }]
+        await pg.query("UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill,enabled}', 'false') WHERE id='prod_seckill_1'")
+        await pg.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$1,$2)', [
+          'catalog-price-list-pending:plist_sale_1', JSON.stringify({ product_id: 'prod_seckill_1' }),
+        ])
+        const errors = t.mock.method(console, 'error', () => {})
+        for (let delivery = 0; delivery < 2; delivery++) {
+          await assert.rejects(() => catalogSalesHandler(captured), /deactivation failed/)
+          const sale = (await pg.query<{ sale: unknown }>("SELECT metadata->'legacy'->'seckill' AS sale FROM product WHERE id='prod_seckill_2'")).rows[0].sale
+          assert.deepEqual(sale, { enabled: true, total: 3, sold: 3, price: 88 })
+          const paid = await pg.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL', ['catalog-paid:' + orderData.id])
+          assert.deepEqual(paid.rows, [{ payload: { order_id: orderData.id } }])
+          assert.deepEqual((await pending()).rows, [{ deleted_at: null }])
+        }
+        assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).includes('plist_sale_1')))
+        return
+      }
       if (scenario === 'already-disabled') {
         await pg.query(`UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill}', '{"enabled":false,"total":0,"sold":5}')
                         WHERE id='prod_seckill_1'`)
@@ -115,9 +141,9 @@ for (const scenario of ['success', 'retry', 'reenabled', 'already-disabled'] as 
         assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).includes('plist_sale_1')))
         assert.deepEqual((await pending()).rows, [{ deleted_at: null }])
         assert.equal(pricingState.get('plist_sale_1')?.status, PriceListStatus.ACTIVE)
-        if (scenario === 'reenabled') {
-          await pg.query(`UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill,enabled}', 'true')
-                          WHERE id='prod_seckill_1'`)
+        if (reopened) {
+          const sale = { enabled: true, sold: 7, total: scenario === 'zero-quota' ? 0 : 3, end_ts: scenario === 'expired' ? 1 : 0 }
+          await pg.query("UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill}', $1::jsonb) WHERE id='prod_seckill_1'", [JSON.stringify(sale)])
         }
       }
 
@@ -133,8 +159,8 @@ for (const scenario of ['success', 'retry', 'reenabled', 'already-disabled'] as 
       // Product 1 quota reached 0 -> disabled and price list deactivated via workflow
       const prod1 = (await pg.query('SELECT metadata FROM product WHERE id=$1', ['prod_seckill_1'])).rows[0] as any
       assert.equal(prod1.metadata.legacy.seckill.sold, 7)
-      assert.equal(prod1.metadata.legacy.seckill.total, 0)
-      assert.equal(prod1.metadata.legacy.seckill.enabled, scenario === 'reenabled')
+      assert.equal(prod1.metadata.legacy.seckill.total, scenario === 'reenabled' || scenario === 'expired' ? 3 : 0)
+      assert.equal(prod1.metadata.legacy.seckill.enabled, reopened)
 
       // Product 2 quota still > 0 -> remains enabled and price list stays active
       const prod2 = (await pg.query('SELECT metadata FROM product WHERE id=$1', ['prod_seckill_2'])).rows[0] as any

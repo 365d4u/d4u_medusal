@@ -1,5 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { assertPhysicalJewelryAnchor, type PhysicalJewelryAnchor } from './compliance'
+import { isValidIsoDateTime, optionalBoolean } from './validation'
 import {
   ContractErrorCode,
   ContractValidationError,
@@ -620,7 +621,7 @@ export function assertReviseCustomQuoteRequest(input: unknown): ReviseCustomQuot
     ...(raw.new_custom_stage_thresholds_cents !== undefined
       ? { new_custom_stage_thresholds_cents: assertStageThresholdOverrides(raw.new_custom_stage_thresholds_cents) }
       : {}),
-    customer_acknowledged: Boolean(raw.customer_acknowledged),
+    customer_acknowledged: optionalBoolean(raw.customer_acknowledged, 'customer_acknowledged', ContractErrorCode.INVALID_QUOTE_REVISION) ?? false,
     ...(isNonEmptyString(raw.crm_message_ref)
       ? { crm_message_ref: raw.crm_message_ref.trim() }
       : {}),
@@ -799,17 +800,41 @@ export function assertApproveStageOverrideRequest(
     ContractErrorCode.OVERRIDE_AUDIT_REQUIRED
   )
 
+  const requestFinal = optionalBoolean(raw.request_final_shipment_override, 'request_final_shipment_override', ContractErrorCode.OVERRIDE_AUDIT_REQUIRED)
+  const allowFinal = optionalBoolean(raw.allow_final_shipment_override, 'allow_final_shipment_override', ContractErrorCode.OVERRIDE_AUDIT_REQUIRED)
   return {
     custom_order_id,
     target_stage_no: raw.target_stage_no,
     approved_by_staff_id,
     override_reason,
-    request_final_shipment_override: raw.request_final_shipment_override === true || raw.allow_final_shipment_override === true,
-    allow_final_shipment_override: raw.allow_final_shipment_override === true,
+    request_final_shipment_override: requestFinal === true || allowFinal === true,
+    allow_final_shipment_override: allowFinal ?? false,
     ...(isNonEmptyString(raw.superadmin_approval_ref)
       ? { superadmin_approval_ref: raw.superadmin_approval_ref.trim() }
       : {}),
   }
+}
+
+export function assertInstallmentMetadata(input: unknown): InstallmentMetadata {
+  const code = ContractErrorCode.INVALID_PAYMENT_TRANCHE
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new ContractValidationError(code, 'installment_metadata must be an object')
+  }
+  const raw = input as Record<string, unknown>
+  const metadata: InstallmentMetadata = {}
+  for (const field of ['bnpl_provider', 'plan_reference'] as const) {
+    if (raw[field] !== undefined) metadata[field] = assertNonEmptyString(raw[field], field, code)
+  }
+  if (raw.installment_count !== undefined) {
+    if (typeof raw.installment_count !== 'number' || !Number.isSafeInteger(raw.installment_count) || raw.installment_count <= 0) {
+      throw new ContractValidationError(code, 'installment_count must be a positive integer')
+    }
+    metadata.installment_count = raw.installment_count
+  }
+  if (raw.merchant_settled_full_upfront !== undefined) {
+    metadata.merchant_settled_full_upfront = optionalBoolean(raw.merchant_settled_full_upfront, 'merchant_settled_full_upfront', code)
+  }
+  return metadata
 }
 
 export function assertRecordPaymentTrancheRequest(
@@ -862,6 +887,9 @@ export function assertRecordPaymentTrancheRequest(
   )
 
   const requiresWaiver = requiresOceanLimitWaiver(amount_cents)
+  if (raw.paid_at !== undefined && !isValidIsoDateTime(raw.paid_at)) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_PAYMENT_TRANCHE, 'paid_at must be an ISO 8601 timestamp with a UTC offset')
+  }
 
   return {
     custom_order_id,
@@ -872,18 +900,18 @@ export function assertRecordPaymentTrancheRequest(
     ...(isNonEmptyString(raw.provider_transaction_id)
       ? { provider_transaction_id: raw.provider_transaction_id.trim() }
       : {}),
-    ...(raw.installment_metadata && typeof raw.installment_metadata === 'object'
-      ? { installment_metadata: raw.installment_metadata as InstallmentMetadata }
+    ...(raw.installment_metadata !== undefined
+      ? { installment_metadata: assertInstallmentMetadata(raw.installment_metadata) }
       : {}),
     idempotency_key,
     ...(isNonEmptyString(raw.batch_payment_id)
       ? { batch_payment_id: raw.batch_payment_id.trim() }
       : {}),
     ...(raw.no_ocean_limit_waiver_granted !== undefined
-      ? { no_ocean_limit_waiver_granted: Boolean(raw.no_ocean_limit_waiver_granted) }
+      ? { no_ocean_limit_waiver_granted: optionalBoolean(raw.no_ocean_limit_waiver_granted, 'no_ocean_limit_waiver_granted', ContractErrorCode.INVALID_PAYMENT_TRANCHE) }
       : {}),
     requires_ocean_limit_waiver: requiresWaiver,
-    ...(isNonEmptyString(raw.paid_at) ? { paid_at: raw.paid_at.trim() } : {}),
+    ...(raw.paid_at !== undefined ? { paid_at: raw.paid_at } : {}),
     ...(isNonEmptyString(raw.note) ? { note: raw.note.trim() } : {}),
   }
 }
@@ -919,10 +947,11 @@ export function assertCancelCustomOrderRequest(input: unknown): CancelCustomOrde
     ContractErrorCode.INVALID_CANCELLATION_REQUEST
   )
 
+  if (raw.cancelled_by_actor === 'customer' &&
+      ['approved_refund_cents', 'refund_approved_by_staff_id', 'refund_decision_note'].some(field => field in raw)) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_CANCELLATION_REQUEST, 'Only staff may provide refund approval fields')
+  }
   if (raw.approved_refund_cents !== undefined) {
-    if (raw.cancelled_by_actor !== 'staff') {
-      throw new ContractValidationError(ContractErrorCode.INVALID_CANCELLATION_REQUEST, 'Only staff may approve a refund amount')
-    }
     assertNonEmptyString(raw.refund_approved_by_staff_id, 'refund_approved_by_staff_id', ContractErrorCode.INVALID_CANCELLATION_REQUEST)
     assertNonEmptyString(raw.refund_decision_note, 'refund_decision_note', ContractErrorCode.INVALID_CANCELLATION_REQUEST)
   }

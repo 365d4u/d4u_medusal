@@ -3,16 +3,19 @@ import {
   ContractValidationError,
   FULFILLMENT_STAGES,
   FULFILLMENT_STAGE_NUMBERS,
+  MAX_ORDER_CENTS,
   assertNonEmptyString,
   assertNonNegativeCents,
   isFulfillmentStageNo,
   isIntegerCents,
+  isNonEmptyString,
   type BuiltinThresholdPolicyId,
   type CancellationRefundBreakdownDTO,
   type Cents,
   type ComputedStageThresholds,
   type FulfillmentStageCode,
   type FulfillmentStageNo,
+  type StageThresholdOverrides,
   type ThresholdPolicyTemplate,
 } from '../../contracts/src/index'
 import { computeStageThresholds } from './threshold-policy'
@@ -27,6 +30,7 @@ export interface CancellationRefundInput {
   product_total_cents?: Cents
   shipping_fee_cents?: Cents
   policy?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId
+  custom_stage_thresholds_cents?: StageThresholdOverrides
   /** Optional finance/supervisor final approved refund amount (must be 0 <= x <= total_paid_cents). */
   approved_refund_cents?: Cents
   refund_approved_by_staff_id?: string
@@ -64,19 +68,24 @@ export function calculateCancellationRefund(
   }
 
   let thresholds: ComputedStageThresholds
-  if (input.thresholds) {
+  if (input.thresholds !== undefined) {
     thresholds = input.thresholds
-    for (const field of ['product_total_cents', 'shipping_fee_cents', 'grand_total_cents'] as const) {
-      assertNonNegativeCents(thresholds[field], field)
+    if (!thresholds?.stages) {
+      throw new ContractValidationError(ContractErrorCode.INVALID_THRESHOLD_POLICY, 'Cancellation threshold snapshot must include stages')
     }
-    for (const stage of FULFILLMENT_STAGE_NUMBERS) {
-      assertNonNegativeCents(thresholds.stages?.[stage], `thresholds.stages[${stage}]`)
+    const { product_total_cents: product, shipping_fee_cents: shipping, grand_total_cents: grand, stages } = thresholds
+    const amounts = [product, shipping, grand, ...FULFILLMENT_STAGE_NUMBERS.map(stage => stages[stage])]
+    if (!amounts.every(amount => isIntegerCents(amount) && amount >= 0 && amount <= MAX_ORDER_CENTS) ||
+        product === 0 || grand !== product + shipping ||
+        stages[1] > stages[2] || stages[2] > stages[3] || stages[3] > product || stages[4] !== grand) {
+      throw new ContractValidationError(ContractErrorCode.INVALID_THRESHOLD_POLICY, 'Invalid order totals or stages in cancellation threshold snapshot')
     }
   } else if (input.product_total_cents !== undefined) {
     thresholds = computeStageThresholds(
       input.product_total_cents,
       input.shipping_fee_cents ?? 0,
-      input.policy
+      input.policy,
+      input.custom_stage_thresholds_cents
     )
   } else {
     throw new ContractValidationError(
@@ -133,10 +142,10 @@ export function calculateCancellationRefund(
     approved_refund_cents: approvedRefund,
     final_retained_cents: totalPaid - approvedRefund,
     is_finance_override: isFinanceOverride,
-    ...(input.refund_approved_by_staff_id
+    ...(isNonEmptyString(input.refund_approved_by_staff_id)
       ? { refund_approved_by_staff_id: input.refund_approved_by_staff_id.trim() }
       : {}),
-    ...(input.refund_decision_note
+    ...(isNonEmptyString(input.refund_decision_note)
       ? { refund_decision_note: input.refund_decision_note.trim() }
       : {}),
   }

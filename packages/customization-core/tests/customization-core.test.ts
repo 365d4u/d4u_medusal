@@ -468,6 +468,36 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
 })
 
 describe('@d4u/customization-core — 5. Cancellation & Refund Reference Breakdown', () => {
+  it('refunds exactly $170 through either entry point after starting Stage 1 with a $30 threshold', () => {
+    const cancel = { custom_order_id: 'co_override', highest_started_stage_no: 1 as const, total_paid_cents: 20_000 }
+    const amounts = { product_total_cents: 50_000, shipping_fee_cents: 0, policy: POLICY_B_DEFAULT }
+    const overrides = { stage_1_cents: 3_000 }
+    const thresholds = computeStageThresholds(amounts.product_total_cents, amounts.shipping_fee_cents, amounts.policy, overrides)
+    const fromSnapshot = calculateCancellationRefund({ ...cancel, thresholds })
+    const recalculated = calculateCancellationRefund({ ...cancel, ...amounts, custom_stage_thresholds_cents: overrides })
+    assert.equal(fromSnapshot.approved_refund_cents, 17_000)
+    assert.deepEqual(recalculated, fromSnapshot)
+  })
+
+  it('rejects inconsistent threshold snapshots before computing a refund', () => {
+    const amounts = computeStageThresholds(50_000, 1_000)
+    const { stages } = amounts
+    const cancel = { custom_order_id: 'co_invalid', highest_started_stage_no: 1 as const, total_paid_cents: 20_000 }
+    for (const thresholds of [
+      { ...amounts, stages: { ...stages, 1: stages[2] + 1 } },
+      { ...amounts, stages: { ...stages, 2: stages[3] + 1 } },
+      { ...amounts, stages: { ...stages, 3: 50_001 } },
+      { ...amounts, shipping_fee_cents: 0 },
+      { ...amounts, stages: { ...stages, 4: 50_000 } },
+      { ...amounts, product_total_cents: 0, grand_total_cents: 1_000, stages: { 1: 0, 2: 0, 3: 0, 4: 1_000 } },
+    ]) {
+      assert.throws(() => calculateCancellationRefund({ ...cancel, thresholds }), { code: ContractErrorCode.INVALID_THRESHOLD_POLICY })
+    }
+    assert.throws(() => calculateCancellationRefund({
+      ...cancel, product_total_cents: 50_000, shipping_fee_cents: 1_000, custom_stage_thresholds_cents: { stage_3_cents: 50_001 },
+    }), { code: ContractErrorCode.INVALID_THRESHOLD_POLICY })
+  })
+
   it('$1,500 order with $500 paid cancelled during Stage 1 Concept Design -> $100 consumed, $400 refundable reference', () => {
     const breakdown = calculateCancellationRefund({
       custom_order_id: 'co_cancel_1',
@@ -703,7 +733,12 @@ describe('Payment and release boundaries', () => {
     }
     assert.throws(() => evaluateStageRelease({ ...request, override: { ...override, custom_order_id: 'co_b' } }),
       { code: ContractErrorCode.OVERRIDE_AUDIT_REQUIRED })
-    const unlocked = evaluateOrderProgress({ ...state, policy: { ...POLICY_B_DEFAULT, policy_id: 'supervised', lock_final_shipment_full_payment: false } })
+    const softLock = { ...POLICY_B_DEFAULT, policy_id: 'supervised', lock_final_shipment_full_payment: false }
+    const blocked = evaluateStageRelease({ ...request, progress: evaluateOrderProgress({ ...state, policy: softLock }) })
+    assert.ok(!blocked.allowed)
+    assert.equal(blocked.code, ContractErrorCode.STAGE_GATE_NOT_MET)
+    assert.equal(blocked.http_status, 403)
+    const unlocked = evaluateOrderProgress({ ...state, policy: { ...softLock, allow_stage_override_for_stages: [1, 2, 3, 4] } })
     const decision = evaluateStageRelease({ ...request, progress: unlocked })
     assert.ok(decision.allowed)
     assert.equal(decision.release_mode, 'supervisor_override')
@@ -759,12 +794,15 @@ describe('Payment and release boundaries', () => {
     const cancel = { custom_order_id: 'co_a', highest_started_stage_no: 1 as const, total_paid_cents: 20_000, thresholds }
     for (const invalid of [NaN, -1]) {
       assert.throws(() => calculateCancellationRefund({ ...cancel, thresholds: { ...thresholds, stages: { ...thresholds.stages, 3: invalid } } }),
-        { code: ContractErrorCode.INVALID_AMOUNT_CENTS })
+        { code: ContractErrorCode.INVALID_THRESHOLD_POLICY })
     }
     const approved = { ...cancel, approved_refund_cents: 10_000, refund_approved_by_staff_id: 'finance', refund_decision_note: 'Reviewed' }
     assert.equal(calculateCancellationRefund(approved).is_finance_override, true)
     for (const field of ['refund_approved_by_staff_id', 'refund_decision_note'] as const) {
       assert.throws(() => calculateCancellationRefund({ ...approved, [field]: ' ' }), { code: ContractErrorCode.INVALID_CANCELLATION_REQUEST })
+      const invalidAudit = { [field]: 42 }
+      assert.throws(() => calculateCancellationRefund({ ...approved, ...invalidAudit }), { code: ContractErrorCode.INVALID_CANCELLATION_REQUEST })
+      assert.equal(field in calculateCancellationRefund({ ...cancel, ...invalidAudit }), false)
     }
   })
 })

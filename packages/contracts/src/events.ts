@@ -320,13 +320,17 @@ export function assertOrderPaidQueueEventV11(input: unknown): OrderPaidQueueEven
     )
   }
 
-  if (raw.order_kind === 'custom_tranche' && raw.is_fully_paid !== true) {
-    throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'order_paid requires a fully settled custom order')
+  const hasCustomFields = [
+    'custom_order_id', 'custom_order_no', 'payment_tranche_id', 'batch_payment_id', 'paid_ratio_bps', 'is_fully_paid',
+  ].some(field => field in raw)
+  if (hasCustomFields && raw.order_kind !== 'custom_tranche') {
+    throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'Custom payment fields require order_kind "custom_tranche"')
   }
-  if (raw.is_fully_paid !== undefined && typeof raw.is_fully_paid !== 'boolean') {
+  if (raw.order_kind === 'custom_tranche' &&
+      (raw.is_fully_paid !== true || (raw.paid_ratio_bps !== undefined && raw.paid_ratio_bps < 10_000))) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_EVENT_PAYLOAD,
-      'is_fully_paid must be a boolean'
+      'order_paid requires is_fully_paid to be true and any paid_ratio_bps to be at least 10000'
     )
   }
 
@@ -364,9 +368,7 @@ export function assertOrderPaidQueueEventV11(input: unknown): OrderPaidQueueEven
     ...(raw.paid_ratio_bps !== undefined
       ? { paid_ratio_bps: raw.paid_ratio_bps }
       : {}),
-    ...(raw.is_fully_paid !== undefined
-      ? { is_fully_paid: raw.is_fully_paid }
-      : {}),
+    ...(raw.order_kind === 'custom_tranche' ? { is_fully_paid: true } : {}),
   }
 }
 

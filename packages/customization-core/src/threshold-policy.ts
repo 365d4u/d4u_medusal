@@ -129,6 +129,14 @@ export function computeStageThresholds(
     )
   }
 
+  if (s3 > productTotal) {
+    throw new ContractValidationError(
+      ContractErrorCode.INVALID_THRESHOLD_POLICY,
+      'Thresholds for stages 1–3 cannot include shipping',
+      { stage_3_cents: s3, product_total_cents: productTotal }
+    )
+  }
+
   return {
     policy_id: policy.policy_id,
     policy_version: policy.policy_version,

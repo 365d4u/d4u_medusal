@@ -1,6 +1,7 @@
 import type { PhysicalJewelryAnchor } from './compliance'
 import {
   PAYMENT_MODES,
+  assertInstallmentMetadata,
   isSimpleEmail,
   isCustomOrderStatus,
   PAYMENT_PROVIDER_CODES,
@@ -9,6 +10,7 @@ import {
   type PaymentMode,
   type PaymentProviderCode,
 } from './custom-order'
+import { isValidIsoDateTime, optionalBoolean } from './validation'
 import {
   ContractErrorCode,
   ContractValidationError,
@@ -169,11 +171,7 @@ export interface ExecuteCombinedPaymentCardResponse {
 
 /** ISO calendar date (UTC midnight), or a timestamp with explicit UTC offset. */
 export function isValidCardExpiry(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const match = /^(\d{4}-\d{2}-\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/.exec(value)
-  if (!match || !Number.isFinite(Date.parse(value))) return false
-  // Date.parse normalizes invalid days such as February 30. Reject those explicitly.
-  return new Date(match[1]).toISOString().slice(0, 10) === match[1]
+  return isValidIsoDateTime(value, true)
 }
 
 export function assertCreateCombinedPaymentCardRequest(
@@ -258,11 +256,8 @@ export function assertCreateCombinedPaymentCardRequest(
         : {}),
       item_kind: item.item_kind as CombinedCardItemKind,
       suggested_amount_cents,
-      allow_customer_deselect:
-        item.allow_customer_deselect === undefined
-          ? true
-          : Boolean(item.allow_customer_deselect),
-      allow_amount_edit: Boolean(item.allow_amount_edit),
+      allow_customer_deselect: optionalBoolean(item.allow_customer_deselect, 'allow_customer_deselect', ContractErrorCode.COMBINED_CARD_ITEM_INVALID) ?? true,
+      allow_amount_edit: optionalBoolean(item.allow_amount_edit, 'allow_amount_edit', ContractErrorCode.COMBINED_CARD_ITEM_INVALID) ?? false,
       ...(isNonEmptyString(item.label) ? { label: item.label.trim() } : {}),
       ...(item.expected_order_status !== undefined
         ? { expected_order_status: item.expected_order_status as CustomOrderStatus }
@@ -380,12 +375,12 @@ export function assertExecuteCombinedPaymentCardRequest(
     ...(amount_overrides_cents ? { amount_overrides_cents } : {}),
     payment_mode: raw.payment_mode as PaymentMode,
     payment_provider: raw.payment_provider as PaymentProviderCode,
-    ...(raw.installment_metadata && typeof raw.installment_metadata === 'object'
-      ? { installment_metadata: raw.installment_metadata as InstallmentMetadata }
+    ...(raw.installment_metadata !== undefined
+      ? { installment_metadata: assertInstallmentMetadata(raw.installment_metadata) }
       : {}),
     idempotency_key,
     ...(raw.no_ocean_limit_waiver_granted !== undefined
-      ? { no_ocean_limit_waiver_granted: Boolean(raw.no_ocean_limit_waiver_granted) }
+      ? { no_ocean_limit_waiver_granted: optionalBoolean(raw.no_ocean_limit_waiver_granted, 'no_ocean_limit_waiver_granted', ContractErrorCode.INVALID_PAYMENT_TRANCHE) }
       : {}),
   }
 }
