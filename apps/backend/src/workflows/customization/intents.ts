@@ -1,7 +1,7 @@
 import type { GatewayNotification, GatewaySession, PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { customProviders } from '../../adapters/custom-payment-gateway'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
-import { validOceanBilling } from '../../modules/oceanpayment/session'
+import { oceanHostedBillingFields } from '../../modules/oceanpayment/session'
 import { sameOriginReturnPath } from '../../modules/payment-shared/security'
 import { assertNonEmptyString, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
 import { assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, owned, update,
@@ -28,17 +28,20 @@ export function intentView(i: PaymentIntent) {
     ...(i.status === 'pending_gateway' && new Date(i.expires_at).getTime() > Date.now() ? { session: i.gateway_session_json?.checkout } : {}) }
 }
 function invalid(message: string): never { throw new CustomizationError(400, 'INVALID_INTENT', message) }
+function hasLegacyOceanSession(i: PaymentIntent) {
+  return i.status === 'pending_gateway' && isOcean(i.payment_provider) && i.gateway_session_json?.checkout.mode === undefined
+}
 function returnPath(value: unknown) {
   try { return sameOriginReturnPath(value) } catch { return invalid('Expected a same-origin return path') }
 }
 const billingKeys = ['first_name','last_name','address_1','address_2','phone','country_code','province','city','postal_code']
-function billingAddress(input: unknown) {
+function billingAddress(input: unknown, hostedOcean: boolean) {
   if (input === undefined) return {}
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !billingKeys.includes(k)))
     invalid('Invalid billing address')
   return Object.fromEntries(billingKeys.filter(k => k in input).map(k => {
     const value = input[k]
-    if (typeof value !== 'string' || value.length > 250) invalid('Invalid billing address')
+    if (typeof value !== 'string' || (!hostedOcean && value.length > 250)) invalid('Invalid billing address')
     return [k, value.trim()]
   }))
 }
@@ -67,9 +70,10 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   const mode = body.payment_mode === undefined ? (provider === 'paypal_pay_in_4' ? 'installment' : 'partial') : body.payment_mode
   const path = returnPath(body.return_path)
   if (card && path.includes(card.access_token)) invalid('Return path contains a private credential')
-  const billing = billingAddress(body.billing_address)
-  if (isOcean(provider) && !validOceanBilling(billing, target.customer_email, ip))
-    invalid('Provide a complete billing address and a valid billing IP')
+  const hostedOcean = isOcean(provider)
+  const billing = billingAddress(body.billing_address, hostedOcean)
+  if (hostedOcean && !oceanHostedBillingFields(billing, target.customer_email, ip))
+    invalid('Invalid Oceanpayment billing details')
   const amount = card ? undefined : body.amount_cents
   if (card && (body.amount_cents !== undefined || body.expected_version !== undefined)) invalid('Use card allocations for this target')
   if (!card && (body.selected_order_ids !== undefined || body.amount_overrides_cents !== undefined)) invalid('Selection requires a payment card')
@@ -122,7 +126,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     await reconcileIntent(rt, intent)
     return intentView(await getIntent(rt.reader, intent.id))
   }
-  if (!['created','failed'].includes(intent.status)) {
+  // An idempotent replay can find a pre-Hosted form. Re-sign the same intent and pinned terminal.
+  if (!['created','failed'].includes(intent.status) && !hasLegacyOceanSession(intent)) {
     if (intent.status === 'pending_gateway' && isOcean(intent.payment_provider)) await gateway.validateConfig(intent)
     return intentView(intent)
   }
@@ -134,7 +139,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET status='failed',failure_code='SESSION_FAILED',
       failure_reason='Gateway session unavailable',version=version+1,updated_at=now() WHERE id=$1 AND status IN ('created','failed')`, [intent!.id]))
     const saved = await getIntent(rt.reader, intent.id)
-    if (saved.provider_session_id) return intentView(saved)
+    if (saved.provider_session_id && !hasLegacyOceanSession(saved)) return intentView(saved)
     throw new CustomizationError(502, 'SESSION_FAILED', 'Gateway session unavailable')
   }
   return intentView(await saveSession(rt, intent.id, session))
@@ -144,7 +149,7 @@ async function saveSession(rt: CustomizationRuntime, id: string, session: Gatewa
   return rt.transaction(async tx => {
     const current = await getIntent(tx, id, true)
     if (current.provider_session_id && current.provider_session_id !== session.id) conflict('Gateway session changed')
-    if (!['created','failed'].includes(current.status)) return current
+    if (!['created','failed'].includes(current.status) && !hasLegacyOceanSession(current)) return current
     return normalized(await update<PaymentIntent>(tx, 'payment_intent', current.id, { status: 'pending_gateway',
       provider_session_id: session.id, gateway_session_json: session, failure_code: null, failure_reason: null }))
   })

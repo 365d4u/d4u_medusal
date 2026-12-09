@@ -55,7 +55,7 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status) {
   const effective = expired ? 'expired' : snapshotStatus
   return { card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
-    ocean_over_limit: c.ocean_over_limit, items: c.items_json.map(i => ({
+    ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map(i => ({
       custom_order_no: i.custom_order_no, custom_order_id: i.custom_order_id, amount_cents: i.suggested_amount_cents,
       suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
     })), ...settledCard(c) }

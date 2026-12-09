@@ -4,7 +4,7 @@ import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gatew
 import { encryptConnections, decryptConnections, environmentConnections } from '../src/lib/payment-connections'
 import type { Row } from '../src/modules/customization/store'
 
-export const billing = { first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', phone: '123456', country_code: 'US' }
+export const billing = { first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', phone: '123456', country_code: 'US', province: 'NY' }
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 const json = (value: unknown) => Response.json(value)
 const tags = (data: Row) => Object.entries(data).map(([key,value]) => '<' + key + '>' + value + '</' + key + '>').join('')
@@ -16,7 +16,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
   const config = (rev: number) => ({ ...environmentConnections({}), revision: rev,
     paypal: { enabled: true, environment: 'sandbox' as const, app_name: 'fixture', client_id: 'client-' + rev,
       client_secret: 'secret-' + rev, webhook_id: 'webhook-' + rev },
-    ocean: { enabled: true, environment: 'sandbox' as const, account: '100000', terminal: 'card-' + rev, secure_code: 'c-' + rev, public_key: '' },
+    ocean: { enabled: true, environment: 'sandbox' as const, account: '100000', terminal: 'card-' + rev, secure_code: 'c-' + rev, public_key: 'embedded-card-key' },
     applepay: { enabled: true, terminal: 'apple-' + rev, secure_code: 'a-' + rev } })
   const versions = [0,1,2].map(v => encryptConnections(config(v), encryption))
   const orders = new Map<string, Row>(), refunds = new Map<string, Row>()

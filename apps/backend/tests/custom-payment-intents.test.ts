@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { clerk, finance, admin, fixture } from './customization-fixture'
 import { verifyInterruptedRecovery, verifyConcurrentCapture } from './custom-recovery-cases'
 import { billing, protocolFixture } from './custom-gateway-fixture'
+import { oceanSessionFields } from '../src/modules/oceanpayment/session'
 import { createPaymentIntent, capturePaymentIntent, confirmCustomWebhook, getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { refundOrder, refundUnallocatedIntent, recoverPendingRefunds, closePendingRefund } from '../src/workflows/customization/refunds'
 import { recordCustomPayment } from '../src/workflows/customization/payments'
@@ -138,18 +139,36 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
   const ocean = {payment_provider:'ocean_card',billing_address:billing}
   for (const bad of ['//another.test/path','https://another.test','/\\another.test','/%2fexample.test'])
     await assert.rejects(session(a.id,'bad',{...ocean,return_path:bad}),{httpStatus:400})
-  const card = await session(a.id,'card',{...ocean,return_path:'/custom-orders/return?done=1'})
+  const cardBody = { ...ocean, return_path: '/payment/callback?target=order&ref=ref_123' }
+  const card = await session(a.id,'card',cardBody)
   const apple = await session(b.id,'apple',{...ocean,payment_provider:'ocean_applepay'})
   const fields = card.session!.fields
   assert.equal(fields.methods,'Credit Card')
   assert.equal(fields.order_number,card.intent_no)
-  assert.equal(fields.backUrl,'https://store.example.test/custom-orders/return?done=1')
+  assert.equal(fields.backUrl,'https://store.example.test/payment/callback?target=order&ref=ref_123')
   assert.equal(fields.noticeUrl,'https://api.example.test/webhooks/oceanpayment')
-  assert.equal(fields.signValue,createHash('sha256').update(['account','terminal','order_number','order_currency','order_amount','billing_firstName','billing_lastName','billing_email'].map(k=>fields[k]).join('')+'c-1').digest('hex'))
+  for (const [checkout, method, code] of [[card.session!, 'Credit Card', 'c-1'], [apple.session!, 'ApplePay', 'a-1']] as const) {
+    assert.equal(checkout.mode, 'hosted')
+    assert.equal(checkout.action_url, 'https://test-secure.oceanpayment.com/gateway/service/pay')
+    assert.equal(checkout.sandbox, true)
+    assert.equal(checkout.method, method)
+    const f = checkout.fields
+    assert.ok(!('key' in f) && !('publicKey' in f))
+    assert.equal(f.billing_state, billing.province)
+    const expected = [f.account, f.terminal, f.backUrl, f.order_number, f.order_currency, f.order_amount,
+      f.billing_firstName, f.billing_lastName, f.billing_email, code].join('')
+    assert.equal(f.signValue, createHash('sha256').update(expected).digest('hex'))
+  }
   assert.equal(apple.session!.fields.terminal,'apple-1')
   assert.equal(apple.session!.fields.methods,'ApplePay')
   assert.doesNotMatch(JSON.stringify(apple),/secure_code|a-1"/)
   psp.rotate()
+  // A pre-Hosted pending intent keeps its ID and pinned revision on replay.
+  const legacy = { id: card.intent_no, checkout: { method: 'Credit Card', sandbox: true,
+    fields: { ...fields, key: 'embedded-card-key', signValue: 'old-signature' } } }
+  await pg.query('UPDATE d4u_custom_payment_intent SET gateway_session_json=$1 WHERE id=$2', [JSON.stringify(legacy), card.id])
+  assert.deepEqual(await session(a.id,'card',cardBody), card)
+  assert.deepEqual((await getIntent(pg,card.id)).gateway_session_json?.checkout, card.session)
   const confirm = (no:string, data:Row) => confirmCustomWebhook(rt,'ocean',no,{body:data,headers:{}})
   const good = psp.oceanNotice(fields,'OP1')
   for (const forged of [{...good.body,payment_id:'OP2'},{...good.body,terminal:'apple-1'},{...good.body,order_amount:'0.01'}, {...fields,payment_status:'1'}])
@@ -171,6 +190,21 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
   assert.equal((await refund()).status,'succeeded')
   assert.equal((await getOrder(pg,a.id)).refunded_total_cents,100)
   assert.equal(psp.operations.filter(p=>p.endsWith('applyRefund')).length,1)
+})
+
+test('Embedded invoice form keeps its card key and signature across payit return URLs', () => {
+  const credentials = { account: '100000', terminal: '10000001', code: 'embedded-fixture' }
+  const input = { id: 'payses_fixture', method: 'Credit Card', currency_code: 'usd', amount: '12.30',
+    email: 'ada@example.test', ip: '192.0.2.1', address: { ...billing, province: '' },
+    storefront: 'https://store.example.test', noticeUrl: 'https://api.example.test/webhooks/oceanpayment', publicKey: 'embedded-card-key' }
+  const expected = createHash('sha256').update('10000010000001payses_fixtureUSD12.30AdaTestada@example.testembedded-fixture').digest('hex')
+  for (const path of ['/payit/200000/mo_abcdefg', '/payit/200000/mo_abcdefg?payment_return=1']) {
+    const backUrl = input.storefront + path
+    const fields = oceanSessionFields(credentials, { ...input, backUrl })
+    assert.equal(fields.backUrl, backUrl)
+    assert.equal(fields.key, input.publicKey)
+    assert.equal(fields.signValue, expected)
+  }
 })
 
 test('Ocean policy gates sessions at the live limit and caps editable amounts at the waived card total', async t => {
@@ -361,11 +395,23 @@ test('Ocean creation validates billing and IP before reserving a key; lookup che
   const {rt,pg,draft,session,capture,psp} = await setup(t)
   const order = await draft(), key = 'retry-with-address'
   const body = {payment_provider:'ocean_card',idempotency_key:key,amount_cents:100}
-  for (const address of [{}, ...Object.keys(billing).map(key=>({...billing,[key]:' '}))])
+  const { province, ...withoutState } = billing
+  for (const address of [{}, withoutState, { ...withoutState, country_code: 'ca' },
+    ...Object.keys(billing).map(key=>({...billing,[key]:' '})),
+    ...['first_name','last_name','phone','postal_code'].map(key=>({...billing,[key]:'x'.repeat(51)})),
+    { ...billing, province: 'x'.repeat(101) }, { ...billing, city: 'x'.repeat(501) },
+    { ...billing, address_1: 'x'.repeat(250), address_2: 'y'.repeat(250) }])
     await assert.rejects(session(order.id,key,{...body,billing_address:address}),{code:'INVALID_INTENT',httpStatus:400})
   await assert.rejects(createPaymentIntent(rt,{id:order.id,actor:buyer,ip:'unknown',body:{...body,billing_address:billing}}),{code:'INVALID_INTENT'})
+  const longEmail = await draft({ customer_email: 'a'.repeat(40) + '@example.test' })
+  await assert.rejects(session(longEmail.id,key,{...body,billing_address:billing}),{code:'INVALID_INTENT',httpStatus:400})
   assert.equal((await pg.query('SELECT id FROM d4u_custom_payment_intent')).rows.length,0)
-  const i = await session(order.id,key,{...body,billing_address:billing})
+  const address = { ...withoutState, country_code: 'gb', first_name: 'A'.repeat(50), city: 'x'.repeat(500),
+    address_1: 'x'.repeat(300), address_2: 'y'.repeat(199), postal_code: 'Z'.repeat(50) }
+  const i = await session(order.id,key,{...body,billing_address:address})
+  assert.equal(i.session!.fields.billing_country, 'GB')
+  assert.equal(i.session!.fields.billing_state, '')
+  assert.equal(i.session!.fields.billing_address, address.address_1 + ' ' + address.address_2)
   await assert.rejects(capture(i.id), {code:'PAYMENT_PENDING'})
   const failed = { ...i.session!.fields, payment_results:'0', auth_status:'0', payment_id:'declined' }
   const paid = { ...failed, payment_results:'1', payment_id:'confirmed' }
@@ -390,10 +436,14 @@ test('Ocean card and Apple Pay reject missing credentials at lock and on every u
     rt.intentGateway = psp.gateway
     const i = await session(order.id,provider,{payment_provider:provider,billing_address:billing})
     const saved = await getIntent(pg,i.id)
-    const c = environmentConnections({OCEAN_ENABLED:'true',APPLEPAY_ENABLED:'true',OCEAN_ACCOUNT:'account',
+    const c = environmentConnections({OCEAN_ENVIRONMENT:'production',OCEAN_ENABLED:'true',APPLEPAY_ENABLED:'true',OCEAN_ACCOUNT:'account',
       OCEAN_TERMINAL:'card',OCEAN_SECURE_CODE:'card-key',OCEAN_APPLEPAY_TERMINAL:'apple',OCEAN_APPLEPAY_SECURE_CODE:'apple-key'})
     const settings = provider === 'ocean_applepay' ? c.applepay : c.ocean
-    const gateway = createCustomPaymentGateway({connections:async()=>c,assertEnabled:async()=>{},transport:async()=>assert.fail('Unexpected gateway call')})
+    const gateway = createCustomPaymentGateway({connections:async()=>c,assertEnabled:async()=>{},transport:async()=>assert.fail('Unexpected gateway call'),
+      storefront:'https://store.example.test',backend:'https://api.example.test'})
+    const production = await gateway.createSession(saved,billing,'192.0.2.1')
+    assert.equal(production.checkout.sandbox,false)
+    assert.equal(production.checkout.action_url,'https://secure.oceanpayment.com/gateway/service/pay')
     rt.intentGateway = gateway
     for (const field of ['account','terminal','secure_code']) {
       const credentials = field === 'account' ? c.ocean : settings

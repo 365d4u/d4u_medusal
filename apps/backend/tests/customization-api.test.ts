@@ -192,7 +192,11 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const newCard = () => request(admin + '/payment-cards',201,'employee',{items:[{custom_order_id:draft.id,amount_cents:500}]})
   const waived = { request_ocean_limit_exemption: true, ocean_exempt_by_staff_id: 'forged', items: [{ custom_order_id: draft.id, amount_cents: 100000 }] }
   await request(admin + '/payment-cards',403,'employee',waived)
-  assert.equal((await request(admin + '/payment-cards',201,'admin',waived)).ocean_exempt_by_staff_id,'admin')
+  const approved = await request(admin + '/payment-cards',201,'admin',waived)
+  assert.equal(approved.ocean_exempt_by_staff_id,'admin')
+  const publicApproved = await request(store + '/payment-cards/' + approved.access_token,200)
+  assert.equal(publicApproved.ocean_exempt,true)
+  assert.doesNotMatch(JSON.stringify(publicApproved), /staff_id|"admin"/)
   const card = await newCard()
   assert.equal(card.share_path, '/custom-payment-cards/' + card.access_token)
   assert.equal(card.payment_url, origin + card.share_path)
@@ -222,6 +226,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const tokenPath = store + '/payment-cards/' + open.access_token
   await request(store + '/payment-cards/missing',404)
   const preview = await request(tokenPath,200)
+  assert.equal(preview.ocean_exempt,false)
   assert.doesNotMatch(JSON.stringify(preview), /customer_email|actor|access_token|staff_id/)
   await request(tokenPath + '/pay',400,undefined,{approved_refund_cents:10})
   const settle = await request(tokenPath + '/pay',200,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp',receipt_reference:'card-capture-1'})
@@ -281,7 +286,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.deepEqual(available, { id: stale.id, card_no: stale.card_no, customer_id: 'cus_a', customer_email: 'a@example.test',
       status: 'open', effective_status: 'open', total_amount_cents: 500, suggested_total_cents: 500, currency_code: 'usd',
       items: stale.items, paid_at: null, expires_at: null, created_at: stale.created_at,
-      allow_item_deselect: true, allow_amount_edit: false, ocean_over_limit: false, ocean_exempt_by_staff_id: null,
+      allow_item_deselect: true, allow_amount_edit: false, ocean_over_limit: false, ocean_exempt: false, ocean_exempt_by_staff_id: null,
       settled_total_cents: null, settled_items: [], deselected_order_ids: [], share_path: stale.share_path, payment_url: origin + stale.share_path })
     assert.equal((await request(path + '&status=expired&limit=1&offset=1', 200, 'employee')).count, 2)
     assert.deepEqual((await request(path + '&status=expired', 200, 'employee')).payment_cards.map(c => c.id).sort(), [expired.id, savedExpired.id].sort())
@@ -403,7 +408,13 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const tokenSession = store+'/payment-cards/'+tokenCard.access_token+'/payment-intents'
   assert.equal(redactWooUrl(tokenSession),store+'/payment-cards/[REDACTED]/payment-intents')
   await request(tokenSession,400,undefined,{...sessionBody,approved_refund_cents:100})
-  const cardIntent = await request(tokenSession,201,undefined,{payment_provider:'ocean_applepay',billing_address:billing,idempotency_key:'ocean'})
+  const cardRequest = {payment_provider:'ocean_applepay',idempotency_key:'ocean',return_path:'/payment/callback?target=card&ref=ref_456'}
+  for (const invalidAddress of [{...billing,province:''}, {...billing,last_name:'x'.repeat(51)}]) {
+    const response = await request(tokenSession,400,undefined,{...cardRequest,billing_address:invalidAddress})
+    assert.equal(response.code, 'INVALID_INTENT')
+  }
+  const cardIntent = await request(tokenSession,201,undefined,{...cardRequest,billing_address:billing})
+  assert.equal(cardIntent.session.fields.backUrl, origin + cardRequest.return_path)
   assert.ok(!JSON.stringify(cardIntent).includes(tokenCard.access_token))
   const cardCapture = store+'/payment-intents/'+cardIntent.id+'/capture'
   await request(cardCapture,401,undefined,{})

@@ -9,6 +9,12 @@ export function signRequest(fields: Record<string, unknown>, secureCode: string)
   if (!hasOceanCredentials(fields.account, fields.terminal, secureCode)) throw new Error('Oceanpayment terminal credentials are incomplete')
   return sha256(REQUEST_FIELDS.map(key => String(fields[key] ?? "")).join("") + secureCode)
 }
+export function signOceanHostedRequest(fields: Record<string, string>, secureCode: string) {
+  if (!hasOceanCredentials(fields.account, fields.terminal, secureCode)) throw new Error('Oceanpayment terminal credentials are incomplete')
+  if (!fields.backUrl) throw new Error('Oceanpayment Hosted Checkout requires a return URL')
+  return sha256(fields.account + fields.terminal + fields.backUrl + fields.order_number + fields.order_currency +
+    fields.order_amount + fields.billing_firstName + fields.billing_lastName + fields.billing_email + secureCode)
+}
 export function verifyNotificationSignature(fields: Record<string, unknown>, account: string, terminal: string, secureCode: string) {
   if (!hasOceanCredentials(account, terminal, secureCode)) throw new Error('Oceanpayment terminal credentials are incomplete')
   if (String(fields.account) !== account || String(fields.terminal) !== terminal || !fields.order_number) throw new Error("Unknown Oceanpayment account, terminal or transaction")

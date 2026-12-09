@@ -1,11 +1,41 @@
 import { isIP } from 'node:net'
-import { signRequest } from './protocol'
+import { signOceanHostedRequest, signRequest } from './protocol'
 
 const clean = (value: unknown) => String(value || '').replace(/["'<>]/g, '').trim()
 
-export function validOceanBilling(address: Record<string, unknown>, email: unknown, ip: unknown) {
-  return Boolean(isIP(String(ip || '').replace(/^::ffff:/, '')) && clean(email) &&
-    ['first_name','last_name','address_1','phone','country_code'].every(key => clean(address[key])))
+export function oceanHostedBillingFields(address: Record<string, string>, email: unknown, ip: unknown) {
+  const fields = {
+    billing_firstName: clean(address.first_name), billing_lastName: clean(address.last_name), billing_email: clean(email),
+    billing_phone: address.phone || '', billing_country: (address.country_code || '').toUpperCase(),
+    billing_state: address.province || '', billing_city: address.city || '', billing_zip: address.postal_code || '',
+    billing_address: [address.address_1, address.address_2].filter(Boolean).join(' '),
+    billing_ip: String(ip || '').replace(/^::ffff:/, ''),
+  }
+  if (!fields.billing_firstName || !fields.billing_lastName || !fields.billing_email || !isIP(fields.billing_ip) ||
+      !clean(address.address_1) || !clean(fields.billing_phone) || !/^[A-Z]{2}$/.test(fields.billing_country) ||
+      (['US', 'CA'].includes(fields.billing_country) && !fields.billing_state.trim())) return null
+  const limits = { billing_firstName: 50, billing_lastName: 50, billing_email: 50, billing_phone: 50,
+    billing_state: 100, billing_city: 500, billing_address: 500, billing_zip: 50 }
+  for (const [key, max] of Object.entries(limits)) {
+    if (Array.from(fields[key]).length > max) return null
+  }
+  return fields
+}
+
+export function oceanHostedSessionFields(credentials: { account: string; terminal: string; code: string }, input: {
+  id: string; method: string; amount: string; currency_code: string; email: unknown; ip: unknown; address: Record<string, string>
+  storefront: string; backUrl: string; noticeUrl: string
+}) {
+  const billing = oceanHostedBillingFields(input.address, input.email, input.ip)
+  if (!billing) throw new Error('Invalid Oceanpayment Hosted Checkout billing details')
+  const fields = {
+    account: credentials.account, terminal: credentials.terminal, methods: input.method,
+    backUrl: input.backUrl, noticeUrl: input.noticeUrl, order_number: input.id, order_currency: input.currency_code.toUpperCase(),
+    order_amount: input.amount, order_notes: '', ...billing, pay_website: new URL(input.storefront).hostname,
+    productName: '365D4U Jewelry', productNum: '1', productSku: input.id, productPrice: input.amount,
+    cart_info: 'Medusa|365D4U', cart_api: 'V1.0',
+  }
+  return { ...fields, signValue: signOceanHostedRequest(fields, credentials.code) }
 }
 
 export function oceanSessionFields(credentials: { account: string; terminal: string; code: string }, input: {

@@ -143,6 +143,16 @@ stateDiagram-v2
 | 中途取消与退款核算 | `POST /admin/custom-orders/:id/cancel` | `CancelCustomOrderRequest` | `CancellationRefundBreakdownDTO` |
 | 聚合收款卡片 | `POST /admin/combined-payment-cards` · `POST /store/combined-payment-cards/:id/execute` | `CreateCombinedPaymentCardRequest` · `ExecuteCombinedPaymentCardRequest` | `CombinedPaymentCardDTO` · `ExecuteCombinedPaymentCardResponse` · `409 COMBINED_PAYMENT_CONFLICT` |
 
+#### Store 定制收银台（Phase 3B）
+
+`GET /store/custom-orders/payment-cards/:token` 返回 `ocean_exempt` 布尔值，表示这张卡是否已经获批豁免 Ocean 限额。审批人员 ID 仅在员工接口可见。`ocean_over_limit` 描述建卡时的建议总额，实际支付金额还须通过后端的实时限额校验。
+
+`POST /store/custom-orders/:id/payment-intents` 和 `POST /store/custom-orders/payment-cards/:token/payment-intents` 对 `ocean_card`、`ocean_applepay` 返回 `session = { mode: 'hosted', action_url, fields, sandbox, method }`。前端以表单 POST 将 `fields` 提交至 `action_url`。测试环境为 `https://test-secure.oceanpayment.com/gateway/service/pay`，生产环境为 `https://secure.oceanpayment.com/gateway/service/pay`。Hosted 签名在 `terminal` 和 `order_number` 之间包含完整的 `backUrl`。公钥字段 `key` 仅用于嵌入式信用卡收银台。[Hosted Auto Redirect](https://dev.oceanpayment.com/en/docs/payment/host-page/integration/) · [签名规范](https://dev.oceanpayment.com/en/docs/payment/sign/)
+
+定制收银台要求账单名、姓、电话、地址第一行、两位国家代码，以及订单客户邮箱和有效请求 IP。名、姓、邮箱、电话和邮编各限 50 字符，省或州限 100 字符，城市和合并后的两行街道地址各限 500 字符（含两行间的空格）。美国、加拿大账单必填 `province`，发送为 `billing_state`。校验失败返回 `400 INVALID_INTENT`，修正后可复用原幂等键。[Oceanpayment 账单参数](https://dev.oceanpayment.com/en/docs/payment/parameter/)
+
+本地使用 `apps/web` 联调时，将 `http://localhost:3001` 加入后端的 `STORE_CORS`、`AUTH_CORS`，并设 `STOREFRONT_URL=http://localhost:3001`。浏览器回跳到发起支付的源后，原标签页才能读取对应的 `sessionStorage`。后端接受带查询串的同源 `return_path`，包括 `/payment/callback?target=card&ref=ref_123`。联调时传入前端实际挂载的回跳页。
+
 #### Admin 定制工作台（Phase 3A）
 
 三个读取接口均要求员工认证与 `custom-orders` 页面权限，响应为 `private, no-store`。未认证返回 `401`，权限不足返回 `403`。
@@ -160,7 +170,7 @@ stateDiagram-v2
 
 **`GET /admin/custom-orders/payment-cards`** 支持 `customer_id`、`customer_email` 和 `status=open|paid|cancelled|expired` 精确组合筛选，邮箱忽略大小写。响应为 `{ payment_cards, count, limit, offset }`。
 
-- 每行包含 `id, card_no, customer_id, customer_email, status, effective_status, currency_code, total_amount_cents, settled_total_cents, ocean_over_limit, ocean_exempt_by_staff_id, allow_item_deselect, allow_amount_edit, items, settled_items, deselected_order_ids, expires_at, paid_at, created_at`。两个卡级编辑标志表示至少一项允许对应操作，各明细保留自己的权限。尚无结算回执时，结算总额为 `null`，结算明细与取消勾选清单均为空数组。
+- 每行包含 `id, card_no, customer_id, customer_email, status, effective_status, currency_code, total_amount_cents, settled_total_cents, ocean_over_limit, ocean_exempt, ocean_exempt_by_staff_id, allow_item_deselect, allow_amount_edit, items, settled_items, deselected_order_ids, expires_at, paid_at, created_at`。两个卡级编辑标志表示至少一项允许对应操作，各明细保留自己的权限。尚无结算回执时，结算总额为 `null`，结算明细与取消勾选清单均为空数组。
 - `status` 保留持久化值，筛选使用 `effective_status`。到期的 `open / processing` 卡以及已标记 `expired` 的卡均匹配 `status=expired`。已付款或取消的卡保留原状态。
 - 仅 `effective_status=open` 返回 `share_path=/custom-payment-cards/{access_token}`，并在配置店铺 origin 时返回 `payment_url`。建卡 `POST /admin/custom-orders/payment-cards`（`201`）和按 ID 查卡 `GET /admin/custom-orders/payment-cards/:id` 同样返回这些分享字段，并为开放卡保留既有的 `access_token`。客服可直接复制 `payment_url`。终态与实时过期卡省略分享字段和令牌。
 

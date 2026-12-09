@@ -1,7 +1,7 @@
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
 import { PayPalClient, PayPalRefundDeclined, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
-import { oceanSessionFields } from '../modules/oceanpayment/session'
+import { oceanHostedSessionFields } from '../modules/oceanpayment/session'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
 import { oceanOrderRequest } from '../modules/oceanpayment/order-api'
 import { decimal, sha256, sameOriginReturnPath } from '../modules/payment-shared/security'
@@ -177,10 +177,13 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           approval_url: order.links?.find(l => ['approve','payer-action'].includes(l.rel))?.href,
           funding_source: i.payment_provider === 'paypal_pay_in_4' ? 'paylater' : 'paypal' } }
       }
-      const fields = oceanSessionFields(oceanCredentials(c, i.payment_provider), { id: i.intent_no, amount, currency_code: i.currency_code,
-        email: i.customer_email, address: billing, ip, method: method(i.payment_provider), storefront, backUrl,
-        noticeUrl: new URL('/webhooks/oceanpayment', options.backend ?? process.env.PUBLIC_BACKEND_URL!).href, publicKey: c.ocean.public_key })
-      return { id: i.intent_no, checkout: { fields, sandbox: c.ocean.environment !== 'production', method: method(i.payment_provider) } }
+      const paymentMethod = method(i.payment_provider)
+      const fields = oceanHostedSessionFields(oceanCredentials(c, i.payment_provider), { id: i.intent_no, amount, currency_code: i.currency_code,
+        email: i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl,
+        noticeUrl: new URL('/webhooks/oceanpayment', options.backend ?? process.env.PUBLIC_BACKEND_URL!).href })
+      const sandbox = c.ocean.environment !== 'production'
+      const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'
+      return { id: i.intent_no, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
     },
     async capture(i, { notification, authorizeCapture } = {}) {
       const c = await pinnedConnections(i)
