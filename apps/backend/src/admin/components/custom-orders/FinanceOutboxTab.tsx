@@ -304,7 +304,21 @@ export function FinanceOutboxTab({
     e.preventDefault()
     if (!refundingIntent) return
     const targetIntent = refundingIntent
-    const amountCents = parseMajorToCents(intentRefundAmount, {
+    const isRestored = Boolean(intentRefundRecovered)
+    const effectiveKey = (
+      intentRefundRecovered ? intentRefundRecovered.idempotency_key : intentRefundKey
+    ).trim()
+    const effectiveAmountMajor = (
+      intentRefundRecovered ? intentRefundRecovered.amount_major : intentRefundAmount
+    ).trim()
+    const effectiveReason = (
+      intentRefundRecovered?.reason !== undefined
+        ? intentRefundRecovered.reason
+        : intentRefundReason
+    ).trim()
+    const effectiveProviderRefundId = intentRefundProviderRefundId.trim()
+
+    const amountCents = parseMajorToCents(effectiveAmountMajor, {
       maxCents: targetIntent.amount_cents,
     })
     if (amountCents === null || amountCents > targetIntent.amount_cents) {
@@ -313,48 +327,83 @@ export function FinanceOutboxTab({
       )
       return
     }
-    if (!intentRefundReason.trim()) {
+    if (!effectiveReason) {
       toast.error('请填写退款原因')
       return
     }
-    if (!intentRefundKey.trim()) {
+    if (!effectiveKey) {
       toast.error('请填写防重幂等键')
       return
     }
 
-    const pendingRecord: PendingFinanceOpRecord = {
+    const basePendingRecord: PendingFinanceOpRecord = intentRefundRecovered ?? {
       op: 'intent_refund',
       target_id: targetIntent.id,
-      idempotency_key: intentRefundKey.trim(),
-      amount_major: intentRefundAmount.trim(),
-      reason: intentRefundReason.trim(),
-      provider_refund_id: intentRefundProviderRefundId.trim() || undefined,
+      idempotency_key: effectiveKey,
+      amount_major: effectiveAmountMajor,
+      reason: effectiveReason,
+      provider_refund_id: effectiveProviderRefundId || undefined,
       summary: `异常意图 ${targetIntent.intent_no} 原路退款 ${formatMoney(amountCents, targetIntent.currency_code)}`,
       saved_at: new Date().toISOString(),
     }
-    savePendingFinanceOp(pendingRecord)
+    if (!isRestored) {
+      const persisted = savePendingFinanceOp(basePendingRecord)
+      if (!persisted) {
+        toast.warning(
+          '浏览器会话存储不可用，无法自动暂存防重键；如遇超时请手动记下当前防重幂等键再核对重试'
+        )
+      }
+    }
 
     setIntentRefundBusy(true)
     try {
       const res = await customOrdersApi.refundPaymentIntent(targetIntent.id, {
-        idempotency_key: intentRefundKey.trim(),
+        idempotency_key: effectiveKey,
         amount_cents: amountCents,
-        reason: intentRefundReason.trim(),
-        ...(intentRefundProviderRefundId.trim()
-          ? { provider_refund_id: intentRefundProviderRefundId.trim() }
-          : {}),
+        reason: effectiveReason,
+        ...(effectiveProviderRefundId ? { provider_refund_id: effectiveProviderRefundId } : {}),
       })
-      clearPendingFinanceOp('intent_refund', targetIntent.id)
-      setIntentRefundRecovered(null)
-      toast.success(
-        `原路退款单 ${res.refund_no} 已提交（当前状态：${getRefundStatusMeta(res.status).label}）`
-      )
+      if (shouldKeepPendingIdempotencyKey(null, { receiptStatus: res.status })) {
+        const pendingReceiptRecord: PendingFinanceOpRecord = {
+          ...basePendingRecord,
+          status: res.status,
+          refund_id: res.id,
+          refund_no: res.refund_no,
+          provider_refund_id:
+            res.provider_refund_id ??
+            (effectiveProviderRefundId || basePendingRecord.provider_refund_id),
+        }
+        const persisted = savePendingFinanceOp(pendingReceiptRecord)
+        if (!persisted) {
+          toast.warning(
+            '浏览器会话存储不可用，未能持久化在途退款防重键，请手动记录原防重幂等键与退款单号'
+          )
+        }
+        setIntentRefundRecovered(pendingReceiptRecord)
+        toast.warning(
+          `退款单 ${res.refund_no} 在途处理中（pending），已保留原防重键；如超时请重开并填写 PayPal 商户退款号继续使用原防重键对账`
+        )
+      } else {
+        clearPendingFinanceOp('intent_refund', targetIntent.id)
+        setIntentRefundRecovered(null)
+        if (res.status === 'failed') {
+          toast.error(
+            `原路退款单 ${res.refund_no} 执行失败${res.failure_reason ? `：${res.failure_reason}` : ''}`
+          )
+        } else {
+          toast.success(
+            `原路退款单 ${res.refund_no} 已提交（当前状态：${getRefundStatusMeta(res.status).label}）`
+          )
+        }
+      }
       setRefundingIntent(null)
       await Promise.all([loadIntents(), loadRefunds(), loadOutbox()])
       onDataMutated?.()
     } catch (err) {
-      if (shouldKeepPendingIdempotencyKey(err)) {
-        setIntentRefundRecovered(pendingRecord)
+      if (shouldKeepPendingIdempotencyKey(err, { isRestored })) {
+        if (!isRestored) {
+          setIntentRefundRecovered(basePendingRecord)
+        }
       } else {
         clearPendingFinanceOp('intent_refund', targetIntent.id)
         setIntentRefundRecovered(null)
@@ -391,12 +440,7 @@ export function FinanceOutboxTab({
   }
 
   // --- Handlers: Order Refund Modal ---
-  const openOrderRefundModal = () => {
-    orderRefundLookupSeqRef.current += 1
-    setOrderRefundOpen(true)
-    setOrderRefundLookupId('')
-    setOrderRefundDetail(null)
-    setOrderRefundLoading(false)
+  const resetOrderRefundForm = useCallback(() => {
     setOrderRefundTrancheId('')
     setOrderRefundAmount('')
     setOrderRefundReason('')
@@ -404,6 +448,15 @@ export function FinanceOutboxTab({
     setOrderRefundProviderRefundId('')
     setOrderRefundRecovered(null)
     setOrderRefundKey(generateIdempotencyKey('rf_ord'))
+  }, [])
+
+  const openOrderRefundModal = () => {
+    orderRefundLookupSeqRef.current += 1
+    setOrderRefundOpen(true)
+    setOrderRefundLookupId('')
+    setOrderRefundDetail(null)
+    setOrderRefundLoading(false)
+    resetOrderRefundForm()
   }
 
   const handleOrderRefundLookupIdChange = (nextVal: string) => {
@@ -412,9 +465,7 @@ export function FinanceOutboxTab({
       orderRefundLookupSeqRef.current += 1
       setOrderRefundLoading(false)
       setOrderRefundDetail(null)
-      setOrderRefundTrancheId('')
-      setOrderRefundAmount('')
-      setOrderRefundRecovered(null)
+      resetOrderRefundForm()
     }
   }
 
@@ -427,9 +478,7 @@ export function FinanceOutboxTab({
     const seq = ++orderRefundLookupSeqRef.current
     setOrderRefundLoading(true)
     setOrderRefundDetail(null)
-    setOrderRefundTrancheId('')
-    setOrderRefundAmount('')
-    setOrderRefundRecovered(null)
+    resetOrderRefundForm()
     try {
       const detail = await customOrdersApi.getOrderDetail(id)
       if (seq !== orderRefundLookupSeqRef.current) return
@@ -446,6 +495,8 @@ export function FinanceOutboxTab({
           setOrderRefundTrancheId(matchedTranche.id)
         } else if (captured.length > 0) {
           setOrderRefundTrancheId(captured[0].id)
+        } else {
+          setOrderRefundTrancheId('')
         }
         setOrderRefundAmount(saved.amount_major)
         setOrderRefundReason(saved.reason ?? '')
@@ -454,6 +505,7 @@ export function FinanceOutboxTab({
       } else {
         setOrderRefundRecovered(null)
         setOrderRefundKey(generateIdempotencyKey('rf_ord'))
+        setOrderRefundReason('')
         setOrderRefundOfflineRef('')
         setOrderRefundProviderRefundId('')
         if (captured.length > 0) {
@@ -486,6 +538,7 @@ export function FinanceOutboxTab({
   const orderRefundCanSubmit = Boolean(orderRefundDetailMatched && selectedOrderRefundTranche)
 
   const handleSelectOrderRefundTranche = (trancheId: string) => {
+    if (orderRefundRecovered) return
     setOrderRefundTrancheId(trancheId)
     const tranche = capturedOrderRefundTranches.find(p => p.id === trancheId)
     if (tranche) {
@@ -507,67 +560,118 @@ export function FinanceOutboxTab({
       toast.error('请先点击「查询实收流水」确认目标定制单信息一致后再提交')
       return
     }
-    if (!selectedOrderRefundTranche) {
+    const isRestored = Boolean(orderRefundRecovered)
+    const effectiveTrancheId = orderRefundRecovered?.tranche_id || selectedOrderRefundTranche?.id || ''
+    const effectiveTranche =
+      capturedOrderRefundTranches.find(p => p.id === effectiveTrancheId) ?? selectedOrderRefundTranche
+    if (!effectiveTranche) {
       toast.error('请选择要退回的实收流水')
       return
     }
-    const maxTrancheCents = selectedOrderRefundTranche.amount_cents
-    const amountCents = parseMajorToCents(orderRefundAmount, { maxCents: maxTrancheCents })
+    const effectiveAmountMajor = (
+      orderRefundRecovered ? orderRefundRecovered.amount_major : orderRefundAmount
+    ).trim()
+    const effectiveReason = (
+      orderRefundRecovered?.reason !== undefined ? orderRefundRecovered.reason : orderRefundReason
+    ).trim()
+    const effectiveOfflineRef = (
+      orderRefundRecovered ? (orderRefundRecovered.offline_reference ?? '') : orderRefundOfflineRef
+    ).trim()
+    const effectiveProviderRefundId = orderRefundProviderRefundId.trim()
+    const effectiveKey = (
+      orderRefundRecovered ? orderRefundRecovered.idempotency_key : orderRefundKey
+    ).trim()
+
+    const maxTrancheCents = effectiveTranche.amount_cents
+    const amountCents = parseMajorToCents(effectiveAmountMajor, { maxCents: maxTrancheCents })
     if (amountCents === null || amountCents > maxTrancheCents) {
       toast.error(
-        `退款金额必须为正数、不使用逗号作为小数点，且不超过所选实收流水金额 ${formatMoney(maxTrancheCents, selectedOrderRefundTranche.currency_code)}`
+        `退款金额必须为正数、不使用逗号作为小数点，且不超过所选实收流水金额 ${formatMoney(maxTrancheCents, effectiveTranche.currency_code)}`
       )
       return
     }
-    if (!orderRefundReason.trim()) {
+    if (!effectiveReason) {
       toast.error('请填写退款原因')
       return
     }
-    if (!orderRefundKey.trim()) {
+    if (!effectiveKey) {
       toast.error('请填写防重幂等键')
       return
     }
 
     const targetOrder = orderRefundDetail.order
-    const pendingRecord: PendingFinanceOpRecord = {
+    const basePendingRecord: PendingFinanceOpRecord = orderRefundRecovered ?? {
       op: 'order_refund',
       target_id: targetOrder.id,
-      idempotency_key: orderRefundKey.trim(),
-      amount_major: orderRefundAmount.trim(),
-      tranche_id: selectedOrderRefundTranche.id,
-      reason: orderRefundReason.trim(),
-      offline_reference: orderRefundOfflineRef.trim() || undefined,
-      provider_refund_id: orderRefundProviderRefundId.trim() || undefined,
+      idempotency_key: effectiveKey,
+      amount_major: effectiveAmountMajor,
+      tranche_id: effectiveTranche.id,
+      reason: effectiveReason,
+      offline_reference: effectiveOfflineRef || undefined,
+      provider_refund_id: effectiveProviderRefundId || undefined,
       summary: `定制单 ${targetOrder.order_no} 退款 ${formatMoney(amountCents, targetOrder.currency_code)}`,
       saved_at: new Date().toISOString(),
     }
-    savePendingFinanceOp(pendingRecord)
+    if (!isRestored) {
+      const persisted = savePendingFinanceOp(basePendingRecord)
+      if (!persisted) {
+        toast.warning(
+          '浏览器会话存储不可用，无法自动暂存防重键；如遇超时请手动记下当前防重幂等键再核对重试'
+        )
+      }
+    }
 
     setOrderRefundBusy(true)
     try {
       const res = await customOrdersApi.refundOrder(targetOrder.id, {
-        idempotency_key: orderRefundKey.trim(),
-        tranche_id: selectedOrderRefundTranche.id,
+        idempotency_key: effectiveKey,
+        tranche_id: effectiveTranche.id,
         amount_cents: amountCents,
-        reason: orderRefundReason.trim(),
-        ...(orderRefundOfflineRef.trim()
-          ? { offline_reference: orderRefundOfflineRef.trim() }
-          : {}),
-        ...(orderRefundProviderRefundId.trim()
-          ? { provider_refund_id: orderRefundProviderRefundId.trim() }
-          : {}),
+        reason: effectiveReason,
+        ...(effectiveOfflineRef ? { offline_reference: effectiveOfflineRef } : {}),
+        ...(effectiveProviderRefundId ? { provider_refund_id: effectiveProviderRefundId } : {}),
       })
-      clearPendingFinanceOp('order_refund', targetOrder.id)
-      setOrderRefundRecovered(null)
-      toast.success(
-        `订单退款单 ${res.refund_no} 已提交（当前状态：${getRefundStatusMeta(res.status).label}）`
-      )
+      if (shouldKeepPendingIdempotencyKey(null, { receiptStatus: res.status })) {
+        const pendingReceiptRecord: PendingFinanceOpRecord = {
+          ...basePendingRecord,
+          status: res.status,
+          refund_id: res.id,
+          refund_no: res.refund_no,
+          provider_refund_id:
+            res.provider_refund_id ??
+            (effectiveProviderRefundId || basePendingRecord.provider_refund_id),
+        }
+        const persisted = savePendingFinanceOp(pendingReceiptRecord)
+        if (!persisted) {
+          toast.warning(
+            '浏览器会话存储不可用，未能持久化在途退款防重键，请手动记录原防重幂等键与退款单号'
+          )
+        }
+        setOrderRefundRecovered(pendingReceiptRecord)
+        toast.warning(
+          `退款单 ${res.refund_no} 在途处理中（pending），已保留原防重键；如超时请重开并填写 PayPal 商户退款号继续使用原防重键对账`
+        )
+      } else {
+        clearPendingFinanceOp('order_refund', targetOrder.id)
+        setOrderRefundRecovered(null)
+        if (res.status === 'failed') {
+          toast.error(
+            `订单退款单 ${res.refund_no} 执行失败${res.failure_reason ? `：${res.failure_reason}` : ''}`
+          )
+        } else {
+          toast.success(
+            `订单退款单 ${res.refund_no} 已提交（当前状态：${getRefundStatusMeta(res.status).label}）`
+          )
+        }
+      }
       setOrderRefundOpen(false)
       await Promise.all([loadRefunds(), loadOutbox()])
       onDataMutated?.()
     } catch (err) {
-      if (shouldKeepPendingIdempotencyKey(err)) {
-        setOrderRefundRecovered(pendingRecord)
+      if (shouldKeepPendingIdempotencyKey(err, { isRestored })) {
+        if (!isRestored) {
+          setOrderRefundRecovered(basePendingRecord)
+        }
       } else {
         clearPendingFinanceOp('order_refund', targetOrder.id)
         setOrderRefundRecovered(null)
@@ -579,12 +683,7 @@ export function FinanceOutboxTab({
   }
 
   // --- Handlers: Finance Record Payment (Offline / BNPL) ---
-  const openRecordPayModal = () => {
-    recordPayLookupSeqRef.current += 1
-    setRecordPayOpen(true)
-    setRecordPayLookupId('')
-    setRecordPayDetail(null)
-    setRecordPayLoading(false)
+  const resetRecordPayForm = useCallback(() => {
     setRecordPayProvider('manual_recorded')
     setRecordPayMode('partial')
     setRecordPayAmount('')
@@ -595,6 +694,15 @@ export function FinanceOutboxTab({
     setRecordPaySettledUpfront(true)
     setRecordPayRecovered(null)
     setRecordPayKey(generateIdempotencyKey('pay_fin'))
+  }, [])
+
+  const openRecordPayModal = () => {
+    recordPayLookupSeqRef.current += 1
+    setRecordPayOpen(true)
+    setRecordPayLookupId('')
+    setRecordPayDetail(null)
+    setRecordPayLoading(false)
+    resetRecordPayForm()
   }
 
   const handleRecordPayLookupIdChange = (nextVal: string) => {
@@ -603,7 +711,7 @@ export function FinanceOutboxTab({
       recordPayLookupSeqRef.current += 1
       setRecordPayLoading(false)
       setRecordPayDetail(null)
-      setRecordPayRecovered(null)
+      resetRecordPayForm()
     }
   }
 
@@ -616,7 +724,7 @@ export function FinanceOutboxTab({
     const seq = ++recordPayLookupSeqRef.current
     setRecordPayLoading(true)
     setRecordPayDetail(null)
-    setRecordPayRecovered(null)
+    resetRecordPayForm()
     try {
       const detail = await customOrdersApi.getOrderDetail(id)
       if (seq !== recordPayLookupSeqRef.current) return
@@ -626,25 +734,29 @@ export function FinanceOutboxTab({
         setRecordPayRecovered(saved)
         setRecordPayKey(saved.idempotency_key)
         setRecordPayAmount(saved.amount_major)
-        if (
-          saved.provider &&
-          FINANCE_PAYMENT_PROVIDERS.some(p => p.value === saved.provider)
-        ) {
-          setRecordPayProvider(saved.provider)
-        }
-        if (saved.payment_mode) {
-          setRecordPayMode(saved.payment_mode)
-        }
+        setRecordPayProvider(
+          saved.provider && FINANCE_PAYMENT_PROVIDERS.some(p => p.value === saved.provider)
+            ? saved.provider
+            : 'manual_recorded'
+        )
+        setRecordPayMode(saved.payment_mode ?? 'partial')
         setRecordPayTxId(saved.provider_transaction_id ?? '')
         setRecordPayNote(saved.note ?? '')
         setRecordPayInstallmentCount(saved.installment_count ?? '')
         setRecordPayPlanRef(saved.plan_reference ?? '')
-        if (typeof saved.settled_upfront === 'boolean') {
-          setRecordPaySettledUpfront(saved.settled_upfront)
-        }
+        setRecordPaySettledUpfront(
+          typeof saved.settled_upfront === 'boolean' ? saved.settled_upfront : true
+        )
       } else {
         setRecordPayRecovered(null)
         setRecordPayKey(generateIdempotencyKey('pay_fin'))
+        setRecordPayProvider('manual_recorded')
+        setRecordPayMode('partial')
+        setRecordPayTxId('')
+        setRecordPayNote('')
+        setRecordPayInstallmentCount('')
+        setRecordPayPlanRef('')
+        setRecordPaySettledUpfront(true)
         if (detail.progress.remaining_balance_cents > 0) {
           setRecordPayAmount(formatCentsToMajor(detail.progress.remaining_balance_cents))
         } else {
@@ -667,6 +779,9 @@ export function FinanceOutboxTab({
   const recordPayDetailMatched = Boolean(
     recordPayDetail && recordPayDetail.order.id === recordPayLookupId.trim()
   )
+  const isIntentRefundRestored = Boolean(intentRefundRecovered)
+  const isOrderRefundRestored = Boolean(orderRefundRecovered)
+  const isRecordPayRestored = Boolean(recordPayRecovered)
 
   const handleDiscardRecoveredRecordPay = () => {
     if (!recordPayDetail) return
@@ -683,26 +798,60 @@ export function FinanceOutboxTab({
       return
     }
     const targetOrder = recordPayDetail.order
-    const amountCents = parseMajorToCents(recordPayAmount)
+    const isRestored = Boolean(recordPayRecovered)
+    const effectiveProvider: PaymentProviderCode =
+      recordPayRecovered?.provider &&
+      FINANCE_PAYMENT_PROVIDERS.some(p => p.value === recordPayRecovered.provider)
+        ? recordPayRecovered.provider
+        : recordPayProvider
+    const effectiveMode: PaymentMode = recordPayRecovered?.payment_mode ?? recordPayMode
+    const effectiveAmountMajor = (
+      recordPayRecovered ? recordPayRecovered.amount_major : recordPayAmount
+    ).trim()
+    const effectiveTxId = (
+      recordPayRecovered ? (recordPayRecovered.provider_transaction_id ?? '') : recordPayTxId
+    ).trim()
+    const effectiveNote = (
+      recordPayRecovered ? (recordPayRecovered.note ?? '') : recordPayNote
+    ).trim()
+    const effectiveInstallmentCountStr = (
+      recordPayRecovered ? (recordPayRecovered.installment_count ?? '') : recordPayInstallmentCount
+    ).trim()
+    const effectivePlanRef = (
+      recordPayRecovered ? (recordPayRecovered.plan_reference ?? '') : recordPayPlanRef
+    ).trim()
+    const effectiveSettledUpfront =
+      typeof recordPayRecovered?.settled_upfront === 'boolean'
+        ? recordPayRecovered.settled_upfront
+        : recordPaySettledUpfront
+    const effectiveKey = (
+      recordPayRecovered ? recordPayRecovered.idempotency_key : recordPayKey
+    ).trim()
+    const effectiveProviderMeta = FINANCE_PAYMENT_PROVIDERS.find(
+      p => p.value === effectiveProvider
+    )
+    const effectiveIsBnpl = MANUAL_BNPL_PROVIDERS.includes(effectiveProvider)
+
+    const amountCents = parseMajorToCents(effectiveAmountMajor)
     if (amountCents === null) {
       toast.error('录款金额必须为正数且最多两位小数（不支持逗号作为小数点）')
       return
     }
-    if (!recordPayKey.trim()) {
+    if (!effectiveKey) {
       toast.error('请填写防重幂等键')
       return
     }
-    if (selectedProviderMeta?.online && !recordPayTxId.trim()) {
+    if (effectiveProviderMeta?.online && !effectiveTxId) {
       toast.error('BNPL / 线上分期录款必须填写外部交易流水号')
       return
     }
-    if (!selectedProviderMeta?.online && !recordPayTxId.trim() && !recordPayNote.trim()) {
+    if (!effectiveProviderMeta?.online && !effectiveTxId && !effectiveNote) {
       toast.error('线下录款须至少填写外部凭据号或财务备注')
       return
     }
 
-    const installmentCountNum = recordPayInstallmentCount.trim()
-      ? Number(recordPayInstallmentCount.trim())
+    const installmentCountNum = effectiveInstallmentCountStr
+      ? Number(effectiveInstallmentCountStr)
       : undefined
     if (
       installmentCountNum !== undefined &&
@@ -712,40 +861,47 @@ export function FinanceOutboxTab({
       return
     }
 
-    const pendingRecord: PendingFinanceOpRecord = {
+    const basePendingRecord: PendingFinanceOpRecord = recordPayRecovered ?? {
       op: 'record_payment',
       target_id: targetOrder.id,
-      idempotency_key: recordPayKey.trim(),
-      amount_major: recordPayAmount.trim(),
-      provider: recordPayProvider,
-      payment_mode: recordPayMode,
-      provider_transaction_id: recordPayTxId.trim() || undefined,
-      note: recordPayNote.trim() || undefined,
-      installment_count: recordPayInstallmentCount.trim() || undefined,
-      plan_reference: recordPayPlanRef.trim() || undefined,
-      settled_upfront: recordPaySettledUpfront,
+      idempotency_key: effectiveKey,
+      amount_major: effectiveAmountMajor,
+      provider: effectiveProvider,
+      payment_mode: effectiveMode,
+      provider_transaction_id: effectiveTxId || undefined,
+      note: effectiveNote || undefined,
+      installment_count: effectiveInstallmentCountStr || undefined,
+      plan_reference: effectivePlanRef || undefined,
+      settled_upfront: effectiveSettledUpfront,
       summary: `定制单 ${targetOrder.order_no} 录款 ${formatMoney(amountCents, targetOrder.currency_code)}`,
       saved_at: new Date().toISOString(),
     }
-    savePendingFinanceOp(pendingRecord)
+    if (!isRestored) {
+      const persisted = savePendingFinanceOp(basePendingRecord)
+      if (!persisted) {
+        toast.warning(
+          '浏览器会话存储不可用，无法自动暂存防重键；如遇超时请手动记下当前防重幂等键再核对重试'
+        )
+      }
+    }
 
     setRecordPayBusy(true)
     try {
       await customOrdersApi.recordPayment(targetOrder.id, {
         expected_version: targetOrder.version,
         amount_cents: amountCents,
-        payment_mode: recordPayMode,
-        payment_provider: recordPayProvider,
-        ...(recordPayTxId.trim() ? { provider_transaction_id: recordPayTxId.trim() } : {}),
-        idempotency_key: recordPayKey.trim(),
-        ...(recordPayNote.trim() ? { note: recordPayNote.trim() } : {}),
-        ...(isBnplProvider || recordPayMode === 'installment'
+        payment_mode: effectiveMode,
+        payment_provider: effectiveProvider,
+        ...(effectiveTxId ? { provider_transaction_id: effectiveTxId } : {}),
+        idempotency_key: effectiveKey,
+        ...(effectiveNote ? { note: effectiveNote } : {}),
+        ...(effectiveIsBnpl || effectiveMode === 'installment'
           ? {
               installment_metadata: {
-                bnpl_provider: recordPayProvider,
+                bnpl_provider: effectiveProvider,
                 ...(installmentCountNum ? { installment_count: installmentCountNum } : {}),
-                merchant_settled_full_upfront: recordPaySettledUpfront,
-                ...(recordPayPlanRef.trim() ? { plan_reference: recordPayPlanRef.trim() } : {}),
+                merchant_settled_full_upfront: effectiveSettledUpfront,
+                ...(effectivePlanRef ? { plan_reference: effectivePlanRef } : {}),
               },
             }
           : {}),
@@ -757,8 +913,10 @@ export function FinanceOutboxTab({
       await loadOutbox()
       onDataMutated?.()
     } catch (err) {
-      if (shouldKeepPendingIdempotencyKey(err)) {
-        setRecordPayRecovered(pendingRecord)
+      if (shouldKeepPendingIdempotencyKey(err, { isRestored })) {
+        if (!isRestored) {
+          setRecordPayRecovered(basePendingRecord)
+        }
       } else {
         clearPendingFinanceOp('record_payment', targetOrder.id)
         setRecordPayRecovered(null)
@@ -1467,8 +1625,9 @@ export function FinanceOutboxTab({
                   <Alert variant="warning">
                     <div className="space-y-2 text-xs">
                       <div>
-                        检测到上次同目标操作结果未明，已自动复用原防重键以避免重复扣款/入账（
-                        {intentRefundRecovered.summary} · {formatDateTime(intentRefundRecovered.saved_at)}）。
+                        {intentRefundRecovered.status === 'pending'
+                          ? `原路退款单 ${intentRefundRecovered.refund_no ?? intentRefundRecovered.refund_id ?? ''} 当前仍在途（pending），已锁定原交易参数并复用原防重键；如超时请填写 PayPal 商户退款号继续使用原防重键对账（${intentRefundRecovered.summary} · ${formatDateTime(intentRefundRecovered.saved_at)}）。`
+                          : `检测到上次同目标操作结果未明，已自动锁定原交易参数并复用原防重键以避免重复扣款/入账（${intentRefundRecovered.summary} · ${formatDateTime(intentRefundRecovered.saved_at)}）。如需对账可补充 PayPal 商户退款号后重试。`}
                       </div>
                       <div>
                         <Button
@@ -1493,6 +1652,7 @@ export function FinanceOutboxTab({
                     type="text"
                     inputMode="decimal"
                     required
+                    disabled={isIntentRefundRestored}
                     className="tabular-nums"
                     value={intentRefundAmount}
                     onChange={e => setIntentRefundAmount(e.target.value)}
@@ -1517,11 +1677,12 @@ export function FinanceOutboxTab({
                   <div className="flex items-center gap-2">
                     <Input
                       required
+                      disabled={isIntentRefundRestored}
                       className="font-mono text-xs"
                       value={intentRefundKey}
                       onChange={e => setIntentRefundKey(e.target.value)}
                     />
-                    {!intentRefundRecovered && (
+                    {!isIntentRefundRestored && (
                       <Button
                         type="button"
                         size="small"
@@ -1541,6 +1702,7 @@ export function FinanceOutboxTab({
                   <Textarea
                     rows={2}
                     required
+                    disabled={isIntentRefundRestored}
                     value={intentRefundReason}
                     onChange={e => setIntentRefundReason(e.target.value)}
                   />
@@ -1669,8 +1831,9 @@ export function FinanceOutboxTab({
                   <Alert variant="warning">
                     <div className="space-y-2 text-xs">
                       <div>
-                        检测到上次同目标操作结果未明，已自动复用原防重键以避免重复扣款/入账（
-                        {orderRefundRecovered.summary} · {formatDateTime(orderRefundRecovered.saved_at)}）。
+                        {orderRefundRecovered.status === 'pending'
+                          ? `订单退款单 ${orderRefundRecovered.refund_no ?? orderRefundRecovered.refund_id ?? ''} 当前仍在途（pending），已锁定原交易参数并复用原防重键；如超时请填写 PayPal 商户退款号继续使用原防重键对账（${orderRefundRecovered.summary} · ${formatDateTime(orderRefundRecovered.saved_at)}）。`
+                          : `检测到上次同目标操作结果未明，已自动锁定原交易参数并复用原防重键以避免重复扣款/入账（${orderRefundRecovered.summary} · ${formatDateTime(orderRefundRecovered.saved_at)}）。如需对账可补充 PayPal 商户退款号后重试。`}
                       </div>
                       <div>
                         <Button
@@ -1714,6 +1877,7 @@ export function FinanceOutboxTab({
                   ) : (
                     <Select
                       value={orderRefundTrancheId}
+                      disabled={isOrderRefundRestored}
                       onValueChange={handleSelectOrderRefundTranche}
                     >
                       <Select.Trigger>
@@ -1740,7 +1904,7 @@ export function FinanceOutboxTab({
                       type="text"
                       inputMode="decimal"
                       required
-                      disabled={!selectedOrderRefundTranche}
+                      disabled={!selectedOrderRefundTranche || isOrderRefundRestored}
                       className="tabular-nums"
                       value={orderRefundAmount}
                       onChange={e => setOrderRefundAmount(e.target.value)}
@@ -1751,6 +1915,7 @@ export function FinanceOutboxTab({
                       线下 / 商户退款凭据号
                     </Label>
                     <Input
+                      disabled={isOrderRefundRestored}
                       placeholder="线下收款必填；网关原路退留空"
                       value={orderRefundOfflineRef}
                       onChange={e => setOrderRefundOfflineRef(e.target.value)}
@@ -1776,11 +1941,12 @@ export function FinanceOutboxTab({
                   <div className="flex items-center gap-2">
                     <Input
                       required
+                      disabled={isOrderRefundRestored}
                       className="font-mono text-xs"
                       value={orderRefundKey}
                       onChange={e => setOrderRefundKey(e.target.value)}
                     />
-                    {!orderRefundRecovered && (
+                    {!isOrderRefundRestored && (
                       <Button
                         type="button"
                         size="small"
@@ -1800,6 +1966,7 @@ export function FinanceOutboxTab({
                   <Textarea
                     rows={2}
                     required
+                    disabled={isOrderRefundRestored}
                     placeholder="例：客户中途取消订单，按核准金额退回部分实付款"
                     value={orderRefundReason}
                     onChange={e => setOrderRefundReason(e.target.value)}
@@ -1877,8 +2044,8 @@ export function FinanceOutboxTab({
                   <Alert variant="warning">
                     <div className="space-y-2 text-xs">
                       <div>
-                        检测到上次同目标操作结果未明，已自动复用原防重键以避免重复扣款/入账（
-                        {recordPayRecovered.summary} · {formatDateTime(recordPayRecovered.saved_at)}）。
+                        检测到上次同目标操作结果未明，已自动锁定原交易参数并复用原防重键以避免重复入账（
+                        {recordPayRecovered.summary} · {formatDateTime(recordPayRecovered.saved_at)}）。如需修改参数请先核实原交易未入账后再点击下方放弃旧键。
                       </div>
                       <div>
                         <Button
@@ -1931,7 +2098,9 @@ export function FinanceOutboxTab({
                   </Label>
                   <Select
                     value={recordPayProvider}
+                    disabled={isRecordPayRestored}
                     onValueChange={v => {
+                      if (isRecordPayRestored) return
                       const next = v as PaymentProviderCode
                       setRecordPayProvider(next)
                       if (MANUAL_BNPL_PROVIDERS.includes(next)) {
@@ -1958,7 +2127,11 @@ export function FinanceOutboxTab({
                   </Label>
                   <Select
                     value={recordPayMode}
-                    onValueChange={v => setRecordPayMode(v as PaymentMode)}
+                    disabled={isRecordPayRestored}
+                    onValueChange={v => {
+                      if (isRecordPayRestored) return
+                      setRecordPayMode(v as PaymentMode)
+                    }}
                   >
                     <Select.Trigger>
                       <Select.Value />
@@ -1985,7 +2158,7 @@ export function FinanceOutboxTab({
                     type="text"
                     inputMode="decimal"
                     required
-                    disabled={!recordPayDetailMatched}
+                    disabled={!recordPayDetailMatched || isRecordPayRestored}
                     className="tabular-nums"
                     placeholder="500.00"
                     value={recordPayAmount}
@@ -1997,6 +2170,7 @@ export function FinanceOutboxTab({
                     外部交易号 {selectedProviderMeta?.online ? '*' : '（可选）'}
                   </Label>
                   <Input
+                    disabled={isRecordPayRestored}
                     placeholder={
                       selectedProviderMeta?.online
                         ? 'BNPL / 网关交易流水号（必填）'
@@ -2021,6 +2195,7 @@ export function FinanceOutboxTab({
                       <Input
                         type="number"
                         min={1}
+                        disabled={isRecordPayRestored}
                         placeholder="如 4 或 12"
                         value={recordPayInstallmentCount}
                         onChange={e => setRecordPayInstallmentCount(e.target.value)}
@@ -2031,6 +2206,7 @@ export function FinanceOutboxTab({
                         分期计划编号
                       </Label>
                       <Input
+                        disabled={isRecordPayRestored}
                         placeholder="如 KLARNA-PLAN-9921"
                         value={recordPayPlanRef}
                         onChange={e => setRecordPayPlanRef(e.target.value)}
@@ -2039,6 +2215,7 @@ export function FinanceOutboxTab({
                   </div>
                   <label className="flex cursor-pointer items-center gap-2 text-xs text-ui-fg-base">
                     <Checkbox
+                      disabled={isRecordPayRestored}
                       checked={recordPaySettledUpfront}
                       onCheckedChange={c => setRecordPaySettledUpfront(c === true)}
                     />
@@ -2054,11 +2231,12 @@ export function FinanceOutboxTab({
                 <div className="flex items-center gap-2">
                   <Input
                     required
+                    disabled={isRecordPayRestored}
                     className="font-mono text-xs"
                     value={recordPayKey}
                     onChange={e => setRecordPayKey(e.target.value)}
                   />
-                  {!recordPayRecovered && (
+                  {!isRecordPayRestored && (
                     <Button
                       type="button"
                       size="small"
@@ -2077,6 +2255,7 @@ export function FinanceOutboxTab({
                 </Label>
                 <Textarea
                   rows={2}
+                  disabled={isRecordPayRestored}
                   placeholder="记录到账银行账户、客户汇款人姓名或核对说明"
                   value={recordPayNote}
                   onChange={e => setRecordPayNote(e.target.value)}

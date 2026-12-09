@@ -165,6 +165,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
   const workspaceReqSeqRef = useRef(0)
   const cardsReqSeqRef = useRef(0)
   const issueReqSeqRef = useRef(0)
+  const draftReqSeqRef = useRef(0)
   const activeCustomerKeyRef = useRef<string | null>(null)
   const activeLookupRef = useRef<CustomerLookup | null>(null)
   const issuedCardRef = useRef<AdminPaymentCard | null>(null)
@@ -193,6 +194,28 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
   const [draftEngraving, setDraftEngraving] = useState('')
   const [draftNote, setDraftNote] = useState('')
   const [creatingDraft, setCreatingDraft] = useState(false)
+
+  const resetDraftForm = useCallback(
+    (closePanel = false) => {
+      if (closePanel) {
+        setDraftOpen(false)
+      }
+      setDraftEmail('')
+      setDraftCustomerId('')
+      setDraftTitle('')
+      setDraftProductTotal('')
+      setDraftShippingFee('0.00')
+      setDraftPolicyCode(defaultPolicyCode)
+      setDraftBundleGroup('')
+      setDraftSku('')
+      setDraftMetal('')
+      setDraftMainStone('')
+      setDraftSize('')
+      setDraftEngraving('')
+      setDraftNote('')
+    },
+    [defaultPolicyCode]
+  )
 
   const cardsLimit = 10
 
@@ -275,9 +298,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       activeCustomerKeyRef.current = targetKey
       const seq = ++workspaceReqSeqRef.current
       const cardsSeq = ++cardsReqSeqRef.current
+      setLoadingMoreOrders(false)
+      setLoadingCards(false)
 
       if (isSwitchingCustomer) {
         issueReqSeqRef.current += 1
+        draftReqSeqRef.current += 1
+        setIssuingCard(false)
+        setCreatingDraft(false)
         setPayableRows([])
         setCards([])
         setCardsCount(0)
@@ -285,7 +313,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         setAmountInputs({})
         setIssuedCard(null)
         setCancellingCard(null)
-        setDraftCustomerId('')
+        resetDraftForm(true)
         setRequestOceanExemption(false)
         setDraftLoadedCount(0)
         setDraftTotalCount(0)
@@ -426,7 +454,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         }
       }
     },
-    [cardStatusFilter, syncIssuedCardWithList]
+    [cardStatusFilter, resetDraftForm, syncIssuedCardWithList]
   )
 
   useEffect(() => {
@@ -623,6 +651,8 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     if (draftSize.trim()) specs.ring_size_or_dimension = draftSize.trim()
     if (draftEngraving.trim()) specs.engraving_text = draftEngraving.trim()
 
+    const submitWorkspaceSeq = workspaceReqSeqRef.current
+    const draftSeq = ++draftReqSeqRef.current
     setCreatingDraft(true)
     try {
       const created = await customOrdersApi.createDraft({
@@ -637,28 +667,29 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         ...(Object.keys(specs).length > 0 ? { specs } : {}),
         ...(draftNote.trim() ? { note: draftNote.trim() } : {}),
       })
+      if (workspaceReqSeqRef.current !== submitWorkspaceSeq) {
+        toast.info(`草稿已创建（原客户 ${created.customer_email} · ${created.order_no}）`)
+        return
+      }
       toast.success(`已创建定制草稿 ${created.order_no}，并自动勾选待发卡`)
-      setDraftCustomerId('')
-      setDraftTitle('')
-      setDraftProductTotal('')
-      setDraftShippingFee('0.00')
-      setDraftBundleGroup('')
-      setDraftSku('')
-      setDraftMetal('')
-      setDraftMainStone('')
-      setDraftSize('')
-      setDraftEngraving('')
-      setDraftNote('')
-      setDraftOpen(false)
+      resetDraftForm(true)
       setLookupInput(created.customer_email)
       await loadCustomerWorkspace(
         { customer_email: created.customer_email, displayLabel: created.customer_email },
         { autoSelectOrderId: created.id }
       )
     } catch (err) {
+      if (workspaceReqSeqRef.current !== submitWorkspaceSeq) {
+        toast.error(
+          `原客户草稿创建失败：${err instanceof Error ? err.message : '创建定制草稿失败'}`
+        )
+        return
+      }
       toast.error(err instanceof Error ? err.message : '创建定制草稿失败')
     } finally {
-      setCreatingDraft(false)
+      if (draftSeq === draftReqSeqRef.current) {
+        setCreatingDraft(false)
+      }
     }
   }
 

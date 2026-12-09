@@ -272,7 +272,7 @@ test('pending finance operation storage and idempotency retention policy work cl
     },
   } as Storage
 
-  savePendingFinanceOp(
+  const savedOk = savePendingFinanceOp(
     {
       op: 'record_payment',
       target_id: 'co_123',
@@ -283,18 +283,80 @@ test('pending finance operation storage and idempotency retention policy work cl
     },
     mockStorage
   )
+  assert.equal(savedOk, true)
 
   const loaded = loadPendingFinanceOp('record_payment', 'co_123', mockStorage)
   assert.equal(loaded?.idempotency_key, 'pay_fin_abc')
   assert.equal(loadPendingFinanceOp('order_refund', 'co_123', mockStorage), null)
 
+  // Pending refund receipt persistence retains status, refund_id, and refund_no
+  const savedPendingRefund = savePendingFinanceOp(
+    {
+      op: 'order_refund',
+      target_id: 'co_123',
+      idempotency_key: 'rf_ord_xyz',
+      amount_major: '200.00',
+      tranche_id: 'tr_1',
+      reason: 'Customer partial refund',
+      status: 'pending',
+      refund_id: 'crf_01',
+      refund_no: 'RF-2026-0001',
+      summary: '定制单 CO-1 退款 $200.00',
+      saved_at: '2026-06-01T12:05:00.000Z',
+    },
+    mockStorage
+  )
+  assert.equal(savedPendingRefund, true)
+  const loadedPendingRefund = loadPendingFinanceOp('order_refund', 'co_123', mockStorage)
+  assert.equal(loadedPendingRefund?.status, 'pending')
+  assert.equal(loadedPendingRefund?.refund_id, 'crf_01')
+  assert.equal(loadedPendingRefund?.refund_no, 'RF-2026-0001')
+  assert.equal(loadedPendingRefund?.idempotency_key, 'rf_ord_xyz')
+
+  // Storage failure / unavailable storage returns false instead of failing silently
+  const throwingStorage = {
+    ...mockStorage,
+    setItem() {
+      throw new Error('QuotaExceededError')
+    },
+  } as Storage
+  assert.equal(
+    savePendingFinanceOp(
+      {
+        op: 'record_payment',
+        target_id: 'co_456',
+        idempotency_key: 'pay_fin_def',
+        amount_major: '100.00',
+        summary: 'test',
+        saved_at: '2026-06-01T12:00:00.000Z',
+      },
+      throwingStorage
+    ),
+    false
+  )
+  assert.equal(
+    savePendingFinanceOp(
+      {
+        op: 'record_payment',
+        target_id: 'co_456',
+        idempotency_key: 'pay_fin_def',
+        amount_major: '100.00',
+        summary: 'test',
+        saved_at: '2026-06-01T12:00:00.000Z',
+      },
+      null
+    ),
+    false
+  )
+
   clearPendingFinanceOp('record_payment', 'co_123', mockStorage)
   assert.equal(loadPendingFinanceOp('record_payment', 'co_123', mockStorage), null)
 
-  // Retain key on unknown network/5xx/timeout/reconciliation errors; clear on definite 4xx
+  // Fresh submission (isRestored = false): retain on unknown network/5xx/timeout/reconciliation; clear on definite 4xx
   assert.equal(shouldKeepPendingIdempotencyKey(new TypeError('Failed to fetch')), true)
   assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(502, 'BAD_GATEWAY')), true)
   assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(408, 'TIMEOUT')), true)
+  assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(429, 'RATE_LIMITED')), true)
   assert.equal(
     shouldKeepPendingIdempotencyKey(
       new CustomOrderApiError(409, 'REFUND_RECONCILIATION_REQUIRED')
@@ -302,8 +364,41 @@ test('pending finance operation storage and idempotency retention policy work cl
     true
   )
   assert.equal(
-    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(422, 'INVALID_AMOUNT_CENTS')),
+    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(409, 'PAYMENT_CONFLICT'), {
+      isRestored: false,
+    }),
+    false
+  )
+  assert.equal(
+    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(422, 'INVALID_AMOUNT_CENTS'), {
+      isRestored: false,
+    }),
     false
   )
   assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(403, 'FORBIDDEN')), false)
+
+  // Restored pending operation (isRestored = true): always retain key on 4xx (409/422/etc.)
+  assert.equal(
+    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(409, 'PAYMENT_CONFLICT'), {
+      isRestored: true,
+    }),
+    true
+  )
+  assert.equal(
+    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(422, 'INVALID_PAYMENT_REFERENCE'), {
+      isRestored: true,
+    }),
+    true
+  )
+  assert.equal(
+    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(422, 'INVALID_REFUND_AMOUNT'), {
+      isRestored: true,
+    }),
+    true
+  )
+
+  // Refund receipt status policy: retain on pending, clear only on terminal succeeded / failed
+  assert.equal(shouldKeepPendingIdempotencyKey(null, { receiptStatus: 'pending' }), true)
+  assert.equal(shouldKeepPendingIdempotencyKey(null, { receiptStatus: 'succeeded' }), false)
+  assert.equal(shouldKeepPendingIdempotencyKey(null, { receiptStatus: 'failed' }), false)
 })

@@ -961,6 +961,9 @@ export interface PendingFinanceOpRecord {
   amount_major: string
   summary: string
   saved_at: string
+  status?: RefundStatus
+  refund_id?: string
+  refund_no?: string
   reason?: string
   tranche_id?: string
   offline_reference?: string
@@ -972,6 +975,13 @@ export interface PendingFinanceOpRecord {
   installment_count?: string
   plan_reference?: string
   settled_upfront?: boolean
+}
+
+export interface PendingIdempotencyRetentionOptions {
+  /** Whether the operation was restored from persisted pending state (unknown outcome or in-flight pending refund). */
+  isRestored?: boolean
+  /** Business receipt status returned by a 200 refund response; non-terminal ('pending') retains the key. */
+  receiptStatus?: RefundStatus | null
 }
 
 const PENDING_FINANCE_OP_PREFIX = 'd4u_custom_fin_idem_v1:'
@@ -994,12 +1004,13 @@ function pendingOpStorageKey(op: PendingFinanceOpType, targetId: string): string
 export function savePendingFinanceOp(
   record: PendingFinanceOpRecord,
   storage: Storage | null = getDefaultSessionStorage()
-): void {
-  if (!storage || !record.target_id.trim() || !record.idempotency_key.trim()) return
+): boolean {
+  if (!storage || !record.target_id.trim() || !record.idempotency_key.trim()) return false
   try {
     storage.setItem(pendingOpStorageKey(record.op, record.target_id), JSON.stringify(record))
+    return true
   } catch {
-    // Ignore quota / security errors
+    return false
   }
 }
 
@@ -1042,11 +1053,21 @@ export function clearPendingFinanceOp(
 }
 
 /**
- * Determines whether a failed finance mutation should retain its idempotency key for safe retry.
- * Retains on network/timeout errors (non-HTTP error), 5xx, 408/429, or REFUND_RECONCILIATION_REQUIRED.
- * Clears on definite 4xx parameter/permission/business rejections that did not commit a transaction.
+ * Determines whether a finance mutation should retain its idempotency key for safe retry/reconciliation.
+ * - On refund receipts: retains when receiptStatus is non-terminal (e.g. 'pending'); clears on 'succeeded' / 'failed'.
+ * - On restored pending operations (isRestored = true): always retains on error (including 409/422) until
+ *   a definite terminal receipt arrives or staff explicitly discards the key.
+ * - On fresh submissions (isRestored = false): retains on network/timeout errors (non-HTTP), 5xx, 408/429,
+ *   or REFUND_RECONCILIATION_REQUIRED; clears on definite 4xx rejections that did not commit a transaction.
  */
-export function shouldKeepPendingIdempotencyKey(err: unknown): boolean {
+export function shouldKeepPendingIdempotencyKey(
+  err: unknown,
+  options: PendingIdempotencyRetentionOptions = {}
+): boolean {
+  if (options.receiptStatus !== undefined && options.receiptStatus !== null) {
+    return options.receiptStatus !== 'succeeded' && options.receiptStatus !== 'failed'
+  }
+  if (options.isRestored) return true
   if (!(err instanceof CustomOrderApiError)) return true
   if (err.code === 'REFUND_RECONCILIATION_REQUIRED') return true
   if (err.status >= 500 || err.status === 408 || err.status === 429) return true
