@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { dirname, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
 import { sign } from 'jsonwebtoken'
 import { configManager } from '@medusajs/framework/config'
-import { ApiLoader } from '@medusajs/framework/http'
+import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
 import { billing, protocolFixture } from './custom-gateway-fixture'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
@@ -36,7 +36,11 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     if (req.headers.cookie) req.session = { auth_context: { actor_type: 'customer', actor_id: 'cus_a' } }
     next()
   })
-  await new ApiLoader({ app, container: scope as any, sourceDir: [dirname(require.resolve('@medusajs/medusa/api/middlewares')), resolve('src/api')] }).load()
+  await loadApi({
+    app,
+    container: scope as any,
+    plugins: [{ resolve: resolve('src'), name: 'app', id: 'app', version: '0.0.1', options: {} }],
+  })
   const server = app.listen(0, '127.0.0.1')
   t.after(() => new Promise<void>((done, reject) => server.close(e => e ? reject(e) : done())))
   await once(server, 'listening')

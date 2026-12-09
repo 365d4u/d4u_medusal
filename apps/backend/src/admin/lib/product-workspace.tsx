@@ -14,7 +14,7 @@ const groups = [
 
 function entries(node: ReactNode): {id: string; node: ReactNode}[] {
   return Children.toArray(node).flatMap(child => {
-    if (!isValidElement<any>(child)) return []
+    if (!isValidElement<{ id?: string; children?: ReactNode }>(child)) return []
     if (child.type === Fragment) return entries(child.props.children)
     return [{id: child.props.id || String(child.key), node: child}]
   })

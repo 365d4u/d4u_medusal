@@ -15,7 +15,7 @@ Migration from the existing WordPress / WooCommerce store to a standalone Medusa
 - Storefront: https://testmedusa.365d4u.com/
 - Medusa Admin: https://testmedusa.365d4u.com/admin/ (redirects to `/app/`).
 - Payment connections: https://testmedusa.365d4u.com/app/store-settings (administrator access required).
-- Runtime: Medusa 2.18.0, Node.js 20, PostgreSQL and dedicated Redis.
+- Target runtime: Medusa 2.23.2, Node.js 22.22.x, PostgreSQL and dedicated Redis.
 - Deployment: `/var/www/d4u_medusa`; services `d4u-medusa-backend`, `d4u-medusa-storefront`, `d4u-medusa-redis`.
 - Local administrator access is in `.private/admin-access.json` (ignored by version control).
 
@@ -43,10 +43,12 @@ existing behavior. Apply the updated virtual-host configuration to enable these
 aliases on an existing deployment; changing the local template alone does not
 update a running server.
 
-1. Use Node.js 20 and run `npm install` at the root and in both `apps/backend` and `apps/storefront`.
+1. Use Node.js 22.22.x and run `npm install` at the root and in both `apps/backend` and `apps/storefront`.
 2. Configure ignored `.env` files from the examples. Never commit credentials, raw customer exports or payment receipts.
 3. Run `npm run dev:backend` and `npm run dev:storefront`; the backend requires PostgreSQL. Local test queue setup is in docs/payment-business-rules.md. Production also requires Redis.
 4. Run `npm test` and `npm run build:backend`. Browser smoke checks are in `scripts/check-pages.cjs` and `scripts/check-mobile.cjs`.
+
+When upgrading an existing Medusa 2.18.0 database to 2.23.2, `db:migrate` prompts for confirmation before changing `product_variant_inventory_item.required_quantity` from `integer` to `numeric`. Review and confirm the link changes on a restored production backup and arrange the confirmation for rollout before running an unattended deployment.
 
 ### Storefront source
 

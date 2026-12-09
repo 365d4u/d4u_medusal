@@ -98,6 +98,11 @@ for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-d
     }
     const container = createMedusaContainer()
     container.register(Modules.PRICING, asValue(pricingService))
+    container.register(Modules.EVENT_BUS, asValue({
+      emit: async () => {},
+      releaseGroupedEvents: async () => {},
+      clearGroupedEvents: async () => {},
+    }))
     container.register(
       'query',
       asValue({
