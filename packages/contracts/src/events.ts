@@ -5,7 +5,7 @@ import {
   assertNonEmptyString,
   isNonEmptyString,
 } from './errors'
-import { assertNonNegativeCents, type BasisPoints, type Cents, type CurrencyCode } from './money'
+import { assertCurrencyCode, assertPositiveCents, assertNonNegativeCents, type BasisPoints, type Cents, type CurrencyCode } from './money'
 import type { FulfillmentStageCode, FulfillmentStageNo } from './threshold-policy'
 
 /**
@@ -56,8 +56,7 @@ export interface OrderPaidQueueEventV10 {
 
 /**
  * Backward-compatible v1.1 extension of `order_paid`.
- * Every custom tranche emits custom_order.payment_recorded. On full settlement only,
- * publish one order_paid per order with amount = grand total in major currency units.
+ * Historical wire format. The customization ledger publishes its events through its own outbox.
  */
 export interface OrderPaidQueueEventV11 extends OrderPaidQueueEventV10 {
   event_schema_version?: '1.1'
@@ -76,6 +75,8 @@ export const CUSTOM_ORDER_WEBHOOK_EVENT_TYPES = [
   'custom_order.stage_unlocked',
   'custom_order.quote_revised',
   'custom_order.cancelled',
+  'custom_order.fully_paid',
+  'custom_order.refund_recorded',
 ] as const
 
 export type CustomOrderWebhookEventType =
@@ -187,6 +188,21 @@ export type CustomOrderDomainWebhookEvent =
   | CustomOrderStageUnlockedEvent
   | CustomOrderQuoteRevisedEvent
   | CustomOrderCancelledEvent
+  | CustomOrderWebhookEnvelope<'custom_order.fully_paid', { grand_total_cents: Cents; total_paid_cents: Cents; currency_code: CurrencyCode }>
+  | CustomOrderWebhookEnvelope<'custom_order.refund_recorded', { refund_id: string; tranche_id: string; amount_cents: Cents; currency_code: CurrencyCode }>
+
+export interface CustomPaymentEvent {
+  event_id: string
+  event_schema_version: '1.0'
+  occurred_at: string
+  idempotency_key: string
+  aggregate_type: 'custom_payment_card' | 'custom_payment_intent'
+  aggregate_id: string
+  event_type: 'custom_payment_card.settled' | 'custom_payment_intent.unallocated_needs_refund' | 'custom_payment_intent.refund_recorded'
+  payload: Record<string, string | number>
+}
+
+export type CustomOutboxEvent = CustomOrderDomainWebhookEvent | CustomPaymentEvent
 
 function assertAddressV1(input: unknown, field: string): OrderPaidAddressV1 {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -432,6 +448,19 @@ export function assertCustomOrderDomainWebhookEvent(
       ContractErrorCode.INVALID_EVENT_PAYLOAD,
       'payload must be an object'
     )
+  }
+
+  if (raw.event_type === 'custom_order.fully_paid' || raw.event_type === 'custom_order.refund_recorded') {
+    const p = raw.payload as Record<string, unknown>
+    assertCurrencyCode(assertNonEmptyString(p.currency_code, 'currency_code', ContractErrorCode.INVALID_EVENT_PAYLOAD))
+    if (raw.event_type === 'custom_order.fully_paid') {
+      if (assertNonNegativeCents(p.total_paid_cents, 'total_paid_cents') < assertPositiveCents(p.grand_total_cents, 'grand_total_cents'))
+        throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'Fully paid event requires a settled balance')
+    } else {
+      assertNonEmptyString(p.refund_id, 'refund_id', ContractErrorCode.INVALID_EVENT_PAYLOAD)
+      assertNonEmptyString(p.tranche_id, 'tranche_id', ContractErrorCode.INVALID_EVENT_PAYLOAD)
+      assertPositiveCents(p.amount_cents, 'amount_cents')
+    }
   }
 
   if (raw.event_type === 'custom_order.quote_revised') {

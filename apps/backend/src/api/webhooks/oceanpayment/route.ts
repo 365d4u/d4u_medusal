@@ -2,6 +2,7 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { processPaymentWorkflow } from "@medusajs/medusa/core-flows"
 import { XMLParser } from "fast-xml-parser"
+import { customIntentNumber, customPaymentWebhook } from '../../../lib/custom-payment-webhooks'
 import { invoiceForSession,completeInvoicePayment } from "../../../lib/invoices"
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
@@ -10,6 +11,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     const text = raw.toString("utf8")
     if (/<!DOCTYPE|<!ENTITY/i.test(text)) return res.status(400).send("invalid-xml")
     const data: any = text.trim().startsWith("<") ? new XMLParser({ parseTagValue: false, trimValues: false }).parse(text).response : text.trim().startsWith("{") ? JSON.parse(text) : Object.fromEntries(new URLSearchParams(text))
+    if (customIntentNumber(data?.order_number)) return customPaymentWebhook(req, res, 'ocean', data.order_number, data)
     const provider = data.methods === "ApplePay" ? "oceanpayment-applepay_oceanpayment" : "oceanpayment_oceanpayment"
     const service = req.scope.resolve(Modules.PAYMENT)
     const action = await service.getWebhookActionAndData({ provider, payload: { data, rawData: raw, headers: req.headers } })

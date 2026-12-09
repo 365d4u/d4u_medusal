@@ -8,12 +8,12 @@ import { cancelPaymentCard } from '../src/workflows/customization/cards'
 
 const http = (status: number) => (e: any) => e.httpStatus === status
 
-test('PostgreSQL enforces physical anchors, tranche amounts, unique keys and all seven custom tables', async t => {
+test('PostgreSQL enforces physical anchors, tranche amounts, unique keys and all ten custom tables', async t => {
   const { pg, draft, pay } = await fixture()
   t.after(() => pg.close())
   const { id } = await draft()
   const tables = await pg.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'd4u_custom_%'")
-  assert.equal(tables.rows.length, 7)
+  assert.equal(tables.rows.length, 10)
   for (const invalid of [{ requires_shipping: false }, { is_billable_digital_good: true }]) {
     const fields = { ...invalid, id: 'invalid-copy', order_no: 'invalid-copy' }
     await assert.rejects(pg.query(`INSERT INTO d4u_custom_order

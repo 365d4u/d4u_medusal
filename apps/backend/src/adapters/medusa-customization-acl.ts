@@ -2,9 +2,11 @@ import { Modules } from '@medusajs/framework/utils'
 import type { MedusaContainer, IOrderModuleService, ICustomerModuleService, IProductModuleService } from '@medusajs/framework/types'
 import type { Pool } from 'pg'
 import { database } from '../modules/payment-shared/security'
+import { createCustomPaymentGateway } from './custom-payment-gateway'
+import { customOutbox } from '../modules/customization/outbox'
 import { paymentSettings } from '../lib/store-management'
 import { ContractValidationError, assertNonEmptyString, assertPhysicalJewelryAnchor, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as GENERIC, PRODUCT_CLASSIFICATIONS, formatCentsToMajorString, isSimpleEmail,
-  type PhysicalJewelryAnchor, type CustomOrderDomainWebhookEvent, type PaymentProviderCode } from '../shared/contracts'
+  type PhysicalJewelryAnchor, type CustomOutboxEvent, type PaymentProviderCode } from '../shared/contracts'
 import { conflict, CustomizationError, ordersById, type CustomOrder, type Connection, type CustomizationRuntime } from '../modules/customization/store'
 
 export interface AnchorInput { sku?: string; product_id?: string; variant_id?: string }
@@ -14,13 +16,13 @@ export interface MedusaCustomizationAcl {
   resolveOrEnsureCustomer(input: CustomerInput): Promise<{ id: string; email: string }>
   cancelMedusaOrder(id: string): Promise<void>
 }
-export interface CustomPaymentGatewayAdapter {
+export interface CaptureVerifier {
   // Verify an already captured receipt bound to this resource, amount, currency and key.
   verifyCapture(input: { resource_id: string; idempotency_key: string; amount_cents: number;
     currency_code: string; provider: PaymentProviderCode; receipt_reference: string }): Promise<{ provider_payment_id: string }>
 }
 export interface CustomDomainEventSink {
-  append(db: Connection, events: CustomOrderDomainWebhookEvent[]): Promise<void>
+  append(db: Connection, events: CustomOutboxEvent[]): Promise<void>
 }
 
 function invalid(message: string): never { throw new CustomizationError(422, 'INVALID_ANCHOR_OR_CUSTOMER', message) }
@@ -177,10 +179,12 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
   const pool = database(process.env.DATABASE_URL!)
   const orders = scope.resolve<IOrderModuleService>(Modules.ORDER)
   const acl = medusaAcl(scope, orders, pool)
-  const eventSink = scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true })
+  const eventSink = scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true }) ?? customOutbox
+  const gateway = scope.resolve<import('./custom-payment-gateway').CustomPaymentGatewayAdapter | CaptureVerifier>('customPaymentGateway', { allowUnregistered: true })
   return {
     reader: { query: pool.query.bind(pool), snapshot: run => pgTransaction(pool, 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', run) },
-    acl, gateway: scope.resolve('customPaymentGateway', { allowUnregistered: true }),
+    acl, gateway: gateway && 'verifyCapture' in gateway ? gateway : undefined,
+    intentGateway: gateway && 'createSession' in gateway ? gateway : createCustomPaymentGateway(),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,
     async transaction(run) {
       const creating = new Map<string, string | null>()

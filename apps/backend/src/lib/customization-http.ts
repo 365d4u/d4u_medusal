@@ -4,13 +4,15 @@ import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { CardConflict, CustomizationError, forbidden, getCard, type Actor, type CustomizationRuntime, type Row } from '../modules/customization/store'
 import { listOrders, orderDetail, publicCard } from '../modules/customization/queries'
 import { ContractValidationError } from '../shared/contracts'
+import { capturePaymentIntent } from '../workflows/customization/intents'
 import { recordCustomPayment } from '../workflows/customization/payments'
 import { settleCombinedPaymentCard } from '../workflows/customization/cards'
 import type { Command } from '../workflows/customization/orders'
 
 type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
-type Access = 'staff' | 'customer' | 'card'
+type Access = 'staff' | 'customer' | 'card' | 'intent'
 async function verifiedActor(req: Request, access: Access): Promise<Actor> {
+  if (access === 'intent') access = req.get('x-custom-payment-card-token') ? 'card' : 'customer'
   if (access === 'card') return { type: 'card', id: 'token-holder' }
   const ctx = req.auth_context
   if (!ctx?.actor_id || ctx.actor_type !== (access === 'staff' ? 'user' : 'customer'))
@@ -24,17 +26,17 @@ async function verifiedActor(req: Request, access: Access): Promise<Actor> {
 const paymentFields = new Set(['amount_cents','currency_code','payment_mode','payment_provider','payment_method',
   'receipt_reference','idempotency_key','expected_version','selected_order_ids','amount_overrides_cents','installment_metadata'])
 type Execute = (rt: CustomizationRuntime, input: Command) => Promise<unknown>
-export function endpoint(access: Access, execute: Execute, status = 200) {
+export function endpoint(access: Access, execute: Execute, status = 200, acceptedFields = paymentFields) {
   return async (req: Request, res: MedusaResponse) => {
-    res.setHeader('Cache-Control', access === 'card' ? 'no-store' : 'private, no-store')
-    if (access === 'card') res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('Cache-Control', access === 'staff' ? 'private, no-store' : 'no-store')
+    if (access !== 'staff') res.setHeader('Referrer-Policy', 'no-referrer')
     try {
       const actor = await verifiedActor(req, access)
       const body = (req.method === 'GET' ? req.query : req.body ?? {}) as Row
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
-      if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !paymentFields.has(key)))
+      if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !acceptedFields.has(key)))
         throw new CustomizationError(400, 'INVALID_PAYMENT_FIELD', 'Unsupported payment field')
-      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.token ?? req.params.id, body })
+      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.token ?? req.params.id, body, ip: req.ip, cardToken: req.get('x-custom-payment-card-token') })
       return res.status(status).json(result)
     } catch (e) {
       if (e instanceof ContractValidationError) {
@@ -47,7 +49,7 @@ export function endpoint(access: Access, execute: Execute, status = 200) {
       }
       if (e instanceof CustomizationError) return res.status(e.httpStatus).json({ code: e.code, message: e.message })
       if ((e as { code?: string }).code === '23505') return res.status(409).json({ code: 'CONFLICT', message: 'Resource or payment already exists' })
-      throw e
+      return res.status(500).json({ code: 'CUSTOMIZATION_UNAVAILABLE', message: 'Request could not be completed' })
     }
   }
 }
@@ -60,7 +62,7 @@ export const cardDetail: Execute = async (rt, c) => {
   const view = publicCard(card)
   return c.actor.type === 'card' ? view : { ...card, ...view }
 }
-function publicReceipt(r: Awaited<ReturnType<typeof recordCustomPayment>>) {
+function publicReceipt(r: Row) {
   return { tranche_id: r.tranche_id, order: r.order, remaining_balance_cents: r.progress.remaining_balance_cents,
     is_fully_paid: r.progress.is_fully_paid, highest_threshold_met_stage_no: r.progress.highest_threshold_met_stage_no }
 }
@@ -68,4 +70,11 @@ export const customerPayment: Execute = async (rt, c) => publicReceipt(await rec
 export const customerCardPayment: Execute = async (rt, c) => {
   const receipt = await settleCombinedPaymentCard(rt, c)
   return { card: receipt.card, total_charged_cents: receipt.total_charged_cents, receipts: receipt.receipts.map(publicReceipt) }
+}
+
+export const sessionFields = new Set(['payment_provider','payment_mode','currency_code','amount_cents','expected_version','idempotency_key',
+  'selected_order_ids','amount_overrides_cents','return_path','billing_address'])
+export const capturePublicIntent: Execute = async (rt, c) => {
+  const r = await capturePaymentIntent(rt, c)
+  return r.card ? { card: r.card, total_charged_cents: r.total_charged_cents, receipts: r.receipts.map(publicReceipt) } : publicReceipt(r)
 }

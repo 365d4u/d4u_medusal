@@ -3,9 +3,9 @@ import {assertCatalogSession} from '../../lib/catalog-checkout'
 import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medusajs/framework/utils"
 import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput, AuthorizePaymentOutput, CapturePaymentInput, CapturePaymentOutput, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, CancelPaymentInput, CancelPaymentOutput, DeletePaymentInput, DeletePaymentOutput, UpdatePaymentInput, UpdatePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, ProviderWebhookPayload, WebhookActionResult } from "@medusajs/framework/types"
 import { XMLParser } from "fast-xml-parser"
-import { isIP } from "node:net"
+import { oceanSessionFields } from './session'
 import { database, decimal, equal, seal, verifySession, paymentReturnUrl } from "../payment-shared/security"
-import { signRequest, verifyNotification } from "./protocol"
+import { verifyNotification } from "./protocol"
 import { assertOceanSessionAllowed } from "../../lib/payment-policy"
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 
@@ -25,22 +25,10 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     await assertCatalogSession(this.options.database_url,id)
     await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
-    const clean = (value: unknown) => String(value || "").replace(/["'<>]/g, "").trim()
-    const email = clean(input.data?.email || customer?.email)
-    const ip = String(input.data?.ip_address || "").replace(/^::ffff:/, "")
-    if (!isIP(ip)) throw new Error("A valid billing IP address is required")
-    if (!email || !address.first_name || !address.last_name || !address.address_1 || !address.phone) throw new Error("Complete billing address, email and phone are required")
-    const credentials = this.credentials(options)
-    const fields: Record<string, string> = {
-      account: credentials.account, terminal: credentials.terminal, methods: this.method,
-      order_number: id, order_currency: input.currency_code.toUpperCase(), order_amount: decimal(input.amount), order_notes: "",
-      billing_firstName: clean(address.first_name), billing_lastName: clean(address.last_name), billing_email: email, billing_ip: ip,
-      billing_phone: String(address.phone), billing_country: String(address.country_code).toUpperCase(), billing_state: String(address.province || ""), billing_city: String(address.city || ""), billing_address: `${address.address_1} ${address.address_2 || ""}`.trim(), billing_zip: String(address.postal_code || ""),
-      backUrl: paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"), noticeUrl: this.options.backend_url + "/webhooks/oceanpayment",
-      pay_website: new URL(this.options.storefront_url).hostname, productName: "365D4U Jewelry", productNum: "1", productSku: id, productPrice: decimal(input.amount), cart_info: "Medusa|365D4U", cart_api: "V1.0",
-    }
-    if(this.method==="Credit Card"&&options.public_key)fields.key=options.public_key
-    fields.signValue = signRequest(fields, credentials.code)
+    const fields = oceanSessionFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),
+      currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
+      storefront: this.options.storefront_url, backUrl: paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
+      noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
     const binding = { session_id: id, amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method } }
   }

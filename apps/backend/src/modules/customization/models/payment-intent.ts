@@ -1,0 +1,50 @@
+import { model } from '@medusajs/framework/utils'
+import CustomOrder from './order'
+import PaymentCard from './payment-card'
+import { allPaymentRows } from '../index-scopes'
+
+export default model.define('d4u_custom_payment_intent', {
+  id: model.id().primaryKey(),
+  intent_no: model.text(),
+  target_type: model.text(),
+  custom_order: model.belongsTo(() => CustomOrder).nullable(),
+  payment_card: model.belongsTo(() => PaymentCard).nullable(),
+  customer_id: model.text(),
+  customer_email: model.text(),
+  currency_code: model.text(),
+  amount_cents: model.bigNumber(),
+  payment_provider: model.text(),
+  payment_mode: model.text(),
+  payment_method: model.text(),
+  selected_order_ids_json: model.json(),
+  amount_overrides_json: model.json(),
+  order_versions_json: model.json(),
+  return_path: model.text(),
+  request_fingerprint: model.text(),
+  idempotency_key: model.text(),
+  payment_config_version: model.number(),
+  environment_config_json: model.json().nullable(),
+  provider_session_id: model.text().nullable(),
+  gateway_session_json: model.json().nullable(),
+  provider_payment_id: model.text().nullable(),
+  verified_capture_json: model.json().nullable(),
+  status: model.text().default('created'),
+  failure_code: model.text().nullable(),
+  failure_reason: model.text().nullable(),
+  settlement_receipt_json: model.json().nullable(),
+  expires_at: model.dateTime(),
+  settled_at: model.dateTime().nullable(),
+  version: model.number().default(1),
+}).checks([
+  { name: 'chk_custom_intent_target', expression: "(target_type = 'custom_order' AND custom_order_id IS NOT NULL AND payment_card_id IS NULL) OR (target_type = 'payment_card' AND payment_card_id IS NOT NULL AND custom_order_id IS NULL)" },
+  { name: 'chk_custom_intent_amount', expression: 'amount_cents > 0 AND amount_cents = trunc(amount_cents) AND amount_cents <= 9007199254740991' },
+  { name: 'chk_custom_intent_provider', expression: "payment_provider IN ('paypal_ppcp','paypal_pay_in_4','ocean_card','ocean_applepay')" },
+  { name: 'chk_custom_intent_status', expression: "status IN ('created','pending_gateway','captured_pending_allocation','settled','unallocated_needs_refund','failed','cancelled','expired')" },
+]).indexes([
+  { name: 'idx_custom_intent_number', on: ['intent_no'], unique: true, where: allPaymentRows },
+  { name: 'idx_custom_intent_order_key', on: ['target_type','custom_order_id','idempotency_key'], unique: true, where: allPaymentRows },
+  { name: 'idx_custom_intent_card_key', on: ['target_type','payment_card_id','idempotency_key'], unique: true, where: allPaymentRows },
+  { name: 'idx_custom_intent_session', on: ['payment_provider','provider_session_id'], unique: true, where: 'provider_session_id IS NOT NULL AND ' + allPaymentRows },
+  { name: 'idx_custom_intent_capture', on: ['payment_provider','provider_payment_id'], unique: true, where: 'provider_payment_id IS NOT NULL AND ' + allPaymentRows },
+  { name: 'idx_custom_intent_status', on: ['status','created_at'] },
+])

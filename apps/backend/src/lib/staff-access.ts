@@ -84,8 +84,10 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(grant.pages.includes('custom-orders')){
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
     if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/payment-cards'||
+      /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
+      /^\/admin\/custom-orders\/outbox\/[^/]+\/retry$/.test(clean)||
       /^\/admin\/custom-orders\/payment-cards\/[^/]+\/cancel$/.test(clean)||
-      /^\/admin\/custom-orders\/[^/]+\/(quote-revisions|artifacts|payments|advance-stage|cancel)$/.test(clean)))return true
+      /^\/admin\/custom-orders\/[^/]+\/(quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true
   }
   if(method==='POST'&&clean==='/admin/invoices')return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true

@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { Modules, createMedusaContainer } from '@medusajs/framework/utils'
 import { asValue } from 'awilix'
 import type { LocalFileServiceOptions } from '@medusajs/framework/types'
-import { FileModuleService } from '@medusajs/file/dist/services'
+import FileModule from '@medusajs/file'
 import { POST as uploadReviewMedia } from '../src/api/store/review-media/route'
 import { mediaFileProvider, publicMediaLocation, r2FileOptions, validReviewMedia } from '../src/lib/media-storage'
 import R2FileProvider from '../src/modules/r2-file/service'
@@ -79,7 +79,7 @@ function storage(settings: NodeJS.ProcessEnv = env, localOptions?: LocalFileServ
   }
   const provider = new R2FileProvider({ logger: {} as any }, options)
   const scope = createMedusaContainer()
-  const fileService = new FileModuleService({ fileProviderService: provider } as any)
+  const fileService = new FileModule.service({ fileProviderService: provider } as any)
   scope.register({ [Modules.FILE]: asValue(fileService) })
   return { provider, scope, requests, objects }
 }

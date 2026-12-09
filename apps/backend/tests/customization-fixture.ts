@@ -1,3 +1,4 @@
+import { customOutbox } from '../src/modules/customization/outbox'
 import { PGlite } from '@electric-sql/pglite'
 import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
 import { createDefaultGenericJewelryAnchor, assertPhysicalJewelryAnchor } from '../src/shared/contracts'
@@ -36,7 +37,7 @@ export async function fixture() {
       await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
       return run(tx)
     }) },
-    transaction: run => pg.transaction(tx => run({ query: tx.query.bind(tx), async promoteDraftToMedusaOrder(o) {
+    transaction: run => pg.transaction(tx => run({ query: tx.query.bind(tx), eventSink: customOutbox, async promoteDraftToMedusaOrder(o) {
       const id = 'order_' + o.id
       await tx.query('INSERT INTO fixture_native_order(id) VALUES ($1)', [id])
       if (o.id === failPromotion) throw new Error('Native promotion failed')

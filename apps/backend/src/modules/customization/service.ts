@@ -7,7 +7,14 @@ import D4uCustomArtifact from './models/artifact'
 import D4uCustomQuoteRevision from './models/quote-revision'
 import D4uCustomStageOverride from './models/stage-override'
 
+import D4uCustomPaymentIntent from './models/payment-intent'
+import D4uCustomRefund from './models/refund'
+import D4uCustomOutboxEvent from './models/outbox-event'
+
 export default class CustomizationService extends MedusaService({
+  D4uCustomPaymentIntent,
+  D4uCustomRefund,
+  D4uCustomOutboxEvent,
   D4uCustomThresholdPolicy,
   D4uCustomOrder,
   D4uCustomPaymentCard,

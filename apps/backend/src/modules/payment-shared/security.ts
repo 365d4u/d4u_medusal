@@ -34,6 +34,14 @@ export function equal(a: string, b: string): boolean {
   return a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 }
 export const sha256 = (value: string) => createHash("sha256").update(value, "utf8").digest("hex")
+// New sessions accept only paths relative to the configured storefront origin.
+export function sameOriginReturnPath(value: unknown, fallback = '/payment/return/') {
+  if (value === undefined) return fallback
+  if (typeof value !== 'string' || !/^\/(?!\/)/.test(value) || /[\\\s\x00-\x1f\x7f]/.test(value) ||
+      /%(?:2f|5c|0a|0d)/i.test(value) || new URL(value, 'https://store.invalid').origin !== 'https://store.invalid')
+    throw new Error('Invalid storefront return path')
+  return value
+}
 export function paymentReturnUrl(base:string,path:unknown,fallback:string){
   const allowed=typeof path==='string'&&(/^\/payit\/\d+\/mo_[a-z0-9]{7}(\?payment_return=1)?$/.test(path)||/^\/checkout\/order-pay\/\d+\/\?pay_for_order=true&key=[a-f0-9]{64}(&payment_return=1)?$/.test(path))
   return base+(allowed?path:fallback)

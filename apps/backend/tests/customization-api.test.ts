@@ -8,6 +8,8 @@ import { sign } from 'jsonwebtoken'
 import { configManager } from '@medusajs/framework/config'
 import { ApiLoader } from '@medusajs/framework/http'
 import { database } from '../src/modules/payment-shared/security'
+import { billing, protocolFixture } from './custom-gateway-fixture'
+import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { finance, fixture } from './customization-fixture'
 import type { Row } from '../src/modules/customization/store'
 import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
@@ -20,7 +22,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual' })
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
   const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: false,
-    pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: id === 'manager' ? 'supervisor' : 'staff' })
+    pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: id === 'manager' ? 'supervisor' : id === 'finance' ? 'finance' : 'staff' })
   t.mock.method(database(url), 'query', async (_sql: string, params: string[]) => ({ rows: [{ payload: grant(params[0]) }] }))
   const app = express()
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: {
@@ -39,8 +41,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   t.after(() => new Promise<void>((done, reject) => server.close(e => e ? reject(e) : done())))
   await once(server, 'listening')
   const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port
-  async function request(path: string, status: number, who?: string, body?: Row, method = body ? 'POST' : 'GET', cookie = false) {
-    const headers = { 'content-type': 'application/json', 'x-publishable-api-key': 'pk_test',
+  async function request(path: string, status: number, who?: string, body?: Row, method = body ? 'POST' : 'GET', cookie = false, extraHeaders: Record<string,string> = {}) {
+    const headers = { 'content-type': 'application/json', 'x-publishable-api-key': 'pk_test', ...extraHeaders,
       ...(cookie ? { cookie: 'fixture=session' } : {}), ...(who ? { authorization: 'Bearer ' + sign({
         actor_type: who.startsWith('cus_') ? 'customer' : 'user', actor_id: who, auth_identity_id: 'identity-' + who }, secret) } : {}) }
     const response = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
@@ -159,6 +161,65 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(a + '/cancel',403,'employee',{reason:'Cancellation',approved_refund_cents:1,...forged})
   await request(a + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})
   await request(a + '/payments',409,'admin',{amount_cents:100,idempotency_key:'cancelled',note:'Cash'})
+  const psp = protocolFixture()
+  rt.intentGateway = psp.gateway
+  delete rt.gateway
+  const draft2 = await request(admin,201,'employee',{ product_total_cents:150000,customer_id:'cus_a',customer_email:'a@example.test' })
+  const newSession = store + '/' + draft2.id + '/payment-intents'
+  const sessionBody = {payment_provider:'paypal_ppcp',amount_cents:100,idempotency_key:'api'}
+  await request(newSession,401,undefined,sessionBody)
+  await request(newSession,401,undefined,sessionBody,'POST',true)
+  await request(newSession,404,'cus_b',sessionBody)
+  const session = await request(newSession,201,'cus_a',sessionBody)
+  const capture = store+'/payment-intents/'+session.id+'/capture'
+  await request(capture,401,undefined,{})
+  await request(capture,404,'cus_b',{})
+  await request(capture,400,'cus_a',{payment_status:'1'})
+  const webhook = psp.paypalNotice(session.session.order_id)
+  const postHook = (body:Row, headers:Record<string,string>) => fetch(base+'/hooks/payment/paypal_paypal',{
+    method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
+  assert.equal((await postHook(webhook.body,{})).status,422)
+  assert.equal((await postHook(webhook.body,webhook.headers)).status,200)
+  const receipt = await request(capture,200,'cus_a',{})
+  assert.equal(receipt.order.paid_total_cents,100)
+  assert.doesNotMatch(JSON.stringify(receipt),/metadata_json|events|customer_email/)
+  const intents = admin+'/payment-intents'
+  await request(intents,403,'viewer')
+  await request(intents,403,'employee')
+  assert.deepEqual((await request(intents+'?custom_order_id='+draft2.id+'&status=settled',200,'finance')).payment_intents.map(i=>i.id),[session.id])
+  const rf = {idempotency_key:'refund',amount_cents:50,reason:'Adjustment',tranche_id:receipt.tranche_id}
+  await request(admin+'/'+draft2.id+'/refunds',403,'employee',{...rf,...forged})
+  assert.equal((await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf)).status,'succeeded')
+
+  const tokenCard = await request(admin+'/payment-cards',201,'employee',{items:[{custom_order_id:draft2.id,amount_cents:200}]})
+  const tokenSession = store+'/payment-cards/'+tokenCard.access_token+'/payment-intents'
+  assert.equal(redactWooUrl(tokenSession),store+'/payment-cards/[REDACTED]/payment-intents')
+  await request(tokenSession,400,undefined,{...sessionBody,approved_refund_cents:100})
+  const cardIntent = await request(tokenSession,201,undefined,{payment_provider:'ocean_applepay',billing_address:billing,idempotency_key:'ocean'})
+  assert.ok(!JSON.stringify(cardIntent).includes(tokenCard.access_token))
+  const cardCapture = store+'/payment-intents/'+cardIntent.id+'/capture'
+  await request(cardCapture,401,undefined,{})
+  await request(cardCapture,404,'cus_b',{})
+  await request(cardCapture,404,undefined,{},'POST',false,{'x-custom-payment-card-token':'wrong'})
+  await request(admin+'/payment-cards/'+tokenCard.id+'/cancel',200,'employee',{})
+  const oceanEvent = psp.oceanNotice(cardIntent.session.fields,'OP-http')
+  const oceanHook = (body:Row) => fetch(base+'/webhooks/oceanpayment',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+  assert.equal((await oceanHook({...oceanEvent.body,signValue:'bad'})).status,422)
+  assert.equal((await oceanHook(oceanEvent.body)).status,409)
+  assert.equal((await request(cardCapture,409,undefined,{},'POST',false,{'x-custom-payment-card-token':tokenCard.access_token})).code,'UNALLOCATED_NEEDS_REFUND')
+  const exceptions = await request(intents+'?status=unallocated_needs_refund&payment_card_id='+tokenCard.id,200,'finance')
+  assert.deepEqual(exceptions.payment_intents.map(i=>i.id),[cardIntent.id])
+  const correction = {idempotency_key:'correct',amount_cents:200,reason:'Card cancelled'}
+  await request(intents+'/'+cardIntent.id+'/refund',403,'employee',correction)
+  assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'pending')
+  assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'succeeded')
+  const outbox = admin+'/outbox'
+  const events = await request(outbox+'?aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
+  assert.equal(events.events.length,1)
+  const event = events.events[0].id
+  await pg.query("UPDATE d4u_custom_outbox_event SET status='dead_letter' WHERE id=$1",[event])
+  await request(outbox+'/'+event+'/retry',403,'finance',{})
+  assert.equal((await request(outbox+'/'+event+'/retry',200,'admin',{})).status,'pending')
 })
 
 test('Staff card settlement replays the original receipt for empty and whitespace-only notes', async t => {

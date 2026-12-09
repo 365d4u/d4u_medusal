@@ -6,7 +6,7 @@ import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, 
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
-export interface Command { actor: Actor; id?: string; body: Row }
+export interface Command { actor: Actor; id?: string; body: Row; ip?: string; cardToken?: string }
 function skuInput(b: Row) {
   if (b.physical_anchor !== undefined) assertPhysicalJewelryAnchor(b.physical_anchor)
   return { sku: b.sku ?? b.physical_anchor?.physical_sku, variant_id: b.variant_id ?? b.physical_anchor?.physical_variant_id,
@@ -92,8 +92,11 @@ export async function reviseCustomQuote(rt: CustomizationRuntime, { id, actor, b
     await update(tx, 'order', o.id, { product_total_cents: r.new_product_total_cents, shipping_fee_cents: r.new_shipping_fee_cents,
       custom_stage_thresholds_json: r.new_custom_stage_thresholds_cents })
     const p = result.updated_progress
-    await tx.eventSink?.append(tx, [domainEvent(o, 'custom_order.quote_revised', 'quote:' + r.revision_id, {
+    await tx.eventSink.append(tx, [domainEvent(o, 'custom_order.quote_revised', 'quote:' + r.revision_id, {
       ...r, total_paid_cents: p.total_paid_cents, remaining_balance_cents: p.remaining_balance_cents, current_unlocked_stage: p.current_unlocked_stage })])
+    if (p.is_fully_paid && p.total_paid_cents < r.previous_grand_total_cents)
+      await tx.eventSink.append(tx, [domainEvent(o, 'custom_order.fully_paid', 'fully-paid:' + o.id, {
+        grand_total_cents: p.grand_total_cents, total_paid_cents: p.total_paid_cents, currency_code: o.currency_code })])
     return result
   })
 }
@@ -118,7 +121,7 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
       actor_role: employee.role, snapshot_json: decision.audit })
     if (decision.release_mode !== 'already_unlocked') {
       await update(tx, 'order', o.id, { current_stage: target, stage_started: true })
-      await tx.eventSink?.append(tx, [stageEvent(o, p.stages[target - 1], p.total_paid_cents, { release_mode: decision.release_mode,
+      await tx.eventSink.append(tx, [stageEvent(o, p.stages[target - 1], p.total_paid_cents, { release_mode: decision.release_mode,
         ...(decision.audit ? { override_id: decision.audit.override_id, approved_by_staff_id: employee.id, override_reason: decision.audit.override_reason } : {}) })])
     }
     return decision
@@ -140,6 +143,8 @@ export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, b
     const p = await progress(tx, o)
     const refund = calculateCancellationRefund({ ...cancellation, highest_started_stage_no: p.current_unlocked_stage,
       thresholds: p.thresholds, total_paid_cents: p.total_paid_cents })
+    const reserved = await tx.query("SELECT coalesce(sum(amount_cents),0) AS n FROM d4u_custom_refund WHERE custom_order_id=$1 AND status='pending'", [o.id])
+    if (Number(reserved.rows[0].n) > refund.approved_refund_cents) conflict('Pending refunds exceed the cancellation approval')
     if (readyToShip) await insert(tx, 'stage_override', { id: newId('ovr'), custom_order_id: o.id,
       target_stage: null, override_type: 'ready_to_ship_cancellation', reason: cancellation.cancellation_reason,
       approval_ref: body.approval_ref ?? null, actor_staff_id: employee.id, actor_role: employee.role, snapshot_json: refund })
@@ -147,8 +152,8 @@ export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, b
       target_stage: null, override_type: 'finance_refund', reason: refund.refund_decision_note,
       approval_ref: body.approval_ref ?? null, actor_staff_id: employee.id, actor_role: employee.role, snapshot_json: refund })
     const cancelled = await update(tx, 'order', o.id, { status: 'cancelled', cancelled_at: new Date().toISOString(),
-      cancellation_summary_json: { ...refund, reason: cancellation.cancellation_reason, cancelled_by: employee.id } })
-    await tx.eventSink?.append(tx, [domainEvent(o, 'custom_order.cancelled', 'cancel:' + o.id, {
+      cancellation_summary_json: { ...refund, refunded_at_cancellation_cents: o.refunded_total_cents, reason: cancellation.cancellation_reason, cancelled_by: employee.id } })
+    await tx.eventSink.append(tx, [domainEvent(o, 'custom_order.cancelled', 'cancel:' + o.id, {
       ...refund, cancelled_by_actor: 'staff', actor_id: employee.id, cancellation_reason: cancellation.cancellation_reason })])
     return cancelled
   })

@@ -384,6 +384,12 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
     assert.doesNotThrow(() => assertCustomOrderDomainWebhookEvent(revised))
     assert.throws(() => assertCustomOrderDomainWebhookEvent({ ...revised, payload: { ...revised.payload, requires_refund_review: false } }),
       { code: ContractErrorCode.INVALID_EVENT_PAYLOAD })
+    const settled = { ...webhook, event_type: 'custom_order.fully_paid', payload: { grand_total_cents: 500, total_paid_cents: 500, currency_code: 'usd' } }
+    assert.doesNotThrow(() => assertCustomOrderDomainWebhookEvent(settled))
+    assert.throws(() => assertCustomOrderDomainWebhookEvent({ ...settled, payload: { ...settled.payload, total_paid_cents: 499 } }))
+    const refund = { ...webhook, event_type: 'custom_order.refund_recorded', payload: { tranche_id: 'tr', refund_id: 'rf', amount_cents: 100, currency_code: 'usd' } }
+    assert.doesNotThrow(() => assertCustomOrderDomainWebhookEvent(refund))
+    assert.throws(() => assertCustomOrderDomainWebhookEvent({ ...refund, payload: { ...refund.payload, amount_cents: -1 } }))
     assert.equal(webhook.event_type, 'custom_order.stage_unlocked')
   })
 })

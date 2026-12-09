@@ -1,6 +1,6 @@
 // Run with "medusa exec ./integration-tests/customization-postgres.ts" on a migrated test database.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { Client } from 'pg'
 import { Modules } from '@medusajs/framework/utils'
 import type { ExecArgs, IOrderModuleService, IProductModuleService } from '@medusajs/framework/types'
@@ -9,6 +9,15 @@ import { cancelCustomOrder, createCustomDraft } from '../src/workflows/customiza
 import { recordCustomPayment } from '../src/workflows/customization/payments'
 import { createCombinedPaymentCard, settleCombinedPaymentCard } from '../src/workflows/customization/cards'
 import { type Actor, type CustomizationRuntime } from '../src/modules/customization/store'
+import { createPaymentIntent, capturePaymentIntent, getIntent } from '../src/workflows/customization/intents'
+import { refundUnallocatedIntent, refundOrder } from '../src/workflows/customization/refunds'
+import { dispatchPendingCustomOutboxEvents } from '../src/modules/customization/outbox'
+import { protocolFixture } from '../tests/custom-gateway-fixture'
+import { contentRecord } from '../src/lib/store-management'
+import { enqueuePaidOrder, notificationKey } from '../src/lib/paid-notifications'
+import { Migration20261209000000 } from '../src/modules/customization/migrations/Migration20261209000000'
+import { Migration20261209000001 } from '../src/modules/customization/migrations/Migration20261209000001'
+import { Migration20261209082011 } from '../src/modules/customization/migrations/Migration20261209082011'
 import snapshot from '../src/modules/customization/migrations/.snapshot-customization.json'
 
 async function compareIndexes(sql: Client) {
@@ -39,11 +48,154 @@ async function compareIndexes(sql: Client) {
   }
 }
 
+// Exercise all three public migration methods in an isolated schema. Transactional
+// rollback removes the fixture without changing the application's migration history.
+async function roundTripMigrations(sql: Client) {
+  await sql.query('BEGIN')
+  try {
+    const schema = 'roundtrip_' + randomUUID().replace(/-/g,'')
+    await sql.query('CREATE SCHEMA ' + schema)
+    await sql.query('SET LOCAL search_path TO ' + schema)
+    const migrations = [Migration20261209000000, Migration20261209000001, Migration20261209082011]
+    const run = async (direction: 'up' | 'down') => {
+      for (const M of direction === 'up' ? migrations : [...migrations].reverse()) {
+        // These migrations are pure DDL builders and never call an ORM driver.
+        const m = new M(null!, null!)
+        await m[direction]()
+        for (const statement of m.getQueries()) await sql.query(String(statement))
+      }
+      return Number((await sql.query('SELECT count(*) AS n FROM pg_tables WHERE schemaname=$1',[schema])).rows[0].n)
+    }
+    assert.deepEqual([await run('up'),await run('down'),await run('up')],[10,0,10])
+    console.log('All customization migrations up / down / up: 10 / 0 / 10 tables.')
+  } finally { await sql.query('ROLLBACK') }
+}
+
+async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Client, container: ExecArgs['container'], actor: Actor, email: string) {
+  const order = await createCustomDraft(rt, { actor, body: { customer_email: email, product_total_cents: 150000 } })
+  const card = await createCombinedPaymentCard(rt,{ actor, body: { items:[{ custom_order_id:order.id,amount_cents:150000 }] } })
+  const holder: Actor = { type:'card',id:'token-holder' }
+  let probe = true, probes = 0
+  const protocol = protocolFixture(async () => {
+    if (!probe) return
+    // This connection is independent of every writer. NOWAIT exposes lock-held PSP I/O.
+    await sql.query('BEGIN')
+    try {
+      await sql.query('SELECT id FROM d4u_custom_order WHERE id=$1 FOR UPDATE NOWAIT',[order.id])
+      await sql.query('SELECT id FROM d4u_custom_payment_card WHERE id=$1 FOR UPDATE NOWAIT',[card.id])
+      await sql.query('SELECT id FROM d4u_custom_payment_intent WHERE payment_card_id=$1 FOR UPDATE NOWAIT',[card.id])
+      await sql.query('SELECT id FROM d4u_custom_refund WHERE custom_order_id=$1 FOR UPDATE NOWAIT',[order.id])
+      probes++
+    } finally { await sql.query('ROLLBACK') }
+  })
+  const runtime: CustomizationRuntime = { ...rt, intentGateway: protocol.gateway }
+  const session = (key: string) => createPaymentIntent(runtime,{ actor:holder, id:card.access_token,
+    body:{ idempotency_key:key, payment_provider:'paypal_ppcp' } })
+  const capture = (id: string) => capturePaymentIntent(runtime,{id,actor:holder,cardToken:card.access_token,body:{}})
+  const first = await session('one')
+  probe = false
+  const duplicates = await Promise.all([session('race'), session('race')])
+  assert.equal(duplicates[0].id,duplicates[1].id)
+  assert.equal(protocol.orders.size,2)
+  // Two approvals compete for the same card while one of them is retried concurrently.
+  const race = await Promise.allSettled([capture(first.id),capture(first.id),capture(duplicates[0].id)])
+  const intents = await Promise.all([getIntent(sql,first.id),getIntent(sql,duplicates[0].id)])
+  assert.deepEqual(intents.map(i=>i.status).sort(),['settled','unallocated_needs_refund'])
+  const winner = intents.find(i=>i.status==='settled')!
+  const unallocated = intents.find(i=>i.status==='unallocated_needs_refund')!
+  const outcome = await capture(winner.id)
+  const rejected = race.filter(r=>r.status==='rejected')
+  assert.ok(rejected.length===1 || rejected.length===2)
+  for (const r of rejected) assert.equal(r.reason.code,'UNALLOCATED_NEEDS_REFUND')
+  for (const r of race) if (r.status==='fulfilled') assert.deepEqual(r.value,outcome)
+  assert.equal(unallocated.provider_payment_id,'CAP-'+unallocated.provider_session_id)
+  assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1',[order.id])).rowCount,1)
+  const native = outcome.receipts[0].medusa_order_id
+  const oldEnabled = process.env.PAID_NOTIFICATIONS_ENABLED, oldCutoff = process.env.PAID_NOTIFICATIONS_START_AT
+  try {
+    process.env.PAID_NOTIFICATIONS_ENABLED = 'true'
+    process.env.PAID_NOTIFICATIONS_START_AT = '2020-01-01T00:00:00Z'
+    await enqueuePaidOrder(container,native)
+    assert.equal(await contentRecord(notificationKey('test',native,'queue')),undefined)
+  } finally {
+    if (oldEnabled === undefined) delete process.env.PAID_NOTIFICATIONS_ENABLED
+    else process.env.PAID_NOTIFICATIONS_ENABLED = oldEnabled
+    if (oldCutoff === undefined) delete process.env.PAID_NOTIFICATIONS_START_AT
+    else process.env.PAID_NOTIFICATIONS_START_AT = oldCutoff
+  }
+  console.log('One fully paid card tranche, one concurrent idempotent session, one unallocated second capture, 0 legacy order_paid queue entries.')
+  probe = true
+  const correction = await refundUnallocatedIntent(runtime,{id:unallocated.id,actor,body:{idempotency_key:'return',amount_cents:150000,reason:'Second capture'}})
+  assert.equal(correction.status,'succeeded')
+  const command = { id:order.id,actor,body:{idempotency_key:'partial',amount_cents:100,tranche_id:outcome.receipts[0].tranche_id,reason:'Adjustment'}}
+  assert.equal((await refundOrder(runtime,command)).status,'succeeded')
+  assert.equal((await sql.query('SELECT refunded_total_cents AS n FROM d4u_custom_order WHERE id=$1',[order.id])).rows[0].n,100)
+
+  const single = await createCustomDraft(rt,{ actor,body:{customer_email:email,product_total_cents:150000} })
+  const customer: Actor = { type:'customer',id:single.customer_id }
+  const gate = protocolFixture(async () => {
+    await sql.query('SELECT id FROM d4u_custom_order WHERE id=$1 FOR UPDATE NOWAIT',[single.id])
+    await sql.query('SELECT id FROM d4u_custom_payment_intent WHERE custom_order_id=$1 FOR UPDATE NOWAIT',[single.id])
+    probes++
+  })
+  const solo = { ...rt, intentGateway:gate.gateway }
+  const intent = await createPaymentIntent(solo,{id:single.id,actor:customer,body:{amount_cents:200,idempotency_key:'capture',payment_provider:'paypal_ppcp'}})
+  const receipt = await capturePaymentIntent(solo,{id:intent.id,actor:customer,body:{}})
+  assert.equal(receipt.order.paid_total_cents,200)
+  assert.ok(probes>=7)
+  console.log('Independent PG NOWAIT lock probes passed during gateway session, verification, capture and refund calls:',probes)
+
+  const seen = new Set<string>()
+  const transport: typeof fetch = async (_url,init) => {
+    const headers = new Headers(init!.headers), key = headers.get('x-event-key')!
+    assert.ok(!seen.has(key),'Concurrent duplicate delivery')
+    const signature = createHmac('sha256','fixture').update(headers.get('x-event-timestamp')+'.'+key+'.'+String(init!.body)).digest('hex')
+    assert.equal(headers.get('x-event-signature'),'sha256='+signature)
+    seen.add(key)
+    return new Response(null,{status:204})
+  }
+  const options = { url:'https://fixture.invalid',secret:'fixture',limit:5,transport }
+  // An updatable view scopes the test to this run's events and locks the real
+  // underlying outbox rows, even when run against a populated integration database.
+  const schema = 'dispatch_' + randomUUID().replace(/-/g,'')
+  await sql.query('CREATE SCHEMA ' + schema)
+  try {
+    const ids = [order.id,card.id,unallocated.id,single.id]
+    const view = (await sql.query(`SELECT format(
+      'CREATE VIEW %I.d4u_custom_outbox_event AS SELECT * FROM public.d4u_custom_outbox_event WHERE aggregate_id=ANY(%L::text[])',
+      $1::text, $2::text[] ) AS ddl`, [schema,ids])).rows[0].ddl
+    await sql.query(view)
+    const isolated: CustomizationRuntime = { ...rt, transaction: fn => rt.transaction(async tx => {
+      await tx.query('SET LOCAL search_path TO ' + schema + ',public')
+      return fn(tx)
+    }) }
+    const pending = Number((await sql.query(`SELECT count(*) AS n FROM ${schema}.d4u_custom_outbox_event WHERE status='pending' AND deleted_at IS NULL`)).rows[0].n)
+    // Hold the oldest candidate on an independent connection; a dispatcher must skip it immediately.
+    await sql.query('BEGIN')
+    try {
+      const oldest = (await sql.query(`SELECT event_key FROM ${schema}.d4u_custom_outbox_event WHERE status='pending' ORDER BY created_at,id LIMIT 1 FOR UPDATE`)).rows[0]
+      assert.equal(await dispatchPendingCustomOutboxEvents(isolated,options),Math.min(pending-1,5))
+      assert.ok(!seen.has(oldest.event_key))
+    } finally { await sql.query('ROLLBACK') }
+    while (seen.size<pending) {
+      const batches = await Promise.all(Array.from({length:3},()=>dispatchPendingCustomOutboxEvents(isolated,options)))
+      assert.ok(batches.some(n=>n>0))
+    }
+    assert.equal(seen.size,pending)
+    assert.equal((await sql.query(`SELECT id FROM ${schema}.d4u_custom_outbox_event WHERE status<>'delivered' AND deleted_at IS NULL`)).rowCount,0)
+    console.log('SKIP LOCKED skipped a held row; 3 concurrent dispatchers delivered',seen.size,'distinct HMAC-verified events, zero duplicates.')
+  } finally {
+    await sql.query('DROP VIEW IF EXISTS ' + schema + '.d4u_custom_outbox_event')
+    await sql.query('DROP SCHEMA ' + schema)
+  }
+}
+
 export default async function verifyCustomization({ container }: ExecArgs) {
   const rt = customizationRuntime(container)
   const sql = new Client({ connectionString: process.env.DATABASE_URL })
   await sql.connect()
   try {
+    await roundTripMigrations(sql)
     await compareIndexes(sql)
     const email = `phase2a-${randomUUID()}@example.test`
     const actor: Actor = { type: 'staff', id: 'phase2a-finance', role: 'finance', is_superadmin: false }
@@ -160,6 +312,7 @@ export default async function verifyCustomization({ container }: ExecArgs) {
     await assert.rejects(createCombinedPaymentCard(rt, { actor, body: { items: [{ custom_order_id: physical.id, amount_cents: 20 }] } }), invalid)
     assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [physical.id])).rowCount, 0)
     console.log('Delisted, non-shipping, deleted and delisted-during-verification anchors each returned HTTP 422; 0 tranches recorded.')
+    await verifyGatewayLocksAndDelivery(rt, sql, container, actor, email)
   } finally {
     await sql.end()
   }

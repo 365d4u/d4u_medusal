@@ -1,3 +1,4 @@
+import { PayPalClient, webhookVerification } from './client'
 import {assertMethodEnabled} from '../../lib/store-management'
 import {assertCatalogSession} from '../../lib/catalog-checkout'
 import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medusajs/framework/utils"
@@ -9,24 +10,11 @@ type Options = { client_id: string; client_secret: string; webhook_id: string; e
 export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   static identifier = "paypal"
   private options: Options
-  private tokens = new Map<string, { value: string; expires: number }>()
+  private client = new PayPalClient()
   constructor(container: Record<string, unknown>, options: Options) { super(container, options); this.options = options }
   static validateOptions(options: Record<string, unknown>) { for (const key of [...(options.runtime_config ? [] : ["client_id","client_secret","webhook_id"]),"storefront_url","session_secret","database_url"]) if (!options[key]) throw new Error(`PayPal ${key} is required`) }
-  private base(options: Options) { return options.environment === "production" ? "https://api-m.paypal.com" : "https://api-m.sandbox.paypal.com" }
-  private async accessToken(options: Options) {
-    const key = options.config_revision || 'environment', token = this.tokens.get(key)
-    if (token && token.expires > Date.now()) return token.value
-    const response = await fetch(this.base(options) + "/v1/oauth2/token", { method: "POST", headers: { Authorization: "Basic " + Buffer.from(options.client_id + ":" + options.client_secret).toString("base64"), "Content-Type": "application/x-www-form-urlencoded" }, body: "grant_type=client_credentials", signal: AbortSignal.timeout(20000) })
-    if (!response.ok) throw new Error("PayPal authentication failed")
-    const result: any = await response.json(); for (const [id, saved] of this.tokens) if (saved.expires <= Date.now()) this.tokens.delete(id)
-    this.tokens.set(key, { value: result.access_token, expires: Date.now() + (result.expires_in-60)*1000 }); return result.access_token
-  }
-  private async request(route: string, method = "GET", body?: unknown, requestId?: string, options = this.options): Promise<any> {
-    const response = await fetch(this.base(options) + route, { method, headers: { Authorization: "Bearer " + await this.accessToken(options), "Content-Type": "application/json", ...(requestId ? { "PayPal-Request-Id": requestId } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) })
-    if (response.status === 204) return {}
-    const result: any = await response.json()
-    if (!response.ok) throw new Error(`PayPal request failed (${response.status}, ${result.name || "unknown"})`)
-    return result
+  private request(route: string, method = 'GET', body?: unknown, requestId?: string, options = this.options): Promise<any> {
+    return this.client.request(options, route, method, body, requestId)
   }
   private binding(data: Record<string, unknown> = {}) {
     const binding = data.binding as Record<string,string>
@@ -82,7 +70,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const session = event.event_type === 'PAYMENT.CAPTURE.COMPLETED' && typeof resource?.custom_id === 'string' && resource.custom_id.startsWith('payses_')
       ? await verifySession(this.options.database_url, resource.custom_id, 'pp_paypal_', resource.amount.value, resource.amount.currency_code) : undefined
     const options = await configuredPaymentOptions('paypal', this.options, session?.data)
-    const result = await this.request("/v1/notifications/verify-webhook-signature", "POST", { auth_algo: headers["paypal-auth-algo"], cert_url: headers["paypal-cert-url"], transmission_id: headers["paypal-transmission-id"], transmission_sig: headers["paypal-transmission-sig"], transmission_time: headers["paypal-transmission-time"], webhook_id: options.webhook_id, webhook_event: event }, undefined, options)
+    const result = await this.request("/v1/notifications/verify-webhook-signature", "POST", webhookVerification(options.webhook_id, headers, event), undefined, options)
     if (result.verification_status !== "SUCCESS") throw new Error("Invalid PayPal webhook signature")
     if (event.event_type !== "PAYMENT.CAPTURE.COMPLETED") return { action: "not_supported" }
     // The merchant app also serves WooCommerce. Ignore its verified captures;

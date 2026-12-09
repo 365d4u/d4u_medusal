@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { CombinedCardConflictReason, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
-import type { MedusaCustomizationAcl, CustomPaymentGatewayAdapter, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
+import type { MedusaCustomizationAcl, CaptureVerifier, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 
 export type Row = Record<string, any>
 export interface CustomOrder extends Row {
@@ -42,13 +42,14 @@ export interface Connection {
 }
 export interface Transaction extends Connection {
   promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
-  eventSink?: CustomDomainEventSink
+  eventSink: CustomDomainEventSink
 }
 export interface CustomizationRuntime {
   acl: MedusaCustomizationAcl
   reader: Connection & { snapshot<T>(run: (db: Connection) => Promise<T>): Promise<T> }
   transaction<T>(run: (tx: Transaction) => Promise<T>): Promise<T>
-  gateway?: CustomPaymentGatewayAdapter
+  gateway?: CaptureVerifier
+  intentGateway?: import('../../adapters/custom-payment-gateway').CustomPaymentGatewayAdapter
   oceanPolicy?: () => Promise<{ enabled: boolean; threshold: number; currency: string }>
 }
 export type Actor =
@@ -103,7 +104,7 @@ export async function getCard(db: Connection, value: string, byToken = false, lo
   return { ...card, total_amount_cents: Number(card.total_amount_cents) }
 }
 
-type Table = 'order' | 'payment_card' | 'payment_tranche' | 'quote_revision' | 'artifact' | 'stage_override'
+type Table = 'order' | 'payment_card' | 'payment_tranche' | 'quote_revision' | 'artifact' | 'stage_override' | 'payment_intent' | 'refund'
 // Column names come exclusively from call-site literals. JSON serialization is explicit for both PG drivers.
 function values(fields: Row) {
   return Object.entries(fields).map(([key, value]) =>
@@ -116,7 +117,7 @@ export async function insert<T extends Row = Row>(db: Connection, table: Table, 
 }
 export async function update<T extends Row = Row>(db: Connection, table: Table, id: string, fields: Row) {
   const keys = Object.keys(fields)
-  const version = table === 'order' || table === 'payment_card' ? ', version = version + 1' : ''
+  const version = table === 'order' || table === 'payment_card' || table === 'payment_intent' ? ', version = version + 1' : ''
   return (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
     updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
 }
