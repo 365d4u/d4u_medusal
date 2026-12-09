@@ -27,7 +27,7 @@ const nextConfig: NextConfig = {
         headers: securityHeaders,
       },
       {
-        source: '/payment/:path*',
+        source: '/custom-payment/:path*',
         headers: securityHeaders,
       },
       {

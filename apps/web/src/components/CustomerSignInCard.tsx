@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   describeStoreError,
   loginCustomer,
@@ -34,23 +34,43 @@ export function CustomerSignInCard({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const mountedRef = useRef(true)
+  const loginSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      loginSeqRef.current += 1
+    }
+  }, [])
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!email.trim() || !password) {
       setError('Please enter both your email address and password.')
       return
     }
+    const seq = ++loginSeqRef.current
+    const normalizedEmail = email.trim().toLowerCase()
     setSubmitting(true)
     setError(null)
     try {
-      const { token } = await loginCustomer(email, password)
-      const normalizedEmail = email.trim().toLowerCase()
+      const { token } = await loginCustomer(normalizedEmail, password)
+      if (!mountedRef.current || seq !== loginSeqRef.current) {
+        return
+      }
       saveCustomerSession(token, normalizedEmail)
       onSignedIn(token, normalizedEmail)
     } catch (err) {
+      if (!mountedRef.current || seq !== loginSeqRef.current) {
+        return
+      }
       setError(describeStoreError(err))
     } finally {
-      setSubmitting(false)
+      if (mountedRef.current && seq === loginSeqRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 

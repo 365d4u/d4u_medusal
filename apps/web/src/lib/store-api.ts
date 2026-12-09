@@ -339,8 +339,9 @@ export function createClientReturnRef(): string {
 
 /**
  * Builds a same-origin relative callback path guaranteed to exclude any private card token.
- * Points to `/payment/callback` so cross-site POST form redirects (Oceanpayment)
- * cleanly 303-redirect to `/payment/return` while preserving tab sessionStorage.
+ * Points to `/custom-payment/callback` (keeping `/payment/return/` free for the legacy storefront)
+ * so cross-site POST form redirects (Oceanpayment) cleanly 303-redirect to `/custom-payment/return`
+ * while preserving tab sessionStorage.
  */
 export function buildSafeReturnPath(
   target: 'card' | 'order',
@@ -357,7 +358,7 @@ export function buildSafeReturnPath(
   if (target === 'order' && options?.orderId) {
     params.set('order_id', options.orderId)
   }
-  const path = `/payment/callback?${params.toString()}`
+  const path = `/custom-payment/callback?${params.toString()}`
   if (options?.cardToken && path.includes(options.cardToken)) {
     throw new Error('Return path must never contain a payment card token')
   }
@@ -398,7 +399,7 @@ export function buildCallbackRedirectLocation(
   }
 
   const query = safeParams.toString()
-  return query ? `/payment/return?${query}` : '/payment/return'
+  return query ? `/custom-payment/return?${query}` : '/custom-payment/return'
 }
 
 // --- Oceanpayment Hosted Billing Address Validation & Hashing ---
@@ -806,10 +807,33 @@ function generateIdempotencyKey(prefix: string): string {
   return `${prefix}_${rand}`.slice(0, 120)
 }
 
+function normalizeAttemptFingerprint(fingerprint: string): string {
+  try {
+    const parsed = JSON.parse(fingerprint) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return fingerprint
+    }
+    const record = { ...(parsed as Record<string, unknown>) }
+    const provider = record.provider
+    const isPaypal =
+      provider === 'paypal_ppcp' || provider === 'paypal_pay_in_4'
+    if (
+      isPaypal &&
+      (record.billing_hash === '' || record.billing_hash === undefined)
+    ) {
+      delete record.billing_hash
+    }
+    return JSON.stringify(record)
+  } catch {
+    return fingerprint
+  }
+}
+
 /**
  * Reuses the exact same idempotency_key + return_ref when retrying an identical
  * payment attempt (e.g., after an ambiguous network drop), while issuing a fresh
  * key whenever selection, amounts, provider, or billing digest changes.
+ * For PayPal attempts, ignores legacy/empty `billing_hash` differences across upgrades.
  */
 export function getOrCreatePaymentAttempt(
   scopeKey: string,
@@ -818,13 +842,15 @@ export function getOrCreatePaymentAttempt(
 ): { idempotencyKey: string; returnRef: string } {
   const targetStorage = assertSessionStorageAvailable(storage)
   const storageKey = IDEMPOTENCY_PREFIX + scopeKey
+  const normalizedIncoming = normalizeAttemptFingerprint(fingerprint)
 
   try {
     const raw = targetStorage.getItem(storageKey)
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredIdempotencyRecord>
       if (
-        parsed.fingerprint === fingerprint &&
+        typeof parsed.fingerprint === 'string' &&
+        normalizeAttemptFingerprint(parsed.fingerprint) === normalizedIncoming &&
         typeof parsed.key === 'string' &&
         parsed.key.length > 0 &&
         typeof parsed.return_ref === 'string' &&
@@ -838,7 +864,7 @@ export function getOrCreatePaymentAttempt(
   }
 
   const next: StoredIdempotencyRecord = {
-    fingerprint,
+    fingerprint: normalizedIncoming,
     key: generateIdempotencyKey('d4u_web'),
     return_ref: createClientReturnRef(),
   }
@@ -1081,11 +1107,11 @@ export async function loginCustomer(
       includePublishableKey: false,
       fetchImpl,
     })
-    if (!res.token || typeof res.token !== 'string') {
+    if (!res.token || typeof res.token !== 'string' || !res.token.trim()) {
       throw new StoreApiError(
-        401,
-        'UNAUTHORIZED',
-        'Sign-in did not return an access token.'
+        502,
+        'INVALID_AUTH_RESPONSE',
+        'Sign-in response did not include an access token.'
       )
     }
     return { token: res.token }
@@ -1284,22 +1310,29 @@ export async function capturePaymentIntent(
   return requestPromise
 }
 
+export interface OceanCheckoutFormOptions {
+  mode?: string
+  actionUrl?: string
+}
+
 /**
  * Helper to submit Oceanpayment Hosted Page form parameters via POST
  * to strictly allowlisted Oceanpayment endpoints, preserving field names and casing.
+ * Strictly requires `mode === 'hosted'` and an explicit allowlisted `actionUrl`.
  */
 export function submitOceanCheckoutForm(
   fields: Record<string, string>,
-  options: { actionUrl?: string; sandbox?: boolean } | boolean = false
+  options: OceanCheckoutFormOptions
 ): void {
-  const resolvedOptions =
-    typeof options === 'boolean' ? { sandbox: options } : options
-  const actionUrl =
-    resolvedOptions.actionUrl?.trim() ||
-    resolveOceanCheckoutUrl(Boolean(resolvedOptions.sandbox))
+  if (options.mode !== 'hosted') {
+    throw new Error(
+      'Unsupported Oceanpayment checkout session mode; hosted mode is required.'
+    )
+  }
 
-  if (!isAllowedOceanEndpoint(actionUrl)) {
-    throw new Error('Blocked unverified Oceanpayment checkout endpoint')
+  const actionUrl = options.actionUrl?.trim() ?? ''
+  if (!actionUrl || !isAllowedOceanEndpoint(actionUrl)) {
+    throw new Error('Blocked unverified or missing Oceanpayment checkout endpoint')
   }
 
   const form = document.createElement('form')

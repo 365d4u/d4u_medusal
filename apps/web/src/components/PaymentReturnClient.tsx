@@ -12,6 +12,7 @@ import {
   getCustomerToken,
   isCombinedCardCaptureReceipt,
   resolvePaymentContext,
+  SESSION_CHANGE_EVENT,
   StoreApiError,
   type CaptureIntentResponse,
   type PendingPaymentContext,
@@ -64,6 +65,8 @@ export function PaymentReturnClient() {
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
   const settledKeyRef = useRef<string | null>(null)
+  const activeTokenRef = useRef<string | null>(null)
+  const isCardFlowRef = useRef<boolean>(queryTarget === 'card')
 
   useEffect(() => {
     mountedRef.current = true
@@ -80,6 +83,7 @@ export function PaymentReturnClient() {
       }
 
       const seq = ++requestSeqRef.current
+      isCardFlowRef.current = queryTarget === 'card'
       setRetrying(true)
       setPhase('verifying')
       setMessage('')
@@ -105,8 +109,13 @@ export function PaymentReturnClient() {
 
       const effectiveIntentId = ctx.intent_id
       const isCardFlow = ctx.target === 'card'
+      isCardFlowRef.current = isCardFlow
       const cardToken = ctx.card_token ?? null
       const bearerToken = overrideBearerToken ?? getCustomerToken()
+
+      if (!isCardFlow) {
+        activeTokenRef.current = bearerToken
+      }
 
       if (isCardFlow && !cardToken) {
         setPhase('missing_session')
@@ -129,23 +138,36 @@ export function PaymentReturnClient() {
 
       try {
         const captured = await capturePaymentIntent(effectiveIntentId, auth)
-        if (!mountedRef.current || requestSeqRef.current !== seq) return
+        if (
+          !mountedRef.current ||
+          requestSeqRef.current !== seq ||
+          (!isCardFlow && getCustomerToken() !== bearerToken)
+        ) {
+          return
+        }
 
         settledKeyRef.current = lookupKey
         setReceipt(captured)
         setPhase('settled')
         cleanupMatchedPayment(ctx)
       } catch (err) {
-        if (!mountedRef.current || requestSeqRef.current !== seq) return
+        if (
+          !mountedRef.current ||
+          requestSeqRef.current !== seq ||
+          (!isCardFlow && getCustomerToken() !== bearerToken)
+        ) {
+          return
+        }
         if (settledKeyRef.current === lookupKey) return
 
         if (err instanceof StoreApiError) {
           if (err.status === 401 && !isCardFlow && bearerToken) {
             // Only clear the expired JWT if still active; preserve ctx & intent_id for inline re-auth.
+            activeTokenRef.current = null
             clearCustomerSessionIfMatches(bearerToken)
             setPhase('auth_required')
             setMessage(
-              'Your session expired while completing checkout. Sign in below to confirm this exact payment—no new charge will be created.'
+              'Your session expired while completing checkout. Sign in again to continue confirming this authorized payment.'
             )
             return
           }
@@ -185,11 +207,51 @@ export function PaymentReturnClient() {
   useEffect(() => {
     // Reset stale previous transaction state when query parameters change.
     settledKeyRef.current = null
+    isCardFlowRef.current = queryTarget === 'card'
+    activeTokenRef.current = getCustomerToken()
     setReceipt(null)
     setContext(null)
     setSavedCardToken(null)
     setSavedOrderId(null)
     void verifyCapture()
+  }, [verifyCapture, queryTarget])
+
+  useEffect(() => {
+    const handleSessionChange = () => {
+      const current = getCustomerToken()
+      if (current === activeTokenRef.current) {
+        return
+      }
+      activeTokenRef.current = current
+
+      // Anonymous combined payment cards authenticate strictly via card_token;
+      // global customer sign-out or account switch must not disrupt them.
+      if (isCardFlowRef.current) {
+        return
+      }
+
+      // Immediately invalidate any in-flight customer capture and clear rendered receipt/order PII.
+      requestSeqRef.current += 1
+      settledKeyRef.current = null
+      setReceipt(null)
+      setContext(null)
+      setSavedOrderId(null)
+      setRetrying(false)
+
+      if (!current) {
+        setPhase('auth_required')
+        setMessage(
+          'You have signed out. Sign in to view or confirm your custom order payment.'
+        )
+      } else {
+        void verifyCapture(current)
+      }
+    }
+
+    window.addEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
+    return () => {
+      window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
+    }
   }, [verifyCapture])
 
   return (
@@ -481,11 +543,14 @@ export function PaymentReturnClient() {
           <CustomerSignInCard
             compact
             title="Sign In to Complete Payment Confirmation"
-            subtitle="Sign back in to confirm this exact payment and update your custom order—your checkout reference is preserved."
+            subtitle="Sign in again to continue confirming this authorized payment—your checkout reference is preserved."
             submitLabel="Sign In & Confirm Payment"
             notice={message}
             onSignedIn={(newToken) => {
-              void verifyCapture(newToken)
+              if (activeTokenRef.current !== newToken) {
+                activeTokenRef.current = newToken
+                void verifyCapture(newToken)
+              }
             }}
           />
           {context?.intent_no ? (

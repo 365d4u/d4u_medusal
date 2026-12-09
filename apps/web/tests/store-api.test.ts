@@ -26,6 +26,7 @@ import {
   saveCustomerSession,
   savePaymentContext,
   StoreApiError,
+  submitOceanCheckoutForm,
   validateBillingAddress,
   validateBillingAddressFields,
   type StorageLike,
@@ -127,15 +128,36 @@ describe('customer login provider routing (customer-emailpass + 401 wordpress fa
     assert.equal(calledUrls.length, 1)
     assert.ok(calledUrls[0].endsWith('/auth/customer/customer-emailpass'))
   })
+
+  it('does NOT fall back to wordpress when HTTP 200 response omits token (throws 502)', async () => {
+    const calledUrls: string[] = []
+    const mockFetch: typeof fetch = async (input) => {
+      calledUrls.push(String(input))
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    await assert.rejects(
+      () => loginCustomer('client@example.com', 'pw', mockFetch),
+      (err: unknown) =>
+        err instanceof StoreApiError &&
+        err.status === 502 &&
+        err.code === 'INVALID_AUTH_RESPONSE'
+    )
+    assert.equal(calledUrls.length, 1)
+    assert.ok(calledUrls[0].endsWith('/auth/customer/customer-emailpass'))
+  })
 })
 
 describe('return_path security, callback sanitizer, and gateway endpoint allowlists', () => {
-  it('builds a same-origin /payment/callback path that never contains the private card token', () => {
+  it('builds a same-origin /custom-payment/callback path that never contains the private card token', () => {
     const secretToken = 'secret_card_token_abc123456789'
     const path = buildSafeReturnPath('card', 'ref_99887766', {
       cardToken: secretToken,
     })
-    assert.equal(path, '/payment/callback?target=card&ref=ref_99887766')
+    assert.equal(path, '/custom-payment/callback?target=card&ref=ref_99887766')
     assert.equal(path.includes(secretToken), false)
 
     const orderPath = buildSafeReturnPath('order', 'ref_order_1', {
@@ -143,7 +165,7 @@ describe('return_path security, callback sanitizer, and gateway endpoint allowli
     })
     assert.equal(
       orderPath,
-      '/payment/callback?target=order&ref=ref_order_1&order_id=co_42'
+      '/custom-payment/callback?target=order&ref=ref_order_1&order_id=co_42'
     )
   })
 
@@ -153,13 +175,13 @@ describe('return_path security, callback sanitizer, and gateway endpoint allowli
     )
   })
 
-  it('strips untrusted query flags in /payment/callback redirect builder', () => {
+  it('strips untrusted query flags in /custom-payment/callback redirect builder', () => {
     const params = new URLSearchParams(
       'target=card&ref=ref_abc123&payment_status=1&success=true&token=EC-123&PayerID=999'
     )
     assert.equal(
       buildCallbackRedirectLocation(params),
-      '/payment/return?target=card&ref=ref_abc123'
+      '/custom-payment/return?target=card&ref=ref_abc123'
     )
 
     const orderParams = new URLSearchParams(
@@ -167,7 +189,53 @@ describe('return_path security, callback sanitizer, and gateway endpoint allowli
     )
     assert.equal(
       buildCallbackRedirectLocation(orderParams),
-      '/payment/return?target=order&ref=ref_xyz&order_id=co_9'
+      '/custom-payment/return?target=order&ref=ref_xyz&order_id=co_9'
+    )
+  })
+
+  it('rejects submitOceanCheckoutForm when mode is not hosted or actionUrl is missing/unverified', () => {
+    assert.throws(
+      () =>
+        submitOceanCheckoutForm(
+          { order_number: 'd4u_ci_1' },
+          { actionUrl: resolveOceanCheckoutUrl(true) }
+        ),
+      /hosted mode is required/i
+    )
+    assert.throws(
+      () =>
+        submitOceanCheckoutForm(
+          { order_number: 'd4u_ci_1' },
+          { mode: 'embedded', actionUrl: resolveOceanCheckoutUrl(false) }
+        ),
+      /hosted mode is required/i
+    )
+    assert.throws(
+      () =>
+        submitOceanCheckoutForm(
+          { order_number: 'd4u_ci_1' },
+          { mode: 'hosted' }
+        ),
+      /unverified or missing Oceanpayment checkout endpoint/i
+    )
+    assert.throws(
+      () =>
+        submitOceanCheckoutForm(
+          { order_number: 'd4u_ci_1' },
+          { mode: 'hosted', actionUrl: '   ' }
+        ),
+      /unverified or missing Oceanpayment checkout endpoint/i
+    )
+    assert.throws(
+      () =>
+        submitOceanCheckoutForm(
+          { order_number: 'd4u_ci_1' },
+          {
+            mode: 'hosted',
+            actionUrl: 'https://evil.example.com/gateway/service/pay',
+          }
+        ),
+      /unverified or missing Oceanpayment checkout endpoint/i
     )
   })
 
@@ -341,6 +409,113 @@ describe('sessionStorage strict payment context, storage preflight, and idempote
     assert.notEqual(fresh.idempotencyKey, changed.idempotencyKey)
   })
 
+  it('preserves existing PayPal idempotency_key and return_ref across upgrades with/without empty billing_hash', () => {
+    const storage = createMemoryStorage()
+
+    // 1. Pre-upgrade legacy PayPal single-order record (no billing_hash field)
+    const legacyOrderFingerprint = JSON.stringify({
+      order_id: 'co_upgrade_1',
+      version: 2,
+      amount_cents: 50000,
+      provider: 'paypal_ppcp',
+      paymentMode: 'partial',
+    })
+    storage.setItem(
+      'd4u_idem:order:co_upgrade_1',
+      JSON.stringify({
+        fingerprint: legacyOrderFingerprint,
+        key: 'd4u_web_legacy_order_key',
+        return_ref: 'ref_legacy_order',
+      })
+    )
+
+    // New call without billing_hash reuses exact same key & return_ref
+    const reusedOrder = getOrCreatePaymentAttempt(
+      'order:co_upgrade_1',
+      legacyOrderFingerprint,
+      storage
+    )
+    assert.equal(reusedOrder.idempotencyKey, 'd4u_web_legacy_order_key')
+    assert.equal(reusedOrder.returnRef, 'ref_legacy_order')
+
+    // Even if a caller passes empty billing_hash for PayPal, normalization still reuses it
+    const reusedOrderWithEmptyHash = getOrCreatePaymentAttempt(
+      'order:co_upgrade_1',
+      JSON.stringify({
+        order_id: 'co_upgrade_1',
+        version: 2,
+        amount_cents: 50000,
+        provider: 'paypal_ppcp',
+        paymentMode: 'partial',
+        billing_hash: '',
+      }),
+      storage
+    )
+    assert.equal(
+      reusedOrderWithEmptyHash.idempotencyKey,
+      'd4u_web_legacy_order_key'
+    )
+    assert.equal(reusedOrderWithEmptyHash.returnRef, 'ref_legacy_order')
+
+    // 2. Intermediate stored PayPal card record WITH empty billing_hash
+    storage.setItem(
+      'd4u_idem:card:CC_UPGRADE',
+      JSON.stringify({
+        fingerprint: JSON.stringify({
+          card_no: 'CC_UPGRADE',
+          provider: 'paypal_ppcp',
+          selected: ['co_1', 'co_2'],
+          overrides: {},
+          billing_hash: '',
+        }),
+        key: 'd4u_web_mid_card_key',
+        return_ref: 'ref_mid_card',
+      })
+    )
+
+    // New call omitting billing_hash reuses exact same key & return_ref
+    const reusedCard = getOrCreatePaymentAttempt(
+      'card:CC_UPGRADE',
+      JSON.stringify({
+        card_no: 'CC_UPGRADE',
+        provider: 'paypal_ppcp',
+        selected: ['co_1', 'co_2'],
+        overrides: {},
+      }),
+      storage
+    )
+    assert.equal(reusedCard.idempotencyKey, 'd4u_web_mid_card_key')
+    assert.equal(reusedCard.returnRef, 'ref_mid_card')
+
+    // 3. Oceanpayment attempts MUST still rotate when billing_hash changes
+    const oceanFirst = getOrCreatePaymentAttempt(
+      'order:co_ocean_1',
+      JSON.stringify({
+        order_id: 'co_ocean_1',
+        version: 1,
+        amount_cents: 50000,
+        provider: 'ocean_card',
+        paymentMode: 'partial',
+        billing_hash: 'aaaa1111bbbb2222',
+      }),
+      storage
+    )
+    const oceanChanged = getOrCreatePaymentAttempt(
+      'order:co_ocean_1',
+      JSON.stringify({
+        order_id: 'co_ocean_1',
+        version: 1,
+        amount_cents: 50000,
+        provider: 'ocean_card',
+        paymentMode: 'partial',
+        billing_hash: 'cccc3333dddd4444',
+      }),
+      storage
+    )
+    assert.notEqual(oceanChanged.idempotencyKey, oceanFirst.idempotencyKey)
+    assert.notEqual(oceanChanged.returnRef, oceanFirst.returnRef)
+  })
+
   it('stores and selectively clears Bearer customer JWT without cookies', () => {
     const storage = createMemoryStorage()
     saveCustomerSession('jwt_A', 'Client@Example.com', storage)
@@ -497,7 +672,7 @@ describe('Store API request contracts and honest error mapping', () => {
           currency_code: 'usd',
           selected_order_ids: ['co_1'],
           idempotency_key: 'idem_1',
-          return_path: `/payment/callback?token=${secretToken}`,
+          return_path: `/custom-payment/callback?token=${secretToken}`,
         }),
       (err: unknown) =>
         err instanceof StoreApiError && err.code === 'INVALID_INTENT'
@@ -538,7 +713,7 @@ describe('Store API request contracts and honest error mapping', () => {
         selected_order_ids: ['co_1'],
         amount_overrides_cents: {},
         idempotency_key: 'idem_1',
-        return_path: '/payment/callback?target=card&ref=ref_123',
+        return_path: '/custom-payment/callback?target=card&ref=ref_123',
       },
       mockFetch
     )
@@ -638,7 +813,8 @@ describe('Store API request contracts and honest error mapping', () => {
         amount_cents: 50000,
         expected_version: 3,
         idempotency_key: 'idem_ord_1',
-        return_path: '/payment/callback?target=order&ref=ref_ord_1&order_id=co_999',
+        return_path:
+          '/custom-payment/callback?target=order&ref=ref_ord_1&order_id=co_999',
         billing_address: {
           first_name: 'Evelyn',
           last_name: 'Sterling',
@@ -668,13 +844,14 @@ describe('Store API request contracts and honest error mapping', () => {
 })
 
 describe('next.config.ts security headers', () => {
-  it('enforces Referrer-Policy: no-referrer and Cache-Control: no-store on card, payment, and account routes', async () => {
+  it('enforces Referrer-Policy: no-referrer and Cache-Control: no-store on card, custom-payment, and account routes', async () => {
     assert.equal(typeof nextConfig.headers, 'function')
     const rules = await nextConfig.headers!()
     const sources = rules.map((r) => r.source)
     assert.ok(sources.includes('/custom-payment-cards/:path*'))
-    assert.ok(sources.includes('/payment/:path*'))
+    assert.ok(sources.includes('/custom-payment/:path*'))
     assert.ok(sources.includes('/account/:path*'))
+    assert.equal(sources.includes('/payment/:path*'), false)
     for (const rule of rules) {
       const byKey = new Map(rule.headers.map((h) => [h.key, h.value]))
       assert.equal(byKey.get('Referrer-Policy'), 'no-referrer')

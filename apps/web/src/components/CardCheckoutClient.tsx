@@ -23,6 +23,7 @@ import {
   isAllowedPaypalEndpoint,
   isOceanProvider,
   savePaymentContext,
+  SESSION_CHANGE_EVENT,
   StoreApiError,
   submitOceanCheckoutForm,
   validateBillingAddressFields,
@@ -176,10 +177,23 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setCard(null)
     setConflicts([])
     setSubmitError(null)
+    setBilling({ ...DEFAULT_BILLING })
     setBillingErrors({})
     setServerOceanBlocked(false)
     void loadCard()
   }, [loadCard])
+
+  useEffect(() => {
+    const handleSessionChange = () => {
+      // Clear entered billing PII immediately on global sign-out or account switch.
+      setBilling({ ...DEFAULT_BILLING })
+      setBillingErrors({})
+    }
+    window.addEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
+    return () => {
+      window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
+    }
+  }, [])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000)
@@ -338,9 +352,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       provider: currentProvider,
       selected: sortedSelected,
       overrides: sortedOverrides,
-      billing_hash: isOceanProvider(currentProvider)
-        ? hashBillingAddress(currentBilling)
-        : '',
+      ...(isOceanProvider(currentProvider)
+        ? { billing_hash: hashBillingAddress(currentBilling) }
+        : {}),
     })
 
     let idempotencyKey: string
@@ -422,29 +436,35 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         intent.status === 'unallocated_needs_refund'
       ) {
         window.location.assign(
-          `/payment/return?target=card&ref=${encodeURIComponent(returnRef)}&intent_id=${encodeURIComponent(intent.id)}`
+          `/custom-payment/return?target=card&ref=${encodeURIComponent(returnRef)}&intent_id=${encodeURIComponent(intent.id)}`
         )
         return
       }
 
       if (intent.status === 'pending_gateway') {
-        const approvalUrl = intent.session?.approval_url
-        if (approvalUrl) {
-          if (!isAllowedPaypalEndpoint(approvalUrl)) {
-            throw new Error(
-              'Blocked unverified PayPal checkout URL from payment session.'
-            )
+        if (isOceanProvider(intent.payment_provider)) {
+          if (
+            intent.session?.mode === 'hosted' &&
+            intent.session.action_url &&
+            intent.session.fields
+          ) {
+            submitOceanCheckoutForm(intent.session.fields, {
+              mode: intent.session.mode,
+              actionUrl: intent.session.action_url,
+            })
+            return
           }
-          window.location.assign(approvalUrl)
-          return
-        }
-
-        if (intent.session?.fields) {
-          submitOceanCheckoutForm(intent.session.fields, {
-            actionUrl: intent.session.action_url,
-            sandbox: Boolean(intent.session.sandbox),
-          })
-          return
+        } else {
+          const approvalUrl = intent.session?.approval_url
+          if (approvalUrl) {
+            if (!isAllowedPaypalEndpoint(approvalUrl)) {
+              throw new Error(
+                'Blocked unverified PayPal checkout URL from payment session.'
+              )
+            }
+            window.location.assign(approvalUrl)
+            return
+          }
         }
       }
 

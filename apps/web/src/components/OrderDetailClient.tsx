@@ -120,7 +120,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     setPaymentError(null)
     setConflictNeedsRefresh(false)
     setOceanBlocked(false)
-    setBilling(DEFAULT_BILLING)
+    setBilling({ ...DEFAULT_BILLING })
     setBillingErrors({})
     setSessionNotice(notice)
   }, [])
@@ -167,6 +167,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
           return
         }
         if (err instanceof StoreApiError && err.status === 401) {
+          activeTokenRef.current = null
           clearCustomerSessionIfMatches(jwt)
           resetForSignOut(
             'Your private client session expired. Please sign in to view this order.'
@@ -181,6 +182,27 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       }
     },
     [orderId, resetForSignOut]
+  )
+
+  const switchToSession = useCallback(
+    (newToken: string) => {
+      loadSeqRef.current += 1
+      submitSeqRef.current += 1
+      activeTokenRef.current = newToken
+      setToken(newToken)
+      setDetail(null)
+      setLoading(false)
+      setSubmitting(false)
+      setLoadError(null)
+      setPaymentError(null)
+      setConflictNeedsRefresh(false)
+      setOceanBlocked(false)
+      setBilling({ ...DEFAULT_BILLING })
+      setBillingErrors({})
+      setSessionNotice(null)
+      void loadDetail(newToken)
+    },
+    [loadDetail]
   )
 
   useEffect(() => {
@@ -203,15 +225,20 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
 
     const handleSessionChange = () => {
       const current = getCustomerToken()
-      if (!current && activeTokenRef.current) {
+      if (current === activeTokenRef.current) {
+        return
+      }
+      if (!current) {
         resetForSignOut('You have signed out cleanly.')
+      } else {
+        switchToSession(current)
       }
     }
     window.addEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
     return () => {
       window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
     }
-  }, [orderId, loadDetail, resetForSignOut])
+  }, [orderId, loadDetail, resetForSignOut, switchToSession])
 
   const nextUnmetStage = useMemo(
     () => detail?.stages.find((s) => s.shortfall_cents > 0) ?? null,
@@ -261,17 +288,10 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   }, [detail])
 
   const handleSignedIn = (newToken: string) => {
-    loadSeqRef.current += 1
-    submitSeqRef.current += 1
-    activeTokenRef.current = newToken
-    setToken(newToken)
-    setDetail(null)
-    setBilling(DEFAULT_BILLING)
-    setBillingErrors({})
-    setPaymentError(null)
-    setConflictNeedsRefresh(false)
-    setSessionNotice(null)
-    void loadDetail(newToken)
+    if (activeTokenRef.current === newToken) {
+      return
+    }
+    switchToSession(newToken)
   }
 
   const handlePayNow = async () => {
@@ -323,9 +343,9 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       amount_cents: snapshotAmountCents,
       provider: currentProvider,
       paymentMode,
-      billing_hash: isOceanProvider(currentProvider)
-        ? hashBillingAddress(currentBilling)
-        : '',
+      ...(isOceanProvider(currentProvider)
+        ? { billing_hash: hashBillingAddress(currentBilling) }
+        : {}),
     })
 
     let idempotencyKey: string
@@ -404,29 +424,35 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
         intent.status === 'unallocated_needs_refund'
       ) {
         window.location.assign(
-          `/payment/return?target=order&ref=${encodeURIComponent(returnRef)}&intent_id=${encodeURIComponent(intent.id)}&order_id=${encodeURIComponent(currentOrderId)}`
+          `/custom-payment/return?target=order&ref=${encodeURIComponent(returnRef)}&intent_id=${encodeURIComponent(intent.id)}&order_id=${encodeURIComponent(currentOrderId)}`
         )
         return
       }
 
       if (intent.status === 'pending_gateway') {
-        const approvalUrl = intent.session?.approval_url
-        if (approvalUrl) {
-          if (!isAllowedPaypalEndpoint(approvalUrl)) {
-            throw new Error(
-              'Blocked unverified PayPal checkout URL from payment session.'
-            )
+        if (isOceanProvider(intent.payment_provider)) {
+          if (
+            intent.session?.mode === 'hosted' &&
+            intent.session.action_url &&
+            intent.session.fields
+          ) {
+            submitOceanCheckoutForm(intent.session.fields, {
+              mode: intent.session.mode,
+              actionUrl: intent.session.action_url,
+            })
+            return
           }
-          window.location.assign(approvalUrl)
-          return
-        }
-
-        if (intent.session?.fields) {
-          submitOceanCheckoutForm(intent.session.fields, {
-            actionUrl: intent.session.action_url,
-            sandbox: Boolean(intent.session.sandbox),
-          })
-          return
+        } else {
+          const approvalUrl = intent.session?.approval_url
+          if (approvalUrl) {
+            if (!isAllowedPaypalEndpoint(approvalUrl)) {
+              throw new Error(
+                'Blocked unverified PayPal checkout URL from payment session.'
+              )
+            }
+            window.location.assign(approvalUrl)
+            return
+          }
         }
       }
 
@@ -444,6 +470,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       }
       if (err instanceof StoreApiError) {
         if (err.status === 401) {
+          activeTokenRef.current = null
           clearCustomerSessionIfMatches(currentJwt)
           resetForSignOut(
             'Your session expired before checkout started. Please sign in and try again.'

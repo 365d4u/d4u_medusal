@@ -115,6 +115,7 @@ export function AccountOrdersClient() {
         return
       }
       if (err instanceof StoreApiError && err.status === 401) {
+        activeTokenRef.current = null
         clearCustomerSessionIfMatches(jwt)
         resetPortalState(
           'Your private client session expired. Please sign in again to continue.'
@@ -129,6 +130,21 @@ export function AccountOrdersClient() {
     }
   }, [resetPortalState])
 
+  const switchToSession = useCallback(
+    (newToken: string) => {
+      reqSeqRef.current += 1
+      activeTokenRef.current = newToken
+      setToken(newToken)
+      setOrders([])
+      setTotalCount(0)
+      setOffset(0)
+      setError(null)
+      setSessionNotice(null)
+      void loadOrders(newToken, 0)
+    },
+    [loadOrders]
+  )
+
   useEffect(() => {
     const storedToken = getCustomerToken()
     activeTokenRef.current = storedToken
@@ -140,26 +156,26 @@ export function AccountOrdersClient() {
 
     const handleSessionChange = () => {
       const current = getCustomerToken()
-      if (!current && activeTokenRef.current) {
+      if (current === activeTokenRef.current) {
+        return
+      }
+      if (!current) {
         resetPortalState('You have signed out cleanly.')
+      } else {
+        switchToSession(current)
       }
     }
     window.addEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
     return () => {
       window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
     }
-  }, [loadOrders, resetPortalState])
+  }, [loadOrders, resetPortalState, switchToSession])
 
   const handleSignedIn = (newToken: string) => {
-    reqSeqRef.current += 1
-    activeTokenRef.current = newToken
-    setToken(newToken)
-    setOrders([])
-    setTotalCount(0)
-    setOffset(0)
-    setError(null)
-    setSessionNotice(null)
-    void loadOrders(newToken, 0)
+    if (activeTokenRef.current === newToken) {
+      return
+    }
+    switchToSession(newToken)
   }
 
   const hasPrevious = offset > 0
