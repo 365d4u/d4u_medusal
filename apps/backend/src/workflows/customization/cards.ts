@@ -82,7 +82,7 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
       payment_mode: req.payment_mode, payment_method: details.method, selected_order_ids: [...req.selected_order_ids].sort(),
       amount_overrides_cents: Object.keys(overrides).sort().map(id => [id, overrides[id]]),
       receipt_reference: details.reference, provider_transaction_id: details.transactionId,
-      installment: req.installment_metadata, note: typeof body.note === 'string' ? body.note.trim() : undefined })
+      installment: req.installment_metadata, note: typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined })
     if (card.status === 'paid' && key === card.idempotency_key && card.receipt_json) {
       if (card.receipt_json.request_fingerprint !== fingerprint)
         throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }], 'Idempotency key already used')

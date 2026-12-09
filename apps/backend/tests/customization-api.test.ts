@@ -8,8 +8,9 @@ import { sign } from 'jsonwebtoken'
 import { configManager } from '@medusajs/framework/config'
 import { ApiLoader } from '@medusajs/framework/http'
 import { database } from '../src/modules/payment-shared/security'
-import { fixture } from './customization-fixture'
+import { finance, fixture } from './customization-fixture'
 import type { Row } from '../src/modules/customization/store'
+import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
 
 test('Medusa file router serves all custom order endpoints with live staff grants, bearer ownership and token-only payment cards', async t => {
   const { rt, pg } = await fixture()
@@ -25,6 +26,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: {
     jwtSecret: secret, cookieSecret: secret, adminCors: 'http://localhost', storeCors: 'http://localhost', authCors: 'http://localhost' } } }, baseDir: process.cwd() })
   const services: Row = { customizationRuntime: rt, configModule: config, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    async remoteQuery() { return [{ id: 'test-cart', customer: { email: 'a@example.test' } }] },
     query: { async graph() { return { data: [{ token: 'pk_test', sales_channels_link: [] }] } } } }
   const scope = { resolve(key: string) { return services[key] } }
   app.use((req: any, _res, next) => {
@@ -51,12 +53,26 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     return data
   }
   const admin = '/admin/custom-orders', store = '/store/custom-orders'
+  const invalidFields = { code: 'INVALID_FIELDS', message: 'Unsupported Store fields' }
   for (const path of ['/store/orders', '/store/orders/test-order', '/store/customers/me']) {
     for (const fields of ['*d4u_custom_order', '*custom_orders', 'customer.custom_order.spec_json']) {
-      assert.deepEqual(await request(path + '?fields=' + fields, 400, 'cus_a'),
-        { code: 'INVALID_FIELDS', message: 'Unsupported Store fields' })
+      assert.deepEqual(await request(path + '?fields=' + fields, 400, 'cus_a'), invalidFields)
     }
   }
+  for (const [method, path] of [
+    ['GET', '/store/carts/test-cart?fields=*customer.custom_order'],
+    ['GET', '/store/carts/test-cart?fields=*customer.custom_order.spec_json,customer.custom_order.staff_id'],
+    ['POST', '/store/carts/test-cart/complete?fields=*custom_order'],
+    ['POST', '/store/returns?fields=*order.custom_order'],
+    ['POST', '/store/payment-collections?fields=*custom_order'],
+    ['PUT', '/store/carts/test-cart?fields[]=id&fields[]=*customer.custom_orders'],
+    ['PATCH', '/store/carts/test-cart?fields=id,%20*customer.CUSTOM_ORDER%20'],
+    ['DELETE', '/store/carts/test-cart/line-items/test-line?fields=*d4u_custom_order'],
+  ]) {
+    assert.deepEqual(await request(path, 400, 'cus_a', undefined, method), invalidFields)
+  }
+  const cart = await request('/store/carts/test-cart?fields=*customer.email', 200, 'cus_a')
+  assert.equal(cart.cart.customer.email, 'a@example.test')
   await request(admin,401)
   await request(admin,403,'viewer')
   const policies = await request(admin + '/policies',200,'employee')
@@ -73,7 +89,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.equal((await request(store,200,'cus_b')).count,0)
   await request(s,404,'cus_b')
   await request(s + '/payments',404,'cus_b',{amount_cents:100,idempotency_key:'cross'})
-  assert.equal((await request(store,200,'cus_a')).count,1)
+  assert.equal((await request(store + '?fields=*custom_order',200,'cus_a')).count,1)
   for (const fields of [{approved_refund_cents:10},{actor:forged},{ocean_exempt_by_staff_id:'staff'},{no_ocean_limit_waiver_granted:true}])
     await request(s + '/payments',400,'cus_a',{amount_cents:100,idempotency_key:'forged',...fields})
   const gateway = rt.gateway
@@ -100,7 +116,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.equal(detail.stage_overrides[1].actor_staff_id,'admin')
   assert.equal(detail.quote_revisions.length,1)
   assert.equal(detail.payments[1].actor_id,'admin')
-  const safe = await request(s,200,'cus_a')
+  const safe = await request(s + '?fields=*customer.custom_order',200,'cus_a')
   assert.equal(safe.artifacts.length,3)
   assert.doesNotMatch(JSON.stringify(safe), /private-|staff_id|stage_overrides|spec_json|metadata_json|customer_email|approval_ref/)
 
@@ -143,4 +159,17 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(a + '/cancel',403,'employee',{reason:'Cancellation',approved_refund_cents:1,...forged})
   await request(a + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})
   await request(a + '/payments',409,'admin',{amount_cents:100,idempotency_key:'cancelled',note:'Cash'})
+})
+
+test('Staff card settlement replays the original receipt for empty and whitespace-only notes', async t => {
+  const { rt, pg, draft, card } = await fixture()
+  t.after(() => pg.close())
+  const order = await draft()
+  const issued = await card([{ custom_order_id: order.id, amount_cents: 500 }])
+  const settle = (note?: string) => settleCombinedPaymentCard(rt, {
+    id: issued.id, actor: finance, body: { idempotency_key: 'card-note', provider_transaction_id: 'transfer-1', note },
+  })
+  const receipt = await settle()
+  for (const note of ['', '   ']) assert.deepEqual(await settle(note), receipt)
+  await assert.rejects(settle('different note'), { httpStatus: 409 })
 })
