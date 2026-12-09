@@ -22,10 +22,19 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const origin = 'https://store.example.test'
   Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
-  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'order-admin': 'admin' }
+  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance' }
   const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: id === 'limit-manager',
     pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
-  t.mock.method(database(url), 'query', async (_sql: string, params: string[]) => ({ rows: [{ payload: grant(params[0]) }] }))
+  await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY, deleted_at timestamptz);
+    CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
+    CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;`)
+  for (const id of ['admin', 'employee', 'manager', 'finance', 'order-admin', 'limit-manager', 'viewer']) {
+    await pg.query('INSERT INTO "user"(id) VALUES ($1)', [id])
+    await pg.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)', [id, 'staff:' + id, JSON.stringify(grant(id))])
+  }
+  const query = pg.query.bind(pg)
+  t.mock.method(database(url), 'query', query)
+  t.mock.method(database(url), 'connect', async () => ({ query, release() {} }))
   const app = express()
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: {
     jwtSecret: secret, cookieSecret: secret, adminCors: 'http://localhost', storeCors: 'http://localhost', authCors: 'http://localhost' } } }, baseDir: process.cwd() })
@@ -83,6 +92,18 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.equal(cart.cart.customer.email, 'a@example.test')
   await request(admin,401)
   await request(admin,403,'viewer')
+  await t.test('Super administrators can assign and retain a non-superadmin custom order admin role', async () => {
+    const path = '/admin/staff-access'
+    const assignment = { user_id: 'order-admin', enabled: true, super_admin: false, pages: ['custom-orders'] }
+    const saved = await request(path, 200, 'admin', { ...assignment, custom_order_role: 'admin' })
+    assert.equal(saved.grant.custom_order_role, 'admin')
+    assert.equal(saved.grant.super_admin, false)
+    assert.deepEqual((await request(path + '/me', 200, 'order-admin')).grant, saved.grant)
+    await request(path, 403, 'order-admin', assignment)
+    const revised = await request(path, 200, 'admin', { ...assignment, create_invoices: true })
+    assert.equal(revised.grant.custom_order_role, 'admin')
+    assert.deepEqual((await request(path + '/me', 200, 'order-admin')).grant, revised.grant)
+  })
   const policies = await request(admin + '/policies',200,'employee')
   assert.deepEqual(policies.policies.map(p => p.code), ['policy_b_default','policy_a_cumulative'])
   await t.test('Workbench context follows the authenticated grant, active policies and current Ocean limit', async () => {
@@ -119,10 +140,18 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   })
   const forged = { actor: { id:'admin', is_superadmin:true }, staff_id:'fake', is_superadmin:true }
   const draft = await request(admin,201,'employee',{ title:'Ring', product_total_cents:150000, shipping_fee_cents: 3500,
-    customer_id:'cus_a',customer_email:'a@example.test', note:'private-workshop-note', ...forged })
+    customer_id:'cus_a',customer_email:'a@example.test', specs:{engraving_text:'For you', main_stone:'Ruby'}, note:'private-workshop-note', ...forged })
   assert.equal(draft.staff_id,'employee')
   const a = admin + '/' + draft.id, s = store + '/' + draft.id
-  await request(a,200,'employee',{ bundle_group_no:'BUNDLE', specs:{metal_type:'Gold'} },'PATCH')
+  await t.test('PATCH removes only explicitly cleared specs and notes', async () => {
+    assert.equal(draft.spec_json.engraving_text, 'For you')
+    const revised = await request(a, 200, 'employee', { expected_version: draft.version, bundle_group_no: 'BUNDLE',
+      specs: { engraving_text: null, metal_type: 'Gold' } }, 'PATCH')
+    assert.deepEqual((await request(a, 200, 'employee')).order.spec_json,
+      { main_stone: 'Ruby', metal_type: 'Gold', note: 'private-workshop-note' })
+    await request(a, 200, 'employee', { expected_version: revised.version, note: null }, 'PATCH')
+    assert.deepEqual((await request(a, 200, 'employee')).order.spec_json, { main_stone: 'Ruby', metal_type: 'Gold' })
+  })
   assert.equal((await request(admin + '?bundle_group_no=BUNDLE&status=draft&customer_email=a%40example.test&customer_id=cus_a&limit=1&offset=0',200,'employee')).count,1)
   await request(store,401)
   await request(store,401,undefined,undefined,'GET',true)
@@ -179,6 +208,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await pg.query("UPDATE d4u_custom_payment_card SET expires_at=now()-interval '1 second' WHERE id=$1", [expired.id])
   const expiredPath = store + '/payment-cards/' + expired.access_token
   assert.equal((await request(expiredPath,200)).effective_status, 'expired')
+  await t.test('Cancelling an expired open card returns CARD_EXPIRED and preserves its stored status', async () => {
+    const result = await request(admin + '/payment-cards/' + expired.id + '/cancel', 409, 'employee', {})
+    assert.equal(result.code, 'CARD_EXPIRED')
+    const { rows } = await pg.query('SELECT status FROM d4u_custom_payment_card WHERE id=$1', [expired.id])
+    assert.deepEqual(rows, [{ status: 'open' }])
+  })
   const expiredResponse = await request(expiredPath + '/pay',409,undefined,
     {idempotency_key:'expiry',payment_provider:'paypal_ppcp',receipt_reference:'expired-receipt'})
   assert.deepEqual(expiredResponse.conflicts, [{ reason: 'CARD_EXPIRED' }])
@@ -201,7 +236,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.deepEqual(settledView, settle.card)
   assert.equal(settledView.settled_items[0].allocated_amount_cents,500)
   assert.doesNotMatch(JSON.stringify(settledView), /fingerprint|receipt_reference|staff_id/)
-  await t.test('Payment card lists filter live state and share only open cards', async () => {
+  await t.test('Payment card lists filter live state and share only open cards', async t => {
     const cards = admin + '/payment-cards'
     await request(cards, 401)
     await request(cards, 403, 'viewer')
@@ -256,6 +291,25 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await request(path + '&status=invalid', 400, 'employee')
     await request(path + '&limit=101', 400, 'employee')
     assert.equal((await request(a, 200, 'employee')).order.id, draft.id)
+    await t.test('A card expiring at serialization stays in its snapshot page and loses its share fields', async t => {
+      const expiry = Date.now() + 60_000
+      await pg.query('UPDATE d4u_custom_payment_card SET expires_at=$1 WHERE id=$2', [new Date(expiry), otherCard.id])
+      const snapshot = rt.reader.snapshot.bind(rt.reader)
+      t.mock.method(rt.reader, 'snapshot', async run => {
+        const page = await snapshot(run)
+        t.mock.method(Date, 'now', () => expiry)
+        return page
+      })
+      const page = await request(cards + '?customer_id=cus_b&status=open', 200, 'employee')
+      assert.equal(page.count, 1)
+      assert.deepEqual(page.payment_cards.map(card => card.id), [otherCard.id])
+      const detail = await request(cards + '/' + otherCard.id, 200, 'employee')
+      const preview = await request(store + '/payment-cards/' + otherCard.access_token, 200)
+      for (const view of [page.payment_cards[0], detail, preview]) {
+        assert.equal(view.effective_status, 'expired')
+        assert.doesNotMatch(JSON.stringify(view), /access_token|share_path|payment_url/)
+      }
+    })
   })
   await request(a + '/cancel',403,'employee',{reason:'Cancellation',approved_refund_cents:1,...forged})
   await request(a + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})

@@ -1,7 +1,7 @@
 import { Modules,MedusaError } from '@medusajs/framework/utils'
 import { randomUUID } from 'node:crypto'
 import { database } from '../../../modules/payment-shared/security'
-import { STAFF_PAGES,currentStaffGrant,readAccessRecord,automaticFeishuAccess } from '../../../lib/staff-access'
+import { CUSTOM_ORDER_ROLES,STAFF_PAGES,currentStaffGrant,readAccessRecord,automaticFeishuAccess } from '../../../lib/staff-access'
 import { feishuIdentity,feishuPermissions } from '../../../lib/feishu-access'
 
 async function requireManager(req:any){
@@ -43,7 +43,7 @@ export async function POST(req:any,res:any){
   if(id===actor&&(!b.enabled||!b.super_admin))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Use another super administrator to remove your own administrator access')
   const previous=await currentStaffGrant(id)
   const role=b.custom_order_role??previous?.custom_order_role??'staff'
-  if(!['staff','supervisor','finance'].includes(role))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Invalid custom order role')
+  if(!CUSTOM_ORDER_ROLES.includes(role))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Invalid custom order role')
   const grant={enabled:b.enabled===true,super_admin:b.super_admin===true,pages:[...new Set(b.pages)],create_invoices:b.create_invoices===true,manage_payment_limit:b.manage_payment_limit===true,custom_order_role:role,updated_by:actor,updated_at:new Date().toISOString()}
   const db=await database(process.env.DATABASE_URL!).connect()
   try{

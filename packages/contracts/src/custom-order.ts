@@ -103,14 +103,17 @@ export type CreateCustomOrderDraftRequest = (
   note?: string
 }
 
+/** An omitted field keeps its saved value. An explicit null removes the field. */
+type CustomOrderSpecsPatch = { [Key in keyof CustomOrderSpecs]: CustomOrderSpecs[Key] | null }
+
 export interface RefineCustomOrderSpecsRequest {
   custom_order_id: string
   updated_by_staff_id: string
-  specs: CustomOrderSpecs
+  specs: CustomOrderSpecsPatch
   physical_anchor?: PhysicalJewelryAnchor
   estimated_product_total_cents?: Cents
   shipping_fee_cents?: Cents
-  note?: string
+  note?: string | null
 }
 
 export interface ReviseCustomQuoteRequest {
@@ -371,21 +374,26 @@ export function assertValidOrderTransition(
   }
 }
 
-function assertSpecs(input: unknown): CustomOrderSpecs {
+function assertSpecs(input: unknown): CustomOrderSpecs
+function assertSpecs(input: unknown, allowClear: true): CustomOrderSpecsPatch
+function assertSpecs(input: unknown, allowClear = false): CustomOrderSpecsPatch {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'specs must be an object')
   }
   const raw = input as Record<string, unknown>
-  const specs: CustomOrderSpecs = {}
+  const specs: CustomOrderSpecsPatch = {}
   for (const key of [
     'metal_type', 'ring_size_or_dimension', 'main_stone', 'side_stones', 'engraving_text',
     'craftsmanship_notes', 'reference_product_id', 'reference_variant_id',
   ] as const) {
     if (raw[key] !== undefined) {
-      specs[key] = assertNonEmptyString(raw[key], `specs.${key}`, ContractErrorCode.INVALID_SPECS_REQUEST)
+      specs[key] = allowClear && raw[key] === null ? null
+        : assertNonEmptyString(raw[key], `specs.${key}`, ContractErrorCode.INVALID_SPECS_REQUEST)
     }
   }
-  if (raw.reference_image_urls !== undefined) {
+  if (allowClear && raw.reference_image_urls === null) {
+    specs.reference_image_urls = null
+  } else if (raw.reference_image_urls !== undefined) {
     if (!Array.isArray(raw.reference_image_urls) || !raw.reference_image_urls.every(isNonEmptyString)) {
       throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'Expected an array of reference image URLs')
     }
@@ -397,7 +405,9 @@ function assertSpecs(input: unknown): CustomOrderSpecs {
       return trimmed
     })
   }
-  if (raw.custom_attributes !== undefined) {
+  if (allowClear && raw.custom_attributes === null) {
+    specs.custom_attributes = null
+  } else if (raw.custom_attributes !== undefined) {
     const attributes = raw.custom_attributes
     if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) {
       throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'custom_attributes must be an object')
@@ -569,13 +579,13 @@ export function assertRefineCustomOrderSpecsRequest(
   return {
     custom_order_id,
     updated_by_staff_id,
-    specs: assertSpecs(raw.specs),
+    specs: assertSpecs(raw.specs, true),
     ...(physical_anchor ? { physical_anchor } : {}),
     ...(estimated_product_total_cents !== undefined
       ? { estimated_product_total_cents }
       : {}),
     ...(shipping_fee_cents !== undefined ? { shipping_fee_cents } : {}),
-    ...(isNonEmptyString(raw.note) ? { note: raw.note.trim() } : {}),
+    ...(raw.note === null || isNonEmptyString(raw.note) ? { note: raw.note?.trim() ?? null } : {}),
   }
 }
 

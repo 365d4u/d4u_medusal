@@ -15,7 +15,8 @@ export const STAFF_PAGES = [
   {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
   {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
 ]
-export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;custom_order_role?:'staff'|'supervisor'|'finance'|'admin'}
+export const CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
+export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;custom_order_role?:typeof CUSTOM_ORDER_ROLES[number]}
 export function automaticFeishuAccess(){return process.env.FEISHU_DEFAULT_ROLE==='invoice'}
 export function isFeishuAdministrator(user:FeishuUser,env:NodeJS.ProcessEnv=process.env){
   if(!user||!env.FEISHU_TENANT_KEY||user.tenant_key!==env.FEISHU_TENANT_KEY)return false

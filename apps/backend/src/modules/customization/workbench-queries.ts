@@ -10,8 +10,8 @@ export function storefrontOrigin() {
   return ['http:', 'https:'].includes(url.protocol) ? url.origin : null
 }
 
-export function adminCard(card: PaymentCard, origin: string | null, effectiveStatus?: PaymentCard['status']) {
-  const view = publicCard(card, effectiveStatus)
+export function adminCard(card: PaymentCard, origin: string | null, snapshotStatus?: PaymentCard['status']) {
+  const view = publicCard(card, snapshotStatus)
   const sharePath = view.effective_status === 'open' ? '/custom-payment-cards/' + encodeURIComponent(card.access_token) : null
   return {
     ...view, id: card.id, customer_id: card.customer_id, customer_email: card.customer_email,
@@ -59,7 +59,7 @@ async function readPage<T extends Row>(rt: CustomizationRuntime, query: Row, sou
 
 export async function listPaymentCards(rt: CustomizationRuntime, { actor, body }: Command) {
   staff(actor)
-  // now() is the transaction timestamp for both queries, including cards expiring during pagination.
+  // Filter and count at the transaction timestamp. The projection checks expiry again before sharing.
   const cards = `(SELECT *, CASE WHEN status IN ('open','processing') AND expires_at <= now()
     THEN 'expired' ELSE status END AS effective_status FROM d4u_custom_payment_card) AS cards`
   const { rows, ...page } = await readPage<PaymentCard & { effective_status: PaymentCard['status'] }>(rt, body, cards,

@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto'
 import { cardRequest, prepareCard, postCard, snapshots } from './card-allocation'
 import { assertCreateCombinedPaymentCardRequest, assertNonEmptyString, type CombinedPaymentCardItemDTO } from '../../shared/contracts'
 import { planCombinedPaymentAllocations } from '../../shared/customization-core'
-import { CardConflict, conflict, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
+import { hasCardExpired } from '../../modules/customization/queries'
+import { CardConflict, conflict, CustomizationError, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
   type CustomizationRuntime, type PaymentCard } from '../../modules/customization/store'
 import { claimCapture, oceanOverLimit, requestFingerprint } from './payment-allocation'
 import type { Command } from './orders'
@@ -50,6 +51,7 @@ export async function cancelPaymentCard(rt: CustomizationRuntime, { actor, id }:
   return rt.transaction(async tx => {
     const card = await getCard(tx, id!, false, true)
     if (card.status !== 'open') conflict('Only open cards can be cancelled')
+    if (hasCardExpired(card.expires_at)) throw new CustomizationError(409, 'CARD_EXPIRED', 'Payment card has expired')
     return update<PaymentCard>(tx, 'payment_card', card.id, { status: 'cancelled' })
   })
 }

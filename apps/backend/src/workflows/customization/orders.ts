@@ -47,7 +47,13 @@ export async function updateCustomOrderSpec(rt: CustomizationRuntime, { id, acto
     const spec = assertRefineCustomOrderSpecsRequest({ custom_order_id: order.id, updated_by_staff_id: employee.id,
       specs: body.specs ?? body.spec_json ?? {}, note: body.note,
       physical_anchor: anchor })
-    return update(tx, 'order', order.id, { spec_json: { ...order.spec_json, ...spec.specs, ...(spec.note ? { note: spec.note } : {}) },
+    const specs = { ...order.spec_json }
+    const patch = { ...spec.specs, ...(spec.note !== undefined && { note: spec.note }) }
+    for (const [field, value] of Object.entries(patch)) {
+      if (value === null) delete specs[field]
+      else specs[field] = value
+    }
+    return update(tx, 'order', order.id, { spec_json: specs,
       bundle_group_no: body.bundle_group_no === undefined ? order.bundle_group_no : body.bundle_group_no,
       ...(spec.physical_anchor ? anchorColumns(spec.physical_anchor) : {}) })
   })

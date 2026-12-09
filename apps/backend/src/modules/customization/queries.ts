@@ -46,10 +46,13 @@ function settledCard(c: PaymentCard) {
     deselected_order_ids: c.items_json.map(i => i.custom_order_id).filter(id => !selected.has(id)),
     executed_at: c.paid_at, settled_ocean_over_limit: null }
 }
-export function publicCard(c: PaymentCard, effectiveStatus?: PaymentCard['status']) {
+export function hasCardExpired(expiresAt: PaymentCard['expires_at']) {
+  return expiresAt !== null && new Date(expiresAt).getTime() <= Date.now()
+}
+export function publicCard(c: PaymentCard, snapshotStatus = c.status) {
   const expiresAt = c.expires_at ? new Date(c.expires_at).toISOString() : null
-  const expired = (c.status === 'open' || c.status === 'processing') && expiresAt !== null && Date.parse(expiresAt) <= Date.now()
-  const effective = effectiveStatus ?? (expired ? 'expired' : c.status)
+  const expired = (snapshotStatus === 'open' || snapshotStatus === 'processing') && hasCardExpired(c.expires_at)
+  const effective = expired ? 'expired' : snapshotStatus
   return { card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
     ocean_over_limit: c.ocean_over_limit, items: c.items_json.map(i => ({

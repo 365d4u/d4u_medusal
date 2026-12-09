@@ -15,6 +15,7 @@ import {
   assertOrderPaidQueueEventV11,
   assertPhysicalJewelryAnchor,
   assertRecordPaymentTrancheRequest,
+  assertRefineCustomOrderSpecsRequest,
   assertReviewArtifactRequest,
   assertReviseCustomQuoteRequest,
   assertSubmitArtifactRequest,
@@ -420,6 +421,18 @@ describe('Draft, refund and payment card boundaries', () => {
     }
     for (const specs of [[], { metal_type: false }, { custom_attributes: { nested: {} } }, { reference_image_urls: ['invalid'] }]) {
       assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, specs }), { code: ContractErrorCode.INVALID_SPECS_REQUEST })
+    }
+  })
+
+  it('accepts explicit deletion of known spec fields only when refining an order', () => {
+    const fields = { engraving_text: null, reference_image_urls: null, custom_attributes: null }
+    const patch = assertRefineCustomOrderSpecsRequest({ custom_order_id: 'co_1', updated_by_staff_id: 'staff',
+      specs: { ...fields, unknown: null }, note: null })
+    assert.deepEqual(patch.specs, fields)
+    assert.equal(patch.note, null)
+    for (const key of Object.keys(fields)) {
+      assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, specs: { [key]: null } }),
+        { code: ContractErrorCode.INVALID_SPECS_REQUEST })
     }
   })
 
