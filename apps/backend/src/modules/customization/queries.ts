@@ -1,0 +1,76 @@
+import { assertPhysicalJewelryAnchor, type CustomOrderStatus, type FulfillmentStageNo } from '../../shared/contracts'
+import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
+import { CustomizationError, getOrder, owned, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
+
+export function domainStatus(o: CustomOrder): CustomOrderStatus {
+  if (o.status !== 'active') return o.status
+  if (!o.stage_started) return 'paid_pending_onboarding'
+  return (['in_concept_design', 'in_3d_design', 'in_production', 'ready_to_ship'] as const)[o.current_stage - 1]
+}
+export function physicalAnchor(o: CustomOrder) {
+  return assertPhysicalJewelryAnchor({ physical_product_id: o.product_id, physical_variant_id: o.variant_id,
+    physical_sku: o.sku, requires_shipping: o.requires_shipping, is_billable_digital_good: o.is_billable_digital_good,
+    product_classification: o.product_classification })
+}
+export async function progressInput(db: Connection, o: CustomOrder): Promise<OrderProgressInput> {
+  const approved = await db.query('SELECT DISTINCT stage FROM d4u_custom_artifact WHERE custom_order_id=$1 AND customer_confirmed_at IS NOT NULL AND deleted_at IS NULL', [o.id])
+  const overrides = await db.query<{target_stage_no: FulfillmentStageNo}>('SELECT target_stage AS target_stage_no FROM d4u_custom_stage_override WHERE custom_order_id=$1 AND target_stage IS NOT NULL', [o.id])
+  return { custom_order_id: o.id, product_total_cents: o.product_total_cents, shipping_fee_cents: o.shipping_fee_cents,
+    policy: o.threshold_policy_snapshot_json, custom_stage_thresholds_cents: o.custom_stage_thresholds_json ?? undefined,
+    current_unlocked_stage: o.stage_started ? o.current_stage : 0, approved_artifact_stages: approved.rows.map(a => a.stage),
+    stage_overrides: overrides.rows, refunded_cents: o.refunded_total_cents,
+    // Gross captured principal is incremented in the same transaction as its immutable tranches.
+    tranches: [{ amount_cents: o.paid_total_cents, status: 'captured' }] }
+}
+export async function progress(db: Connection, o: CustomOrder) {
+  return evaluateOrderProgress(await progressInput(db, o))
+}
+export function publicOrder(o: CustomOrder) {
+  const { id, order_no, bundle_group_no, title, status, current_stage, stage_started, sku, currency_code,
+    product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version } = o
+  return { id, order_no, bundle_group_no, title, status, current_stage, stage_started, sku, currency_code,
+    product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version }
+}
+export function publicCard(c: PaymentCard) {
+  return { card_no: c.card_no, status: c.status, currency_code: c.currency_code, total_amount_cents: c.total_amount_cents,
+    expires_at: c.expires_at, ocean_over_limit: c.ocean_over_limit, items: c.items_json.map(i => ({
+      custom_order_no: i.custom_order_no, custom_order_id: i.custom_order_id, amount_cents: i.suggested_amount_cents,
+      allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
+    })) }
+}
+export async function orderDetail(db: Connection, id: string, actor: Actor) {
+  const o = await getOrder(db, id)
+  owned(o, actor)
+  const p = await progress(db, o)
+  const history = async (table: string) => (await db.query(`SELECT * FROM d4u_custom_${table}
+    WHERE custom_order_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, [id])).rows
+  const artifacts = await history('artifact')
+  if (actor.type !== 'staff') return { order: publicOrder(o), stages: p.stages.map(s => ({
+    stage_no: s.stage_no, label: s.label, unlock_threshold_cents: s.unlock_threshold_cents,
+    is_already_unlocked: s.is_already_unlocked, is_threshold_met: s.is_threshold_met, shortfall_cents: s.shortfall_cents,
+  })), remaining_balance_cents: p.remaining_balance_cents, artifacts: artifacts.map(a => ({
+    id: a.id, stage: a.stage, kind: a.kind, title: a.title, media_urls: a.media_urls, customer_confirmed_at: a.customer_confirmed_at,
+  })) }
+  return { order: o, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
+    custom_order_id: id, highest_started_stage_no: p.current_unlocked_stage, total_paid_cents: p.total_paid_cents, thresholds: p.thresholds }),
+    artifacts, quote_revisions: await history('quote_revision'), stage_overrides: await history('stage_override'),
+    payments: (await history('payment_tranche')).map(({metadata_json, ...t}) => ({...t, metadata_json: metadata_json.details})) }
+}
+export async function listOrders(db: Connection, filter: Row, actor: Actor) {
+  const args: any[] = []
+  const where = ['deleted_at IS NULL']
+  const filters = actor.type === 'customer' ? { customer_id: actor.id } : filter
+  for (const key of ['customer_id','customer_email','status','bundle_group_no']) {
+    if (filters[key] === undefined) continue
+    if (typeof filters[key] !== 'string') throw new CustomizationError(400, 'INVALID_FILTER', 'Invalid order filter')
+    args.push(key === 'customer_email' ? filters[key].toLowerCase() : filters[key])
+    where.push(key + '=$' + args.length)
+  }
+  const limit = Number(filter.limit ?? 50), offset = Number(filter.offset ?? 0)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)
+    throw new CustomizationError(400, 'INVALID_PAGE', 'Invalid limit or offset')
+  const from = ' FROM d4u_custom_order WHERE ' + where.join(' AND ')
+  const count = Number((await db.query('SELECT count(*) AS count' + from, args)).rows[0].count)
+  const { rows } = await db.query<CustomOrder>('SELECT *' + from + ` ORDER BY created_at DESC,id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, limit, offset])
+  return { orders: actor.type === 'staff' ? rows : rows.map(publicOrder), count, limit, offset }
+}

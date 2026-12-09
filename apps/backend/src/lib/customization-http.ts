@@ -1,0 +1,64 @@
+import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { currentStaffGrant, allowsStaffRequest, type StaffGrant } from './staff-access'
+import { customizationRuntime } from '../adapters/medusa-customization-acl'
+import { CustomizationError, forbidden, getCard, type Actor, type CustomizationRuntime, type Row } from '../modules/customization/store'
+import { listOrders, orderDetail, publicCard } from '../modules/customization/queries'
+import { ContractValidationError } from '../shared/contracts'
+import { recordCustomPayment } from '../workflows/customization/payments'
+import { settleCombinedPaymentCard } from '../workflows/customization/cards'
+import type { Command } from '../workflows/customization/orders'
+
+type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
+type Access = 'staff' | 'customer' | 'card'
+async function verifiedActor(req: Request, access: Access): Promise<Actor> {
+  if (access === 'card') return { type: 'card', id: 'token-holder' }
+  const ctx = req.auth_context
+  if (!ctx?.actor_id || ctx.actor_type !== (access === 'staff' ? 'user' : 'customer'))
+    throw new CustomizationError(401, 'UNAUTHORIZED', 'Sign-in required')
+  if (access === 'customer') return { type: 'customer', id: ctx.actor_id }
+  const grant = req.staff_grant ?? await currentStaffGrant(ctx.actor_id)
+  if (!grant || !allowsStaffRequest(grant, req.method, req.originalUrl)) forbidden()
+  return { type: 'staff', id: ctx.actor_id, role: grant.super_admin ? 'admin' : grant.custom_order_role ?? 'staff',
+    is_superadmin: grant.super_admin === true, can_manage_payment_limit: grant.super_admin === true || grant.manage_payment_limit === true }
+}
+const paymentFields = new Set(['amount_cents','currency_code','payment_mode','payment_provider','payment_method',
+  'receipt_reference','idempotency_key','expected_version','selected_order_ids','amount_overrides_cents','installment_metadata'])
+type Execute = (rt: CustomizationRuntime, input: Command) => Promise<unknown>
+export function endpoint(access: Access, execute: Execute, status = 200) {
+  return async (req: Request, res: MedusaResponse) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    try {
+      const actor = await verifiedActor(req, access)
+      const body = (req.method === 'GET' ? req.query : req.body ?? {}) as Row
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
+      if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !paymentFields.has(key)))
+        throw new CustomizationError(400, 'INVALID_PAYMENT_FIELD', 'Unsupported payment field')
+      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.token ?? req.params.id, body })
+      return res.status(status).json(result)
+    } catch (e) {
+      if (e instanceof ContractValidationError) {
+        return res.status(e.httpStatus).json(access === 'staff' ? e.toJSON() : { code: e.code, message: e.message })
+      }
+      if (e instanceof CustomizationError) return res.status(e.httpStatus).json({ code: e.code, message: e.message })
+      if ((e as { code?: string }).code === '23505') return res.status(409).json({ code: 'CONFLICT', message: 'Resource or payment already exists' })
+      throw e
+    }
+  }
+}
+export const list: Execute = (rt, c) => listOrders(rt.reader, c.body, c.actor)
+export const detail: Execute = (rt, c) => rt.transaction(tx => orderDetail(tx, c.id!, c.actor))
+export const policies: Execute = async rt => ({ policies: (await rt.reader.query(
+  'SELECT code,name,mode,stages_json,lock_final_shipment_full_payment,is_default FROM d4u_custom_threshold_policy WHERE active AND deleted_at IS NULL ORDER BY is_default DESC,code')).rows })
+export const cardDetail: Execute = async (rt, c) => {
+  const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
+  return c.actor.type === 'card' ? publicCard(card) : card
+}
+function publicReceipt(r: Awaited<ReturnType<typeof recordCustomPayment>>) {
+  return { tranche_id: r.tranche_id, order: r.order, remaining_balance_cents: r.progress.remaining_balance_cents,
+    is_fully_paid: r.progress.is_fully_paid, highest_threshold_met_stage_no: r.progress.highest_threshold_met_stage_no }
+}
+export const customerPayment: Execute = async (rt, c) => publicReceipt(await recordCustomPayment(rt, c))
+export const customerCardPayment: Execute = async (rt, c) => {
+  const receipt = await settleCombinedPaymentCard(rt, c)
+  return { card: receipt.card, total_charged_cents: receipt.total_charged_cents, receipts: receipt.receipts.map(publicReceipt) }
+}

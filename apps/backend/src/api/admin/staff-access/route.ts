@@ -41,8 +41,10 @@ export async function POST(req:any,res:any){
   const found=await database(process.env.DATABASE_URL!).query('SELECT id FROM "user" WHERE id=$1 AND deleted_at IS NULL',[id])
   if(!found.rows.length)throw new MedusaError(MedusaError.Types.INVALID_DATA,'Administrator account not found')
   if(id===actor&&(!b.enabled||!b.super_admin))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Use another super administrator to remove your own administrator access')
-  const grant={enabled:b.enabled===true,super_admin:b.super_admin===true,pages:[...new Set(b.pages)],create_invoices:b.create_invoices===true,manage_payment_limit:b.manage_payment_limit===true,updated_by:actor,updated_at:new Date().toISOString()}
   const previous=await currentStaffGrant(id)
+  const role=b.custom_order_role??previous?.custom_order_role??'staff'
+  if(!['staff','supervisor','finance'].includes(role))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Invalid custom order role')
+  const grant={enabled:b.enabled===true,super_admin:b.super_admin===true,pages:[...new Set(b.pages)],create_invoices:b.create_invoices===true,manage_payment_limit:b.manage_payment_limit===true,custom_order_role:role,updated_by:actor,updated_at:new Date().toISOString()}
   const db=await database(process.env.DATABASE_URL!).connect()
   try{
     await db.query('BEGIN')

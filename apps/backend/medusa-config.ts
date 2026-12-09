@@ -44,6 +44,7 @@ module.exports = defineConfig({
   modules: [
     { resolve: '@medusajs/medusa/file', options: { providers: [mediaFileProvider()] } },
     { resolve: "./src/modules/legacy-content" },
+    { resolve: "./src/modules/customization" },
     { resolve: "@medusajs/medusa/auth", options: { providers: [
       { resolve: "@medusajs/medusa/auth-emailpass", id: "emailpass" },
       { resolve: "./src/modules/customer-emailpass", id: "customer-emailpass" },

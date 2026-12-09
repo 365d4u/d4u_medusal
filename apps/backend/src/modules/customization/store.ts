@@ -1,0 +1,112 @@
+import { randomUUID } from 'node:crypto'
+import type { PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
+import type { MedusaCustomizationAcl, CustomPaymentGatewayAdapter, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
+
+export type Row = Record<string, any>
+export interface CustomOrder extends Row {
+  id: string
+  status: 'draft' | 'active' | 'completed' | 'cancelled'
+  customer_id: string
+  customer_email: string
+  order_no: string
+  medusa_order_id: string | null
+  current_stage: FulfillmentStageNo
+  stage_started: boolean
+  product_total_cents: number
+  shipping_fee_cents: number
+  refunded_total_cents: number
+  paid_total_cents: number
+  currency_code: string
+  version: number
+  threshold_policy_snapshot_json: ThresholdPolicyTemplate
+  custom_stage_thresholds_json: StageThresholdOverrides | null
+}
+export interface PaymentCard extends Row {
+  id: string
+  card_no: string
+  access_token: string
+  total_amount_cents: number
+  ocean_over_limit: boolean
+  ocean_exempt_by_staff_id: string | null
+  idempotency_key: string | null
+  receipt_json: Row | null
+  status: 'open' | 'processing' | 'paid' | 'cancelled' | 'expired'
+  customer_id: string
+  customer_email: string
+  currency_code: string
+  expires_at: string | Date | null
+  items_json: CombinedPaymentCardItemDTO[]
+}
+export interface Connection {
+  query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
+}
+export interface Transaction extends Connection {
+  acl: MedusaCustomizationAcl
+  eventSink?: CustomDomainEventSink
+}
+export interface CustomizationRuntime {
+  reader: Connection
+  transaction<T>(run: (tx: Transaction) => Promise<T>): Promise<T>
+  gateway?: CustomPaymentGatewayAdapter
+  oceanPolicy?: () => Promise<{ enabled: boolean; threshold: number; currency: string }>
+}
+export type Actor =
+  | { type: 'staff'; id: string; role: 'staff' | 'supervisor' | 'finance' | 'admin'; is_superadmin: boolean; can_manage_payment_limit?: boolean }
+  | { type: 'customer' | 'card'; id: string }
+export class CustomizationError extends Error {
+  constructor(readonly httpStatus: number, readonly code: string, message: string) { super(message) }
+}
+export function conflict(message: string): never { throw new CustomizationError(409, 'PAYMENT_CONFLICT', message) }
+export function forbidden(): never { throw new CustomizationError(403, 'FORBIDDEN', 'Access denied') }
+export function notFound(): never { throw new CustomizationError(404, 'NOT_FOUND', 'Resource not found') }
+export function staff(actor: Actor) {
+  if (actor.type !== 'staff' || !actor.id.trim()) forbidden()
+  return actor
+}
+export function owned(order: CustomOrder, actor: Actor) {
+  if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()
+}
+export function assertMutable(order: CustomOrder) {
+  if (order.status === 'cancelled' || order.status === 'completed') conflict('Order is closed')
+}
+export const newId = (prefix: string) => prefix + '_' + randomUUID()
+export function anchorColumns(a: PhysicalJewelryAnchor) {
+  return { product_id: a.physical_product_id, variant_id: a.physical_variant_id, sku: a.physical_sku,
+    product_classification: a.product_classification, requires_shipping: a.requires_shipping,
+    is_billable_digital_good: a.is_billable_digital_good }
+}
+export async function ordersById(db: Connection, ids: string[], lock = false) {
+  return (await db.query<CustomOrder>(`SELECT * FROM d4u_custom_order
+    WHERE id = ANY($1::text[]) AND deleted_at IS NULL ORDER BY id ${lock ? 'FOR UPDATE' : ''}`, [ids])).rows
+}
+export async function getOrder(db: Connection, id: string, lock = false) {
+  return (await ordersById(db, [id], lock))[0] ?? notFound()
+}
+export async function orderForChange(db: Connection, id: string, expectedVersion?: number) {
+  const order = await getOrder(db, id, true)
+  if (expectedVersion !== undefined && expectedVersion !== order.version) conflict('Order version changed')
+  return order
+}
+export async function getCard(db: Connection, value: string, byToken = false, lock = false): Promise<PaymentCard> {
+  const card = (await db.query<PaymentCard>(`SELECT * FROM d4u_custom_payment_card
+    WHERE ${byToken ? 'access_token' : 'id'} = $1 AND deleted_at IS NULL ORDER BY id ${lock ? 'FOR UPDATE' : ''}`, [value])).rows[0] ?? notFound()
+  return { ...card, total_amount_cents: Number(card.total_amount_cents) }
+}
+
+type Table = 'order' | 'payment_card' | 'payment_tranche' | 'quote_revision' | 'artifact' | 'stage_override'
+// Column names come exclusively from call-site literals. JSON serialization is explicit for both PG drivers.
+function values(fields: Row) {
+  return Object.entries(fields).map(([key, value]) =>
+    value != null && (key.endsWith('_json') || key === 'media_urls') ? JSON.stringify(value) : value)
+}
+export async function insert<T extends Row = Row>(db: Connection, table: Table, fields: Row) {
+  const keys = Object.keys(fields)
+  return (await db.query<T>(`INSERT INTO d4u_custom_${table} (${keys.join(', ')})
+    VALUES (${keys.map((_, i) => '$' + (i + 1)).join(', ')}) RETURNING *`, values(fields))).rows[0]
+}
+export async function update<T extends Row = Row>(db: Connection, table: Table, id: string, fields: Row) {
+  const keys = Object.keys(fields)
+  const version = table === 'order' || table === 'payment_card' ? ', version = version + 1' : ''
+  return (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
+    updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
+}

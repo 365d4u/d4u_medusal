@@ -164,7 +164,7 @@ export type ArtifactReviewActorType = 'customer' | 'staff_proxy'
 
 export interface SubmitArtifactRequest {
   custom_order_id: string
-  stage_no: 1 | 2 | 3
+  stage_no: FulfillmentStageNo
   kind: ArtifactKind
   title: string
   media_urls: string[]
@@ -175,7 +175,7 @@ export interface SubmitArtifactRequest {
 export interface ArtifactDTO {
   artifact_id: string
   custom_order_id: string
-  stage_no: 1 | 2 | 3
+  stage_no: FulfillmentStageNo
   kind: ArtifactKind
   version_no: number
   title: string
@@ -640,10 +640,10 @@ export function assertSubmitArtifactRequest(input: unknown): SubmitArtifactReque
     'custom_order_id',
     ContractErrorCode.INVALID_ARTIFACT_REQUEST
   )
-  if (raw.stage_no !== 1 && raw.stage_no !== 2 && raw.stage_no !== 3) {
+  if (!isFulfillmentStageNo(raw.stage_no)) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_ARTIFACT_REQUEST,
-      'SubmitArtifactRequest.stage_no must be 1, 2, or 3',
+      'SubmitArtifactRequest.stage_no must be 1, 2, 3, or 4',
       { received: raw.stage_no }
     )
   }

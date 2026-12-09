@@ -9,12 +9,13 @@ export const STAFF_PAGES = [
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
   {id:'store-settings',label:'Store settings',paths:['/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
   {id:'invoices',label:'Invoices',paths:['/billing'],api:['invoices']},
+  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders']},
   {id:'orders',label:'Orders',paths:['/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
   {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
   {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
 ]
-export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean}
+export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;custom_order_role?:'staff'|'supervisor'|'finance'}
 export function automaticFeishuAccess(){return process.env.FEISHU_DEFAULT_ROLE==='invoice'}
 export function isFeishuAdministrator(user:FeishuUser,env:NodeJS.ProcessEnv=process.env){
   if(!user||!env.FEISHU_TENANT_KEY||user.tenant_key!==env.FEISHU_TENANT_KEY)return false
@@ -80,6 +81,12 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   // No broad /admin GET grant: unknown endpoints and new plugins fail closed.
   if(method==='GET'&&['/admin/users/me','/admin/staff-access/me','/admin/feature-flags','/admin/stores','/admin/regions','/admin/currencies','/admin/countries','/admin/sales-channels'].includes(clean))return true
   if(method==='GET')return STAFF_PAGES.some(p=>grant.pages.includes(p.id)&&p.api.some(prefix=>clean==='/admin/'+prefix||clean.startsWith('/admin/'+prefix+'/')))
+  if(grant.pages.includes('custom-orders')){
+    if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
+    if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/payment-cards'||
+      /^\/admin\/custom-orders\/payment-cards\/[^/]+\/cancel$/.test(clean)||
+      /^\/admin\/custom-orders\/[^/]+\/(quote-revisions|artifacts|payments|advance-stage|cancel)$/.test(clean)))return true
+  }
   if(method==='POST'&&clean==='/admin/invoices')return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+\/payment-policy$/.test(clean))return grant.pages.includes('invoices')&&grant.manage_payment_limit===true
