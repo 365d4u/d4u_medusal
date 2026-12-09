@@ -1,23 +1,23 @@
 import { Modules } from '@medusajs/framework/utils'
 import type { MedusaContainer, IOrderModuleService, ICustomerModuleService, IProductModuleService } from '@medusajs/framework/types'
-import type { EntityManager } from '@medusajs/framework/mikro-orm/postgresql'
+import type { Pool } from 'pg'
 import { database } from '../modules/payment-shared/security'
 import { paymentSettings } from '../lib/store-management'
-import { assertNonEmptyString, assertPhysicalJewelryAnchor, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as GENERIC, formatCentsToMajorString, isSimpleEmail,
+import { ContractValidationError, assertNonEmptyString, assertPhysicalJewelryAnchor, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as GENERIC, PRODUCT_CLASSIFICATIONS, formatCentsToMajorString, isSimpleEmail,
   type PhysicalJewelryAnchor, type CustomOrderDomainWebhookEvent, type PaymentProviderCode } from '../shared/contracts'
-import { CustomizationError, type CustomOrder, type Connection, type CustomizationRuntime } from '../modules/customization/store'
+import { conflict, CustomizationError, ordersById, type CustomOrder, type Connection, type CustomizationRuntime } from '../modules/customization/store'
 
 export interface AnchorInput { sku?: string; product_id?: string; variant_id?: string }
 export interface CustomerInput { customer_id?: string; customer_email?: string }
 export interface MedusaCustomizationAcl {
   resolvePhysicalAnchorSku(input: AnchorInput): Promise<PhysicalJewelryAnchor>
   resolveOrEnsureCustomer(input: CustomerInput): Promise<{ id: string; email: string }>
-  promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
+  cancelMedusaOrder(id: string): Promise<void>
 }
 export interface CustomPaymentGatewayAdapter {
   // Verify an already captured receipt bound to this resource, amount, currency and key.
   verifyCapture(input: { resource_id: string; idempotency_key: string; amount_cents: number;
-    currency_code: string; provider: PaymentProviderCode; receipt_reference?: string }): Promise<{ provider_payment_id: string }>
+    currency_code: string; provider: PaymentProviderCode; receipt_reference: string }): Promise<{ provider_payment_id: string }>
 }
 export interface CustomDomainEventSink {
   append(db: Connection, events: CustomOrderDomainWebhookEvent[]): Promise<void>
@@ -25,97 +25,188 @@ export interface CustomDomainEventSink {
 
 function invalid(message: string): never { throw new CustomizationError(422, 'INVALID_ANCHOR_OR_CUSTOMER', message) }
 
-// Each Medusa module owns separate entity metadata. Fork its own manager and bind it
-// to the same PostgreSQL transaction for atomic native writes and custom ledger writes.
-type ScopedService<T> = T & { __container__: { manager: EntityManager } }
-function nativeContext<T>(service: ScopedService<T>, owner: EntityManager) {
-  const manager = service.__container__.manager.fork()
-  manager.setTransactionContext(owner.getTransactionContext()!)
-  return { transactionManager: manager, preventReleaseEvents: true }
+function orderMetadata(customOrderId: string) {
+  return { custom_order_id: customOrderId, d4u_ledger_authority: 'customization_module', order_kind: 'custom_bespoke' }
 }
 
-function medusaAcl(scope: MedusaContainer, owner: EntityManager, db: Connection): MedusaCustomizationAcl {
-  const products = scope.resolve<ScopedService<IProductModuleService>>(Modules.PRODUCT)
-  const customers = scope.resolve<ScopedService<ICustomerModuleService>>(Modules.CUSTOMER)
-  const orders = scope.resolve<IOrderModuleService>(Modules.ORDER)
+async function tagNativeOrder(orders: IOrderModuleService, native: { id: string; metadata?: Record<string, unknown> | null }, customOrderId: string) {
+  const metadata = orderMetadata(customOrderId)
+  if (native.metadata?.custom_order_id != null && native.metadata.custom_order_id !== customOrderId)
+    conflict('Native order is linked to a different custom order')
+  if (Object.entries(metadata).some(([key, value]) => native.metadata?.[key] !== value))
+    await orders.updateOrders(native.id, { metadata: { ...native.metadata, ...metadata } })
+}
+
+function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
+  const products = scope.resolve<IProductModuleService>(Modules.PRODUCT)
+  const customers = scope.resolve<ICustomerModuleService>(Modules.CUSTOMER)
   return {
     async resolvePhysicalAnchorSku(input) {
-      for (const [field,value] of Object.entries(input)) if (value !== undefined) assertNonEmptyString(value, field)
+      for (const [field, value] of Object.entries(input)) if (value !== undefined) assertNonEmptyString(value, field)
       const sku = input.sku ?? (!input.variant_id && !input.product_id ? GENERIC : undefined)
-      const context = nativeContext(products, owner)
-      if (sku === GENERIC) await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [GENERIC])
-      const variants = await products.listProductVariants({ ...(sku ? { sku } : {}), ...(input.variant_id ? { id: input.variant_id } : {}),
-        ...(input.product_id ? { product_id: input.product_id } : {}) }, { relations: ['product'], take: 2 }, context)
-      if (variants.length > 1) invalid('Select a specific physical variant')
-      let variant = variants[0]
-      const existingVariant = !!variant
-      if (!variant && sku === GENERIC && !input.variant_id && !input.product_id) {
+      const find = () => products.listProductVariants({ ...(sku ? { sku } : {}), ...(input.variant_id ? { id: input.variant_id } : {}),
+        ...(input.product_id ? { product_id: input.product_id } : {}) }, { relations: ['product'], take: 2 })
+      let variants = await find()
+      if (!variants.length && sku === GENERIC && !input.variant_id && !input.product_id) {
         const metadata = { requires_shipping: true, is_billable_digital_good: false, product_classification: 'physical_custom_jewelry' }
-        const product = await products.createProducts({ title: 'Custom jewelry', handle: 'd4u-custom-jewelry-generic',
-          status: 'draft', is_giftcard: false, metadata, options: [{ title: 'Type', values: ['Custom'] }],
-          variants: [{ title: 'Custom jewelry', sku, manage_inventory: false, options: { Type: 'Custom' }, metadata }] }, context)
-        ;[variant] = await products.listProductVariants({ product_id: product.id, sku }, { relations: ['product'] }, context)
+        try {
+          await products.createProducts({ title: 'Custom jewelry', handle: 'd4u-custom-jewelry-generic',
+            status: 'published', is_giftcard: false, metadata, options: [{ title: 'Type', values: ['Custom'] }],
+            variants: [{ title: 'Custom jewelry', sku, manage_inventory: false, options: { Type: 'Custom' }, metadata }] })
+        } catch (error) {
+          // Another request can win the catalog's unique handle/SKU. Only accept a visible winner.
+          variants = await find()
+          if (!variants.length) throw error
+        }
+        if (!variants.length) variants = await find()
       }
-      if (!variant || (input.product_id && variant.product_id !== input.product_id)) invalid('Physical variant not found')
+      if (variants.length > 1) invalid('Select a specific physical variant')
+      const variant = variants[0]
+      if (!variant || variant.deleted_at || variant.product?.deleted_at || variant.product?.status !== 'published') invalid('Refresh the SKU and select a published physical variant')
       const product = variant.product
-      const facts = [variant.metadata, product?.metadata]
-      let shippable = variant.requires_shipping === true || facts.some(m => m?.requires_shipping === true)
-      if (existingVariant) {
-        const linked = await scope.resolve('query').graph({ entity: 'variant', filters: { id: variant.id },
-          fields: ['id', 'inventory_items.inventory.requires_shipping', 'product.shipping_profile.id'] })
-        const item = linked.data[0]
-        const inventory = item?.inventory_items ?? []
-        shippable = inventory.length > 0 ? inventory.every(link => link?.inventory?.requires_shipping === true) : shippable || !!item?.product?.shipping_profile?.id
-      }
-      // Catalog metadata explicitly identifies eligible jewelry. Conflicting digital or non-shipping flags veto billing.
+      const facts = [variant.metadata, product.metadata]
+      if (facts.some(m => m?.product_classification != null && !PRODUCT_CLASSIFICATIONS.some(c => c === m.product_classification)))
+        invalid('Refresh the SKU and select a physical jewelry variant')
+      const { data } = await scope.resolve('query').graph({ entity: 'variant', filters: { id: variant.id },
+        fields: ['id', 'inventory_items.inventory.requires_shipping', 'product.shipping_profile.id'] })
+      const item = data[0]
+      if (!item) invalid('Refresh the SKU and select a current physical variant')
+      const inventory = item.inventory_items ?? []
+      const shippable = inventory.length ? inventory.every(link => link?.inventory?.requires_shipping === true)
+        : variant.requires_shipping === true || facts.some(m => m?.requires_shipping === true) || !!item.product?.shipping_profile?.id
       return assertPhysicalJewelryAnchor({ physical_product_id: variant.product_id, physical_variant_id: variant.id,
-        physical_sku: variant.sku, product_classification: variant.metadata?.product_classification ?? product?.metadata?.product_classification,
+        physical_sku: variant.sku, product_classification: variant.metadata?.product_classification ?? product.metadata?.product_classification,
         requires_shipping: variant.requires_shipping !== false && !facts.some(m => m?.requires_shipping === false) && shippable,
-        is_billable_digital_good: product?.is_giftcard === true || facts.some(m => m?.is_billable_digital_good === true),
+        is_billable_digital_good: product.is_giftcard === true || facts.some(m => m?.is_billable_digital_good === true),
         is_generic_fallback: variant.sku === GENERIC })
     },
     async resolveOrEnsureCustomer(input) {
-      const context = nativeContext(customers, owner)
       if (input.customer_id !== undefined) assertNonEmptyString(input.customer_id, 'customer_id')
       if (input.customer_email !== undefined && !isSimpleEmail(input.customer_email)) invalid('Invalid customer email')
       const email = input.customer_email?.trim().toLowerCase()
-      if (!input.customer_id && !isSimpleEmail(email)) invalid('A valid customer email is required')
-      if (email) await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['custom-customer:' + email])
-      const matches = await customers.listCustomers(input.customer_id ? { id: input.customer_id } : { email }, { take: 2 }, context)
-      if (matches.length > 1) invalid('Select a customer ID for this email')
-      if (input.customer_id && (!matches[0] || (email && matches[0].email.toLowerCase() !== email))) invalid('Customer identity mismatch')
-      const customer = matches[0] ?? await customers.createCustomers({ email: email! }, context)
+      if (!input.customer_id && !email) invalid('A valid customer email is required')
+      const find = async () => {
+        const matches = await customers.listCustomers(input.customer_id ? { id: input.customer_id } : { email }, { take: 2 })
+        if (matches.length > 1) invalid('Select a customer ID for this email')
+        return matches[0]
+      }
+      let customer = await find()
+      if (input.customer_id && (!customer || (email && customer.email.toLowerCase() !== email))) invalid('Customer identity mismatch')
+      if (!customer) {
+        try {
+          customer = await customers.createCustomers({ email: email! })
+        } catch (error) {
+          customer = await find()
+          if (!customer) throw error
+        }
+      }
       return { id: customer.id, email: customer.email }
     },
-    async promoteDraftToMedusaOrder(order) {
-      if (order.medusa_order_id) return order.medusa_order_id
-      // The caller holds the custom order lock. Read-only module links resolve these stored FKs at query time.
-      const context = { transactionManager: owner, preventReleaseEvents: true }
-      const filters = { customer_id: order.customer_id, metadata: { custom_order_id: order.id } }
-      const [existing] = await orders.listOrders(filters, { select: ['id'], take: 1 }, context)
-      if (existing) return existing.id
-      const native = await orders.createOrders({ customer_id: order.customer_id, email: order.customer_email,
-        currency_code: order.currency_code, no_notification: true, metadata: { custom_order_id: order.id },
-        items: [{ title: order.title, product_id: order.product_id, variant_id: order.variant_id, variant_sku: order.sku,
-          quantity: 1, requires_shipping: true, unit_price: formatCentsToMajorString(order.product_total_cents) }],
-        shipping_methods: [{ name: 'Custom jewelry shipping', amount: formatCentsToMajorString(order.shipping_fee_cents) }] },
-        context)
-      return native.id
+    async cancelMedusaOrder(id) {
+      // Ledger cancellation is already committed. Serialize simultaneous delivery/retry of the native cancellation.
+      await pgTransaction(pool, 'BEGIN', async db => {
+        const { rows } = await db.query("SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 AND status='cancelled' AND deleted_at IS NULL ORDER BY id FOR UPDATE", [id])
+        if (!rows.length) conflict('Native cancellation requires a cancelled custom order')
+        const native = await orders.retrieveOrder(id, { select: ['id', 'metadata', 'status'] })
+        await tagNativeOrder(orders, native, rows[0].id)
+        if (native.status !== 'canceled') await orders.cancel(id)
+      })
     },
   }
 }
+
+export async function currentPhysicalAnchor(acl: MedusaCustomizationAcl, order: CustomOrder) {
+  try {
+    return await acl.resolvePhysicalAnchorSku({ product_id: order.product_id, variant_id: order.variant_id, sku: order.sku })
+  } catch (error) {
+    if (error instanceof ContractValidationError || (error instanceof CustomizationError && error.httpStatus === 422))
+      throw new CustomizationError(422, 'PHYSICAL_ANCHOR_UNAVAILABLE', 'Refresh the SKU and select a published, shippable physical jewelry variant')
+    throw error
+  }
+}
+
+async function findNativeOrder(orders: IOrderModuleService, order: CustomOrder) {
+  const filters = { customer_id: order.customer_id, metadata: { custom_order_id: order.id } }
+  const matches = await orders.listOrders(filters, { select: ['id', 'metadata', 'status'], take: 2 })
+  if (matches.some(native => native.metadata?.custom_order_id !== order.id))
+    throw new Error('Order module returned an order outside the requested metadata filter')
+  if (matches.length > 1) conflict('Multiple native orders are linked to this custom order')
+  return matches[0]
+}
+
+async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IOrderModuleService, order: CustomOrder, creating: Map<string, string | null>) {
+  await currentPhysicalAnchor(acl, order)
+  const existing = order.medusa_order_id ? await orders.retrieveOrder(order.medusa_order_id, { select: ['id', 'metadata', 'status'] })
+    : await findNativeOrder(orders, order)
+  if (existing) {
+    if (existing.status === 'canceled') conflict('The linked native order was cancelled')
+    await tagNativeOrder(orders, existing, order.id)
+    return existing.id
+  }
+  // The ledger row is locked. Track the attempt before the public service can commit.
+  creating.set(order.id, null)
+  const native = await orders.createOrders({ customer_id: order.customer_id, email: order.customer_email,
+    currency_code: order.currency_code, no_notification: true, metadata: orderMetadata(order.id),
+    items: [{ title: order.title, product_id: order.product_id, variant_id: order.variant_id, variant_sku: order.sku,
+      quantity: 1, requires_shipping: true, unit_price: formatCentsToMajorString(order.product_total_cents) }],
+    shipping_methods: [{ name: 'Custom jewelry shipping', amount: formatCentsToMajorString(order.shipping_fee_cents) }] })
+  creating.set(order.id, native.id)
+  return native.id
+}
+
+async function pgTransaction<T>(pool: Pool, begin: string, run: (db: Connection) => Promise<T>): Promise<T> {
+  const client = await pool.connect()
+  let discard = false
+  try {
+    await client.query(begin)
+    const result = await run(client)
+    const commit = await client.query('COMMIT')
+    if (commit.command !== 'COMMIT') throw new Error('Database rolled back the transaction')
+    return result
+  } catch (error) {
+    try { await client.query('ROLLBACK') } catch { discard = true }
+    throw error
+  } finally {
+    client.release(discard)
+  }
+}
+
 export function customizationRuntime(scope: MedusaContainer): CustomizationRuntime {
   const injected = scope.resolve<CustomizationRuntime>('customizationRuntime', { allowUnregistered: true })
   if (injected) return injected
-  const orders = scope.resolve<ScopedService<IOrderModuleService>>(Modules.ORDER)
-  return { reader: database(process.env.DATABASE_URL!), gateway: scope.resolve('customPaymentGateway', { allowUnregistered: true }),
+  const pool = database(process.env.DATABASE_URL!)
+  const orders = scope.resolve<IOrderModuleService>(Modules.ORDER)
+  const acl = medusaAcl(scope, orders, pool)
+  const eventSink = scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true })
+  return {
+    reader: { query: pool.query.bind(pool), snapshot: run => pgTransaction(pool, 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', run) },
+    acl, gateway: scope.resolve('customPaymentGateway', { allowUnregistered: true }),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,
-    transaction: run => orders.__container__.manager.fork().transactional(async manager => {
-      const trx = manager.getTransactionContext()!
-      // Knex owns this client until its transaction finishes. Never release it independently.
-      const client: Connection = await trx.client.acquireConnection()
-      return run({ query: client.query.bind(client), acl: medusaAcl(scope, manager, client),
-        eventSink: scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true }) })
-    }),
+    async transaction(run) {
+      const creating = new Map<string, string | null>()
+      try {
+        return await pgTransaction(pool, 'BEGIN', db => run({ query: db.query.bind(db), eventSink,
+          promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, creating) }))
+      } catch (error) {
+        if (creating.size) {
+          try {
+            // A retry (or a lost COMMIT acknowledgement) may have bound the native order.
+            // Recheck under the same ordered locks before removing any unbound creations.
+            await pgTransaction(pool, 'BEGIN', async db => {
+              const affected = await ordersById(db, [...creating.keys()], true)
+              const unbound: string[] = []
+              for (const o of affected) {
+                const nativeId = creating.get(o.id) ?? (await findNativeOrder(orders, o))?.id
+                if (nativeId && nativeId !== o.medusa_order_id) unbound.push(nativeId)
+              }
+              if (unbound.length) await orders.softDeleteOrders(unbound)
+            })
+          } catch (compensationError) {
+            throw new AggregateError([error, compensationError], 'Native order compensation failed')
+          }
+        }
+        throw error
+      }
+    },
   }
 }

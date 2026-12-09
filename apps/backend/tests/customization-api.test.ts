@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
 import { sign } from 'jsonwebtoken'
@@ -32,7 +32,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     if (req.headers.cookie) req.session = { auth_context: { actor_type: 'customer', actor_id: 'cus_a' } }
     next()
   })
-  await new ApiLoader({ app, container: scope as any, sourceDir: resolve('src/api') }).load()
+  await new ApiLoader({ app, container: scope as any, sourceDir: [dirname(require.resolve('@medusajs/medusa/api/middlewares')), resolve('src/api')] }).load()
   const server = app.listen(0, '127.0.0.1')
   t.after(() => new Promise<void>((done, reject) => server.close(e => e ? reject(e) : done())))
   await once(server, 'listening')
@@ -42,11 +42,21 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       ...(cookie ? { cookie: 'fixture=session' } : {}), ...(who ? { authorization: 'Bearer ' + sign({
         actor_type: who.startsWith('cus_') ? 'customer' : 'user', actor_id: who, auth_identity_id: 'identity-' + who }, secret) } : {}) }
     const response = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
+    if (path.startsWith('/store/custom-orders/payment-cards/')) {
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
+    }
     const data = await response.json() as Row
     assert.equal(response.status, status, method + ' ' + path + ' ' + JSON.stringify(data))
     return data
   }
   const admin = '/admin/custom-orders', store = '/store/custom-orders'
+  for (const path of ['/store/orders', '/store/orders/test-order', '/store/customers/me']) {
+    for (const fields of ['*d4u_custom_order', '*custom_orders', 'customer.custom_order.spec_json']) {
+      assert.deepEqual(await request(path + '?fields=' + fields, 400, 'cus_a'),
+        { code: 'INVALID_FIELDS', message: 'Unsupported Store fields' })
+    }
+  }
   await request(admin,401)
   await request(admin,403,'viewer')
   const policies = await request(admin + '/policies',200,'employee')
@@ -70,7 +80,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   rt.gateway = undefined
   await request(s + '/payments',503,'cus_a',{amount_cents:100,idempotency_key:'no-capture',payment_provider:'paypal_ppcp'})
   rt.gateway = gateway
-  const paid = await request(s + '/payments',200,'cus_a',{amount_cents:40000,idempotency_key:'first',payment_provider:'paypal_ppcp'})
+  const paid = await request(s + '/payments',200,'cus_a',{amount_cents:40000,idempotency_key:'first',payment_provider:'paypal_ppcp',receipt_reference:'capture-1'})
   assert.equal(paid.order.paid_total_cents,40000)
   assert.equal(paid.events,undefined)
   const stage = (target: number, who = 'employee', extra: Row = {}) =>
@@ -84,11 +94,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(a + '/advance-stage',403,'manager',{target_stage:4,override_reason:'Final release',approval_ref:'private-approval',...forged})
   await stage(4,'admin',{override_reason:'Final release',approval_ref:'private-approval'})
   await request(a + '/quote-revisions',200,'employee',{ new_product_total_cents:160000, revision_reason:'New stone' })
-  await request(a + '/payments',200,'employee',{ amount_cents:100,idempotency_key:'manual',actor:forged })
+  await request(a + '/payments',403,'employee',{ amount_cents:100,idempotency_key:'manual',note:'Cash',actor:forged })
+  await request(a + '/payments',200,'admin',{ amount_cents:100,idempotency_key:'manual',note:'Cash' })
   const detail = await request(a,200,'employee')
   assert.equal(detail.stage_overrides[1].actor_staff_id,'admin')
   assert.equal(detail.quote_revisions.length,1)
-  assert.equal(detail.payments[1].actor_id,'employee')
+  assert.equal(detail.payments[1].actor_id,'admin')
   const safe = await request(s,200,'cus_a')
   assert.equal(safe.artifacts.length,3)
   assert.doesNotMatch(JSON.stringify(safe), /private-|staff_id|stage_overrides|spec_json|metadata_json|customer_email|approval_ref/)
@@ -100,17 +111,36 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const card = await newCard()
   assert.equal((await request(admin + '/payment-cards/' + card.id,200,'employee')).card_no,card.card_no)
   await request(admin + '/payment-cards/' + card.id + '/cancel',200,'employee',{})
-  await request(store + '/payment-cards/' + card.access_token + '/pay',409,undefined,{idempotency_key:'closed'})
+  const closed = await request(store + '/payment-cards/' + card.access_token + '/pay',409,undefined,
+    {idempotency_key:'closed',payment_provider:'paypal_ppcp',receipt_reference:'closed'})
+  assert.deepEqual(closed.conflicts, [{ reason: 'CARD_NOT_PAYABLE' }])
+  const expired = await newCard()
+  await pg.query("UPDATE d4u_custom_payment_card SET expires_at=now()-interval '1 second' WHERE id=$1", [expired.id])
+  const expiredPath = store + '/payment-cards/' + expired.access_token
+  assert.equal((await request(expiredPath,200)).effective_status, 'expired')
+  const expiredResponse = await request(expiredPath + '/pay',409,undefined,
+    {idempotency_key:'expiry',payment_provider:'paypal_ppcp',receipt_reference:'expired-receipt'})
+  assert.deepEqual(expiredResponse.conflicts, [{ reason: 'CARD_EXPIRED' }])
+  const stale = await newCard()
   const open = await newCard()
   const tokenPath = store + '/payment-cards/' + open.access_token
   await request(store + '/payment-cards/missing',404)
   const preview = await request(tokenPath,200)
   assert.doesNotMatch(JSON.stringify(preview), /customer_email|actor|access_token|staff_id/)
   await request(tokenPath + '/pay',400,undefined,{approved_refund_cents:10})
-  const settle = await request(tokenPath + '/pay',200,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp'})
+  const settle = await request(tokenPath + '/pay',200,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp',receipt_reference:'card-capture-1'})
   assert.equal(settle.receipts[0].order.paid_total_cents,40600)
   assert.doesNotMatch(JSON.stringify(settle),/events|private-|staff_id|customer_email/)
+  const staleResponse = await request(store + '/payment-cards/' + stale.access_token + '/pay',409,undefined,
+    {idempotency_key:'stale',payment_provider:'paypal_ppcp',receipt_reference:'stale-receipt'})
+  assert.deepEqual(staleResponse.conflicts, [{ custom_order_id: draft.id, reason: 'REMAINING_BALANCE_CHANGED' }])
+  const missingKey = await request(tokenPath + '/pay',400,undefined,{payment_provider:'paypal_ppcp',receipt_reference:'missing-key'})
+  assert.equal(missingKey.code, 'IDEMPOTENCY_KEY_REQUIRED')
+  const settledView = await request(tokenPath,200)
+  assert.deepEqual(settledView, settle.card)
+  assert.equal(settledView.settled_items[0].allocated_amount_cents,500)
+  assert.doesNotMatch(JSON.stringify(settledView), /fingerprint|receipt_reference|staff_id/)
   await request(a + '/cancel',403,'employee',{reason:'Cancellation',approved_refund_cents:1,...forged})
   await request(a + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})
-  await request(a + '/payments',409,'employee',{amount_cents:100,idempotency_key:'cancelled'})
+  await request(a + '/payments',409,'admin',{amount_cents:100,idempotency_key:'cancelled',note:'Cash'})
 })

@@ -1,4 +1,4 @@
-import { assertPhysicalJewelryAnchor, type CustomOrderStatus, type FulfillmentStageNo } from '../../shared/contracts'
+import type { CustomOrderStatus, FulfillmentStageNo } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
 import { CustomizationError, getOrder, owned, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
 
@@ -7,14 +7,9 @@ export function domainStatus(o: CustomOrder): CustomOrderStatus {
   if (!o.stage_started) return 'paid_pending_onboarding'
   return (['in_concept_design', 'in_3d_design', 'in_production', 'ready_to_ship'] as const)[o.current_stage - 1]
 }
-export function physicalAnchor(o: CustomOrder) {
-  return assertPhysicalJewelryAnchor({ physical_product_id: o.product_id, physical_variant_id: o.variant_id,
-    physical_sku: o.sku, requires_shipping: o.requires_shipping, is_billable_digital_good: o.is_billable_digital_good,
-    product_classification: o.product_classification })
-}
 export async function progressInput(db: Connection, o: CustomOrder): Promise<OrderProgressInput> {
   const approved = await db.query('SELECT DISTINCT stage FROM d4u_custom_artifact WHERE custom_order_id=$1 AND customer_confirmed_at IS NOT NULL AND deleted_at IS NULL', [o.id])
-  const overrides = await db.query<{target_stage_no: FulfillmentStageNo}>('SELECT target_stage AS target_stage_no FROM d4u_custom_stage_override WHERE custom_order_id=$1 AND target_stage IS NOT NULL', [o.id])
+  const overrides = await db.query<{target_stage_no: FulfillmentStageNo}>('SELECT target_stage AS target_stage_no FROM d4u_custom_stage_override WHERE custom_order_id=$1 AND target_stage IS NOT NULL AND deleted_at IS NULL', [o.id])
   return { custom_order_id: o.id, product_total_cents: o.product_total_cents, shipping_fee_cents: o.shipping_fee_cents,
     policy: o.threshold_policy_snapshot_json, custom_stage_thresholds_cents: o.custom_stage_thresholds_json ?? undefined,
     current_unlocked_stage: o.stage_started ? o.current_stage : 0, approved_artifact_stages: approved.rows.map(a => a.stage),
@@ -31,12 +26,35 @@ export function publicOrder(o: CustomOrder) {
   return { id, order_no, bundle_group_no, title, status, current_stage, stage_started, sku, currency_code,
     product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version }
 }
+// V1 cards stored the captured amounts in their per-order payment events. Their execution-time Ocean policy was not recorded.
+function settledCard(c: PaymentCard) {
+  const receipt = c.receipt_json
+  if (!receipt || c.status !== 'paid') return {}
+  const saved = receipt.card
+  if (Array.isArray(saved?.settled_items)) {
+    return { settled_total_cents: saved.settled_total_cents,
+      settled_items: saved.settled_items.map(({ custom_order_id, custom_order_no, allocated_amount_cents }) =>
+        ({ custom_order_id, custom_order_no, allocated_amount_cents })),
+      deselected_order_ids: saved.deselected_order_ids, executed_at: saved.executed_at, settled_ocean_over_limit: saved.settled_ocean_over_limit }
+  }
+  const items = (receipt.receipts ?? []).map(r => {
+    const capture = r.events?.find(e => e.event_type === 'custom_order.payment_recorded')
+    return { custom_order_id: r.order.id, custom_order_no: r.order.order_no, allocated_amount_cents: capture?.payload.amount_cents }
+  })
+  const selected = new Set(items.map(i => i.custom_order_id))
+  return { settled_total_cents: receipt.total_charged_cents, settled_items: items,
+    deselected_order_ids: c.items_json.map(i => i.custom_order_id).filter(id => !selected.has(id)),
+    executed_at: c.paid_at, settled_ocean_over_limit: null }
+}
 export function publicCard(c: PaymentCard) {
-  return { card_no: c.card_no, status: c.status, currency_code: c.currency_code, total_amount_cents: c.total_amount_cents,
-    expires_at: c.expires_at, ocean_over_limit: c.ocean_over_limit, items: c.items_json.map(i => ({
+  const expiresAt = c.expires_at ? new Date(c.expires_at).toISOString() : null
+  const effective = (c.status === 'open' || c.status === 'processing') && expiresAt && Date.parse(expiresAt) <= Date.now() ? 'expired' : c.status
+  return { card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
+    total_amount_cents: c.total_amount_cents, suggested_total_cents: c.total_amount_cents, expires_at: expiresAt,
+    ocean_over_limit: c.ocean_over_limit, items: c.items_json.map(i => ({
       custom_order_no: i.custom_order_no, custom_order_id: i.custom_order_id, amount_cents: i.suggested_amount_cents,
-      allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
-    })) }
+      suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
+    })), ...settledCard(c) }
 }
 export async function orderDetail(db: Connection, id: string, actor: Actor) {
   const o = await getOrder(db, id)

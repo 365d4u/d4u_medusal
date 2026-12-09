@@ -24,6 +24,18 @@ test('HTTP logging redacts Woo query credentials including failed requests and r
   assert.equal(morgan.referrer(req).includes('PRIVATE'),false)
 })
 
+test('HTTP request URL and Referer redact custom payment card tokens on both token routes', () => {
+  registerWooLogRedaction()
+  const morgan = require('morgan')
+  for (const suffix of ['', '/pay']) {
+    const path = '/store/custom-orders/payment-cards/secret-test-token' + suffix
+    const safe = path.replace('secret-test-token', '[REDACTED]')
+    const req = { originalUrl: path, headers: { referer: 'https://example.invalid' + path } }
+    assert.equal(morgan.url(req), safe)
+    assert.equal(morgan.referrer(req), 'https://example.invalid' + safe)
+  }
+})
+
 test('Woo authentication preserves Basic and query credentials and fails closed',()=>{
   assert.doesNotThrow(()=>authenticateWoo({},credentials,env))
   assert.doesNotThrow(()=>authenticateWoo({authorization:'Basic '+Buffer.from('ck_test:cs_test').toString('base64')},{},env))

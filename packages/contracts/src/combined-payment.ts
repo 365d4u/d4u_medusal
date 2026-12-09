@@ -275,7 +275,7 @@ export function assertCreateCombinedPaymentCardRequest(
     created_by_staff_id,
     ...(isNonEmptyString(raw.title) ? { title: raw.title.trim() } : {}),
     ...(isNonEmptyString(raw.note) ? { note: raw.note.trim() } : {}),
-    ...(typeof raw.expires_at === 'string' ? { expires_at: raw.expires_at } : {}),
+    ...(typeof raw.expires_at === 'string' ? { expires_at: raw.expires_at.length === 10 ? raw.expires_at + 'T00:00:00.000Z' : raw.expires_at } : {}),
     items: normalizedItems,
   }
 }

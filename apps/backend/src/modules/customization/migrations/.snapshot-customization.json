@@ -1333,7 +1333,7 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_payment_card_provider_provider_payment_id\" ON \"d4u_custom_payment_card\" (\"provider\", \"provider_payment_id\") WHERE provider_payment_id IS NOT NULL AND deleted_at IS NULL"
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_payment_card_provider_provider_payment_id\" ON \"d4u_custom_payment_card\" (\"provider\", \"provider_payment_id\") WHERE provider_payment_id IS NOT NULL AND (deleted_at IS NULL OR deleted_at IS NOT NULL)"
         },
         {
           "keyName": "d4u_custom_payment_card_pkey",
@@ -1673,7 +1673,7 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_payment_tranche_custom_order_id_idempotency_key\" ON \"d4u_custom_payment_tranche\" (\"custom_order_id\", \"idempotency_key\") WHERE deleted_at IS NULL"
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_payment_tranche_custom_order_id_idempotency_key\" ON \"d4u_custom_payment_tranche\" (\"custom_order_id\", \"idempotency_key\") WHERE (deleted_at IS NULL OR deleted_at IS NOT NULL)"
         },
         {
           "keyName": "idx_custom_payment_tranche_provider_provider_payment_id",
@@ -1682,7 +1682,7 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_payment_tranche_provider_provider_payment_id\" ON \"d4u_custom_payment_tranche\" (\"provider\", \"provider_payment_id\") WHERE payment_card_id IS NULL AND provider_payment_id IS NOT NULL AND deleted_at IS NULL"
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_payment_tranche_provider_provider_payment_id\" ON \"d4u_custom_payment_tranche\" (\"provider\", \"provider_payment_id\") WHERE payment_card_id IS NULL AND provider_payment_id IS NOT NULL AND (deleted_at IS NULL OR deleted_at IS NOT NULL)"
         },
         {
           "keyName": "d4u_custom_payment_tranche_pkey",

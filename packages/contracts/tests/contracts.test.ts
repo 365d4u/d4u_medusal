@@ -496,7 +496,8 @@ describe('Draft, refund and payment card boundaries', () => {
     for (const expires_at of ['', null, '12/08/2027', '2027-02-29T10:00:00Z', '2027-02-31', 'invalid']) {
       assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, expires_at }), { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
     }
-    assert.doesNotThrow(() => assertCreateCombinedPaymentCardRequest({ ...request, expires_at: '2028-02-29T12:34:56.123+08:00' }))
+    assert.equal(assertCreateCombinedPaymentCardRequest({ ...request, expires_at: '2028-02-29T12:34:56.123+08:00' }).expires_at, '2028-02-29T12:34:56.123+08:00')
+    assert.equal(assertCreateCombinedPaymentCardRequest({ ...request, expires_at: '2031-07-02' }).expires_at, '2031-07-02T00:00:00.000Z')
     assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, customer_email: 'someone' }), { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
     assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, items: [{ ...item, expected_order_status: 'unknown' }] }),
       { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })

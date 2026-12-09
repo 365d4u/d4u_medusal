@@ -1,4 +1,5 @@
 import { model } from '@medusajs/framework/utils'
+import { allPaymentRows, singleCaptureRows } from '../index-scopes'
 import CustomOrder from './order'
 import PaymentCard from './payment-card'
 
@@ -20,6 +21,6 @@ export default model.define('d4u_custom_payment_tranche', {
 }).checks([
   { name: 'chk_custom_payment_tranche_amount_cents', expression: "amount_cents > 0" },
 ]).indexes([
-  { name: 'idx_custom_payment_tranche_custom_order_id_idempotency_key', on: ['custom_order_id', 'idempotency_key'], unique: true },
-  { name: 'idx_custom_payment_tranche_provider_provider_payment_id', on: ['provider', 'provider_payment_id'], unique: true, where: 'payment_card_id IS NULL AND provider_payment_id IS NOT NULL' },
+  { name: 'idx_custom_payment_tranche_custom_order_id_idempotency_key', on: ['custom_order_id', 'idempotency_key'], unique: true, where: allPaymentRows },
+  { name: 'idx_custom_payment_tranche_provider_provider_payment_id', on: ['provider', 'provider_payment_id'], unique: true, where: singleCaptureRows + ' AND ' + allPaymentRows },
 ])

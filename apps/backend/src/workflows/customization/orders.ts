@@ -1,7 +1,7 @@
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
 import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
-import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, orderForChange, insert, newId, notFound, staff, update,
+import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, getOrder, orderForChange, insert, newId, notFound, requireFinance, staff, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
@@ -14,6 +14,8 @@ function skuInput(b: Row) {
 }
 export async function createCustomDraft(rt: CustomizationRuntime, { actor, body }: Command) {
   const employee = staff(actor)
+  const anchor = await rt.acl.resolvePhysicalAnchorSku(skuInput(body))
+  const customer = await rt.acl.resolveOrEnsureCustomer({ customer_email: body.customer_email, customer_id: body.customer_id })
   return rt.transaction(async tx => {
     const code = body.threshold_policy_code ?? body.threshold_policy?.policy_id
     const rows = await tx.query(`SELECT * FROM d4u_custom_threshold_policy WHERE active AND deleted_at IS NULL AND
@@ -21,8 +23,6 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
     const template = rows.rows[0] ?? notFound()
     const policy = { ...template.stages_json, policy_id: template.code, name: template.name, mode: template.mode,
       lock_final_shipment_full_payment: template.lock_final_shipment_full_payment }
-    const customer = await tx.acl.resolveOrEnsureCustomer({ customer_email: body.customer_email, customer_id: body.customer_id })
-    const anchor = await tx.acl.resolvePhysicalAnchorSku(skuInput(body))
     const draft = assertCreateCustomOrderDraftRequest({ origin_channel: 'crm_draft', created_by_staff_id: employee.id,
       customer_email: customer.email, customer_id: customer.id, title: body.title ?? 'Custom jewelry',
       currency_code: body.currency_code, estimated_product_total_cents: body.estimated_product_total_cents ?? body.product_total_cents,
@@ -39,13 +39,14 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
 }
 export async function updateCustomOrderSpec(rt: CustomizationRuntime, { id, actor, body }: Command) {
   const employee = staff(actor)
+  const replacement = body.physical_anchor || body.sku || body.product_id || body.variant_id
+  const anchor = replacement ? await rt.acl.resolvePhysicalAnchorSku(skuInput(body)) : undefined
   return rt.transaction(async tx => {
     const order = await orderForChange(tx, id!, body.expected_version)
     assertMutable(order)
-    const replacement = body.physical_anchor || body.sku || body.product_id || body.variant_id
     const spec = assertRefineCustomOrderSpecsRequest({ custom_order_id: order.id, updated_by_staff_id: employee.id,
       specs: body.specs ?? body.spec_json ?? {}, note: body.note,
-      physical_anchor: replacement ? await tx.acl.resolvePhysicalAnchorSku(skuInput(body)) : undefined })
+      physical_anchor: anchor })
     return update(tx, 'order', order.id, { spec_json: { ...order.spec_json, ...spec.specs, ...(spec.note ? { note: spec.note } : {}) },
       bundle_group_no: body.bundle_group_no === undefined ? order.bundle_group_no : body.bundle_group_no,
       ...(spec.physical_anchor ? anchorColumns(spec.physical_anchor) : {}) })
@@ -125,16 +126,23 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
 }
 export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, body }: Command) {
   const employee = staff(actor)
-  return rt.transaction(async tx => {
-    const o = await orderForChange(tx, id!, body.expected_version)
-    assertMutable(o)
-    if (body.approved_refund_cents !== undefined && !['finance','admin'].includes(employee.role)) forbidden()
+  const result = await rt.transaction(async tx => {
+    const o = await getOrder(tx, id!, true)
+    const readyToShip = o.stage_started && o.current_stage >= 4
+    if (readyToShip || body.approved_refund_cents !== undefined) requireFinance(employee)
     const cancellation = assertCancelCustomOrderRequest({ actor_id: employee.id, cancelled_by_actor: 'staff', custom_order_id: o.id,
       cancellation_reason: body.cancellation_reason ?? body.reason, approved_refund_cents: body.approved_refund_cents,
       refund_approved_by_staff_id: employee.id, refund_decision_note: body.refund_decision_note })
+    // A previous native cancellation may need retrying after the ledger committed the requested version.
+    if (o.status === 'cancelled' && o.medusa_order_id) return o
+    assertMutable(o)
+    if (body.expected_version !== undefined && o.version !== body.expected_version) conflict('Order version changed')
     const p = await progress(tx, o)
     const refund = calculateCancellationRefund({ ...cancellation, highest_started_stage_no: p.current_unlocked_stage,
       thresholds: p.thresholds, total_paid_cents: p.total_paid_cents })
+    if (readyToShip) await insert(tx, 'stage_override', { id: newId('ovr'), custom_order_id: o.id,
+      target_stage: null, override_type: 'ready_to_ship_cancellation', reason: cancellation.cancellation_reason,
+      approval_ref: body.approval_ref ?? null, actor_staff_id: employee.id, actor_role: employee.role, snapshot_json: refund })
     if (refund.is_finance_override) await insert(tx, 'stage_override', { id: newId('ovr'), custom_order_id: o.id,
       target_stage: null, override_type: 'finance_refund', reason: refund.refund_decision_note,
       approval_ref: body.approval_ref ?? null, actor_staff_id: employee.id, actor_role: employee.role, snapshot_json: refund })
@@ -144,4 +152,6 @@ export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, b
       ...refund, cancelled_by_actor: 'staff', actor_id: employee.id, cancellation_reason: cancellation.cancellation_reason })])
     return cancelled
   })
+  if (result.medusa_order_id) await rt.acl.cancelMedusaOrder(result.medusa_order_id)
+  return result
 }

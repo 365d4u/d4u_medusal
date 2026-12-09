@@ -1,4 +1,5 @@
 import { POLICY_A_CUMULATIVE, POLICY_B_DEFAULT } from '../../shared/contracts'
+import { migrateUniqueIndexes } from './schema-indexes-v2'
 
 // The migration and the embedded PostgreSQL fixture execute identical statements.
 export const schemaV1 = [
@@ -200,5 +201,5 @@ export const schemaV1 = [
 ]
 
 export async function initializeCustomizationSchema(db: { exec(sql: string): Promise<unknown> }) {
-  await db.exec(['BEGIN', ...schemaV1, 'COMMIT'].join(';\n'))
+  await db.exec(['BEGIN', ...schemaV1, ...migrateUniqueIndexes('up'), 'COMMIT'].join(';\n'))
 }

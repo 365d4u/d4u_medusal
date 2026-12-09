@@ -1,0 +1,166 @@
+// Run with "medusa exec ./integration-tests/customization-postgres.ts" on a migrated test database.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { Client } from 'pg'
+import { Modules } from '@medusajs/framework/utils'
+import type { ExecArgs, IOrderModuleService, IProductModuleService } from '@medusajs/framework/types'
+import { customizationRuntime } from '../src/adapters/medusa-customization-acl'
+import { cancelCustomOrder, createCustomDraft } from '../src/workflows/customization/orders'
+import { recordCustomPayment } from '../src/workflows/customization/payments'
+import { createCombinedPaymentCard, settleCombinedPaymentCard } from '../src/workflows/customization/cards'
+import { type Actor, type CustomizationRuntime } from '../src/modules/customization/store'
+import snapshot from '../src/modules/customization/migrations/.snapshot-customization.json'
+
+async function compareIndexes(sql: Client) {
+  await sql.query('BEGIN')
+  try {
+    await sql.query('SET LOCAL search_path TO pg_temp')
+    for (const table of snapshot.tables) {
+      await sql.query(`CREATE TEMP TABLE "${table.name}" (LIKE public."${table.name}")`)
+      for (const index of table.indexes) {
+        if ('expression' in index && index.expression) await sql.query(index.expression)
+        else {
+          assert.ok(index.primary)
+          await sql.query(`ALTER TABLE "${table.name}" ADD PRIMARY KEY ("${index.columnNames.join('","')}")`)
+        }
+      }
+    }
+    const indexes = async (temporary: boolean) => (await sql.query(`SELECT idx.relname, i.indisprimary, i.indisunique,
+      pg_get_expr(i.indpred, i.indrelid) AS predicate,
+      ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) k ORDER BY k) AS keys
+      FROM pg_index i JOIN pg_class tbl ON tbl.oid=i.indrelid JOIN pg_class idx ON idx.oid=i.indexrelid
+      WHERE tbl.relnamespace=${temporary ? 'pg_my_temp_schema()' : "'public'::regnamespace"} AND tbl.relname=ANY($1)
+      ORDER BY idx.relname`, [snapshot.tables.map(t => t.name)])).rows
+    const actual = await indexes(false)
+    assert.deepEqual(actual, await indexes(true))
+    console.log('Catalog indexes match the model snapshot, including predicates and indexed columns:', actual.length)
+  } finally {
+    await sql.query('ROLLBACK')
+  }
+}
+
+export default async function verifyCustomization({ container }: ExecArgs) {
+  const rt = customizationRuntime(container)
+  const sql = new Client({ connectionString: process.env.DATABASE_URL })
+  await sql.connect()
+  try {
+    await compareIndexes(sql)
+    const email = `phase2a-${randomUUID()}@example.test`
+    const actor: Actor = { type: 'staff', id: 'phase2a-finance', role: 'finance', is_superadmin: false }
+    const draft = (sku?: string) => createCustomDraft(rt, { actor, body: { customer_email: email, product_total_cents: 150000, ...(sku && { sku }) } })
+    const pay = (id: string, key: string, reference?: string) => recordCustomPayment(rt, { id, actor,
+      body: { idempotency_key: key, amount_cents: 100, note: 'Test register', provider_transaction_id: reference } })
+    const anchors = await Promise.all(Array.from({ length: 3 }, () => rt.acl.resolvePhysicalAnchorSku({})))
+    assert.equal(new Set(anchors.map(anchor => anchor.physical_variant_id)).size, 1)
+    const drafts = [await draft(), await draft(), await draft()]
+    const customers = (await sql.query('SELECT id FROM customer WHERE email=$1', [email])).rows
+    assert.equal(customers.length, 1)
+    assert.deepEqual([...new Set(drafts.map(o => o.customer_id))], [customers[0].id])
+    const saved = (await sql.query('SELECT DISTINCT customer_id, variant_id FROM d4u_custom_order WHERE customer_email=$1', [email])).rows
+    assert.deepEqual(saved, [{ customer_id: customers[0].id, variant_id: drafts[0].variant_id }])
+    const variants = await sql.query('SELECT id FROM product_variant WHERE sku=$1 AND deleted_at IS NULL', [drafts[0].sku])
+    assert.deepEqual(variants.rows, [{ id: drafts[0].variant_id }])
+    console.log('Sequential drafts:', drafts.length, 'native customers:', customers.length, 'distinct persisted customer/variant pairs:', saved.length)
+    const concurrentEmail = 'race-' + email
+    const customersInRace = await Promise.all(Array.from({ length: 3 }, () => rt.acl.resolveOrEnsureCustomer({ customer_email: concurrentEmail })))
+    assert.equal(new Set(customersInRace.map(c => c.id)).size, 1)
+    assert.equal((await sql.query('SELECT id FROM customer WHERE email=$1', [concurrentEmail])).rowCount, 1)
+    console.log('Concurrent first resolution of the same email returned one persisted customer.')
+
+    const a = drafts[0], b = drafts[1], c = drafts[2]
+    const card = await createCombinedPaymentCard(rt, { actor, body: { expires_at: '2031-07-02',
+      items: [a, b].map(o => ({ custom_order_id: o.id, amount_cents: 250 })) } })
+    assert.equal(new Date(card.expires_at!).toISOString(), '2031-07-02T00:00:00.000Z')
+    const timezone = (await sql.query('SHOW TimeZone')).rows[0].TimeZone
+    console.log('PG session timezone:', timezone, 'card expiry:', new Date(card.expires_at!).toISOString())
+    const settle = (runtime: CustomizationRuntime) => settleCombinedPaymentCard(runtime, { actor, id: card.id, body: { idempotency_key: 'bundle', note: 'Test register' } })
+    let posted = 0
+    const failing: CustomizationRuntime = { ...rt, transaction: run => rt.transaction(tx => run({ ...tx, eventSink: { async append() {
+      if (++posted === 2) throw new Error('last allocation failed')
+    } } })) }
+    await assert.rejects(settle(failing), /last allocation failed/)
+    assert.equal(posted, 2)
+    const readNative = () => sql.query(`SELECT id, metadata, status, deleted_at FROM "order" WHERE metadata->>'custom_order_id'=ANY($1)`, [[a.id, b.id]])
+    const rolledBack = (await readNative()).rows
+    assert.equal(rolledBack.length, 2)
+    assert.equal(rolledBack.filter(o => !o.deleted_at).length, 0)
+    assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=$1', [card.id])).rowCount, 0)
+    assert.equal((await sql.query("SELECT id FROM d4u_custom_order WHERE id=ANY($1) AND status='draft' AND medusa_order_id IS NULL AND paid_total_cents=0", [[a.id, b.id]])).rowCount, 2)
+    assert.equal((await sql.query("SELECT id FROM d4u_custom_payment_card WHERE id=$1 AND status='open' AND receipt_json IS NULL", [card.id])).rowCount, 1)
+    console.log('Last-allocation rollback: 2 draft orders, 0 tranches, 1 open card, 2 compensated native creations, 0 live native orphans.')
+
+    await settle(rt)
+    await settle(rt)
+    const native = (await readNative()).rows.filter(o => !o.deleted_at)
+    assert.equal(native.length, 2)
+    for (const order of native) {
+      assert.equal(order.metadata.d4u_ledger_authority, 'customization_module')
+      assert.equal(order.metadata.order_kind, 'custom_bespoke')
+    }
+    const nativeA = native.find(n => n.metadata.custom_order_id === a.id)!
+    await rt.transaction(async tx => {
+      await tx.query('SELECT id FROM d4u_custom_order WHERE id=$1 FOR UPDATE', [a.id])
+      assert.equal(await tx.promoteDraftToMedusaOrder(a), nativeA.id)
+    })
+    const nativeOrders = container.resolve<IOrderModuleService>(Modules.ORDER)
+    const query = container.resolve('query')
+    const linked = await query.graph({ entity: 'order', fields: ['id', 'custom_order.id'], filters: { id: nativeA.id } })
+    assert.equal(linked.data[0].custom_order?.id, a.id)
+    const version = (await sql.query('SELECT version FROM d4u_custom_order WHERE id=$1', [a.id])).rows[0].version
+    const cancel = (runtime: CustomizationRuntime) => cancelCustomOrder(runtime, { actor, id: a.id,
+      body: { reason: 'Test cancellation', expected_version: version } })
+    const unavailable = { ...rt, acl: { ...rt.acl, async cancelMedusaOrder() { throw new Error('native service unavailable') } } }
+    await assert.rejects(cancel(unavailable), /native service unavailable/)
+    assert.equal((await sql.query('SELECT status FROM d4u_custom_order WHERE id=$1', [a.id])).rows[0].status, 'cancelled')
+    await Promise.all([cancel(rt), cancel(rt)])
+    assert.equal((await nativeOrders.retrieveOrder(nativeA.id)).status, 'canceled')
+    console.log('Retry bound exactly 2 native orders; stored metadata, native idempotency lookup, admin graph and concurrent cancellation retries after a native failure passed.')
+
+    await rt.reader.snapshot(async db => {
+      const settings = (await db.query("SELECT current_setting('transaction_read_only') AS ro, current_setting('transaction_isolation') AS isolation")).rows[0]
+      assert.deepEqual(settings, { ro: 'on', isolation: 'repeatable read' })
+      const balance = async () => (await db.query('SELECT paid_total_cents FROM d4u_custom_order WHERE id=$1', [c.id])).rows[0].paid_total_cents
+      assert.equal(await balance(), 0)
+      await pay(c.id, 'snapshot-payment')
+      assert.equal(await balance(), 0)
+      assert.equal((await db.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [c.id])).rows.length, 0)
+    })
+    assert.equal((await sql.query('SELECT paid_total_cents FROM d4u_custom_order WHERE id=$1', [c.id])).rows[0].paid_total_cents, 100)
+    console.log('Read-only repeatable-read snapshot stayed consistent across a concurrent committed payment.')
+
+    const secondCard = await createCombinedPaymentCard(rt, { actor, body: { items: [{ custom_order_id: b.id, amount_cents: 10 }] } })
+    const reference = randomUUID()
+    const race = await Promise.allSettled([pay(c.id, 'single-claim', reference), settleCombinedPaymentCard(rt, { actor, id: secondCard.id,
+      body: { idempotency_key: 'card-claim', provider_transaction_id: reference } })])
+    assert.equal(race.filter(r => r.status === 'fulfilled').length, 1)
+    assert.equal(race.find(r => r.status === 'rejected')?.reason.httpStatus, 409)
+    console.log('Simultaneous card and single-entry receipt claims: one success and one HTTP 409.')
+
+    const products = container.resolve<IProductModuleService>(Modules.PRODUCT)
+    const sku = 'TEST-' + randomUUID()
+    const metadata = { requires_shipping: true, product_classification: 'physical_custom_jewelry' }
+    const product = await products.createProducts({ title: sku, status: 'published', metadata,
+      options: [{ title: 'Type', values: ['Ring'] }], variants: [{ title: 'Ring', sku, manage_inventory: false, options: { Type: 'Ring' } }] })
+    const physical = await draft(sku)
+    const physicalCard = await createCombinedPaymentCard(rt, { actor, body: { items: [{ custom_order_id: physical.id, amount_cents: 20 }] } })
+    await products.updateProducts(product.id, { status: 'draft' })
+    const invalid = { httpStatus: 422, code: 'PHYSICAL_ANCHOR_UNAVAILABLE' }
+    await assert.rejects(pay(physical.id, 'delisted'), invalid)
+    await products.updateProducts(product.id, { status: 'published', metadata: { ...metadata, requires_shipping: false } })
+    await assert.rejects(settleCombinedPaymentCard(rt, { actor, id: physicalCard.id, body: { idempotency_key: 'non-shipping', note: 'Test register' } }), invalid)
+    await products.updateProducts(product.id, { metadata })
+    const duringVerification = { ...rt, gateway: { async verifyCapture() {
+      await products.updateProducts(product.id, { status: 'draft' })
+      return { provider_payment_id: 'test-' + sku }
+    } } }
+    await assert.rejects(recordCustomPayment(duringVerification, { actor: { type: 'customer', id: physical.customer_id }, id: physical.id,
+      body: { amount_cents: 50, idempotency_key: 'catalog-changed', payment_provider: 'paypal_ppcp', receipt_reference: 'synthetic-proof' } }), invalid)
+    await products.updateProducts(product.id, { status: 'published' })
+    await products.softDeleteProducts([product.id])
+    await assert.rejects(createCombinedPaymentCard(rt, { actor, body: { items: [{ custom_order_id: physical.id, amount_cents: 20 }] } }), invalid)
+    assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [physical.id])).rowCount, 0)
+    console.log('Delisted, non-shipping, deleted and delisted-during-verification anchors each returned HTTP 422; 0 tranches recorded.')
+  } finally {
+    await sql.end()
+  }
+}

@@ -1,4 +1,5 @@
 import { model } from '@medusajs/framework/utils'
+import { allPaymentRows, cardCaptureRows } from '../index-scopes'
 
 export default model.define('d4u_custom_payment_card', {
   id: model.id().primaryKey(),
@@ -24,5 +25,5 @@ export default model.define('d4u_custom_payment_card', {
   { name: 'chk_custom_payment_card_status', expression: "status in ('open','processing','paid','cancelled','expired')" },
   { name: 'chk_custom_payment_card_total_amount_cents', expression: "total_amount_cents > 0 and total_amount_cents = trunc(total_amount_cents) and total_amount_cents <= 9007199254740991" },
 ]).indexes([
-  { name: 'idx_custom_payment_card_provider_provider_payment_id', on: ['provider', 'provider_payment_id'], unique: true, where: 'provider_payment_id IS NOT NULL' },
+  { name: 'idx_custom_payment_card_provider_provider_payment_id', on: ['provider', 'provider_payment_id'], unique: true, where: cardCaptureRows + ' AND ' + allPaymentRows },
 ])

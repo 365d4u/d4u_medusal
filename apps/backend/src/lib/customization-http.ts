@@ -1,7 +1,7 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { currentStaffGrant, allowsStaffRequest, type StaffGrant } from './staff-access'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
-import { CustomizationError, forbidden, getCard, type Actor, type CustomizationRuntime, type Row } from '../modules/customization/store'
+import { CardConflict, CustomizationError, forbidden, getCard, type Actor, type CustomizationRuntime, type Row } from '../modules/customization/store'
 import { listOrders, orderDetail, publicCard } from '../modules/customization/queries'
 import { ContractValidationError } from '../shared/contracts'
 import { recordCustomPayment } from '../workflows/customization/payments'
@@ -26,7 +26,8 @@ const paymentFields = new Set(['amount_cents','currency_code','payment_mode','pa
 type Execute = (rt: CustomizationRuntime, input: Command) => Promise<unknown>
 export function endpoint(access: Access, execute: Execute, status = 200) {
   return async (req: Request, res: MedusaResponse) => {
-    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('Cache-Control', access === 'card' ? 'no-store' : 'private, no-store')
+    if (access === 'card') res.setHeader('Referrer-Policy', 'no-referrer')
     try {
       const actor = await verifiedActor(req, access)
       const body = (req.method === 'GET' ? req.query : req.body ?? {}) as Row
@@ -39,19 +40,25 @@ export function endpoint(access: Access, execute: Execute, status = 200) {
       if (e instanceof ContractValidationError) {
         return res.status(e.httpStatus).json(access === 'staff' ? e.toJSON() : { code: e.code, message: e.message })
       }
+      if (e instanceof CardConflict) return res.status(409).json({ code: e.code, message: e.message, conflicts: e.conflicts })
+      if (access === 'card' && ((e instanceof CustomizationError && e.httpStatus === 409) || (e as { code?: string }).code === '23505')) {
+        return res.status(409).json({ code: 'COMBINED_PAYMENT_CONFLICT', message: 'Payment conflicts with an existing record',
+          conflicts: [{ reason: 'CARD_NOT_PAYABLE' }] })
+      }
       if (e instanceof CustomizationError) return res.status(e.httpStatus).json({ code: e.code, message: e.message })
       if ((e as { code?: string }).code === '23505') return res.status(409).json({ code: 'CONFLICT', message: 'Resource or payment already exists' })
       throw e
     }
   }
 }
-export const list: Execute = (rt, c) => listOrders(rt.reader, c.body, c.actor)
-export const detail: Execute = (rt, c) => rt.transaction(tx => orderDetail(tx, c.id!, c.actor))
+export const list: Execute = (rt, c) => rt.reader.snapshot(db => listOrders(db, c.body, c.actor))
+export const detail: Execute = (rt, c) => rt.reader.snapshot(db => orderDetail(db, c.id!, c.actor))
 export const policies: Execute = async rt => ({ policies: (await rt.reader.query(
   'SELECT code,name,mode,stages_json,lock_final_shipment_full_payment,is_default FROM d4u_custom_threshold_policy WHERE active AND deleted_at IS NULL ORDER BY is_default DESC,code')).rows })
 export const cardDetail: Execute = async (rt, c) => {
   const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
-  return c.actor.type === 'card' ? publicCard(card) : card
+  const view = publicCard(card)
+  return c.actor.type === 'card' ? view : { ...card, ...view }
 }
 function publicReceipt(r: Awaited<ReturnType<typeof recordCustomPayment>>) {
   return { tranche_id: r.tranche_id, order: r.order, remaining_balance_cents: r.progress.remaining_balance_cents,

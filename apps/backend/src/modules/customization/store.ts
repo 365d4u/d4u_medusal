@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
+import type { CombinedCardConflictReason, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
 import type { MedusaCustomizationAcl, CustomPaymentGatewayAdapter, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 
 export type Row = Record<string, any>
@@ -41,11 +41,12 @@ export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
 }
 export interface Transaction extends Connection {
-  acl: MedusaCustomizationAcl
+  promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
   eventSink?: CustomDomainEventSink
 }
 export interface CustomizationRuntime {
-  reader: Connection
+  acl: MedusaCustomizationAcl
+  reader: Connection & { snapshot<T>(run: (db: Connection) => Promise<T>): Promise<T> }
   transaction<T>(run: (tx: Transaction) => Promise<T>): Promise<T>
   gateway?: CustomPaymentGatewayAdapter
   oceanPolicy?: () => Promise<{ enabled: boolean; threshold: number; currency: string }>
@@ -56,12 +57,21 @@ export type Actor =
 export class CustomizationError extends Error {
   constructor(readonly httpStatus: number, readonly code: string, message: string) { super(message) }
 }
+export class CardConflict extends CustomizationError {
+  constructor(readonly conflicts: { custom_order_id?: string; reason: CombinedCardConflictReason }[], message = 'Refresh the payment card') {
+    super(409, 'COMBINED_PAYMENT_CONFLICT', message)
+  }
+}
 export function conflict(message: string): never { throw new CustomizationError(409, 'PAYMENT_CONFLICT', message) }
 export function forbidden(): never { throw new CustomizationError(403, 'FORBIDDEN', 'Access denied') }
 export function notFound(): never { throw new CustomizationError(404, 'NOT_FOUND', 'Resource not found') }
 export function staff(actor: Actor) {
   if (actor.type !== 'staff' || !actor.id.trim()) forbidden()
   return actor
+}
+export function requireFinance(actor: Actor) {
+  const employee = staff(actor)
+  if (!employee.is_superadmin && employee.role !== 'admin' && employee.role !== 'finance') forbidden()
 }
 export function owned(order: CustomOrder, actor: Actor) {
   if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()
