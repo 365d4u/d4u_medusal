@@ -1,4 +1,5 @@
-import { endpoint } from '../../../../lib/customization-http'
-import { createCombinedPaymentCard } from '../../../../workflows/customization/cards'
+import { endpoint, issueCard } from '../../../../lib/customization-http'
+import { listPaymentCards } from '../../../../modules/customization/workbench-queries'
 
-export const POST = endpoint('staff', createCombinedPaymentCard, 201)
+export const GET = endpoint('staff', listPaymentCards)
+export const POST = endpoint('staff', issueCard, 201)

@@ -1,12 +1,14 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { currentStaffGrant, allowsStaffRequest, type StaffGrant } from './staff-access'
+import { oceanPolicy } from './payment-policy'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
-import { CardConflict, CustomizationError, forbidden, getCard, type Actor, type CustomizationRuntime, type Row } from '../modules/customization/store'
+import { CardConflict, CustomizationError, forbidden, getCard, staff, staffCapabilities, type Actor, type CustomizationRuntime, type PaymentCard, type Row } from '../modules/customization/store'
 import { listOrders, orderDetail, publicCard } from '../modules/customization/queries'
-import { ContractValidationError } from '../shared/contracts'
+import { adminCard, storefrontOrigin } from '../modules/customization/workbench-queries'
+import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU } from '../shared/contracts'
 import { capturePaymentIntent } from '../workflows/customization/intents'
 import { recordCustomPayment } from '../workflows/customization/payments'
-import { settleCombinedPaymentCard } from '../workflows/customization/cards'
+import { cancelPaymentCard, createCombinedPaymentCard, settleCombinedPaymentCard } from '../workflows/customization/cards'
 import type { Command } from '../workflows/customization/orders'
 
 type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
@@ -55,12 +57,33 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
 }
 export const list: Execute = (rt, c) => rt.reader.snapshot(db => listOrders(db, c.body, c.actor))
 export const detail: Execute = (rt, c) => rt.reader.snapshot(db => orderDetail(db, c.id!, c.actor))
-export const policies: Execute = async rt => ({ policies: (await rt.reader.query(
+export const policies = async (rt: CustomizationRuntime) => ({ policies: (await rt.reader.query(
   'SELECT code,name,mode,stages_json,lock_final_shipment_full_payment,is_default FROM d4u_custom_threshold_policy WHERE active AND deleted_at IS NULL ORDER BY is_default DESC,code')).rows })
+export const workbenchContext: Execute = async (rt, c) => {
+  const employee = staff(c.actor)
+  const [templates, configuredPolicy] = await Promise.all([policies(rt), rt.oceanPolicy?.()])
+  const policy = configuredPolicy ?? oceanPolicy()
+  // A fractional-cent threshold blocks the first whole-cent charge at or above it.
+  const cents = Math.round(policy.threshold * 100)
+  return {
+    actor: { staff_id: employee.id, role: employee.role, is_superadmin: employee.is_superadmin, ...staffCapabilities(employee) },
+    ocean_policy: { enabled: policy.enabled, limit_cents: cents / 100 < policy.threshold ? cents + 1 : cents, currency_code: policy.currency },
+    ...templates, default_sku: DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, storefront_origin: storefrontOrigin(),
+  }
+}
+function adminCardDetail(card: PaymentCard) {
+  const view = adminCard(card, storefrontOrigin())
+  return { ...view, created_by_staff_id: card.created_by_staff_id, items_json: card.items_json, version: card.version,
+    updated_at: card.updated_at, deleted_at: card.deleted_at, raw_total_amount_cents: card.raw_total_amount_cents,
+    idempotency_key: card.idempotency_key, provider: card.provider, provider_payment_id: card.provider_payment_id,
+    ...(card.receipt_json === null && { receipt_json: null }),
+    ...(view.effective_status === 'open' && { access_token: card.access_token }) }
+}
+export const issueCard: Execute = async (rt, c) => adminCardDetail(await createCombinedPaymentCard(rt, c))
+export const cancelCard: Execute = async (rt, c) => adminCardDetail(await cancelPaymentCard(rt, c))
 export const cardDetail: Execute = async (rt, c) => {
   const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
-  const view = publicCard(card)
-  return c.actor.type === 'card' ? view : { ...card, ...view }
+  return c.actor.type === 'card' ? publicCard(card) : adminCardDetail(card)
 }
 function publicReceipt(r: Row) {
   return { tranche_id: r.tranche_id, order: r.order, remaining_balance_cents: r.progress.remaining_balance_cents,

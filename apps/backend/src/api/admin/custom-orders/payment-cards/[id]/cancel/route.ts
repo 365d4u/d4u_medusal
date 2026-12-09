@@ -1,4 +1,3 @@
-import { endpoint } from '../../../../../../lib/customization-http'
-import { cancelPaymentCard } from '../../../../../../workflows/customization/cards'
+import { cancelCard, endpoint } from '../../../../../../lib/customization-http'
 
-export const POST = endpoint('staff', cancelPaymentCard)
+export const POST = endpoint('staff', cancelCard)

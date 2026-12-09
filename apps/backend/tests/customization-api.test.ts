@@ -19,10 +19,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   t.after(() => pg.close())
   const url = 'postgres://phase2a-access-fixture', secret = 'test-customization-auth'
   const original = { ...process.env }
-  Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual' })
+  const origin = 'https://store.example.test'
+  Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
-  const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: false,
-    pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: id === 'manager' ? 'supervisor' : id === 'finance' ? 'finance' : 'staff' })
+  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'order-admin': 'admin' }
+  const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: id === 'limit-manager',
+    pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
   t.mock.method(database(url), 'query', async (_sql: string, params: string[]) => ({ rows: [{ payload: grant(params[0]) }] }))
   const app = express()
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: {
@@ -83,6 +85,38 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(admin,403,'viewer')
   const policies = await request(admin + '/policies',200,'employee')
   assert.deepEqual(policies.policies.map(p => p.code), ['policy_b_default','policy_a_cumulative'])
+  await t.test('Workbench context follows the authenticated grant, active policies and current Ocean limit', async () => {
+    const path = admin + '/context'
+    await request(path, 401)
+    await request(path, 403, 'viewer')
+    let threshold = 517.25, enabled = true
+    rt.oceanPolicy = async () => ({ enabled, threshold, currency: 'usd' })
+    for (const [who, role, superadmin, early, final, exempt, finance, adminAccess] of [
+      ['employee', 'staff', false, false, false, false, false, false],
+      ['manager', 'supervisor', false, true, false, false, false, false],
+      ['finance', 'finance', false, false, false, false, true, false],
+      ['order-admin', 'admin', false, true, false, false, true, true],
+      ['admin', 'admin', true, true, true, true, true, true],
+      ['limit-manager', 'staff', false, false, false, true, false, false],
+    ] as const) {
+      const context = await request(path + '?role=admin&is_superadmin=true&can_exempt_ocean=true', 200, who)
+      assert.deepEqual(context, {
+        actor: { staff_id: who, role, is_superadmin: superadmin, can_override_stage_1_to_3: early,
+          can_override_stage_4: final, can_exempt_ocean: exempt, can_finance: finance, can_admin: adminAccess },
+        ocean_policy: { enabled: true, limit_cents: 51725, currency_code: 'usd' },
+        policies: policies.policies, default_sku: 'CUSTOM-JEWELRY-GENERIC', storefront_origin: origin,
+      })
+    }
+    threshold = 100.001
+    enabled = false
+    await pg.query("UPDATE d4u_custom_threshold_policy SET active=false WHERE code='policy_a_cumulative'")
+    const changed = await request(path, 200, 'employee')
+    assert.deepEqual(changed.ocean_policy, { enabled: false, limit_cents: 10001, currency_code: 'usd' })
+    assert.deepEqual(changed.policies.map(p => p.code), ['policy_b_default'])
+    assert.deepEqual(changed.policies, (await request(admin + '/policies', 200, 'employee')).policies)
+    await pg.query("UPDATE d4u_custom_threshold_policy SET active=true WHERE code='policy_a_cumulative'")
+    delete rt.oceanPolicy
+  })
   const forged = { actor: { id:'admin', is_superadmin:true }, staff_id:'fake', is_superadmin:true }
   const draft = await request(admin,201,'employee',{ title:'Ring', product_total_cents:150000, shipping_fee_cents: 3500,
     customer_id:'cus_a',customer_email:'a@example.test', note:'private-workshop-note', ...forged })
@@ -131,8 +165,13 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(admin + '/payment-cards',403,'employee',waived)
   assert.equal((await request(admin + '/payment-cards',201,'admin',waived)).ocean_exempt_by_staff_id,'admin')
   const card = await newCard()
-  assert.equal((await request(admin + '/payment-cards/' + card.id,200,'employee')).card_no,card.card_no)
-  await request(admin + '/payment-cards/' + card.id + '/cancel',200,'employee',{})
+  assert.equal(card.share_path, '/custom-payment-cards/' + card.access_token)
+  assert.equal(card.payment_url, origin + card.share_path)
+  const issued = await request(admin + '/payment-cards/' + card.id,200,'employee')
+  assert.equal(issued.card_no,card.card_no)
+  assert.equal(issued.payment_url,card.payment_url)
+  const cancelledCard = await request(admin + '/payment-cards/' + card.id + '/cancel',200,'employee',{})
+  assert.doesNotMatch(JSON.stringify(cancelledCard), /access_token|share_path|payment_url/)
   const closed = await request(store + '/payment-cards/' + card.access_token + '/pay',409,undefined,
     {idempotency_key:'closed',payment_provider:'paypal_ppcp',receipt_reference:'closed'})
   assert.deepEqual(closed.conflicts, [{ reason: 'CARD_NOT_PAYABLE' }])
@@ -162,6 +201,62 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.deepEqual(settledView, settle.card)
   assert.equal(settledView.settled_items[0].allocated_amount_cents,500)
   assert.doesNotMatch(JSON.stringify(settledView), /fingerprint|receipt_reference|staff_id/)
+  await t.test('Payment card lists filter live state and share only open cards', async () => {
+    const cards = admin + '/payment-cards'
+    await request(cards, 401)
+    await request(cards, 403, 'viewer')
+    const savedExpired = await newCard()
+    await pg.query("UPDATE d4u_custom_payment_card SET status='expired' WHERE id=$1", [savedExpired.id])
+    const anotherCustomer = await request(admin, 201, 'employee', { customer_id: 'cus_b', customer_email: 'b@example.test', product_total_cents: 10000 })
+    delete process.env.STOREFRONT_URL
+    const otherCard = await request(cards, 201, 'employee', { items: [{ custom_order_id: anotherCustomer.id, amount_cents: 500,
+      allow_customer_deselect: false, allow_amount_edit: true }] })
+    assert.equal(otherCard.share_path, '/custom-payment-cards/' + otherCard.access_token)
+    assert.ok(!('payment_url' in otherCard))
+    assert.equal((await request(admin + '/context', 200, 'employee')).storefront_origin, null)
+    const other = await request(cards + '?customer_id=cus_b', 200, 'manager')
+    assert.equal(other.count, 1)
+    assert.equal(other.payment_cards[0].share_path, otherCard.share_path)
+    assert.ok(!('payment_url' in other.payment_cards[0]))
+    assert.equal(other.payment_cards[0].allow_item_deselect, false)
+    assert.equal(other.payment_cards[0].allow_amount_edit, true)
+    process.env.STOREFRONT_URL = origin
+    const path = cards + '?customer_email=A%40EXAMPLE.TEST'
+    const { payment_cards: rows, count, limit, offset } = await request(path, 200, 'employee')
+    assert.equal(count, 6)
+    assert.equal(rows.length, count)
+    assert.equal(limit, 20)
+    assert.equal(offset, 0)
+    const byId = new Map(rows.map((row: Row) => [row.id, row] as const))
+    for (const [id, status] of [[card.id, 'cancelled'], [open.id, 'paid'], [expired.id, 'expired'], [savedExpired.id, 'expired']]) {
+      const row = byId.get(id) as Row
+      assert.equal(row.effective_status, status)
+      for (const response of [row, await request(cards + '/' + id, 200, 'employee')]) {
+        assert.doesNotMatch(JSON.stringify(response), /access_token|share_path|payment_url|request_fingerprint/)
+      }
+    }
+    const paidCard = byId.get(open.id) as Row
+    assert.deepEqual(paidCard.settled_items, settledView.settled_items)
+    assert.deepEqual(paidCard.deselected_order_ids, [])
+    assert.equal(paidCard.settled_total_cents, 500)
+    assert.ok(paidCard.paid_at)
+    const payable = (await request(path + '&status=open', 200, 'finance')).payment_cards
+    assert.equal(payable.length, 2)
+    const available = payable.find(c => c.id === stale.id)
+    assert.deepEqual(available, { id: stale.id, card_no: stale.card_no, customer_id: 'cus_a', customer_email: 'a@example.test',
+      status: 'open', effective_status: 'open', total_amount_cents: 500, suggested_total_cents: 500, currency_code: 'usd',
+      items: stale.items, paid_at: null, expires_at: null, created_at: stale.created_at,
+      allow_item_deselect: true, allow_amount_edit: false, ocean_over_limit: false, ocean_exempt_by_staff_id: null,
+      settled_total_cents: null, settled_items: [], deselected_order_ids: [], share_path: stale.share_path, payment_url: origin + stale.share_path })
+    assert.equal((await request(path + '&status=expired&limit=1&offset=1', 200, 'employee')).count, 2)
+    assert.deepEqual((await request(path + '&status=expired', 200, 'employee')).payment_cards.map(c => c.id).sort(), [expired.id, savedExpired.id].sort())
+    assert.deepEqual((await request(path + '&status=paid', 200, 'employee')).payment_cards.map(c => c.id), [open.id])
+    assert.deepEqual((await request(path + '&status=cancelled', 200, 'employee')).payment_cards.map(c => c.id), [card.id])
+    assert.deepEqual(await request(path + '&offset=100', 200, 'employee'), { payment_cards: [], count, limit: 20, offset: 100 })
+    await request(path + '&status=invalid', 400, 'employee')
+    await request(path + '&limit=101', 400, 'employee')
+    assert.equal((await request(a, 200, 'employee')).order.id, draft.id)
+  })
   await request(a + '/cancel',403,'employee',{reason:'Cancellation',approved_refund_cents:1,...forged})
   await request(a + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})
   await request(a + '/payments',409,'admin',{amount_cents:100,idempotency_key:'cancelled',note:'Cash'})
@@ -201,17 +296,53 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.deepEqual((await request(intents+'?custom_order_id='+draft2.id+'&status=settled',200,'finance')).payment_intents.map(i=>i.id),[session.id])
   const rf = {idempotency_key:'refund',amount_cents:50,reason:'Adjustment',tranche_id:receipt.tranche_id}
   await request(admin+'/'+draft2.id+'/refunds',403,'employee',{...rf,...forged})
-  assert.equal((await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf)).status,'succeeded')
+  const succeeded = await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf)
+  assert.equal(succeeded.status,'succeeded')
 
   psp.calls.refundHttpStatus = 503
   const held = await request(admin+'/'+draft2.id+'/refunds',200,'finance',{...rf,idempotency_key:'uncertain'})
   assert.equal(held.status,'pending')
-  await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '8 hours' WHERE id=$1",[held.id])
   const close = admin+'/refunds/'+held.id+'/close'
-  await request(close,403,'employee',{reason:'Merchant evidence'})
-  await request(close,403,'finance',{reason:'Merchant evidence'})
-  await request(close,400,'admin',{reason:' '})
-  assert.equal((await request(close,200,'admin',{reason:'Merchant confirmed refund was never executed'})).status,'failed')
+  await t.test('Finance refund pages expose audit fields and the same closure eligibility as the command', async () => {
+    const refunds = admin + '/refunds'
+    for (const who of ['viewer', 'employee', 'manager']) await request(refunds + '?role=admin', 403, who)
+    await request(refunds, 401)
+    const pending = refunds + '?status=pending&custom_order_id=' + draft2.id + '&payment_intent_id=' + session.id
+    for (const who of ['finance','order-admin','admin']) {
+      const { refunds: rows, count, limit, offset } = await request(pending, 200, who)
+      assert.deepEqual([count, limit, offset], [1, 20, 0])
+      assert.equal(rows.length, 1)
+      assert.ok(rows[0].created_at)
+      assert.deepEqual(rows[0], { ...held, provider_family: 'paypal', actor_staff_id: 'finance', reason: 'Adjustment',
+        created_at: rows[0].created_at, can_admin_close: false, closed_by: null, closed_at: null, closure_reason: null })
+    }
+    assert.deepEqual((await request(refunds + '?status=succeeded', 200, 'finance')).refunds.map(r => r.id), [succeeded.id])
+    assert.equal((await request(pending.replace(draft2.id, draft.id), 200, 'finance')).count, 0)
+    assert.equal((await request(pending + '-absent', 200, 'finance')).count, 0)
+    assert.deepEqual(await request(refunds + '?limit=1&offset=2', 200, 'finance'), { refunds: [], count: 2, limit: 1, offset: 2 })
+    await request(refunds + '?offset=-1', 400, 'finance')
+    await request(refunds + '?status=refunded', 400, 'finance')
+    await request(close, 409, 'order-admin', {reason: 'Merchant evidence'})
+    await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '6 hours', provider_refund_id='reference' WHERE id=$1", [held.id])
+    const eligible = async () => (await request(pending, 200, 'finance')).refunds[0].can_admin_close
+    assert.equal(await eligible(), false)
+    await pg.query(`UPDATE d4u_custom_refund SET provider_refund_id=NULL,
+      metadata_json=jsonb_build_object('lease_until',now()+interval '1 minute','lease_token','private-lease') WHERE id=$1`, [held.id])
+    assert.equal(await eligible(), false)
+    await pg.query("UPDATE d4u_custom_refund SET metadata_json='{}' WHERE id=$1", [held.id])
+    assert.equal(await eligible(), true)
+    await request(close,403,'employee',{reason:'Merchant evidence'})
+    await request(close,403,'finance',{reason:'Merchant evidence'})
+    await request(close,400,'admin',{reason:' '})
+    const reason = 'Merchant confirmed refund was never executed'
+    assert.equal((await request(close,200,'order-admin',{reason})).status,'failed')
+    const closed = await request(refunds + '?status=failed', 200, 'finance')
+    assert.equal(closed.count, 1)
+    const [row] = closed.refunds
+    assert.deepEqual([row.id, row.can_admin_close, row.closed_by, row.closure_reason], [held.id, false, 'order-admin', reason])
+    assert.equal(Date.parse(row.closed_at), Date.parse(row.completed_at))
+    assert.doesNotMatch(JSON.stringify(row), /metadata_json|lease_token|lease_until|idempotency_key/)
+  })
   psp.calls.refundHttpStatus = 0
 
   const tokenCard = await request(admin+'/payment-cards',201,'employee',{items:[{custom_order_id:draft2.id,amount_cents:200}]})

@@ -3,7 +3,8 @@ import type { GatewayRefund, PaymentIntent } from '../../adapters/custom-payment
 import { domainEvent } from '../../modules/customization/events'
 import { paymentEvent } from '../../modules/customization/outbox'
 import { refundProviderFamily } from '../../modules/customization/refund-provider'
-import { conflict, CustomizationError, forbidden, staff, getOrder, insert, newId, notFound, requireFinance, update,
+import { eligibleForRefundClosure } from '../../modules/customization/refund-eligibility'
+import { conflict, CustomizationError, forbidden, staff, staffCapabilities, getOrder, insert, newId, notFound, requireFinance, update,
   type CustomOrder, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { assertNonEmptyString } from '../../shared/contracts'
 import { getIntent, intentGateway } from './intents'
@@ -146,13 +147,12 @@ export const refundUnallocatedIntent = (rt: CustomizationRuntime, c: Command) =>
 // Merchant evidence is required to close a lost acknowledgement once the PSP replay window ends.
 export async function closePendingRefund(rt: CustomizationRuntime, { id, actor, body }: Command) {
   const employee = staff(actor)
-  if (!employee.is_superadmin && employee.role !== 'admin') forbidden()
+  if (!staffCapabilities(employee).can_admin) forbidden()
   const reason = assertNonEmptyString(body.reason, 'reason')
   return rt.transaction(async tx => {
     const r = (await tx.query<Refund>('SELECT * FROM d4u_custom_refund WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id])).rows[0] ?? notFound()
     if (r.status === 'failed' && r.metadata_json.closed_by === employee.id && r.metadata_json.closure_reason === reason) return publicRefund(r)
-    if (r.status !== 'pending' || r.provider_refund_id || Date.now() - new Date(r.created_at).getTime() < 6 * 3600000 ||
-        Date.parse(r.metadata_json.lease_until) > Date.now()) conflict('Refund is not eligible for merchant reconciliation')
+    if (!eligibleForRefundClosure(r, r.metadata_json.lease_until)) conflict('Refund is not eligible for merchant reconciliation')
     const closedAt = new Date().toISOString()
     return publicRefund(await update<Refund>(tx, 'refund', r.id, { status: 'failed', completed_at: closedAt,
       failure_reason: 'MERCHANT_CONFIRMED_NOT_REFUNDED', metadata_json: { ...r.metadata_json, closed_by: employee.id,

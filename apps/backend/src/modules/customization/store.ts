@@ -70,9 +70,18 @@ export function staff(actor: Actor) {
   if (actor.type !== 'staff' || !actor.id.trim()) forbidden()
   return actor
 }
+export function staffCapabilities(employee: Extract<Actor, { type: 'staff' }>) {
+  const admin = employee.is_superadmin || employee.role === 'admin'
+  return {
+    can_override_stage_1_to_3: admin || employee.role === 'supervisor',
+    can_override_stage_4: employee.is_superadmin,
+    can_exempt_ocean: employee.is_superadmin || employee.can_manage_payment_limit === true,
+    can_finance: admin || employee.role === 'finance',
+    can_admin: admin,
+  }
+}
 export function requireFinance(actor: Actor) {
-  const employee = staff(actor)
-  if (!employee.is_superadmin && employee.role !== 'admin' && employee.role !== 'finance') forbidden()
+  if (!staffCapabilities(staff(actor)).can_finance) forbidden()
 }
 export function owned(order: CustomOrder, actor: Actor) {
   if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()

@@ -143,7 +143,33 @@ stateDiagram-v2
 | 中途取消与退款核算 | `POST /admin/custom-orders/:id/cancel` | `CancelCustomOrderRequest` | `CancellationRefundBreakdownDTO` |
 | 聚合收款卡片 | `POST /admin/combined-payment-cards` · `POST /store/combined-payment-cards/:id/execute` | `CreateCombinedPaymentCardRequest` · `ExecuteCombinedPaymentCardRequest` | `CombinedPaymentCardDTO` · `ExecuteCombinedPaymentCardResponse` · `409 COMBINED_PAYMENT_CONFLICT` |
 
-管理员通过 `POST /admin/custom-orders/refunds/:id/close` 人工结案。该操作要求退款处于 `pending` 达六小时、无外部退款号且没有进行中的网关租约。管理员核对商户记录后，在 `reason` 中填写未执行退款的依据。系统记录经办人、时间和原因，将退款改为 `failed` 并释放预留额度。
+#### Admin 定制工作台（Phase 3A）
+
+三个读取接口均要求员工认证与 `custom-orders` 页面权限，响应为 `private, no-store`。未认证返回 `401`，权限不足返回 `403`。
+
+**`GET /admin/custom-orders/context`** 返回当前员工的工作台上下文。
+
+| 字段 | 工作台使用方式 |
+|---|---|
+| `actor` | `staff_id`、`role`、`is_superadmin` 标识当前员工。角色为 `staff / supervisor / finance / admin`，超管返回 `role: "admin", is_superadmin: true`。 |
+| `actor.can_override_stage_1_to_3`、`actor.can_override_stage_4` | 前者表示主管或管理员可申请阶段特批，后者表示超管可申请最终发货特批。实际放行仍校验订单门槛、交付物和审批依据。 |
+| `actor.can_exempt_ocean`、`actor.can_finance`、`actor.can_admin` | 分别控制建卡限额豁免、财务操作和管理操作。豁免由员工的限额管理授权或超管身份决定。财务和管理员可读退款，管理员可人工结案。 |
+| `ocean_policy` | `{ enabled, limit_cents, currency_code }`。来自建卡与结算使用的当前 Oceanpayment 设置。`limit_cents` 是达到限额的首个整数分金额。 |
+| `policies`、`default_sku` | `policies` 与 `GET /admin/custom-orders/policies` 返回相同的启用模板，默认模板在前。`default_sku` 是通用实体珠宝 SKU。 |
+| `storefront_origin` | 已配置的 HTTP(S) 店铺 origin，缺失或无效时为 `null`。 |
+
+**`GET /admin/custom-orders/payment-cards`** 支持 `customer_id`、`customer_email` 和 `status=open|paid|cancelled|expired` 精确组合筛选，邮箱忽略大小写。响应为 `{ payment_cards, count, limit, offset }`。
+
+- 每行包含 `id, card_no, customer_id, customer_email, status, effective_status, currency_code, total_amount_cents, settled_total_cents, ocean_over_limit, ocean_exempt_by_staff_id, allow_item_deselect, allow_amount_edit, items, settled_items, deselected_order_ids, expires_at, paid_at, created_at`。两个卡级编辑标志表示至少一项允许对应操作，各明细保留自己的权限。尚无结算回执时，结算总额为 `null`，结算明细与取消勾选清单均为空数组。
+- `status` 保留持久化值，筛选使用 `effective_status`。到期的 `open / processing` 卡以及已标记 `expired` 的卡均匹配 `status=expired`。已付款或取消的卡保留原状态。
+- 仅 `effective_status=open` 返回 `share_path=/custom-payment-cards/{access_token}`，并在配置店铺 origin 时返回 `payment_url`。建卡 `POST /admin/custom-orders/payment-cards`（`201`）和按 ID 查卡 `GET /admin/custom-orders/payment-cards/:id` 同样返回这些分享字段，并为开放卡保留既有的 `access_token`。客服可直接复制 `payment_url`。终态与实时过期卡省略分享字段和令牌。
+
+**`GET /admin/custom-orders/refunds`** 限财务、管理员或超管访问。支持 `status=pending|succeeded|failed`、`custom_order_id`、`payment_intent_id` 精确组合筛选，响应为 `{ refunds, count, limit, offset }`。
+
+- 每行包含 `id, refund_no, custom_order_id, tranche_id, payment_intent_id, amount_cents, currency_code, provider, provider_family, provider_refund_id, status, reason, actor_staff_id, failure_reason, completed_at, created_at, can_admin_close, closed_by, closed_at, closure_reason`。未人工结案时，三个结案审计字段均为 `null`。
+- `can_admin_close` 表示该笔退款满足人工结案条件，即处于 `pending` 满六小时、无外部退款号且无有效网关租约。工作台在 `actor.can_admin && refund.can_admin_close` 时显示结案操作。管理员核对商户记录后，通过 `POST /admin/custom-orders/refunds/:id/close` 在 `reason` 中填写未执行退款的依据。服务端在锁内复核条件，再记录经办人、时间和原因，将退款改为 `failed` 并释放预留额度。
+
+两个列表均使用 `limit=20`（允许 1–100）和 `offset=0` 作为默认分页参数，按创建时间倒序、ID 升序稳定排序。在同一个只读可重复读快照中计算筛选后的总数并取页，偏移量越界返回空列表与实际总数。非法分页或状态值返回 `400`。
 
 ### 6.2 定制账本与收款通知
 

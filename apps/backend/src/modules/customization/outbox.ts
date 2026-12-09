@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import type { CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 import type { CustomPaymentEvent } from '../../shared/contracts'
 import { allPaymentRows } from './index-scopes'
-import { conflict, forbidden, newId, notFound, staff, type Actor, type CustomizationRuntime } from './store'
+import { conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type CustomizationRuntime } from './store'
 
 export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'], aggregate_id: string,
   event_type: CustomPaymentEvent['event_type'], key: string, payload: CustomPaymentEvent['payload']): CustomPaymentEvent {
@@ -78,7 +78,7 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
 
 export async function retryOutboxEvent(rt: CustomizationRuntime, { actor, id }: { actor: Actor; id?: string }) {
   const employee = staff(actor)
-  if (!employee.is_superadmin && employee.role !== 'admin') forbidden()
+  if (!staffCapabilities(employee).can_admin) forbidden()
   return rt.transaction(async tx => {
     const row = (await tx.query('SELECT status,attempts FROM d4u_custom_outbox_event WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id])).rows[0] ?? notFound()
     if (row.status !== 'dead_letter' && !(row.status === 'pending' && row.attempts > 0)) conflict('Only failed deliveries can be retried')

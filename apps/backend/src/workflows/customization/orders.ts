@@ -1,7 +1,7 @@
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
 import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
-import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, getOrder, orderForChange, insert, newId, notFound, requireFinance, staff, update,
+import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, getOrder, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
@@ -107,7 +107,7 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
     if (o.status !== 'active') conflict('Only an active order may advance')
     const target = body.target_stage_no ?? body.target_stage
     const requested = body.override ?? (body.override_reason || body.approval_ref ? body : undefined)
-    if (requested && !['supervisor','admin'].includes(employee.role)) forbidden()
+    if (requested && !staffCapabilities(employee).can_override_stage_1_to_3) forbidden()
     const p = await progress(tx, o)
     const decision = evaluateStageRelease({ progress: p, target_stage_no: target,
       actor: { is_superadmin: employee.is_superadmin }, override_id: newId('ovr'),

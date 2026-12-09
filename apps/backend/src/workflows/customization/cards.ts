@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { cardRequest, prepareCard, postCard, snapshots } from './card-allocation'
 import { assertCreateCombinedPaymentCardRequest, assertNonEmptyString, type CombinedPaymentCardItemDTO } from '../../shared/contracts'
 import { planCombinedPaymentAllocations } from '../../shared/customization-core'
-import { CardConflict, conflict, forbidden, getCard, insert, newId, notFound, ordersById, staff, update,
+import { CardConflict, conflict, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
   type CustomizationRuntime, type PaymentCard } from '../../modules/customization/store'
 import { claimCapture, oceanOverLimit, requestFingerprint } from './payment-allocation'
 import type { Command } from './orders'
@@ -12,7 +12,7 @@ import { requiresBoundIntent, captureReference, paymentDetails, requestedProvide
 export async function createCombinedPaymentCard(rt: CustomizationRuntime, { actor, body }: Command): Promise<PaymentCard> {
   const employee = staff(actor)
   const exempt = body.request_ocean_limit_exemption === true
-  if (exempt && !employee.can_manage_payment_limit && !employee.is_superadmin) forbidden()
+  if (exempt && !staffCapabilities(employee).can_exempt_ocean) forbidden()
   const policy = await rt.oceanPolicy?.()
   return rt.transaction(async tx => {
     const ids: string[] = Array.isArray(body.items) ? body.items.map(item => assertNonEmptyString(item?.custom_order_id, 'custom_order_id')) : []
@@ -50,7 +50,7 @@ export async function cancelPaymentCard(rt: CustomizationRuntime, { actor, id }:
   return rt.transaction(async tx => {
     const card = await getCard(tx, id!, false, true)
     if (card.status !== 'open') conflict('Only open cards can be cancelled')
-    return update(tx, 'payment_card', card.id, { status: 'cancelled' })
+    return update<PaymentCard>(tx, 'payment_card', card.id, { status: 'cancelled' })
   })
 }
 
