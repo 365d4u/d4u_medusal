@@ -14,7 +14,7 @@ export function parseMajorToCents(
 ): number | null {
   const { allowZero = false, maxCents = MAX_CUSTOM_ORDER_AMOUNT_CENTS } = options
   if (typeof raw !== 'string') return null
-  const cleaned = raw.trim().replace(/^\$\s*/, '').trim()
+  const cleaned = raw.trim().replace(/^(?:[$€£¥]\s*)/, '').trim()
   if (!cleaned) return null
 
   const ungroupedMatch = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
@@ -201,4 +201,45 @@ export function isImageMediaUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Returns the compact display currency symbol for input prefixes (e.g. "$", "€", "£", "CA$").
+ */
+export function getCurrencySymbol(currencyCode = 'usd'): string {
+  const normalized = (currencyCode || 'usd').trim().toUpperCase() || 'USD'
+  try {
+    const parts = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: normalized,
+      currencyDisplay: 'narrowSymbol',
+    }).formatToParts(0)
+    const symbolPart = parts.find((p) => p.type === 'currency')?.value
+    return symbolPart || normalized
+  } catch {
+    return normalized
+  }
+}
+
+/**
+ * Formats milestone funding status truthfully for receipts, including stage 0 partial deposits.
+ */
+export function formatMilestoneFundingLabel(
+  isFullyPaid: boolean,
+  highestThresholdMetStageNo: number,
+  variant: 'card' | 'order' = 'card'
+): string {
+  if (isFullyPaid) {
+    return 'Paid in Full'
+  }
+  const stage = Number.isFinite(highestThresholdMetStageNo)
+    ? Math.trunc(highestThresholdMetStageNo)
+    : 0
+  if (stage <= 0) {
+    return 'Deposit Recorded · Applied Toward Stage 1'
+  }
+  const clamped = Math.min(4, stage)
+  return variant === 'order'
+    ? `Milestone Stage ${clamped} Reached`
+    : `Stage ${clamped} Funded`
 }

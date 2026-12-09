@@ -30,6 +30,10 @@ const nextConfig: NextConfig = {
         source: '/payment/:path*',
         headers: securityHeaders,
       },
+      {
+        source: '/account/:path*',
+        headers: securityHeaders,
+      },
     ]
   },
 }

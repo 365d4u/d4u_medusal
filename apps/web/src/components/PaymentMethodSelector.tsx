@@ -1,18 +1,27 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import {
   isOceanProvider,
   type BillingAddressInput,
+  type BillingValidationErrors,
   type CustomProvider,
 } from '@/lib/store-api'
+import { Alert } from '@/components/ui/Alert'
+import { Badge } from '@/components/ui/Badge'
+import { Input, Select } from '@/components/ui/Input'
 
 interface PaymentMethodSelectorProps {
   selectedProvider: CustomProvider
   onSelectProvider: (provider: CustomProvider) => void
+  /** True ONLY when the backend rejected the current selection with 422 OCEAN_LIMIT_EXCEEDED. */
   oceanBlocked: boolean
+  /** Advisory notice (e.g. card issued over typical card limit) without disabling Card/Apple Pay. */
+  oceanAdvisory?: string | null
   oceanLimitNotice?: string
   billingAddress: BillingAddressInput
   onChangeBillingAddress: (next: BillingAddressInput) => void
+  billingErrors?: BillingValidationErrors
   disabled?: boolean
 }
 
@@ -25,47 +34,82 @@ const COUNTRY_OPTIONS = [
   { code: 'JP', label: 'Japan' },
 ]
 
+function detectApplePaySupport(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const win = window as {
+      ApplePaySession?: { canMakePayments?: () => boolean }
+    }
+    return Boolean(win.ApplePaySession?.canMakePayments?.())
+  } catch {
+    return false
+  }
+}
+
 export function PaymentMethodSelector({
   selectedProvider,
   onSelectProvider,
   oceanBlocked,
+  oceanAdvisory,
   oceanLimitNotice,
   billingAddress,
   onChangeBillingAddress,
+  billingErrors = {},
   disabled = false,
 }: PaymentMethodSelectorProps) {
+  const [applePaySupported, setApplePaySupported] = useState(false)
+  const [applePayChecked, setApplePayChecked] = useState(false)
+
+  useEffect(() => {
+    const supported = detectApplePaySupport()
+    setApplePaySupported(supported)
+    setApplePayChecked(true)
+    if (!supported && selectedProvider === 'ocean_applepay') {
+      onSelectProvider('paypal_ppcp')
+    }
+  }, [selectedProvider, onSelectProvider])
+
   const showBillingForm = isOceanProvider(selectedProvider) && !oceanBlocked
+  const countryCode = (billingAddress.country_code || 'US').toUpperCase()
+  const stateRequired = countryCode === 'US' || countryCode === 'CA'
 
   const methods: Array<{
     id: CustomProvider
     title: string
     subtitle: string
     badge?: string
+    unavailableLabel?: string
     blocked?: boolean
   }> = [
     {
       id: 'paypal_ppcp',
       title: 'PayPal',
-      subtitle: 'Express checkout with Buyer Protection & instant studio confirmation',
-      badge: oceanBlocked ? 'Recommended' : undefined,
-    },
-    {
-      id: 'paypal_pay_in_4',
-      title: 'PayPal Pay Later / Pay in 4',
-      subtitle: 'Flexible installments where eligible · Applied in full to your piece',
-      badge: oceanBlocked ? 'Flexible Option' : 'Pay Later',
+      subtitle:
+        'PayPal · Pay in Full or Pay Later / Pay in 4 inside PayPal',
+      badge:
+        oceanBlocked || oceanAdvisory ? 'Recommended' : 'Pay Later Inside',
     },
     {
       id: 'ocean_card',
       title: 'Credit or Debit Card',
-      subtitle: 'Visa, Mastercard, American Express · Encrypted hosted checkout',
+      subtitle:
+        'Visa, Mastercard, American Express · Encrypted hosted checkout',
       blocked: oceanBlocked,
+      unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     {
       id: 'ocean_applepay',
       title: 'Apple Pay',
-      subtitle: 'Express biometric checkout on supported Safari & Apple devices',
-      blocked: oceanBlocked,
+      subtitle:
+        applePayChecked && !applePaySupported
+          ? 'Available in Safari on supported Apple devices'
+          : 'Express biometric checkout on supported Safari & Apple devices',
+      blocked: oceanBlocked || !applePaySupported,
+      unavailableLabel: oceanBlocked
+        ? 'Over Card Limit'
+        : applePayChecked && !applePaySupported
+          ? 'Safari / Apple Device Only'
+          : undefined,
     },
   ]
 
@@ -75,25 +119,24 @@ export function PaymentMethodSelector({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h3 className="font-editorial text-lg text-[#171513]">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-base sm:text-lg font-semibold text-[#0B0B0B]">
           Select Payment Method
         </h3>
-        <span className="text-[11px] tracking-[0.12em] uppercase text-[#8C8377]">
-          Encrypted Gateway
+        <span className="text-[11px] font-medium tracking-[0.08em] uppercase text-[#737373]">
+          Encrypted Checkout
         </span>
       </div>
 
       {oceanBlocked ? (
-        <div className="rounded-xl border border-[#C4A265]/50 bg-[#FEF6EB] p-3.5 text-xs sm:text-sm text-[#7A470E]">
-          <p className="font-medium text-[#171513]">
-            Single-Transaction Card Limit Applies
-          </p>
-          <p className="mt-1 leading-relaxed">
-            {oceanLimitNotice ||
-              'For higher-value bespoke transactions, Credit Card and Apple Pay are unavailable for this payment. Please complete checkout seamlessly with PayPal or PayPal Pay Later.'}
-          </p>
-        </div>
+        <Alert variant="warning" title="Single-Transaction Card Limit Reached">
+          {oceanLimitNotice ||
+            'Your current payment total exceeds the single-transaction limit for Credit Card and Apple Pay. Please complete checkout with PayPal (including Pay Later inside PayPal) or adjust your selection.'}
+        </Alert>
+      ) : oceanAdvisory ? (
+        <Alert variant="info" title="PayPal Recommended for Higher-Value Totals">
+          {oceanAdvisory}
+        </Alert>
       ) : null}
 
       <div className="grid grid-cols-1 gap-2.5">
@@ -109,45 +152,41 @@ export function PaymentMethodSelector({
               onClick={() => onSelectProvider(method.id)}
               className={`w-full text-left rounded-xl border p-4 transition-all ${
                 isSelected
-                  ? 'border-[#A88443] bg-[#F7F1E4]/45 ring-1 ring-[#A88443]'
+                  ? 'border-[#0B0B0B] bg-[#F6F6F6] ring-1 ring-[#0B0B0B]'
                   : isDisabled
-                    ? 'border-[#E8E2D8] bg-[#F5F1EA]/60 opacity-60 cursor-not-allowed'
-                    : 'border-[#E8E2D8] bg-white hover:border-[#C4A265] cursor-pointer'
+                    ? 'border-[#E5E5E5] bg-[#F6F6F6]/70 opacity-60 cursor-not-allowed'
+                    : 'border-[#E5E5E5] bg-white hover:border-[#0B0B0B] cursor-pointer'
               }`}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <span
-                    className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                      isSelected
-                        ? 'border-[#A88443] bg-[#A88443]'
-                        : 'border-[#C4B9A8] bg-white'
-                    }`}
-                  >
-                    {isSelected ? (
-                      <span className="h-1.5 w-1.5 rounded-full bg-white" />
+              <div className="flex items-start gap-3">
+                <span
+                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                    isSelected
+                      ? 'border-[#0B0B0B] bg-[#0B0B0B]'
+                      : 'border-[#A3A3A3] bg-white'
+                  }`}
+                >
+                  {isSelected ? (
+                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                  ) : null}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-[#0B0B0B]">
+                      {method.title}
+                    </span>
+                    {method.badge ? (
+                      <Badge variant={oceanBlocked || oceanAdvisory ? 'dark' : 'neutral'}>
+                        {method.badge}
+                      </Badge>
                     ) : null}
-                  </span>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-[#171513]">
-                        {method.title}
-                      </span>
-                      {method.badge ? (
-                        <span className="inline-flex items-center rounded-full bg-[#F7F1E4] border border-[#C4A265]/40 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#A88443]">
-                          {method.badge}
-                        </span>
-                      ) : null}
-                      {method.blocked ? (
-                        <span className="inline-flex items-center rounded-full bg-[#F5F1EA] border border-[#E8E2D8] px-2 py-0.5 text-[10px] font-medium text-[#8C8377]">
-                          Over Card Limit
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 text-xs text-[#5D564E]">
-                      {method.subtitle}
-                    </p>
+                    {method.unavailableLabel ? (
+                      <Badge variant="neutral">{method.unavailableLabel}</Badge>
+                    ) : null}
                   </div>
+                  <p className="mt-1 text-xs text-[#595959] leading-relaxed">
+                    {method.subtitle}
+                  </p>
                 </div>
               </div>
             </button>
@@ -156,143 +195,141 @@ export function PaymentMethodSelector({
       </div>
 
       {showBillingForm ? (
-        <div className="rounded-xl border border-[#E8E2D8] bg-[#FAF8F5]/80 p-4 sm:p-5 space-y-4">
+        <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6]/75 p-4 sm:p-5 space-y-4">
           <div>
-            <h4 className="text-sm font-medium text-[#171513]">
+            <h4 className="text-sm font-semibold text-[#0B0B0B]">
               Cardholder Billing Address
             </h4>
-            <p className="mt-0.5 text-xs text-[#8C8377]">
-              Required for card fraud verification. Payment confirmations are emailed automatically to the address on your custom order.
+            <p className="mt-0.5 text-xs text-[#595959]">
+              Required by the card processor for verification. Confirmation emails are sent to the email on your custom order.
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                First Name *
-              </label>
-              <input
-                type="text"
-                required
-                autoComplete="given-name"
-                value={billingAddress.first_name}
-                onChange={(e) => updateField('first_name', e.target.value)}
-                disabled={disabled}
-                placeholder="Evelyn"
-                className="maison-input"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                Last Name *
-              </label>
-              <input
-                type="text"
-                required
-                autoComplete="family-name"
-                value={billingAddress.last_name}
-                onChange={(e) => updateField('last_name', e.target.value)}
-                disabled={disabled}
-                placeholder="Sterling"
-                className="maison-input"
-              />
-            </div>
+            <Input
+              id="billing-first-name"
+              label="First Name *"
+              type="text"
+              required
+              maxLength={50}
+              autoComplete="given-name"
+              value={billingAddress.first_name}
+              onChange={(e) => updateField('first_name', e.target.value)}
+              disabled={disabled}
+              placeholder="Evelyn"
+              error={billingErrors.first_name}
+            />
+            <Input
+              id="billing-last-name"
+              label="Last Name *"
+              type="text"
+              required
+              maxLength={50}
+              autoComplete="family-name"
+              value={billingAddress.last_name}
+              onChange={(e) => updateField('last_name', e.target.value)}
+              disabled={disabled}
+              placeholder="Sterling"
+              error={billingErrors.last_name}
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                Phone Number *
-              </label>
-              <input
-                type="tel"
-                required
-                autoComplete="tel"
-                value={billingAddress.phone}
-                onChange={(e) => updateField('phone', e.target.value)}
-                disabled={disabled}
-                placeholder="+1 (212) 555-0194"
-                className="maison-input"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                Country / Region *
-              </label>
-              <select
-                value={billingAddress.country_code || 'US'}
-                onChange={(e) => updateField('country_code', e.target.value)}
-                disabled={disabled}
-                className="maison-input"
-              >
-                {COUNTRY_OPTIONS.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.label} ({c.code})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Input
+              id="billing-phone"
+              label="Phone Number *"
+              type="tel"
+              required
+              maxLength={50}
+              autoComplete="tel"
+              value={billingAddress.phone}
+              onChange={(e) => updateField('phone', e.target.value)}
+              disabled={disabled}
+              placeholder="+1 (212) 555-0194"
+              error={billingErrors.phone}
+            />
+            <Select
+              id="billing-country"
+              label="Country / Region *"
+              value={countryCode}
+              onChange={(e) => updateField('country_code', e.target.value)}
+              disabled={disabled}
+              error={billingErrors.country_code}
+            >
+              {COUNTRY_OPTIONS.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.label} ({c.code})
+                </option>
+              ))}
+            </Select>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-[#5D564E] mb-1">
-              Street Address *
-            </label>
-            <input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              id="billing-address-1"
+              label="Street Address *"
               type="text"
               required
+              maxLength={500}
               autoComplete="address-line1"
               value={billingAddress.address_1}
               onChange={(e) => updateField('address_1', e.target.value)}
               disabled={disabled}
-              placeholder="725 Fifth Avenue, Suite 1400"
-              className="maison-input"
+              placeholder="725 Fifth Avenue"
+              error={billingErrors.address_1}
+            />
+            <Input
+              id="billing-address-2"
+              label="Apartment, Suite, Unit (Optional)"
+              type="text"
+              maxLength={250}
+              autoComplete="address-line2"
+              value={billingAddress.address_2 ?? ''}
+              onChange={(e) => updateField('address_2', e.target.value)}
+              disabled={disabled}
+              placeholder="Suite 1400"
+              error={billingErrors.address_2}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                City
-              </label>
-              <input
-                type="text"
-                autoComplete="address-level2"
-                value={billingAddress.city ?? ''}
-                onChange={(e) => updateField('city', e.target.value)}
-                disabled={disabled}
-                placeholder="New York"
-                className="maison-input"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                State / Province
-              </label>
-              <input
-                type="text"
-                autoComplete="address-level1"
-                value={billingAddress.province ?? ''}
-                onChange={(e) => updateField('province', e.target.value)}
-                disabled={disabled}
-                placeholder="NY"
-                className="maison-input"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#5D564E] mb-1">
-                ZIP / Postal Code
-              </label>
-              <input
-                type="text"
-                autoComplete="postal-code"
-                value={billingAddress.postal_code ?? ''}
-                onChange={(e) => updateField('postal_code', e.target.value)}
-                disabled={disabled}
-                placeholder="10022"
-                className="maison-input"
-              />
-            </div>
+            <Input
+              id="billing-city"
+              label="City"
+              type="text"
+              maxLength={500}
+              autoComplete="address-level2"
+              value={billingAddress.city ?? ''}
+              onChange={(e) => updateField('city', e.target.value)}
+              disabled={disabled}
+              placeholder="New York"
+              error={billingErrors.city}
+            />
+            <Input
+              id="billing-province"
+              label={stateRequired ? 'State / Province *' : 'State / Province'}
+              type="text"
+              required={stateRequired}
+              maxLength={100}
+              autoComplete="address-level1"
+              value={billingAddress.province ?? ''}
+              onChange={(e) => updateField('province', e.target.value)}
+              disabled={disabled}
+              placeholder={countryCode === 'CA' ? 'ON' : 'NY'}
+              error={billingErrors.province}
+            />
+            <Input
+              id="billing-postal-code"
+              label="ZIP / Postal Code"
+              type="text"
+              maxLength={50}
+              autoComplete="postal-code"
+              value={billingAddress.postal_code ?? ''}
+              onChange={(e) => updateField('postal_code', e.target.value)}
+              disabled={disabled}
+              placeholder="10022"
+              error={billingErrors.postal_code}
+            />
           </div>
         </div>
       ) : null}

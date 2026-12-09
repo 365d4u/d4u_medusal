@@ -86,35 +86,6 @@ export interface PublicArtifact {
   customer_confirmed_at: string | null
 }
 
-export interface CustomerPaymentRecord {
-  id: string
-  amount_cents: number
-  currency_code: string
-  provider: string
-  payment_method: string
-  status: string
-  paid_at: string
-  metadata_json?: {
-    mode?: string
-    installment?: {
-      bnpl_provider?: string
-      merchant_settled_full_upfront?: boolean
-    }
-    note?: string
-  } | null
-}
-
-export interface CustomerQuoteRevision {
-  id: string
-  revision_no: number
-  previous_product_total_cents: number
-  new_product_total_cents: number
-  previous_shipping_fee_cents: number
-  new_shipping_fee_cents: number
-  revision_reason: string
-  created_at: string
-}
-
 export interface CustomerOrderListResponse {
   orders: PublicCustomOrder[]
   count: number
@@ -122,13 +93,14 @@ export interface CustomerOrderListResponse {
   offset: number
 }
 
+/**
+ * Strictly matches backend public Store projection (`queries.ts:publicOrderDetail`).
+ */
 export interface CustomerOrderDetailResponse {
   order: PublicCustomOrder
   stages: PublicOrderStage[]
   remaining_balance_cents: number
   artifacts: PublicArtifact[]
-  payments?: CustomerPaymentRecord[]
-  quote_revisions?: CustomerQuoteRevision[]
 }
 
 export interface PublicPaymentCardItem {
@@ -157,9 +129,7 @@ export interface PublicPaymentCard {
   suggested_total_cents: number
   expires_at: string | null
   ocean_over_limit: boolean
-  ocean_exempt?: boolean
-  allow_item_deselect?: boolean
-  allow_amount_edit?: boolean
+  ocean_exempt: boolean
   items: PublicPaymentCardItem[]
   settled_total_cents?: number
   settled_items?: PublicSettledItem[]
@@ -169,27 +139,30 @@ export interface PublicPaymentCard {
 }
 
 export interface PaymentIntentSession {
+  mode?: 'hosted' | string
+  action_url?: string
   order_id?: string
   approval_url?: string
-  checkout_url?: string
   funding_source?: 'paypal' | 'paylater'
   fields?: Record<string, string>
   sandbox?: boolean
   method?: 'Credit Card' | 'ApplePay'
 }
 
+export type PaymentIntentStatus =
+  | 'created'
+  | 'pending_gateway'
+  | 'captured_pending_allocation'
+  | 'settled'
+  | 'unallocated_needs_refund'
+  | 'failed'
+  | 'cancelled'
+  | 'expired'
+
 export interface PaymentIntentResponse {
   id: string
   intent_no: string
-  status:
-    | 'created'
-    | 'pending_gateway'
-    | 'captured_pending_allocation'
-    | 'settled'
-    | 'unallocated_needs_refund'
-    | 'failed'
-    | 'cancelled'
-    | 'expired'
+  status: PaymentIntentStatus
   amount_cents: number
   currency_code: string
   payment_provider: CustomProvider
@@ -261,12 +234,28 @@ export interface PendingPaymentContext {
   created_at: string
 }
 
+export const SESSION_CHANGE_EVENT = 'd4u-session-changed'
+
 const CUSTOMER_TOKEN_KEY = 'd4u_custom_customer_jwt'
 const CUSTOMER_EMAIL_KEY = 'd4u_custom_customer_email'
 const PAYMENT_CTX_INTENT_PREFIX = 'd4u_pi_ctx:'
 const PAYMENT_CTX_REF_PREFIX = 'd4u_pi_ref:'
-const PAYMENT_CTX_LATEST_KEY = 'd4u_pi_latest'
 const IDEMPOTENCY_PREFIX = 'd4u_idem:'
+const STORAGE_PROBE_KEY = '__d4u_storage_probe__'
+
+const ALLOWED_OCEAN_HOSTS = new Set([
+  'secure.oceanpayment.com',
+  'test-secure.oceanpayment.com',
+])
+
+const ALLOWED_PAYPAL_HOSTS = new Set([
+  'www.paypal.com',
+  'paypal.com',
+  'www.sandbox.paypal.com',
+  'sandbox.paypal.com',
+])
+
+const inFlightCaptures = new Map<string, Promise<CaptureIntentResponse>>()
 
 function defaultSessionStorage(): StorageLike | null {
   if (typeof window === 'undefined') return null
@@ -274,6 +263,15 @@ function defaultSessionStorage(): StorageLike | null {
     return window.sessionStorage
   } catch {
     return null
+  }
+}
+
+function notifySessionChanged(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.dispatchEvent(new CustomEvent(SESSION_CHANGE_EVENT))
+  } catch {
+    // Ignore environments without CustomEvent support.
   }
 }
 
@@ -304,8 +302,24 @@ export function isAllowedOceanEndpoint(rawUrl: string): boolean {
     const parsed = new URL(safe)
     return (
       parsed.protocol === 'https:' &&
-      (parsed.hostname === 'secure.oceanpayment.com' ||
-        parsed.hostname === 'test-secure.oceanpayment.com')
+      parsed.port === '' &&
+      ALLOWED_OCEAN_HOSTS.has(parsed.hostname) &&
+      parsed.pathname === '/gateway/service/pay'
+    )
+  } catch {
+    return false
+  }
+}
+
+export function isAllowedPaypalEndpoint(rawUrl: string): boolean {
+  const safe = toSafeHttpUrl(rawUrl)
+  if (!safe) return false
+  try {
+    const parsed = new URL(safe)
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.port === '' &&
+      ALLOWED_PAYPAL_HOSTS.has(parsed.hostname)
     )
   } catch {
     return false
@@ -324,7 +338,9 @@ export function createClientReturnRef(): string {
 }
 
 /**
- * Builds a same-origin relative return path guaranteed to exclude any private card token.
+ * Builds a same-origin relative callback path guaranteed to exclude any private card token.
+ * Points to `/payment/callback` so cross-site POST form redirects (Oceanpayment)
+ * cleanly 303-redirect to `/payment/return` while preserving tab sessionStorage.
  */
 export function buildSafeReturnPath(
   target: 'card' | 'order',
@@ -341,7 +357,7 @@ export function buildSafeReturnPath(
   if (target === 'order' && options?.orderId) {
     params.set('order_id', options.orderId)
   }
-  const path = `/payment/return?${params.toString()}`
+  const path = `/payment/callback?${params.toString()}`
   if (options?.cardToken && path.includes(options.cardToken)) {
     throw new Error('Return path must never contain a payment card token')
   }
@@ -349,6 +365,50 @@ export function buildSafeReturnPath(
     throw new Error('Invalid same-origin return path')
   }
   return path
+}
+
+const SAFE_CALLBACK_PARAM_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * Normalizes gateway callback query parameters using a strict allowlist.
+ * Deliberately discards untrusted flags such as `payment_status`, `success`, `token`, or `PayerID`.
+ */
+export function buildCallbackRedirectLocation(
+  searchParams: URLSearchParams
+): string {
+  const safeParams = new URLSearchParams()
+
+  const rawTarget = searchParams.get('target')
+  if (rawTarget === 'card' || rawTarget === 'order') {
+    safeParams.set('target', rawTarget)
+  }
+
+  const rawRef = searchParams.get('ref')?.trim() ?? ''
+  if (rawRef && SAFE_CALLBACK_PARAM_PATTERN.test(rawRef)) {
+    safeParams.set('ref', rawRef)
+  }
+
+  const rawOrderId = searchParams.get('order_id')?.trim() ?? ''
+  if (
+    rawOrderId &&
+    SAFE_CALLBACK_PARAM_PATTERN.test(rawOrderId) &&
+    rawTarget !== 'card'
+  ) {
+    safeParams.set('order_id', rawOrderId)
+  }
+
+  const query = safeParams.toString()
+  return query ? `/payment/return?${query}` : '/payment/return'
+}
+
+// --- Oceanpayment Hosted Billing Address Validation & Hashing ---
+
+function cleanHostedText(value: string | undefined): string {
+  return String(value ?? '').replace(/["'<>]/g, '').trim()
+}
+
+function codePointLength(value: string): number {
+  return Array.from(value).length
 }
 
 /**
@@ -372,7 +432,7 @@ export function sanitizeBillingAddress(
   for (const key of allowedKeys) {
     const val = input[key]
     if (typeof val === 'string') {
-      const trimmed = val.trim().slice(0, 250)
+      const trimmed = val.trim()
       if (trimmed) {
         out[key] = key === 'country_code' ? trimmed.toUpperCase() : trimmed
       }
@@ -391,18 +451,149 @@ export function sanitizeBillingAddress(
   }
 }
 
+export type BillingValidationErrors = Partial<
+  Record<keyof BillingAddressInput, string>
+>
+
+/**
+ * Validates billing details against backend Oceanpayment Hosted Page rules
+ * (`apps/backend/src/modules/oceanpayment/session.ts:oceanHostedBillingFields`).
+ */
+export function validateBillingAddressFields(
+  input: Partial<BillingAddressInput>
+): BillingValidationErrors {
+  const clean = sanitizeBillingAddress(input)
+  const errors: BillingValidationErrors = {}
+
+  const firstName = cleanHostedText(clean.first_name)
+  const lastName = cleanHostedText(clean.last_name)
+  const address1 = cleanHostedText(clean.address_1)
+  const phone = cleanHostedText(clean.phone)
+  const combinedAddress = [clean.address_1, clean.address_2]
+    .filter(Boolean)
+    .join(' ')
+
+  if (!firstName) {
+    errors.first_name = 'Enter the cardholder first name.'
+  } else if (codePointLength(firstName) > 50) {
+    errors.first_name = 'First name must be 50 characters or fewer.'
+  }
+
+  if (!lastName) {
+    errors.last_name = 'Enter the cardholder last name.'
+  } else if (codePointLength(lastName) > 50) {
+    errors.last_name = 'Last name must be 50 characters or fewer.'
+  }
+
+  if (!phone) {
+    errors.phone = 'Enter a contact phone number for verification.'
+  } else if (codePointLength(clean.phone) > 50) {
+    errors.phone = 'Phone number must be 50 characters or fewer.'
+  }
+
+  if (!/^[A-Z]{2}$/.test(clean.country_code)) {
+    errors.country_code = 'Select a valid 2-letter billing country.'
+  }
+
+  if (!address1) {
+    errors.address_1 = 'Enter your billing street address.'
+  } else if (codePointLength(combinedAddress) > 500) {
+    errors.address_1 =
+      'Combined street address lines must be 500 characters or fewer.'
+  }
+
+  if (
+    (clean.country_code === 'US' || clean.country_code === 'CA') &&
+    !(clean.province ?? '').trim()
+  ) {
+    errors.province =
+      clean.country_code === 'US'
+        ? 'State is required for United States billing addresses.'
+        : 'Province is required for Canada billing addresses.'
+  } else if (clean.province && codePointLength(clean.province) > 100) {
+    errors.province = 'State / Province must be 100 characters or fewer.'
+  }
+
+  if (clean.city && codePointLength(clean.city) > 500) {
+    errors.city = 'City must be 500 characters or fewer.'
+  }
+
+  if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
+    errors.postal_code = 'ZIP / Postal code must be 50 characters or fewer.'
+  }
+
+  return errors
+}
+
 export function validateBillingAddress(
   input: Partial<BillingAddressInput>
 ): string | null {
-  const clean = sanitizeBillingAddress(input)
-  if (!clean.first_name) return 'Please enter the cardholder first name.'
-  if (!clean.last_name) return 'Please enter the cardholder last name.'
-  if (!clean.address_1) return 'Please enter your billing street address.'
-  if (!clean.phone) return 'Please enter a contact phone number for verification.'
-  if (!/^[A-Z]{2}$/.test(clean.country_code)) {
-    return 'Please select a valid 2-letter billing country.'
+  const fieldErrors = validateBillingAddressFields(input)
+  const firstError = Object.values(fieldErrors)[0]
+  return firstError ?? null
+}
+
+/**
+ * Computes a deterministic, non-reversible hex digest of the canonicalized billing address
+ * so idempotency fingerprints reflect billing edits without storing raw PII in storage keys.
+ */
+export function hashBillingAddress(input: Partial<BillingAddressInput>): string {
+  const sanitized = sanitizeBillingAddress(input)
+  const canonical = JSON.stringify({
+    first_name: sanitized.first_name,
+    last_name: sanitized.last_name,
+    address_1: sanitized.address_1,
+    address_2: sanitized.address_2 ?? '',
+    phone: sanitized.phone,
+    country_code: sanitized.country_code,
+    province: sanitized.province ?? '',
+    city: sanitized.city ?? '',
+    postal_code: sanitized.postal_code ?? '',
+  })
+
+  // Dual 32-bit FNV-1a digest (64-bit hex output), pure synchronous JS.
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < canonical.length; i += 1) {
+    const ch = canonical.charCodeAt(i)
+    h1 ^= ch
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= ch + (i & 0xff)
+    h2 = Math.imul(h2, 0x85ebca6b)
   }
-  return null
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+    .toString(16)
+    .padStart(8, '0')}`
+}
+
+// --- SessionStorage Availability Preflight ---
+
+export function assertSessionStorageAvailable(
+  storage: StorageLike | null = defaultSessionStorage()
+): StorageLike {
+  if (!storage) {
+    throw new StoreApiError(
+      0,
+      'STORAGE_UNAVAILABLE',
+      'Browser session storage is required to verify your payment upon return. Please enable session storage in this browser tab and try again.'
+    )
+  }
+  try {
+    const probeVal = `ok_${Date.now()}`
+    storage.setItem(STORAGE_PROBE_KEY, probeVal)
+    const readBack = storage.getItem(STORAGE_PROBE_KEY)
+    storage.removeItem(STORAGE_PROBE_KEY)
+    if (readBack !== probeVal) {
+      throw new Error('Probe mismatch')
+    }
+    return storage
+  } catch {
+    throw new StoreApiError(
+      0,
+      'STORAGE_UNAVAILABLE',
+      'Browser session storage is blocked or full in this tab. Please allow session storage or exit private restrictions before continuing to checkout.'
+    )
+  }
 }
 
 // --- SessionStorage: Customer Bearer JWT (Zero Cookie) ---
@@ -413,46 +604,87 @@ export function saveCustomerSession(
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
   if (!storage) return
-  storage.setItem(CUSTOMER_TOKEN_KEY, token)
-  if (email) storage.setItem(CUSTOMER_EMAIL_KEY, email.trim().toLowerCase())
+  try {
+    storage.setItem(CUSTOMER_TOKEN_KEY, token)
+    if (email) storage.setItem(CUSTOMER_EMAIL_KEY, email.trim().toLowerCase())
+    notifySessionChanged()
+  } catch {
+    throw new StoreApiError(
+      0,
+      'STORAGE_UNAVAILABLE',
+      'Could not store your private session in this browser tab. Please enable session storage and try again.'
+    )
+  }
 }
 
 export function getCustomerToken(
   storage: StorageLike | null = defaultSessionStorage()
 ): string | null {
   if (!storage) return null
-  const token = storage.getItem(CUSTOMER_TOKEN_KEY)
-  return token && token.trim() ? token.trim() : null
+  try {
+    const token = storage.getItem(CUSTOMER_TOKEN_KEY)
+    return token && token.trim() ? token.trim() : null
+  } catch {
+    return null
+  }
 }
 
 export function getCustomerEmail(
   storage: StorageLike | null = defaultSessionStorage()
 ): string | null {
   if (!storage) return null
-  return storage.getItem(CUSTOMER_EMAIL_KEY)
+  try {
+    return storage.getItem(CUSTOMER_EMAIL_KEY)
+  } catch {
+    return null
+  }
 }
 
 export function clearCustomerSession(
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
   if (!storage) return
-  storage.removeItem(CUSTOMER_TOKEN_KEY)
-  storage.removeItem(CUSTOMER_EMAIL_KEY)
+  try {
+    storage.removeItem(CUSTOMER_TOKEN_KEY)
+    storage.removeItem(CUSTOMER_EMAIL_KEY)
+  } catch {
+    // Ignore storage removal errors.
+  }
+  notifySessionChanged()
 }
 
-// --- SessionStorage: Pending Payment Context ---
+export function clearCustomerSessionIfMatches(
+  expectedToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): boolean {
+  const current = getCustomerToken(storage)
+  if (current && current === expectedToken) {
+    clearCustomerSession(storage)
+    return true
+  }
+  return false
+}
+
+// --- SessionStorage: Pending Payment Context (Strict Matching, No Latest Fallback) ---
 
 export function savePaymentContext(
   ctx: PendingPaymentContext,
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
-  if (!storage) return
+  const targetStorage = assertSessionStorageAvailable(storage)
   const serialized = JSON.stringify(ctx)
-  storage.setItem(PAYMENT_CTX_INTENT_PREFIX + ctx.intent_id, serialized)
-  if (ctx.ref) {
-    storage.setItem(PAYMENT_CTX_REF_PREFIX + ctx.ref, serialized)
+  try {
+    targetStorage.setItem(PAYMENT_CTX_INTENT_PREFIX + ctx.intent_id, serialized)
+    if (ctx.ref) {
+      targetStorage.setItem(PAYMENT_CTX_REF_PREFIX + ctx.ref, serialized)
+    }
+  } catch {
+    throw new StoreApiError(
+      0,
+      'STORAGE_UNAVAILABLE',
+      'Could not save your checkout verification reference in this browser tab. Please free browser storage and try again.'
+    )
   }
-  storage.setItem(PAYMENT_CTX_LATEST_KEY, serialized)
 }
 
 function parseStoredContext(raw: string | null): PendingPaymentContext | null {
@@ -473,28 +705,64 @@ function parseStoredContext(raw: string | null): PendingPaymentContext | null {
   }
 }
 
+/**
+ * Strictly resolves a pending payment context by `intentId` and/or `ref`.
+ * - Empty lookup (`!intentId && !ref`) ALWAYS returns `null` (never guesses the latest payment).
+ * - When both `intentId` and `ref` are supplied, they MUST cross-match the exact same `intent_id`
+ *   and `ref`, otherwise returns `null` to prevent cross-payment capture confusion.
+ */
 export function resolvePaymentContext(
   lookup: { intentId?: string | null; ref?: string | null },
   storage: StorageLike | null = defaultSessionStorage()
 ): PendingPaymentContext | null {
   if (!storage) return null
-  if (lookup.intentId) {
-    const byIntent = parseStoredContext(
-      storage.getItem(PAYMENT_CTX_INTENT_PREFIX + lookup.intentId)
-    )
-    if (byIntent) return byIntent
+
+  const cleanIntentId = lookup.intentId?.trim() || null
+  const cleanRef = lookup.ref?.trim() || null
+
+  if (!cleanIntentId && !cleanRef) {
+    return null
   }
-  if (lookup.ref) {
-    const byRef = parseStoredContext(
-      storage.getItem(PAYMENT_CTX_REF_PREFIX + lookup.ref)
-    )
-    if (byRef) return byRef
+
+  let byIntent: PendingPaymentContext | null = null
+  let byRef: PendingPaymentContext | null = null
+
+  try {
+    if (cleanIntentId) {
+      byIntent = parseStoredContext(
+        storage.getItem(PAYMENT_CTX_INTENT_PREFIX + cleanIntentId)
+      )
+    }
+    if (cleanRef) {
+      byRef = parseStoredContext(
+        storage.getItem(PAYMENT_CTX_REF_PREFIX + cleanRef)
+      )
+    }
+  } catch {
+    return null
   }
-  const latest = parseStoredContext(storage.getItem(PAYMENT_CTX_LATEST_KEY))
-  if (!latest) return null
-  if (lookup.intentId && latest.intent_id !== lookup.intentId) return null
-  if (lookup.ref && latest.ref && latest.ref !== lookup.ref) return null
-  return latest
+
+  if (cleanIntentId && cleanRef) {
+    if (byIntent && byRef) {
+      if (byIntent.intent_id !== byRef.intent_id) return null
+      if (byIntent.ref && byIntent.ref !== cleanRef) return null
+      if (byRef.intent_id !== cleanIntentId) return null
+      return byIntent
+    }
+    if (byIntent) {
+      return byIntent.ref === cleanRef ? byIntent : null
+    }
+    if (byRef) {
+      return byRef.intent_id === cleanIntentId ? byRef : null
+    }
+    return null
+  }
+
+  if (cleanIntentId) {
+    return byIntent && byIntent.intent_id === cleanIntentId ? byIntent : null
+  }
+
+  return byRef && byRef.ref === cleanRef ? byRef : null
 }
 
 export function clearPaymentContext(
@@ -502,11 +770,23 @@ export function clearPaymentContext(
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
   if (!storage) return
-  storage.removeItem(PAYMENT_CTX_INTENT_PREFIX + ctx.intent_id)
-  if (ctx.ref) storage.removeItem(PAYMENT_CTX_REF_PREFIX + ctx.ref)
-  const latest = parseStoredContext(storage.getItem(PAYMENT_CTX_LATEST_KEY))
-  if (latest && latest.intent_id === ctx.intent_id) {
-    storage.removeItem(PAYMENT_CTX_LATEST_KEY)
+  try {
+    const storedByIntent = parseStoredContext(
+      storage.getItem(PAYMENT_CTX_INTENT_PREFIX + ctx.intent_id)
+    )
+    if (!storedByIntent || storedByIntent.intent_id === ctx.intent_id) {
+      storage.removeItem(PAYMENT_CTX_INTENT_PREFIX + ctx.intent_id)
+    }
+    if (ctx.ref) {
+      const storedByRef = parseStoredContext(
+        storage.getItem(PAYMENT_CTX_REF_PREFIX + ctx.ref)
+      )
+      if (!storedByRef || storedByRef.intent_id === ctx.intent_id) {
+        storage.removeItem(PAYMENT_CTX_REF_PREFIX + ctx.ref)
+      }
+    }
+  } catch {
+    // Ignore storage removal errors.
   }
 }
 
@@ -529,32 +809,32 @@ function generateIdempotencyKey(prefix: string): string {
 /**
  * Reuses the exact same idempotency_key + return_ref when retrying an identical
  * payment attempt (e.g., after an ambiguous network drop), while issuing a fresh
- * key whenever selection, amounts, or provider changes.
+ * key whenever selection, amounts, provider, or billing digest changes.
  */
 export function getOrCreatePaymentAttempt(
   scopeKey: string,
   fingerprint: string,
   storage: StorageLike | null = defaultSessionStorage()
 ): { idempotencyKey: string; returnRef: string } {
+  const targetStorage = assertSessionStorageAvailable(storage)
   const storageKey = IDEMPOTENCY_PREFIX + scopeKey
-  if (storage) {
-    try {
-      const raw = storage.getItem(storageKey)
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<StoredIdempotencyRecord>
-        if (
-          parsed.fingerprint === fingerprint &&
-          typeof parsed.key === 'string' &&
-          parsed.key.length > 0 &&
-          typeof parsed.return_ref === 'string' &&
-          parsed.return_ref.length > 0
-        ) {
-          return { idempotencyKey: parsed.key, returnRef: parsed.return_ref }
-        }
+
+  try {
+    const raw = targetStorage.getItem(storageKey)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredIdempotencyRecord>
+      if (
+        parsed.fingerprint === fingerprint &&
+        typeof parsed.key === 'string' &&
+        parsed.key.length > 0 &&
+        typeof parsed.return_ref === 'string' &&
+        parsed.return_ref.length > 0
+      ) {
+        return { idempotencyKey: parsed.key, returnRef: parsed.return_ref }
       }
-    } catch {
-      // Ignore malformed storage entry and generate a new record.
     }
+  } catch {
+    // Ignore malformed storage entry and generate a new record.
   }
 
   const next: StoredIdempotencyRecord = {
@@ -562,21 +842,45 @@ export function getOrCreatePaymentAttempt(
     key: generateIdempotencyKey('d4u_web'),
     return_ref: createClientReturnRef(),
   }
-  if (storage) {
-    storage.setItem(storageKey, JSON.stringify(next))
+  try {
+    targetStorage.setItem(storageKey, JSON.stringify(next))
+  } catch {
+    throw new StoreApiError(
+      0,
+      'STORAGE_UNAVAILABLE',
+      'Could not persist checkout idempotency state in this browser tab. Please free browser storage and try again.'
+    )
   }
   return { idempotencyKey: next.key, returnRef: next.return_ref }
 }
 
+/**
+ * Clears the stored payment attempt for `scopeKey`.
+ * When `match` is provided (`returnRef` or `key`), only removes the stored entry if it
+ * matches that exact attempt so an earlier settled/expired return never wipes a newer attempt.
+ */
 export function clearPaymentAttempt(
   scopeKey: string,
+  match?: { returnRef?: string; key?: string },
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
   if (!storage) return
-  storage.removeItem(IDEMPOTENCY_PREFIX + scopeKey)
+  const storageKey = IDEMPOTENCY_PREFIX + scopeKey
+  try {
+    if (match && (match.returnRef || match.key)) {
+      const raw = storage.getItem(storageKey)
+      if (!raw) return
+      const parsed = JSON.parse(raw) as Partial<StoredIdempotencyRecord>
+      if (match.returnRef && parsed.return_ref !== match.returnRef) return
+      if (match.key && parsed.key !== match.key) return
+    }
+    storage.removeItem(storageKey)
+  } catch {
+    // Ignore malformed/storage errors.
+  }
 }
 
-// --- Error & Conflict Copy Mapping (North American Fine Jewelry Tone) ---
+// --- Error & Conflict Copy Mapping (365D4U Fine Jewelry Client Tone) ---
 
 export function describeConflictReason(reason: string): string {
   switch (reason) {
@@ -585,11 +889,11 @@ export function describeConflictReason(reason: string): string {
     case 'ORDER_ALREADY_PROMOTED':
       return 'This custom design has already received its initial payment and moved into studio tracking.'
     case 'ORDER_CANCELLED':
-      return 'This bespoke order has been cancelled and is no longer payable.'
+      return 'This custom order has been cancelled and is no longer payable.'
     case 'AMOUNT_EXCEEDS_REMAINING_BALANCE':
       return 'The entered payment amount exceeds the latest remaining balance on this piece.'
     case 'REMAINING_BALANCE_CHANGED':
-      return 'The balance on this custom order was updated after this card was issued.'
+      return 'The remaining balance on this custom order changed after this payment card was issued.'
     case 'CARD_EXPIRED':
       return 'This concierge payment card has expired.'
     case 'CARD_NOT_PAYABLE':
@@ -603,42 +907,66 @@ export function describeConflictReason(reason: string): string {
     case 'DUPLICATE_ORDER_IN_CARD':
       return 'A duplicate custom order appeared in the payment selection.'
     default:
-      return 'Order details have changed since this card was prepared. Please refresh to view the latest balances.'
+      return 'Order details changed after this payment card was prepared. Adjust the affected item or contact your jewelry advisor for a fresh link.'
   }
 }
 
-export function describeStoreError(error: unknown): string {
+export function describeStoreError(
+  error: unknown,
+  options: { phase?: 'checkout' | 'capture' } = {}
+): string {
+  const isCapture = options.phase === 'capture'
+
   if (error instanceof StoreApiError) {
     switch (error.code) {
       case 'UNAUTHORIZED':
-        return 'Your private studio session has expired. Please sign in to continue.'
+        return 'Your private client session has expired. Please sign in to continue.'
+      case 'STORAGE_UNAVAILABLE':
+        return error.message
       case 'OCEAN_LIMIT_EXCEEDED':
-        return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or PayPal Pay Later, or contact your jewelry concierge.'
+        return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or contact your jewelry advisor.'
       case 'COMBINED_PAYMENT_CONFLICT':
-        return 'One or more pieces on this payment card have updated balances or statuses. Review the details below and refresh before retrying.'
+        return 'One or more pieces on this payment card have updated balances or statuses. Review the details below before retrying.'
       case 'PAYMENT_PENDING':
-        return 'Your payment is still being confirmed by the payment provider. Please wait a moment and retry verification.'
+        return 'Your payment is still being confirmed by the payment provider. Please wait a moment and click Retry Verification below.'
       case 'SESSION_NOT_READY':
-        return 'Your secure checkout session is still initializing. Please try again in a few seconds.'
+        return 'Your payment confirmation is still finalizing with the provider. Please try again in a few seconds.'
       case 'UNALLOCATED_NEEDS_REFUND':
-        return 'Your payment was captured securely, but one or more order details changed during checkout. Our jewelry concierge and finance team have been notified automatically and will prioritize your refund or adjustment.'
+        return 'Your funds have been safely recorded, and our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment.'
       case 'CAPTURE_REFUNDED':
-        return 'This unallocated payment has already been refunded to your original payment method.'
+        return 'This duplicate or unallocated payment has already been refunded to your original payment method.'
       case 'PROVIDER_DISABLED':
         return 'This payment method is currently unavailable. Please choose another payment option.'
       case 'PAYMENT_CONFIG_UNAVAILABLE':
       case 'GATEWAY_UNAVAILABLE':
+        return isCapture
+          ? 'We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—use Retry Verification below or contact support@custom365d.com to verify.'
+          : 'We could not connect to the payment provider right now. Please wait a moment and try again.'
       case 'SESSION_FAILED':
-        return 'We could not connect to the payment provider right now. Your card has not been charged—please retry in a moment.'
+        return 'We could not initialize a checkout session with the payment provider right now. Please try again in a moment.'
       case 'CARD_EXPIRED':
         return 'This concierge payment card has expired. Please contact your jewelry advisor for a fresh link.'
       case 'INVALID_INTENT':
-        return error.message || 'Please review your payment details and billing address, then try again.'
+        return (
+          error.message ||
+          'Please review your payment details and billing address, then try again.'
+        )
+      case 'PAYMENT_CONFLICT':
       case 'CONFLICT':
-        return error.message || 'This order was recently updated. Please refresh to load the latest balance.'
+        return 'This custom order balance or status was recently updated. Please refresh to load the latest balance before continuing.'
       default:
-        return error.message || 'We could not complete your request right now. Please try again.'
+        if (isCapture) {
+          return 'We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'
+        }
+        return (
+          error.message ||
+          'We could not complete your request right now. Please try again.'
+        )
     }
+  }
+
+  if (isCapture) {
+    return 'A connection issue interrupted payment verification, so we could not confirm the final status immediately. Please do not submit a second payment—click Retry Verification below or contact support@custom365d.com.'
   }
   if (error instanceof Error && error.message) {
     return error.message
@@ -732,28 +1060,45 @@ async function storeRequest<T>(
 
 // --- Public Store Endpoints ---
 
+/**
+ * Authenticates a customer using Medusa v2 configured customer providers:
+ * 1. Primary: `POST /auth/customer/customer-emailpass`
+ * 2. Fallback ONLY on HTTP 401: `POST /auth/customer/wordpress` (legacy migrated accounts)
+ */
 export async function loginCustomer(
   email: string,
   password: string,
   fetchImpl?: typeof fetch
 ): Promise<{ token: string }> {
-  const res = await storeRequest<{ token?: string }>(
-    '/auth/customer/emailpass',
-    {
+  const credentials = { email: email.trim().toLowerCase(), password }
+
+  const authenticate = async (
+    providerPath: '/auth/customer/customer-emailpass' | '/auth/customer/wordpress'
+  ) => {
+    const res = await storeRequest<{ token?: string }>(providerPath, {
       method: 'POST',
-      body: { email: email.trim().toLowerCase(), password },
+      body: credentials,
       includePublishableKey: false,
       fetchImpl,
+    })
+    if (!res.token || typeof res.token !== 'string') {
+      throw new StoreApiError(
+        401,
+        'UNAUTHORIZED',
+        'Sign-in did not return an access token.'
+      )
     }
-  )
-  if (!res.token || typeof res.token !== 'string') {
-    throw new StoreApiError(
-      401,
-      'UNAUTHORIZED',
-      'Sign-in did not return an access token.'
-    )
+    return { token: res.token }
   }
-  return { token: res.token }
+
+  try {
+    return await authenticate('/auth/customer/customer-emailpass')
+  } catch (err) {
+    if (err instanceof StoreApiError && err.status === 401) {
+      return authenticate('/auth/customer/wordpress')
+    }
+    throw err
+  }
 }
 
 export async function fetchPaymentCard(
@@ -903,7 +1248,9 @@ export type CaptureAuth =
   | { kind: 'customer'; bearerToken: string }
 
 /**
- * Verifies and settles a payment intent strictly on the server.
+ * Verifies and settles a payment intent strictly on the server with module-level
+ * in-flight deduplication per intentId so React 19 StrictMode double-mounts share
+ * a single POST /capture request and never trigger backend lease 409 races.
  * Note: Backend `capture` endpoint enforces `acceptedFields = new Set()`, so body is always `{}`.
  */
 export async function capturePaymentIntent(
@@ -911,7 +1258,13 @@ export async function capturePaymentIntent(
   auth: CaptureAuth,
   fetchImpl?: typeof fetch
 ): Promise<CaptureIntentResponse> {
-  return storeRequest<CaptureIntentResponse>(
+  const dedupeKey = intentId.trim()
+  const existing = inFlightCaptures.get(dedupeKey)
+  if (existing) {
+    return existing
+  }
+
+  const requestPromise = storeRequest<CaptureIntentResponse>(
     `/store/custom-orders/payment-intents/${encodeURIComponent(intentId)}/capture`,
     {
       method: 'POST',
@@ -921,21 +1274,34 @@ export async function capturePaymentIntent(
         : { bearerToken: auth.bearerToken }),
       fetchImpl,
     }
-  )
+  ).finally(() => {
+    if (inFlightCaptures.get(dedupeKey) === requestPromise) {
+      inFlightCaptures.delete(dedupeKey)
+    }
+  })
+
+  inFlightCaptures.set(dedupeKey, requestPromise)
+  return requestPromise
 }
 
 /**
- * Helper to submit Oceanpayment hosted checkout form parameters via POST
- * to strictly allowlisted Oceanpayment hosts.
+ * Helper to submit Oceanpayment Hosted Page form parameters via POST
+ * to strictly allowlisted Oceanpayment endpoints, preserving field names and casing.
  */
 export function submitOceanCheckoutForm(
   fields: Record<string, string>,
-  sandbox = false
+  options: { actionUrl?: string; sandbox?: boolean } | boolean = false
 ): void {
-  const actionUrl = resolveOceanCheckoutUrl(sandbox)
+  const resolvedOptions =
+    typeof options === 'boolean' ? { sandbox: options } : options
+  const actionUrl =
+    resolvedOptions.actionUrl?.trim() ||
+    resolveOceanCheckoutUrl(Boolean(resolvedOptions.sandbox))
+
   if (!isAllowedOceanEndpoint(actionUrl)) {
     throw new Error('Blocked unverified Oceanpayment checkout endpoint')
   }
+
   const form = document.createElement('form')
   form.method = 'POST'
   form.action = actionUrl

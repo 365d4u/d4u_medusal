@@ -4,7 +4,9 @@ import {
   extractPaymentCardToken,
   formatCentsToInput,
   formatCountdown,
+  formatMilestoneFundingLabel,
   formatMoney,
+  getCurrencySymbol,
   isCardExpired,
   isImageMediaUrl,
   isVideoMediaUrl,
@@ -20,6 +22,8 @@ describe('parseMajorToCents', () => {
     assert.equal(parseMajorToCents('1500'), 150000)
     assert.equal(parseMajorToCents('1500.5'), 150050)
     assert.equal(parseMajorToCents('$ 1,250.75'), 125075)
+    assert.equal(parseMajorToCents('€ 500.00'), 50000)
+    assert.equal(parseMajorToCents('£1,000.50'), 100050)
     assert.equal(parseMajorToCents('12,345.67'), 1234567)
     assert.equal(parseMajorToCents('1,000,000.00'), 100_000_000)
     assert.equal(parseMajorToCents('0', { allowZero: true }), 0)
@@ -106,7 +110,7 @@ describe('toSafeHttpUrl & media classification', () => {
   })
 })
 
-describe('card expiration, countdown, money formatting, and token extraction', () => {
+describe('card expiration, countdown, money formatting, stage labels, and token extraction', () => {
   it('evaluates card expiration and countdown accurately', () => {
     const now = Date.parse('2026-12-09T12:00:00.000Z')
     assert.equal(isCardExpired(null, now), false)
@@ -125,10 +129,30 @@ describe('card expiration, countdown, money formatting, and token extraction', (
     )
   })
 
-  it('formats USD and non-USD cents cleanly', () => {
+  it('formats USD and non-USD cents and currency symbols cleanly', () => {
     assert.equal(formatMoney(153500, 'usd'), '$1,535.00')
     assert.equal(formatMoney(0, 'usd'), '$0.00')
     assert.equal(formatMoney(null, 'usd'), '—')
+    assert.equal(getCurrencySymbol('usd'), '$')
+    assert.equal(getCurrencySymbol('eur'), '€')
+    assert.equal(getCurrencySymbol('gbp'), '£')
+  })
+
+  it('truthfully displays stage 0 partial deposits without misreporting Stage 1 Funded', () => {
+    assert.equal(
+      formatMilestoneFundingLabel(false, 0, 'card'),
+      'Deposit Recorded · Applied Toward Stage 1'
+    )
+    assert.equal(
+      formatMilestoneFundingLabel(false, 0, 'order'),
+      'Deposit Recorded · Applied Toward Stage 1'
+    )
+    assert.equal(formatMilestoneFundingLabel(false, 1, 'card'), 'Stage 1 Funded')
+    assert.equal(
+      formatMilestoneFundingLabel(false, 2, 'order'),
+      'Milestone Stage 2 Reached'
+    )
+    assert.equal(formatMilestoneFundingLabel(true, 4, 'card'), 'Paid in Full')
   })
 
   it('extracts valid payment card tokens from full links, paths, or raw tokens', () => {
