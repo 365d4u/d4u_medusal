@@ -5,7 +5,7 @@ import {
   assertNonEmptyString,
   isNonEmptyString,
 } from './errors'
-import type { BasisPoints, Cents, CurrencyCode } from './money'
+import { assertNonNegativeCents, type BasisPoints, type Cents, type CurrencyCode } from './money'
 import type { FulfillmentStageCode, FulfillmentStageNo } from './threshold-policy'
 
 /**
@@ -56,7 +56,8 @@ export interface OrderPaidQueueEventV10 {
 
 /**
  * Backward-compatible v1.1 extension of `order_paid`.
- * Legacy consumers ignoring unknown keys continue operating identically.
+ * Every custom tranche emits custom_order.payment_recorded. On full settlement only,
+ * publish one order_paid per order with amount = grand total in major currency units.
  */
 export interface OrderPaidQueueEventV11 extends OrderPaidQueueEventV10 {
   event_schema_version?: '1.1'
@@ -157,6 +158,8 @@ export type CustomOrderQuoteRevisedEvent = CustomOrderWebhookEnvelope<
     new_grand_total_cents: Cents
     total_paid_cents: Cents
     remaining_balance_cents: Cents
+    overpaid_cents: Cents
+    requires_refund_review: boolean
     current_unlocked_stage: 0 | FulfillmentStageNo
     revised_by_staff_id: string
     revision_reason: string
@@ -317,6 +320,9 @@ export function assertOrderPaidQueueEventV11(input: unknown): OrderPaidQueueEven
     )
   }
 
+  if (raw.order_kind === 'custom_tranche' && raw.is_fully_paid !== true) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'order_paid requires a fully settled custom order')
+  }
   if (raw.is_fully_paid !== undefined && typeof raw.is_fully_paid !== 'boolean') {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_EVENT_PAYLOAD,
@@ -424,6 +430,14 @@ export function assertCustomOrderDomainWebhookEvent(
       ContractErrorCode.INVALID_EVENT_PAYLOAD,
       'payload must be an object'
     )
+  }
+
+  if (raw.event_type === 'custom_order.quote_revised') {
+    const payload = raw.payload as Record<string, unknown>
+    const overpaid = assertNonNegativeCents(payload.overpaid_cents, 'overpaid_cents')
+    if (payload.requires_refund_review !== (overpaid > 0)) {
+      throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'Refund review flag must reflect overpaid_cents')
+    }
   }
 
   return raw as unknown as CustomOrderDomainWebhookEvent

@@ -13,6 +13,10 @@
     "medusa"
   ],
   "scripts": {
+    "sync:shared": "node scripts/sync-shared-packages.cjs",
+    "check:shared": "node scripts/sync-shared-packages.cjs --check",
+    "prebuild": "npm run sync:shared",
+    "pretest:payments": "npm run sync:shared",
     "build": "medusa build",
     "seed": "medusa exec ./src/scripts/seed.ts",
     "import:woo-contract": "medusa exec ./src/scripts/import-woocommerce-contract.ts",

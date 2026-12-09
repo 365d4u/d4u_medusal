@@ -12,13 +12,12 @@ import {
 } from '../../contracts/src/index'
 import {
   applyQuoteRevision,
-  buildMixedCheckoutSplitPlan,
   calculateCancellationRefund,
   computeStageThresholds,
   evaluateCombinedCardConflicts,
-  evaluateMixedCheckoutPreview,
   evaluateOrderProgress,
   evaluateStageRelease,
+  resolveThresholdPolicy,
   planCombinedPaymentAllocations,
   type LiveCustomOrderSnapshot,
 } from '../src/index'
@@ -27,15 +26,6 @@ const genericAnchor: PhysicalJewelryAnchor = createDefaultGenericJewelryAnchor({
   physical_product_id: 'prod_generic_custom',
   physical_variant_id: 'var_generic_custom',
 })
-
-const standardAnchor: PhysicalJewelryAnchor = {
-  physical_product_id: 'prod_std_ring',
-  physical_variant_id: 'var_std_ring',
-  physical_sku: 'STD-RING-14K',
-  requires_shipping: true,
-  product_classification: 'physical_standard_jewelry',
-  is_billable_digital_good: false,
-}
 
 describe('@d4u/customization-core — 1. Threshold Policy Calculation', () => {
   it('Policy B default: $1,500 product + $35 shipping -> $100 / $400 / $850 / $1,535', () => {
@@ -113,6 +103,7 @@ describe('@d4u/customization-core — 1. Threshold Policy Calculation', () => {
       () =>
         computeStageThresholds(150_000, 3_500, {
           ...POLICY_B_DEFAULT,
+          policy_id: 'test_thresholds',
           custom_stage_thresholds_cents: {
             stage_2_cents: 90_000,
             stage_3_cents: 80_000,
@@ -128,6 +119,7 @@ describe('@d4u/customization-core — 1. Threshold Policy Calculation', () => {
       () =>
         computeStageThresholds(150_000, 3_500, {
           ...POLICY_B_DEFAULT,
+          policy_id: 'test_thresholds',
           custom_stage_thresholds_cents: {
             stage_3_cents: 200_000,
           },
@@ -142,6 +134,7 @@ describe('@d4u/customization-core — 1. Threshold Policy Calculation', () => {
 describe('@d4u/customization-core — 2. Cumulative Pool, Free-form Payments & Stage Gates', () => {
   it('accumulates arbitrary tranches ($100 + $200 + $200 = $500), shows exact $350 shortfall to production, then auto-unlocks at $850', () => {
     const progressAt500 = evaluateOrderProgress({
+      custom_order_id: 'co_1',
       product_total_cents: 150_000,
       shipping_fee_cents: 3_500,
       policy: POLICY_B_DEFAULT,
@@ -165,9 +158,9 @@ describe('@d4u/customization-core — 2. Cumulative Pool, Free-form Payments & S
     assert.match(progressAt500.stages[2].shortfall_message!, /\$350\.00/)
 
     const blockedRelease = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress: progressAt500,
       target_stage_no: 3,
-      policy: POLICY_B_DEFAULT,
     })
     assert.equal(blockedRelease.allowed, false)
     if (!blockedRelease.allowed) {
@@ -177,6 +170,7 @@ describe('@d4u/customization-core — 2. Cumulative Pool, Free-form Payments & S
 
     // Pay another $350 -> total $850, 3D already approved -> auto-unlocks Stage 3 (Production)
     const progressAt850 = evaluateOrderProgress({
+      custom_order_id: 'co_1',
       product_total_cents: 150_000,
       shipping_fee_cents: 3_500,
       policy: POLICY_B_DEFAULT,
@@ -194,9 +188,9 @@ describe('@d4u/customization-core — 2. Cumulative Pool, Free-form Payments & S
     assert.equal(progressAt850.can_auto_unlock_next_stage, true)
 
     const allowedRelease = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress: progressAt850,
       target_stage_no: 3,
-      policy: POLICY_B_DEFAULT,
     })
     assert.equal(allowedRelease.allowed, true)
     if (allowedRelease.allowed) {
@@ -207,6 +201,7 @@ describe('@d4u/customization-core — 2. Cumulative Pool, Free-form Payments & S
 
   it('requires previous stage deliverable approval even if full $1,535 is paid upfront', () => {
     const paidInFullAtStart = evaluateOrderProgress({
+      custom_order_id: 'co_1',
       product_total_cents: 150_000,
       shipping_fee_cents: 3_500,
       policy: POLICY_B_DEFAULT,
@@ -224,6 +219,7 @@ describe('@d4u/customization-core — 2. Cumulative Pool, Free-form Payments & S
     assert.equal(paidInFullAtStart.can_auto_unlock_next_stage, false)
 
     const releaseBlockedByArtifact = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress: paidInFullAtStart,
       target_stage_no: 2,
     })
@@ -241,6 +237,7 @@ describe('@d4u/customization-core — 3. Quote Revision Never Rolls Back or Lock
   it('repricing $1,500 -> $2,000 while in 3D ($400 paid) preserves 3D unlocked and updates Production shortfall to $700', () => {
     const result = applyQuoteRevision(
       {
+        current_revision_no: 0,
         custom_order_id: 'co_reprice_1',
         status: 'in_3d_design',
         product_total_cents: 150_000,
@@ -281,6 +278,7 @@ describe('@d4u/customization-core — 3. Quote Revision Never Rolls Back or Lock
 
     // Evaluating Stage 2 release confirms it stays unlocked
     const stage2Release = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress: result.updated_progress,
       target_stage_no: 2,
     })
@@ -300,6 +298,7 @@ describe('@d4u/customization-core — 3. Quote Revision Never Rolls Back or Lock
       () =>
         applyQuoteRevision(
           {
+            current_revision_no: 0,
             custom_order_id: 'co_1',
             status: 'in_3d_design',
             product_total_cents: 150_000,
@@ -323,6 +322,7 @@ describe('@d4u/customization-core — 3. Quote Revision Never Rolls Back or Lock
       () =>
         applyQuoteRevision(
           {
+            current_revision_no: 0,
             custom_order_id: 'co_1',
             status: 'cancelled',
             product_total_cents: 150_000,
@@ -347,6 +347,7 @@ describe('@d4u/customization-core — 3. Quote Revision Never Rolls Back or Lock
 describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shipment Hard Lock', () => {
   it('blocks Stage 3 when $50 short, succeeds with audited supervisor override', () => {
     const progress = evaluateOrderProgress({
+      custom_order_id: 'co_ovr_1',
       product_total_cents: 150_000,
       shipping_fee_cents: 3_500,
       policy: POLICY_B_DEFAULT,
@@ -357,9 +358,9 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
 
     // Without override -> blocked
     const denied = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress,
       target_stage_no: 3,
-      policy: POLICY_B_DEFAULT,
     })
     assert.equal(denied.allowed, false)
     if (!denied.allowed) {
@@ -371,9 +372,9 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
     assert.throws(
       () =>
         evaluateStageRelease({
+          actor: { is_superadmin: false },
           progress,
           target_stage_no: 3,
-          policy: POLICY_B_DEFAULT,
           override: {
             custom_order_id: 'co_ovr_1',
             target_stage_no: 3,
@@ -388,9 +389,9 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
 
     // With valid supervisor override -> allowed with complete audit trail
     const granted = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress,
       target_stage_no: 3,
-      policy: POLICY_B_DEFAULT,
       override: {
         custom_order_id: 'co_ovr_1',
         target_stage_no: 3,
@@ -411,6 +412,7 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
 
   it('hard-locks Stage 4 Final Shipment against regular supervisor override when shipping/balance unpaid', () => {
     const progressUnpaidShipping = evaluateOrderProgress({
+      custom_order_id: 'co_ship_1',
       product_total_cents: 150_000,
       shipping_fee_cents: 3_500,
       policy: POLICY_B_DEFAULT,
@@ -421,9 +423,9 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
 
     // Regular supervisor override WITHOUT allow_final_shipment_override -> STRICTLY REJECTED (403)
     const rejected = evaluateStageRelease({
+      actor: { is_superadmin: false },
       progress: progressUnpaidShipping,
       target_stage_no: 4,
-      policy: POLICY_B_DEFAULT,
       override: {
         custom_order_id: 'co_ship_1',
         target_stage_no: 4,
@@ -438,11 +440,11 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
       assert.equal(rejected.shortfall_cents, 3_500)
     }
 
-    // Explicit superadmin privilege flag `allow_final_shipment_override: true` -> allowed with superadmin audit
+    // The authenticated superadmin can grant the requested and audited waiver.
     const superadminGranted = evaluateStageRelease({
+      actor: { is_superadmin: true },
       progress: progressUnpaidShipping,
       target_stage_no: 4,
-      policy: POLICY_B_DEFAULT,
       override: {
         custom_order_id: 'co_ship_1',
         target_stage_no: 4,
@@ -580,6 +582,29 @@ describe('@d4u/customization-core — 6. Combined Payment Card (Plan B) Conflict
     },
   }
 
+  it('rejects terminal card states, invalid expiries, and stale balance snapshots before allocating', () => {
+    const cases = [
+      ...(['completed', 'cancelled', 'expired'] as const).map(status => ({
+        card: { ...sampleCard, status }, reason: 'CARD_NOT_PAYABLE',
+      })),
+      ...['invalid', '', '2099-02-30T12:00:00Z', '2026-12-09T02:00:00Z'].map(expires_at => ({
+        card: { ...sampleCard, expires_at }, reason: 'CARD_EXPIRED',
+      })),
+      { card: { ...sampleCard, items: sampleCard.items.map(item => ({ ...item, expected_remaining_balance_cents: 91_000 })) },
+        reason: 'REMAINING_BALANCE_CHANGED' },
+    ]
+    const options = { batch_idempotency_key: 'retry', now_iso: '2026-12-09T02:00:00Z' }
+    for (const { card, reason } of cases) {
+      assert.ok(evaluateCombinedCardConflicts(card, liveOrders, options).conflict_payload?.conflicts.some(c => c.reason === reason))
+      assert.throws(() => planCombinedPaymentAllocations(card, ['co_new_draft'], liveOrders, options),
+        { code: ContractErrorCode.COMBINED_PAYMENT_CONFLICT, httpStatus: 409 })
+    }
+    assert.equal(planCombinedPaymentAllocations(
+      { ...sampleCard, status: 'partially_executed', expires_at: '2099-12-09T02:00:00+08:00' },
+      ['co_new_draft'], liveOrders, options
+    ).allocations.length, 1)
+  })
+
   it('plans combined payment for both orders, flags >= $1,000 Ocean limit, and supports customer deselecting an item', () => {
     const fullPlan = planCombinedPaymentAllocations(
       sampleCard,
@@ -646,110 +671,100 @@ describe('@d4u/customization-core — 6. Combined Payment Card (Plan B) Conflict
   })
 })
 
-describe('@d4u/customization-core — 7. Mixed Checkout $300 Free-Shipping Isolation & Splitting', () => {
-  it('$220 standard + $100 semi-custom deposit does NOT trigger $300 free shipping', () => {
-    const preview = evaluateMixedCheckoutPreview({
-      standard_shipping_fee_cents: 3_500,
-      items: [
-        {
-          line_id: 'line_std_1',
-          kind: 'standard',
-          title: '14K Standard Band',
-          quantity: 1,
-          unit_price_cents: 22_000, // $220
-          physical_anchor: standardAnchor,
-        },
-        {
-          line_id: 'line_semi_1',
-          kind: 'semi_custom_deposit',
-          title: 'Semi-Custom Emerald Pendant (Deposit)',
-          quantity: 1,
-          unit_price_cents: 10_000, // $100 deposit
-          estimated_full_product_price_cents: 80_000, // $800 full
-          physical_anchor: genericAnchor,
-        },
-      ],
-    })
 
-    assert.equal(preview.is_mixed_cart, true)
-    assert.ok(preview.standard_group)
-    assert.equal(preview.standard_group.subtotal_cents, 22_000)
-    assert.equal(preview.standard_group.qualifies_for_free_shipping, false)
-    assert.equal(preview.standard_group.amount_to_free_shipping_cents, 8_000) // still needs $80 of standard items
-    assert.equal(preview.standard_group.shipping_fee_cents, 3_500)
-    assert.equal(preview.standard_group.total_cents, 25_500)
-    assert.equal(preview.excluded_from_free_shipping_cents, 10_000)
-    assert.equal(preview.semi_custom_groups.length, 1)
-    assert.equal(preview.semi_custom_groups[0].counts_toward_free_shipping, false)
-    assert.equal(preview.combined_payable_now_cents, 35_500) // $220 + $35 + $100
-    assert.equal(preview.requires_ocean_limit_waiver, false)
+describe('Payment and release boundaries', () => {
+  const state = {
+    custom_order_id: 'co_a', status: 'in_production' as const,
+    product_total_cents: 100_000, shipping_fee_cents: 0, current_unlocked_stage: 3 as const,
+    approved_artifact_stages: [3] as const, tranches: [{ status: 'captured' as const, amount_cents: 80_000 }],
+    current_revision_no: 2,
+  }
+
+  it('binds an override to its order and evaluated policy, trusted actor and approval reference', () => {
+    const progress = evaluateOrderProgress(state)
+    const override = {
+      custom_order_id: 'co_a', target_stage_no: 4 as const, approved_by_staff_id: 'staff',
+      override_reason: 'Approved by management', request_final_shipment_override: true,
+    }
+    const request = { progress, target_stage_no: 4 as const, override, actor: { is_superadmin: false } }
+    // Out-of-contract policy and request-body actor cannot grant authorization.
+    const untrusted = {
+      ...request, policy: { ...POLICY_B_DEFAULT, lock_final_shipment_full_payment: false },
+      override: { ...override, allow_final_shipment_override: true, actor: { is_superadmin: true }, superadmin_approval_ref: 'ref' },
+    }
+    const denied = evaluateStageRelease(untrusted)
+    assert.ok(!denied.allowed)
+    assert.equal(denied.code, ContractErrorCode.FINAL_SHIPMENT_OVERRIDE_LOCKED)
+    assert.equal(denied.http_status, 403)
+    for (const ref of [undefined, '  ']) {
+      assert.throws(() => evaluateStageRelease({
+        ...request, actor: { is_superadmin: true }, override: { ...override, superadmin_approval_ref: ref },
+      }), { code: ContractErrorCode.OVERRIDE_AUDIT_REQUIRED })
+    }
+    assert.throws(() => evaluateStageRelease({ ...request, override: { ...override, custom_order_id: 'co_b' } }),
+      { code: ContractErrorCode.OVERRIDE_AUDIT_REQUIRED })
+    const unlocked = evaluateOrderProgress({ ...state, policy: { ...POLICY_B_DEFAULT, policy_id: 'supervised', lock_final_shipment_full_payment: false } })
+    const decision = evaluateStageRelease({ ...request, progress: unlocked })
+    assert.ok(decision.allowed)
+    assert.equal(decision.release_mode, 'supervisor_override')
+    assert.equal(decision.audit?.superadmin_approval_ref, undefined)
   })
 
-  it('$300 standard + 2x semi-custom pieces triggers free shipping for standard & splits into 2 independent custom orders', () => {
-    const split = buildMixedCheckoutSplitPlan({
-      checkout_session_id: 'chk_9001',
-      customer_email: 'buyer@example.com',
-      payment_mode: 'partial',
-      payment_provider: 'paypal_ppcp',
-      idempotency_key: 'chk_idem_9001',
-      preview_request: {
-        standard_shipping_fee_cents: 3_500,
-        items: [
-          {
-            line_id: 'line_std_1',
-            kind: 'standard',
-            title: '14K Standard Ring',
-            quantity: 1,
-            unit_price_cents: 30_000, // $300 -> qualifies!
-            physical_anchor: standardAnchor,
-          },
-          {
-            line_id: 'line_semi_2',
-            kind: 'semi_custom_deposit',
-            title: 'Semi-Custom Birthstone Ring',
-            quantity: 2, // 2 pieces -> 2 independent custom orders (Plan B)
-            unit_price_cents: 40_000,
-            estimated_full_product_price_cents: 120_000,
-            physical_anchor: genericAnchor,
-          },
-        ],
-      },
-    })
-
-    assert.equal(split.standard_order_plan?.shipping_fee_cents, 0)
-    assert.equal(split.standard_order_plan?.total_cents, 30_000)
-    assert.equal(split.custom_order_plans.length, 2)
-    assert.equal(split.custom_order_plans[0].group_key, 'line_semi_2#1')
-    assert.equal(split.custom_order_plans[1].group_key, 'line_semi_2#2')
-    assert.equal(split.combined_payable_now_cents, 110_000) // $300 + $400 + $400 = $1,100
-    assert.equal(split.requires_ocean_limit_waiver, true)
+  it('deducts whole and partial refunds once and rejects inconsistent refund amounts', () => {
+    const tranches = [
+      { amount_cents: 50_000, status: 'captured' as const, refunded_cents: 10_000 },
+      { amount_cents: 20_000, status: 'refunded' as const, refunded_cents: 20_000 },
+    ]
+    assert.equal(evaluateOrderProgress({ ...state, tranches }).total_paid_cents, 40_000)
+    assert.equal(evaluateOrderProgress({ ...state, tranches, refunded_cents: 30_000 }).total_paid_cents, 40_000)
+    assert.throws(() => evaluateOrderProgress({ ...state, tranches, refunded_cents: 80_000 }), { code: ContractErrorCode.INVALID_REFUND_AMOUNT })
+    assert.throws(() => evaluateOrderProgress({ ...state, tranches: [{ ...tranches[0], refunded_cents: 50_001 }] }), { code: ContractErrorCode.INVALID_REFUND_AMOUNT })
   })
 
-  it('rejects mixed checkout items missing physical shipping anchor (iOS 3.1.3(e))', () => {
-    assert.throws(
-      () =>
-        evaluateMixedCheckoutPreview({
-          items: [
-            {
-              line_id: 'bad_line',
-              kind: 'semi_custom_deposit',
-              title: 'Digital CAD Only',
-              quantity: 1,
-              unit_price_cents: 10_000,
-              physical_anchor: {
-                physical_product_id: 'prod_1',
-                physical_variant_id: 'var_1',
-                physical_sku: 'CAD-DIGITAL',
-                requires_shipping: false as unknown as true,
-                product_classification: 'physical_custom_jewelry',
-                is_billable_digital_good: false,
-              },
-            },
-          ],
-        }),
-      (err: unknown) =>
-        err instanceof ContractValidationError &&
-        err.code === ContractErrorCode.PHYSICAL_ANCHOR_SHIPPING_REQUIRED
-    )
+  it('revises stage overrides, carries final settlement forward, and flags overpayment for finance', () => {
+    const old = { ...state, policy: {
+      ...POLICY_B_DEFAULT, policy_id: 'staff_policy', custom_stage_thresholds_cents: { stage_4_cents: 100_000 },
+    } }
+    const request = { custom_order_id: state.custom_order_id, new_product_total_cents: 60_000, revised_by_staff_id: 'staff', revision_reason: 'Reduced quote' }
+    const result = applyQuoteRevision(old, request)
+    assert.equal(result.revision.revision_no, 3)
+    assert.equal(result.revision.new_thresholds.stages[4], 60_000)
+    assert.equal(result.revision.overpaid_cents, 20_000)
+    assert.equal(result.revision.requires_refund_review, true)
+    const repriced = { ...old, current_revision_no: result.revision.revision_no,
+      product_total_cents: result.revision.new_product_total_cents,
+      custom_stage_thresholds_cents: result.revision.new_custom_stage_thresholds_cents }
+    const increased = applyQuoteRevision(repriced, {
+      ...request, new_product_total_cents: 200_000, new_custom_stage_thresholds_cents: { stage_3_cents: 120_000, stage_4_cents: 200_000 },
+    }).revision
+    assert.equal(increased.revision_no, 4)
+    assert.equal(increased.new_thresholds.stages[3], 120_000)
+    assert.equal(increased.overpaid_cents, 0)
+    assert.equal(increased.requires_refund_review, false)
+    for (const value of [undefined, -1, 0.1, NaN, Number.MAX_SAFE_INTEGER]) {
+      assert.throws(() => applyQuoteRevision({ ...old, current_revision_no: value as number }, request), { code: ContractErrorCode.INVALID_QUOTE_REVISION })
+    }
+  })
+
+  it('validates monetary ceilings, positive product value, and policy IDs', () => {
+    assert.throws(() => resolveThresholdPolicy('toString' as never), { code: ContractErrorCode.INVALID_THRESHOLD_POLICY })
+    for (const [product, shipping] of [[0, 3500], [100_000_000, 1], [100_000_001, 0]]) {
+      assert.throws(() => computeStageThresholds(product, shipping), { code: ContractErrorCode.INVALID_AMOUNT_CENTS })
+    }
+    assert.equal(computeStageThresholds(100_000_000).grand_total_cents, 100_000_000)
+  })
+
+  it('validates every precomputed threshold and audits even an explicit refund equal to the reference', () => {
+    const thresholds = computeStageThresholds(100_000)
+    const cancel = { custom_order_id: 'co_a', highest_started_stage_no: 1 as const, total_paid_cents: 20_000, thresholds }
+    for (const invalid of [NaN, -1]) {
+      assert.throws(() => calculateCancellationRefund({ ...cancel, thresholds: { ...thresholds, stages: { ...thresholds.stages, 3: invalid } } }),
+        { code: ContractErrorCode.INVALID_AMOUNT_CENTS })
+    }
+    const approved = { ...cancel, approved_refund_cents: 10_000, refund_approved_by_staff_id: 'finance', refund_decision_note: 'Reviewed' }
+    assert.equal(calculateCancellationRefund(approved).is_finance_override, true)
+    for (const field of ['refund_approved_by_staff_id', 'refund_decision_note'] as const) {
+      assert.throws(() => calculateCancellationRefund({ ...approved, [field]: ' ' }), { code: ContractErrorCode.INVALID_CANCELLATION_REQUEST })
+    }
   })
 })

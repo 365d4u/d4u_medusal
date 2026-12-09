@@ -25,10 +25,9 @@ export function resolveS3FileService(
   }
   const service =
     services.find((candidate: any) => candidate?.identifier === 's3') ??
-    services.find((candidate: any) => candidate?.name === 'S3FileService') ??
-    services[0]
+    services.find((candidate: any) => candidate?.name === 'S3FileService')
   if (typeof service !== 'function') {
-    throw new Error('Resolved s3 file provider service is not a constructor')
+    throw new Error('Unable to resolve S3FileService by provider identifier or class name')
   }
   return service as unknown as S3FileServiceConstructor
 }

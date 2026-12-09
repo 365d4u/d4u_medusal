@@ -146,6 +146,13 @@ export function assertPhysicalJewelryAnchor(
     )
   }
 
+  if (candidate.is_generic_fallback !== undefined && typeof candidate.is_generic_fallback !== 'boolean') {
+    throw new ContractValidationError(
+      ContractErrorCode.PHYSICAL_ANCHOR_REQUIRED,
+      'is_generic_fallback must be a boolean'
+    )
+  }
+
   return {
     physical_product_id: candidate.physical_product_id.trim(),
     physical_variant_id: candidate.physical_variant_id.trim(),
@@ -154,7 +161,7 @@ export function assertPhysicalJewelryAnchor(
     product_classification: candidate.product_classification,
     is_billable_digital_good: false,
     ...(candidate.is_generic_fallback !== undefined
-      ? { is_generic_fallback: Boolean(candidate.is_generic_fallback) }
+      ? { is_generic_fallback: candidate.is_generic_fallback as boolean }
       : {}),
   }
 }

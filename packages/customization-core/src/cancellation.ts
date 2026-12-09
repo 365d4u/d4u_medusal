@@ -2,6 +2,7 @@ import {
   ContractErrorCode,
   ContractValidationError,
   FULFILLMENT_STAGES,
+  FULFILLMENT_STAGE_NUMBERS,
   assertNonEmptyString,
   assertNonNegativeCents,
   isFulfillmentStageNo,
@@ -65,6 +66,12 @@ export function calculateCancellationRefund(
   let thresholds: ComputedStageThresholds
   if (input.thresholds) {
     thresholds = input.thresholds
+    for (const field of ['product_total_cents', 'shipping_fee_cents', 'grand_total_cents'] as const) {
+      assertNonNegativeCents(thresholds[field], field)
+    }
+    for (const stage of FULFILLMENT_STAGE_NUMBERS) {
+      assertNonNegativeCents(thresholds.stages?.[stage], `thresholds.stages[${stage}]`)
+    }
   } else if (input.product_total_cents !== undefined) {
     thresholds = computeStageThresholds(
       input.product_total_cents,
@@ -110,7 +117,9 @@ export function calculateCancellationRefund(
       )
     }
     approvedRefund = input.approved_refund_cents
-    isFinanceOverride = approvedRefund !== referenceRefundable
+    assertNonEmptyString(input.refund_approved_by_staff_id, 'refund_approved_by_staff_id', ContractErrorCode.INVALID_CANCELLATION_REQUEST)
+    assertNonEmptyString(input.refund_decision_note, 'refund_decision_note', ContractErrorCode.INVALID_CANCELLATION_REQUEST)
+    isFinanceOverride = true
   }
 
   return {

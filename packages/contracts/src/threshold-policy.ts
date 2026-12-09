@@ -1,8 +1,8 @@
+/// <reference lib="es2022.object" />
 import { ContractErrorCode, ContractValidationError, assertNonEmptyString } from './errors'
 import {
   DEFAULT_FIXED_DEPOSIT_CENTS,
   assertNonNegativeCents,
-  isIntegerCents,
   type BasisPoints,
   type Cents,
 } from './money'
@@ -116,7 +116,7 @@ export const POLICY_B_DEFAULT: ThresholdPolicyTemplate = Object.freeze<Threshold
   stage_3_ratio_bps: 5_000,
   stage_4_requires_full_settlement: true,
   ratio_base: 'product_total_only',
-  allow_stage_override_for_stages: [1, 2, 3],
+  allow_stage_override_for_stages: Object.freeze([1, 2, 3] as const),
   lock_final_shipment_full_payment: true,
 })
 
@@ -137,14 +137,14 @@ export const POLICY_A_CUMULATIVE: ThresholdPolicyTemplate = Object.freeze<Thresh
   stage_3_ratio_bps: 5_000,
   stage_4_requires_full_settlement: true,
   ratio_base: 'product_total_only',
-  allow_stage_override_for_stages: [1, 2, 3],
+  allow_stage_override_for_stages: Object.freeze([1, 2, 3] as const),
   lock_final_shipment_full_payment: true,
 })
 
-export const BUILTIN_THRESHOLD_POLICIES = {
+export const BUILTIN_THRESHOLD_POLICIES = Object.freeze({
   policy_b_default: POLICY_B_DEFAULT,
   policy_a_cumulative: POLICY_A_CUMULATIVE,
-} as const
+} as const)
 
 export type BuiltinThresholdPolicyId = keyof typeof BUILTIN_THRESHOLD_POLICIES
 
@@ -162,6 +162,22 @@ export function isFulfillmentStageNo(value: unknown): value is FulfillmentStageN
   return value === 1 || value === 2 || value === 3 || value === 4
 }
 
+export function assertStageThresholdOverrides(input: unknown): StageThresholdOverrides {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new ContractValidationError(
+      ContractErrorCode.INVALID_THRESHOLD_POLICY, 'custom_stage_thresholds_cents must be an object'
+    )
+  }
+  const raw = input as Record<string, unknown>
+  const overrides: StageThresholdOverrides = {}
+  for (const key of ['stage_1_cents', 'stage_2_cents', 'stage_3_cents', 'stage_4_cents'] as const) {
+    if (raw[key] !== undefined) {
+      overrides[key] = assertNonNegativeCents(raw[key], `custom_stage_thresholds_cents.${key}`)
+    }
+  }
+  return overrides
+}
+
 export function assertThresholdPolicyTemplate(input: unknown): ThresholdPolicyTemplate {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ContractValidationError(
@@ -176,6 +192,21 @@ export function assertThresholdPolicyTemplate(input: unknown): ThresholdPolicyTe
     'policy_id',
     ContractErrorCode.INVALID_THRESHOLD_POLICY
   )
+  if (Object.hasOwn(BUILTIN_THRESHOLD_POLICIES, policy_id)) {
+    const builtin = BUILTIN_THRESHOLD_POLICIES[policy_id as BuiltinThresholdPolicyId]
+    const fields = Object.keys(builtin) as (keyof ThresholdPolicyTemplate)[]
+    const stages = raw.allow_stage_override_for_stages
+    const matches = fields.every(key => key === 'allow_stage_override_for_stages'
+      ? Array.isArray(stages) && stages.length === builtin[key].length && builtin[key].every((stage, i) => stage === stages[i])
+      : raw[key] === builtin[key])
+    if (!matches || Object.keys(raw).length !== fields.length) {
+      throw new ContractValidationError(
+        ContractErrorCode.INVALID_THRESHOLD_POLICY, `Reserved policy_id '${policy_id}' must match its built-in template`
+      )
+    }
+    return builtin
+  }
+
   const policy_version = assertNonEmptyString(
     raw.policy_version,
     'policy_version',
@@ -280,38 +311,9 @@ export function assertThresholdPolicyTemplate(input: unknown): ThresholdPolicyTe
     )
   }
 
-  let customOverrides: StageThresholdOverrides | undefined
-  if (raw.custom_stage_thresholds_cents !== undefined) {
-    if (
-      !raw.custom_stage_thresholds_cents ||
-      typeof raw.custom_stage_thresholds_cents !== 'object' ||
-      Array.isArray(raw.custom_stage_thresholds_cents)
-    ) {
-      throw new ContractValidationError(
-        ContractErrorCode.INVALID_THRESHOLD_POLICY,
-        'threshold_policy.custom_stage_thresholds_cents must be an object'
-      )
-    }
-    const overridesObj = raw.custom_stage_thresholds_cents as Record<string, unknown>
-    customOverrides = {}
-    for (const key of [
-      'stage_1_cents',
-      'stage_2_cents',
-      'stage_3_cents',
-      'stage_4_cents',
-    ] as const) {
-      if (overridesObj[key] !== undefined) {
-        if (!isIntegerCents(overridesObj[key]) || overridesObj[key] < 0) {
-          throw new ContractValidationError(
-            ContractErrorCode.INVALID_AMOUNT_CENTS,
-            `custom_stage_thresholds_cents.${key} must be a non-negative integer in cents`,
-            { field: key, received: overridesObj[key] }
-          )
-        }
-        customOverrides[key] = overridesObj[key]
-      }
-    }
-  }
+  const customOverrides = raw.custom_stage_thresholds_cents === undefined
+    ? undefined
+    : assertStageThresholdOverrides(raw.custom_stage_thresholds_cents)
 
   if (raw.mode === 'custom') {
     if (

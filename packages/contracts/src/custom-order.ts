@@ -15,6 +15,7 @@ import {
 } from './money'
 import {
   POLICY_B_DEFAULT,
+  assertStageThresholdOverrides,
   assertThresholdPolicyTemplate,
   isFulfillmentStageNo,
   type ComputedStageThresholds,
@@ -57,7 +58,6 @@ export const CUSTOM_ORDER_ORIGINS = [
   'crm_draft',
   'storefront_self',
   'app_self',
-  'semi_custom_checkout',
 ] as const
 
 export type CustomOrderOrigin = (typeof CUSTOM_ORDER_ORIGINS)[number]
@@ -75,8 +75,11 @@ export interface CustomOrderSpecs {
   custom_attributes?: Record<string, string | number | boolean | null>
 }
 
-export interface CreateCustomOrderDraftRequest {
-  origin: CustomOrderOrigin
+/** origin is the Phase 1 spelling of origin_channel. Both must agree when supplied. */
+export type CreateCustomOrderDraftRequest = (
+  | { origin_channel: CustomOrderOrigin; origin?: CustomOrderOrigin }
+  | { origin: CustomOrderOrigin; origin_channel?: CustomOrderOrigin }
+) & {
   customer_id?: string
   customer_email: string
   customer_name?: string
@@ -94,6 +97,7 @@ export interface CreateCustomOrderDraftRequest {
   custom_stage_thresholds_cents?: StageThresholdOverrides
   specs?: CustomOrderSpecs
   crm_conversation_id?: string
+  created_by_staff_id?: string
   crm_staff_id?: string
   note?: string
 }
@@ -113,6 +117,7 @@ export interface ReviseCustomQuoteRequest {
   revised_by_staff_id: string
   new_product_total_cents: Cents
   new_shipping_fee_cents?: Cents
+  new_custom_stage_thresholds_cents?: StageThresholdOverrides
   revision_reason: string
   customer_acknowledged?: boolean
   crm_message_ref?: string
@@ -128,8 +133,12 @@ export interface QuoteRevisionDTO {
   new_shipping_fee_cents: Cents
   previous_grand_total_cents: Cents
   new_grand_total_cents: Cents
+  overpaid_cents: Cents
+  requires_refund_review: boolean
   previous_thresholds: ComputedStageThresholds
   new_thresholds: ComputedStageThresholds
+  /** Persist these effective order overrides alongside the revised totals. */
+  new_custom_stage_thresholds_cents: StageThresholdOverrides
   revised_by_staff_id: string
   revision_reason: string
   customer_acknowledged: boolean
@@ -214,8 +223,9 @@ export interface ApproveStageOverrideRequest {
   override_reason: string
   /**
    * Stage 4 (Final Shipment) is locked by default to 100% full settlement (including shipping).
-   * Must be explicitly true with superadmin privilege to unlock Stage 4 with unpaid balance.
+   * Both flags express intent only. Authorization comes from the authenticated server actor.
    */
+  request_final_shipment_override?: boolean
   allow_final_shipment_override?: boolean
   superadmin_approval_ref?: string
 }
@@ -293,6 +303,8 @@ export interface PaymentTrancheDTO {
   payment_mode: PaymentMode
   payment_provider: PaymentProviderCode
   status: PaymentTrancheStatus
+  /** Cumulative partial refund. A fully refunded tranche contributes zero net payment. */
+  refunded_cents?: Cents
   provider_transaction_id?: string
   installment_metadata?: InstallmentMetadata
   idempotency_key: string
@@ -328,7 +340,7 @@ export interface CancellationRefundBreakdownDTO {
   refund_decision_note?: string
 }
 
-function isSimpleEmail(value: unknown): value is string {
+export function isSimpleEmail(value: unknown): value is string {
   return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
 }
 
@@ -358,9 +370,52 @@ export function assertValidOrderTransition(
   }
 }
 
+function assertSpecs(input: unknown): CustomOrderSpecs {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'specs must be an object')
+  }
+  const raw = input as Record<string, unknown>
+  const specs: CustomOrderSpecs = {}
+  for (const key of [
+    'metal_type', 'ring_size_or_dimension', 'main_stone', 'side_stones', 'engraving_text',
+    'craftsmanship_notes', 'reference_product_id', 'reference_variant_id',
+  ] as const) {
+    if (raw[key] !== undefined) {
+      specs[key] = assertNonEmptyString(raw[key], `specs.${key}`, ContractErrorCode.INVALID_SPECS_REQUEST)
+    }
+  }
+  if (raw.reference_image_urls !== undefined) {
+    if (!Array.isArray(raw.reference_image_urls) || !raw.reference_image_urls.every(isNonEmptyString)) {
+      throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'Expected an array of reference image URLs')
+    }
+    specs.reference_image_urls = raw.reference_image_urls.map(url => {
+      const trimmed = url.trim()
+      if (!URL.canParse(trimmed) || !['http:', 'https:'].includes(new URL(trimmed).protocol)) {
+        throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'Expected an HTTP(S) reference image URL')
+      }
+      return trimmed
+    })
+  }
+  if (raw.custom_attributes !== undefined) {
+    const attributes = raw.custom_attributes
+    if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) {
+      throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'custom_attributes must be an object')
+    }
+    specs.custom_attributes = Object.fromEntries(Object.entries(attributes).map(([key, value]) => {
+      if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)) {
+        throw new ContractValidationError(ContractErrorCode.INVALID_SPECS_REQUEST, 'Expected a scalar custom attribute')
+      }
+      return [key, value]
+    }))
+  }
+  return specs
+}
+
 export function assertCreateCustomOrderDraftRequest(
   input: unknown
 ): CreateCustomOrderDraftRequest & {
+  origin: CustomOrderOrigin
+  origin_channel: CustomOrderOrigin
   currency_code: CurrencyCode
   shipping_fee_cents: Cents
   threshold_policy: ThresholdPolicyTemplate
@@ -373,14 +428,16 @@ export function assertCreateCustomOrderDraftRequest(
   }
   const raw = input as Record<string, unknown>
 
+  const origin = raw.origin_channel === undefined ? raw.origin : raw.origin_channel
   if (
-    typeof raw.origin !== 'string' ||
-    !(CUSTOM_ORDER_ORIGINS as readonly string[]).includes(raw.origin)
+    typeof origin !== 'string' ||
+    !(CUSTOM_ORDER_ORIGINS as readonly string[]).includes(origin) ||
+    (raw.origin !== undefined && raw.origin !== origin)
   ) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_DRAFT_REQUEST,
       `origin must be one of: ${CUSTOM_ORDER_ORIGINS.join(', ')}`,
-      { received: raw.origin }
+      { origin, origin_channel: raw.origin_channel }
     )
   }
 
@@ -407,19 +464,20 @@ export function assertCreateCustomOrderDraftRequest(
       ? 0
       : assertNonNegativeCents(raw.shipping_fee_cents, 'shipping_fee_cents')
 
+  const grandTotal = assertPositiveCents(estimated_product_total_cents + shipping_fee_cents, 'grand_total_cents')
   let intended_deposit_cents: Cents | undefined
   if (raw.intended_deposit_cents !== undefined) {
     intended_deposit_cents = assertPositiveCents(
       raw.intended_deposit_cents,
       'intended_deposit_cents'
     )
-    if (intended_deposit_cents > estimated_product_total_cents + shipping_fee_cents) {
+    if (intended_deposit_cents > grandTotal) {
       throw new ContractValidationError(
         ContractErrorCode.INVALID_AMOUNT_CENTS,
         'intended_deposit_cents cannot exceed estimated grand total',
         {
           intended_deposit_cents,
-          grand_total_cents: estimated_product_total_cents + shipping_fee_cents,
+          grand_total_cents: grandTotal,
         }
       )
     }
@@ -430,22 +488,33 @@ export function assertCreateCustomOrderDraftRequest(
     'draft.physical_anchor'
   )
 
-  const basePolicy =
-    raw.threshold_policy !== undefined
-      ? assertThresholdPolicyTemplate(raw.threshold_policy)
-      : POLICY_B_DEFAULT
+  const optionalStrings: Pick<CreateCustomOrderDraftRequest,
+    'customer_id' | 'customer_name' | 'crm_conversation_id' | 'crm_staff_id' | 'created_by_staff_id' | 'note'
+  > = {}
+  for (const key of [
+    'customer_id', 'customer_name', 'crm_conversation_id', 'crm_staff_id', 'created_by_staff_id', 'note',
+  ] as const) {
+    if (raw[key] !== undefined) optionalStrings[key] = assertNonEmptyString(raw[key], key)
+  }
 
-  const threshold_policy =
-    raw.custom_stage_thresholds_cents !== undefined
-      ? assertThresholdPolicyTemplate({
-          ...basePolicy,
-          custom_stage_thresholds_cents: raw.custom_stage_thresholds_cents,
-        })
-      : basePolicy
+  if ((raw.threshold_policy !== undefined || raw.custom_stage_thresholds_cents !== undefined) &&
+      (origin !== 'crm_draft' || !optionalStrings.created_by_staff_id)) {
+    throw new ContractValidationError(
+      ContractErrorCode.INVALID_DRAFT_REQUEST, 'Only a CRM draft with a staff creator may set thresholds'
+    )
+  }
+  const threshold_policy = raw.threshold_policy === undefined
+    ? POLICY_B_DEFAULT
+    : assertThresholdPolicyTemplate(raw.threshold_policy)
 
   return {
-    ...(raw as unknown as CreateCustomOrderDraftRequest),
-    origin: raw.origin as CustomOrderOrigin,
+    ...optionalStrings,
+    origin: origin as CustomOrderOrigin,
+    origin_channel: origin as CustomOrderOrigin,
+    ...(raw.specs !== undefined ? { specs: assertSpecs(raw.specs) } : {}),
+    ...(raw.custom_stage_thresholds_cents !== undefined
+      ? { custom_stage_thresholds_cents: assertStageThresholdOverrides(raw.custom_stage_thresholds_cents) }
+      : {}),
     customer_email: raw.customer_email.trim().toLowerCase(),
     title,
     currency_code,
@@ -478,13 +547,6 @@ export function assertRefineCustomOrderSpecsRequest(
     ContractErrorCode.INVALID_SPECS_REQUEST
   )
 
-  if (!raw.specs || typeof raw.specs !== 'object' || Array.isArray(raw.specs)) {
-    throw new ContractValidationError(
-      ContractErrorCode.INVALID_SPECS_REQUEST,
-      'specs must be an object'
-    )
-  }
-
   const physical_anchor =
     raw.physical_anchor !== undefined
       ? assertPhysicalJewelryAnchor(raw.physical_anchor, 'refine_specs.physical_anchor')
@@ -506,7 +568,7 @@ export function assertRefineCustomOrderSpecsRequest(
   return {
     custom_order_id,
     updated_by_staff_id,
-    specs: raw.specs as CustomOrderSpecs,
+    specs: assertSpecs(raw.specs),
     ...(physical_anchor ? { physical_anchor } : {}),
     ...(estimated_product_total_cents !== undefined
       ? { estimated_product_total_cents }
@@ -554,6 +616,9 @@ export function assertReviseCustomQuoteRequest(input: unknown): ReviseCustomQuot
     new_product_total_cents,
     ...(new_shipping_fee_cents !== undefined ? { new_shipping_fee_cents } : {}),
     revision_reason,
+    ...(raw.new_custom_stage_thresholds_cents !== undefined
+      ? { new_custom_stage_thresholds_cents: assertStageThresholdOverrides(raw.new_custom_stage_thresholds_cents) }
+      : {}),
     customer_acknowledged: Boolean(raw.customer_acknowledged),
     ...(isNonEmptyString(raw.crm_message_ref)
       ? { crm_message_ref: raw.crm_message_ref.trim() }
@@ -738,6 +803,7 @@ export function assertApproveStageOverrideRequest(
     target_stage_no: raw.target_stage_no,
     approved_by_staff_id,
     override_reason,
+    request_final_shipment_override: raw.request_final_shipment_override === true || raw.allow_final_shipment_override === true,
     allow_final_shipment_override: raw.allow_final_shipment_override === true,
     ...(isNonEmptyString(raw.superadmin_approval_ref)
       ? { superadmin_approval_ref: raw.superadmin_approval_ref.trim() }
@@ -852,6 +918,13 @@ export function assertCancelCustomOrderRequest(input: unknown): CancelCustomOrde
     ContractErrorCode.INVALID_CANCELLATION_REQUEST
   )
 
+  if (raw.approved_refund_cents !== undefined) {
+    if (raw.cancelled_by_actor !== 'staff') {
+      throw new ContractValidationError(ContractErrorCode.INVALID_CANCELLATION_REQUEST, 'Only staff may approve a refund amount')
+    }
+    assertNonEmptyString(raw.refund_approved_by_staff_id, 'refund_approved_by_staff_id', ContractErrorCode.INVALID_CANCELLATION_REQUEST)
+    assertNonEmptyString(raw.refund_decision_note, 'refund_decision_note', ContractErrorCode.INVALID_CANCELLATION_REQUEST)
+  }
   const approved_refund_cents =
     raw.approved_refund_cents !== undefined
       ? assertNonNegativeCents(raw.approved_refund_cents, 'approved_refund_cents')

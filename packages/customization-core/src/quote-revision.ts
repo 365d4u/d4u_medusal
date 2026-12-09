@@ -2,30 +2,17 @@ import {
   ContractErrorCode,
   ContractValidationError,
   assertReviseCustomQuoteRequest,
-  type BuiltinThresholdPolicyId,
   type Cents,
   type CustomOrderStatus,
-  type FulfillmentStageNo,
-  type PaymentTrancheDTO,
   type QuoteRevisionDTO,
   type ReviseCustomQuoteRequest,
-  type StageOverrideAuditDTO,
-  type ThresholdPolicyTemplate,
 } from '../../contracts/src/index'
-import { evaluateOrderProgress, type OrderProgressEvaluation } from './progress-gate'
+import { evaluateOrderProgress, type OrderProgressEvaluation, type OrderProgressInput } from './progress-gate'
 
-export interface QuoteRevisionOrderState {
-  custom_order_id: string
+export interface QuoteRevisionOrderState extends OrderProgressInput {
   status: CustomOrderStatus
-  product_total_cents: Cents
   shipping_fee_cents: Cents
-  policy?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId
-  tranches: ReadonlyArray<Pick<PaymentTrancheDTO, 'amount_cents' | 'status'>>
-  refunded_cents?: Cents
-  current_unlocked_stage: 0 | FulfillmentStageNo
-  approved_artifact_stages?: ReadonlyArray<1 | 2 | 3>
-  stage_overrides?: ReadonlyArray<Pick<StageOverrideAuditDTO, 'target_stage_no'>>
-  current_revision_no?: number
+  current_revision_no: number
 }
 
 export interface QuoteRevisionResult {
@@ -73,32 +60,31 @@ export function applyQuoteRevision(
     )
   }
 
-  const previousProgress = evaluateOrderProgress({
-    product_total_cents: currentState.product_total_cents,
-    shipping_fee_cents: currentState.shipping_fee_cents,
-    policy: currentState.policy,
-    tranches: currentState.tranches,
-    refunded_cents: currentState.refunded_cents,
-    current_unlocked_stage: currentState.current_unlocked_stage,
-    approved_artifact_stages: currentState.approved_artifact_stages,
-    stage_overrides: currentState.stage_overrides,
-  })
+  const currentRevision = currentState.current_revision_no
+  if (!Number.isSafeInteger(currentRevision) || currentRevision < 0 || currentRevision >= Number.MAX_SAFE_INTEGER) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_QUOTE_REVISION, 'current_revision_no must be a non-negative safe integer')
+  }
 
+  const revisionNo = currentRevision + 1
+  const previousProgress = evaluateOrderProgress(currentState)
   const newProductTotal = validated.new_product_total_cents
   const newShippingFee = validated.new_shipping_fee_cents ?? currentState.shipping_fee_cents
+  const previousOverrides = {
+    ...previousProgress.policy.custom_stage_thresholds_cents, ...currentState.custom_stage_thresholds_cents,
+  }
+  const newOverrides = {
+    ...previousOverrides,
+    ...(previousOverrides.stage_4_cents !== undefined ? { stage_4_cents: newProductTotal + newShippingFee } : {}),
+    ...validated.new_custom_stage_thresholds_cents,
+  }
 
   const updatedProgress = evaluateOrderProgress({
+    ...currentState,
     product_total_cents: newProductTotal,
     shipping_fee_cents: newShippingFee,
-    policy: currentState.policy,
-    tranches: currentState.tranches,
-    refunded_cents: currentState.refunded_cents,
-    current_unlocked_stage: currentState.current_unlocked_stage,
-    approved_artifact_stages: currentState.approved_artifact_stages,
-    stage_overrides: currentState.stage_overrides,
+    custom_stage_thresholds_cents: newOverrides,
   })
 
-  const revisionNo = (currentState.current_revision_no ?? 0) + 1
   const nowIso = options?.now_iso ?? new Date().toISOString()
   const revisionId =
     options?.revision_id ?? `qrev_${currentState.custom_order_id}_${revisionNo}`
@@ -113,8 +99,11 @@ export function applyQuoteRevision(
     new_shipping_fee_cents: newShippingFee,
     previous_grand_total_cents: previousProgress.grand_total_cents,
     new_grand_total_cents: updatedProgress.grand_total_cents,
+    overpaid_cents: updatedProgress.overpaid_cents,
+    requires_refund_review: updatedProgress.overpaid_cents > 0,
     previous_thresholds: previousProgress.thresholds,
     new_thresholds: updatedProgress.thresholds,
+    new_custom_stage_thresholds_cents: newOverrides,
     revised_by_staff_id: validated.revised_by_staff_id,
     revision_reason: validated.revision_reason,
     customer_acknowledged: Boolean(validated.customer_acknowledged),

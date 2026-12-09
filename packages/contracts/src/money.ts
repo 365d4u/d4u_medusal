@@ -13,8 +13,8 @@ export const DEFAULT_CURRENCY_CODE: CurrencyCode = 'usd'
 /** Oceanpayment card/Apple Pay limit: amounts >= $1,000.00 (100,000 cents) require waiver or PayPal. */
 export const OCEAN_LIMIT_THRESHOLD_CENTS: Cents = 100_000
 
-/** International free shipping threshold for standard physical items only: $300.00 (30,000 cents). */
-export const FREE_SHIPPING_THRESHOLD_CENTS: Cents = 30_000
+/** Maximum order value in minor currency units (USD 1,000,000). */
+export const MAX_ORDER_CENTS: Cents = 100_000_000
 
 /** Default fixed deposit for Stage 1 (Concept Design): $100.00 (10,000 cents). */
 export const DEFAULT_FIXED_DEPOSIT_CENTS: Cents = 10_000
@@ -24,10 +24,10 @@ export function isIntegerCents(value: unknown): value is Cents {
 }
 
 export function assertNonNegativeCents(value: unknown, fieldName: string): Cents {
-  if (!isIntegerCents(value) || value < 0) {
+  if (!isIntegerCents(value) || value < 0 || value > MAX_ORDER_CENTS) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_AMOUNT_CENTS,
-      `${fieldName} must be a non-negative integer in cents`,
+      `${fieldName} must be a non-negative integer in cents up to ${MAX_ORDER_CENTS}`,
       { field: fieldName, received: value }
     )
   }
@@ -35,10 +35,10 @@ export function assertNonNegativeCents(value: unknown, fieldName: string): Cents
 }
 
 export function assertPositiveCents(value: unknown, fieldName: string): Cents {
-  if (!isIntegerCents(value) || value <= 0) {
+  if (!isIntegerCents(value) || value <= 0 || value > MAX_ORDER_CENTS) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_AMOUNT_CENTS,
-      `${fieldName} must be a positive integer in cents`,
+      `${fieldName} must be a positive integer in cents up to ${MAX_ORDER_CENTS}`,
       { field: fieldName, received: value }
     )
   }
@@ -67,7 +67,10 @@ export function requiresOceanLimitWaiver(
   amountCents: Cents,
   limitCents: Cents = OCEAN_LIMIT_THRESHOLD_CENTS
 ): boolean {
-  assertNonNegativeCents(amountCents, 'amountCents')
+  // A combined charge can cover several orders, each subject to MAX_ORDER_CENTS.
+  if (!isIntegerCents(amountCents) || amountCents < 0) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_AMOUNT_CENTS, 'amountCents must be non-negative safe integer cents')
+  }
   assertPositiveCents(limitCents, 'limitCents')
   return amountCents >= limitCents
 }
@@ -78,10 +81,10 @@ export function requiresOceanLimitWaiver(
  */
 export function roundRatioCents(baseCents: Cents, ratioBps: BasisPoints): Cents {
   assertNonNegativeCents(baseCents, 'baseCents')
-  if (!Number.isSafeInteger(ratioBps) || ratioBps < 0) {
+  if (!Number.isSafeInteger(ratioBps) || ratioBps < 0 || ratioBps > 10_000) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_THRESHOLD_POLICY,
-      'ratioBps must be a non-negative integer in basis points',
+      'ratioBps must be an integer between 0 and 10000 basis points',
       { received: ratioBps }
     )
   }

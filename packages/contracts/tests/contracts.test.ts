@@ -12,7 +12,6 @@ import {
   assertCreateCustomOrderDraftRequest,
   assertCustomOrderDomainWebhookEvent,
   assertExecuteCombinedPaymentCardRequest,
-  assertMixedCheckoutPreviewRequest,
   assertOrderPaidQueueEventV11,
   assertPhysicalJewelryAnchor,
   assertRecordPaymentTrancheRequest,
@@ -234,7 +233,7 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
     )
   })
 
-  it('validates transitions, overrides, revisions, artifacts, cancellations, combined cards, mixed checkout', () => {
+  it('validates transitions, overrides, revisions, artifacts, cancellations and combined cards', () => {
     assertValidOrderTransition('draft', 'paid_pending_onboarding')
     assertValidOrderTransition('in_3d_design', 'in_production')
     assert.throws(
@@ -294,25 +293,6 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
       payment_provider: 'paypal_ppcp',
       idempotency_key: 'exec_1',
     })
-    assertMixedCheckoutPreviewRequest({
-      items: [
-        {
-          line_id: 'line_std_1',
-          kind: 'standard',
-          title: 'Silver Chain',
-          quantity: 1,
-          unit_price_cents: 22_000,
-          physical_anchor: {
-            physical_product_id: 'prod_std_1',
-            physical_variant_id: 'var_std_1',
-            physical_sku: 'STD-CHAIN-01',
-            requires_shipping: true,
-            product_classification: 'physical_standard_jewelry',
-            is_billable_digital_good: false,
-          },
-        },
-      ],
-    })
   })
 
   it('validates backward-compatible order_paid v1.1 and CRM/OMS domain webhook events', () => {
@@ -354,12 +334,15 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
       custom_order_no: 'CO-20261209-0088',
       payment_tranche_id: 'tr_01',
       batch_payment_id: 'batch_09',
-      paid_ratio_bps: 2606,
-      is_fully_paid: false,
+      paid_ratio_bps: 10_000,
+      is_fully_paid: true,
     })
     assert.equal(v11.event_schema_version, '1.1')
     assert.equal(v11.order_kind, 'custom_tranche')
-    assert.equal(v11.paid_ratio_bps, 2606)
+    assert.equal(v11.paid_ratio_bps, 10_000)
+    for (const is_fully_paid of [undefined, false, 1, 'true']) {
+      assert.throws(() => assertOrderPaidQueueEventV11({ ...v11, is_fully_paid }), { code: ContractErrorCode.INVALID_EVENT_PAYLOAD })
+    }
 
     const webhook = assertCustomOrderDomainWebhookEvent({
       event_id: 'evt_01',
@@ -379,6 +362,93 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
         total_paid_cents: 85_000,
       },
     })
+    const revised = {
+      ...webhook, event_type: 'custom_order.quote_revised',
+      payload: {
+        revision_id: 'rev2', revision_no: 2, previous_product_total_cents: 80_000, new_product_total_cents: 70_000,
+        previous_shipping_fee_cents: 0, new_shipping_fee_cents: 0,
+        previous_grand_total_cents: 80_000, new_grand_total_cents: 70_000,
+        total_paid_cents: 80_000, remaining_balance_cents: 0, current_unlocked_stage: 2,
+        revised_by_staff_id: 'staff', revision_reason: 'Reduced quote', overpaid_cents: 10_000, requires_refund_review: true,
+      },
+    }
+    assert.doesNotThrow(() => assertCustomOrderDomainWebhookEvent(revised))
+    assert.throws(() => assertCustomOrderDomainWebhookEvent({ ...revised, payload: { ...revised.payload, requires_refund_review: false } }),
+      { code: ContractErrorCode.INVALID_EVENT_PAYLOAD })
     assert.equal(webhook.event_type, 'custom_order.stage_unlocked')
+  })
+})
+
+describe('Draft, refund and payment card boundaries', () => {
+  const draft = {
+    origin: 'crm_draft', customer_email: 'vip@example.com', title: 'Ring',
+    estimated_product_total_cents: 150_000, physical_anchor: validAnchor,
+  }
+
+  it('projects only validated draft fields and specs', () => {
+    const validated = assertCreateCustomOrderDraftRequest({
+      ...draft, origin_channel: 'crm_draft', customer_id: ' c1 ', created_by_staff_id: ' staff ',
+      note: ' ring ', crm_conversation_id: ' chat ', status: 'completed', total_paid_cents: 999_999,
+      specs: { metal_type: ' gold ', hidden: true, reference_image_urls: ['https://example.com/ring.jpg'], custom_attributes: { count: 3 } },
+      custom_stage_thresholds_cents: { stage_2_cents: 45_000, hidden: true },
+    })
+    assert.equal('status' in validated, false)
+    assert.equal('total_paid_cents' in validated, false)
+    assert.equal(validated.customer_id, 'c1')
+    assert.equal(validated.note, 'ring')
+    assert.equal(validated.crm_conversation_id, 'chat')
+    assert.equal(validated.created_by_staff_id, 'staff')
+    assert.deepEqual(validated.specs, { metal_type: 'gold', reference_image_urls: ['https://example.com/ring.jpg'], custom_attributes: { count: 3 } })
+    assert.deepEqual(validated.custom_stage_thresholds_cents, { stage_2_cents: 45_000 })
+    for (const key of ['customer_id', 'created_by_staff_id', 'note', 'crm_conversation_id', 'customer_name', 'crm_staff_id']) {
+      assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, [key]: 9 }), { code: ContractErrorCode.INVALID_DRAFT_REQUEST })
+    }
+    for (const specs of [[], { metal_type: false }, { custom_attributes: { nested: {} } }, { reference_image_urls: ['invalid'] }]) {
+      assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, specs }), { code: ContractErrorCode.INVALID_SPECS_REQUEST })
+    }
+  })
+
+  it('binds policy selection to a staff CRM draft and protects reserved template IDs', () => {
+    for (const overrides of [{ threshold_policy: POLICY_B_DEFAULT }, { custom_stage_thresholds_cents: { stage_1_cents: 0 } }]) {
+      for (const origin of ['app_self', 'storefront_self']) {
+        assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, origin, created_by_staff_id: 'staff', ...overrides }), { code: ContractErrorCode.INVALID_DRAFT_REQUEST })
+        assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, origin_channel: origin, created_by_staff_id: 'staff', ...overrides }), { code: ContractErrorCode.INVALID_DRAFT_REQUEST })
+      }
+      assert.throws(() => assertCreateCustomOrderDraftRequest({ ...draft, ...overrides }), { code: ContractErrorCode.INVALID_DRAFT_REQUEST })
+    }
+    for (const policy of [POLICY_B_DEFAULT, POLICY_A_CUMULATIVE]) {
+      assert.ok(Object.isFrozen(policy) && Object.isFrozen(policy.allow_stage_override_for_stages))
+      assert.equal(assertThresholdPolicyTemplate({ ...policy }), policy)
+      assert.throws(() => assertThresholdPolicyTemplate({ ...policy, stage_3_ratio_bps: 0 }), { code: ContractErrorCode.INVALID_THRESHOLD_POLICY })
+      assert.throws(() => assertCreateCustomOrderDraftRequest({
+        ...draft, created_by_staff_id: 'staff', threshold_policy: { ...policy, fixed_deposit_cents: 0 },
+      }), { code: ContractErrorCode.INVALID_THRESHOLD_POLICY })
+    }
+    assert.throws(() => assertPhysicalJewelryAnchor({ ...validAnchor, is_generic_fallback: 'false' }), { code: ContractErrorCode.PHYSICAL_ANCHOR_REQUIRED })
+  })
+
+  it('authorizes explicit refund amounts only for staff with a complete audit', () => {
+    const request = {
+      custom_order_id: 'co_1', cancelled_by_actor: 'staff', actor_id: 's', cancellation_reason: 'Requested cancellation',
+      approved_refund_cents: 0, refund_approved_by_staff_id: 'finance', refund_decision_note: 'Approved based on production cost',
+    }
+    assert.equal(assertCancelCustomOrderRequest(request).approved_refund_cents, 0)
+    for (const fields of [{ cancelled_by_actor: 'customer' }, { refund_decision_note: ' ' }, { refund_approved_by_staff_id: undefined }]) {
+      assert.throws(() => assertCancelCustomOrderRequest({ ...request, ...fields }), { code: ContractErrorCode.INVALID_CANCELLATION_REQUEST })
+    }
+  })
+
+  it('validates the card customer, expiry and order snapshot', () => {
+    const item = { custom_order_id: 'co_a', item_kind: 'active_order_balance', suggested_amount_cents: 500 }
+    const request = { customer_email: 'vip@example.com', created_by_staff_id: 'staff', items: [item] }
+    for (const expires_at of ['', null, '12/08/2027', '2027-02-29T10:00:00Z', '2027-02-31', 'invalid']) {
+      assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, expires_at }), { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
+    }
+    assert.doesNotThrow(() => assertCreateCombinedPaymentCardRequest({ ...request, expires_at: '2028-02-29T12:34:56.123+08:00' }))
+    assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, customer_email: 'someone' }), { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
+    assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, items: [{ ...item, expected_order_status: 'unknown' }] }),
+      { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
+    assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, items: [{ ...item, expected_remaining_balance_cents: -1 }] }),
+      { code: ContractErrorCode.INVALID_AMOUNT_CENTS })
   })
 })

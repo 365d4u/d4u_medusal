@@ -18,10 +18,9 @@ export function resolveEmailPassAuthService(
   }
   const service =
     services.find((candidate: any) => candidate?.identifier === 'emailpass') ??
-    services.find((candidate: any) => candidate?.name === 'EmailPassAuthService') ??
-    services[0]
+    services.find((candidate: any) => candidate?.name === 'EmailPassAuthService')
   if (typeof service !== 'function') {
-    throw new Error('Resolved emailpass auth provider service is not a constructor')
+    throw new Error('Unable to resolve EmailPassAuthService by provider identifier or class name')
   }
   return service as unknown as EmailPassAuthServiceConstructor
 }

@@ -240,4 +240,5 @@ test('Medusa file provider adapters resolve public exports and fail closed on in
   assert.equal((s3 as any).identifier,'s3')
   assert.equal(typeof LocalFileService,'function')
   assert.throws(()=>resolveS3FileService({services:[]}),/Unable to resolve S3FileService/)
+  assert.throws(()=>resolveS3FileService({services:[class UnrelatedProvider {}]}),/Unable to resolve S3FileService/)
 })

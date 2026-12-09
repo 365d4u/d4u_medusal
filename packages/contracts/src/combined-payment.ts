@@ -1,6 +1,8 @@
 import type { PhysicalJewelryAnchor } from './compliance'
 import {
   PAYMENT_MODES,
+  isSimpleEmail,
+  isCustomOrderStatus,
   PAYMENT_PROVIDER_CODES,
   type CustomOrderStatus,
   type InstallmentMetadata,
@@ -16,7 +18,7 @@ import {
 import {
   assertCurrencyCode,
   assertPositiveCents,
-  isIntegerCents,
+  assertNonNegativeCents,
   type Cents,
   type CurrencyCode,
 } from './money'
@@ -52,6 +54,8 @@ export type CombinedCardConflictReason =
   | 'AMOUNT_EXCEEDS_REMAINING_BALANCE'
   | 'CURRENCY_MISMATCH'
   | 'CUSTOMER_MISMATCH'
+  | 'CARD_NOT_PAYABLE'
+  | 'REMAINING_BALANCE_CHANGED'
   | 'CARD_EXPIRED'
   | 'DUPLICATE_ORDER_IN_CARD'
 
@@ -88,6 +92,7 @@ export interface CombinedPaymentCardItemDTO {
   allow_customer_deselect: boolean
   allow_amount_edit: boolean
   expected_order_status?: CustomOrderStatus
+  expected_remaining_balance_cents?: Cents
   physical_anchor: PhysicalJewelryAnchor
 }
 
@@ -162,6 +167,15 @@ export interface ExecuteCombinedPaymentCardResponse {
   executed_at: string
 }
 
+/** ISO calendar date (UTC midnight), or a timestamp with explicit UTC offset. */
+export function isValidCardExpiry(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/.exec(value)
+  if (!match || !Number.isFinite(Date.parse(value))) return false
+  // Date.parse normalizes invalid days such as February 30. Reject those explicitly.
+  return new Date(match[1]).toISOString().slice(0, 10) === match[1]
+}
+
 export function assertCreateCombinedPaymentCardRequest(
   input: unknown
 ): CreateCombinedPaymentCardRequest & { currency_code: CurrencyCode } {
@@ -172,11 +186,13 @@ export function assertCreateCombinedPaymentCardRequest(
     )
   }
   const raw = input as Record<string, unknown>
-  const customer_email = assertNonEmptyString(
-    raw.customer_email,
-    'customer_email',
-    ContractErrorCode.COMBINED_CARD_ITEM_INVALID
-  ).toLowerCase()
+  if (!isSimpleEmail(raw.customer_email)) {
+    throw new ContractValidationError(ContractErrorCode.COMBINED_CARD_ITEM_INVALID, 'Invalid customer_email')
+  }
+  const customer_email = raw.customer_email.trim().toLowerCase()
+  if (raw.expires_at !== undefined && !isValidCardExpiry(raw.expires_at)) {
+    throw new ContractValidationError(ContractErrorCode.COMBINED_CARD_ITEM_INVALID, 'Invalid ISO 8601 expires_at')
+  }
   const created_by_staff_id = assertNonEmptyString(
     raw.created_by_staff_id,
     'created_by_staff_id',
@@ -232,6 +248,9 @@ export function assertCreateCombinedPaymentCardRequest(
       `items[${i}].suggested_amount_cents`
     )
 
+    if (item.expected_order_status !== undefined && !isCustomOrderStatus(item.expected_order_status)) {
+      throw new ContractValidationError(ContractErrorCode.COMBINED_CARD_ITEM_INVALID, 'Invalid expected_order_status')
+    }
     normalizedItems.push({
       custom_order_id,
       ...(isNonEmptyString(item.custom_order_no)
@@ -248,8 +267,8 @@ export function assertCreateCombinedPaymentCardRequest(
       ...(item.expected_order_status !== undefined
         ? { expected_order_status: item.expected_order_status as CustomOrderStatus }
         : {}),
-      ...(isIntegerCents(item.expected_remaining_balance_cents)
-        ? { expected_remaining_balance_cents: item.expected_remaining_balance_cents }
+      ...(item.expected_remaining_balance_cents !== undefined
+        ? { expected_remaining_balance_cents: assertNonNegativeCents(item.expected_remaining_balance_cents, 'expected_remaining_balance_cents') }
         : {}),
     })
   }
@@ -261,7 +280,7 @@ export function assertCreateCombinedPaymentCardRequest(
     created_by_staff_id,
     ...(isNonEmptyString(raw.title) ? { title: raw.title.trim() } : {}),
     ...(isNonEmptyString(raw.note) ? { note: raw.note.trim() } : {}),
-    ...(isNonEmptyString(raw.expires_at) ? { expires_at: raw.expires_at.trim() } : {}),
+    ...(typeof raw.expires_at === 'string' ? { expires_at: raw.expires_at } : {}),
     items: normalizedItems,
   }
 }

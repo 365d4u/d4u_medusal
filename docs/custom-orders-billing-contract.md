@@ -1,4 +1,4 @@
-# 365D4U 非标定制订单与聚合收款架构与 API 契约规范（Phase 1 冻结版）
+# 365D4U 非标定制订单与聚合收款架构与 API 契约规范（Phase 1.5）
 
 > **包位置**：[`packages/contracts/`](../packages/contracts/) · [`packages/customization-core/`](../packages/customization-core/)
 > **Medusa 升级安全红线**：`packages/contracts/` 与 `packages/customization-core/` **严格 0 依赖 `@medusajs/*`**，全部金额采用 **精确整数美分（integer cents）** 与 **整数万分比（basis points，`10000 = 100.00%`）** 运算，彻底杜绝浮点误差。
@@ -7,16 +7,18 @@
 
 ## 一、核心架构原则
 
-1. **Medusa 框架解耦**：所有类型定义、运行时校验器、错误码、水位线计算、门控放行、改价修订、取消退款、聚合卡片拆账与混单拆分引擎均沉淀在纯 TypeScript 包中，后续 Medusa 版本升级仅需维护薄适配层。
+半定制已废案。全站采用标准成品与非标定制二元架构。标准成品沿用原生购物车，本期非标定制聚焦客服发起 Draft + 聚合收款卡片。C 端定制自助下单留待后续专项设计。单笔订单的商品金额须为正，含运费总额上限为 `100,000,000` 美分（USD 1,000,000）。
+
+1. **Medusa 框架解耦**：所有类型定义、运行时校验器、错误码、水位线计算、门控放行、改价修订、取消退款、聚合卡片拆账均沉淀在纯 TypeScript 包中，后续 Medusa 版本升级仅需维护薄适配层。
 2. **iOS App Store Guideline 3.1.3(e) 实体珠宝合规防线**：
    - 严禁创建“无实体商品的纯设计费/裸账单”或虚拟商品收款项。
-   - 任何可计费定制单、合并付款卡或混单行项都必须通过 `assertPhysicalJewelryAnchor(...)` 强校验，绑定具备 `requires_shipping: true`、`is_billable_digital_good: false` 的真实实体珠宝 SKU。
-   - CRM/C 端尚未确定具体参考款时，默认自动挂靠通用实体占位 SKU：`CUSTOM-JEWELRY-GENERIC`（`product_classification: 'physical_custom_jewelry'`）。
+   - 任何可计费定制单或合并付款卡明细都必须通过 `assertPhysicalJewelryAnchor(...)` 强校验，绑定具备 `requires_shipping: true`、`is_billable_digital_good: false` 的真实实体珠宝 SKU。
+   - 客服尚未确定具体参考款时，默认自动挂靠通用实体占位 SKU：`CUSTOM-JEWELRY-GENERIC`（`product_classification: 'physical_custom_jewelry'`）。
 3. **废弃“支付分阶归属”，统一为“订单总收款进度池 vs 阶段放行水位线”**：
    - 客户可按任意金额、任意次数、任意渠道（全款 / 零散部分付 / BNPL 分期）向订单付款；所有已捕获实付流水累加进唯一的 `total_paid_cents` 进度池。
    - 履约固定 4 个阶段，系统只校验**跨入下一阶段**的放行门控（前置交付物确认 + 累计实付达到目标阶段水位线）。
 4. **方案 B：1 件 1 独立定制单，付款可合并**：
-   - 每件定制/半定制珠宝独立建单、独立走设计/生产/QC/发货生命周期；
+   - 每件非标定制珠宝独立建单、独立走设计/生产/QC/发货生命周期；
    - 付款侧可通过结构化「聚合收款卡片（Combined Payment Card）」自由混勾同一客户名下的新 Draft 与老单待付项一次刷卡，后端按明细自动拆账入对应订单。
 
 ---
@@ -25,7 +27,7 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> draft : CRM/C端发起草稿\n(预估价 + 通用实体SKU)
+    [*] --> draft : 客服发起 Draft\n(预估价 + 通用实体SKU)
     draft --> paid_pending_onboarding : 首笔任意有效付款捕获\n(自动转正进跟单池)
     draft --> in_concept_design : 首付即达Stage 1水位线\n(直接进入平面概念)
     draft --> cancelled : 未付款取消
@@ -77,7 +79,7 @@ stateDiagram-v2
   - Stage 2：`min(product_total, max(Stage 1, round(product_total * 20%)))`
   - Stage 3：`min(product_total, max(Stage 2, round(product_total * 50%)))`
   - Stage 4：`product_total + shipping_fee`
-- **单单自定义覆盖**：任何模板均支持附加 `custom_stage_thresholds_cents` 覆盖，或直接使用 `mode: 'custom'`；引擎强制校验单调性与总价上限。
+- 客服发起的 `crm_draft` 可在有 `created_by_staff_id` 时选择模板或提供订单级 `custom_stage_thresholds_cents`。服务端根据入口和认证身份设置渠道与员工 ID。内置策略 ID 对应固定模板内容。订单级覆盖单独存储，计算时校验单调性与总价上限。
 
 | 场景（商品总价 + 运费） | 策略模板 | Stage 1 平面概念 | Stage 2 3D 设计 | Stage 3 工厂生产 | Stage 4 正式发货 |
 |---|---|---:|---:|---:|---:|
@@ -91,8 +93,10 @@ stateDiagram-v2
 
 ## 四、改价不倒扣、主管特批放行与取消退款规则
 
+进度按每笔净实收累计。`captured` 贡献 `amount_cents - refunded_cents`，`refunded` 贡献零，其余状态贡献零。分笔退款额须在零与该笔实收之间。兼容调用方提供订单级 `refunded_cents` 时，该金额是包含所有全退与部分退款的累计总额，从历史实收总额中仅扣一次，且必须介于已知分笔退款之和与历史实收之间。
+
 ### 4.1 改价修订铁律（`applyQuoteRevision`）
-1. 仅允许对未发货/未完成/未取消订单修订报价，必须记录 `revised_by_staff_id` 与 `revision_reason`。
+1. 仅允许对未发货/未完成/未取消订单修订报价，必须记录 `revised_by_staff_id` 与 `revision_reason`。服务端提供当前非负整数 `current_revision_no`，下一修订号加一。可传 `new_custom_stage_thresholds_cents` 更新指定阶段覆盖值，原有 Stage 4 覆盖随新总价更新。保存报价时同时保存修订结果中的有效覆盖值。
 2. 修订后按新总价重算 4 阶段水位线与 `remaining_balance_cents`，**绝不倒扣、绝不回退、绝不锁死已经放行开工的当前阶段（`current_unlocked_stage`）**。
 3. **典型算例**：`$1,500` 订单已实付 `$400` 正在做 Stage 2（3D），因主石升级涨价至 `$2,000`（`+$35` 运费）：
    - 3D 新水位线变为 `$500`，实付比例降至 `19.66%`（`1966 bps`），但 Stage 2 保持 `is_already_unlocked: true` 且 `blocking_reasons: []`（仅标记信息字段 `is_underfunded_after_repricing: true`）；
@@ -101,29 +105,25 @@ stateDiagram-v2
 ### 4.2 主管特批放行与 Stage 4 发货硬锁（`evaluateStageRelease`）
 - **常规门控**：跨入 `next_stage` 需同时满足前置阶段交付物已通过审阅（`customer` 自助确认，或 `staff_proxy` 客服代确认并强制校验 `acted_by_staff_id` + `evidence_note` / `crm_message_ref`）以及 `total_paid_cents >= unlock_threshold_cents`。
 - **Stage 1–3 主管特批**：当存在差额（如距进生产差 `$50`）时默认拦截返回 `STAGE_GATE_NOT_MET`（HTTP `409`）；主管提交 `ApproveStageOverrideRequest`（必填 `approved_by_staff_id` 与 `override_reason`）后可放行并生成不可篡改审计对象 `StageOverrideAuditDTO`。
-- **Stage 4 正式发货默认锁死**：当 `total_paid_cents < product_total_cents + shipping_fee_cents`（哪怕只差 `$35` 运费），**常规主管特批一律拒绝并返回 `FINAL_SHIPMENT_OVERRIDE_LOCKED`（HTTP `403`）**；仅当显式开启超管特权标记 `allow_final_shipment_override: true` 并留痕时方可特批放行。
+- **Stage 4 正式发货默认锁死**：当 `total_paid_cents < product_total_cents + shipping_fee_cents`（哪怕只差 `$35` 运费），**常规主管特批一律拒绝并返回 `FINAL_SHIPMENT_OVERRIDE_LOCKED`（HTTP `403`）**；仅当服务端根据认证身份注入 `actor.is_superadmin === true`、请求有特批意向且 `superadmin_approval_ref` 非空时放行。放行使用进度快照中的订单 ID 与策略。策略明确关闭发货硬锁时，主管特批记为 `supervisor_override`。
 
 ### 4.3 中途取消与退款参考核算（`calculateCancellationRefund`）
 - 消耗基准按**当前已放行开工的最高阶段（`highest_started_stage_no`）对应的放行水位线**计算：
   - `reference_consumed_cents = min(total_paid_cents, highest_started_stage_threshold_cents)`
   - `reference_refundable_cents = total_paid_cents - reference_consumed_cents`
 - **算例**：`$1,500` 订单已实付 `$500`，仅开工 Stage 1 平面概念（水位线 `$100`）尚未进 3D 时取消 → 消耗参考 `$100.00`，可退参考 `$400.00`。
-- 财务/主管可在 `[0, total_paid_cents]` 闭区间内覆盖最终实退金额 `approved_refund_cents` 并记录原因；超出区间严格报错 `INVALID_REFUND_AMOUNT`。
+- 财务/主管可在 `[0, total_paid_cents]` 闭区间内覆盖最终实退金额 `approved_refund_cents`。显式覆盖需要员工发起取消、审批人 `refund_approved_by_staff_id` 及说明 `refund_decision_note`。超出区间报错 `INVALID_REFUND_AMOUNT`。
 
 ---
 
-## 五、聚合收款卡片（方案 B）与标品混单结账契约
+## 五、结构化聚合收款卡片（`CombinedPaymentCard`，方案 B）
 
-### 5.1 结构化聚合收款卡片（`CombinedPaymentCard`）
 - 允许客服将同一客户名下的 `new_draft_deposit`（新草稿首付）、`active_order_installment`（进行中老单分批款）、`active_order_balance`（老单尾款）自由组合为一张卡片。
 - 客户支付前可取消勾选 `allow_customer_deselect: true` 的明细项，一次刷卡/BNPL 分期后由后端按 `allocations[]` 精确拆账，每笔生成幂等键 `${batch_idempotency_key}:${custom_order_id}`。
 - **并发防重付（HTTP `409` `COMBINED_PAYMENT_CONFLICT`）**：执行前实时校验所有选中订单，若任一订单已付清（`ORDER_ALREADY_PAID_IN_FULL`）、草稿已转正（`ORDER_ALREADY_PROMOTED`）、已取消（`ORDER_CANCELLED`）、请求额超剩余欠款（`AMOUNT_EXCEEDS_REMAINING_BALANCE`）或卡片过期（`CARD_EXPIRED`），整批拦截并返回精确冲突清单。
 - **Oceanpayment `$1,000` 限额**：单笔实付或合并卡片总额 `>= 100,000 cents`（`$1,000.00`）自动置 `requires_ocean_limit_waiver: true` 并输出提示。
 
-### 5.2 标品 + 半定制混单结账（`MixedCheckout`）
-- **国际 `$300`（`30,000 cents`）免邮门槛严格隔离**：仅统计 `kind === 'standard'` 的实体标品小计，**严格排除** `semi_custom_deposit` 与 `semi_custom_full` 定制项。
-  - 例：`$220` 标品 + `$100` 半定制前期定金（总应付 `$320`）→ 标品小计 `$220 < $300`，**不触发免邮**，仍需补齐 `$80` 标品或支付标准运费。
-- **拆单计划**：标品聚合为 1 个标准订单；每件半定制按方案 B 拆分为独立的定制订单（数量为 2 则拆出 `line_id#1`、`line_id#2` 两个独立定制单）。
+只有 `open` 和 `partially_executed` 可收款。其他状态返回 `CARD_NOT_PAYABLE`。若提供到期日，它须为 ISO 8601 日期或含时区时间戳。无效或已到期的时间一律拦截。发卡快照与实时欠款不符时返回 `REMAINING_BALANCE_CHANGED`，须刷新卡片。
 
 ---
 
@@ -133,7 +133,7 @@ stateDiagram-v2
 
 | 领域 | 计划端点 | 请求契约 DTO | 响应 / 错误契约 |
 |---|---|---|---|
-| 定制单草稿 | `POST /admin/custom-orders` / `POST /store/custom-orders` | `CreateCustomOrderDraftRequest` | 校验 `PhysicalJewelryAnchor`、`422` 合规拦截 |
+| 定制单草稿 | `POST /admin/custom-orders` | `CreateCustomOrderDraftRequest` | 校验 `PhysicalJewelryAnchor`、`422` 合规拦截 |
 | 跟单补录规格 | `PATCH /admin/custom-orders/:id/specs` | `RefineCustomOrderSpecsRequest` | 更新规格与可选实体参考 SKU |
 | 中途报价修订 | `POST /admin/custom-orders/:id/quote-revisions` | `ReviseCustomQuoteRequest` | `QuoteRevisionDTO`（保留当前已放行阶段） |
 | 交付物上传 | `POST /admin/custom-orders/:id/artifacts` | `SubmitArtifactRequest` | `ArtifactDTO` |
@@ -142,22 +142,23 @@ stateDiagram-v2
 | 阶段放行 / 主管特批 | `POST /admin/custom-orders/:id/stages/:stageNo/release` | `ApproveStageOverrideRequest`（可选） | `StageReleaseDecision`（`409` / `403 FINAL_SHIPMENT_OVERRIDE_LOCKED`） |
 | 中途取消与退款核算 | `POST /admin/custom-orders/:id/cancel` | `CancelCustomOrderRequest` | `CancellationRefundBreakdownDTO` |
 | 聚合收款卡片 | `POST /admin/combined-payment-cards` · `POST /store/combined-payment-cards/:id/execute` | `CreateCombinedPaymentCardRequest` · `ExecuteCombinedPaymentCardRequest` | `CombinedPaymentCardDTO` · `ExecuteCombinedPaymentCardResponse` · `409 COMBINED_PAYMENT_CONFLICT` |
-| 标品混单结账 | `POST /store/mixed-checkout/preview` · `POST /store/mixed-checkout/split` | `MixedCheckoutPreviewRequest` · `MixedCheckoutSplitRequest` | `MixedCheckoutPreviewResponse` · `MixedCheckoutSplitResponse` |
 
 ### 6.2 `order_paid` v1.1 向后兼容队列契约
+
+定制订单的每次分笔实收均发 `custom_order.payment_recorded` 领域 Webhook。仅当整单 100% 结清（`is_fully_paid === true`）时，按订单幂等向旧 `order_paid` 队列发一次兼容通知。`amount = grand_total`，单位为主货币单位（例如 `grand_total_cents / 100` 美元）。
 
 完全保留现有 RabbitMQ `order_paid` / `order_paid_test` v1.0 的 12 个字段（`email`, `transaction_id`, `paypal_transaction_id`, `ocean_transaction_id`, `order_no`, `pay_time`, `shipping`, `billing`, `amount`, `method`, `source_type`, `order_date`），仅新增可选扩展字段：
 
 | 新增可选字段 | 类型 | 说明 |
 |---|---|---|
 | `event_schema_version` | `'1.1'` | 契约版本号（老事件省略即视为 `1.0`） |
-| `order_kind` | `'standard' \| 'invoice' \| 'custom_tranche'` | 区分标品订单、老账单、定制分批收款 |
+| `order_kind` | `'standard' \| 'invoice' \| 'custom_tranche'` | 区分标品订单、老账单、定制单结清通知 |
 | `custom_order_id` | `string?` | 定制订单主键 |
 | `custom_order_no` | `string?` | 定制订单业务单号 |
 | `payment_tranche_id` | `string?` | 本次实付流水 ID |
-| `batch_payment_id` | `string?` | 若来自聚合收款卡或混单，记录合单批次 ID |
+| `batch_payment_id` | `string?` | 若来自聚合收款卡，记录合单批次 ID |
 | `paid_ratio_bps` | `number?` | 本次入账后的累计已付万分比（`10000 = 100%`） |
-| `is_fully_paid` | `boolean?` | 本次入账后是否已 100% 结清 |
+| `is_fully_paid` | `boolean?` | 定制单必须为 true |
 
 ### 6.3 CRM / OMS 标准领域 Webhook 事件
 
@@ -166,7 +167,7 @@ stateDiagram-v2
 1. `custom_order.promoted`：草稿收到首笔有效付款自动转正进入跟单池。
 2. `custom_order.payment_recorded`：单笔自由付款或聚合拆账入账。
 3. `custom_order.stage_unlocked`：自动达标放行或主管/超管特批放行进入下一阶段。
-4. `custom_order.quote_revised`：中途需求变更报价修订（附最新水位线与保留的当前阶段）。
+4. `custom_order.quote_revised`：中途需求变更报价修订（含 `overpaid_cents` 和 `requires_refund_review`，降价造成超付时通知财务复核）。
 5. `custom_order.cancelled`：订单取消及参考消耗/可退/实退金额明细。
 
 ---
@@ -189,3 +190,7 @@ stateDiagram-v2
 | `FINAL_SHIPMENT_OVERRIDE_LOCKED` | `403` | 未收满 100% 含运费时常规特批尝试放行发货 |
 | `COMBINED_PAYMENT_CONFLICT` | `409` | 聚合收款卡存在已付清/已转正/已取消/超额冲突 |
 | `INVALID_REFUND_AMOUNT` | `400` | 审批实退金额超出 `[0, total_paid_cents]` |
+
+## 八、后端共享包同步
+
+在仓库的 `packages/contracts/src` 与 `packages/customization-core/src` 编辑共享逻辑。在 `apps/backend` 运行 `npm run sync:shared`，同一提交跟踪 `src/shared/` 中的生成文件。`npm run check:shared` 校验文件内容、缺失项及多余文件。后端构建和支付测试前自动同步。后端代码从本地 `src/shared/contracts` 与 `src/shared/customization-core` 导入，Medusa 编译到 `.medusa/server/src/shared/`，沿用现有生产打包布局。

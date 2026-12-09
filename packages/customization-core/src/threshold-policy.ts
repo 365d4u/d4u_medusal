@@ -4,11 +4,14 @@ import {
   ContractValidationError,
   POLICY_B_DEFAULT,
   assertNonNegativeCents,
+  assertPositiveCents,
+  assertStageThresholdOverrides,
   assertThresholdPolicyTemplate,
   roundRatioCents,
   type BuiltinThresholdPolicyId,
   type Cents,
   type ComputedStageThresholds,
+  type StageThresholdOverrides,
   type ThresholdPolicyTemplate,
 } from '../../contracts/src/index'
 
@@ -22,15 +25,14 @@ export function resolveThresholdPolicy(
     return POLICY_B_DEFAULT
   }
   if (typeof policyOrId === 'string') {
-    const builtin = BUILTIN_THRESHOLD_POLICIES[policyOrId]
-    if (!builtin) {
+    if (!Object.hasOwn(BUILTIN_THRESHOLD_POLICIES, policyOrId)) {
       throw new ContractValidationError(
         ContractErrorCode.INVALID_THRESHOLD_POLICY,
         `Unknown built-in threshold policy id: ${policyOrId}`,
         { policy_id: policyOrId }
       )
     }
-    return builtin
+    return BUILTIN_THRESHOLD_POLICIES[policyOrId]
   }
   return assertThresholdPolicyTemplate(policyOrId)
 }
@@ -56,17 +58,23 @@ export function resolveThresholdPolicy(
 export function computeStageThresholds(
   productTotalCents: Cents,
   shippingFeeCents: Cents = 0,
-  policyOrId?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId
+  policyOrId?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId,
+  orderOverrides?: StageThresholdOverrides
 ): ComputedStageThresholds {
-  const productTotal = assertNonNegativeCents(productTotalCents, 'productTotalCents')
+  const productTotal = assertPositiveCents(productTotalCents, 'productTotalCents')
   const shippingFee = assertNonNegativeCents(shippingFeeCents, 'shippingFeeCents')
-  const grandTotal = productTotal + shippingFee
+  const grandTotal = assertPositiveCents(productTotal + shippingFee, 'grand_total_cents')
   const policy = resolveThresholdPolicy(policyOrId)
+
+  const overrides = {
+    ...policy.custom_stage_thresholds_cents,
+    ...(orderOverrides === undefined ? {} : assertStageThresholdOverrides(orderOverrides)),
+  }
 
   let s1: Cents
   let s2: Cents
   let s3: Cents
-  let s4: Cents = grandTotal
+  const s4 = grandTotal
 
   if (policy.mode === 'deposit_plus_ratio') {
     const ratio2 = roundRatioCents(productTotal, policy.stage_2_ratio_bps)
@@ -82,35 +90,22 @@ export function computeStageThresholds(
     s3 = Math.min(productTotal, Math.max(s2, ratio3))
   } else {
     // mode === 'custom' (validated by assertThresholdPolicyTemplate to contain stages 1..3)
-    const overrides = policy.custom_stage_thresholds_cents!
     s1 = overrides.stage_1_cents!
     s2 = overrides.stage_2_cents!
     s3 = overrides.stage_3_cents!
   }
 
-  // Apply per-order custom_stage_thresholds_cents overrides if provided on any policy mode
-  const overrides = policy.custom_stage_thresholds_cents
-  if (overrides) {
-    if (overrides.stage_1_cents !== undefined) s1 = overrides.stage_1_cents
-    if (overrides.stage_2_cents !== undefined) s2 = overrides.stage_2_cents
-    if (overrides.stage_3_cents !== undefined) s3 = overrides.stage_3_cents
-    if (overrides.stage_4_cents !== undefined) {
-      if (overrides.stage_4_cents > grandTotal) {
-        throw new ContractValidationError(
-          ContractErrorCode.THRESHOLD_EXCEEDS_GRAND_TOTAL,
-          'stage_4_cents override cannot exceed grand_total_cents',
-          { stage_4_cents: overrides.stage_4_cents, grand_total_cents: grandTotal }
-        )
-      }
-      if (policy.stage_4_requires_full_settlement && overrides.stage_4_cents !== grandTotal) {
-        throw new ContractValidationError(
-          ContractErrorCode.INVALID_THRESHOLD_POLICY,
-          'stage_4_cents must equal 100% of grand_total_cents (product_total + shipping_fee)',
-          { stage_4_cents: overrides.stage_4_cents, grand_total_cents: grandTotal }
-        )
-      }
-      s4 = overrides.stage_4_cents
-    }
+  s1 = overrides.stage_1_cents ?? s1
+  s2 = overrides.stage_2_cents ?? s2
+  s3 = overrides.stage_3_cents ?? s3
+  if (overrides.stage_4_cents !== undefined && overrides.stage_4_cents !== grandTotal) {
+    throw new ContractValidationError(
+      overrides.stage_4_cents > grandTotal
+        ? ContractErrorCode.THRESHOLD_EXCEEDS_GRAND_TOTAL
+        : ContractErrorCode.INVALID_THRESHOLD_POLICY,
+      'stage_4_cents must equal 100% of grand_total_cents (product_total + shipping_fee)',
+      { stage_4_cents: overrides.stage_4_cents, grand_total_cents: grandTotal }
+    )
   }
 
   // Validate ceiling: no threshold may exceed grandTotal

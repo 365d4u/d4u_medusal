@@ -114,9 +114,13 @@ test('Persisted configuration changes preserve original sessions, provider isola
   }
 })
 
-test('PG_RAW_POOL_MAX configures raw pool ceiling with safe positive integer validation', () => {
+test('PG_RAW_POOL_MAX configures raw pool ceiling with safe positive integer validation', t => {
   assert.equal(DEFAULT_RAW_POOL_MAX, 15)
   assert.equal(rawPoolMax({}), 15)
+  const warnings = t.mock.method(console, 'warn', () => {})
+  assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: '99999' }), 50)
+  assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: '9007199254740992' }), 15)
+  assert.equal(warnings.mock.callCount(), 2)
   assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: '24' }), 24)
   assert.equal(rawPoolMax({ PG_RAW_POOL_MAX: ' 30 ' }), 30)
   for (const invalid of ['', '0', '-5', '3.5', 'abc', '10px']) {

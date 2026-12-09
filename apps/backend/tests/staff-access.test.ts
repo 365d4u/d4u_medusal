@@ -29,6 +29,7 @@ test('Customer email credentials use an independent provider namespace',()=>{
  assert.equal(typeof provider.register,'function')
  assert.equal(typeof provider.update,'function')
  assert.throws(()=>resolveEmailPassAuthService({services:[]}),/Unable to resolve EmailPassAuthService/)
+ assert.throws(()=>resolveEmailPassAuthService({services:[class UnrelatedProvider {}]}),/Unable to resolve EmailPassAuthService/)
 })
 test('Product managers can access product-attributes and r2-video-upload while unauthorized staff fail closed',()=>{
  const productManager:StaffGrant={enabled:true,super_admin:false,pages:['products'],create_invoices:false,manage_payment_limit:false}

@@ -6,6 +6,7 @@ import {
   assertPhysicalJewelryAnchor,
   assertPositiveCents,
   formatCentsUsd,
+  isValidCardExpiry,
   requiresOceanLimitWaiver,
   type Cents,
   type CombinedPaymentAllocationDTO,
@@ -89,15 +90,24 @@ export function evaluateCombinedCardConflicts(
   const conflicts: CombinedPaymentConflictItem[] = []
   const nowMs = options?.now_iso ? Date.parse(options.now_iso) : Date.now()
 
-  if (
-    card.status === 'expired' ||
-    (card.expires_at && Number.isFinite(Date.parse(card.expires_at)) && nowMs > Date.parse(card.expires_at))
-  ) {
-    conflicts.push({
-      custom_order_id: '*',
-      reason: 'CARD_EXPIRED',
-      message: `Combined payment card '${card.card_id}' has expired`,
-    })
+  const payable = card.status === 'open' || card.status === 'partially_executed'
+  const expired = card.expires_at !== undefined &&
+    (!isValidCardExpiry(card.expires_at) || !(nowMs < Date.parse(card.expires_at)))
+  if (!payable || expired) {
+    return {
+      has_conflicts: true,
+      conflict_payload: {
+        code: ContractErrorCode.COMBINED_PAYMENT_CONFLICT,
+        http_status: 409,
+        card_id: card.card_id,
+        conflicts: [{
+          custom_order_id: '*',
+          reason: payable ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE',
+          message: payable ? `Card ${card.card_id} has expired or has an invalid expiry`
+            : `Card ${card.card_id} cannot accept payments in status '${card.status}'`,
+        }],
+      },
+    }
   }
 
   // Detect duplicate order IDs inside the card itself
@@ -211,6 +221,16 @@ export function evaluateCombinedCardConflicts(
       continue
     }
 
+    if (item.expected_remaining_balance_cents !== undefined &&
+        item.expected_remaining_balance_cents !== live.remaining_balance_cents) {
+      conflicts.push({
+        custom_order_id: live.custom_order_id,
+        custom_order_no: live.custom_order_no,
+        reason: 'REMAINING_BALANCE_CHANGED',
+        message: `Refresh the card for the current balance of ${live.custom_order_no}`,
+        live_remaining_balance_cents: live.remaining_balance_cents,
+      })
+    }
     if (requestedAmount > live.remaining_balance_cents) {
       conflicts.push({
         custom_order_id: live.custom_order_id,
@@ -257,6 +277,21 @@ export function planCombinedPaymentAllocations(
     | Readonly<Record<string, LiveCustomOrderSnapshot>>,
   options: PlanCombinedAllocationsOptions
 ): CombinedPaymentAllocationPlan {
+  // Run live conflict detection before planning allocations
+  const conflictCheck = evaluateCombinedCardConflicts(card, liveOrdersById, {
+    selected_order_ids: Array.isArray(selectedOrderIds) ? selectedOrderIds : [],
+    amount_overrides_cents: options.amount_overrides_cents,
+    now_iso: options.now_iso,
+  })
+  if (conflictCheck.has_conflicts && conflictCheck.conflict_payload) {
+    throw new ContractValidationError(
+      ContractErrorCode.COMBINED_PAYMENT_CONFLICT,
+      `Combined payment conflict detected on card '${card.card_id}' (${conflictCheck.conflict_payload.conflicts.length} conflict(s))`,
+      conflictCheck.conflict_payload as unknown as Record<string, unknown>,
+      409
+    )
+  }
+
   if (!Array.isArray(selectedOrderIds) || selectedOrderIds.length === 0) {
     throw new ContractValidationError(
       ContractErrorCode.COMBINED_CARD_EMPTY,
@@ -327,21 +362,6 @@ export function planCombinedPaymentAllocations(
       }
       assertPositiveCents(amount, `amount_overrides_cents.${orderId}`)
     }
-  }
-
-  // Run live conflict detection before planning allocations
-  const conflictCheck = evaluateCombinedCardConflicts(card, liveOrdersById, {
-    selected_order_ids: selectedOrderIds,
-    amount_overrides_cents: options.amount_overrides_cents,
-    now_iso: options.now_iso,
-  })
-  if (conflictCheck.has_conflicts && conflictCheck.conflict_payload) {
-    throw new ContractValidationError(
-      ContractErrorCode.COMBINED_PAYMENT_CONFLICT,
-      `Combined payment conflict detected on card '${card.card_id}' (${conflictCheck.conflict_payload.conflicts.length} conflict(s))`,
-      conflictCheck.conflict_payload as unknown as Record<string, unknown>,
-      409
-    )
   }
 
   const batchKey = options.batch_idempotency_key.trim()

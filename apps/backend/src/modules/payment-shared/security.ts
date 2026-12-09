@@ -2,11 +2,21 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 import { Pool } from "pg"
 
 export const DEFAULT_RAW_POOL_MAX = 15
+export const MAX_RAW_POOL_MAX = 50
 export function rawPoolMax(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.PG_RAW_POOL_MAX?.trim()
   if (!raw || !/^\d+$/.test(raw)) return DEFAULT_RAW_POOL_MAX
   const parsed = Number(raw)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_RAW_POOL_MAX
+  if (!Number.isSafeInteger(parsed)) {
+    console.warn(`PG_RAW_POOL_MAX exceeds the safe integer range; using ${DEFAULT_RAW_POOL_MAX}`)
+    return DEFAULT_RAW_POOL_MAX
+  }
+  if (parsed <= 0) return DEFAULT_RAW_POOL_MAX
+  if (parsed > MAX_RAW_POOL_MAX) {
+    console.warn(`PG_RAW_POOL_MAX exceeds ${MAX_RAW_POOL_MAX}; limiting raw PostgreSQL pool size`)
+    return MAX_RAW_POOL_MAX
+  }
+  return parsed
 }
 
 const pools = new Map<string, Pool>()

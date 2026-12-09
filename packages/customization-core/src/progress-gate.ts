@@ -4,6 +4,7 @@ import {
   FULFILLMENT_STAGES,
   FULFILLMENT_STAGE_NUMBERS,
   assertApproveStageOverrideRequest,
+  assertNonEmptyString,
   assertNonNegativeCents,
   computeRatioBps,
   formatCentsUsd,
@@ -17,6 +18,7 @@ import {
   type FulfillmentStageNo,
   type PaymentTrancheDTO,
   type StageOverrideAuditDTO,
+  type StageThresholdOverrides,
   type ThresholdPolicyTemplate,
 } from '../../contracts/src/index'
 import { computeStageThresholds, resolveThresholdPolicy } from './threshold-policy'
@@ -47,11 +49,13 @@ export interface StageGateStatus {
 }
 
 export interface OrderProgressInput {
+  custom_order_id: string
+  custom_stage_thresholds_cents?: StageThresholdOverrides
   product_total_cents: Cents
   shipping_fee_cents?: Cents
   policy?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId
-  tranches: ReadonlyArray<Pick<PaymentTrancheDTO, 'amount_cents' | 'status'>>
-  /** Optional cumulative refunded amount in cents (deducted from captured sum, floored at 0). */
+  tranches: ReadonlyArray<Pick<PaymentTrancheDTO, 'amount_cents' | 'status' | 'refunded_cents'>>
+  /** Legacy order-wide cumulative refund total, inclusive of all fully and partially refunded tranches. */
   refunded_cents?: Cents
   /**
    * Highest fulfillment stage already unlocked/started (0 = not started / draft).
@@ -65,6 +69,8 @@ export interface OrderProgressInput {
 }
 
 export interface OrderProgressEvaluation {
+  custom_order_id: string
+  policy: ThresholdPolicyTemplate
   thresholds: ComputedStageThresholds
   total_paid_cents: Cents
   grand_total_cents: Cents
@@ -95,7 +101,8 @@ export type StageReleaseMode =
 export interface StageReleaseEvaluationInput {
   progress: OrderProgressEvaluation
   target_stage_no: FulfillmentStageNo
-  policy?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId
+  /** Supplied by the server from its authenticated identity. */
+  actor: { is_superadmin: boolean }
   override?: ApproveStageOverrideRequest
   override_id?: string
   now_iso?: string
@@ -141,26 +148,35 @@ function assertCurrentUnlockedStage(value: unknown): 0 | FulfillmentStageNo {
  */
 export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressEvaluation {
   const currentUnlocked = assertCurrentUnlockedStage(input.current_unlocked_stage)
+  const customOrderId = assertNonEmptyString(input.custom_order_id, 'custom_order_id', ContractErrorCode.INVALID_ORDER_STATUS)
+  const policy = resolveThresholdPolicy(input.policy)
   const thresholds = computeStageThresholds(
-    input.product_total_cents,
-    input.shipping_fee_cents ?? 0,
-    input.policy
+    input.product_total_cents, input.shipping_fee_cents ?? 0, policy, input.custom_stage_thresholds_cents
   )
 
-  let capturedSum: Cents = 0
+  let grossPaid = 0
+  let knownRefunds = 0
   for (const tranche of input.tranches) {
     const amount = assertNonNegativeCents(tranche.amount_cents, 'tranche.amount_cents')
-    if (tranche.status === 'captured') {
-      capturedSum += amount
+    const refund = assertNonNegativeCents(tranche.refunded_cents === undefined ? 0 : tranche.refunded_cents, 'tranche.refunded_cents')
+    const wasCaptured = tranche.status === 'captured' || tranche.status === 'refunded'
+    if (refund > amount || (refund > 0 && !wasCaptured)) {
+      throw new ContractValidationError(ContractErrorCode.INVALID_REFUND_AMOUNT, 'Tranche refund exceeds captured amount')
+    }
+    if (wasCaptured) {
+      grossPaid += amount
+      knownRefunds += tranche.status === 'refunded' ? amount : refund
     }
   }
 
-  const refunded =
-    input.refunded_cents === undefined
-      ? 0
-      : assertNonNegativeCents(input.refunded_cents, 'refunded_cents')
-
-  const totalPaid: Cents = Math.max(0, capturedSum - refunded)
+  // A cumulative order refund already includes the tranche refunds. Deduct it exactly once.
+  const refunded = input.refunded_cents === undefined
+    ? knownRefunds
+    : assertNonNegativeCents(input.refunded_cents, 'refunded_cents')
+  if (refunded < knownRefunds || refunded > grossPaid) {
+    throw new ContractValidationError(ContractErrorCode.INVALID_REFUND_AMOUNT, 'Cumulative refund is inconsistent with the tranches')
+  }
+  const totalPaid = grossPaid - refunded
   const grandTotal = thresholds.grand_total_cents
   const remainingBalance = Math.max(0, grandTotal - totalPaid)
   const overpaid = Math.max(0, totalPaid - grandTotal)
@@ -236,6 +252,8 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
   const nextStageStatus = nextStageNo !== null ? stages[nextStageNo - 1] : null
 
   return {
+    custom_order_id: customOrderId,
+    policy,
     thresholds,
     total_paid_cents: totalPaid,
     grand_total_cents: grandTotal,
@@ -269,7 +287,7 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
  *         - Validates required `approved_by_staff_id` & `override_reason`.
  *         - Stage 4 (Final Shipment) is LOCKED by default to 100% full settlement (including shipping);
  *           regular supervisor override is strictly rejected with `FINAL_SHIPMENT_OVERRIDE_LOCKED` (403)
- *           unless `allow_final_shipment_override: true` is explicitly set.
+ *           unless the server authenticates a superadmin and the override carries an approval reference.
  *         - Stages 1-3 allowed when listed in `policy.allow_stage_override_for_stages`, returning full audit DTO.
  */
 export function evaluateStageRelease(
@@ -283,7 +301,10 @@ export function evaluateStageRelease(
     )
   }
 
-  const policy = resolveThresholdPolicy(input.policy)
+  const { policy } = input.progress
+  if (input.override && input.override.custom_order_id !== input.progress.custom_order_id) {
+    throw new ContractValidationError(ContractErrorCode.OVERRIDE_AUDIT_REQUIRED, 'Override belongs to a different order')
+  }
   const stageStatus = input.progress.stages[input.target_stage_no - 1]
   const meta = FULFILLMENT_STAGES[input.target_stage_no]
 
@@ -366,51 +387,25 @@ export function evaluateStageRelease(
     input.override_id ??
     `ovr_${validatedOverride.custom_order_id}_s${input.target_stage_no}_${Date.parse(nowIso) || 0}`
 
-  // Stage 4 Final Shipment Hard Lock Check
-  if (input.target_stage_no === 4) {
-    if (
-      policy.lock_final_shipment_full_payment &&
-      validatedOverride.allow_final_shipment_override !== true
-    ) {
-      return {
-        allowed: false,
-        target_stage_no: 4,
-        target_stage_code: meta.code,
-        code: ContractErrorCode.FINAL_SHIPMENT_OVERRIDE_LOCKED,
-        http_status: 403,
-        shortfall_cents: stageStatus.shortfall_cents,
-        message: `正式发货（Stage 4）默认锁死必须 100% 含运费结清，当前还差 ${formatCentsUsd(stageStatus.shortfall_cents)}；常规主管特批无法放行发货`,
-      }
-    }
-
-    const audit: StageOverrideAuditDTO = {
-      override_id: overrideId,
-      custom_order_id: validatedOverride.custom_order_id,
-      target_stage_no: 4,
-      approved_by_staff_id: validatedOverride.approved_by_staff_id,
-      override_reason: validatedOverride.override_reason,
-      shortfall_cents_at_override: stageStatus.shortfall_cents,
-      total_paid_cents_at_override: input.progress.total_paid_cents,
-      threshold_cents_at_override: stageStatus.unlock_threshold_cents,
-      is_final_shipment_override: true,
-      ...(validatedOverride.superadmin_approval_ref
-        ? { superadmin_approval_ref: validatedOverride.superadmin_approval_ref }
-        : {}),
-      approved_at: nowIso,
-    }
-
+  const needsSuperadmin = input.target_stage_no === 4 && policy.lock_final_shipment_full_payment
+  if (needsSuperadmin &&
+      (input.actor?.is_superadmin !== true || validatedOverride.request_final_shipment_override !== true)) {
     return {
-      allowed: true,
+      allowed: false,
       target_stage_no: 4,
       target_stage_code: meta.code,
-      release_mode: 'superadmin_final_shipment_override',
+      code: ContractErrorCode.FINAL_SHIPMENT_OVERRIDE_LOCKED,
+      http_status: 403,
       shortfall_cents: stageStatus.shortfall_cents,
-      audit,
+      message: `正式发货（Stage 4）默认锁死必须 100% 含运费结清，当前还差 ${formatCentsUsd(stageStatus.shortfall_cents)}；常规主管特批无法放行发货`,
     }
+  }
+  if (needsSuperadmin) {
+    assertNonEmptyString(validatedOverride.superadmin_approval_ref, 'superadmin_approval_ref', ContractErrorCode.OVERRIDE_AUDIT_REQUIRED)
   }
 
   // Stages 1-3: check policy allows override for this stage
-  if (!policy.allow_stage_override_for_stages.includes(input.target_stage_no)) {
+  if (input.target_stage_no !== 4 && !policy.allow_stage_override_for_stages.includes(input.target_stage_no)) {
     return {
       allowed: false,
       target_stage_no: input.target_stage_no,
@@ -431,7 +426,8 @@ export function evaluateStageRelease(
     shortfall_cents_at_override: stageStatus.shortfall_cents,
     total_paid_cents_at_override: input.progress.total_paid_cents,
     threshold_cents_at_override: stageStatus.unlock_threshold_cents,
-    is_final_shipment_override: false,
+    is_final_shipment_override: input.target_stage_no === 4,
+    ...(needsSuperadmin ? { superadmin_approval_ref: validatedOverride.superadmin_approval_ref } : {}),
     approved_at: nowIso,
   }
 
@@ -439,7 +435,7 @@ export function evaluateStageRelease(
     allowed: true,
     target_stage_no: input.target_stage_no,
     target_stage_code: meta.code,
-    release_mode: 'supervisor_override',
+    release_mode: needsSuperadmin ? 'superadmin_final_shipment_override' : 'supervisor_override',
     shortfall_cents: stageStatus.shortfall_cents,
     audit,
   }
