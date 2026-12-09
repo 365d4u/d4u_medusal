@@ -1,5 +1,5 @@
 import { defineRouteConfig } from '@medusajs/admin-sdk'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -32,20 +32,26 @@ export default function CustomOrdersWorkbenchPage() {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('cs_billing')
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
   const [ordersRefreshToken, setOrdersRefreshToken] = useState(0)
+  const contextReqSeqRef = useRef(0)
 
   const loadContext = useCallback(async () => {
+    const seq = ++contextReqSeqRef.current
     setLoadingContext(true)
     setContextError(null)
     try {
       const ctx = await customOrdersApi.getContext()
+      if (seq !== contextReqSeqRef.current) return
       setContext(ctx)
       if (!ctx.actor.can_finance && !ctx.actor.can_admin) {
         setActiveTab(prev => (prev === 'finance' ? 'cs_billing' : prev))
       }
     } catch (err) {
+      if (seq !== contextReqSeqRef.current) return
       setContextError(err instanceof Error ? err.message : '无法加载定制工作台上下文')
     } finally {
-      setLoadingContext(false)
+      if (seq === contextReqSeqRef.current) {
+        setLoadingContext(false)
+      }
     }
   }, [])
 
@@ -144,6 +150,7 @@ export default function CustomOrdersWorkbenchPage() {
           <Tabs.Content value="cs_billing" className="pt-4">
             <CsBillingTab
               context={context}
+              refreshToken={ordersRefreshToken}
               onInspectOrder={id => setSelectedOrderId(id)}
             />
           </Tabs.Content>

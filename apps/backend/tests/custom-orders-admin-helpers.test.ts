@@ -1,8 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CustomOrderApiError,
   buildCustomerLookupQuery,
+  clearPendingFinanceOp,
   formatCentsToMajor,
+  formatCurrencyCode,
   formatMoney,
   formatSignedDeltaMoney,
   getArtifactKindLabel,
@@ -15,10 +18,15 @@ import {
   getRefundStatusMeta,
   getRoleLabel,
   getStageLabel,
+  isCardExpired,
   isOutboxRetryable,
+  loadPendingFinanceOp,
   mapApiErrorMessage,
   parseMajorToCents,
+  savePendingFinanceOp,
+  shouldKeepPendingIdempotencyKey,
   summarizeSpecs,
+  toSafeHttpUrl,
 } from '../src/admin/lib/custom-orders-api'
 
 test('parseMajorToCents converts decimal strings cleanly without IEEE-754 float drift', () => {
@@ -37,6 +45,21 @@ test('parseMajorToCents converts decimal strings cleanly without IEEE-754 float 
   assert.equal(parseMajorToCents('0', { allowZero: true }), 0)
   assert.equal(parseMajorToCents('0.00', { allowZero: true }), 0)
 
+  // Valid standard thousands grouping & custom high maxCents
+  assert.equal(parseMajorToCents('1,234.56'), 123456)
+  assert.equal(parseMajorToCents('$2,000.00'), 200000)
+  assert.equal(parseMajorToCents('1,000,000'), 100_000_000)
+  assert.equal(parseMajorToCents('1,500,000.00', { maxCents: 200_000_000 }), 150_000_000)
+
+  // Strict comma grouping: reject comma-decimal ambiguity & malformed groups
+  assert.equal(parseMajorToCents('1,25'), null)
+  assert.equal(parseMajorToCents('1,,2'), null)
+  assert.equal(parseMajorToCents(',500'), null)
+  assert.equal(parseMajorToCents('12,34'), null)
+  assert.equal(parseMajorToCents('1,23.45'), null)
+  assert.equal(parseMajorToCents('0,500'), null)
+  assert.equal(parseMajorToCents('1234,567'), null)
+
   // Invalid inputs & boundary overflow
   assert.equal(parseMajorToCents(''), null)
   assert.equal(parseMajorToCents('-10.00'), null)
@@ -44,6 +67,24 @@ test('parseMajorToCents converts decimal strings cleanly without IEEE-754 float 
   assert.equal(parseMajorToCents('abc'), null)
   assert.equal(parseMajorToCents('1000000.01'), null)
   assert.equal(parseMajorToCents('9999999999999'), null)
+})
+
+test('toSafeHttpUrl enforces strict http(s) protocol allowlist', () => {
+  assert.equal(toSafeHttpUrl('https://cdn.example.com/render.png'), 'https://cdn.example.com/render.png')
+  assert.equal(
+    toSafeHttpUrl('  http://cdn.example.com/photo.jpg?v=1#preview  '),
+    'http://cdn.example.com/photo.jpg?v=1#preview'
+  )
+
+  assert.equal(toSafeHttpUrl('javascript:alert(1)'), null)
+  assert.equal(toSafeHttpUrl('JAVASCRIPT:alert(1)'), null)
+  assert.equal(toSafeHttpUrl('data:text/html,<script>alert(1)</script>'), null)
+  assert.equal(toSafeHttpUrl('vbscript:msgbox(1)'), null)
+  assert.equal(toSafeHttpUrl('file:///etc/passwd'), null)
+  assert.equal(toSafeHttpUrl(''), null)
+  assert.equal(toSafeHttpUrl('   '), null)
+  assert.equal(toSafeHttpUrl('not-a-valid-url'), null)
+  assert.equal(toSafeHttpUrl('//cdn.example.com/relative-scheme.png'), null)
 })
 
 test('formatCentsToMajor, formatMoney, and formatSignedDeltaMoney format integer cents accurately', () => {
@@ -84,6 +125,11 @@ test('mapApiErrorMessage maps backend contract codes, combined conflicts, and HT
     ]),
     /定制单已 100% 结清；订单实时欠款已变动/
   )
+  assert.match(
+    mapApiErrorMessage('INVALID_PAYMENT_REFERENCE'),
+    /外部交易号无效|已绑定的支付网关会话/
+  )
+  assert.match(mapApiErrorMessage('CARD_EXPIRED'), /支付卡片已过期/)
   assert.match(mapApiErrorMessage(undefined, undefined, 403), /无权限/)
   assert.match(mapApiErrorMessage(undefined, undefined, 401), /登录态已失效/)
   assert.equal(mapApiErrorMessage('UNKNOWN_CODE', 'Raw fallback'), 'Raw fallback')
@@ -171,4 +217,93 @@ test('status, stage, role, share target, outbox retry, and customer lookup helpe
     summarizeSpecs({ metal_type: '18K Gold', main_stone: '2ct Oval', note: 'Rush' }),
     '材质：18K Gold · 主石：2ct Oval · 备注：Rush'
   )
+
+  // Currency code formatting & card expiry checks
+  assert.equal(formatCurrencyCode('eur'), 'EUR')
+  assert.equal(formatCurrencyCode(undefined), 'USD')
+
+  const now = Date.parse('2026-06-01T12:00:00.000Z')
+  assert.equal(isCardExpired('2026-06-01T11:59:59.000Z', now), true)
+  assert.equal(isCardExpired('2026-06-01T12:00:01.000Z', now), false)
+  assert.equal(
+    getCardShareTarget(
+      {
+        effective_status: 'open',
+        payment_url: 'https://shop.example/custom-payment-cards/tok',
+        expires_at: '2026-06-01T11:59:59.000Z',
+      },
+      now
+    ),
+    null
+  )
+  assert.deepEqual(
+    getCardShareTarget(
+      {
+        effective_status: 'open',
+        payment_url: 'https://shop.example/custom-payment-cards/tok',
+        expires_at: '2026-06-01T12:05:00.000Z',
+      },
+      now
+    ),
+    { url: 'https://shop.example/custom-payment-cards/tok', isFullUrl: true }
+  )
+})
+
+test('pending finance operation storage and idempotency retention policy work cleanly', () => {
+  const store = new Map<string, string>()
+  const mockStorage = {
+    get length() {
+      return store.size
+    },
+    clear() {
+      store.clear()
+    },
+    getItem(k: string) {
+      return store.get(k) ?? null
+    },
+    key(i: number) {
+      return Array.from(store.keys())[i] ?? null
+    },
+    removeItem(k: string) {
+      store.delete(k)
+    },
+    setItem(k: string, v: string) {
+      store.set(k, v)
+    },
+  } as Storage
+
+  savePendingFinanceOp(
+    {
+      op: 'record_payment',
+      target_id: 'co_123',
+      idempotency_key: 'pay_fin_abc',
+      amount_major: '500.00',
+      summary: '定制单 CO-1 录款 $500.00',
+      saved_at: '2026-06-01T12:00:00.000Z',
+    },
+    mockStorage
+  )
+
+  const loaded = loadPendingFinanceOp('record_payment', 'co_123', mockStorage)
+  assert.equal(loaded?.idempotency_key, 'pay_fin_abc')
+  assert.equal(loadPendingFinanceOp('order_refund', 'co_123', mockStorage), null)
+
+  clearPendingFinanceOp('record_payment', 'co_123', mockStorage)
+  assert.equal(loadPendingFinanceOp('record_payment', 'co_123', mockStorage), null)
+
+  // Retain key on unknown network/5xx/timeout/reconciliation errors; clear on definite 4xx
+  assert.equal(shouldKeepPendingIdempotencyKey(new TypeError('Failed to fetch')), true)
+  assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(502, 'BAD_GATEWAY')), true)
+  assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(408, 'TIMEOUT')), true)
+  assert.equal(
+    shouldKeepPendingIdempotencyKey(
+      new CustomOrderApiError(409, 'REFUND_RECONCILIATION_REQUIRED')
+    ),
+    true
+  )
+  assert.equal(
+    shouldKeepPendingIdempotencyKey(new CustomOrderApiError(422, 'INVALID_AMOUNT_CENTS')),
+    false
+  )
+  assert.equal(shouldKeepPendingIdempotencyKey(new CustomOrderApiError(403, 'FORBIDDEN')), false)
 })

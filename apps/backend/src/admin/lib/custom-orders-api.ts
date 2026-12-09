@@ -73,6 +73,19 @@ export interface WorkbenchContext {
   storefront_origin: string | null
 }
 
+export interface CustomOrderSpecsPatch {
+  metal_type?: string | null
+  ring_size_or_dimension?: string | null
+  main_stone?: string | null
+  side_stones?: string | null
+  engraving_text?: string | null
+  craftsmanship_notes?: string | null
+  reference_product_id?: string | null
+  reference_variant_id?: string | null
+  reference_image_urls?: string[] | null
+  custom_attributes?: Record<string, string | number | boolean | null> | null
+}
+
 export interface CustomOrderSpecs {
   metal_type?: string
   ring_size_or_dimension?: string
@@ -138,8 +151,15 @@ export interface StageGateStatus {
   shortfall_message: string | null
 }
 
+export interface OrderProgressPolicySnapshot {
+  policy_id?: string
+  allow_stage_override_for_stages?: number[]
+  lock_final_shipment_full_payment?: boolean
+}
+
 export interface OrderProgressEvaluation {
   custom_order_id: string
+  policy?: OrderProgressPolicySnapshot
   total_paid_cents: number
   grand_total_cents: number
   remaining_balance_cents: number
@@ -352,6 +372,21 @@ export interface PaymentIntentListResponse {
   offset: number
 }
 
+export interface CustomRefundReceipt {
+  id: string
+  refund_no: string
+  custom_order_id: string | null
+  tranche_id: string | null
+  payment_intent_id: string | null
+  amount_cents: number
+  currency_code: string
+  provider: string
+  provider_refund_id: string | null
+  status: RefundStatus
+  failure_reason: string | null
+  completed_at: string | null
+}
+
 export interface CustomRefundRecord {
   id: string
   refund_no: string
@@ -428,20 +463,57 @@ export function parseMajorToCents(
 ): number | null {
   const { allowZero = false, maxCents = MAX_CUSTOM_ORDER_AMOUNT_CENTS } = options
   if (typeof raw !== 'string') return null
-  const cleaned = raw.trim().replace(/^\$/, '').replace(/,/g, '').trim()
+  const cleaned = raw.trim().replace(/^\$\s*/, '').trim()
   if (!cleaned) return null
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+
+  const ungroupedMatch = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const groupedMatch = ungroupedMatch
+    ? null
+    : /^([1-9]\d{0,2}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const match = ungroupedMatch ?? groupedMatch
   if (!match) return null
 
-  const wholePart = match[1]
+  const wholePart = match[1].replace(/,/g, '')
   const fracPart = (match[2] ?? '').padEnd(2, '0')
-  if (wholePart.length > 12) return null
+  if (wholePart.length > 15) return null
 
   const cents = Number(wholePart) * 100 + Number(fracPart)
   if (!Number.isSafeInteger(cents)) return null
   if (allowZero ? cents < 0 : cents <= 0) return null
   if (cents > maxCents) return null
   return cents
+}
+
+/**
+ * Strictly validates that a URL uses an http: or https: scheme.
+ * Blocks javascript:, data:, vbscript:, file:, and malformed inputs.
+ */
+export function toSafeHttpUrl(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+export function formatCurrencyCode(currencyCode?: string | null): string {
+  const normalized = (currencyCode || 'usd').trim()
+  return normalized ? normalized.toUpperCase() : 'USD'
+}
+
+export function isCardExpired(
+  expiresAt: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!expiresAt) return false
+  const timestamp = Date.parse(expiresAt)
+  if (Number.isNaN(timestamp)) return false
+  return timestamp <= nowMs
 }
 
 /**
@@ -739,9 +811,13 @@ export function getBlockingReasonLabel(reason: string): string {
 }
 
 export function getCardShareTarget(
-  card: Pick<AdminPaymentCard, 'effective_status' | 'payment_url' | 'share_path'>
+  card: Pick<AdminPaymentCard, 'effective_status' | 'payment_url' | 'share_path'> & {
+    expires_at?: string | null
+  },
+  nowMs: number = Date.now()
 ): { url: string; isFullUrl: boolean } | null {
   if (card.effective_status !== 'open') return null
+  if (isCardExpired(card.expires_at, nowMs)) return null
   if (card.payment_url) return { url: card.payment_url, isFullUrl: true }
   if (card.share_path) return { url: card.share_path, isFullUrl: false }
   return null
@@ -834,8 +910,10 @@ export function mapApiErrorMessage(
     COMBINED_PAYMENT_CONFLICT: '聚合支付卡片状态冲突，请刷新客户订单与卡片列表后重试',
     COMBINED_CARD_EMPTY: '请至少勾选一笔待付定制单再生成支付卡片',
     COMBINED_CARD_ITEM_INVALID: '卡片明细参数有误，请检查各笔收款金额和到期日期',
+    CARD_EXPIRED: '该支付卡片已过期，无法继续操作，请刷新卡片列表',
     OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额，请引导客户使用 PayPal / 分期，或申请限额豁免',
     PAYMENT_EVIDENCE_REQUIRED: '录款缺少交易凭证：线上/BNPL 渠道必填外部交易号，线下录款须填交易号或备注',
+    INVALID_PAYMENT_REFERENCE: '外部交易号无效或缺少已绑定的支付网关会话，请核对支付渠道与凭证号',
     REFUND_EVIDENCE_REQUIRED: '线下/非网关收款退款必须填写已核对的商户或线下退款凭据号',
     REFUND_RECONCILIATION_REQUIRED: 'PayPal 退款状态待核对，请提供商户后台 PayPal 退款号进行对账',
     PAYMENT_CONFIG_UNAVAILABLE: '对应支付网关配置暂不可用，请联系管理员核查',
@@ -872,6 +950,107 @@ export class CustomOrderApiError extends Error {
     this.rawMessage = rawMessage
     this.conflicts = conflicts
   }
+}
+
+export type PendingFinanceOpType = 'intent_refund' | 'order_refund' | 'record_payment'
+
+export interface PendingFinanceOpRecord {
+  op: PendingFinanceOpType
+  target_id: string
+  idempotency_key: string
+  amount_major: string
+  summary: string
+  saved_at: string
+  reason?: string
+  tranche_id?: string
+  offline_reference?: string
+  provider_refund_id?: string
+  provider?: PaymentProviderCode
+  payment_mode?: PaymentMode
+  provider_transaction_id?: string
+  note?: string
+  installment_count?: string
+  plan_reference?: string
+  settled_upfront?: boolean
+}
+
+const PENDING_FINANCE_OP_PREFIX = 'd4u_custom_fin_idem_v1:'
+
+function getDefaultSessionStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing modes
+  }
+  return null
+}
+
+function pendingOpStorageKey(op: PendingFinanceOpType, targetId: string): string {
+  return `${PENDING_FINANCE_OP_PREFIX}${op}:${targetId.trim()}`
+}
+
+export function savePendingFinanceOp(
+  record: PendingFinanceOpRecord,
+  storage: Storage | null = getDefaultSessionStorage()
+): void {
+  if (!storage || !record.target_id.trim() || !record.idempotency_key.trim()) return
+  try {
+    storage.setItem(pendingOpStorageKey(record.op, record.target_id), JSON.stringify(record))
+  } catch {
+    // Ignore quota / security errors
+  }
+}
+
+export function loadPendingFinanceOp(
+  op: PendingFinanceOpType,
+  targetId: string,
+  storage: Storage | null = getDefaultSessionStorage()
+): PendingFinanceOpRecord | null {
+  if (!storage || !targetId.trim()) return null
+  try {
+    const raw = storage.getItem(pendingOpStorageKey(op, targetId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PendingFinanceOpRecord>
+    if (
+      parsed &&
+      parsed.op === op &&
+      parsed.target_id === targetId.trim() &&
+      typeof parsed.idempotency_key === 'string' &&
+      parsed.idempotency_key.trim() !== ''
+    ) {
+      return parsed as PendingFinanceOpRecord
+    }
+  } catch {
+    // Ignore malformed entries
+  }
+  return null
+}
+
+export function clearPendingFinanceOp(
+  op: PendingFinanceOpType,
+  targetId: string,
+  storage: Storage | null = getDefaultSessionStorage()
+): void {
+  if (!storage || !targetId.trim()) return
+  try {
+    storage.removeItem(pendingOpStorageKey(op, targetId))
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Determines whether a failed finance mutation should retain its idempotency key for safe retry.
+ * Retains on network/timeout errors (non-HTTP error), 5xx, 408/429, or REFUND_RECONCILIATION_REQUIRED.
+ * Clears on definite 4xx parameter/permission/business rejections that did not commit a transaction.
+ */
+export function shouldKeepPendingIdempotencyKey(err: unknown): boolean {
+  if (!(err instanceof CustomOrderApiError)) return true
+  if (err.code === 'REFUND_RECONCILIATION_REQUIRED') return true
+  if (err.status >= 500 || err.status === 408 || err.status === 429) return true
+  return false
 }
 
 async function requestJson<T>(
@@ -959,8 +1138,8 @@ export const customOrdersApi = {
       expected_version: number
       bundle_group_no?: string | null
       sku?: string
-      specs: CustomOrderSpecs
-      note?: string
+      specs: CustomOrderSpecsPatch
+      note?: string | null
     }
   ): Promise<CustomOrderRecord> {
     return requestJson<CustomOrderRecord>(`${ADMIN_BASE}/${encodeURIComponent(id)}`, {
@@ -1095,6 +1274,12 @@ export const customOrdersApi = {
     })
   },
 
+  getPaymentCard(id: string): Promise<AdminPaymentCard> {
+    return requestJson<AdminPaymentCard>(
+      `${ADMIN_BASE}/payment-cards/${encodeURIComponent(id)}`
+    )
+  },
+
   cancelPaymentCard(id: string): Promise<AdminPaymentCard> {
     return requestJson<AdminPaymentCard>(
       `${ADMIN_BASE}/payment-cards/${encodeURIComponent(id)}/cancel`,
@@ -1120,9 +1305,10 @@ export const customOrdersApi = {
       idempotency_key: string
       amount_cents: number
       reason: string
+      provider_refund_id?: string
     }
-  ): Promise<CustomRefundRecord> {
-    return requestJson<CustomRefundRecord>(
+  ): Promise<CustomRefundReceipt> {
+    return requestJson<CustomRefundReceipt>(
       `${ADMIN_BASE}/payment-intents/${encodeURIComponent(id)}/refund`,
       { method: 'POST', body }
     )
@@ -1146,16 +1332,17 @@ export const customOrdersApi = {
       amount_cents: number
       reason: string
       offline_reference?: string
+      provider_refund_id?: string
     }
-  ): Promise<CustomRefundRecord> {
-    return requestJson<CustomRefundRecord>(`${ADMIN_BASE}/${encodeURIComponent(id)}/refunds`, {
+  ): Promise<CustomRefundReceipt> {
+    return requestJson<CustomRefundReceipt>(`${ADMIN_BASE}/${encodeURIComponent(id)}/refunds`, {
       method: 'POST',
       body,
     })
   },
 
-  closePendingRefund(id: string, body: { reason: string }): Promise<CustomRefundRecord> {
-    return requestJson<CustomRefundRecord>(
+  closePendingRefund(id: string, body: { reason: string }): Promise<CustomRefundReceipt> {
+    return requestJson<CustomRefundReceipt>(
       `${ADMIN_BASE}/refunds/${encodeURIComponent(id)}/close`,
       { method: 'POST', body }
     )

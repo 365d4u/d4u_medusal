@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
   Badge,
@@ -26,9 +26,11 @@ import {
   ShieldCheck,
 } from '@medusajs/icons'
 import {
+  MAX_CUSTOM_ORDER_AMOUNT_CENTS,
   STAGE_LABELS,
   customOrdersApi,
   formatCentsToMajor,
+  formatCurrencyCode,
   formatDateTime,
   formatMoney,
   formatSignedDeltaMoney,
@@ -39,9 +41,10 @@ import {
   getProviderLabel,
   getStageLabel,
   parseMajorToCents,
+  toSafeHttpUrl,
   type ArtifactKind,
   type CustomOrderDetailResponse,
-  type CustomOrderSpecs,
+  type CustomOrderSpecsPatch,
   type FulfillmentStageNo,
   type WorkbenchContext,
 } from '../../lib/custom-orders-api'
@@ -54,13 +57,13 @@ interface OrderDetailDrawerProps {
 }
 
 const ARTIFACT_KIND_OPTIONS: Array<{ value: ArtifactKind; label: string }> = [
-  { value: 'concept_sketch', label: '平面概念草图（concept_sketch）' },
-  { value: 'cad_3d_render', label: '3D 建模渲染图（cad_3d_render）' },
-  { value: 'wax_model', label: '蜡模实拍（wax_model）' },
-  { value: 'production_qc_photo', label: '生产 / 成品实拍（production_qc_photo）' },
-  { value: 'production_qc_video', label: '成品 QC 视频（production_qc_video）' },
-  { value: 'packaging_photo', label: '出货包装照（packaging_photo）' },
-  { value: 'other', label: '规格单 / 其他交付物（other）' },
+  { value: 'concept_sketch', label: '平面概念草图' },
+  { value: 'cad_3d_render', label: '3D 建模渲染图' },
+  { value: 'wax_model', label: '蜡模实拍' },
+  { value: 'production_qc_photo', label: '生产 / 成品实拍' },
+  { value: 'production_qc_video', label: '成品 QC 视频' },
+  { value: 'packaging_photo', label: '出货包装照' },
+  { value: 'other', label: '规格单 / 其他交付物' },
 ]
 
 export function OrderDetailDrawer({
@@ -121,6 +124,49 @@ export function OrderDetailDrawer({
   const [cancelPromptOpen, setCancelPromptOpen] = useState(false)
   const [submittingCancel, setSubmittingCancel] = useState(false)
 
+  const reqSeqRef = useRef(0)
+  const currentOrderIdRef = useRef<string | null>(orderId)
+
+  const resetAllFormState = useCallback(() => {
+    setInnerTab('specs')
+    setUseOverride(false)
+    setOverrideReason('')
+    setOverrideApprovalRef('')
+
+    setSpecMetal('')
+    setSpecMainStone('')
+    setSpecSideStones('')
+    setSpecSize('')
+    setSpecEngraving('')
+    setSpecCraftsmanship('')
+    setSpecNote('')
+    setSpecBundleGroup('')
+    setSpecReplacementSku('')
+
+    setArtStage(1)
+    setArtKind('concept_sketch')
+    setArtTitle('')
+    setArtUrls('')
+    setArtNotes('')
+    setArtProxyConfirm(false)
+    setArtProxyDecision('approved')
+    setArtProxyCrmRef('')
+    setArtProxyEvidence('')
+
+    setRevProductTotal('')
+    setRevShippingFee('')
+    setRevReason('')
+    setRevCrmRef('')
+    setRevAgreed(true)
+
+    setCancelReason('')
+    setCancelOverrideRefund(false)
+    setCancelApprovedRefund('')
+    setCancelDecisionNote('')
+    setCancelApprovalRef('')
+    setCancelPromptOpen(false)
+  }, [])
+
   const syncFormsFromDetail = useCallback((d: CustomOrderDetailResponse) => {
     const { order, progress, cancellation_preview } = d
     const specs = order.spec_json ?? {}
@@ -136,6 +182,9 @@ export function OrderDetailDrawer({
 
     const defaultStage = (progress.current_unlocked_stage || 1) as FulfillmentStageNo
     setArtStage(defaultStage)
+    if (defaultStage === 4) {
+      setArtProxyConfirm(false)
+    }
     setRevProductTotal(formatCentsToMajor(order.product_total_cents))
     setRevShippingFee(formatCentsToMajor(order.shipping_fee_cents))
     setCancelApprovedRefund(formatCentsToMajor(cancellation_preview.reference_refundable_cents))
@@ -146,35 +195,48 @@ export function OrderDetailDrawer({
 
   const loadDetail = useCallback(
     async (id: string) => {
+      const seq = ++reqSeqRef.current
       setLoading(true)
       setError(null)
       try {
         const res = await customOrdersApi.getOrderDetail(id)
+        if (seq !== reqSeqRef.current || currentOrderIdRef.current !== id) return
         setDetail(res)
         syncFormsFromDetail(res)
       } catch (err) {
+        if (seq !== reqSeqRef.current || currentOrderIdRef.current !== id) return
         const msg = err instanceof Error ? err.message : '加载定制单详情失败'
         setError(msg)
       } finally {
-        setLoading(false)
+        if (seq === reqSeqRef.current && currentOrderIdRef.current === id) {
+          setLoading(false)
+        }
       }
     },
     [syncFormsFromDetail]
   )
 
   useEffect(() => {
+    currentOrderIdRef.current = orderId
+    reqSeqRef.current += 1
+    resetAllFormState()
+    setDetail(null)
+    setError(null)
     if (orderId) {
-      setInnerTab('specs')
       void loadDetail(orderId)
     } else {
-      setDetail(null)
-      setError(null)
+      setLoading(false)
     }
-  }, [orderId, loadDetail])
+    return () => {
+      reqSeqRef.current += 1
+    }
+  }, [orderId, loadDetail, resetAllFormState])
 
   const refreshAfterMutation = async (id: string) => {
-    await loadDetail(id)
     onOrderChanged?.()
+    if (currentOrderIdRef.current === id) {
+      await loadDetail(id)
+    }
   }
 
   const order = detail?.order ?? null
@@ -185,10 +247,21 @@ export function OrderDetailDrawer({
       ? progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null
       : null
   const isReadyToShipStage = Boolean(order && order.stage_started && order.current_stage >= 4)
+  const orderCurrencyLabel = formatCurrencyCode(order?.currency_code)
+  const policyAllowsSupervisorOverrideForNextStage = Boolean(
+    nextStage &&
+      nextStage.stage_no !== 4 &&
+      (!Array.isArray(progress?.policy?.allow_stage_override_for_stages) ||
+        progress.policy.allow_stage_override_for_stages.includes(nextStage.stage_no))
+  )
 
   const handleAdvanceStage = async () => {
-    if (!order || !nextStage) return
+    if (!detail || !order || !nextStage || !orderId || detail.order.id !== orderId) return
     const needsOverride = !nextStage.is_threshold_met
+    if (needsOverride && nextStage.stage_no !== 4 && !policyAllowsSupervisorOverrideForNextStage) {
+      toast.error('当前订单的门槛策略不允许对该阶段执行主管特批')
+      return
+    }
     if (needsOverride && !useOverride) {
       toast.error('当前累计实付未达标，请补足款项或勾选对应特批选项')
       return
@@ -198,13 +271,14 @@ export function OrderDetailDrawer({
       return
     }
     if (needsOverride && nextStage.stage_no === 4 && !overrideApprovalRef.trim()) {
-      toast.error('第 4 阶超级管理员尾款特批必须填写审批单号（approval_ref）')
+      toast.error('第 4 阶超级管理员尾款特批必须填写审批单号')
       return
     }
 
+    const targetOrderId = order.id
     setAdvancingStage(true)
     try {
-      await customOrdersApi.advanceStage(order.id, {
+      await customOrdersApi.advanceStage(targetOrderId, {
         expected_version: order.version,
         target_stage_no: nextStage.stage_no,
         ...(needsOverride && useOverride
@@ -217,7 +291,7 @@ export function OrderDetailDrawer({
           : {}),
       })
       toast.success(`已成功推进至第 ${nextStage.stage_no} 阶（${getStageLabel(nextStage.stage_no)}）`)
-      await refreshAfterMutation(order.id)
+      await refreshAfterMutation(targetOrderId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '推进阶段失败')
     } finally {
@@ -227,26 +301,52 @@ export function OrderDetailDrawer({
 
   const handleSaveSpecs = async (e: FormEvent) => {
     e.preventDefault()
-    if (!order) return
-    const specs: CustomOrderSpecs = {}
-    if (specMetal.trim()) specs.metal_type = specMetal.trim()
-    if (specMainStone.trim()) specs.main_stone = specMainStone.trim()
-    if (specSideStones.trim()) specs.side_stones = specSideStones.trim()
-    if (specSize.trim()) specs.ring_size_or_dimension = specSize.trim()
-    if (specEngraving.trim()) specs.engraving_text = specEngraving.trim()
-    if (specCraftsmanship.trim()) specs.craftsmanship_notes = specCraftsmanship.trim()
+    if (!detail || !order || !orderId || detail.order.id !== orderId) return
+    const existingSpecs = order.spec_json ?? {}
+    const specs: CustomOrderSpecsPatch = {}
+    const assignSpecField = (
+      key:
+        | 'metal_type'
+        | 'main_stone'
+        | 'side_stones'
+        | 'ring_size_or_dimension'
+        | 'engraving_text'
+        | 'craftsmanship_notes',
+      val: string
+    ) => {
+      const trimmed = val.trim()
+      if (trimmed) {
+        specs[key] = trimmed
+      } else if (existingSpecs[key]) {
+        specs[key] = null
+      }
+    }
+    assignSpecField('metal_type', specMetal)
+    assignSpecField('main_stone', specMainStone)
+    assignSpecField('side_stones', specSideStones)
+    assignSpecField('ring_size_or_dimension', specSize)
+    assignSpecField('engraving_text', specEngraving)
+    assignSpecField('craftsmanship_notes', specCraftsmanship)
 
+    const trimmedNote = specNote.trim()
+    const notePayload: { note?: string | null } = trimmedNote
+      ? { note: trimmedNote }
+      : existingSpecs.note
+        ? { note: null }
+        : {}
+
+    const targetOrderId = order.id
     setSavingSpecs(true)
     try {
-      await customOrdersApi.updateOrderSpec(order.id, {
+      await customOrdersApi.updateOrderSpec(targetOrderId, {
         expected_version: order.version,
         bundle_group_no: specBundleGroup.trim() ? specBundleGroup.trim() : null,
         ...(specReplacementSku.trim() ? { sku: specReplacementSku.trim() } : {}),
         specs,
-        ...(specNote.trim() ? { note: specNote.trim() } : {}),
+        ...notePayload,
       })
       toast.success('跟单规格与换款信息已保存')
-      await refreshAfterMutation(order.id)
+      await refreshAfterMutation(targetOrderId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存规格失败')
     } finally {
@@ -256,19 +356,28 @@ export function OrderDetailDrawer({
 
   const handleAddArtifact = async (e: FormEvent) => {
     e.preventDefault()
-    if (!order) return
+    if (!detail || !order || !orderId || detail.order.id !== orderId) return
     const title = artTitle.trim()
     if (!title) {
       toast.error('请填写交付物标题')
       return
     }
-    const mediaUrls = artUrls
+    const rawLines = artUrls
       .split(/\r?\n/)
       .map(u => u.trim())
       .filter(Boolean)
-    if (mediaUrls.length === 0) {
-      toast.error('请至少填写 1 条有效的 HTTP(S) 媒体链接')
+    if (rawLines.length === 0) {
+      toast.error('请至少填写 1 条有效的 http:// 或 https:// 媒体链接')
       return
+    }
+    const safeUrls: string[] = []
+    for (const line of rawLines) {
+      const safe = toSafeHttpUrl(line)
+      if (!safe) {
+        toast.error(`媒体链接格式或协议无效（仅允许 http:// 或 https://）：${line.slice(0, 60)}`)
+        return
+      }
+      safeUrls.push(safe)
     }
     const canProxyReview = artStage !== 4
     if (
@@ -281,14 +390,15 @@ export function OrderDetailDrawer({
       return
     }
 
+    const targetOrderId = order.id
     setSubmittingArtifact(true)
     try {
-      await customOrdersApi.addArtifact(order.id, {
+      await customOrdersApi.addArtifact(targetOrderId, {
         expected_version: order.version,
         stage_no: artStage,
         kind: artKind,
         title,
-        media_urls: mediaUrls,
+        media_urls: safeUrls,
         ...(artNotes.trim() ? { notes: artNotes.trim() } : {}),
         ...(canProxyReview && artProxyConfirm
           ? {
@@ -301,13 +411,15 @@ export function OrderDetailDrawer({
           : {}),
       })
       toast.success('交付物已上传并记录留痕')
-      setArtTitle('')
-      setArtUrls('')
-      setArtNotes('')
-      setArtProxyConfirm(false)
-      setArtProxyCrmRef('')
-      setArtProxyEvidence('')
-      await refreshAfterMutation(order.id)
+      if (currentOrderIdRef.current === targetOrderId) {
+        setArtTitle('')
+        setArtUrls('')
+        setArtNotes('')
+        setArtProxyConfirm(false)
+        setArtProxyCrmRef('')
+        setArtProxyEvidence('')
+      }
+      await refreshAfterMutation(targetOrderId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '上传交付物失败')
     } finally {
@@ -317,15 +429,21 @@ export function OrderDetailDrawer({
 
   const handleReviseQuote = async (e: FormEvent) => {
     e.preventDefault()
-    if (!order) return
+    if (!detail || !order || !orderId || detail.order.id !== orderId) return
     const newProductCents = parseMajorToCents(revProductTotal)
     if (newProductCents === null) {
-      toast.error('新商品总价必须为正数且最多两位小数')
+      toast.error('新商品总价必须为正数且最多两位小数（不支持逗号作为小数点）')
       return
     }
     const newShippingCents = parseMajorToCents(revShippingFee, { allowZero: true })
     if (newShippingCents === null) {
-      toast.error('新运费必须为非负数且最多两位小数')
+      toast.error('新运费必须为非负数且最多两位小数（不支持逗号作为小数点）')
+      return
+    }
+    if (newProductCents + newShippingCents > MAX_CUSTOM_ORDER_AMOUNT_CENTS) {
+      toast.error(
+        `新商品总价与运费之和不能超过单笔订单上限 ${formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, order.currency_code)}`
+      )
       return
     }
     if (!revReason.trim()) {
@@ -333,9 +451,10 @@ export function OrderDetailDrawer({
       return
     }
 
+    const targetOrderId = order.id
     setSubmittingQuote(true)
     try {
-      await customOrdersApi.reviseQuote(order.id, {
+      await customOrdersApi.reviseQuote(targetOrderId, {
         expected_version: order.version,
         new_product_total_cents: newProductCents,
         new_shipping_fee_cents: newShippingCents,
@@ -344,9 +463,11 @@ export function OrderDetailDrawer({
         ...(revCrmRef.trim() ? { crm_message_ref: revCrmRef.trim() } : {}),
       })
       toast.success('报价修订已生效，阶段水位线已按服务端策略重算')
-      setRevReason('')
-      setRevCrmRef('')
-      await refreshAfterMutation(order.id)
+      if (currentOrderIdRef.current === targetOrderId) {
+        setRevReason('')
+        setRevCrmRef('')
+      }
+      await refreshAfterMutation(targetOrderId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '改价修订失败')
     } finally {
@@ -356,7 +477,7 @@ export function OrderDetailDrawer({
 
   const validateAndOpenCancelPrompt = (e: FormEvent) => {
     e.preventDefault()
-    if (!order || !detail) return
+    if (!detail || !order || !orderId || detail.order.id !== orderId) return
     if (!cancelReason.trim()) {
       toast.error('请填写取消原因')
       return
@@ -366,10 +487,13 @@ export function OrderDetailDrawer({
       return
     }
     if (context.actor.can_finance && cancelOverrideRefund) {
-      const parsed = parseMajorToCents(cancelApprovedRefund, { allowZero: true })
+      const parsed = parseMajorToCents(cancelApprovedRefund, {
+        allowZero: true,
+        maxCents: detail.progress.total_paid_cents,
+      })
       if (parsed === null || parsed > detail.progress.total_paid_cents) {
         toast.error(
-          `核准退款额必须在 $0.00 至累计实付 ${formatMoney(detail.progress.total_paid_cents, order.currency_code)} 之间`
+          `核准退款额必须在 ${formatMoney(0, order.currency_code)} 至累计实付 ${formatMoney(detail.progress.total_paid_cents, order.currency_code)} 之间`
         )
         return
       }
@@ -382,15 +506,23 @@ export function OrderDetailDrawer({
   }
 
   const handleConfirmCancelOrder = async () => {
-    if (!order) return
+    if (!detail || !order || !orderId || detail.order.id !== orderId) return
     const parsedOverride =
       context.actor.can_finance && cancelOverrideRefund
-        ? parseMajorToCents(cancelApprovedRefund, { allowZero: true })
+        ? parseMajorToCents(cancelApprovedRefund, {
+            allowZero: true,
+            maxCents: detail.progress.total_paid_cents,
+          })
         : null
+    if (context.actor.can_finance && cancelOverrideRefund && parsedOverride === null) {
+      toast.error('财务核准退款额格式无效或超出累计实付上限')
+      return
+    }
 
+    const targetOrderId = order.id
     setSubmittingCancel(true)
     try {
-      await customOrdersApi.cancelOrder(order.id, {
+      await customOrdersApi.cancelOrder(targetOrderId, {
         expected_version: order.version,
         cancellation_reason: cancelReason.trim(),
         ...(parsedOverride !== null
@@ -402,12 +534,14 @@ export function OrderDetailDrawer({
         ...(cancelApprovalRef.trim() ? { approval_ref: cancelApprovalRef.trim() } : {}),
       })
       toast.success(`定制单 ${order.order_no} 已取消`)
-      setCancelPromptOpen(false)
-      setCancelReason('')
-      setCancelDecisionNote('')
-      setCancelApprovalRef('')
-      setCancelOverrideRefund(false)
-      await refreshAfterMutation(order.id)
+      if (currentOrderIdRef.current === targetOrderId) {
+        setCancelPromptOpen(false)
+        setCancelReason('')
+        setCancelDecisionNote('')
+        setCancelApprovalRef('')
+        setCancelOverrideRefund(false)
+      }
+      await refreshAfterMutation(targetOrderId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '取消定制单失败')
     } finally {
@@ -709,7 +843,7 @@ export function OrderDetailDrawer({
                                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                     <div>
                                       <Label size="small" weight="plus" className="mb-1 block">
-                                        超管审批单号（approval_ref）*
+                                        超管审批单号 *
                                       </Label>
                                       <Input
                                         size="small"
@@ -756,7 +890,8 @@ export function OrderDetailDrawer({
                                 </span>
                               </div>
                             )
-                          ) : context.actor.can_override_stage_1_to_3 ? (
+                          ) : context.actor.can_override_stage_1_to_3 &&
+                            policyAllowsSupervisorOverrideForNextStage ? (
                             <div className="space-y-3">
                               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ui-fg-base">
                                 <Checkbox
@@ -798,6 +933,14 @@ export function OrderDetailDrawer({
                                 </div>
                               )}
                             </div>
+                          ) : context.actor.can_override_stage_1_to_3 ? (
+                            <Text size="xsmall" className="text-ui-fg-subtle">
+                              该订单所绑定的门槛策略不支持对第 {nextStage.stage_no} 阶执行主管特批，请引导客户补齐差额{' '}
+                              <span className="tabular-nums font-medium">
+                                {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                              </span>{' '}
+                              后推进。
+                            </Text>
                           ) : (
                             <Text size="xsmall" className="text-ui-fg-subtle">
                               当前账号无主管特批权限，请引导客户补齐差额{' '}
@@ -843,27 +986,27 @@ export function OrderDetailDrawer({
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              材质（metal_type）
+                              材质
                             </Label>
                             <Input
                               value={specMetal}
-                              placeholder="18K Rose Gold / Platinum"
+                              placeholder="18K Rose Gold / Platinum（留空可清空）"
                               onChange={e => setSpecMetal(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              尺寸 / 手寸（ring_size_or_dimension）
+                              尺寸 / 手寸
                             </Label>
                             <Input
                               value={specSize}
-                              placeholder="US 6.5 / 45cm"
+                              placeholder="US 6.5 / 45cm（留空可清空）"
                               onChange={e => setSpecSize(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              主石（main_stone）
+                              主石
                             </Label>
                             <Input
                               value={specMainStone}
@@ -873,7 +1016,7 @@ export function OrderDetailDrawer({
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              副石（side_stones）
+                              副石
                             </Label>
                             <Input
                               value={specSideStones}
@@ -883,17 +1026,17 @@ export function OrderDetailDrawer({
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              刻字（engraving_text）
+                              刻字内容
                             </Label>
                             <Input
                               value={specEngraving}
-                              placeholder="刻字文字"
+                              placeholder="刻字文字（留空保存将清空旧刻字）"
                               onChange={e => setSpecEngraving(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              合包组号（bundle_group_no）
+                              合包组号
                             </Label>
                             <Input
                               value={specBundleGroup}
@@ -905,7 +1048,7 @@ export function OrderDetailDrawer({
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            工艺说明（craftsmanship_notes）
+                            工艺说明
                           </Label>
                           <Textarea
                             rows={2}
@@ -917,12 +1060,12 @@ export function OrderDetailDrawer({
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            跟单内部备注（note，仅后台可见）
+                            跟单内部备注（仅后台可见）
                           </Label>
                           <Textarea
                             rows={2}
                             value={specNote}
-                            placeholder="内部交期或沟通备忘"
+                            placeholder="内部交期或沟通备忘（留空保存将清空旧备注）"
                             onChange={e => setSpecNote(e.target.value)}
                           />
                         </div>
@@ -1073,9 +1216,9 @@ export function OrderDetailDrawer({
                                       <Select.Value />
                                     </Select.Trigger>
                                     <Select.Content>
-                                      <Select.Item value="approved">已确认通过（approved）</Select.Item>
+                                      <Select.Item value="approved">已确认通过</Select.Item>
                                       <Select.Item value="revision_requested">
-                                        客户要求修改（revision_requested）
+                                        客户要求修改
                                       </Select.Item>
                                     </Select.Content>
                                   </Select>
@@ -1146,23 +1289,39 @@ export function OrderDetailDrawer({
                                 <StatusBadge color="green">
                                   已确认 · {formatDateTime(art.customer_confirmed_at)}
                                 </StatusBadge>
+                              ) : art.review_json?.decision === 'revision_requested' ? (
+                                <StatusBadge color="red">客户要求修改</StatusBadge>
                               ) : (
                                 <StatusBadge color="orange">待确认</StatusBadge>
                               )}
                             </div>
 
                             <div className="mt-2 flex flex-wrap gap-2">
-                              {(art.media_urls?.length ? art.media_urls : [art.url]).map((u, idx) => (
-                                <a
-                                  key={`${art.id}-${idx}`}
-                                  href={u}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center rounded border border-ui-border-base bg-ui-bg-subtle px-2 py-1 font-mono text-[11px] text-ui-fg-interactive hover:underline"
-                                >
-                                  媒体附件 #{idx + 1}
-                                </a>
-                              ))}
+                              {(art.media_urls?.length ? art.media_urls : [art.url]).map((u, idx) => {
+                                const safeUrl = toSafeHttpUrl(u)
+                                if (!safeUrl) {
+                                  return (
+                                    <span
+                                      key={`${art.id}-${idx}`}
+                                      className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[11px] text-amber-900"
+                                      title="非 http(s) 安全链接，已禁止点击打开"
+                                    >
+                                      媒体附件 #{idx + 1}（非安全链接已禁用）
+                                    </span>
+                                  )
+                                }
+                                return (
+                                  <a
+                                    key={`${art.id}-${idx}`}
+                                    href={safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center rounded border border-ui-border-base bg-ui-bg-subtle px-2 py-1 font-mono text-[11px] text-ui-fg-interactive hover:underline"
+                                  >
+                                    媒体附件 #{idx + 1}
+                                  </a>
+                                )
+                              })}
                             </div>
 
                             {(art.notes || art.review_json) && (
@@ -1207,7 +1366,7 @@ export function OrderDetailDrawer({
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              新商品总价（USD）*
+                              新商品总价（{orderCurrencyLabel}）*
                             </Label>
                             <Input
                               type="text"
@@ -1224,7 +1383,7 @@ export function OrderDetailDrawer({
 
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              新运费（USD）
+                              新运费（{orderCurrencyLabel}）
                             </Label>
                             <Input
                               type="text"
@@ -1373,14 +1532,14 @@ export function OrderDetailDrawer({
                                 checked={cancelOverrideRefund}
                                 onCheckedChange={c => setCancelOverrideRefund(c === true)}
                               />
-                              财务核准覆盖退款额（允许在 $0.00 至累计实付之间调整最终核准可退上限）
+                              财务核准覆盖退款额（允许在 {formatMoney(0, order.currency_code)} 至累计实付之间调整最终核准可退上限）
                             </label>
 
                             {cancelOverrideRefund && (
                               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                 <div>
                                   <Label size="small" weight="plus" className="mb-1 block">
-                                    财务核准退款额（USD）*
+                                    财务核准退款额（{orderCurrencyLabel}）*
                                   </Label>
                                   <Input
                                     type="text"
@@ -1604,7 +1763,13 @@ export function OrderDetailDrawer({
               即将不可逆取消定制单 <strong className="font-mono">{order?.order_no}</strong>
               {order?.medusa_order_id ? `（并同步取消关联原生订单 ${order.medusa_order_id}）` : ''}。
               {context.actor.can_finance && cancelOverrideRefund
-                ? `财务核准退款上限将设为 $${cancelApprovedRefund}。`
+                ? `财务核准退款上限将设为 ${formatMoney(
+                    parseMajorToCents(cancelApprovedRefund, {
+                      allowZero: true,
+                      maxCents: detail?.progress.total_paid_cents,
+                    }),
+                    order?.currency_code
+                  )}。`
                 : `将按服务端参考可退额 ${formatMoney(detail?.cancellation_preview.reference_refundable_cents, order?.currency_code)} 核算。`}
             </Prompt.Description>
           </Prompt.Header>

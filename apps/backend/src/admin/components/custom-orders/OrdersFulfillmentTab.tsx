@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
   Badge,
@@ -104,8 +104,10 @@ export function OrdersFulfillmentTab({
   const [count, setCount] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
 
   const loadOrders = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
@@ -116,17 +118,24 @@ export function OrdersFulfillmentTab({
         limit: PAGE_LIMIT,
         offset,
       })
+      if (seq !== reqSeqRef.current) return
       setOrders(res.orders)
       setCount(res.count)
     } catch (err) {
+      if (seq !== reqSeqRef.current) return
       setError(err instanceof Error ? err.message : '加载定制单列表失败')
     } finally {
-      setLoading(false)
+      if (seq === reqSeqRef.current) {
+        setLoading(false)
+      }
     }
   }, [appliedFilters, offset])
 
   useEffect(() => {
     void loadOrders()
+    return () => {
+      reqSeqRef.current += 1
+    }
   }, [loadOrders, refreshToken])
 
   const handleApplyFilters = (e: FormEvent) => {
@@ -276,8 +285,16 @@ export function OrdersFulfillmentTab({
                     const statusMeta = getOrderStatusMeta(order)
                     const grandTotal = order.product_total_cents + order.shipping_fee_cents
                     const netPaid = Math.max(0, order.paid_total_cents - order.refunded_total_cents)
-                    const ratio =
-                      grandTotal > 0 ? Math.min(100, Math.round((netPaid / grandTotal) * 100)) : 0
+                    const isSettled = grandTotal > 0 && netPaid >= grandTotal
+                    const rawPct = grandTotal > 0 ? (netPaid / grandTotal) * 100 : 0
+                    const displayPct = isSettled
+                      ? 100
+                      : Math.min(99.9, Math.max(0, Math.floor(rawPct * 10) / 10))
+                    const pctLabel = isSettled
+                      ? '100%'
+                      : Number.isInteger(displayPct)
+                        ? `${displayPct}%`
+                        : `${displayPct.toFixed(1)}%`
                     return (
                       <Table.Row
                         key={order.id}
@@ -328,13 +345,15 @@ export function OrdersFulfillmentTab({
                               <div
                                 className={clx(
                                   'h-full rounded-full',
-                                  ratio >= 100 ? 'bg-emerald-600' : 'bg-ui-fg-base'
+                                  isSettled ? 'bg-emerald-600' : 'bg-ui-fg-base'
                                 )}
-                                style={{ width: `${ratio}%` }}
+                                style={{ width: `${displayPct}%` }}
                               />
                             </div>
                             <div className="flex items-center justify-between text-[11px] tabular-nums text-ui-fg-muted">
-                              <span>{ratio}%</span>
+                              <span className={isSettled ? 'font-medium text-emerald-700' : undefined}>
+                                {pctLabel}
+                              </span>
                               {order.refunded_total_cents > 0 && (
                                 <span className="text-amber-700">
                                   已退 {formatMoney(order.refunded_total_cents, order.currency_code)}
@@ -357,35 +376,37 @@ export function OrdersFulfillmentTab({
                 </Table.Body>
               </Table>
             </div>
-
-            {count > PAGE_LIMIT && (
-              <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
-                <span>
-                  第 {offset + 1}–{Math.min(offset + orders.length, count)} 条，共 {count} 条
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    size="small"
-                    variant="secondary"
-                    disabled={offset === 0 || loading}
-                    onClick={() => setOffset(prev => Math.max(0, prev - PAGE_LIMIT))}
-                  >
-                    上一页
-                  </Button>
-                  <Button
-                    type="button"
-                    size="small"
-                    variant="secondary"
-                    disabled={offset + PAGE_LIMIT >= count || loading}
-                    onClick={() => setOffset(prev => prev + PAGE_LIMIT)}
-                  >
-                    下一页
-                  </Button>
-                </div>
-              </div>
-            )}
           </>
+        )}
+
+        {(count > PAGE_LIMIT || offset > 0) && (
+          <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
+            <span>
+              {orders.length > 0
+                ? `第 ${offset + 1}–${Math.min(offset + orders.length, count)} 条，共 ${count} 条`
+                : `当前页暂无记录，共 ${count} 条`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="small"
+                variant="secondary"
+                disabled={offset === 0 || loading}
+                onClick={() => setOffset(prev => Math.max(0, prev - PAGE_LIMIT))}
+              >
+                上一页
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                variant="secondary"
+                disabled={offset + PAGE_LIMIT >= count || loading}
+                onClick={() => setOffset(prev => prev + PAGE_LIMIT)}
+              >
+                下一页
+              </Button>
+            </div>
+          </div>
         )}
       </Container>
     </div>

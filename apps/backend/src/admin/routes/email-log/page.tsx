@@ -1,6 +1,6 @@
 import {defineRouteConfig} from '@medusajs/admin-sdk'
 import {useEffect,useState} from 'react'
-import {Frame,Tabs,TabPanel,FieldRow,SaveBar} from '../../lib/management-ui'
+import {Frame,Tabs,FieldRow,SaveBar} from '../../lib/management-ui'
 async function api(query='',body?:any){const r=await fetch('/admin/email-management'+query,{credentials:'include',...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}),d=await r.json();if(!r.ok)throw Error(d.message||'Request failed');return d}
 export default function EmailLog(){
  const [selected,setSelected]=useState(''),[dirty,setDirty]=useState(false)

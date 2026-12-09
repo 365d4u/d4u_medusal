@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
   Badge,
@@ -31,15 +31,18 @@ import {
   XMark,
 } from '@medusajs/icons'
 import {
+  MAX_CUSTOM_ORDER_AMOUNT_CENTS,
   buildCustomerLookupQuery,
   customOrdersApi,
   formatCentsToMajor,
+  formatCurrencyCode,
   formatDateTime,
   formatMoney,
   getCardShareTarget,
   getOrderStatusMeta,
   getPaymentCardStatusMeta,
   getStageLabel,
+  isCardExpired,
   parseMajorToCents,
   summarizeSpecs,
   type AdminPaymentCard,
@@ -52,20 +55,42 @@ import {
 
 interface CsBillingTabProps {
   context: WorkbenchContext
+  refreshToken?: number
   onInspectOrder: (orderId: string) => void
+}
+
+interface CustomerLookup {
+  customer_email?: string
+  customer_id?: string
+  displayLabel: string
 }
 
 interface PayableOrderRow {
   order: CustomOrderRecord
   detail: CustomOrderDetailResponse | null
+  detailFailed: boolean
 }
 
-function defaultSuggestedAmountCents(row: PayableOrderRow): number {
+const ORDER_PAGE_LIMIT = 100
+
+function getCustomerLookupKey(lookup: Pick<CustomerLookup, 'customer_email' | 'customer_id'>): string {
+  if (lookup.customer_id) return `id:${lookup.customer_id.trim()}`
+  return `email:${(lookup.customer_email ?? '').trim().toLowerCase()}`
+}
+
+function getRowRemainingCents(row: PayableOrderRow): number {
+  if (row.detail?.progress) {
+    return Math.max(0, row.detail.progress.remaining_balance_cents)
+  }
+  const gross = row.order.product_total_cents + row.order.shipping_fee_cents
+  const netPaid = Math.max(0, row.order.paid_total_cents - row.order.refunded_total_cents)
+  return Math.max(0, gross - netPaid)
+}
+
+function defaultSuggestedAmountCents(row: PayableOrderRow): number | null {
   const progress = row.detail?.progress
   if (!progress) {
-    const gross = row.order.product_total_cents + row.order.shipping_fee_cents
-    const netPaid = Math.max(0, row.order.paid_total_cents - row.order.refunded_total_cents)
-    return Math.max(0, gross - netPaid)
+    return null
   }
   if (progress.remaining_balance_cents <= 0) return 0
   if (progress.next_stage_shortfall_cents > 0) {
@@ -99,17 +124,19 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
+export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBillingTabProps) {
   const [lookupInput, setLookupInput] = useState('')
-  const [activeLookup, setActiveLookup] = useState<{
-    customer_email?: string
-    customer_id?: string
-    displayLabel: string
-  } | null>(null)
+  const [activeLookup, setActiveLookup] = useState<CustomerLookup | null>(null)
 
   const [loadingCustomer, setLoadingCustomer] = useState(false)
   const [customerError, setCustomerError] = useState<string | null>(null)
   const [payableRows, setPayableRows] = useState<PayableOrderRow[]>([])
+  const [draftLoadedCount, setDraftLoadedCount] = useState(0)
+  const [draftTotalCount, setDraftTotalCount] = useState(0)
+  const [activeLoadedCount, setActiveLoadedCount] = useState(0)
+  const [activeTotalCount, setActiveTotalCount] = useState(0)
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false)
+  const [retryingOrderIds, setRetryingOrderIds] = useState<Record<string, boolean>>({})
 
   // Selection & editable amounts (stored as major-unit string per custom_order_id)
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({})
@@ -134,6 +161,18 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
   const [issuingCard, setIssuingCard] = useState(false)
   const [issuedCard, setIssuedCard] = useState<AdminPaymentCard | null>(null)
 
+  // Concurrency / race guards
+  const workspaceReqSeqRef = useRef(0)
+  const cardsReqSeqRef = useRef(0)
+  const issueReqSeqRef = useRef(0)
+  const activeCustomerKeyRef = useRef<string | null>(null)
+  const activeLookupRef = useRef<CustomerLookup | null>(null)
+  const issuedCardRef = useRef<AdminPaymentCard | null>(null)
+  const lastRefreshTokenRef = useRef(refreshToken)
+
+  issuedCardRef.current = issuedCard
+  activeLookupRef.current = activeLookup
+
   // Inline create draft panel state
   const defaultPolicyCode = useMemo(
     () => context.policies.find(p => p.is_default)?.code ?? context.policies[0]?.code ?? '',
@@ -157,12 +196,25 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
 
   const cardsLimit = 10
 
+  const syncIssuedCardWithList = useCallback((freshCards: AdminPaymentCard[]) => {
+    setIssuedCard(prev => {
+      if (!prev) return null
+      const match = freshCards.find(c => c.id === prev.id)
+      if (match) {
+        return getCardShareTarget(match) ? match : null
+      }
+      return getCardShareTarget(prev) ? prev : null
+    })
+  }, [])
+
   const fetchCustomerCards = useCallback(
     async (
-      lookup: { customer_email?: string; customer_id?: string },
+      lookup: CustomerLookup,
       statusFilter: 'all' | 'open' | 'paid' | 'cancelled' | 'expired',
       offset: number
     ) => {
+      const targetKey = getCustomerLookupKey(lookup)
+      const seq = ++cardsReqSeqRef.current
       setLoadingCards(true)
       try {
         const res = await customOrdersApi.listPaymentCards({
@@ -172,24 +224,79 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
           limit: cardsLimit,
           offset,
         })
+        if (seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
         setCards(res.payment_cards)
         setCardsCount(res.count)
+        syncIssuedCardWithList(res.payment_cards)
+
+        const currentIssued = issuedCardRef.current
+        if (currentIssued && !res.payment_cards.some(c => c.id === currentIssued.id)) {
+          try {
+            const latestCard = await customOrdersApi.getPaymentCard(currentIssued.id)
+            if (seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+            setIssuedCard(prev =>
+              prev && prev.id === latestCard.id
+                ? getCardShareTarget(latestCard)
+                  ? latestCard
+                  : null
+                : prev
+            )
+          } catch {
+            // Keep existing check based on expiry if single-card refresh fails
+          }
+        }
       } catch (err) {
+        if (seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
         const msg = err instanceof Error ? err.message : '加载支付卡片失败'
         toast.error(msg)
       } finally {
-        setLoadingCards(false)
+        if (seq === cardsReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
+          setLoadingCards(false)
+        }
       }
     },
-    []
+    [syncIssuedCardWithList]
   )
 
   const loadCustomerWorkspace = useCallback(
     async (
-      lookup: { customer_email?: string; customer_id?: string; displayLabel: string },
-      options: { autoSelectOrderId?: string; statusFilter?: 'all' | 'open' | 'paid' | 'cancelled' | 'expired' } = {}
+      lookup: CustomerLookup,
+      options: {
+        autoSelectOrderId?: string
+        statusFilter?: 'all' | 'open' | 'paid' | 'cancelled' | 'expired'
+        clearExisting?: boolean
+        silent?: boolean
+      } = {}
     ) => {
-      setLoadingCustomer(true)
+      const targetKey = getCustomerLookupKey(lookup)
+      const isSwitchingCustomer =
+        Boolean(options.clearExisting) || activeCustomerKeyRef.current !== targetKey
+
+      activeCustomerKeyRef.current = targetKey
+      const seq = ++workspaceReqSeqRef.current
+      const cardsSeq = ++cardsReqSeqRef.current
+
+      if (isSwitchingCustomer) {
+        issueReqSeqRef.current += 1
+        setPayableRows([])
+        setCards([])
+        setCardsCount(0)
+        setSelectedIds({})
+        setAmountInputs({})
+        setIssuedCard(null)
+        setCancellingCard(null)
+        setDraftCustomerId('')
+        setRequestOceanExemption(false)
+        setDraftLoadedCount(0)
+        setDraftTotalCount(0)
+        setActiveLoadedCount(0)
+        setActiveTotalCount(0)
+        setRetryingOrderIds({})
+      }
+
+      if (!options.silent) {
+        setLoadingCustomer(true)
+      }
       setCustomerError(null)
       setActiveLookup(lookup)
       const nextCardStatus = options.statusFilter ?? cardStatusFilter
@@ -200,14 +307,14 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
             customer_email: lookup.customer_email,
             customer_id: lookup.customer_id,
             status: 'draft',
-            limit: 100,
+            limit: ORDER_PAGE_LIMIT,
             offset: 0,
           }),
           customOrdersApi.listOrders({
             customer_email: lookup.customer_email,
             customer_id: lookup.customer_id,
             status: 'active',
-            limit: 100,
+            limit: ORDER_PAGE_LIMIT,
             offset: 0,
           }),
           customOrdersApi.listPaymentCards({
@@ -219,6 +326,8 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
           }),
         ])
 
+        if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+
         const mergedMap = new Map<string, CustomOrderRecord>()
         for (const order of [...draftRes.orders, ...activeRes.orders]) {
           mergedMap.set(order.id, order)
@@ -227,29 +336,65 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
           (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
         )
 
-        const detailResults = await Promise.all(
+        const detailResults: PayableOrderRow[] = await Promise.all(
           openOrders.map(async order => {
             try {
               const detail = await customOrdersApi.getOrderDetail(order.id)
-              return { order, detail }
+              return { order, detail, detailFailed: false }
             } catch {
-              return { order, detail: null }
+              return { order, detail: null, detailFailed: true }
             }
           })
         )
 
+        if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+
         setPayableRows(detailResults)
-        setCards(cardsRes.payment_cards)
-        setCardsCount(cardsRes.count)
+        setDraftLoadedCount(draftRes.orders.length)
+        setDraftTotalCount(draftRes.count)
+        setActiveLoadedCount(activeRes.orders.length)
+        setActiveTotalCount(activeRes.count)
+
+        if (cardsSeq === cardsReqSeqRef.current) {
+          setCards(cardsRes.payment_cards)
+          setCardsCount(cardsRes.count)
+          syncIssuedCardWithList(cardsRes.payment_cards)
+        }
+
+        const currentIssued = issuedCardRef.current
+        if (
+          !isSwitchingCustomer &&
+          currentIssued &&
+          !cardsRes.payment_cards.some(c => c.id === currentIssued.id)
+        ) {
+          void customOrdersApi
+            .getPaymentCard(currentIssued.id)
+            .then(latestCard => {
+              if (activeCustomerKeyRef.current !== targetKey) return
+              setIssuedCard(prev =>
+                prev && prev.id === latestCard.id
+                  ? getCardShareTarget(latestCard)
+                    ? latestCard
+                    : null
+                  : prev
+              )
+            })
+            .catch(() => {
+              // Ignore single-card banner refresh failure
+            })
+        }
 
         setAmountInputs(prev => {
           const next: Record<string, string> = {}
           for (const row of detailResults) {
             const suggested = defaultSuggestedAmountCents(row)
-            next[row.order.id] =
-              row.order.id === options.autoSelectOrderId
-                ? formatCentsToMajor(suggested)
-                : prev[row.order.id] ?? formatCentsToMajor(suggested)
+            if (row.order.id === options.autoSelectOrderId) {
+              next[row.order.id] = suggested !== null ? formatCentsToMajor(suggested) : ''
+            } else if (!isSwitchingCustomer && prev[row.order.id] !== undefined) {
+              next[row.order.id] = prev[row.order.id]
+            } else {
+              next[row.order.id] = suggested !== null ? formatCentsToMajor(suggested) : ''
+            }
           }
           return next
         })
@@ -257,27 +402,157 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
         setSelectedIds(prev => {
           const next: Record<string, boolean> = {}
           for (const row of detailResults) {
-            const remaining = row.detail?.progress.remaining_balance_cents ?? 1
+            const remaining = getRowRemainingCents(row)
             if (remaining <= 0) {
               next[row.order.id] = false
             } else if (row.order.id === options.autoSelectOrderId) {
               next[row.order.id] = true
-            } else {
+            } else if (!isSwitchingCustomer) {
               next[row.order.id] = Boolean(prev[row.order.id])
+            } else {
+              next[row.order.id] = false
             }
           }
           return next
         })
       } catch (err) {
+        if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
         const msg = err instanceof Error ? err.message : '检索客户数据失败'
         setCustomerError(msg)
         toast.error(msg)
       } finally {
-        setLoadingCustomer(false)
+        if (seq === workspaceReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
+          setLoadingCustomer(false)
+        }
       }
     },
-    [cardStatusFilter]
+    [cardStatusFilter, syncIssuedCardWithList]
   )
+
+  useEffect(() => {
+    if (refreshToken !== lastRefreshTokenRef.current) {
+      lastRefreshTokenRef.current = refreshToken
+      if (activeLookupRef.current) {
+        void loadCustomerWorkspace(activeLookupRef.current, { silent: true })
+      }
+    }
+  }, [refreshToken, loadCustomerWorkspace])
+
+  const handleLoadMoreOrders = async () => {
+    if (!activeLookup || loadingMoreOrders || loadingCustomer) return
+    const needMoreDrafts = draftLoadedCount < draftTotalCount
+    const needMoreActive = activeLoadedCount < activeTotalCount
+    if (!needMoreDrafts && !needMoreActive) return
+
+    const targetKey = getCustomerLookupKey(activeLookup)
+    const seq = workspaceReqSeqRef.current
+    setLoadingMoreOrders(true)
+    try {
+      const [draftRes, activeRes] = await Promise.all([
+        needMoreDrafts
+          ? customOrdersApi.listOrders({
+              customer_email: activeLookup.customer_email,
+              customer_id: activeLookup.customer_id,
+              status: 'draft',
+              limit: ORDER_PAGE_LIMIT,
+              offset: draftLoadedCount,
+            })
+          : Promise.resolve(null),
+        needMoreActive
+          ? customOrdersApi.listOrders({
+              customer_email: activeLookup.customer_email,
+              customer_id: activeLookup.customer_id,
+              status: 'active',
+              limit: ORDER_PAGE_LIMIT,
+              offset: activeLoadedCount,
+            })
+          : Promise.resolve(null),
+      ])
+
+      if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+
+      const incomingOrders = [...(draftRes?.orders ?? []), ...(activeRes?.orders ?? [])]
+      const existingIds = new Set(payableRows.map(r => r.order.id))
+      const uniqueIncoming = incomingOrders.filter(o => !existingIds.has(o.id))
+
+      const newDetailRows: PayableOrderRow[] = await Promise.all(
+        uniqueIncoming.map(async order => {
+          try {
+            const detail = await customOrdersApi.getOrderDetail(order.id)
+            return { order, detail, detailFailed: false }
+          } catch {
+            return { order, detail: null, detailFailed: true }
+          }
+        })
+      )
+
+      if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+
+      if (draftRes) {
+        setDraftLoadedCount(prev => prev + draftRes.orders.length)
+        setDraftTotalCount(draftRes.count)
+      }
+      if (activeRes) {
+        setActiveLoadedCount(prev => prev + activeRes.orders.length)
+        setActiveTotalCount(activeRes.count)
+      }
+
+      if (newDetailRows.length > 0) {
+        setPayableRows(prev => {
+          const map = new Map(prev.map(r => [r.order.id, r]))
+          for (const row of newDetailRows) {
+            map.set(row.order.id, row)
+          }
+          return Array.from(map.values()).sort(
+            (a, b) => Date.parse(b.order.created_at) - Date.parse(a.order.created_at)
+          )
+        })
+        setAmountInputs(prev => {
+          const next = { ...prev }
+          for (const row of newDetailRows) {
+            if (next[row.order.id] === undefined) {
+              const suggested = defaultSuggestedAmountCents(row)
+              next[row.order.id] = suggested !== null ? formatCentsToMajor(suggested) : ''
+            }
+          }
+          return next
+        })
+      }
+    } catch (err) {
+      if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+      toast.error(err instanceof Error ? err.message : '加载更多定制单失败')
+    } finally {
+      if (seq === workspaceReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
+        setLoadingMoreOrders(false)
+      }
+    }
+  }
+
+  const handleRetryRowDetail = async (orderId: string) => {
+    const targetKey = activeCustomerKeyRef.current
+    const seq = workspaceReqSeqRef.current
+    setRetryingOrderIds(prev => ({ ...prev, [orderId]: true }))
+    try {
+      const detail = await customOrdersApi.getOrderDetail(orderId)
+      if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+      const nextRow: PayableOrderRow = { order: detail.order, detail, detailFailed: false }
+      setPayableRows(prev => prev.map(row => (row.order.id === orderId ? nextRow : row)))
+      const suggested = defaultSuggestedAmountCents(nextRow)
+      if (suggested !== null) {
+        setAmountInputs(prev => ({
+          ...prev,
+          [orderId]: prev[orderId]?.trim() ? prev[orderId] : formatCentsToMajor(suggested),
+        }))
+      }
+    } catch (err) {
+      if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+      toast.error(err instanceof Error ? err.message : '重试加载订单进度失败')
+    } finally {
+      if (seq === workspaceReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
+        setRetryingOrderIds(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -286,8 +561,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
       toast.error('请输入客户邮箱或客户 ID（如 cus_...）')
       return
     }
-    setIssuedCard(null)
-    void loadCustomerWorkspace(query)
+    void loadCustomerWorkspace(query, { clearExisting: true })
   }
 
   const openDraftForm = () => {
@@ -296,9 +570,13 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
         setDraftEmail(activeLookup.customer_email)
       } else if (lookupInput.includes('@')) {
         setDraftEmail(lookupInput.trim().toLowerCase())
+      } else {
+        setDraftEmail('')
       }
       if (activeLookup?.customer_id) {
         setDraftCustomerId(activeLookup.customer_id)
+      } else {
+        setDraftCustomerId('')
       }
       if (!draftPolicyCode && defaultPolicyCode) {
         setDraftPolicyCode(defaultPolicyCode)
@@ -321,7 +599,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
     }
     const productCents = parseMajorToCents(draftProductTotal)
     if (productCents === null) {
-      toast.error('预估商品总价必须为正数且最多两位小数（上限 $1,000,000.00）')
+      toast.error('预估商品总价必须为正数且最多两位小数（不支持逗号作为小数点，上限 $1,000,000.00）')
       return
     }
     const shippingCents =
@@ -329,7 +607,13 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
         ? 0
         : parseMajorToCents(draftShippingFee, { allowZero: true })
     if (shippingCents === null) {
-      toast.error('运费必须为非负数且最多两位小数')
+      toast.error('运费必须为非负数且最多两位小数（不支持逗号作为小数点）')
+      return
+    }
+    if (productCents + shippingCents > MAX_CUSTOM_ORDER_AMOUNT_CENTS) {
+      toast.error(
+        `预估商品总价与运费之和不能超过单笔订单上限 ${formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, 'usd')}`
+      )
       return
     }
 
@@ -354,6 +638,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
         ...(draftNote.trim() ? { note: draftNote.trim() } : {}),
       })
       toast.success(`已创建定制草稿 ${created.order_no}，并自动勾选待发卡`)
+      setDraftCustomerId('')
       setDraftTitle('')
       setDraftProductTotal('')
       setDraftShippingFee('0.00')
@@ -390,14 +675,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
 
     for (const row of payableRows) {
       if (!selectedIds[row.order.id]) continue
-      const remainingCents =
-        row.detail?.progress.remaining_balance_cents ??
-        Math.max(
-          0,
-          row.order.product_total_cents +
-            row.order.shipping_fee_cents -
-            Math.max(0, row.order.paid_total_cents - row.order.refunded_total_cents)
-        )
+      const remainingCents = getRowRemainingCents(row)
       const parsed = parseMajorToCents(amountInputs[row.order.id] ?? '')
       const exceedsRemaining = parsed !== null && parsed > remainingCents
       if (parsed === null || exceedsRemaining) {
@@ -411,23 +689,43 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
   }, [payableRows, selectedIds, amountInputs])
 
   const cardCurrency = selectedBreakdown.items[0]?.row.order.currency_code ?? 'usd'
+  const oceanCurrencyMismatch =
+    context.ocean_policy.enabled &&
+    selectedBreakdown.totalCents > 0 &&
+    cardCurrency.toLowerCase() !== context.ocean_policy.currency_code.toLowerCase()
   const oceanOverLimit =
     context.ocean_policy.enabled &&
     selectedBreakdown.totalCents > 0 &&
-    cardCurrency.toLowerCase() === context.ocean_policy.currency_code.toLowerCase() &&
-    selectedBreakdown.totalCents >= context.ocean_policy.limit_cents
+    (oceanCurrencyMismatch || selectedBreakdown.totalCents >= context.ocean_policy.limit_cents)
 
   const handleIssueCard = async () => {
+    if (loadingCustomer || !activeLookup) return
     if (selectedBreakdown.items.length === 0) {
       toast.error('请先勾选至少一笔待付定制单')
       return
     }
     if (selectedBreakdown.hasInvalid) {
-      toast.error('请检查已勾选订单的收款金额（须为正数且不超过当前剩余欠款）')
+      toast.error('请检查已勾选订单的收款金额（须为正数、不使用逗号作为小数点，且不超过当前剩余欠款）')
       return
     }
 
     const firstOrder = selectedBreakdown.items[0].row.order
+    if (
+      activeLookup.customer_email &&
+      firstOrder.customer_email.toLowerCase() !== activeLookup.customer_email.toLowerCase()
+    ) {
+      toast.error('当前订单归属客户与检索客户不一致，请刷新后重试')
+      return
+    }
+    if (activeLookup.customer_id && firstOrder.customer_id !== activeLookup.customer_id) {
+      toast.error('当前订单归属客户与检索客户不一致，请刷新后重试')
+      return
+    }
+
+    const targetKey = getCustomerLookupKey(activeLookup)
+    const seq = ++issueReqSeqRef.current
+    const lookupSnapshot = activeLookup
+
     const itemsPayload = selectedBreakdown.items.map(({ row, amountCents, remainingCents }) => {
       const itemKind: PaymentCardItemKind =
         row.order.status === 'draft'
@@ -456,23 +754,29 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
           : {}),
         items: itemsPayload,
       })
+      if (seq !== issueReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
       setIssuedCard(created)
       setRequestOceanExemption(false)
       toast.success(`组合支付卡片 ${created.card_no} 已生成`)
-      if (activeLookup) {
-        void fetchCustomerCards(activeLookup, cardStatusFilter, 0)
-        setCardsOffset(0)
-      }
+      setCardsOffset(0)
+      void fetchCustomerCards(lookupSnapshot, cardStatusFilter, 0)
     } catch (err) {
+      if (seq !== issueReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
       toast.error(err instanceof Error ? err.message : '生成组合支付卡片失败')
     } finally {
-      setIssuingCard(false)
+      if (seq === issueReqSeqRef.current) {
+        setIssuingCard(false)
+      }
     }
   }
 
   const handleCopyCardLink = async (card: AdminPaymentCard) => {
+    if (loadingCustomer) return
     const target = getCardShareTarget(card)
     if (!target) {
+      if (issuedCard?.id === card.id) {
+        setIssuedCard(null)
+      }
       toast.error('该卡片已关闭或过期，不再提供收款链接')
       return
     }
@@ -489,17 +793,22 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
   }
 
   const handleConfirmCancelCard = async () => {
-    if (!cancellingCard) return
+    if (!cancellingCard || loadingCustomer) return
+    const targetCard = cancellingCard
+    const targetKey = activeCustomerKeyRef.current
+    const lookupSnapshot = activeLookup
     setCancelCardBusy(true)
     try {
-      await customOrdersApi.cancelPaymentCard(cancellingCard.id)
-      toast.success(`支付卡片 ${cancellingCard.card_no} 已作废`)
-      if (issuedCard?.id === cancellingCard.id) {
-        setIssuedCard(null)
-      }
-      setCancellingCard(null)
-      if (activeLookup) {
-        await fetchCustomerCards(activeLookup, cardStatusFilter, cardsOffset)
+      await customOrdersApi.cancelPaymentCard(targetCard.id)
+      toast.success(`支付卡片 ${targetCard.card_no} 已作废`)
+      if (activeCustomerKeyRef.current === targetKey) {
+        if (issuedCard?.id === targetCard.id) {
+          setIssuedCard(null)
+        }
+        setCancellingCard(null)
+        if (lookupSnapshot) {
+          await fetchCustomerCards(lookupSnapshot, cardStatusFilter, cardsOffset)
+        }
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '作废卡片失败')
@@ -509,17 +818,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
   }
 
   const selectableRows = useMemo(
-    () =>
-      payableRows.filter(
-        row =>
-          (row.detail?.progress.remaining_balance_cents ??
-            Math.max(
-              0,
-              row.order.product_total_cents +
-                row.order.shipping_fee_cents -
-                Math.max(0, row.order.paid_total_cents - row.order.refunded_total_cents)
-            )) > 0
-      ),
+    () => payableRows.filter(row => getRowRemainingCents(row) > 0),
     [payableRows]
   )
 
@@ -529,14 +828,14 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
   const toggleSelectAll = (checked: boolean) => {
     const next: Record<string, boolean> = {}
     for (const row of payableRows) {
-      const remaining =
-        row.detail?.progress.remaining_balance_cents ??
-        row.order.product_total_cents + row.order.shipping_fee_cents - row.order.paid_total_cents
+      const remaining = getRowRemainingCents(row)
       next[row.order.id] = remaining > 0 ? checked : false
     }
     setSelectedIds(next)
   }
 
+  const hasMoreOrders = draftLoadedCount < draftTotalCount || activeLoadedCount < activeTotalCount
+  const totalOpenCount = draftTotalCount + activeTotalCount
   const issuedShareTarget = issuedCard ? getCardShareTarget(issuedCard) : null
 
   return (
@@ -840,7 +1139,9 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                       {activeLookup.displayLabel}
                     </Badge>
                     <Badge color="grey" size="2xsmall">
-                      共 {payableRows.length} 笔
+                      {hasMoreOrders
+                        ? `已加载 ${payableRows.length} / ${totalOpenCount} 笔`
+                        : `共 ${payableRows.length} 笔`}
                     </Badge>
                   </div>
                   <Text size="small" className="mt-0.5 text-ui-fg-subtle">
@@ -882,7 +1183,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
               ) : (
                 <div className="divide-y divide-ui-border-base">
                   {payableRows.map(row => {
-                    const { order, detail } = row
+                    const { order, detail, detailFailed } = row
                     const progress = detail?.progress
                     const statusMeta = getOrderStatusMeta(order)
                     const grandTotalCents =
@@ -891,9 +1192,14 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                     const paidCents =
                       progress?.total_paid_cents ??
                       Math.max(0, order.paid_total_cents - order.refunded_total_cents)
-                    const remainingCents =
-                      progress?.remaining_balance_cents ?? Math.max(0, grandTotalCents - paidCents)
-                    const paidPct = Math.min(100, Math.max(0, progress?.paid_percentage ?? 0))
+                    const remainingCents = getRowRemainingCents(row)
+                    const computedPaidPct =
+                      grandTotalCents > 0
+                        ? Math.min(100, Math.max(0, (paidCents / grandTotalCents) * 100))
+                        : 0
+                    const paidPct = progress
+                      ? Math.min(100, Math.max(0, progress.paid_percentage))
+                      : computedPaidPct
                     const isFullyPaid = remainingCents <= 0
                     const isChecked = Boolean(selectedIds[order.id])
                     const currentInput = amountInputs[order.id] ?? ''
@@ -901,6 +1207,8 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                     const inputInvalid =
                       isChecked && (parsedInput === null || parsedInput > remainingCents)
                     const specsSummary = summarizeSpecs(order.spec_json)
+                    const orderCurrencyCode = formatCurrencyCode(order.currency_code)
+                    const isRetrying = Boolean(retryingOrderIds[order.id])
 
                     return (
                       <div
@@ -970,7 +1278,21 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                                   </span>
                                 </span>
                                 <span className="tabular-nums text-ui-fg-subtle">
-                                  {isFullyPaid ? (
+                                  {detailFailed ? (
+                                    <span className="inline-flex items-center gap-2 text-amber-800">
+                                      <span>状态加载失败，点击重试</span>
+                                      <Button
+                                        type="button"
+                                        size="small"
+                                        variant="secondary"
+                                        isLoading={isRetrying}
+                                        disabled={loadingCustomer}
+                                        onClick={() => void handleRetryRowDetail(order.id)}
+                                      >
+                                        重试
+                                      </Button>
+                                    </span>
+                                  ) : isFullyPaid ? (
                                     <span className="font-medium text-emerald-700">已 100% 结清</span>
                                   ) : progress?.next_stage_no && progress.next_stage_shortfall_cents > 0 ? (
                                     <span className="font-medium text-amber-700">
@@ -1006,7 +1328,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                             {!isFullyPaid && (
                               <div className="mt-3 flex flex-wrap items-center gap-2.5">
                                 <label className="text-xs font-medium text-ui-fg-subtle">
-                                  本次建议收款（USD）：
+                                  本次建议收款（{orderCurrencyCode}）：
                                 </label>
                                 <div className="w-36">
                                   <Input
@@ -1014,6 +1336,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                                     type="text"
                                     inputMode="decimal"
                                     className="tabular-nums"
+                                    placeholder={detailFailed ? '请先重试或手动输入' : undefined}
                                     aria-invalid={inputInvalid}
                                     value={currentInput}
                                     onChange={e =>
@@ -1081,6 +1404,23 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                   })}
                 </div>
               )}
+
+              {!loadingCustomer && hasMoreOrders && (
+                <div className="flex items-center justify-between border-t border-ui-border-base bg-ui-bg-subtle/40 px-5 py-3 text-xs text-ui-fg-subtle">
+                  <span>
+                    已加载 {payableRows.length} 笔，共 {totalOpenCount} 笔未完结定制单
+                  </span>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    isLoading={loadingMoreOrders}
+                    onClick={() => void handleLoadMoreOrders()}
+                  >
+                    加载更多
+                  </Button>
+                </div>
+              )}
             </Container>
 
             {/* Customer Recent Payment Cards */}
@@ -1109,6 +1449,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                       key={val}
                       type="button"
                       size="small"
+                      disabled={loadingCustomer}
                       variant={cardStatusFilter === val ? 'primary' : 'secondary'}
                       onClick={() => {
                         setCardStatusFilter(val)
@@ -1147,8 +1488,11 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                       </Table.Header>
                       <Table.Body>
                         {cards.map(card => {
-                          const meta = getPaymentCardStatusMeta(card.effective_status)
-                          const isOpen = card.effective_status === 'open'
+                          const expiredNow =
+                            card.effective_status === 'open' && isCardExpired(card.expires_at)
+                          const effectiveStatus = expiredNow ? 'expired' : card.effective_status
+                          const meta = getPaymentCardStatusMeta(effectiveStatus)
+                          const isOpen = effectiveStatus === 'open'
                           return (
                             <Table.Row key={card.id}>
                               <Table.Cell>
@@ -1207,6 +1551,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                                       type="button"
                                       size="small"
                                       variant="secondary"
+                                      disabled={loadingCustomer}
                                       onClick={() => void handleCopyCardLink(card)}
                                     >
                                       <Link />
@@ -1216,6 +1561,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                                       type="button"
                                       size="small"
                                       variant="danger"
+                                      disabled={loadingCustomer}
                                       onClick={() => setCancellingCard(card)}
                                     >
                                       作废
@@ -1231,44 +1577,45 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                       </Table.Body>
                     </Table>
                   </div>
-
-                  {cardsCount > cardsLimit && (
-                    <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
-                      <span>
-                        第 {cardsOffset + 1}–{Math.min(cardsOffset + cards.length, cardsCount)} 条，共{' '}
-                        {cardsCount} 张卡片
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="small"
-                          variant="secondary"
-                          disabled={cardsOffset === 0 || loadingCards}
-                          onClick={() => {
-                            const nextOffset = Math.max(0, cardsOffset - cardsLimit)
-                            setCardsOffset(nextOffset)
-                            void fetchCustomerCards(activeLookup, cardStatusFilter, nextOffset)
-                          }}
-                        >
-                          上一页
-                        </Button>
-                        <Button
-                          type="button"
-                          size="small"
-                          variant="secondary"
-                          disabled={cardsOffset + cardsLimit >= cardsCount || loadingCards}
-                          onClick={() => {
-                            const nextOffset = cardsOffset + cardsLimit
-                            setCardsOffset(nextOffset)
-                            void fetchCustomerCards(activeLookup, cardStatusFilter, nextOffset)
-                          }}
-                        >
-                          下一页
-                        </Button>
-                      </div>
-                    </div>
-                  )}
                 </>
+              )}
+
+              {(cardsCount > cardsLimit || cardsOffset > 0) && (
+                <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
+                  <span>
+                    {cards.length > 0
+                      ? `第 ${cardsOffset + 1}–${Math.min(cardsOffset + cards.length, cardsCount)} 条，共 ${cardsCount} 张卡片`
+                      : `当前页暂无记录，共 ${cardsCount} 张卡片`}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="secondary"
+                      disabled={cardsOffset === 0 || loadingCards || loadingCustomer}
+                      onClick={() => {
+                        const nextOffset = Math.max(0, cardsOffset - cardsLimit)
+                        setCardsOffset(nextOffset)
+                        void fetchCustomerCards(activeLookup, cardStatusFilter, nextOffset)
+                      }}
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="secondary"
+                      disabled={cardsOffset + cardsLimit >= cardsCount || loadingCards || loadingCustomer}
+                      onClick={() => {
+                        const nextOffset = cardsOffset + cardsLimit
+                        setCardsOffset(nextOffset)
+                        void fetchCustomerCards(activeLookup, cardStatusFilter, nextOffset)
+                      }}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                </div>
               )}
             </Container>
           </div>
@@ -1333,14 +1680,23 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                     <ExclamationCircleSolid className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div className="text-xs leading-relaxed">
                       <div className="font-semibold">
-                        已达 Oceanpayment 单笔限额（
-                        <span className="tabular-nums">
-                          {formatMoney(
-                            context.ocean_policy.limit_cents,
-                            context.ocean_policy.currency_code
-                          )}
-                        </span>
-                        ）
+                        {oceanCurrencyMismatch ? (
+                          <>
+                            当前币种（{formatCurrencyCode(cardCurrency)}）与 Oceanpayment 限额币种（
+                            {formatCurrencyCode(context.ocean_policy.currency_code)}）不一致，触发限额管控
+                          </>
+                        ) : (
+                          <>
+                            已达 Oceanpayment 单笔限额（
+                            <span className="tabular-nums">
+                              {formatMoney(
+                                context.ocean_policy.limit_cents,
+                                context.ocean_policy.currency_code
+                              )}
+                            </span>
+                            ）
+                          </>
+                        )}
                       </div>
                       <p className="mt-1 text-amber-900/90">
                         建议引导客户使用 PayPal 或 BNPL 分期支付；未豁免时，客户侧 Oceanpayment 信用卡 / Apple Pay 将被自动拦截。
@@ -1413,7 +1769,11 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                 type="button"
                 variant="primary"
                 className="mt-5 w-full"
-                disabled={selectedBreakdown.items.length === 0 || selectedBreakdown.hasInvalid}
+                disabled={
+                  loadingCustomer ||
+                  selectedBreakdown.items.length === 0 ||
+                  selectedBreakdown.hasInvalid
+                }
                 isLoading={issuingCard}
                 onClick={() => void handleIssueCard()}
               >
@@ -1454,7 +1814,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
 
                     {!issuedShareTarget.isFullUrl && (
                       <Text size="xsmall" className="mt-1.5 text-amber-800">
-                        提示：当前环境尚未配置店铺域名（STOREFRONT_URL），已展示相对路径 share_path，请拼接正式店铺域名后发给客户。
+                        提示：当前环境尚未配置店铺域名，已展示相对付款路径，请拼接正式店铺域名后发给客户。
                       </Text>
                     )}
 
@@ -1463,6 +1823,7 @@ export function CsBillingTab({ context, onInspectOrder }: CsBillingTabProps) {
                       size="small"
                       variant="primary"
                       className="mt-3 w-full"
+                      disabled={loadingCustomer}
                       onClick={() => void handleCopyCardLink(issuedCard)}
                     >
                       <Link />
