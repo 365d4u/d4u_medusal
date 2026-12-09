@@ -1,0 +1,1180 @@
+export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
+export type FulfillmentStageNo = 1 | 2 | 3 | 4
+export type CustomOrderDbStatus = 'draft' | 'active' | 'completed' | 'cancelled'
+export type PaymentCardEffectiveStatus = 'open' | 'processing' | 'paid' | 'cancelled' | 'expired'
+export type PaymentCardItemKind =
+  | 'new_draft_deposit'
+  | 'active_order_installment'
+  | 'active_order_balance'
+export type ArtifactKind =
+  | 'concept_sketch'
+  | 'cad_3d_render'
+  | 'wax_model'
+  | 'production_qc_photo'
+  | 'production_qc_video'
+  | 'packaging_photo'
+  | 'other'
+export type PaymentMode = 'full' | 'partial' | 'installment'
+export type PaymentProviderCode =
+  | 'paypal_ppcp'
+  | 'ocean_card'
+  | 'ocean_applepay'
+  | 'klarna'
+  | 'afterpay'
+  | 'affirm'
+  | 'paypal_pay_in_4'
+  | 'bank_wire'
+  | 'manual_recorded'
+export type PaymentIntentStatus =
+  | 'created'
+  | 'pending_gateway'
+  | 'captured_pending_allocation'
+  | 'settled'
+  | 'unallocated_needs_refund'
+  | 'failed'
+  | 'cancelled'
+  | 'expired'
+export type RefundStatus = 'pending' | 'succeeded' | 'failed'
+export type OutboxStatus = 'pending' | 'processing' | 'delivered' | 'dead_letter'
+
+export type SemanticBadgeColor = 'green' | 'orange' | 'red' | 'blue' | 'purple' | 'grey'
+
+export interface WorkbenchActor {
+  staff_id: string
+  role: StaffRole
+  is_superadmin: boolean
+  can_override_stage_1_to_3: boolean
+  can_override_stage_4: boolean
+  can_exempt_ocean: boolean
+  can_finance: boolean
+  can_admin: boolean
+}
+
+export interface OceanPolicyConfig {
+  enabled: boolean
+  limit_cents: number
+  currency_code: string
+}
+
+export interface ThresholdPolicyOption {
+  code: string
+  name: string
+  mode: string
+  stages_json: Record<string, unknown>
+  lock_final_shipment_full_payment: boolean
+  is_default: boolean
+}
+
+export interface WorkbenchContext {
+  actor: WorkbenchActor
+  ocean_policy: OceanPolicyConfig
+  policies: ThresholdPolicyOption[]
+  default_sku: string
+  storefront_origin: string | null
+}
+
+export interface CustomOrderSpecs {
+  metal_type?: string
+  ring_size_or_dimension?: string
+  main_stone?: string
+  side_stones?: string
+  engraving_text?: string
+  craftsmanship_notes?: string
+  reference_product_id?: string
+  reference_variant_id?: string
+  reference_image_urls?: string[]
+  custom_attributes?: Record<string, string | number | boolean | null>
+  note?: string
+}
+
+export interface CustomOrderRecord {
+  id: string
+  order_no: string
+  bundle_group_no: string | null
+  medusa_order_id: string | null
+  customer_id: string
+  customer_email: string
+  title: string
+  status: CustomOrderDbStatus
+  current_stage: FulfillmentStageNo
+  stage_started: boolean
+  product_id: string
+  variant_id: string
+  sku: string
+  product_classification: string
+  requires_shipping: boolean
+  is_billable_digital_good: boolean
+  currency_code: string
+  product_total_cents: number
+  shipping_fee_cents: number
+  paid_total_cents: number
+  refunded_total_cents: number
+  threshold_policy_code: string
+  threshold_policy_snapshot_json?: Record<string, unknown>
+  custom_stage_thresholds_json?: Record<string, number> | null
+  spec_json: CustomOrderSpecs | null
+  staff_id: string
+  version: number
+  promoted_at: string | null
+  cancelled_at: string | null
+  cancellation_summary_json: CancellationSummary | null
+  created_at: string
+  updated_at: string
+}
+
+export interface StageGateStatus {
+  stage_no: FulfillmentStageNo
+  stage_code: string
+  label: string
+  unlock_threshold_cents: number
+  is_already_unlocked: boolean
+  is_threshold_met: boolean
+  is_underfunded_after_repricing: boolean
+  shortfall_cents: number
+  previous_stage_artifact_approved: boolean
+  has_supervisor_override: boolean
+  can_auto_unlock: boolean
+  blocking_reasons: string[]
+  shortfall_message: string | null
+}
+
+export interface OrderProgressEvaluation {
+  custom_order_id: string
+  total_paid_cents: number
+  grand_total_cents: number
+  remaining_balance_cents: number
+  overpaid_cents: number
+  paid_ratio_bps: number
+  paid_percentage: number
+  is_fully_paid: boolean
+  is_promoted_from_draft: boolean
+  current_unlocked_stage: 0 | FulfillmentStageNo
+  current_stage_locked_by_repricing: false
+  next_stage_no: FulfillmentStageNo | null
+  next_stage_shortfall_cents: number
+  can_auto_unlock_next_stage: boolean
+  highest_threshold_met_stage_no: 0 | FulfillmentStageNo
+  stages: StageGateStatus[]
+}
+
+export interface CancellationSummary {
+  custom_order_id: string
+  total_paid_cents: number
+  highest_started_stage_no: 0 | FulfillmentStageNo
+  highest_started_stage_code: string
+  highest_started_stage_threshold_cents: number
+  reference_consumed_cents: number
+  reference_refundable_cents: number
+  approved_refund_cents: number
+  final_retained_cents: number
+  is_finance_override: boolean
+  refund_approved_by_staff_id?: string
+  refund_decision_note?: string
+  refunded_at_cancellation_cents?: number
+  reason?: string
+  cancelled_by?: string
+}
+
+export interface CustomOrderArtifactRecord {
+  id: string
+  custom_order_id: string
+  stage: FulfillmentStageNo
+  kind: ArtifactKind | string
+  url: string
+  title: string
+  media_urls: string[]
+  uploaded_by_staff_id: string
+  customer_confirmed_at: string | null
+  review_json: {
+    decision?: string
+    actor_type?: string
+    acted_by_staff_id?: string
+    evidence_note?: string
+    crm_message_ref?: string
+    comment?: string
+  } | null
+  notes: string | null
+  created_at: string
+}
+
+export interface CustomOrderQuoteRevisionRecord {
+  id: string
+  custom_order_id: string
+  revision_no: number
+  prev_product_total_cents: number
+  new_product_total_cents: number
+  prev_shipping_fee_cents: number
+  new_shipping_fee_cents: number
+  delta_cents: number
+  reason: string
+  customer_agreed: boolean
+  agreed_at: string | null
+  actor_staff_id: string
+  snapshot_json?: {
+    overpaid_cents?: number
+    requires_refund_review?: boolean
+    crm_message_ref?: string
+  }
+  created_at: string
+}
+
+export interface CustomOrderStageOverrideRecord {
+  id: string
+  custom_order_id: string
+  target_stage: FulfillmentStageNo | null
+  override_type: string
+  reason: string
+  approval_ref: string | null
+  actor_staff_id: string
+  actor_role: string
+  snapshot_json?: Record<string, unknown>
+  created_at: string
+}
+
+export interface CustomOrderPaymentTrancheRecord {
+  id: string
+  custom_order_id: string
+  payment_card_id: string | null
+  idempotency_key: string
+  amount_cents: number
+  currency_code: string
+  provider: PaymentProviderCode | string
+  payment_method: string
+  provider_payment_id: string | null
+  status: string
+  paid_at: string
+  actor_type: string
+  actor_id: string
+  metadata_json?: {
+    mode?: string
+    note?: string
+    installment?: {
+      bnpl_provider?: string
+      installment_count?: number
+      merchant_settled_full_upfront?: boolean
+      plan_reference?: string
+    }
+  } | null
+  created_at: string
+}
+
+export interface CustomOrderDetailResponse {
+  order: CustomOrderRecord
+  progress: OrderProgressEvaluation
+  cancellation_preview: CancellationSummary
+  artifacts: CustomOrderArtifactRecord[]
+  quote_revisions: CustomOrderQuoteRevisionRecord[]
+  stage_overrides: CustomOrderStageOverrideRecord[]
+  payments: CustomOrderPaymentTrancheRecord[]
+}
+
+export interface CustomOrderListResponse {
+  orders: CustomOrderRecord[]
+  count: number
+  limit: number
+  offset: number
+}
+
+export interface AdminPaymentCardItem {
+  custom_order_id: string
+  custom_order_no: string
+  amount_cents: number
+  suggested_amount_cents: number
+  allow_amount_edit: boolean
+  allow_customer_deselect: boolean
+}
+
+export interface SettledCardItem {
+  custom_order_id: string
+  custom_order_no: string
+  allocated_amount_cents: number
+}
+
+export interface AdminPaymentCard {
+  id: string
+  card_no: string
+  customer_id: string
+  customer_email: string
+  status: PaymentCardEffectiveStatus
+  effective_status: PaymentCardEffectiveStatus
+  currency_code: string
+  total_amount_cents: number
+  suggested_total_cents?: number
+  settled_total_cents: number | null
+  ocean_over_limit: boolean
+  ocean_exempt_by_staff_id: string | null
+  allow_item_deselect: boolean
+  allow_amount_edit: boolean
+  items: AdminPaymentCardItem[]
+  settled_items: SettledCardItem[]
+  deselected_order_ids: string[]
+  expires_at: string | null
+  paid_at: string | null
+  created_at: string
+  share_path?: string
+  payment_url?: string
+}
+
+export interface PaymentCardListResponse {
+  payment_cards: AdminPaymentCard[]
+  count: number
+  limit: number
+  offset: number
+}
+
+export interface CustomPaymentIntentRecord {
+  id: string
+  intent_no: string
+  target_type: 'custom_order' | 'payment_card'
+  custom_order_id: string | null
+  payment_card_id: string | null
+  customer_id: string
+  currency_code: string
+  amount_cents: number
+  payment_provider: PaymentProviderCode | string
+  payment_method: string
+  payment_config_version: number
+  provider_session_id: string | null
+  provider_payment_id: string | null
+  source_intent_no?: string | null
+  captured_at: string | null
+  status: PaymentIntentStatus
+  failure_code: string | null
+  failure_reason: string | null
+  created_at: string
+  expires_at: string
+  settled_at: string | null
+}
+
+export interface PaymentIntentListResponse {
+  payment_intents: CustomPaymentIntentRecord[]
+  limit: number
+  offset: number
+}
+
+export interface CustomRefundRecord {
+  id: string
+  refund_no: string
+  custom_order_id: string | null
+  tranche_id: string | null
+  payment_intent_id: string | null
+  amount_cents: number
+  currency_code: string
+  provider: string
+  provider_family: string
+  provider_refund_id: string | null
+  status: RefundStatus
+  reason: string
+  actor_staff_id: string
+  failure_reason: string | null
+  completed_at: string | null
+  created_at: string
+  can_admin_close: boolean
+  closed_by: string | null
+  closed_at: string | null
+  closure_reason: string | null
+}
+
+export interface RefundListResponse {
+  refunds: CustomRefundRecord[]
+  count: number
+  limit: number
+  offset: number
+}
+
+export interface CustomOutboxEventRecord {
+  id: string
+  event_key: string
+  aggregate_type: string
+  aggregate_id: string
+  event_type: string
+  schema_version: string
+  status: OutboxStatus
+  attempts: number
+  max_attempts: number
+  next_retry_at: string
+  last_error: string | null
+  delivered_at: string | null
+  locked_at: string | null
+  created_at: string
+}
+
+export interface OutboxListResponse {
+  events: CustomOutboxEventRecord[]
+  limit: number
+  offset: number
+}
+
+export interface CombinedPaymentConflict {
+  custom_order_id?: string
+  reason: string
+  message?: string
+}
+
+// ---------------------------------------------------------------------------
+// Safe Pure-String Decimal Money Helpers (Zero Float Multiplication)
+// ---------------------------------------------------------------------------
+
+export const MAX_CUSTOM_ORDER_AMOUNT_CENTS = 100_000_000 // $1,000,000.00
+
+/**
+ * Parses a major-unit currency string (e.g. "19.99", "$1,500.5", "100") into exact integer cents
+ * using pure string digit manipulation to eliminate IEEE-754 floating-point drift.
+ * Returns null if the input is empty, malformed, negative, has >2 decimal places, or exceeds max.
+ */
+export function parseMajorToCents(
+  raw: string,
+  options: { allowZero?: boolean; maxCents?: number } = {}
+): number | null {
+  const { allowZero = false, maxCents = MAX_CUSTOM_ORDER_AMOUNT_CENTS } = options
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.trim().replace(/^\$/, '').replace(/,/g, '').trim()
+  if (!cleaned) return null
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  if (!match) return null
+
+  const wholePart = match[1]
+  const fracPart = (match[2] ?? '').padEnd(2, '0')
+  if (wholePart.length > 12) return null
+
+  const cents = Number(wholePart) * 100 + Number(fracPart)
+  if (!Number.isSafeInteger(cents)) return null
+  if (allowZero ? cents < 0 : cents <= 0) return null
+  if (cents > maxCents) return null
+  return cents
+}
+
+/**
+ * Formats integer cents into an editable decimal string without currency symbol (e.g. 1999 -> "19.99").
+ */
+export function formatCentsToMajor(cents: number): string {
+  if (!Number.isFinite(cents)) return '0.00'
+  const rounded = Math.trunc(cents)
+  const negative = rounded < 0
+  const abs = Math.abs(rounded)
+  const whole = Math.floor(abs / 100)
+  const frac = String(abs % 100).padStart(2, '0')
+  return `${negative ? '-' : ''}${whole}.${frac}`
+}
+
+/**
+ * Formats integer cents into a human-readable currency string for display with tabular-nums.
+ * Examples: 153500 -> "$1,535.00", -5000 -> "-$50.00", null -> "—".
+ */
+export function formatMoney(
+  cents: number | null | undefined,
+  currencyCode = 'usd'
+): string {
+  if (cents === null || cents === undefined || !Number.isFinite(cents)) return '—'
+  const normalized = currencyCode.trim().toLowerCase()
+  const rounded = Math.trunc(cents)
+  const negative = rounded < 0
+  const abs = Math.abs(rounded)
+  const whole = Math.floor(abs / 100)
+  const frac = String(abs % 100).padStart(2, '0')
+  const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const prefix = normalized === 'usd' ? '$' : `${normalized.toUpperCase()} `
+  return `${negative ? '-' : ''}${prefix}${grouped}.${frac}`
+}
+
+export function formatSignedDeltaMoney(cents: number, currencyCode = 'usd'): string {
+  if (cents > 0) return `+${formatMoney(cents, currencyCode)}`
+  if (cents < 0) return formatMoney(cents, currencyCode)
+  return formatMoney(0, currencyCode)
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const timestamp = Date.parse(iso)
+  if (Number.isNaN(timestamp)) return iso
+  return new Date(timestamp).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+export function generateIdempotencyKey(prefix: string): string {
+  const cleanPrefix = prefix.replace(/[^a-z0-9_-]/gi, '').slice(0, 18) || 'op'
+  const random =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  return `${cleanPrefix}_${random}`
+}
+
+// ---------------------------------------------------------------------------
+// Business Domain Labels, Badges & Helpers
+// ---------------------------------------------------------------------------
+
+export const STAGE_LABELS: Record<FulfillmentStageNo, { short: string; full: string }> = {
+  1: { short: '平面概念', full: '第 1 阶 · 平面概念设计' },
+  2: { short: '3D 设计', full: '第 2 阶 · 3D 建模设计' },
+  3: { short: '生产 QC', full: '第 3 阶 · 工厂生产与成品 QC' },
+  4: { short: '成品发货', full: '第 4 阶 · 成品发货交付' },
+}
+
+export function getStageLabel(stage: number | null | undefined, full = false): string {
+  if (stage === 1 || stage === 2 || stage === 3 || stage === 4) {
+    return full ? STAGE_LABELS[stage].full : STAGE_LABELS[stage].short
+  }
+  return '待启动'
+}
+
+export interface StatusMeta {
+  label: string
+  color: SemanticBadgeColor
+}
+
+export function getOrderStatusMeta(
+  order: Pick<CustomOrderRecord, 'status' | 'current_stage' | 'stage_started'>
+): StatusMeta {
+  if (order.status === 'draft') {
+    return { label: '初创草稿', color: 'grey' }
+  }
+  if (order.status === 'completed') {
+    return { label: '已完结', color: 'green' }
+  }
+  if (order.status === 'cancelled') {
+    return { label: '已取消', color: 'red' }
+  }
+  if (!order.stage_started) {
+    return { label: '已付待排单', color: 'blue' }
+  }
+  if (order.current_stage === 4) {
+    return { label: '在制·第 4 阶 待发货', color: 'green' }
+  }
+  return {
+    label: `在制·第 ${order.current_stage} 阶 ${getStageLabel(order.current_stage)}`,
+    color: 'blue',
+  }
+}
+
+export function getPaymentCardStatusMeta(status: PaymentCardEffectiveStatus | string): StatusMeta {
+  switch (status) {
+    case 'open':
+      return { label: '待支付', color: 'green' }
+    case 'processing':
+      return { label: '支付处理中', color: 'purple' }
+    case 'paid':
+      return { label: '已支付', color: 'blue' }
+    case 'expired':
+      return { label: '已过期', color: 'orange' }
+    case 'cancelled':
+      return { label: '已取消', color: 'grey' }
+    default:
+      return { label: status, color: 'grey' }
+  }
+}
+
+export function getPaymentIntentStatusMeta(status: PaymentIntentStatus | string): StatusMeta {
+  switch (status) {
+    case 'unallocated_needs_refund':
+      return { label: '异常待退款', color: 'red' }
+    case 'captured_pending_allocation':
+      return { label: '已扣款待拆账', color: 'orange' }
+    case 'settled':
+      return { label: '已入账', color: 'green' }
+    case 'pending_gateway':
+      return { label: '网关处理中', color: 'blue' }
+    case 'created':
+      return { label: '已创建', color: 'grey' }
+    case 'failed':
+      return { label: '失败', color: 'red' }
+    case 'cancelled':
+      return { label: '已取消/已退清', color: 'grey' }
+    case 'expired':
+      return { label: '已过期', color: 'orange' }
+    default:
+      return { label: status, color: 'grey' }
+  }
+}
+
+export function getRefundStatusMeta(status: RefundStatus | string): StatusMeta {
+  switch (status) {
+    case 'succeeded':
+      return { label: '退款成功', color: 'green' }
+    case 'pending':
+      return { label: '退款处理中', color: 'orange' }
+    case 'failed':
+      return { label: '退款失败/已结案', color: 'red' }
+    default:
+      return { label: status, color: 'grey' }
+  }
+}
+
+export function getOutboxStatusMeta(status: OutboxStatus | string): StatusMeta {
+  switch (status) {
+    case 'delivered':
+      return { label: '已投递', color: 'green' }
+    case 'pending':
+      return { label: '待投递', color: 'blue' }
+    case 'processing':
+      return { label: '投递中', color: 'purple' }
+    case 'dead_letter':
+      return { label: '死信待处理', color: 'red' }
+    default:
+      return { label: status, color: 'grey' }
+  }
+}
+
+export function getRoleLabel(role: StaffRole, isSuperadmin: boolean): string {
+  if (isSuperadmin) return '超级管理员'
+  switch (role) {
+    case 'admin':
+      return '管理员'
+    case 'finance':
+      return '财务专员'
+    case 'supervisor':
+      return '业务主管'
+    case 'staff':
+    default:
+      return '客服 / 跟单'
+  }
+}
+
+export function getProviderLabel(provider: string): string {
+  switch (provider) {
+    case 'paypal_ppcp':
+      return 'PayPal'
+    case 'paypal_pay_in_4':
+      return 'PayPal Pay in 4'
+    case 'ocean_card':
+      return 'Oceanpayment 信用卡'
+    case 'ocean_applepay':
+      return 'Oceanpayment Apple Pay'
+    case 'klarna':
+      return 'Klarna 分期'
+    case 'afterpay':
+      return 'Afterpay 分期'
+    case 'affirm':
+      return 'Affirm 分期'
+    case 'bank_wire':
+      return '银行电汇'
+    case 'manual_recorded':
+      return '线下人工录款'
+    default:
+      return provider
+  }
+}
+
+export function getArtifactKindLabel(kind: string): string {
+  switch (kind) {
+    case 'concept_sketch':
+      return '平面概念草图'
+    case 'cad_3d_render':
+    case 'cad_3d':
+      return '3D 建模渲染图'
+    case 'wax_model':
+      return '蜡模实拍'
+    case 'production_qc_photo':
+    case 'production_photo':
+      return '生产 / 成品实拍'
+    case 'production_qc_video':
+    case 'qc_video':
+      return '成品 QC 视频'
+    case 'packaging_photo':
+      return '出货包装照'
+    case 'other':
+      return '规格单 / 其他交付物'
+    default:
+      return kind
+  }
+}
+
+export function getOverrideTypeLabel(type: string): string {
+  switch (type) {
+    case 'supervisor_override':
+      return '主管特批放行'
+    case 'superadmin_final_shipment_override':
+      return '超管尾款发货特批'
+    case 'ready_to_ship_cancellation':
+      return '待发货取消审批'
+    case 'finance_refund':
+      return '财务核准覆盖退款额'
+    default:
+      return type
+  }
+}
+
+export function getEventTypeLabel(eventType: string): string {
+  switch (eventType) {
+    case 'custom_order.promoted':
+      return '草稿首付转正'
+    case 'custom_order.payment_recorded':
+      return '订单实收入账'
+    case 'custom_order.fully_paid':
+      return '订单 100% 结清'
+    case 'custom_order.stage_unlocked':
+      return '履约阶段放行'
+    case 'custom_order.quote_revised':
+      return '报价变更修订'
+    case 'custom_order.cancelled':
+      return '订单取消'
+    case 'custom_order.refund_recorded':
+      return '订单实退入账'
+    case 'custom_payment_intent.unallocated_needs_refund':
+      return '异常扣款待退款'
+    case 'custom_payment_intent.refund_recorded':
+      return '异常意图实退入账'
+    default:
+      return eventType
+  }
+}
+
+export function getBlockingReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'PREVIOUS_STAGE_ARTIFACT_UNAPPROVED':
+      return '上一阶段交付物尚未确认通过'
+    case 'INSUFFICIENT_PAYMENT':
+      return '累计实付尚未达到本阶段放行水位线'
+    case 'NOT_NEXT_STAGE':
+      return '需按顺序先推进前置阶段'
+    default:
+      return reason
+  }
+}
+
+export function getCardShareTarget(
+  card: Pick<AdminPaymentCard, 'effective_status' | 'payment_url' | 'share_path'>
+): { url: string; isFullUrl: boolean } | null {
+  if (card.effective_status !== 'open') return null
+  if (card.payment_url) return { url: card.payment_url, isFullUrl: true }
+  if (card.share_path) return { url: card.share_path, isFullUrl: false }
+  return null
+}
+
+export function isOutboxRetryable(
+  event: Pick<CustomOutboxEventRecord, 'status' | 'attempts'>,
+  canAdmin: boolean
+): boolean {
+  if (!canAdmin) return false
+  return event.status === 'dead_letter' || (event.status === 'pending' && event.attempts > 0)
+}
+
+export function buildCustomerLookupQuery(
+  raw: string
+): { customer_email?: string; customer_id?: string; displayLabel: string } | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.includes('@')) {
+    const email = trimmed.toLowerCase()
+    return { customer_email: email, displayLabel: email }
+  }
+  return { customer_id: trimmed, displayLabel: trimmed }
+}
+
+export function summarizeSpecs(specJson: CustomOrderSpecs | null | undefined): string {
+  if (!specJson) return ''
+  const parts: string[] = []
+  if (specJson.metal_type) parts.push(`材质：${specJson.metal_type}`)
+  if (specJson.main_stone) parts.push(`主石：${specJson.main_stone}`)
+  if (specJson.ring_size_or_dimension) parts.push(`尺寸：${specJson.ring_size_or_dimension}`)
+  if (specJson.side_stones) parts.push(`副石：${specJson.side_stones}`)
+  if (specJson.engraving_text) parts.push(`刻字：${specJson.engraving_text}`)
+  if (specJson.note) parts.push(`备注：${specJson.note}`)
+  return parts.join(' · ')
+}
+
+// ---------------------------------------------------------------------------
+// Error Mapping & Unified Authenticated Fetch Client
+// ---------------------------------------------------------------------------
+
+const CONFLICT_REASON_ZH: Record<string, string> = {
+  ORDER_NOT_FOUND: '定制单不存在',
+  ORDER_ALREADY_PAID_IN_FULL: '定制单已 100% 结清',
+  ORDER_ALREADY_PROMOTED: '草稿已转正为在制单',
+  ORDER_CANCELLED: '定制单已取消',
+  AMOUNT_EXCEEDS_REMAINING_BALANCE: '收款金额超过当前剩余欠款',
+  CURRENCY_MISMATCH: '币种不一致',
+  CUSTOMER_MISMATCH: '所选订单不属于同一客户',
+  CARD_NOT_PAYABLE: '该支付卡片已不可支付',
+  REMAINING_BALANCE_CHANGED: '订单实时欠款已变动，请刷新后重试',
+  CARD_EXPIRED: '该支付卡片已过期',
+  DUPLICATE_ORDER_IN_CARD: '卡片内包含重复定制单',
+}
+
+export function mapApiErrorMessage(
+  code?: string,
+  fallbackMessage?: string,
+  status?: number,
+  conflicts?: CombinedPaymentConflict[]
+): string {
+  if (code === 'COMBINED_PAYMENT_CONFLICT' && Array.isArray(conflicts) && conflicts.length > 0) {
+    const detail = conflicts
+      .map(c => CONFLICT_REASON_ZH[c.reason] ?? c.message ?? c.reason)
+      .join('；')
+    return `聚合支付卡片冲突：${detail}`
+  }
+
+  const byCode: Record<string, string> = {
+    UNAUTHORIZED: '登录态已失效，请重新登录后台',
+    FORBIDDEN: '当前账号无权限执行该操作',
+    NOT_FOUND: '未找到对应记录，请刷新后重试',
+    PHYSICAL_ANCHOR_REQUIRED: '缺少实体珠宝 SKU 锚点（合规要求，禁止创建无实体商品账单）',
+    PHYSICAL_ANCHOR_SHIPPING_REQUIRED: '所选 SKU 不支持实体发运，不符合实体珠宝合规要求',
+    DIGITAL_GOOD_FORBIDDEN: '禁止将虚拟/数字商品作为定制单计费锚点',
+    INVALID_PRODUCT_CLASSIFICATION: '所选 SKU 不属于实体珠宝分类',
+    INVALID_AMOUNT_CENTS: '金额格式无效或超出允许范围（须为正数且最多两位小数）',
+    INVALID_DRAFT_REQUEST: '草稿参数校验失败，请检查客户邮箱、标题和报价',
+    INVALID_SPECS_REQUEST: '规格信息格式不正确，请检查输入内容',
+    INVALID_QUOTE_REVISION: '报价修订参数无效，请填写有效新报价和改价原因',
+    INVALID_ARTIFACT_REQUEST: '交付物信息不完整，请检查阶段、类型和媒体链接',
+    INVALID_ARTIFACT_URL: '媒体链接必须是有效的 http:// 或 https:// 地址',
+    STAFF_PROXY_AUDIT_REQUIRED: '客服代客户确认必须填写沟通渠道编号或确认凭据摘要',
+    STAGE_GATE_NOT_MET: '累计实付尚未达到目标阶段水位线，需补款或使用特批放行',
+    PREVIOUS_STAGE_NOT_APPROVED: '上一阶段交付物尚未确认通过，无法推进至下一阶段',
+    OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写明确的特批原因（第 4 阶还须提供超管审批单号）',
+    FINAL_SHIPMENT_OVERRIDE_LOCKED: '第 4 阶发货前须 100% 结清含运费全款，常规主管特批已锁定',
+    INVALID_REFUND_AMOUNT: '退款金额无效或超出可退额度上限',
+    INVALID_CANCELLATION_REQUEST: '取消订单必须填写明确的取消原因（覆盖退款额时须填写审批说明）',
+    COMBINED_PAYMENT_CONFLICT: '聚合支付卡片状态冲突，请刷新客户订单与卡片列表后重试',
+    COMBINED_CARD_EMPTY: '请至少勾选一笔待付定制单再生成支付卡片',
+    COMBINED_CARD_ITEM_INVALID: '卡片明细参数有误，请检查各笔收款金额和到期日期',
+    OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额，请引导客户使用 PayPal / 分期，或申请限额豁免',
+    PAYMENT_EVIDENCE_REQUIRED: '录款缺少交易凭证：线上/BNPL 渠道必填外部交易号，线下录款须填交易号或备注',
+    REFUND_EVIDENCE_REQUIRED: '线下/非网关收款退款必须填写已核对的商户或线下退款凭据号',
+    REFUND_RECONCILIATION_REQUIRED: 'PayPal 退款状态待核对，请提供商户后台 PayPal 退款号进行对账',
+    PAYMENT_CONFIG_UNAVAILABLE: '对应支付网关配置暂不可用，请联系管理员核查',
+    PAYMENT_CONFLICT: '数据版本或金额状态已变化，请刷新最新数据后重试',
+    CONFLICT: '记录已存在或存在并发冲突，请刷新后核对',
+    INVALID_FILTER: '筛选参数无效，请检查输入格式',
+    INVALID_PAGE: '分页参数无效',
+    CUSTOMIZATION_UNAVAILABLE: '定制工作台服务暂时不可用，请稍后重试',
+  }
+
+  if (code && byCode[code]) return byCode[code]
+  if (status === 401) return byCode.UNAUTHORIZED
+  if (status === 403) return byCode.FORBIDDEN
+  if (status === 404) return byCode.NOT_FOUND
+  return fallbackMessage || '请求未能完成，请稍后重试'
+}
+
+export class CustomOrderApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly rawMessage?: string
+  readonly conflicts?: CombinedPaymentConflict[]
+
+  constructor(
+    status: number,
+    code?: string,
+    rawMessage?: string,
+    conflicts?: CombinedPaymentConflict[]
+  ) {
+    super(mapApiErrorMessage(code, rawMessage, status, conflicts))
+    this.name = 'CustomOrderApiError'
+    this.status = status
+    this.code = code
+    this.rawMessage = rawMessage
+    this.conflicts = conflicts
+  }
+}
+
+async function requestJson<T>(
+  path: string,
+  options: { method?: 'GET' | 'POST' | 'PATCH'; body?: Record<string, unknown> } = {}
+): Promise<T> {
+  const { method = 'GET', body } = options
+  const response = await fetch(path, {
+    method,
+    credentials: 'include',
+    cache: 'no-store',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const text = await response.text()
+  let parsed: Record<string, unknown> = {}
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      parsed = { message: text }
+    }
+  }
+  if (!response.ok) {
+    throw new CustomOrderApiError(
+      response.status,
+      typeof parsed.code === 'string' ? parsed.code : undefined,
+      typeof parsed.message === 'string' ? parsed.message : undefined,
+      Array.isArray(parsed.conflicts) ? (parsed.conflicts as CombinedPaymentConflict[]) : undefined
+    )
+  }
+  return parsed as T
+}
+
+function buildQueryString(params: Record<string, string | number | undefined | null>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    search.set(key, String(value))
+  }
+  const qs = search.toString()
+  return qs ? `?${qs}` : ''
+}
+
+const ADMIN_BASE = '/admin/custom-orders'
+
+export const customOrdersApi = {
+  getContext(): Promise<WorkbenchContext> {
+    return requestJson<WorkbenchContext>(`${ADMIN_BASE}/context`)
+  },
+
+  listOrders(params: {
+    customer_id?: string
+    customer_email?: string
+    status?: CustomOrderDbStatus
+    bundle_group_no?: string
+    limit?: number
+    offset?: number
+  }): Promise<CustomOrderListResponse> {
+    return requestJson<CustomOrderListResponse>(`${ADMIN_BASE}${buildQueryString(params)}`)
+  },
+
+  getOrderDetail(id: string): Promise<CustomOrderDetailResponse> {
+    return requestJson<CustomOrderDetailResponse>(`${ADMIN_BASE}/${encodeURIComponent(id)}`)
+  },
+
+  createDraft(body: {
+    customer_email: string
+    customer_id?: string
+    title: string
+    estimated_product_total_cents: number
+    shipping_fee_cents?: number
+    threshold_policy_code?: string
+    bundle_group_no?: string
+    sku?: string
+    specs?: CustomOrderSpecs
+    note?: string
+  }): Promise<CustomOrderRecord> {
+    return requestJson<CustomOrderRecord>(ADMIN_BASE, { method: 'POST', body })
+  },
+
+  updateOrderSpec(
+    id: string,
+    body: {
+      expected_version: number
+      bundle_group_no?: string | null
+      sku?: string
+      specs: CustomOrderSpecs
+      note?: string
+    }
+  ): Promise<CustomOrderRecord> {
+    return requestJson<CustomOrderRecord>(`${ADMIN_BASE}/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    })
+  },
+
+  advanceStage(
+    id: string,
+    body: {
+      expected_version: number
+      target_stage_no: FulfillmentStageNo
+      override_reason?: string
+      approval_ref?: string
+    }
+  ): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/advance-stage`,
+      { method: 'POST', body }
+    )
+  },
+
+  addArtifact(
+    id: string,
+    body: {
+      expected_version: number
+      stage_no: FulfillmentStageNo
+      kind: ArtifactKind
+      title: string
+      media_urls: string[]
+      notes?: string
+      review?: {
+        decision: 'approved' | 'revision_requested'
+        evidence_note?: string
+        crm_message_ref?: string
+      }
+    }
+  ): Promise<CustomOrderArtifactRecord> {
+    return requestJson<CustomOrderArtifactRecord>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/artifacts`,
+      { method: 'POST', body }
+    )
+  },
+
+  reviseQuote(
+    id: string,
+    body: {
+      expected_version: number
+      new_product_total_cents: number
+      new_shipping_fee_cents?: number
+      revision_reason: string
+      customer_acknowledged: boolean
+      crm_message_ref?: string
+    }
+  ): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/quote-revisions`,
+      { method: 'POST', body }
+    )
+  },
+
+  cancelOrder(
+    id: string,
+    body: {
+      expected_version: number
+      cancellation_reason: string
+      approved_refund_cents?: number
+      refund_decision_note?: string
+      approval_ref?: string
+    }
+  ): Promise<CustomOrderRecord> {
+    return requestJson<CustomOrderRecord>(`${ADMIN_BASE}/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body,
+    })
+  },
+
+  recordPayment(
+    id: string,
+    body: {
+      expected_version?: number
+      amount_cents: number
+      payment_mode: PaymentMode
+      payment_provider: PaymentProviderCode
+      provider_transaction_id?: string
+      idempotency_key: string
+      note?: string
+      installment_metadata?: {
+        bnpl_provider?: string
+        installment_count?: number
+        merchant_settled_full_upfront?: boolean
+        plan_reference?: string
+      }
+    }
+  ): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/payments`,
+      { method: 'POST', body }
+    )
+  },
+
+  listPaymentCards(params: {
+    customer_id?: string
+    customer_email?: string
+    status?: 'open' | 'paid' | 'cancelled' | 'expired'
+    limit?: number
+    offset?: number
+  }): Promise<PaymentCardListResponse> {
+    return requestJson<PaymentCardListResponse>(
+      `${ADMIN_BASE}/payment-cards${buildQueryString(params)}`
+    )
+  },
+
+  createPaymentCard(body: {
+    customer_email: string
+    customer_id?: string
+    expires_at?: string
+    request_ocean_limit_exemption?: boolean
+    items: Array<{
+      custom_order_id: string
+      suggested_amount_cents: number
+      item_kind: PaymentCardItemKind
+      allow_customer_deselect: boolean
+      allow_amount_edit: boolean
+      label?: string
+    }>
+  }): Promise<AdminPaymentCard> {
+    return requestJson<AdminPaymentCard>(`${ADMIN_BASE}/payment-cards`, {
+      method: 'POST',
+      body,
+    })
+  },
+
+  cancelPaymentCard(id: string): Promise<AdminPaymentCard> {
+    return requestJson<AdminPaymentCard>(
+      `${ADMIN_BASE}/payment-cards/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST', body: {} }
+    )
+  },
+
+  listPaymentIntents(params: {
+    status?: PaymentIntentStatus
+    custom_order_id?: string
+    payment_card_id?: string
+    limit?: number
+    offset?: number
+  }): Promise<PaymentIntentListResponse> {
+    return requestJson<PaymentIntentListResponse>(
+      `${ADMIN_BASE}/payment-intents${buildQueryString(params)}`
+    )
+  },
+
+  refundPaymentIntent(
+    id: string,
+    body: {
+      idempotency_key: string
+      amount_cents: number
+      reason: string
+    }
+  ): Promise<CustomRefundRecord> {
+    return requestJson<CustomRefundRecord>(
+      `${ADMIN_BASE}/payment-intents/${encodeURIComponent(id)}/refund`,
+      { method: 'POST', body }
+    )
+  },
+
+  listRefunds(params: {
+    status?: RefundStatus
+    custom_order_id?: string
+    payment_intent_id?: string
+    limit?: number
+    offset?: number
+  }): Promise<RefundListResponse> {
+    return requestJson<RefundListResponse>(`${ADMIN_BASE}/refunds${buildQueryString(params)}`)
+  },
+
+  refundOrder(
+    id: string,
+    body: {
+      idempotency_key: string
+      tranche_id: string
+      amount_cents: number
+      reason: string
+      offline_reference?: string
+    }
+  ): Promise<CustomRefundRecord> {
+    return requestJson<CustomRefundRecord>(`${ADMIN_BASE}/${encodeURIComponent(id)}/refunds`, {
+      method: 'POST',
+      body,
+    })
+  },
+
+  closePendingRefund(id: string, body: { reason: string }): Promise<CustomRefundRecord> {
+    return requestJson<CustomRefundRecord>(
+      `${ADMIN_BASE}/refunds/${encodeURIComponent(id)}/close`,
+      { method: 'POST', body }
+    )
+  },
+
+  listOutboxEvents(params: {
+    status?: OutboxStatus
+    event_type?: string
+    aggregate_id?: string
+    limit?: number
+    offset?: number
+  }): Promise<OutboxListResponse> {
+    return requestJson<OutboxListResponse>(`${ADMIN_BASE}/outbox${buildQueryString(params)}`)
+  },
+
+  retryOutboxEvent(id: string): Promise<{ id: string; status: string; next_retry_at: string }> {
+    return requestJson<{ id: string; status: string; next_retry_at: string }>(
+      `${ADMIN_BASE}/outbox/${encodeURIComponent(id)}/retry`,
+      { method: 'POST', body: {} }
+    )
+  },
+}

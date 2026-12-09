@@ -1,0 +1,1627 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import {
+  Alert,
+  Badge,
+  Button,
+  Checkbox,
+  Drawer,
+  Heading,
+  Input,
+  Label,
+  Prompt,
+  Select,
+  StatusBadge,
+  Tabs,
+  Text,
+  Textarea,
+  clx,
+  toast,
+} from '@medusajs/ui'
+import {
+  ArrowPath,
+  CheckCircleSolid,
+  Clock,
+  ExclamationCircleSolid,
+  LockClosedSolid,
+  ShieldCheck,
+} from '@medusajs/icons'
+import {
+  STAGE_LABELS,
+  customOrdersApi,
+  formatCentsToMajor,
+  formatDateTime,
+  formatMoney,
+  formatSignedDeltaMoney,
+  getArtifactKindLabel,
+  getBlockingReasonLabel,
+  getOrderStatusMeta,
+  getOverrideTypeLabel,
+  getProviderLabel,
+  getStageLabel,
+  parseMajorToCents,
+  type ArtifactKind,
+  type CustomOrderDetailResponse,
+  type CustomOrderSpecs,
+  type FulfillmentStageNo,
+  type WorkbenchContext,
+} from '../../lib/custom-orders-api'
+
+interface OrderDetailDrawerProps {
+  orderId: string | null
+  context: WorkbenchContext
+  onClose: () => void
+  onOrderChanged?: () => void
+}
+
+const ARTIFACT_KIND_OPTIONS: Array<{ value: ArtifactKind; label: string }> = [
+  { value: 'concept_sketch', label: '平面概念草图（concept_sketch）' },
+  { value: 'cad_3d_render', label: '3D 建模渲染图（cad_3d_render）' },
+  { value: 'wax_model', label: '蜡模实拍（wax_model）' },
+  { value: 'production_qc_photo', label: '生产 / 成品实拍（production_qc_photo）' },
+  { value: 'production_qc_video', label: '成品 QC 视频（production_qc_video）' },
+  { value: 'packaging_photo', label: '出货包装照（packaging_photo）' },
+  { value: 'other', label: '规格单 / 其他交付物（other）' },
+]
+
+export function OrderDetailDrawer({
+  orderId,
+  context,
+  onClose,
+  onOrderChanged,
+}: OrderDetailDrawerProps) {
+  const [detail, setDetail] = useState<CustomOrderDetailResponse | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [innerTab, setInnerTab] = useState('specs')
+
+  // Advance stage state
+  const [useOverride, setUseOverride] = useState(false)
+  const [overrideReason, setOverrideReason] = useState('')
+  const [overrideApprovalRef, setOverrideApprovalRef] = useState('')
+  const [advancingStage, setAdvancingStage] = useState(false)
+
+  // Specs & SKU update state
+  const [specMetal, setSpecMetal] = useState('')
+  const [specMainStone, setSpecMainStone] = useState('')
+  const [specSideStones, setSpecSideStones] = useState('')
+  const [specSize, setSpecSize] = useState('')
+  const [specEngraving, setSpecEngraving] = useState('')
+  const [specCraftsmanship, setSpecCraftsmanship] = useState('')
+  const [specNote, setSpecNote] = useState('')
+  const [specBundleGroup, setSpecBundleGroup] = useState('')
+  const [specReplacementSku, setSpecReplacementSku] = useState('')
+  const [savingSpecs, setSavingSpecs] = useState(false)
+
+  // Artifact upload state
+  const [artStage, setArtStage] = useState<FulfillmentStageNo>(1)
+  const [artKind, setArtKind] = useState<ArtifactKind>('concept_sketch')
+  const [artTitle, setArtTitle] = useState('')
+  const [artUrls, setArtUrls] = useState('')
+  const [artNotes, setArtNotes] = useState('')
+  const [artProxyConfirm, setArtProxyConfirm] = useState(false)
+  const [artProxyDecision, setArtProxyDecision] = useState<'approved' | 'revision_requested'>('approved')
+  const [artProxyCrmRef, setArtProxyCrmRef] = useState('')
+  const [artProxyEvidence, setArtProxyEvidence] = useState('')
+  const [submittingArtifact, setSubmittingArtifact] = useState(false)
+
+  // Quote revision state
+  const [revProductTotal, setRevProductTotal] = useState('')
+  const [revShippingFee, setRevShippingFee] = useState('')
+  const [revReason, setRevReason] = useState('')
+  const [revCrmRef, setRevCrmRef] = useState('')
+  const [revAgreed, setRevAgreed] = useState(true)
+  const [submittingQuote, setSubmittingQuote] = useState(false)
+
+  // Cancellation state
+  const [cancelReason, setCancelReason] = useState('')
+  const [cancelOverrideRefund, setCancelOverrideRefund] = useState(false)
+  const [cancelApprovedRefund, setCancelApprovedRefund] = useState('')
+  const [cancelDecisionNote, setCancelDecisionNote] = useState('')
+  const [cancelApprovalRef, setCancelApprovalRef] = useState('')
+  const [cancelPromptOpen, setCancelPromptOpen] = useState(false)
+  const [submittingCancel, setSubmittingCancel] = useState(false)
+
+  const syncFormsFromDetail = useCallback((d: CustomOrderDetailResponse) => {
+    const { order, progress, cancellation_preview } = d
+    const specs = order.spec_json ?? {}
+    setSpecMetal(specs.metal_type ?? '')
+    setSpecMainStone(specs.main_stone ?? '')
+    setSpecSideStones(specs.side_stones ?? '')
+    setSpecSize(specs.ring_size_or_dimension ?? '')
+    setSpecEngraving(specs.engraving_text ?? '')
+    setSpecCraftsmanship(specs.craftsmanship_notes ?? '')
+    setSpecNote(specs.note ?? '')
+    setSpecBundleGroup(order.bundle_group_no ?? '')
+    setSpecReplacementSku('')
+
+    const defaultStage = (progress.current_unlocked_stage || 1) as FulfillmentStageNo
+    setArtStage(defaultStage)
+    setRevProductTotal(formatCentsToMajor(order.product_total_cents))
+    setRevShippingFee(formatCentsToMajor(order.shipping_fee_cents))
+    setCancelApprovedRefund(formatCentsToMajor(cancellation_preview.reference_refundable_cents))
+    setUseOverride(false)
+    setOverrideReason('')
+    setOverrideApprovalRef('')
+  }, [])
+
+  const loadDetail = useCallback(
+    async (id: string) => {
+      setLoading(true)
+      setError(null)
+      try {
+        const res = await customOrdersApi.getOrderDetail(id)
+        setDetail(res)
+        syncFormsFromDetail(res)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '加载定制单详情失败'
+        setError(msg)
+      } finally {
+        setLoading(false)
+      }
+    },
+    [syncFormsFromDetail]
+  )
+
+  useEffect(() => {
+    if (orderId) {
+      setInnerTab('specs')
+      void loadDetail(orderId)
+    } else {
+      setDetail(null)
+      setError(null)
+    }
+  }, [orderId, loadDetail])
+
+  const refreshAfterMutation = async (id: string) => {
+    await loadDetail(id)
+    onOrderChanged?.()
+  }
+
+  const order = detail?.order ?? null
+  const progress = detail?.progress ?? null
+  const isMutable = order ? order.status === 'draft' || order.status === 'active' : false
+  const nextStage =
+    progress && progress.next_stage_no
+      ? progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null
+      : null
+  const isReadyToShipStage = Boolean(order && order.stage_started && order.current_stage >= 4)
+
+  const handleAdvanceStage = async () => {
+    if (!order || !nextStage) return
+    const needsOverride = !nextStage.is_threshold_met
+    if (needsOverride && !useOverride) {
+      toast.error('当前累计实付未达标，请补足款项或勾选对应特批选项')
+      return
+    }
+    if (needsOverride && !overrideReason.trim()) {
+      toast.error('特批放行必须填写明确的特批理由')
+      return
+    }
+    if (needsOverride && nextStage.stage_no === 4 && !overrideApprovalRef.trim()) {
+      toast.error('第 4 阶超级管理员尾款特批必须填写审批单号（approval_ref）')
+      return
+    }
+
+    setAdvancingStage(true)
+    try {
+      await customOrdersApi.advanceStage(order.id, {
+        expected_version: order.version,
+        target_stage_no: nextStage.stage_no,
+        ...(needsOverride && useOverride
+          ? {
+              override_reason: overrideReason.trim(),
+              ...(nextStage.stage_no === 4 && overrideApprovalRef.trim()
+                ? { approval_ref: overrideApprovalRef.trim() }
+                : {}),
+            }
+          : {}),
+      })
+      toast.success(`已成功推进至第 ${nextStage.stage_no} 阶（${getStageLabel(nextStage.stage_no)}）`)
+      await refreshAfterMutation(order.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '推进阶段失败')
+    } finally {
+      setAdvancingStage(false)
+    }
+  }
+
+  const handleSaveSpecs = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!order) return
+    const specs: CustomOrderSpecs = {}
+    if (specMetal.trim()) specs.metal_type = specMetal.trim()
+    if (specMainStone.trim()) specs.main_stone = specMainStone.trim()
+    if (specSideStones.trim()) specs.side_stones = specSideStones.trim()
+    if (specSize.trim()) specs.ring_size_or_dimension = specSize.trim()
+    if (specEngraving.trim()) specs.engraving_text = specEngraving.trim()
+    if (specCraftsmanship.trim()) specs.craftsmanship_notes = specCraftsmanship.trim()
+
+    setSavingSpecs(true)
+    try {
+      await customOrdersApi.updateOrderSpec(order.id, {
+        expected_version: order.version,
+        bundle_group_no: specBundleGroup.trim() ? specBundleGroup.trim() : null,
+        ...(specReplacementSku.trim() ? { sku: specReplacementSku.trim() } : {}),
+        specs,
+        ...(specNote.trim() ? { note: specNote.trim() } : {}),
+      })
+      toast.success('跟单规格与换款信息已保存')
+      await refreshAfterMutation(order.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存规格失败')
+    } finally {
+      setSavingSpecs(false)
+    }
+  }
+
+  const handleAddArtifact = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!order) return
+    const title = artTitle.trim()
+    if (!title) {
+      toast.error('请填写交付物标题')
+      return
+    }
+    const mediaUrls = artUrls
+      .split(/\r?\n/)
+      .map(u => u.trim())
+      .filter(Boolean)
+    if (mediaUrls.length === 0) {
+      toast.error('请至少填写 1 条有效的 HTTP(S) 媒体链接')
+      return
+    }
+    const canProxyReview = artStage !== 4
+    if (
+      canProxyReview &&
+      artProxyConfirm &&
+      !artProxyEvidence.trim() &&
+      !artProxyCrmRef.trim()
+    ) {
+      toast.error('客服代客户确认必须填写沟通渠道编号或凭据摘要')
+      return
+    }
+
+    setSubmittingArtifact(true)
+    try {
+      await customOrdersApi.addArtifact(order.id, {
+        expected_version: order.version,
+        stage_no: artStage,
+        kind: artKind,
+        title,
+        media_urls: mediaUrls,
+        ...(artNotes.trim() ? { notes: artNotes.trim() } : {}),
+        ...(canProxyReview && artProxyConfirm
+          ? {
+              review: {
+                decision: artProxyDecision,
+                ...(artProxyEvidence.trim() ? { evidence_note: artProxyEvidence.trim() } : {}),
+                ...(artProxyCrmRef.trim() ? { crm_message_ref: artProxyCrmRef.trim() } : {}),
+              },
+            }
+          : {}),
+      })
+      toast.success('交付物已上传并记录留痕')
+      setArtTitle('')
+      setArtUrls('')
+      setArtNotes('')
+      setArtProxyConfirm(false)
+      setArtProxyCrmRef('')
+      setArtProxyEvidence('')
+      await refreshAfterMutation(order.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '上传交付物失败')
+    } finally {
+      setSubmittingArtifact(false)
+    }
+  }
+
+  const handleReviseQuote = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!order) return
+    const newProductCents = parseMajorToCents(revProductTotal)
+    if (newProductCents === null) {
+      toast.error('新商品总价必须为正数且最多两位小数')
+      return
+    }
+    const newShippingCents = parseMajorToCents(revShippingFee, { allowZero: true })
+    if (newShippingCents === null) {
+      toast.error('新运费必须为非负数且最多两位小数')
+      return
+    }
+    if (!revReason.trim()) {
+      toast.error('请填写改价原因')
+      return
+    }
+
+    setSubmittingQuote(true)
+    try {
+      await customOrdersApi.reviseQuote(order.id, {
+        expected_version: order.version,
+        new_product_total_cents: newProductCents,
+        new_shipping_fee_cents: newShippingCents,
+        revision_reason: revReason.trim(),
+        customer_acknowledged: revAgreed,
+        ...(revCrmRef.trim() ? { crm_message_ref: revCrmRef.trim() } : {}),
+      })
+      toast.success('报价修订已生效，阶段水位线已按服务端策略重算')
+      setRevReason('')
+      setRevCrmRef('')
+      await refreshAfterMutation(order.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '改价修订失败')
+    } finally {
+      setSubmittingQuote(false)
+    }
+  }
+
+  const validateAndOpenCancelPrompt = (e: FormEvent) => {
+    e.preventDefault()
+    if (!order || !detail) return
+    if (!cancelReason.trim()) {
+      toast.error('请填写取消原因')
+      return
+    }
+    if (isReadyToShipStage && !(context.actor.can_finance || context.actor.can_admin)) {
+      toast.error('订单已进入第 4 阶待发货，须由财务或管理员执行取消')
+      return
+    }
+    if (context.actor.can_finance && cancelOverrideRefund) {
+      const parsed = parseMajorToCents(cancelApprovedRefund, { allowZero: true })
+      if (parsed === null || parsed > detail.progress.total_paid_cents) {
+        toast.error(
+          `核准退款额必须在 $0.00 至累计实付 ${formatMoney(detail.progress.total_paid_cents, order.currency_code)} 之间`
+        )
+        return
+      }
+      if (!cancelDecisionNote.trim()) {
+        toast.error('财务覆盖核准退款额时必须填写核准说明')
+        return
+      }
+    }
+    setCancelPromptOpen(true)
+  }
+
+  const handleConfirmCancelOrder = async () => {
+    if (!order) return
+    const parsedOverride =
+      context.actor.can_finance && cancelOverrideRefund
+        ? parseMajorToCents(cancelApprovedRefund, { allowZero: true })
+        : null
+
+    setSubmittingCancel(true)
+    try {
+      await customOrdersApi.cancelOrder(order.id, {
+        expected_version: order.version,
+        cancellation_reason: cancelReason.trim(),
+        ...(parsedOverride !== null
+          ? {
+              approved_refund_cents: parsedOverride,
+              refund_decision_note: cancelDecisionNote.trim(),
+            }
+          : {}),
+        ...(cancelApprovalRef.trim() ? { approval_ref: cancelApprovalRef.trim() } : {}),
+      })
+      toast.success(`定制单 ${order.order_no} 已取消`)
+      setCancelPromptOpen(false)
+      setCancelReason('')
+      setCancelDecisionNote('')
+      setCancelApprovalRef('')
+      setCancelOverrideRefund(false)
+      await refreshAfterMutation(order.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '取消定制单失败')
+    } finally {
+      setSubmittingCancel(false)
+    }
+  }
+
+  return (
+    <>
+      <Drawer open={Boolean(orderId)} onOpenChange={open => { if (!open) onClose() }}>
+        <Drawer.Content className="max-w-4xl w-full">
+          <Drawer.Header className="border-b border-ui-border-base">
+            <div className="flex flex-1 flex-wrap items-center justify-between gap-2 pr-6">
+              <div>
+                <Drawer.Title className="flex flex-wrap items-center gap-2 text-base font-semibold">
+                  <span>定制单履约详情</span>
+                  {order && (
+                    <span className="font-mono text-sm font-medium text-ui-fg-subtle">
+                      {order.order_no}
+                    </span>
+                  )}
+                </Drawer.Title>
+                {order && (
+                  <Drawer.Description className="mt-0.5 text-xs text-ui-fg-subtle">
+                    客户：{order.customer_email} · 版本 v{order.version} · 创建于{' '}
+                    {formatDateTime(order.created_at)}
+                  </Drawer.Description>
+                )}
+              </div>
+              {orderId && (
+                <Button
+                  type="button"
+                  size="small"
+                  variant="secondary"
+                  disabled={loading}
+                  onClick={() => void loadDetail(orderId)}
+                >
+                  <ArrowPath />
+                  刷新
+                </Button>
+              )}
+            </div>
+          </Drawer.Header>
+
+          <Drawer.Body className="overflow-y-auto p-6">
+            {loading && !detail ? (
+              <div className="py-16 text-center text-sm text-ui-fg-subtle">
+                正在加载定制单全生命周期数据…
+              </div>
+            ) : error ? (
+              <div className="space-y-3 py-8">
+                <Alert variant="error">{error}</Alert>
+                {orderId && (
+                  <Button type="button" variant="secondary" onClick={() => void loadDetail(orderId)}>
+                    重新加载
+                  </Button>
+                )}
+              </div>
+            ) : !detail || !order || !progress ? null : (
+              <div className="flex flex-col gap-6">
+                {/* 1. Top Overview Card */}
+                <div className="rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Heading level="h3" className="text-base font-semibold text-ui-fg-base">
+                        {order.title}
+                      </Heading>
+                      <StatusBadge color={getOrderStatusMeta(order).color}>
+                        {getOrderStatusMeta(order).label}
+                      </StatusBadge>
+                      {order.medusa_order_id && (
+                        <Badge color="blue" size="2xsmall">
+                          原生订单：{order.medusa_order_id}
+                        </Badge>
+                      )}
+                      {order.bundle_group_no && (
+                        <Badge color="purple" size="2xsmall">
+                          合包：{order.bundle_group_no}
+                        </Badge>
+                      )}
+                    </div>
+
+                    <Badge
+                      color={order.requires_shipping && !order.is_billable_digital_good ? 'green' : 'red'}
+                      size="2xsmall"
+                    >
+                      <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                      实体 SKU：{order.sku}
+                    </Badge>
+                  </div>
+
+                  {/* 4 Financial KPIs */}
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        订单总额（含运费）
+                      </Text>
+                      <div className="mt-1 text-base font-semibold tabular-nums text-ui-fg-base">
+                        {formatMoney(progress.grand_total_cents, order.currency_code)}
+                      </div>
+                      <Text size="xsmall" className="mt-0.5 tabular-nums text-ui-fg-muted">
+                        商品 {formatMoney(order.product_total_cents, order.currency_code)} + 运费{' '}
+                        {formatMoney(order.shipping_fee_cents, order.currency_code)}
+                      </Text>
+                    </div>
+
+                    <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        累计净实付
+                      </Text>
+                      <div className="mt-1 text-base font-semibold tabular-nums text-emerald-700">
+                        {formatMoney(progress.total_paid_cents, order.currency_code)}
+                      </div>
+                      <Text size="xsmall" className="mt-0.5 tabular-nums text-ui-fg-muted">
+                        收款进度 {progress.paid_percentage.toFixed(2)}%
+                      </Text>
+                    </div>
+
+                    <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        剩余待付余额
+                      </Text>
+                      <div className="mt-1 text-base font-semibold tabular-nums text-ui-fg-base">
+                        {formatMoney(progress.remaining_balance_cents, order.currency_code)}
+                      </div>
+                      <Text size="xsmall" className="mt-0.5 text-ui-fg-muted">
+                        {progress.overpaid_cents > 0 ? (
+                          <span className="font-medium text-amber-700">
+                            超付 {formatMoney(progress.overpaid_cents, order.currency_code)}（待财务复核）
+                          </span>
+                        ) : progress.is_fully_paid ? (
+                          <span className="text-emerald-700">已 100% 结清</span>
+                        ) : (
+                          `策略：${order.threshold_policy_code}`
+                        )}
+                      </Text>
+                    </div>
+
+                    <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        累计已退金额
+                      </Text>
+                      <div className="mt-1 text-base font-semibold tabular-nums text-ui-fg-base">
+                        {formatMoney(order.refunded_total_cents, order.currency_code)}
+                      </div>
+                      <Text size="xsmall" className="mt-0.5 text-ui-fg-muted">
+                        历史实收 {formatMoney(order.paid_total_cents, order.currency_code)}
+                      </Text>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. 4-Stage Visual Progress & Stage Advance Gate */}
+                <div className="rounded-lg border border-ui-border-base bg-ui-bg-base p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                      四阶段履约放行进度与水位线门控
+                    </Heading>
+                    <Text size="xsmall" className="text-ui-fg-subtle">
+                      当前已解锁：
+                      {progress.current_unlocked_stage > 0
+                        ? getStageLabel(progress.current_unlocked_stage, true)
+                        : '尚未启动（等待首付达标或主管放行）'}
+                    </Text>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {progress.stages.map(stage => {
+                      const isNext = progress.next_stage_no === stage.stage_no
+                      return (
+                        <div
+                          key={stage.stage_no}
+                          className={clx(
+                            'rounded-md border p-3 transition-colors',
+                            stage.is_already_unlocked
+                              ? 'border-emerald-300 bg-emerald-50/50'
+                              : isNext
+                                ? 'border-ui-border-strong bg-ui-bg-subtle'
+                                : 'border-ui-border-base bg-ui-bg-base'
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-semibold text-ui-fg-base">
+                              {stage.stage_no}. {STAGE_LABELS[stage.stage_no].short}
+                            </span>
+                            {stage.is_already_unlocked ? (
+                              <CheckCircleSolid className="h-4 w-4 text-emerald-600" />
+                            ) : stage.stage_no === 4 && !stage.is_threshold_met ? (
+                              <LockClosedSolid className="h-3.5 w-3.5 text-amber-600" />
+                            ) : (
+                              <Clock className="h-3.5 w-3.5 text-ui-fg-muted" />
+                            )}
+                          </div>
+
+                          <div className="mt-2 text-xs text-ui-fg-subtle">
+                            水位线：
+                            <span className="font-semibold tabular-nums text-ui-fg-base">
+                              {formatMoney(stage.unlock_threshold_cents, order.currency_code)}
+                            </span>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {stage.is_already_unlocked ? (
+                              <Badge color="green" size="2xsmall">
+                                已放行
+                              </Badge>
+                            ) : stage.is_threshold_met ? (
+                              <Badge color="blue" size="2xsmall">
+                                资金已达标
+                              </Badge>
+                            ) : (
+                              <Badge color="orange" size="2xsmall">
+                                差 {formatMoney(stage.shortfall_cents, order.currency_code)}
+                              </Badge>
+                            )}
+
+                            {stage.has_supervisor_override && (
+                              <Badge color="purple" size="2xsmall">
+                                含特批
+                              </Badge>
+                            )}
+                          </div>
+
+                          {stage.is_underfunded_after_repricing && (
+                            <Text size="xsmall" className="mt-1.5 text-amber-700">
+                              加价后差额顺延下阶补齐，当前阶段不回退。
+                            </Text>
+                          )}
+
+                          {stage.stage_no > 1 && !stage.is_already_unlocked && (
+                            <Text size="xsmall" className="mt-1 text-ui-fg-muted">
+                              前置交付物：
+                              {stage.previous_stage_artifact_approved ? (
+                                <span className="text-emerald-700">已确认</span>
+                              ) : (
+                                <span className="text-amber-700">待确认</span>
+                              )}
+                            </Text>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {/* Advance Next Stage Action Panel */}
+                  {order.status === 'active' && nextStage && (
+                    <div className="mt-4 rounded-md border border-ui-border-base bg-ui-bg-subtle p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <Text size="small" weight="plus" className="text-ui-fg-base">
+                            下一推进目标：{STAGE_LABELS[nextStage.stage_no].full}
+                          </Text>
+                          {nextStage.blocking_reasons.length > 0 ? (
+                            <div className="mt-1 flex flex-wrap gap-2 text-xs text-amber-800">
+                              {nextStage.blocking_reasons.map(reason => (
+                                <span key={reason} className="inline-flex items-center gap-1">
+                                  <ExclamationCircleSolid className="h-3.5 w-3.5 text-amber-600" />
+                                  {getBlockingReasonLabel(reason)}
+                                  {reason === 'INSUFFICIENT_PAYMENT'
+                                    ? `（差 ${formatMoney(nextStage.shortfall_cents, order.currency_code)}）`
+                                    : ''}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <Text size="xsmall" className="mt-0.5 text-emerald-700">
+                              前置交付物与资金水位线均已达标，可直接推进。
+                            </Text>
+                          )}
+                        </div>
+
+                        {nextStage.is_threshold_met && nextStage.previous_stage_artifact_approved && (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="small"
+                            isLoading={advancingStage}
+                            onClick={() => void handleAdvanceStage()}
+                          >
+                            推进至第 {nextStage.stage_no} 阶（{STAGE_LABELS[nextStage.stage_no].short}）
+                          </Button>
+                        )}
+                      </div>
+
+                      {/* Override section when payment shortfall exists */}
+                      {!nextStage.is_threshold_met && (
+                        <div className="mt-3 border-t border-ui-border-base pt-3">
+                          {nextStage.stage_no === 4 ? (
+                            context.actor.can_override_stage_4 ? (
+                              <div className="space-y-3">
+                                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ui-fg-base">
+                                  <Checkbox
+                                    checked={useOverride}
+                                    onCheckedChange={c => setUseOverride(c === true)}
+                                  />
+                                  超级管理员尾款特批放行发货（仍须第 3 阶成品 QC 交付物已确认）
+                                </label>
+                                {useOverride && (
+                                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <div>
+                                      <Label size="small" weight="plus" className="mb-1 block">
+                                        超管审批单号（approval_ref）*
+                                      </Label>
+                                      <Input
+                                        size="small"
+                                        placeholder="如 APPR-2026-8801"
+                                        value={overrideApprovalRef}
+                                        onChange={e => setOverrideApprovalRef(e.target.value)}
+                                      />
+                                    </div>
+                                    <div>
+                                      <Label size="small" weight="plus" className="mb-1 block">
+                                        特批理由 *
+                                      </Label>
+                                      <Input
+                                        size="small"
+                                        placeholder="填写尾款未清仍放行发货的审批理由"
+                                        value={overrideReason}
+                                        onChange={e => setOverrideReason(e.target.value)}
+                                      />
+                                    </div>
+                                    <div className="sm:col-span-2 flex justify-end">
+                                      <Button
+                                        type="button"
+                                        variant="primary"
+                                        size="small"
+                                        disabled={!nextStage.previous_stage_artifact_approved}
+                                        isLoading={advancingStage}
+                                        onClick={() => void handleAdvanceStage()}
+                                      >
+                                        提交超管尾款特批并推进至第 4 阶
+                                      </Button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 rounded bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                                <LockClosedSolid className="h-4 w-4 shrink-0 text-amber-600" />
+                                <span>
+                                  发货前须 100% 结清含运费全款（还差{' '}
+                                  <strong className="tabular-nums">
+                                    {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                                  </strong>
+                                  ）。第 4 阶已锁定常规主管特批，仅超级管理员可凭审批单号特批。
+                                </span>
+                              </div>
+                            )
+                          ) : context.actor.can_override_stage_1_to_3 ? (
+                            <div className="space-y-3">
+                              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ui-fg-base">
+                                <Checkbox
+                                  checked={useOverride}
+                                  onCheckedChange={c => setUseOverride(c === true)}
+                                />
+                                主管特批放行至第 {nextStage.stage_no} 阶（差额{' '}
+                                <span className="tabular-nums">
+                                  {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                                </span>
+                                ，将生成不可篡改审计记录）
+                              </label>
+                              {useOverride && (
+                                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                                  <div className="flex-1">
+                                    <Label size="small" weight="plus" className="mb-1 block">
+                                      主管特批理由 *
+                                    </Label>
+                                    <Input
+                                      size="small"
+                                      placeholder="例：VIP 老客承诺本周补齐尾款，先启动工厂打版"
+                                      value={overrideReason}
+                                      onChange={e => setOverrideReason(e.target.value)}
+                                    />
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    variant="primary"
+                                    size="small"
+                                    disabled={
+                                      nextStage.stage_no > 1 &&
+                                      !nextStage.previous_stage_artifact_approved
+                                    }
+                                    isLoading={advancingStage}
+                                    onClick={() => void handleAdvanceStage()}
+                                  >
+                                    主管特批并推进
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <Text size="xsmall" className="text-ui-fg-subtle">
+                              当前账号无主管特批权限，请引导客户补齐差额{' '}
+                              <span className="tabular-nums font-medium">
+                                {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                              </span>{' '}
+                              后推进，或联系主管特批放行。
+                            </Text>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {order.status === 'draft' && (
+                    <Text size="xsmall" className="mt-3 text-ui-fg-subtle">
+                      初创草稿收到首笔有效付款后将自动转正进入跟单池，随后可按阶段推进履约。
+                    </Text>
+                  )}
+                </div>
+
+                {/* 3. Operational Tabs inside Drawer */}
+                <Tabs value={innerTab} onValueChange={setInnerTab}>
+                  <Tabs.List className="flex flex-wrap gap-1 border-b border-ui-border-base pb-2">
+                    <Tabs.Trigger value="specs">跟单补录 & 换款</Tabs.Trigger>
+                    <Tabs.Trigger value="artifacts">
+                      交付物 & 确认（{detail.artifacts.length}）
+                    </Tabs.Trigger>
+                    <Tabs.Trigger value="quote">
+                      变更改价（{detail.quote_revisions.length}）
+                    </Tabs.Trigger>
+                    <Tabs.Trigger value="cancel">取消 & 退款测算</Tabs.Trigger>
+                    <Tabs.Trigger value="audit">审计时间线</Tabs.Trigger>
+                  </Tabs.List>
+
+                  {/* Subtab A: Specs & SKU replacement */}
+                  <Tabs.Content value="specs" className="pt-4">
+                    <form onSubmit={handleSaveSpecs} className="space-y-4">
+                      {!isMutable && (
+                        <Alert variant="warning">当前订单已闭环（{getOrderStatusMeta(order).label}），规格信息为只读。</Alert>
+                      )}
+                      <fieldset disabled={!isMutable || savingSpecs} className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              材质（metal_type）
+                            </Label>
+                            <Input
+                              value={specMetal}
+                              placeholder="18K Rose Gold / Platinum"
+                              onChange={e => setSpecMetal(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              尺寸 / 手寸（ring_size_or_dimension）
+                            </Label>
+                            <Input
+                              value={specSize}
+                              placeholder="US 6.5 / 45cm"
+                              onChange={e => setSpecSize(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              主石（main_stone）
+                            </Label>
+                            <Input
+                              value={specMainStone}
+                              placeholder="2.0ct Radiant Lab Diamond"
+                              onChange={e => setSpecMainStone(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              副石（side_stones）
+                            </Label>
+                            <Input
+                              value={specSideStones}
+                              placeholder="Hidden halo pavé diamonds"
+                              onChange={e => setSpecSideStones(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              刻字（engraving_text）
+                            </Label>
+                            <Input
+                              value={specEngraving}
+                              placeholder="刻字文字"
+                              onChange={e => setSpecEngraving(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              合包组号（bundle_group_no）
+                            </Label>
+                            <Input
+                              value={specBundleGroup}
+                              placeholder="留空清空合包组号"
+                              onChange={e => setSpecBundleGroup(e.target.value)}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            工艺说明（craftsmanship_notes）
+                          </Label>
+                          <Textarea
+                            rows={2}
+                            value={specCraftsmanship}
+                            placeholder="戒臂宽度、爪型、抛光/拉丝要求等"
+                            onChange={e => setSpecCraftsmanship(e.target.value)}
+                          />
+                        </div>
+
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            跟单内部备注（note，仅后台可见）
+                          </Label>
+                          <Textarea
+                            rows={2}
+                            value={specNote}
+                            placeholder="内部交期或沟通备忘"
+                            onChange={e => setSpecNote(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3.5">
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            替换实物参考款 SKU（可选，当前：{order.sku}）
+                          </Label>
+                          <Input
+                            value={specReplacementSku}
+                            placeholder={`输入新的实体珠宝 SKU（留空保持 ${order.sku}，默认通用占位为 ${context.default_sku}）`}
+                            onChange={e => setSpecReplacementSku(e.target.value)}
+                          />
+                          <Text size="xsmall" className="mt-1 text-ui-fg-muted">
+                            服务端将强校验目标 SKU 满足实体发运与非虚拟商品合规要求，并携带乐观锁 v{order.version} 提交。
+                          </Text>
+                        </div>
+
+                        {isMutable && (
+                          <div className="flex justify-end">
+                            <Button type="submit" variant="primary" isLoading={savingSpecs}>
+                              保存规格与换款更新
+                            </Button>
+                          </div>
+                        )}
+                      </fieldset>
+                    </form>
+                  </Tabs.Content>
+
+                  {/* Subtab B: Artifacts & Proxy Confirmation */}
+                  <Tabs.Content value="artifacts" className="pt-4 space-y-5">
+                    {isMutable && (
+                      <form
+                        onSubmit={handleAddArtifact}
+                        className="rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4 space-y-4"
+                      >
+                        <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                          上传阶段交付物与确认留痕
+                        </Heading>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              所属阶段
+                            </Label>
+                            <Select
+                              value={String(artStage)}
+                              onValueChange={v => {
+                                const stageNum = Number(v) as FulfillmentStageNo
+                                setArtStage(stageNum)
+                                if (stageNum === 4) setArtProxyConfirm(false)
+                              }}
+                            >
+                              <Select.Trigger>
+                                <Select.Value />
+                              </Select.Trigger>
+                              <Select.Content>
+                                {([1, 2, 3, 4] as const).map(n => (
+                                  <Select.Item key={n} value={String(n)}>
+                                    {STAGE_LABELS[n].full}
+                                  </Select.Item>
+                                ))}
+                              </Select.Content>
+                            </Select>
+                          </div>
+
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              交付物类型
+                            </Label>
+                            <Select
+                              value={artKind}
+                              onValueChange={v => setArtKind(v as ArtifactKind)}
+                            >
+                              <Select.Trigger>
+                                <Select.Value />
+                              </Select.Trigger>
+                              <Select.Content>
+                                {ARTIFACT_KIND_OPTIONS.map(opt => (
+                                  <Select.Item key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </Select.Item>
+                                ))}
+                              </Select.Content>
+                            </Select>
+                          </div>
+
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              交付物标题 *
+                            </Label>
+                            <Input
+                              required
+                              placeholder="例：3D 戒托正侧视图 v2"
+                              value={artTitle}
+                              onChange={e => setArtTitle(e.target.value)}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            媒体文件 URL（每行 1 条，须为 http:// 或 https://）*
+                          </Label>
+                          <Textarea
+                            rows={2}
+                            required
+                            placeholder="https://cdn.example.com/custom/cad-render-v2.jpg"
+                            value={artUrls}
+                            onChange={e => setArtUrls(e.target.value)}
+                          />
+                        </div>
+
+                        <div>
+                          <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                            跟单补充说明（可选）
+                          </Label>
+                          <Input
+                            placeholder="交付物细节说明"
+                            value={artNotes}
+                            onChange={e => setArtNotes(e.target.value)}
+                          />
+                        </div>
+
+                        {artStage !== 4 ? (
+                          <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3.5 space-y-3">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ui-fg-base">
+                              <Checkbox
+                                checked={artProxyConfirm}
+                                onCheckedChange={c => setArtProxyConfirm(c === true)}
+                              />
+                              客服代客户确认（客户已在 WhatsApp / 邮件 / 站外明确确认）
+                            </label>
+
+                            {artProxyConfirm && (
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                <div>
+                                  <Label size="small" weight="plus" className="mb-1 block">
+                                    确认结论
+                                  </Label>
+                                  <Select
+                                    value={artProxyDecision}
+                                    onValueChange={v =>
+                                      setArtProxyDecision(v as 'approved' | 'revision_requested')
+                                    }
+                                  >
+                                    <Select.Trigger>
+                                      <Select.Value />
+                                    </Select.Trigger>
+                                    <Select.Content>
+                                      <Select.Item value="approved">已确认通过（approved）</Select.Item>
+                                      <Select.Item value="revision_requested">
+                                        客户要求修改（revision_requested）
+                                      </Select.Item>
+                                    </Select.Content>
+                                  </Select>
+                                </div>
+                                <div>
+                                  <Label size="small" weight="plus" className="mb-1 block">
+                                    沟通渠道 / 消息编号
+                                  </Label>
+                                  <Input
+                                    placeholder="如 WhatsApp #MSG-8821"
+                                    value={artProxyCrmRef}
+                                    onChange={e => setArtProxyCrmRef(e.target.value)}
+                                  />
+                                </div>
+                                <div>
+                                  <Label size="small" weight="plus" className="mb-1 block">
+                                    客户确认凭据摘要 *
+                                  </Label>
+                                  <Input
+                                    placeholder="如 客户回复 OK 可排产"
+                                    value={artProxyEvidence}
+                                    onChange={e => setArtProxyEvidence(e.target.value)}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <Text size="xsmall" className="text-ui-fg-muted">
+                            注：第 4 阶为成品发货交付记录，交付物确认放行门控仅适用于第 1–3 阶。
+                          </Text>
+                        )}
+
+                        <div className="flex justify-end">
+                          <Button type="submit" variant="primary" isLoading={submittingArtifact}>
+                            提交交付物
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    {/* Existing artifacts list */}
+                    <div className="space-y-2.5">
+                      <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                        已上传交付物列表
+                      </Heading>
+                      {detail.artifacts.length === 0 ? (
+                        <Text size="small" className="text-ui-fg-subtle">
+                          暂无交付物记录。
+                        </Text>
+                      ) : (
+                        detail.artifacts.map(art => (
+                          <div
+                            key={art.id}
+                            className="rounded-md border border-ui-border-base bg-ui-bg-base p-3.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge color="blue" size="2xsmall">
+                                  第 {art.stage} 阶 · {getStageLabel(art.stage)}
+                                </Badge>
+                                <Badge color="grey" size="2xsmall">
+                                  {getArtifactKindLabel(art.kind)}
+                                </Badge>
+                                <span className="font-semibold text-ui-fg-base">{art.title}</span>
+                              </div>
+                              {art.customer_confirmed_at ? (
+                                <StatusBadge color="green">
+                                  已确认 · {formatDateTime(art.customer_confirmed_at)}
+                                </StatusBadge>
+                              ) : (
+                                <StatusBadge color="orange">待确认</StatusBadge>
+                              )}
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {(art.media_urls?.length ? art.media_urls : [art.url]).map((u, idx) => (
+                                <a
+                                  key={`${art.id}-${idx}`}
+                                  href={u}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center rounded border border-ui-border-base bg-ui-bg-subtle px-2 py-1 font-mono text-[11px] text-ui-fg-interactive hover:underline"
+                                >
+                                  媒体附件 #{idx + 1}
+                                </a>
+                              ))}
+                            </div>
+
+                            {(art.notes || art.review_json) && (
+                              <div className="mt-2 space-y-1 text-ui-fg-subtle">
+                                {art.notes && <div>备注：{art.notes}</div>}
+                                {art.review_json && (
+                                  <div>
+                                    确认留痕：
+                                    {art.review_json.actor_type === 'staff_proxy'
+                                      ? `客服代确认（经办人 ${art.review_json.acted_by_staff_id ?? '—'}）`
+                                      : '客户自助确认'}
+                                    {art.review_json.crm_message_ref
+                                      ? ` · 渠道编号：${art.review_json.crm_message_ref}`
+                                      : ''}
+                                    {art.review_json.evidence_note
+                                      ? ` · 凭据：${art.review_json.evidence_note}`
+                                      : ''}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="mt-1.5 text-[11px] text-ui-fg-muted">
+                              上传人：{art.uploaded_by_staff_id} · {formatDateTime(art.created_at)}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </Tabs.Content>
+
+                  {/* Subtab C: Quote Revision */}
+                  <Tabs.Content value="quote" className="pt-4 space-y-4">
+                    <Alert variant="info">
+                      加价不会回退或锁死已开工阶段，差额自然顺延至下一未付阶段补齐；若降价导致累计实付超过新总额，系统将自动标记超付并通知财务复核。
+                    </Alert>
+
+                    {!isMutable ? (
+                      <Alert variant="warning">当前订单已闭环，不可再修订报价。</Alert>
+                    ) : (
+                      <form onSubmit={handleReviseQuote} className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              新商品总价（USD）*
+                            </Label>
+                            <Input
+                              type="text"
+                              inputMode="decimal"
+                              required
+                              className="tabular-nums"
+                              value={revProductTotal}
+                              onChange={e => setRevProductTotal(e.target.value)}
+                            />
+                            <Text size="xsmall" className="mt-1 text-ui-fg-muted">
+                              当前：{formatMoney(order.product_total_cents, order.currency_code)}
+                            </Text>
+                          </div>
+
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              新运费（USD）
+                            </Label>
+                            <Input
+                              type="text"
+                              inputMode="decimal"
+                              className="tabular-nums"
+                              value={revShippingFee}
+                              onChange={e => setRevShippingFee(e.target.value)}
+                            />
+                            <Text size="xsmall" className="mt-1 text-ui-fg-muted">
+                              当前：{formatMoney(order.shipping_fee_cents, order.currency_code)}
+                            </Text>
+                          </div>
+                        </div>
+
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            改价原因 *
+                          </Label>
+                          <Textarea
+                            rows={2}
+                            required
+                            placeholder="例：客户升级主石至 2.5ct D VVS1，戒托增重 1.8g"
+                            value={revReason}
+                            onChange={e => setRevReason(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
+                          <div>
+                            <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                              沟通留痕编号（可选）
+                            </Label>
+                            <Input
+                              placeholder="CRM 会话 / 邮件编号"
+                              value={revCrmRef}
+                              onChange={e => setRevCrmRef(e.target.value)}
+                            />
+                          </div>
+
+                          <label className="flex cursor-pointer items-center gap-2 pb-2 text-xs font-medium text-ui-fg-base">
+                            <Checkbox
+                              checked={revAgreed}
+                              onCheckedChange={c => setRevAgreed(c === true)}
+                            />
+                            客户已明确同意本次新报价
+                          </label>
+                        </div>
+
+                        <div className="flex justify-end">
+                          <Button type="submit" variant="primary" isLoading={submittingQuote}>
+                            提交报价修订
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+                  </Tabs.Content>
+
+                  {/* Subtab D: Cancellation & Refund Preview */}
+                  <Tabs.Content value="cancel" className="pt-4 space-y-4">
+                    <div className="rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4">
+                      <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                        服务端取消与退款参考测算
+                      </Heading>
+                      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-subtle">最高已开工阶段</div>
+                          <div className="mt-1 font-semibold text-ui-fg-base">
+                            {detail.cancellation_preview.highest_started_stage_no > 0
+                              ? `第 ${detail.cancellation_preview.highest_started_stage_no} 阶 · ${getStageLabel(detail.cancellation_preview.highest_started_stage_no)}`
+                              : '尚未开工'}
+                          </div>
+                        </div>
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-subtle">累计实付总额</div>
+                          <div className="mt-1 font-semibold tabular-nums text-ui-fg-base">
+                            {formatMoney(
+                              detail.cancellation_preview.total_paid_cents,
+                              order.currency_code
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-subtle">已消耗基准</div>
+                          <div className="mt-1 font-semibold tabular-nums text-amber-800">
+                            {formatMoney(
+                              detail.cancellation_preview.reference_consumed_cents,
+                              order.currency_code
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-subtle">建议可退参考额</div>
+                          <div className="mt-1 font-semibold tabular-nums text-emerald-700">
+                            {formatMoney(
+                              detail.cancellation_preview.reference_refundable_cents,
+                              order.currency_code
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {order.status === 'cancelled' ? (
+                      <Alert variant="warning">
+                        该订单已于 {formatDateTime(order.cancelled_at)} 取消。核准可退额：
+                        {formatMoney(
+                          detail.cancellation_preview.approved_refund_cents,
+                          order.currency_code
+                        )}
+                        {detail.cancellation_preview.reason
+                          ? `（原因：${detail.cancellation_preview.reason}）`
+                          : ''}
+                      </Alert>
+                    ) : !isMutable ? (
+                      <Alert variant="info">当前订单已完结，无法取消。</Alert>
+                    ) : (
+                      <form onSubmit={validateAndOpenCancelPrompt} className="space-y-4">
+                        {isReadyToShipStage &&
+                          (context.actor.can_finance || context.actor.can_admin ? (
+                            <Alert variant="warning">
+                              该订单已进入第 4 阶待发货，您具备财务/管理员权限，执行取消将写入待发货取消审批审计。
+                            </Alert>
+                          ) : (
+                            <Alert variant="error">
+                              该订单已进入第 4 阶待发货，发货前取消必须由财务或管理员审批操作。
+                            </Alert>
+                          ))}
+
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            取消原因 *
+                          </Label>
+                          <Textarea
+                            rows={2}
+                            required
+                            placeholder="详细说明客户取消原因与协商结论"
+                            value={cancelReason}
+                            onChange={e => setCancelReason(e.target.value)}
+                          />
+                        </div>
+
+                        {context.actor.can_finance && (
+                          <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3.5 space-y-3">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ui-fg-base">
+                              <Checkbox
+                                checked={cancelOverrideRefund}
+                                onCheckedChange={c => setCancelOverrideRefund(c === true)}
+                              />
+                              财务核准覆盖退款额（允许在 $0.00 至累计实付之间调整最终核准可退上限）
+                            </label>
+
+                            {cancelOverrideRefund && (
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                  <Label size="small" weight="plus" className="mb-1 block">
+                                    财务核准退款额（USD）*
+                                  </Label>
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    className="tabular-nums"
+                                    value={cancelApprovedRefund}
+                                    onChange={e => setCancelApprovedRefund(e.target.value)}
+                                  />
+                                </div>
+                                <div>
+                                  <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                                    审批单号（可选）
+                                  </Label>
+                                  <Input
+                                    placeholder="如 FIN-REF-2026-09"
+                                    value={cancelApprovalRef}
+                                    onChange={e => setCancelApprovalRef(e.target.value)}
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <Label size="small" weight="plus" className="mb-1 block">
+                                    财务核准覆盖理由 *
+                                  </Label>
+                                  <Input
+                                    placeholder="说明调整退款额的成本核算与协商依据"
+                                    value={cancelDecisionNote}
+                                    onChange={e => setCancelDecisionNote(e.target.value)}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex justify-end">
+                          <Button
+                            type="submit"
+                            variant="danger"
+                            disabled={
+                              isReadyToShipStage &&
+                              !(context.actor.can_finance || context.actor.can_admin)
+                            }
+                          >
+                            确认取消该定制单
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+                  </Tabs.Content>
+
+                  {/* Subtab E: Full Audit Timeline */}
+                  <Tabs.Content value="audit" className="pt-4 space-y-5">
+                    {/* Payment Tranches */}
+                    <section className="space-y-2">
+                      <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                        收款流水（{detail.payments.length}）
+                      </Heading>
+                      {detail.payments.length === 0 ? (
+                        <Text size="small" className="text-ui-fg-subtle">
+                          暂无实收流水。
+                        </Text>
+                      ) : (
+                        <div className="space-y-2">
+                          {detail.payments.map(tranche => (
+                            <div
+                              key={tranche.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-ui-border-base bg-ui-bg-base px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold tabular-nums text-emerald-700">
+                                    {formatMoney(tranche.amount_cents, tranche.currency_code)}
+                                  </span>
+                                  <Badge color="grey" size="2xsmall">
+                                    {getProviderLabel(tranche.provider)}
+                                  </Badge>
+                                  {tranche.payment_card_id && (
+                                    <Badge color="blue" size="2xsmall">
+                                      聚合卡片拆账
+                                    </Badge>
+                                  )}
+                                </div>
+                                <div className="text-ui-fg-subtle">
+                                  流水号：<span className="font-mono">{tranche.id}</span>
+                                  {tranche.provider_payment_id
+                                    ? ` · 外部单号：${tranche.provider_payment_id}`
+                                    : ''}
+                                  {tranche.metadata_json?.note
+                                    ? ` · 备注：${tranche.metadata_json.note}`
+                                    : ''}
+                                </div>
+                              </div>
+                              <div className="text-right text-[11px] text-ui-fg-muted">
+                                <div>{formatDateTime(tranche.paid_at)}</div>
+                                <div>
+                                  操作方：{tranche.actor_type === 'staff' ? '员工录款' : '客户支付'}（
+                                  {tranche.actor_id}）
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Quote Revisions */}
+                    <section className="space-y-2">
+                      <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                        报价修订历史（{detail.quote_revisions.length}）
+                      </Heading>
+                      {detail.quote_revisions.length === 0 ? (
+                        <Text size="small" className="text-ui-fg-subtle">
+                          暂无改价记录。
+                        </Text>
+                      ) : (
+                        <div className="space-y-2">
+                          {detail.quote_revisions.map(rev => (
+                            <div
+                              key={rev.id}
+                              className="rounded-md border border-ui-border-base bg-ui-bg-base px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <Badge color="blue" size="2xsmall">
+                                    第 {rev.revision_no} 次修订
+                                  </Badge>
+                                  <span
+                                    className={clx(
+                                      'font-semibold tabular-nums',
+                                      rev.delta_cents > 0
+                                        ? 'text-amber-800'
+                                        : rev.delta_cents < 0
+                                          ? 'text-emerald-700'
+                                          : 'text-ui-fg-base'
+                                    )}
+                                  >
+                                    总价变动 {formatSignedDeltaMoney(rev.delta_cents, order.currency_code)}
+                                  </span>
+                                  <Badge color={rev.customer_agreed ? 'green' : 'orange'} size="2xsmall">
+                                    {rev.customer_agreed ? '客户已同意' : '待客户确认'}
+                                  </Badge>
+                                </div>
+                                <span className="text-[11px] text-ui-fg-muted">
+                                  {formatDateTime(rev.created_at)} · 经办人 {rev.actor_staff_id}
+                                </span>
+                              </div>
+                              <div className="mt-1 tabular-nums text-ui-fg-subtle">
+                                商品价：{formatMoney(rev.prev_product_total_cents, order.currency_code)}{' '}
+                                → {formatMoney(rev.new_product_total_cents, order.currency_code)} · 运费：
+                                {formatMoney(rev.prev_shipping_fee_cents, order.currency_code)} →{' '}
+                                {formatMoney(rev.new_shipping_fee_cents, order.currency_code)}
+                              </div>
+                              <div className="mt-1 text-ui-fg-base">原因：{rev.reason}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Stage Overrides & Cancellation Audits */}
+                    <section className="space-y-2">
+                      <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                        特批放行与审批审计（{detail.stage_overrides.length}）
+                      </Heading>
+                      {detail.stage_overrides.length === 0 ? (
+                        <Text size="small" className="text-ui-fg-subtle">
+                          暂无特批或审批审计记录。
+                        </Text>
+                      ) : (
+                        <div className="space-y-2">
+                          {detail.stage_overrides.map(ovr => (
+                            <div
+                              key={ovr.id}
+                              className="rounded-md border border-ui-border-base bg-ui-bg-base px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge color="purple" size="2xsmall">
+                                    {getOverrideTypeLabel(ovr.override_type)}
+                                  </Badge>
+                                  {ovr.target_stage && (
+                                    <span className="font-medium text-ui-fg-base">
+                                      目标：第 {ovr.target_stage} 阶（{getStageLabel(ovr.target_stage)}）
+                                    </span>
+                                  )}
+                                  {ovr.approval_ref && (
+                                    <Badge color="grey" size="2xsmall">
+                                      审批单号：{ovr.approval_ref}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <span className="text-[11px] text-ui-fg-muted">
+                                  {formatDateTime(ovr.created_at)} · {ovr.actor_staff_id}（{ovr.actor_role}）
+                                </span>
+                              </div>
+                              <div className="mt-1 text-ui-fg-base">说明：{ovr.reason}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  </Tabs.Content>
+                </Tabs>
+              </div>
+            )}
+          </Drawer.Body>
+        </Drawer.Content>
+      </Drawer>
+
+      {/* Secondary Confirmation Prompt for Order Cancellation */}
+      <Prompt
+        open={cancelPromptOpen}
+        onOpenChange={open => {
+          if (!open && !submittingCancel) setCancelPromptOpen(false)
+        }}
+      >
+        <Prompt.Content>
+          <Prompt.Header>
+            <Prompt.Title>确认取消定制单</Prompt.Title>
+            <Prompt.Description>
+              即将不可逆取消定制单 <strong className="font-mono">{order?.order_no}</strong>
+              {order?.medusa_order_id ? `（并同步取消关联原生订单 ${order.medusa_order_id}）` : ''}。
+              {context.actor.can_finance && cancelOverrideRefund
+                ? `财务核准退款上限将设为 $${cancelApprovedRefund}。`
+                : `将按服务端参考可退额 ${formatMoney(detail?.cancellation_preview.reference_refundable_cents, order?.currency_code)} 核算。`}
+            </Prompt.Description>
+          </Prompt.Header>
+          <Prompt.Footer>
+            <Prompt.Cancel disabled={submittingCancel}>返回</Prompt.Cancel>
+            <Prompt.Action
+              disabled={submittingCancel}
+              onClick={e => {
+                e.preventDefault()
+                void handleConfirmCancelOrder()
+              }}
+            >
+              {submittingCancel ? '正在取消…' : '确认取消订单'}
+            </Prompt.Action>
+          </Prompt.Footer>
+        </Prompt.Content>
+      </Prompt>
+    </>
+  )
+}
