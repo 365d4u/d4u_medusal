@@ -18,45 +18,19 @@ import { enqueuePaidOrder, notificationKey } from '../src/lib/paid-notifications
 import { Migration20261209000000 } from '../src/modules/customization/migrations/Migration20261209000000'
 import { Migration20261209000001 } from '../src/modules/customization/migrations/Migration20261209000001'
 import { Migration20261209082011 } from '../src/modules/customization/migrations/Migration20261209082011'
-import snapshot from '../src/modules/customization/migrations/.snapshot-customization.json'
+import { Migration20261209093345 } from '../src/modules/customization/migrations/Migration20261209093345'
+import { verifyCustomizationCatalog } from './customization-catalog'
+import { verifyConcurrentCapture, verifyInterruptedRecovery } from '../tests/custom-recovery-cases'
 
-async function compareIndexes(sql: Client) {
-  await sql.query('BEGIN')
-  try {
-    await sql.query('SET LOCAL search_path TO pg_temp')
-    for (const table of snapshot.tables) {
-      await sql.query(`CREATE TEMP TABLE "${table.name}" (LIKE public."${table.name}")`)
-      for (const index of table.indexes) {
-        if ('expression' in index && index.expression) await sql.query(index.expression)
-        else {
-          assert.ok(index.primary)
-          await sql.query(`ALTER TABLE "${table.name}" ADD PRIMARY KEY ("${index.columnNames.join('","')}")`)
-        }
-      }
-    }
-    const indexes = async (temporary: boolean) => (await sql.query(`SELECT idx.relname, i.indisprimary, i.indisunique,
-      pg_get_expr(i.indpred, i.indrelid) AS predicate,
-      ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) k ORDER BY k) AS keys
-      FROM pg_index i JOIN pg_class tbl ON tbl.oid=i.indrelid JOIN pg_class idx ON idx.oid=i.indexrelid
-      WHERE tbl.relnamespace=${temporary ? 'pg_my_temp_schema()' : "'public'::regnamespace"} AND tbl.relname=ANY($1)
-      ORDER BY idx.relname`, [snapshot.tables.map(t => t.name)])).rows
-    const actual = await indexes(false)
-    assert.deepEqual(actual, await indexes(true))
-    console.log('Catalog indexes match the model snapshot, including predicates and indexed columns:', actual.length)
-  } finally {
-    await sql.query('ROLLBACK')
-  }
-}
-
-// Exercise all three public migration methods in an isolated schema. Transactional
+// Exercise all public migration methods in an isolated schema. Transactional
 // rollback removes the fixture without changing the application's migration history.
-async function roundTripMigrations(sql: Client) {
+async function roundTripMigrations(sql: Client, fixture: {orderId:string;refundId:string}) {
   await sql.query('BEGIN')
   try {
     const schema = 'roundtrip_' + randomUUID().replace(/-/g,'')
     await sql.query('CREATE SCHEMA ' + schema)
     await sql.query('SET LOCAL search_path TO ' + schema)
-    const migrations = [Migration20261209000000, Migration20261209000001, Migration20261209082011]
+    const migrations = [Migration20261209000000, Migration20261209000001, Migration20261209082011, Migration20261209093345]
     const run = async (direction: 'up' | 'down') => {
       for (const M of direction === 'up' ? migrations : [...migrations].reverse()) {
         // These migrations are pure DDL builders and never call an ORM driver.
@@ -66,7 +40,32 @@ async function roundTripMigrations(sql: Client) {
       }
       return Number((await sql.query('SELECT count(*) AS n FROM pg_tables WHERE schemaname=$1',[schema])).rows[0].n)
     }
-    assert.deepEqual([await run('up'),await run('down'),await run('up')],[10,0,10])
+    assert.equal(await run('up'),10)
+    const currentMigration = async (direction: 'up' | 'down') => {
+      const m = new Migration20261209093345(null!,null!)
+      await m[direction]()
+      for (const statement of m.getQueries()) await sql.query(String(statement))
+    }
+    await currentMigration('down')
+    const oldIndex = (await sql.query("SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='idx_custom_refund_external_id'",[schema])).rows[0]
+    assert.match(oldIndex.indexdef,/\(provider_refund_id\) WHERE/)
+    assert.equal((await sql.query("SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND column_name='captured_at'",[schema])).rowCount,0)
+    // Rehydrate real fixture receipts through the previous schema, which omits all v4 fields.
+    for (const [table, selector, id] of [
+      ['d4u_custom_order','id',fixture.orderId], ['d4u_custom_payment_intent','custom_order_id',fixture.orderId],
+      ['d4u_custom_refund','id',fixture.refundId],
+    ]) {
+      await sql.query(`INSERT INTO ${table} SELECT (jsonb_populate_record(NULL::${table},to_jsonb(r))).*
+        FROM public.${table} r WHERE ${selector}=$1`,[id])
+    }
+    await sql.query(`UPDATE d4u_custom_payment_intent SET status='captured_pending_allocation', failure_code='ALLOCATION_RETRY',
+      expires_at=now()-interval '1 hour', updated_at=now() WHERE status='settled'`)
+    await currentMigration('up')
+    assert.deepEqual((await sql.query('SELECT provider_family,status FROM d4u_custom_refund')).rows,[{provider_family:'paypal',status:'succeeded'}])
+    assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_intent WHERE captured_at IS NOT NULL')).rowCount,1)
+    assert.equal((await sql.query("SELECT id FROM d4u_custom_payment_intent WHERE status='captured_pending_allocation' AND captured_at IS NULL")).rowCount,1)
+    assert.deepEqual([await run('down'),await run('up')],[0,10])
+    console.log('V4 rollback restored the v3 refund index; upgrade backfilled the refund family and known capture timestamp, retaining the ambiguous retry for PSP time lookup.')
     console.log('All customization migrations up / down / up: 10 / 0 / 10 tables.')
   } finally { await sql.query('ROLLBACK') }
 }
@@ -97,7 +96,9 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
   const duplicates = await Promise.all([session('race'), session('race')])
   assert.equal(duplicates[0].id,duplicates[1].id)
   assert.equal(protocol.orders.size,2)
-  // Two approvals compete for the same card while one of them is retried concurrently.
+  // Both external captures already succeeded before their confirmations compete for the same card.
+  protocol.paypalNotice(first.session!.order_id)
+  protocol.paypalNotice(duplicates[0].session!.order_id)
   const race = await Promise.allSettled([capture(first.id),capture(first.id),capture(duplicates[0].id)])
   const intents = await Promise.all([getIntent(sql,first.id),getIntent(sql,duplicates[0].id)])
   assert.deepEqual(intents.map(i=>i.status).sort(),['settled','unallocated_needs_refund'])
@@ -117,6 +118,14 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
     process.env.PAID_NOTIFICATIONS_START_AT = '2020-01-01T00:00:00Z'
     await enqueuePaidOrder(container,native)
     assert.equal(await contentRecord(notificationKey('test',native,'queue')),undefined)
+    // Give each snapshot a fully captured native collection, including the ordinary-order control.
+    for (const metadata of [{d4u_ledger_authority:'customization_module'},{order_kind:'custom_bespoke'},{}]) {
+      const id = randomUUID(), now = new Date().toISOString()
+      const snapshot = {id, display_id:1, total:10, currency_code:'usd', created_at:now, metadata,
+        payment_collections:[{captured_amount:10,payments:[{captured_at:now,provider_id:'pp_paypal_paypal',data:{capture_id:'control'}}]}]}
+      await enqueuePaidOrder({resolve:()=>({graph:async()=>({data:[snapshot]})})},id)
+      assert.equal(Boolean(await contentRecord(notificationKey('test',id,'queue'))),Object.keys(metadata).length === 0)
+    }
   } finally {
     if (oldEnabled === undefined) delete process.env.PAID_NOTIFICATIONS_ENABLED
     else process.env.PAID_NOTIFICATIONS_ENABLED = oldEnabled
@@ -167,13 +176,16 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
     await sql.query(view)
     const isolated: CustomizationRuntime = { ...rt, transaction: fn => rt.transaction(async tx => {
       await tx.query('SET LOCAL search_path TO ' + schema + ',public')
+      await tx.query("SET LOCAL lock_timeout TO '2s'")
       return fn(tx)
     }) }
     const pending = Number((await sql.query(`SELECT count(*) AS n FROM ${schema}.d4u_custom_outbox_event WHERE status='pending' AND deleted_at IS NULL`)).rows[0].n)
-    // Hold the oldest candidate on an independent connection; a dispatcher must skip it immediately.
+    // Hold an abandoned lease on an independent connection. Both reclamation and delivery must skip it.
+    const oldest = (await sql.query(`SELECT id,event_key FROM ${schema}.d4u_custom_outbox_event WHERE status='pending' ORDER BY created_at,id LIMIT 1`)).rows[0]
+    await sql.query(`UPDATE ${schema}.d4u_custom_outbox_event SET status='processing',locked_at=now()-interval '3 minutes',lock_token='abandoned' WHERE id=$1`,[oldest.id])
     await sql.query('BEGIN')
     try {
-      const oldest = (await sql.query(`SELECT event_key FROM ${schema}.d4u_custom_outbox_event WHERE status='pending' ORDER BY created_at,id LIMIT 1 FOR UPDATE`)).rows[0]
+      await sql.query(`SELECT id FROM ${schema}.d4u_custom_outbox_event WHERE id=$1 FOR UPDATE`,[oldest.id])
       assert.equal(await dispatchPendingCustomOutboxEvents(isolated,options),Math.min(pending-1,5))
       assert.ok(!seen.has(oldest.event_key))
     } finally { await sql.query('ROLLBACK') }
@@ -183,7 +195,7 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
     }
     assert.equal(seen.size,pending)
     assert.equal((await sql.query(`SELECT id FROM ${schema}.d4u_custom_outbox_event WHERE status<>'delivered' AND deleted_at IS NULL`)).rowCount,0)
-    console.log('SKIP LOCKED skipped a held row; 3 concurrent dispatchers delivered',seen.size,'distinct HMAC-verified events, zero duplicates.')
+    console.log('SKIP LOCKED skipped a locked stale lease; 3 concurrent dispatchers delivered',seen.size,'distinct HMAC-verified events, zero duplicates.')
   } finally {
     await sql.query('DROP VIEW IF EXISTS ' + schema + '.d4u_custom_outbox_event')
     await sql.query('DROP SCHEMA ' + schema)
@@ -195,8 +207,7 @@ export default async function verifyCustomization({ container }: ExecArgs) {
   const sql = new Client({ connectionString: process.env.DATABASE_URL })
   await sql.connect()
   try {
-    await roundTripMigrations(sql)
-    await compareIndexes(sql)
+    await verifyCustomizationCatalog(sql)
     const email = `phase2a-${randomUUID()}@example.test`
     const actor: Actor = { type: 'staff', id: 'phase2a-finance', role: 'finance', is_superadmin: false }
     const draft = (sku?: string) => createCustomDraft(rt, { actor, body: { customer_email: email, product_total_cents: 150000, ...(sku && { sku }) } })
@@ -313,6 +324,11 @@ export default async function verifyCustomization({ container }: ExecArgs) {
     assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [physical.id])).rowCount, 0)
     console.log('Delisted, non-shipping, deleted and delisted-during-verification anchors each returned HTTP 422; 0 tranches recorded.')
     await verifyGatewayLocksAndDelivery(rt, sql, container, actor, email)
+    const receipts = await verifyConcurrentCapture(rt, draft)
+    await roundTripMigrations(sql,receipts)
+    console.log('Concurrent confirmation sent 1 Capture POST; additional debit recorded and refunded once.')
+    await verifyInterruptedRecovery(rt, draft)
+    console.log('Recovered lost PayPal session and unrecorded capture, reconciled Ocean without a session, expired unpaid orders and accepted a late debit.')
   } finally {
     await sql.end()
   }

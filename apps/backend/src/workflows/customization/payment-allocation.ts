@@ -53,7 +53,7 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   const before = evaluateOrderProgress(state)
   if (p.amount_cents > before.remaining_balance_cents) conflict('Payment exceeds current balance')
   const captured = o.paid_total_cents + p.amount_cents
-  const after = { ...state, tranches: [{ amount_cents: captured, status: 'captured' as const }] }
+  const after = { ...state, tranches: [{ amount_cents: p.amount_cents, status: 'captured' as const }] }
   let evaluation = evaluateOrderProgress(after)
   while (evaluation.can_auto_unlock_next_stage && evaluation.next_stage_no) {
     after.current_unlocked_stage = evaluation.next_stage_no

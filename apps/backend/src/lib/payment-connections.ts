@@ -17,8 +17,7 @@ export function environmentConnections(env: NodeJS.ProcessEnv = process.env): Co
     revision: 0,
     paypal: { enabled: env.PAYPAL_ENABLED === 'true', environment: env.PAYPAL_ENVIRONMENT === 'production' ? 'production' : 'sandbox', app_name: env.PAYPAL_APP_NAME || '', client_id: env.PAYPAL_CLIENT_ID || '', client_secret: env.PAYPAL_CLIENT_SECRET || '', webhook_id: env.PAYPAL_WEBHOOK_ID || '' },
     ocean: { enabled: env.OCEAN_ENABLED === 'true', environment: env.OCEAN_ENVIRONMENT === 'production' ? 'production' : 'sandbox', account: env.OCEAN_ACCOUNT || '', terminal: env.OCEAN_TERMINAL || '', secure_code: env.OCEAN_SECURE_CODE || '', public_key: env.OCEAN_PUBLIC_KEY || '' },
-    // Snapshot the legacy fallback once; subsequent Apple Pay edits are independent.
-    applepay: { enabled: env.OCEAN_ENABLED === 'true' && env.APPLEPAY_ENABLED === 'true', terminal: env.OCEAN_APPLEPAY_TERMINAL || env.OCEAN_TERMINAL || '', secure_code: env.OCEAN_APPLEPAY_SECURE_CODE || env.OCEAN_SECURE_CODE || '' },
+    applepay: { enabled: env.OCEAN_ENABLED === 'true' && env.APPLEPAY_ENABLED === 'true', terminal: env.OCEAN_APPLEPAY_TERMINAL || '', secure_code: env.OCEAN_APPLEPAY_SECURE_CODE || '' },
   }
 }
 function encryptionKey(secret = process.env.COOKIE_SECRET) {

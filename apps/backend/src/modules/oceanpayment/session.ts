@@ -1,12 +1,18 @@
 import { isIP } from 'node:net'
 import { signRequest } from './protocol'
 
+const clean = (value: unknown) => String(value || '').replace(/["'<>]/g, '').trim()
+
+export function validOceanBilling(address: Record<string, unknown>, email: unknown, ip: unknown) {
+  return Boolean(isIP(String(ip || '').replace(/^::ffff:/, '')) && clean(email) &&
+    ['first_name','last_name','address_1','phone','country_code'].every(key => clean(address[key])))
+}
+
 export function oceanSessionFields(credentials: { account: string; terminal: string; code: string }, input: {
   id: string; method: string; amount: string; currency_code: string; email: unknown; ip: unknown; address: Record<string, any>
   storefront: string; backUrl: string; noticeUrl: string; publicKey?: string
 }) {
   const { id, address } = input
-  const clean = (value: unknown) => String(value || "").replace(/["'<>]/g, "").trim()
   const email = clean(input.email)
   const ip = String(input.ip || "").replace(/^::ffff:/, "")
   if (!isIP(ip)) throw new Error("A valid billing IP address is required")

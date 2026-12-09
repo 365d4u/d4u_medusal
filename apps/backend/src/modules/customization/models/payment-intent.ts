@@ -33,6 +33,9 @@ export default model.define('d4u_custom_payment_intent', {
   failure_reason: model.text().nullable(),
   settlement_receipt_json: model.json().nullable(),
   expires_at: model.dateTime(),
+  captured_at: model.dateTime().nullable(),
+  capture_lease_until: model.dateTime().nullable(),
+  source_intent_no: model.text().nullable(),
   settled_at: model.dateTime().nullable(),
   version: model.number().default(1),
 }).checks([

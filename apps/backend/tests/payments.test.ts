@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import { decimal, sha256, seal } from "../src/modules/payment-shared/security"
 import { RESPONSE_FIELDS, signRequest, verifyNotification } from "../src/modules/oceanpayment/protocol"
 import OceanPaymentProvider, { OceanApplePayProvider } from "../src/modules/oceanpayment/service"
+import { protocolFixture } from './custom-gateway-fixture'
+import { PayPalClient } from '../src/modules/paypal/client'
 import PayPalProvider from "../src/modules/paypal/service"
 
 import {database} from '../src/modules/payment-shared/security'
@@ -54,4 +56,18 @@ test('Apple Pay uses its method and terminal, server amount and same-origin retu
  assert.equal(fields.backUrl,'https://store.example.invalid/payit/200000/mo_abcdefg');assert.equal(fields.key,undefined)
  assert.equal(fields.signValue,signRequest(fields,'apple-test-secret'));assert.equal(result.data!.method,'ApplePay')
  await assert.rejects(()=>provider.authorizePayment({data:{verified:true,payment_status:'1'}}),/binding/)
+})
+
+test('PayPal default OAuth and API deadlines stay at 20s and 30s, while custom checkout explicitly uses 8s for both',async t=>{
+  const timeouts:number[] = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal,'timeout',(ms:number)=>{ timeouts.push(ms); return timeout(ms) })
+  const stub:typeof fetch = async url => Response.json(String(url).endsWith('/token') ? {access_token:'fixture',expires_in:1800} : {})
+  await new PayPalClient(stub).request({client_id:'fixture',client_secret:secret,environment:'sandbox'},'/v2/checkout/orders/example')
+  assert.deepEqual(timeouts,[20_000,30_000])
+  timeouts.length = 0
+  const protocol = protocolFixture()
+  await protocol.gateway.createSession({payment_config_version:1,payment_provider:'paypal_ppcp',amount_cents:100,
+    intent_no:'fixture',currency_code:'usd',return_path:'/return'} as any, {})
+  assert.deepEqual(timeouts,[8_000,8_000])
 })

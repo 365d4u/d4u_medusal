@@ -7,11 +7,10 @@ import type { Row } from '../src/modules/customization/store'
 export const billing = { first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', phone: '123456', country_code: 'US' }
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 const json = (value: unknown) => Response.json(value)
-const xml = (data: Row, nested = false) => {
-  const tags = Object.entries(data).map(([k,v]) => '<' + k + '>' + v + '</' + k + '>').join('')
-  return new Response('<response>' + (nested ? '<paymentInfo>' + tags + '</paymentInfo>' : tags) + '</response>')
-}
-export function protocolFixture(probe = async () => {}, startingRevision = 1) {
+const tags = (data: Row) => Object.entries(data).map(([key,value]) => '<' + key + '>' + value + '</' + key + '>').join('')
+const xml = (data: Row | Row[]) => new Response('<response>' + (Array.isArray(data)
+  ? data.map(row => '<paymentInfo>' + tags(row) + '</paymentInfo>').join('') : tags(data)) + '</response>')
+export function protocolFixture(probe: (path: string) => Promise<void> = async () => {}, startingRevision = 1) {
   let revision = startingRevision
   const encryption = 'fixture-only-encryption'
   const config = (rev: number) => ({ ...environmentConnections({}), revision: rev,
@@ -21,19 +20,23 @@ export function protocolFixture(probe = async () => {}, startingRevision = 1) {
     applepay: { enabled: true, terminal: 'apple-' + rev, secure_code: 'a-' + rev } })
   const versions = [0,1,2].map(v => encryptConnections(config(v), encryption))
   const orders = new Map<string, Row>(), refunds = new Map<string, Row>()
-  const oceanOrders = new Map<string, Row>()
+  const oceanOrders = new Map<string, Row | Row[]>()
   const operations: string[] = []
-  const calls = { failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, forgedQuery: false }
+  const calls = { failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, refundHttpStatus: 0, oceanRefundCode: '02', forgedQuery: false }
   const signed = (fields: Row, keys: string[], secret: string) => sha(keys.map(k => fields[k] ?? '').join('') + secret)
-  const capture = (order: Row) => {
+  const capture = (order: Row, id = 'CAP-' + order.id) => {
     const unit = order.purchase_units[0]
     order.status = 'COMPLETED'
-    unit.payments = { captures: [{ id: 'CAP-' + order.id, status: 'COMPLETED', amount: { ...unit.amount } }] }
-    return unit.payments.captures[0]
+    unit.payments ??= { captures: [] }
+    const saved = unit.payments.captures.find(c => c.id === id)
+    if (saved) return saved
+    const receipt = { id, status: 'COMPLETED', amount: { ...unit.amount }, create_time: new Date().toISOString() }
+    unit.payments.captures.push(receipt)
+    return receipt
   }
-  const paypalNotice = (orderId: string) => {
+  const paypalNotice = (orderId: string, captureId?: string) => {
     const order = orders.get(orderId)!
-    const body = { event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { ...capture(order), custom_id: order.purchase_units[0].custom_id } }
+    const body = { event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { ...capture(order, captureId), supplementary_data: { related_ids: { order_id: order.id } }, custom_id: order.purchase_units[0].custom_id } }
     return { body, headers: { 'paypal-auth-algo':'SHA256withRSA','paypal-cert-url':'https://api-m.sandbox.paypal.com/test-cert',
       'paypal-transmission-id':'fixture-message','paypal-transmission-time':'2026-12-09T00:00:00Z','paypal-transmission-sig': createHmac('sha256', 'fixture-callback').update(JSON.stringify(body)).digest('hex') } }
   }
@@ -46,25 +49,25 @@ export function protocolFixture(probe = async () => {}, startingRevision = 1) {
     return { body, headers: {} }
   }
   const transport: typeof fetch = async (url, init) => {
-    await probe()
     assert.ok(init?.signal, 'Every remote operation requires a deadline')
     const path = new URL(String(url)).pathname
     operations.push(path)
+    await probe(path)
     const headers = new Headers(init?.headers)
     if (String(url).startsWith('https://test-query.oceanpayment.com/')) {
       const f = Object.fromEntries(new URLSearchParams(String(init?.body)))
       const code = (f.terminal.startsWith('apple-') ? 'a-' : 'c-') + f.terminal.split('-')[1]
       if (path.endsWith('check/normal')) {
         assert.equal(f.signValue, signed(f, ['account','terminal','order_number'], code))
-        const order = oceanOrders.get(f.order_number)!
-        assert.equal(f.terminal, order.terminal)
+        const found = oceanOrders.get(f.order_number)
+        const rows = found ? (Array.isArray(found) ? found : [found]) : []
         const keys = ['account','terminal','order_number','order_currency','order_amount','order_sourceUrl','payment_id','payment_results','payment_dateTime','auth_status']
-        return xml({ ...order, signValue: calls.forgedQuery ? 'unsigned' : signed(order, keys, code).toUpperCase() }, true)
+        return xml(rows.map(row => ({ ...row, signValue: row.querySignature ?? (calls.forgedQuery ? 'unsigned' : signed(row, keys, code).toUpperCase()) })))
       }
       if (path.endsWith('applyRefund')) {
         assert.equal(f.signValue, signed(f, ['account','terminal','payment_id','refund_number','refund_type','refund_amount','refund_description'], code))
         const r = { account: f.account, terminal: f.terminal, payment_id: f.payment_id, refund_id: 'OR-' + f.refund_number,
-          refund_number: f.refund_number, refund_results: '02', refund_description: 'Accepted' }
+          refund_number: f.refund_number, refund_results: calls.oceanRefundCode, refund_description: 'Accepted' }
         refunds.set(r.refund_number, r)
         return xml({ ...r, signValue: signed(r, ['account','terminal','payment_id','refund_id','refund_number','refund_results','refund_description'], code) })
       }
@@ -106,7 +109,10 @@ export function protocolFixture(probe = async () => {}, startingRevision = 1) {
     }
     if (path.endsWith('/refund')) {
       const id = 'PR-' + headers.get('PayPal-Request-Id')
-      const found = refunds.get(id) ?? { id, status: calls.rejectRefund ? 'FAILED' : calls.pendingRefund ? 'PENDING' : 'COMPLETED', ...data }
+      assert.ok(data.custom_id)
+      if (calls.refundHttpStatus) return Response.json({ name: 'UNPROCESSABLE_ENTITY',
+        details: [{ issue: 'REFUND_TIME_LIMIT_EXCEEDED', description: 'private merchant note' }] }, { status: calls.refundHttpStatus })
+      const found = refunds.get(id) ?? { id, links: [{ rel: 'up', href: new URL(path.slice(0, -7), String(url)).href }], status: calls.rejectRefund ? 'FAILED' : calls.pendingRefund ? 'PENDING' : 'COMPLETED', ...data }
       refunds.set(id, found)
       if (calls.loseRefundResponse) { calls.loseRefundResponse = false; throw new Error('lost refund response') }
       return json(found)

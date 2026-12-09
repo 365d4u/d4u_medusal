@@ -38,6 +38,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   const cutoff=Date.parse(process.env.PAID_NOTIFICATIONS_START_AT||'')
   if(!Number.isFinite(cutoff))throw new Error('A notification start time is required; historical orders are not backfilled')
   const order=await invoiceOrder(scope,{order_id:orderId})
+  if (order.metadata?.d4u_ledger_authority === 'customization_module' || order.metadata?.order_kind === 'custom_bespoke') return
   const collections=order.payment_collections||[]
   if(Number(order.total)<=0||collections.reduce((n:number,c:any)=>n+Number(c.captured_amount||0),0)<Number(order.total))return
   const payments=collections.flatMap((c:any)=>c.payments||[]).filter((p:any)=>p.captured_at&&Date.parse(p.captured_at)>=cutoff).sort((a:any,b:any)=>Date.parse(a.captured_at)-Date.parse(b.captured_at))

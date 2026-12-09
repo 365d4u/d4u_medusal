@@ -85,6 +85,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
     if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/payment-cards'||
       /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
+      /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
       /^\/admin\/custom-orders\/outbox\/[^/]+\/retry$/.test(clean)||
       /^\/admin\/custom-orders\/payment-cards\/[^/]+\/cancel$/.test(clean)||
       /^\/admin\/custom-orders\/[^/]+\/(quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true

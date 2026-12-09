@@ -1,8 +1,20 @@
 type Credentials = { client_id: string; client_secret: string; environment: string; config_revision?: string }
 
+const refundDeclines = new Set(['REFUND_TIME_LIMIT_EXCEEDED', 'CAPTURE_FULLY_REFUNDED', 'TRANSACTION_REFUSED',
+  'REFUND_AMOUNT_EXCEEDED', 'REFUND_NOT_ALLOWED', 'REFUND_FAILED_INSUFFICIENT_FUNDS'])
+
+export class PayPalRequestError extends Error {
+  constructor(readonly status: number) { super('PayPal request failed (' + status + ')') }
+}
+
+export class PayPalRefundDeclined extends Error {
+  constructor(readonly issue: string) { super(issue) }
+}
+
 export class PayPalClient {
   private tokens = new Map<string, { value: string; expires: number }>()
-  constructor(private transport: typeof fetch = (url, init) => fetch(url, init), private timeout = 8000) {}
+  constructor(private transport: typeof fetch = (url, init) => fetch(url, init), private oauthTimeoutMs = 20_000,
+    private requestTimeoutMs = 30_000) {}
 
   async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string) {
     const base = options.environment === 'production' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'
@@ -11,7 +23,7 @@ export class PayPalClient {
     if (!token || token.expires <= Date.now()) {
       const response = await this.transport(base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
-          'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: AbortSignal.timeout(this.timeout) })
+          'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: AbortSignal.timeout(this.oauthTimeoutMs) })
       if (!response.ok) throw new Error('PayPal authentication failed')
       const result = await response.json()
       if (typeof result.access_token !== 'string' || !result.access_token) throw new Error('PayPal authentication failed')
@@ -22,8 +34,16 @@ export class PayPalClient {
     const response = await this.transport(base + route, { method, redirect: 'error', headers: {
       Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json', Prefer: 'return=representation',
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.timeout) })
-    if (!response.ok) throw new Error('PayPal request failed (' + response.status + ')')
+      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.requestTimeoutMs) })
+    if (!response.ok) {
+      if (response.status >= 400 && response.status < 500 && method === 'POST' && route.endsWith('/refund')) {
+        const error = await response.json().catch(() => null)
+        const issues = Array.isArray(error?.details) ? error.details.map(d => d?.issue) : []
+        const decline = [error?.name, ...issues].find(issue => refundDeclines.has(issue))
+        if (decline) throw new PayPalRefundDeclined(decline)
+      }
+      throw new PayPalRequestError(response.status)
+    }
     return response.status === 204 ? {} : response.json()
   }
 }

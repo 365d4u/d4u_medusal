@@ -10,6 +10,11 @@ export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'
     aggregate_type, aggregate_id, event_type, idempotency_key: key, payload }
 }
 
+function outboundBody(event: unknown) {
+  return JSON.stringify(event, (_key, value) => typeof value === 'string'
+    ? value.replace(/(\/payment-cards\/)[^/?#\s]+/gi, '$1[REDACTED]') : value)
+}
+
 export const customOutbox: CustomDomainEventSink = {
   async append(db, events) {
     for (const e of events) {
@@ -18,7 +23,7 @@ export const customOutbox: CustomDomainEventSink = {
         (id,event_key,aggregate_type,aggregate_id,event_type,payload_json,next_retry_at)
         VALUES ($1,$2,$3,$4,$5,$6,now()) ON CONFLICT (event_key) WHERE ${allPaymentRows} DO NOTHING`,
         [e.event_id, e.idempotency_key, orderEvent ? 'custom_order' : e.aggregate_type,
-          orderEvent ? e.custom_order_id : e.aggregate_id, e.event_type, JSON.stringify(e)])
+          orderEvent ? e.custom_order_id : e.aggregate_id, e.event_type, outboundBody(e)])
     }
   },
 }
@@ -28,16 +33,21 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
   const url = options.url ?? process.env.CUSTOM_ORDER_WEBHOOK_URL
   const secret = options.secret ?? process.env.CUSTOM_ORDER_WEBHOOK_SECRET
   if (!url || !secret) return 0
+  if (!options.transport && (!URL.canParse(url) || new URL(url).protocol !== 'https:'))
+    throw new Error('Custom order webhook requires an HTTPS URL')
   const limit = options.limit ?? 20
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')
   const token = randomUUID()
   const events = await rt.transaction(async tx => {
     // Recover abandoned batches. Each outbound request has an 8-second deadline
     // and starts immediately after the claim commits. Fence late completions.
-    await tx.query(`UPDATE d4u_custom_outbox_event SET
+    await tx.query(`WITH stale AS (
+      SELECT id FROM d4u_custom_outbox_event WHERE status='processing' AND locked_at < now()-interval '2 minutes'
+        AND deleted_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED
+    ) UPDATE d4u_custom_outbox_event e SET
       status=CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
       last_error='DELIVERY_UNCONFIRMED',locked_at=NULL,lock_token=NULL,updated_at=now()
-      WHERE status='processing' AND locked_at < now()-interval '2 minutes' AND deleted_at IS NULL`)
+      FROM stale WHERE e.id=stale.id`)
     const result = await tx.query(`WITH batch AS (
       SELECT id FROM d4u_custom_outbox_event WHERE status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
       ORDER BY created_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
@@ -46,7 +56,7 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
     return result.rows
   })
   await Promise.all(events.map(async event => {
-    const body = JSON.stringify(event.payload_json)
+    const body = outboundBody(event.payload_json)
     const timestamp = String(Math.floor(Date.now() / 1000))
     const signature = createHmac('sha256', secret).update(timestamp + '.' + event.event_key + '.' + body).digest('hex')
     let error: string | null = null

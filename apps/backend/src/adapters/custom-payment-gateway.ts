@@ -1,8 +1,8 @@
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
-import { PayPalClient, webhookVerification } from '../modules/paypal/client'
+import { PayPalClient, PayPalRefundDeclined, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
 import { oceanSessionFields } from '../modules/oceanpayment/session'
-import { verifyNotification } from '../modules/oceanpayment/protocol'
+import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
 import { oceanOrderRequest } from '../modules/oceanpayment/order-api'
 import { decimal, sha256, sameOriginReturnPath } from '../modules/payment-shared/security'
 import { CustomizationError, type Row } from '../modules/customization/store'
@@ -11,7 +11,7 @@ import { formatCentsToMajorString, type InstallmentMetadata, type PaymentMode } 
 export const customProviders = ['paypal_ppcp','paypal_pay_in_4','ocean_card','ocean_applepay'] as const
 export type CustomProvider = typeof customProviders[number]
 export type VerifiedCapture = { provider_payment_id: string; captured_amount_cents: number; currency_code: string;
-  payment_method: string; installment_metadata?: InstallmentMetadata }
+  payment_method: string; captured_at?: string; installment_metadata?: InstallmentMetadata }
 export type GatewaySession = { id: string; merchant_id?: string; checkout: Row }
 export interface PaymentIntent extends Row {
   id: string; intent_no: string; target_type: 'custom_order' | 'payment_card'
@@ -20,6 +20,7 @@ export interface PaymentIntent extends Row {
   payment_method: string; payment_config_version: number; return_path: string; idempotency_key: string
   provider_session_id: string | null; provider_payment_id: string | null; gateway_session_json: GatewaySession | null
   selected_order_ids_json: string[]; amount_overrides_json: Record<string, number>; order_versions_json: Record<string, number>
+  captured_at: string | Date | null; capture_lease_until: string | Date | null; source_intent_no: string | null
   verified_capture_json: VerifiedCapture | null; request_fingerprint: string
   status: 'created' | 'pending_gateway' | 'captured_pending_allocation' | 'settled' | 'unallocated_needs_refund' | 'failed' | 'cancelled' | 'expired'
 }
@@ -28,12 +29,14 @@ export interface RefundRequest {
   // A retry may follow a lost acknowledgement. Query Ocean by merchant refund number first.
   retry: boolean; created_at: string | Date
 }
-export type GatewayRefund = { id: string | null; status: 'pending' | 'succeeded' | 'failed' }
+export type GatewayRefund = { id: string | null; failure_reason?: string; status: 'pending' | 'succeeded' | 'failed' }
 export type GatewayNotification = { body: Row; headers: Row }
 export interface CustomPaymentGatewayAdapter {
   lockConfig(provider: CustomProvider): Promise<{ version: number; environmentSnapshot?: ReturnType<typeof encryptConnections> }>
+  validateConfig(i: PaymentIntent): Promise<void>
   createSession(i: PaymentIntent, billing: Row, ip?: string): Promise<GatewaySession>
-  capture(i: PaymentIntent, notification?: GatewayNotification): Promise<VerifiedCapture>
+  // Without authorizeCapture this operation can only observe the PSP.
+  capture(i: PaymentIntent, options?: { notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }): Promise<VerifiedCapture | null>
   refund(i: PaymentIntent, request: RefundRequest): Promise<GatewayRefund>
 }
 type Options = { transport?: typeof fetch; timeout?: number; connections?: (revision?: number) => Promise<Connections>
@@ -41,7 +44,8 @@ type Options = { transport?: typeof fetch; timeout?: number; connections?: (revi
 function invalid(): never { throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway verification failed') }
 function pending(): never { throw new CustomizationError(409, 'PAYMENT_PENDING', 'Awaiting gateway confirmation') }
 function amountMatches(amount: unknown, currency: unknown, cents: number, code: string) {
-  return typeof currency === 'string' && currency.toUpperCase() === code.toUpperCase() && decimal(amount) === formatCentsToMajorString(cents)
+  try { return typeof currency === 'string' && currency.toUpperCase() === code.toUpperCase() && decimal(amount) === formatCentsToMajorString(cents) }
+  catch { return false }
 }
 function externalId(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 160) invalid()
@@ -51,37 +55,55 @@ function externalId(value: unknown): string {
 export function createCustomPaymentGateway(options: Options = {}): CustomPaymentGatewayAdapter {
   const transport = options.transport ?? fetch
   const timeout = options.timeout ?? 8000
-  const client = new PayPalClient(transport, timeout)
+  const client = new PayPalClient(transport, timeout, timeout)
   const connections = options.connections ?? (revision => paymentConnections(process.env.DATABASE_URL!, revision))
   const enable = options.assertEnabled ?? (id => assertMethodEnabled(id, process.env.DATABASE_URL!))
   const isPaypal = (p: CustomProvider) => p.startsWith('paypal_')
-  const oceanCredentials = (c: Connections, p: CustomProvider) => ({ account: c.ocean.account,
-    terminal: p === 'ocean_applepay' ? c.applepay.terminal : c.ocean.terminal,
-    code: p === 'ocean_applepay' ? c.applepay.secure_code : c.ocean.secure_code })
+  const oceanCredentials = (c: Connections, p: CustomProvider) => {
+    const terminal = p === 'ocean_applepay' ? c.applepay : c.ocean
+    const credentials = { account: c.ocean?.account, terminal: terminal?.terminal, code: terminal?.secure_code }
+    if (!hasOceanCredentials(credentials.account, credentials.terminal, credentials.code))
+      throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Oceanpayment terminal credentials are incomplete')
+    return credentials
+  }
   const method = (p: CustomProvider) => p === 'ocean_applepay' ? 'ApplePay' : 'Credit Card'
-  const pinnedConnections = (i: PaymentIntent) => i.environment_config_json
-    ? decryptConnections(i.environment_config_json) : connections(i.payment_config_version)
-  async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification): Promise<VerifiedCapture> {
+  const pinnedConnections = async (i: PaymentIntent) => {
+    let config: Connections
+    try {
+      config = i.payment_config_version === 0 ? decryptConnections(i.environment_config_json) : await connections(i.payment_config_version)
+    } catch { throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Original payment configuration is unavailable') }
+    if (!isPaypal(i.payment_provider)) oceanCredentials(config, i.payment_provider)
+    return config
+  }
+  async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification, authorizeCapture?: () => Promise<void>) {
     const options = { ...c.paypal, config_revision: String(c.revision) }
-    const route = '/v2/checkout/orders/' + encodeURIComponent(externalId(i.provider_session_id))
     if (notification) {
       const { headers, body } = notification
       const required = ['paypal-auth-algo','paypal-cert-url','paypal-transmission-id','paypal-transmission-sig','paypal-transmission-time']
       if (!required.every(k => typeof headers[k] === 'string' && headers[k].length)) invalid()
-      const v = await client.request(options, '/v1/notifications/verify-webhook-signature', 'POST', webhookVerification(c.paypal.webhook_id, headers, body))
+      let v: Row
+      try {
+        v = await client.request(options, '/v1/notifications/verify-webhook-signature', 'POST', webhookVerification(c.paypal.webhook_id, headers, body))
+      } catch (error) {
+        if (error instanceof PayPalRequestError && [400,422].includes(error.status)) invalid()
+        throw error
+      }
       if (v.verification_status !== 'SUCCESS' || body.event_type !== 'PAYMENT.CAPTURE.COMPLETED' ||
           body.resource?.custom_id !== i.intent_no || !amountMatches(body.resource?.amount?.value, body.resource?.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
     }
+    const sessionId = externalId(i.provider_session_id)
+    const route = '/v2/checkout/orders/' + encodeURIComponent(sessionId)
     const unitOf = (order: Row) => {
       const u = order.purchase_units?.[0]
-      if (order.id !== i.provider_session_id || order.purchase_units?.length !== 1 || u.custom_id !== i.intent_no ||
+      if (order.id !== sessionId || order.purchase_units?.length !== 1 || u?.custom_id !== i.intent_no ||
           !i.gateway_session_json?.merchant_id || u.payee?.merchant_id !== i.gateway_session_json.merchant_id ||
           !amountMatches(u.amount?.value, u.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
       return u
     }
     let order = await client.request(options, route)
     let unit = unitOf(order)
-    if (!notification && order.status === 'APPROVED' && new Date(i.expires_at).getTime() > Date.now()) {
+    if (authorizeCapture && order.status === 'APPROVED') {
+      await authorizeCapture()
       try {
         await client.request(options, route + '/capture', 'POST', {}, sha256(i.intent_no + ':capture').slice(0, 32))
       } catch {
@@ -92,20 +114,25 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       if (order.status !== 'COMPLETED') order = await client.request(options, route)
       unit = unitOf(order)
     }
-    if (order.status !== 'COMPLETED') pending()
+    if (order.status !== 'COMPLETED') {
+      if (!notification && ['CREATED','SAVED','APPROVED','PAYER_ACTION_REQUIRED','VOIDED'].includes(order.status) && !unit.payments?.captures?.length) return null
+      pending()
+    }
     const captures = unit.payments?.captures
-    if (!Array.isArray(captures) || captures.length !== 1) invalid()
-    const capture = captures[0]
+    if (!Array.isArray(captures)) invalid()
+    const matching = notification ? captures.filter(c => c.id === notification.body.resource.id) : captures
+    if (matching.length !== 1) invalid()
+    const capture = matching[0]
     const verifiedReplay = i.provider_payment_id === capture.id && ['REFUNDED','PARTIALLY_REFUNDED'].includes(capture.status)
     if (capture.status !== 'COMPLETED' && !verifiedReplay) pending()
-    if (!amountMatches(capture.amount?.value, capture.amount?.currency_code, i.amount_cents, i.currency_code) ||
-        (notification && capture.id !== notification.body.resource.id)) invalid()
+    if (!amountMatches(capture.amount?.value, capture.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
     // Pay Later is selected through the SDK funding source. Only persist plan details
     // actually supplied by the PSP. Never infer an installment schedule from the requested button.
-    const installment: InstallmentMetadata | undefined = i.payment_provider === 'paypal_pay_in_4'
+    const installment: InstallmentMetadata | undefined = order.payment_source?.paylater && typeof order.payment_source.paylater === 'object' && !Array.isArray(order.payment_source.paylater)
       ? { bnpl_provider: 'paypal', merchant_settled_full_upfront: true } : undefined
     return { provider_payment_id: externalId(capture.id), captured_amount_cents: i.amount_cents, currency_code: i.currency_code,
-      payment_method: i.payment_provider, ...(installment ? { installment_metadata: installment } : {}) }
+      captured_at: capture.create_time, payment_method: installment ? 'paypal_pay_in_4' : 'paypal_ppcp',
+      ...(installment ? { installment_metadata: installment } : {}) }
   }
   return {
     async lockConfig(p) {
@@ -117,7 +144,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         throw error
       }
       const c = await connections()
-      if (!c[kind].enabled) throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
+      if (c[kind]?.enabled === false) throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
+      if (kind !== 'paypal') oceanCredentials(c, p)
       if (c.revision !== 0) return { version: c.revision }
       // Environment defaults have no immutable database revision until the first
       // settings edit. Seal this intent's own credentials before contacting the PSP.
@@ -129,6 +157,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       }
       return { version: 0, environmentSnapshot: encryptConnections(pinned) }
     },
+    async validateConfig(i) { await pinnedConnections(i) },
     async createSession(i, billing, ip) {
       const c = await pinnedConnections(i)
       const amount = formatCentsToMajorString(i.amount_cents)
@@ -153,23 +182,32 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         noticeUrl: new URL('/webhooks/oceanpayment', options.backend ?? process.env.PUBLIC_BACKEND_URL!).href, publicKey: c.ocean.public_key })
       return { id: i.intent_no, checkout: { fields, sandbox: c.ocean.environment !== 'production', method: method(i.payment_provider) } }
     },
-    async capture(i, notification) {
+    async capture(i, { notification, authorizeCapture } = {}) {
       const c = await pinnedConnections(i)
-      if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification)
+      if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture)
       const credentials = oceanCredentials(c, i.payment_provider)
       let data: Row
+      let capturedAt: string | undefined
       if (notification) {
         data = notification.body
-        try { verifyNotification(data, credentials.account, credentials.terminal, credentials.code) } catch { invalid() }
-        if (data.notice_type && data.notice_type !== 'transaction') invalid()
+        const nonTransaction = data.notice_type && data.notice_type !== 'transaction'
+        const verify = nonTransaction ? verifyNotificationSignature : verifyNotification
+        try { verify(data, credentials.account, credentials.terminal, credentials.code) } catch { invalid() }
+        if (data.order_number !== i.intent_no) invalid()
+        if (nonTransaction || String(data.payment_status) === '0') return null
         if (String(data.payment_status) !== '1' || !['0','2'].includes(String(data.payment_authType))) pending()
       } else {
-        data = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials, c.ocean.environment === 'production', transport, timeout)
-        if (data.payment_results !== '1' || !['0','3'].includes(data.auth_status)) pending()
+        const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
+          c.ocean.environment === 'production', transport, timeout)
+        if (!sale) return null
+        data = sale
+        // Only the order query signs the GMT+8 payment_dateTime.
+        if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(sale.payment_dateTime))
+          capturedAt = sale.payment_dateTime.replace(' ', 'T') + '+08:00'
       }
-      if (i.provider_session_id !== i.intent_no || data.order_number !== i.intent_no ||
+      if ((i.provider_session_id && i.provider_session_id !== i.intent_no) || data.order_number !== i.intent_no ||
           !amountMatches(data.order_amount, data.order_currency, i.amount_cents, i.currency_code)) invalid()
-      return { provider_payment_id: externalId(data.payment_id), captured_amount_cents: i.amount_cents,
+      return { provider_payment_id: externalId(data.payment_id), captured_amount_cents: i.amount_cents, captured_at: capturedAt,
         currency_code: i.currency_code, payment_method: i.payment_provider === 'ocean_applepay' ? 'apple_pay' : 'credit_card' }
     },
     async refund(i, r) {
@@ -181,12 +219,27 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         // Outside PayPal's default key-retention window a blind resubmit could refund twice.
         if (r.retry && !r.provider_refund_id && Date.now() - new Date(r.created_at).getTime() >= 6 * 3600000)
           throw new CustomizationError(409, 'REFUND_RECONCILIATION_REQUIRED', 'Reconcile the existing refund with the merchant')
-        const result = r.provider_refund_id
-          ? await client.request(options, '/v2/payments/refunds/' + encodeURIComponent(r.provider_refund_id))
-          : await client.request(options, '/v2/payments/captures/' + encodeURIComponent(capture) + '/refund', 'POST',
-            { amount: { value: amount, currency_code: i.currency_code.toUpperCase() }, invoice_id: r.refund_no }, sha256(r.refund_no).slice(0,32))
+        const capturePath = '/v2/payments/captures/' + encodeURIComponent(capture)
+        let result: Row
+        try {
+          result = r.provider_refund_id
+            ? await client.request(options, '/v2/payments/refunds/' + encodeURIComponent(r.provider_refund_id))
+            : await client.request(options, capturePath + '/refund', 'POST', {
+              amount: { value: amount, currency_code: i.currency_code.toUpperCase() }, invoice_id: r.refund_no, custom_id: i.intent_no,
+            }, sha256(r.refund_no).slice(0,32))
+        } catch (error) {
+          if (error instanceof PayPalRefundDeclined)
+            return { id: null, status: 'failed', failure_reason: error.issue }
+          throw error
+        }
         const id = externalId(result.id)
-        if ((r.provider_refund_id && (id !== r.provider_refund_id || result.invoice_id !== r.refund_no)) || !amountMatches(result.amount?.value, result.amount?.currency_code, r.amount_cents, i.currency_code)) invalid()
+        if (!amountMatches(result.amount?.value, result.amount?.currency_code, r.amount_cents, i.currency_code)) invalid()
+        if (r.provider_refund_id) {
+          const parents = Array.isArray(result.links) ? result.links.filter(link => link?.rel === 'up') : []
+          if (id !== r.provider_refund_id || result.invoice_id !== r.refund_no ||
+              (result.custom_id !== undefined && result.custom_id !== i.intent_no) ||
+              !parents.length || !parents.every(link => URL.canParse(link.href) && new URL(link.href).pathname === capturePath)) invalid()
+        }
         return { id, status: result.status === 'COMPLETED' ? 'succeeded' : ['FAILED','CANCELLED'].includes(result.status) ? 'failed' : 'pending' }
       }
       const credentials = oceanCredentials(c, i.payment_provider)
@@ -199,7 +252,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const id = externalId(row.refund_id)
         if (r.provider_refund_id && id !== r.provider_refund_id) invalid()
         if (!['00','01','02','03'].includes(row.refund_check)) invalid()
-        return { id, status: row.refund_check === '00' ? 'succeeded' : row.refund_check === '03' ? 'failed' : 'pending' }
+        if (row.refund_check === '03') return { id, status: 'failed', failure_reason: 'OCEAN_REFUND_CHECK_03' }
+        return { id, status: row.refund_check === '00' ? 'succeeded' : 'pending' }
       }
       if (r.retry || r.provider_refund_id) {
         const found = await query()
@@ -209,7 +263,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         refund_type: r.amount_cents === i.amount_cents ? '1' : '2', refund_amount: amount, refund_description: r.reason.slice(0,100) })
       if (row.payment_id !== capture || row.refund_number !== r.refund_no) invalid()
       if (row.refund_results === '42') return await query() ?? { id: null, status: 'pending' }
-      if (['09','13','18','19','20','25','41','44','45'].includes(row.refund_results)) return { id: null, status: 'failed' }
+      if (['09','13','18','19','20','25','41','44','45'].includes(row.refund_results)) return { id: null, status: 'failed', failure_reason: 'OCEAN_REFUND_' + row.refund_results }
       if (!['00','02'].includes(row.refund_results)) invalid()
       return { id: externalId(row.refund_id), status: 'pending' }
     },

@@ -178,7 +178,15 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const webhook = psp.paypalNotice(session.session.order_id)
   const postHook = (body:Row, headers:Record<string,string>) => fetch(base+'/hooks/payment/paypal_paypal',{
     method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
-  assert.equal((await postHook(webhook.body,{})).status,422)
+  const unverified = await postHook(webhook.body,{})
+  assert.equal(unverified.status,422)
+  const missing = await postHook({...webhook.body,resource:{...webhook.body.resource,custom_id:'d4u_ci_00000000-0000-0000-0000-000000000000'}},{})
+  assert.equal(missing.status,422)
+  assert.deepEqual(await missing.json(),await unverified.json())
+  const transaction = rt.transaction
+  rt.transaction = async () => { throw new Error('temporary database outage') }
+  try { assert.equal((await postHook(webhook.body,webhook.headers)).status,503) }
+  finally { rt.transaction = transaction }
   assert.equal((await postHook(webhook.body,webhook.headers)).status,200)
   const receipt = await request(capture,200,'cus_a',{})
   assert.equal(receipt.order.paid_total_cents,100)
@@ -191,6 +199,17 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(admin+'/'+draft2.id+'/refunds',403,'employee',{...rf,...forged})
   assert.equal((await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf)).status,'succeeded')
 
+  psp.calls.refundHttpStatus = 503
+  const held = await request(admin+'/'+draft2.id+'/refunds',200,'finance',{...rf,idempotency_key:'uncertain'})
+  assert.equal(held.status,'pending')
+  await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '8 hours' WHERE id=$1",[held.id])
+  const close = admin+'/refunds/'+held.id+'/close'
+  await request(close,403,'employee',{reason:'Merchant evidence'})
+  await request(close,403,'finance',{reason:'Merchant evidence'})
+  await request(close,400,'admin',{reason:' '})
+  assert.equal((await request(close,200,'admin',{reason:'Merchant confirmed refund was never executed'})).status,'failed')
+  psp.calls.refundHttpStatus = 0
+
   const tokenCard = await request(admin+'/payment-cards',201,'employee',{items:[{custom_order_id:draft2.id,amount_cents:200}]})
   const tokenSession = store+'/payment-cards/'+tokenCard.access_token+'/payment-intents'
   assert.equal(redactWooUrl(tokenSession),store+'/payment-cards/[REDACTED]/payment-intents')
@@ -200,12 +219,31 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const cardCapture = store+'/payment-intents/'+cardIntent.id+'/capture'
   await request(cardCapture,401,undefined,{})
   await request(cardCapture,404,'cus_b',{})
+  await request(cardCapture,404,'cus_a',{})
   await request(cardCapture,404,undefined,{},'POST',false,{'x-custom-payment-card-token':'wrong'})
   await request(admin+'/payment-cards/'+tokenCard.id+'/cancel',200,'employee',{})
   const oceanEvent = psp.oceanNotice(cardIntent.session.fields,'OP-http')
   const oceanHook = (body:Row) => fetch(base+'/webhooks/oceanpayment',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
-  assert.equal((await oceanHook({...oceanEvent.body,signValue:'bad'})).status,422)
-  assert.equal((await oceanHook(oceanEvent.body)).status,409)
+  const invalidHook = async (body:Row) => {
+    const response = await oceanHook(body)
+    assert.equal(response.status,422)
+    return response.json()
+  }
+  const unknown = await invalidHook({...oceanEvent.body,order_number:'d4u_ci_00000000-0000-0000-0000-000000000000'})
+  assert.deepEqual(await invalidHook({...oceanEvent.body,order_number:session.intent_no}),unknown)
+  assert.deepEqual(await invalidHook({...oceanEvent.body,signValue:'bad'}),unknown)
+  await pg.query("UPDATE d4u_custom_payment_intent SET provider_session_id=NULL WHERE id=$1",[cardIntent.id])
+  assert.deepEqual(await invalidHook({...oceanEvent.body,signValue:'bad'}),unknown)
+  const ack = async (body:Row) => {
+    const response = await oceanHook(body)
+    assert.equal(response.status,200)
+    assert.equal(await response.text(),'receive-ok')
+  }
+  await ack(psp.oceanNotice(cardIntent.session.fields,'OP-http',{payment_status:'0'}).body)
+  await ack(psp.oceanNotice(cardIntent.session.fields,'OP-http',{notice_type:'non_transaction',payment_status:'',payment_id:''}).body)
+  assert.equal((await pg.query<Row>('SELECT provider_payment_id FROM d4u_custom_payment_intent WHERE id=$1',[cardIntent.id])).rows[0].provider_payment_id,null)
+  await ack(oceanEvent.body)
+  await ack(oceanEvent.body)
   assert.equal((await request(cardCapture,409,undefined,{},'POST',false,{'x-custom-payment-card-token':tokenCard.access_token})).code,'UNALLOCATED_NEEDS_REFUND')
   const exceptions = await request(intents+'?status=unallocated_needs_refund&payment_card_id='+tokenCard.id,200,'finance')
   assert.deepEqual(exceptions.payment_intents.map(i=>i.id),[cardIntent.id])
@@ -213,6 +251,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(intents+'/'+cardIntent.id+'/refund',403,'employee',correction)
   assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'pending')
   assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'succeeded')
+  await ack(oceanEvent.body)
+  assert.equal((await request(cardCapture,409,undefined,{},'POST',false,{'x-custom-payment-card-token':tokenCard.access_token})).code,'CAPTURE_REFUNDED')
   const outbox = admin+'/outbox'
   const events = await request(outbox+'?aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
   assert.equal(events.events.length,1)

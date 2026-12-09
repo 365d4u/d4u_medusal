@@ -756,6 +756,16 @@ describe('Payment and release boundaries', () => {
     assert.throws(() => evaluateOrderProgress({ ...state, tranches: [{ ...tranches[0], refunded_cents: 50_001 }] }), { code: ContractErrorCode.INVALID_REFUND_AMOUNT })
   })
 
+  it('keeps cumulative captures and refunds in safe integer cents while applying the per-payment ceiling to each new tranche', () => {
+    const ledger = { ...state, product_total_cents: 100_000_000, shipping_fee_cents: 0,
+      prior_captured_cents: 200_000_001, refunded_cents: 100_000_002,
+      tranches: [{ amount_cents: 1, status: 'captured' as const }] }
+    assert.equal(evaluateOrderProgress(ledger).total_paid_cents, 100_000_000)
+    for (const patch of [{prior_captured_cents:-1}, {prior_captured_cents:Number.MAX_SAFE_INTEGER},
+        {tranches:[{amount_cents:100_000_001,status:'captured' as const}]}])
+      assert.throws(() => evaluateOrderProgress({...ledger,...patch}), {code:ContractErrorCode.INVALID_AMOUNT_CENTS})
+  })
+
   it('revises stage overrides, carries final settlement forward, and flags overpayment for finance', () => {
     const old = { ...state, policy: {
       ...POLICY_B_DEFAULT, policy_id: 'staff_policy', custom_stage_thresholds_cents: { stage_4_cents: 100_000 },

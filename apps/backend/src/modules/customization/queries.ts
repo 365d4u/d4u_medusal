@@ -15,7 +15,7 @@ export async function progressInput(db: Connection, o: CustomOrder): Promise<Ord
     current_unlocked_stage: o.stage_started ? o.current_stage : 0, approved_artifact_stages: approved.rows.map(a => a.stage),
     stage_overrides: overrides.rows, refunded_cents: o.refunded_total_cents,
     // Gross captured principal is incremented in the same transaction as its immutable tranches.
-    tranches: [{ amount_cents: o.paid_total_cents, status: 'captured' }] }
+    prior_captured_cents: o.paid_total_cents, tranches: [] }
 }
 export async function progress(db: Connection, o: CustomOrder) {
   return evaluateOrderProgress(await progressInput(db, o))

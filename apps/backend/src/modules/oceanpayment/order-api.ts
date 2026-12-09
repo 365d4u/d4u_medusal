@@ -1,4 +1,6 @@
-import { XMLParser } from 'fast-xml-parser'
+import { CustomizationError } from '../customization/store'
+import { XMLParser, XMLValidator } from 'fast-xml-parser'
+import { hasOceanCredentials } from './protocol'
 import { equal, sha256 } from '../payment-shared/security'
 
 // Oceanpayment Order Management API uses different signed field sequences from checkout.
@@ -17,8 +19,13 @@ const operations = {
     response: ['refund_id','refund_number','refund_check','refund_description'],
   },
 }
+type Credentials = { account: string; terminal: string; code: string }
+type RequestArgs = [fields: Fields, credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number]
+export function oceanOrderRequest(operation: 'check/normal', ...args: RequestArgs): Promise<Fields | null>
+export function oceanOrderRequest(operation: 'applyRefund' | 'queryRefund', ...args: RequestArgs): Promise<Fields>
 export async function oceanOrderRequest(operation: keyof typeof operations, fields: Fields,
-  credentials: { account: string; terminal: string; code: string }, production: boolean, transport: typeof fetch, timeout: number): Promise<Fields> {
+  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number): Promise<Fields | null> {
+  if (!hasOceanCredentials(credentials.account, credentials.terminal, credentials.code)) throw new Error('Oceanpayment terminal credentials are incomplete')
   const signature = (data: Fields, keys: string[]) =>
     sha256(['account','terminal', ...keys].map(key => data[key] ?? '').join('') + credentials.code)
   const request = { ...fields, account: credentials.account, terminal: credentials.terminal }
@@ -28,11 +35,28 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
     body: new URLSearchParams({ ...request, signValue: signature(request, operations[operation].request) }) })
   if (!response.ok) throw new Error('Oceanpayment request failed')
   const xml = await response.text()
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('Invalid Oceanpayment response')
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml) || XMLValidator.validate(xml) !== true) throw new Error('Invalid Oceanpayment response')
   const parsed = new XMLParser({ parseTagValue: false, trimValues: false }).parse(xml).response
-  const row = operation === 'check/normal' ? parsed?.paymentInfo : parsed
-  if (!row || row.account !== credentials.account || row.terminal !== credentials.terminal ||
-      !/^[0-9a-f]{64}$/i.test(row.signValue) || !equal(row.signValue.toLowerCase(), signature(row, operations[operation].response)))
-    throw new Error('Unverified Oceanpayment response')
-  return row
+  const verify = (row: Fields) => {
+    if (!row || row.account !== credentials.account || row.terminal !== credentials.terminal ||
+        !/^[0-9a-f]{64}$/i.test(row.signValue) || !equal(row.signValue.toLowerCase(), signature(row, operations[operation].response)))
+      throw new Error('Unverified Oceanpayment response')
+  }
+  if (operation !== 'check/normal') { verify(parsed); return parsed }
+  if (parsed === '' || parsed?.paymentInfo === '') return null
+  if (parsed && typeof parsed === 'object' && !parsed.paymentInfo)
+    throw new CustomizationError(409, 'PAYMENT_PENDING', 'Awaiting gateway confirmation')
+  if (!parsed || !parsed.paymentInfo) throw new Error('Invalid Oceanpayment order response')
+  const rows: Fields[] = Array.isArray(parsed.paymentInfo) ? parsed.paymentInfo : [parsed.paymentInfo]
+  for (const row of rows) {
+    verify(row)
+    if (row.order_number !== fields.order_number)
+      throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway order differs from the requested order')
+  }
+  const sales = rows.filter(row => row.payment_results === '1' && ['0','3'].includes(row.auth_status))
+  if (new Set(sales.map(row => row.payment_id)).size > 1)
+    throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Ambiguous gateway captures')
+  if (sales.length) return sales[0]
+  if (rows.every(row => row.payment_results === '0')) return null
+  throw new CustomizationError(409, 'PAYMENT_PENDING', 'Awaiting gateway confirmation')
 }

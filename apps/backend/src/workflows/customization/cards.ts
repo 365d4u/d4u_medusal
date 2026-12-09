@@ -7,7 +7,7 @@ import { CardConflict, conflict, forbidden, getCard, insert, newId, notFound, or
   type CustomizationRuntime, type PaymentCard } from '../../modules/customization/store'
 import { claimCapture, oceanOverLimit, requestFingerprint } from './payment-allocation'
 import type { Command } from './orders'
-import { onlineProviders, captureReference, paymentDetails, requestedProvider, requirePaymentAccess } from './payments'
+import { requiresBoundIntent, captureReference, paymentDetails, requestedProvider, requirePaymentAccess } from './payments'
 
 export async function createCombinedPaymentCard(rt: CustomizationRuntime, { actor, body }: Command): Promise<PaymentCard> {
   const employee = staff(actor)
@@ -62,7 +62,7 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
   const req = cardRequest(card, { ...body, payment_provider: requestedProvider(body, actor) })
   const key = req.idempotency_key
   const details = paymentDetails(actor, req.payment_provider, body)
-  if (rt.intentGateway && !rt.gateway && onlineProviders.has(req.payment_provider) && (card.status !== 'paid' || card.receipt_json?.payment_intent_id))
+  if (rt.intentGateway && !rt.gateway && requiresBoundIntent(actor, req.payment_provider) && (card.status !== 'paid' || card.receipt_json?.payment_intent_id))
     return confirmReferencedIntent(rt, card.id, true, req, details.reference!)
   const overrides = req.amount_overrides_cents ?? {}
   const fingerprint = requestFingerprint({ actor_type: actor.type, card_id: card.id, payment_provider: req.payment_provider,

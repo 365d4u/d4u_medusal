@@ -1,3 +1,4 @@
+import { paymentSchemaV4 } from './schema-payments-v4'
 import { paymentSchemaV3 } from './schema-payments-v3'
 import { POLICY_A_CUMULATIVE, POLICY_B_DEFAULT } from '../../shared/contracts'
 import { migrateUniqueIndexes } from './schema-indexes-v2'
@@ -202,5 +203,5 @@ export const schemaV1 = [
 ]
 
 export async function initializeCustomizationSchema(db: { exec(sql: string): Promise<unknown> }) {
-  await db.exec(['BEGIN', ...schemaV1, ...migrateUniqueIndexes('up'), ...paymentSchemaV3, 'COMMIT'].join(';\n'))
+  await db.exec(['BEGIN', ...schemaV1, ...migrateUniqueIndexes('up'), ...paymentSchemaV3, ...paymentSchemaV4, 'COMMIT'].join(';\n'))
 }

@@ -10,9 +10,13 @@ export async function customPaymentWebhook(req: MedusaRequest, res: MedusaRespon
   res.setHeader('Cache-Control','no-store')
   try {
     await confirmCustomWebhook(customizationRuntime(req.scope), kind, no, { body, headers: req.headers })
-    return res.type('text/plain').send(kind === 'ocean' ? 'receive-ok' : 'OK')
   } catch (error) {
-    if (error instanceof CustomizationError) return res.status(error.httpStatus).json({ code: error.code, message: error.message })
-    return res.status(503).json({ code: 'CONFIRMATION_UNAVAILABLE' })
+    if (!(error instanceof CustomizationError)) return res.status(503).json({ code: 'CONFIRMATION_UNAVAILABLE' })
+    if (!['UNALLOCATED_NEEDS_REFUND','CAPTURE_REFUNDED'].includes(error.code)) {
+      if (['NOT_FOUND','SESSION_NOT_READY','UNVERIFIED_PAYMENT'].includes(error.code))
+        return res.status(422).json({ code: 'UNVERIFIED_PAYMENT' })
+      return res.status(error.httpStatus).json({ code: 'CONFIRMATION_UNAVAILABLE' })
+    }
   }
+  return res.type('text/plain').send(kind === 'ocean' ? 'receive-ok' : 'OK')
 }

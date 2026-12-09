@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { GatewayRefund, PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { domainEvent } from '../../modules/customization/events'
 import { paymentEvent } from '../../modules/customization/outbox'
-import { conflict, CustomizationError, getOrder, insert, newId, notFound, requireFinance, update,
+import { refundProviderFamily } from '../../modules/customization/refund-provider'
+import { conflict, CustomizationError, forbidden, staff, getOrder, insert, newId, notFound, requireFinance, update,
   type CustomOrder, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { assertNonEmptyString } from '../../shared/contracts'
 import { getIntent, intentGateway } from './intents'
@@ -83,7 +84,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id, body }: Comm
       refund = await insert<Refund>(tx, 'refund', { id: newId('rf'), refund_no: newId('d4u_rf'), custom_order_id: order?.id ?? null,
         tranche_id: trancheId, payment_intent_id: origin?.id ?? null, idempotency_key: key, amount_cents: amount,
         raw_amount_cents: JSON.stringify({ value: String(amount), precision: 20 }), currency_code: currency,
-        provider, provider_refund_id: offline, reason, actor_staff_id: actor.id, metadata_json: { offline_reference: offline } })
+        provider, provider_family: refundProviderFamily(provider), provider_refund_id: offline, reason, actor_staff_id: actor.id, metadata_json: { offline_reference: offline } })
     }
     refund = await leaseRefund(tx, refund, token)
     return { refund, origin, retry, execute: true }
@@ -97,6 +98,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
   const offline = reservation.metadata_json.offline_reference
   let result: GatewayRefund
   let unconfirmed: string | null = null
+  let rejected: CustomizationError | undefined
   try {
     result = origin ? await intentGateway(rt).refund(origin, { ...reservation, amount_cents: amount,
         provider_refund_id: reservation.provider_refund_id ?? lookupId ?? null, retry })
@@ -107,16 +109,20 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     // the same PSP key/query on retry. Never free these funds as a failed refund.
     unconfirmed = error instanceof CustomizationError && error.code === 'REFUND_RECONCILIATION_REQUIRED'
       ? 'Provide the PayPal refund ID for merchant reconciliation' : 'Gateway result unconfirmed'
-    result = { status: 'pending', id: reservation.provider_refund_id }
+    if (error instanceof CustomizationError && (error.code === 'PAYMENT_CONFIG_UNAVAILABLE' ||
+        (lookupId && error.code === 'UNVERIFIED_PAYMENT'))) rejected = error
+    result = rejected?.code === 'PAYMENT_CONFIG_UNAVAILABLE' && !retry
+      ? { status: 'failed', id: null, failure_reason: rejected.code }
+      : { status: 'pending', id: reservation.provider_refund_id }
   }
-  return rt.transaction(async tx => {
+  const receipt = await rt.transaction(async tx => {
     const { order, intent } = await lockTarget(tx, reservation.custom_order_id ? 'order' : 'intent', reservation.custom_order_id ?? reservation.payment_intent_id)
     const r = (await tx.query<Refund>('SELECT * FROM d4u_custom_refund WHERE id=$1 FOR UPDATE', [reservation.id])).rows[0]
     if (r.status !== 'pending' || r.metadata_json.lease_token !== reservation.metadata_json.lease_token) return publicRefund(r)
     const complete = result.status === 'succeeded'
     const refund = await update<Refund>(tx, 'refund', r.id, { status: result.status, provider_refund_id: result.id,
       metadata_json: { offline_reference: offline }, completed_at: complete ? new Date().toISOString() : null,
-      failure_reason: unconfirmed ?? (result.status === 'failed' ? 'Gateway declined refund' : null) })
+      failure_reason: result.failure_reason ?? unconfirmed ?? (result.status === 'failed' ? 'Gateway declined refund' : null) })
     if (complete && order) {
       if (order.refunded_total_cents + amount > Math.min(order.paid_total_cents, cancellationLimit(order))) conflict('Refund exceeds approved amount')
       await update(tx, 'order', order.id, { refunded_total_cents: order.refunded_total_cents + amount })
@@ -131,9 +137,28 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     }
     return publicRefund(refund)
   })
+  if (rejected) throw rejected
+  return receipt
 }
 export const refundOrder = (rt: CustomizationRuntime, c: Command) => executeRefund(rt, c, 'order')
 export const refundUnallocatedIntent = (rt: CustomizationRuntime, c: Command) => executeRefund(rt, c, 'intent')
+
+// Merchant evidence is required to close a lost acknowledgement once the PSP replay window ends.
+export async function closePendingRefund(rt: CustomizationRuntime, { id, actor, body }: Command) {
+  const employee = staff(actor)
+  if (!employee.is_superadmin && employee.role !== 'admin') forbidden()
+  const reason = assertNonEmptyString(body.reason, 'reason')
+  return rt.transaction(async tx => {
+    const r = (await tx.query<Refund>('SELECT * FROM d4u_custom_refund WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id])).rows[0] ?? notFound()
+    if (r.status === 'failed' && r.metadata_json.closed_by === employee.id && r.metadata_json.closure_reason === reason) return publicRefund(r)
+    if (r.status !== 'pending' || r.provider_refund_id || Date.now() - new Date(r.created_at).getTime() < 6 * 3600000 ||
+        Date.parse(r.metadata_json.lease_until) > Date.now()) conflict('Refund is not eligible for merchant reconciliation')
+    const closedAt = new Date().toISOString()
+    return publicRefund(await update<Refund>(tx, 'refund', r.id, { status: 'failed', completed_at: closedAt,
+      failure_reason: 'MERCHANT_CONFIRMED_NOT_REFUNDED', metadata_json: { ...r.metadata_json, closed_by: employee.id,
+        closed_at: closedAt, closure_reason: reason } }))
+  })
+}
 
 // Finance already authorized these reservations. Claim existing rows only. A
 // second worker or an HTTP retry receives the same receipt and PSP request key.
@@ -148,6 +173,9 @@ export async function recoverPendingRefunds(rt: CustomizationRuntime) {
     })
     if (!refund) return
     const origin = refund.payment_intent_id ? await getIntent(rt.reader, refund.payment_intent_id) : undefined
-    await completeReservedRefund(rt, refund, origin, true)
+    try { await completeReservedRefund(rt, refund, origin, true) } catch (error) {
+      // The pinned merchant configuration can be unavailable for just one reservation.
+      if (!(error instanceof CustomizationError && error.code === 'PAYMENT_CONFIG_UNAVAILABLE')) throw error
+    }
   }
 }

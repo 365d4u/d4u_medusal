@@ -96,3 +96,27 @@ test('A crashed dispatcher releases its lease, fences the exhausted event and re
   assert.equal(delivered.status, 'delivered')
   assert.equal(delivered.attempts, 2)
 })
+
+test('Outbox validates HTTPS before leasing and redacts card URLs in new and previously queued payloads; the internal reason survives', async t => {
+  const {rt,pg,draft} = await fixture()
+  t.after(()=>pg.close())
+  const order = await draft()
+  const reason = 'Customer supplied https://store.example.test/payment-cards/fixture-card-token/pay'
+  await cancelCustomOrder(rt,{actor:clerk,id:order.id,body:{reason}})
+  const internal = (await pg.query<Row>('SELECT cancellation_summary_json FROM d4u_custom_order WHERE id=$1',[order.id])).rows[0]
+  assert.equal(internal.cancellation_summary_json.reason,reason)
+  for (const url of ['http://localhost/webhook','invalid'])
+    await assert.rejects(dispatchPendingCustomOutboxEvents(rt,{url,secret:'test'}),/HTTPS/)
+  const event = (await pg.query<Row>('SELECT * FROM d4u_custom_outbox_event WHERE aggregate_id=$1',[order.id])).rows[0]
+  assert.equal(event.attempts,0)
+  assert.doesNotMatch(JSON.stringify(event.payload_json),/fixture-card-token/)
+  assert.match(event.payload_json.payload.cancellation_reason,/payment-cards\/\[REDACTED\]\/pay/)
+  await pg.query("UPDATE d4u_custom_outbox_event SET payload_json=jsonb_set(payload_json,'{payload,cancellation_reason}',to_jsonb($1::text)) WHERE id=$2",[reason,event.id])
+  let body = ''
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt,{url:'http://test.invalid',secret:'test',transport: async (_url,init) => {
+    body = String(init!.body)
+    return new Response(null,{status:204})
+  }}),1)
+  assert.doesNotMatch(body,/fixture-card-token/)
+  assert.ok(body.includes('/payment-cards/[REDACTED]/pay'))
+})

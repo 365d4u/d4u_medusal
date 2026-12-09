@@ -54,6 +54,8 @@ export interface OrderProgressInput {
   product_total_cents: Cents
   shipping_fee_cents?: Cents
   policy?: ThresholdPolicyTemplate | BuiltinThresholdPolicyId
+  /** Gross ledger balance before the supplied tranches, including previously refunded principal. */
+  prior_captured_cents?: Cents
   tranches: ReadonlyArray<Pick<PaymentTrancheDTO, 'amount_cents' | 'status' | 'refunded_cents'>>
   /** Legacy order-wide cumulative refund total, inclusive of all fully and partially refunded tranches. */
   refunded_cents?: Cents
@@ -127,6 +129,12 @@ export type StageReleaseDecision =
       message: string
     }
 
+function cumulativeCents(value: number, field: string): number {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new ContractValidationError(ContractErrorCode.INVALID_AMOUNT_CENTS, field + ' must be non-negative safe integer cents')
+  return value
+}
+
 function assertCurrentUnlockedStage(value: unknown): 0 | FulfillmentStageNo {
   if (value !== 0 && !isFulfillmentStageNo(value)) {
     throw new ContractValidationError(
@@ -154,7 +162,7 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
     input.product_total_cents, input.shipping_fee_cents ?? 0, policy, input.custom_stage_thresholds_cents
   )
 
-  let grossPaid = 0
+  let grossPaid = cumulativeCents(input.prior_captured_cents === undefined ? 0 : input.prior_captured_cents, 'prior_captured_cents')
   let knownRefunds = 0
   for (const tranche of input.tranches) {
     const amount = assertNonNegativeCents(tranche.amount_cents, 'tranche.amount_cents')
@@ -164,7 +172,7 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
       throw new ContractValidationError(ContractErrorCode.INVALID_REFUND_AMOUNT, 'Tranche refund exceeds captured amount')
     }
     if (wasCaptured) {
-      grossPaid += amount
+      grossPaid = cumulativeCents(grossPaid + amount, 'gross_paid_cents')
       knownRefunds += tranche.status === 'refunded' ? amount : refund
     }
   }
@@ -172,7 +180,7 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
   // A cumulative order refund already includes the tranche refunds. Deduct it exactly once.
   const refunded = input.refunded_cents === undefined
     ? knownRefunds
-    : assertNonNegativeCents(input.refunded_cents, 'refunded_cents')
+    : cumulativeCents(input.refunded_cents, 'refunded_cents')
   if (refunded < knownRefunds || refunded > grossPaid) {
     throw new ContractValidationError(ContractErrorCode.INVALID_REFUND_AMOUNT, 'Cumulative refund is inconsistent with the tranches')
   }

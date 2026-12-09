@@ -143,22 +143,13 @@ stateDiagram-v2
 | 中途取消与退款核算 | `POST /admin/custom-orders/:id/cancel` | `CancelCustomOrderRequest` | `CancellationRefundBreakdownDTO` |
 | 聚合收款卡片 | `POST /admin/combined-payment-cards` · `POST /store/combined-payment-cards/:id/execute` | `CreateCombinedPaymentCardRequest` · `ExecuteCombinedPaymentCardRequest` | `CombinedPaymentCardDTO` · `ExecuteCombinedPaymentCardResponse` · `409 COMBINED_PAYMENT_CONFLICT` |
 
-### 6.2 `order_paid` v1.1 向后兼容队列契约
+管理员通过 `POST /admin/custom-orders/refunds/:id/close` 人工结案。该操作要求退款处于 `pending` 达六小时、无外部退款号且没有进行中的网关租约。管理员核对商户记录后，在 `reason` 中填写未执行退款的依据。系统记录经办人、时间和原因，将退款改为 `failed` 并释放预留额度。
 
-定制订单的每次分笔实收均发 `custom_order.payment_recorded` 领域 Webhook。仅当整单 100% 结清（`is_fully_paid === true`）时，按订单幂等向旧 `order_paid` 队列发一次兼容通知。`amount = grand_total`，单位为主货币单位（例如 `grand_total_cents / 100` 美元）。
+### 6.2 定制账本与收款通知
 
-完全保留现有 RabbitMQ `order_paid` / `order_paid_test` v1.0 的 12 个字段（`email`, `transaction_id`, `paypal_transaction_id`, `ocean_transaction_id`, `order_no`, `pay_time`, `shipping`, `billing`, `amount`, `method`, `source_type`, `order_date`），仅新增可选扩展字段：
+定制订单每次分笔实收在同一事务写入独立 Outbox，由 `custom_order.payment_recorded` 通知下游。整单结清时写入 `custom_order.fully_paid`，实退入账后写入 `custom_order.refund_recorded`。金额以整数分表示。
 
-| 新增可选字段 | 类型 | 说明 |
-|---|---|---|
-| `event_schema_version` | `'1.1'` | 契约版本号（老事件省略即视为 `1.0`） |
-| `order_kind` | `'standard' \| 'invoice' \| 'custom_tranche'` | 区分标品订单、老账单、定制单结清通知 |
-| `custom_order_id` | `string?` | 定制订单主键 |
-| `custom_order_no` | `string?` | 定制订单业务单号 |
-| `payment_tranche_id` | `string?` | 本次实付流水 ID |
-| `batch_payment_id` | `string?` | 若来自聚合收款卡，记录合单批次 ID |
-| `paid_ratio_bps` | `number?` | 本次入账后的累计已付万分比（`10000 = 100%`） |
-| `is_fully_paid` | `boolean?` | 定制单必须为 true |
+旧 RabbitMQ `order_paid` / `order_paid_test` 继续服务原有订单和账单。旧入队器遇到 `metadata.d4u_ledger_authority = customization_module` 或 `metadata.order_kind = custom_bespoke` 即跳过该订单，即使它附有原生收款集合。
 
 ### 6.3 CRM / OMS 标准领域 Webhook 事件
 

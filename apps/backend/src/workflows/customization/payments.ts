@@ -1,3 +1,4 @@
+import { customProviders } from '../../adapters/custom-payment-gateway'
 import { confirmReferencedIntent } from './intents'
 import { isDeepStrictEqual } from 'node:util'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
@@ -12,6 +13,10 @@ import type { Command } from './orders'
 export const onlineProviders: ReadonlySet<PaymentProviderCode> = new Set([
   'paypal_ppcp', 'ocean_card', 'ocean_applepay', 'klarna', 'afterpay', 'affirm', 'paypal_pay_in_4',
 ])
+
+export function requiresBoundIntent(actor: Actor, provider: PaymentProviderCode) {
+  return actor.type === 'staff' ? customProviders.some(channel => channel === provider) : onlineProviders.has(provider)
+}
 
 export function requirePaymentAccess(rt: CustomizationRuntime, actor: Actor) {
   if (actor.type === 'staff') requireFinance(actor)
@@ -72,7 +77,7 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
   const details = paymentDetails(actor, p.payment_provider, body)
   const priorPayment = (db: Connection) => db.query('SELECT * FROM d4u_custom_payment_tranche WHERE custom_order_id=$1 AND idempotency_key=$2', [snapshot.id, p.idempotency_key])
   const previous = (await priorPayment(rt.reader)).rows[0]
-  if (rt.intentGateway && !rt.gateway && onlineProviders.has(p.payment_provider) && (!previous || previous.metadata_json.payment_intent_id))
+  if (rt.intentGateway && !rt.gateway && requiresBoundIntent(actor, p.payment_provider) && (!previous || previous.metadata_json.payment_intent_id))
     return await confirmReferencedIntent(rt, snapshot.id, false, p, details.reference!) as Awaited<ReturnType<typeof postTranche>>
   const fingerprint = requestFingerprint({ actor_type: actor.type, custom_order_id: p.custom_order_id, amount_cents: p.amount_cents,
     currency_code: p.currency_code, payment_provider: p.payment_provider, payment_mode: p.payment_mode, payment_method: details.method,

@@ -26,10 +26,11 @@ export function cardRequest(card: PaymentCard, fields: Row) {
 }
 
 export async function prepareCard(rt: CustomizationRuntime, db: Connection, card: PaymentCard, req: CardRequest,
-  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean) {
+  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string) {
   const ids = card.items_json.map(i => i.custom_order_id)
   const key = req.idempotency_key, overrides = req.amount_overrides_cents ?? {}
-  if (card.status !== 'open') throw new CardConflict([{ reason: card.status === 'expired' ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE' }])
+  const expiredAfterCapture = card.status === 'expired' && at && card.expires_at && Date.parse(at) < new Date(card.expires_at).getTime()
+  if (card.status !== 'open' && !expiredAfterCapture) throw new CardConflict([{ reason: card.status === 'expired' ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE' }])
   const orders = await ordersById(db, ids, lock)
   const selected = new Set(req.selected_order_ids)
   const live = await snapshots(rt, db, orders.filter(o => selected.has(o.id)), card.customer_id)
@@ -38,7 +39,7 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
   try {
     plan = planCombinedPaymentAllocations({ card_id: card.id, customer_email: card.customer_email, currency_code: card.currency_code,
       status: 'open', items: card.items_json, expires_at: expiresAt }, req.selected_order_ids, live,
-      { batch_idempotency_key: key, amount_overrides_cents: overrides })
+      { batch_idempotency_key: key, amount_overrides_cents: overrides, now_iso: at })
   } catch (error) {
     if (!(error instanceof ContractValidationError) || error.code !== ContractErrorCode.COMBINED_PAYMENT_CONFLICT) throw error
     const conflicts = error.details!.conflicts as CombinedPaymentConflictItem[]
