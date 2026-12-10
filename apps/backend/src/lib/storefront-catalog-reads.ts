@@ -1,30 +1,44 @@
 import type { Pool } from 'pg'
-import type { CatalogProductsQuery } from '../shared/contracts'
+import type { CatalogProductsQuery, CatalogRegion } from '../shared/contracts'
+import { highCustomTree } from './storefront-categories'
+
+export async function catalogRegion(db: Pool, id?: string) {
+  const {rows:[region]} = await db.query<CatalogRegion>(`SELECT r.id,r.name,r.currency_code,ARRAY(
+    SELECT jsonb_build_object('iso_2',c.iso_2,'display_name',c.display_name) FROM region_country c
+    WHERE c.region_id=r.id AND c.deleted_at IS NULL ORDER BY c.iso_2
+  ) AS countries FROM region r WHERE r.deleted_at IS NULL AND
+    (CASE WHEN $1::text IS NULL THEN r.currency_code='usd' ELSE r.id=$1 END) ORDER BY r.created_at,r.id LIMIT 1`,[id ?? null])
+  return region
+}
 
 // Imported product metadata also contains descriptions, galleries and entire
 // legacy variant arrays. Only project the keys the listing actually consumes.
-export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery) {
-  const { rows } = await db.query(`WITH RECURSIVE subtree(id) AS (
+export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery, handle?: string, preferred?: string) {
+  const { rows } = await db.query(`WITH RECURSIVE ${highCustomTree}, subtree(id) AS (
     SELECT id FROM product_category WHERE id=$2 AND deleted_at IS NULL AND is_active AND NOT is_internal
     UNION SELECT c.id FROM product_category c JOIN subtree s ON c.parent_category_id=s.id
       WHERE c.deleted_at IS NULL AND c.is_active AND NOT c.is_internal
   ), visible AS (
-    SELECT DISTINCT sc.product_id FROM product_sales_channel sc JOIN sales_channel c ON c.id=sc.sales_channel_id
-    WHERE sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL AND c.deleted_at IS NULL
+    SELECT sc.product_id,array_agg(c.id ORDER BY c.created_at,c.id) AS channel_ids FROM product_sales_channel sc JOIN sales_channel c ON c.id=sc.sales_channel_id
+    WHERE sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled
+    GROUP BY sc.product_id
   )
-  SELECT p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,
+  SELECT p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,visible.channel_ids,
+    CASE WHEN $9=ANY(visible.channel_ids) THEN $9 END AS preferred_channel_id,
+    CASE WHEN $9=ANY(visible.channel_ids) THEN $9 ELSE visible.channel_ids[1] END AS sales_channel_id,
     jsonb_build_object('is_ready_to_ship',m.is_ready_to_ship,'requires_quote',m.requires_quote,
       'menu_order',m.menu_order,'total_sales',m.total_sales,'legacy',to_jsonb(l)) AS metadata,
-    coalesce(categories.handles,'{}') AS category_handles,categories.is_high_custom
+    coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
-      bool_or(c.handle='high-custom') AS is_high_custom FROM product_category_product pc
+      bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
       JOIN product_category c ON c.id=pc.product_category_id WHERE pc.product_id=p.id AND c.deleted_at IS NULL) categories ON true
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,
       requires_quote jsonb,menu_order jsonb,total_sales jsonb) ON true
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,total_sales jsonb,favorites_count jsonb,
       is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb) ON true
   WHERE p.deleted_at IS NULL AND p.status='published'
+    AND ($7::text[] IS NULL OR p.id=ANY($7::text[])) AND ($8::text IS NULL OR p.handle=$8)
     AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM product_category_product pc JOIN subtree s
       ON s.id=pc.product_category_id WHERE pc.product_id=p.id))
     AND ($3::text IS NULL OR p.collection_id=$3)
@@ -36,7 +50,8 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     AND ($6::text IS NULL OR strpos(lower(p.title),lower($6))>0 OR strpos(lower(p.description),lower($6))>0
       OR p.id IN (SELECT v.product_id FROM product_variant v
         WHERE v.deleted_at IS NULL AND strpos(lower(v.sku),lower($6))>0))`,
-    [channels,input.category_id ?? null,input.collection_id ?? null,input.legacy_collection ?? null,input.tag ?? null,input.q ?? null])
+    [channels,input.category_id ?? null,input.collection_id ?? null,input.legacy_collection ?? null,input.tag ?? null,input.q ?? null,
+      input.ids ?? null,handle ?? null,preferred ?? null])
   return rows
 }
 
@@ -65,11 +80,11 @@ export async function priceBounds(db: Pool, ids: string[], currency: string, des
 }
 
 export async function productVariants(db: Pool, productIds: string[]) {
-  const { rows } = await db.query(`SELECT v.product_id,v.id,v.title,v.allow_backorder,v.manage_inventory,
+  const { rows } = await db.query(`SELECT v.product_id,v.id,v.title,v.sku,v.allow_backorder,v.manage_inventory,
     jsonb_build_object('requires_quote',m.requires_quote,'source_stock_status',m.source_stock_status,
       'sale',m.sale,'catalog_pricing',to_jsonb(cp)) AS metadata,
     ps.id AS price_set_id, ARRAY(
-      SELECT jsonb_build_object('value',val.value,'option',jsonb_build_object('title',o.title))
+      SELECT jsonb_build_object('value',val.value,'option_id',val.option_id,'option',jsonb_build_object('title',o.title))
       FROM product_variant_option vo JOIN product_option_value val ON val.id=vo.option_value_id
       LEFT JOIN product_option o ON o.id=val.option_id AND o.deleted_at IS NULL
       WHERE vo.variant_id=v.id AND val.deleted_at IS NULL
@@ -80,7 +95,7 @@ export async function productVariants(db: Pool, productIds: string[]) {
       m(requires_quote jsonb,source_stock_status text,sale jsonb,catalog_pricing jsonb) ON true
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.catalog_pricing)='object' THEN m.catalog_pricing END)
       cp(title text,options jsonb,regular_price jsonb,sale jsonb) ON true
-    WHERE v.product_id=ANY($1::text[]) AND v.deleted_at IS NULL`,[productIds])
+    WHERE v.product_id=ANY($1::text[]) AND v.deleted_at IS NULL ORDER BY v.variant_rank,v.id`,[productIds])
   return rows
 }
 
@@ -101,10 +116,10 @@ export async function stockedVariants(db: Pool, variantIds: string[], channels: 
       AND loc.sales_channel_id=sc.sales_channel_id AND loc.deleted_at IS NULL
     WHERE v.id=ANY($1::text[]) AND sc.sales_channel_id=ANY($2::text[]) AND v.deleted_at IS NULL
     GROUP BY v.id,sc.sales_channel_id,link.id,link.required_quantity
-  ) SELECT DISTINCT id FROM per_item GROUP BY id,sales_channel_id
+  ) SELECT id,sales_channel_id FROM per_item GROUP BY id,sales_channel_id
     HAVING bool_and(CASE WHEN required_quantity>0 THEN available>=required_quantity
       WHEN required_quantity<0 THEN available<=required_quantity ELSE available>0 END)`,[variantIds,channels])
-  return new Set<string>(rows.map(row=>row.id))
+  return new Set<string>(rows.map(row=>row.sales_channel_id+'/'+row.id))
 }
 
 export async function reviewBuckets(db: Pool, ids: string[]) {

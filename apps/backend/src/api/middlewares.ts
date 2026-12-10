@@ -1,4 +1,4 @@
-import { validateCartBearer, protectCartMetadata, protectManagedCheckout, protectSessionProjection } from '../lib/storefront-cart-access'
+import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectManagedCheckout, protectSessionProjection } from '../lib/storefront-cart-access'
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
 import { limitNativePasswordByEmail, validateAccountAccess, validateWordpressLogin } from '../lib/account-http'
@@ -23,7 +23,12 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
-  { matcher: /^\/store\/carts(?:\/.*)?$/i, middlewares: [validateCartBearer] },
+  { matcher: '/store/carts', middlewares: [validateCartBearer] },
+  { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },
+  { matcher: '/store/carts', method:'POST', middlewares: [verifyCartCreationChannel] },
+  { matcher: '/store/shipping-options', method:'GET', middlewares: [validateCartBearer,requireCartAccess('query')] },
+  { matcher: '/store/shipping-options/:id/calculate', method:'POST', middlewares: [validateCartBearer,requireCartAccess('body')] },
+  { matcher: '/store/payment-collections', method:'POST', middlewares: [validateCartBearer,requireCartAccess('body')] },
   { matcher: '/store/checkout/attempts', method: 'POST', middlewares: [validateCartBearer] },
   { matcher: /^\/store\/carts(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectCartMetadata] },
   { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail] },
@@ -64,8 +69,8 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
   { matcher: /^\/store\/(?:carts|payment-collections|orders)(?:\/.*)?$/i, middlewares:[protectSessionProjection] },
   { matcher: '/store/carts/:id/complete', method:'POST', middlewares:[protectManagedCheckout] },
-  { matcher: '/store/payment-collections/:id/payment-sessions', method:'POST', middlewares:[protectManagedCheckout] },
-  { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[protectManagedCheckout] },
+  { matcher: '/store/payment-collections/:id/payment-sessions', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
+  { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' } },
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },

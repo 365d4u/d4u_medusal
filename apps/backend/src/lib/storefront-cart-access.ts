@@ -1,16 +1,19 @@
 import { database } from '../modules/payment-shared/security'
-import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { parseAttributionV1, StorefrontInputError } from '../shared/contracts'
+import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
 import { validateAccountAccess } from './account-http'
+import { standardCartItemsEligible } from './catalog-checkout'
+import type { Connection } from '../modules/customization/store'
+import { authenticate } from '@medusajs/framework/http'
 
 export async function validateCartBearer(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
   const identity = (req as AuthenticatedMedusaRequest).auth_context
-  if (!/^Bearer\b/i.test(req.headers.authorization ?? '') && identity?.actor_type !== 'customer') return next()
-  if (!identity?.actor_id || identity.actor_type !== 'customer') {
-    res.status(401).json({ code: 'AUTH_REQUIRED' })
-    return
+  if (/^Bearer\b/i.test(req.headers.authorization ?? '')) {
+    // Store auth also accepts sessions and prioritizes those over the header.
+    // Verify the bearer independently before using its identity or revocation state.
+    return authenticate('customer','bearer')(req,res,err=>err ? next(err) : validateAccountAccess()(req,res,next))
   }
-  return validateAccountAccess()(req,res,next)
+  return identity?.actor_type === 'customer' ? validateAccountAccess()(req,res,next) : next()
 }
 
 export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
@@ -38,15 +41,87 @@ export function cartOwnerConflict(cart: { customer_id?: string | null; customer?
   return !!cart.customer_id && cart.customer?.has_account === true && cart.customer_id !== actor
 }
 
+async function variantsOutsideChannel(db: Connection, ids: string[], channel: string) {
+  if (!ids.length) return false
+  const {rows} = await db.query(`SELECT 1 FROM product_variant v WHERE v.id=ANY($1::text[]) AND v.deleted_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=v.product_id AND sc.sales_channel_id=$2 AND sc.deleted_at IS NULL)
+    LIMIT 1`,[ids,channel])
+  return rows.length > 0
+}
+
+export async function verifyCartCreationChannel(req: MedusaRequest, res: MedusaResponse, next: ()=>void) {
+  const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids
+  const body = req.body as {sales_channel_id?:string; items?:{variant_id:string}[]}
+  const channel = body?.sales_channel_id ?? (channels?.length===1 ? channels[0] : undefined)
+  if (!channels?.length || (channel && !channels.includes(channel))) { res.status(403).json({code:'SALES_CHANNEL_REQUIRED'}); return }
+  if (channel && Array.isArray(body?.items) && await variantsOutsideChannel(database(process.env.DATABASE_URL!),body.items.map(i=>i.variant_id),channel)) {
+    res.status(409).json({code:'CART_SALES_CHANNEL_MISMATCH'}); return
+  }
+  next()
+}
+
+export async function cartAccessError(req: MedusaRequest, id: string, db: Connection = database(process.env.DATABASE_URL!)) {
+  const {rows:[cart]} = await db.query(`SELECT c.sales_channel_id,c.customer_id,u.has_account FROM cart c
+    LEFT JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL WHERE c.id=$1 AND c.deleted_at IS NULL`,[id])
+  const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids
+  if (!cart || !channels?.length || (cart.sales_channel_id && !channels.includes(cart.sales_channel_id)) ||
+      (cart.customer_id && cart.has_account == null)) return [404,'CART_NOT_FOUND'] as const
+  if (cart.has_account) {
+    const actor = (req as AuthenticatedMedusaRequest).auth_context
+    if (!/^Bearer\s+\S+/i.test(req.headers.authorization ?? '') || actor?.actor_type !== 'customer' || !actor.actor_id)
+      return [401,'AUTHENTICATION_REQUIRED'] as const
+    if (actor.actor_id !== cart.customer_id) return [403,'CART_OWNERSHIP_CONFLICT'] as const
+  }
+  const body = req.body as {sales_channel_id?: string | null; variant_id?:string}
+  if (body && Object.hasOwn(body,'sales_channel_id') && ((cart.sales_channel_id && cart.sales_channel_id !== body.sales_channel_id) ||
+      (body.sales_channel_id && !channels.includes(body.sales_channel_id))))
+    return [409,'CART_SALES_CHANNEL_MISMATCH'] as const
+  if (req.method === 'POST' && /\/line-items\/?$/i.test(req.originalUrl.split('?')[0]) && cart.sales_channel_id &&
+      typeof body?.variant_id === 'string' && await variantsOutsideChannel(db,[body.variant_id],cart.sales_channel_id))
+    return [409,'CART_SALES_CHANNEL_MISMATCH'] as const
+}
+
+export function requireCartAccess(source: 'path' | 'query' | 'body' | 'collection') {
+  return async (req: MedusaRequest, res: MedusaResponse, next: (err?:unknown)=>void) => {
+    try {
+      let id: unknown
+      if (source === 'collection') {
+        const {rows} = await database(process.env.DATABASE_URL!).query(
+          'SELECT cart_id FROM cart_payment_collection WHERE payment_collection_id=$1 AND deleted_at IS NULL',[req.params.id])
+        id = rows[0]?.cart_id
+      } else if (source === 'path') id = req.params.id
+      else id = (source === 'query' ? req.query : req.body as Record<string,unknown>)?.cart_id
+      if (id === undefined && source !== 'path') return next()
+      if (typeof id !== 'string' || !id) { res.status(400).json({code:'INVALID_INPUT'}); return }
+      const error = await cartAccessError(req,id)
+      if (error) { res.status(error[0]).json({code:error[1]}); return }
+      next()
+    } catch (err) { next(err) }
+  }
+}
+
+// The update route holds the cart advisory lock through Medusa's independent
+// workflow transaction. A waiting writer sees the last committed first touch.
+export function mergeCartAttribution(previous: AttributionV1 = {}, incoming: AttributionV1): AttributionV1 {
+  const first = previous.first_touch ?? incoming.first_touch
+  const oldLast = previous.last_touch, nextLast = incoming.last_touch
+  const last = !oldLast || (nextLast?.captured_at && (!oldLast.captured_at ||
+    Date.parse(nextLast.captured_at) > Date.parse(oldLast.captured_at))) ? nextLast : oldLast
+  return {...(first && {first_touch:first}),...(last && {last_touch:last})}
+}
+
 // Storefront-managed sessions can only be replaced or completed through the
 // capability-bearing facade. Verified gateway webhooks call native workflows directly.
 export async function protectManagedCheckout(req: MedusaRequest, res: MedusaResponse, next: (err?:unknown)=>void) {
   const key = req.params.id
-  const byCart = /\/store\/carts\//i.test(req.originalUrl)
+  const byCart = /^\/store\/carts\//i.test(req.path)
   try {
     const {rows} = await database(process.env.DATABASE_URL!).query(`SELECT 1 FROM d4u_storefront_checkout_attempt
       WHERE ${byCart ? 'cart_id' : 'payment_collection_id'}=$1 AND deleted_at IS NULL AND state NOT IN ('declined','cancelled') LIMIT 1`,[key])
     if (rows.length) { res.status(409).json({code:'USE_CHECKOUT_ATTEMPT'}); return }
+    if (!await standardCartItemsEligible(database(process.env.DATABASE_URL!),key,byCart ? 'cart' : 'collection')) {
+      res.status(409).json({code:'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'}); return
+    }
     next()
   } catch(err) { next(err) }
 }

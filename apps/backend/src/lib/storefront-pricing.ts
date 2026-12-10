@@ -11,8 +11,8 @@ export function quoteOnlyProduct(product: any) {
   const metadata = product.metadata
   if (metadata?.requires_quote) return true
   const ready = metadata?.is_ready_to_ship ?? metadata?.legacy?.is_ready_to_ship
-  return ready !== true && !!(product.is_high_custom || product.category_handles?.includes('high-custom') ||
-    product.categories?.some(c=>c.handle === 'high-custom') || metadata?.legacy?.category_slugs?.includes('high-custom'))
+  return ready !== true && !!(product.is_high_custom ?? (product.category_handles?.includes('high-custom') ||
+    product.categories?.some(c=>c.handle === 'high-custom') || metadata?.legacy?.category_slugs?.includes('high-custom')))
 }
 
 function depositValue(value: unknown) {
@@ -21,6 +21,7 @@ function depositValue(value: unknown) {
 
 export function standardVariant(variant: any, product: any) {
   if (quoteOnlyProduct(product) || variant.metadata?.requires_quote) return false
+  if (/(?:^|[\s/_|:-])(?:first[\s_-]+)?deposit(?:$|[\s/_|:-])/i.test(variant.sku ?? '')) return false
   const values = variant.options ?? []
   const options = Object.fromEntries(values.map(v => [
     v.option?.title ?? product.options?.find(o => o.id === v.option_id)?.title ?? '', v.value,

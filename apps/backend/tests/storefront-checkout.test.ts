@@ -34,17 +34,23 @@ test('standard checkout rejects Deposit, quote, missing price, expired activity 
   assert.throws(()=>checkStandardItem(item,'usd'),{code:'SALE_QUOTA_EXHAUSTED'})
 })
 
-test('standard checkout reads the bespoke category and rejects deposits while admitting full-payment or ready-to-ship SKUs',async()=>{
+test('standard checkout resolves active leaf ancestry and rejects deposits while admitting full-payment or ready-to-ship SKUs',async t=>{
+  const {pg} = await checkoutFixture()
+  t.after(()=>pg.close())
+  process.env.DATABASE_URL='postgres://category-fixture'
+  t.mock.method(database(process.env.DATABASE_URL),'query',pg.query.bind(pg))
+  await pg.exec(`INSERT INTO product_category VALUES ('hc',null,true,null,'high-custom'),('chain','hc',true,null,'chain'),('tennis','chain',true,null,'tennis');
+    INSERT INTO product_category_product VALUES('prod','tennis')`)
   const cart:any=saleCart(),item=cart.items[0]
   item.product.metadata={legacy:{type:'simple',is_ready_to_ship:false}}
-  item.product.categories=[{handle:'high-custom'}]
+  item.product.categories=[{handle:'tennis'}]
   item.unit_price=50
   const v={...item.variant,title:'Default',id:item.variant_id,product_id:item.product_id,
     product:{sales_channels:[{id:cart.sales_channel_id}]},options:[] as any[],metadata:{} as any,
     calculated_price:{calculated_amount:50,original_amount:50}}
   const scope:any={resolve:()=>({graph:async ({entity,fields})=>{
     if (entity==='cart') {
-      assert.ok(fields.includes('items.product.categories.handle'))
+      assert.ok(fields.includes('items.product.metadata'))
       return {data:[cart]}
     }
     assert.equal(entity,'variant')
@@ -58,6 +64,7 @@ test('standard checkout reads the bespoke category and rejects deposits while ad
   item.product.metadata.is_ready_to_ship=true
   await native.validate(current)
   item.product.categories=[{handle:'semi-custom'}]
+  await pg.exec("UPDATE product_category SET is_active=false WHERE id='chain'")
   item.product.metadata={legacy:{is_semi:true}}
   item.unit_price=v.calculated_price.calculated_amount=100
   v.title='no chain / 14k-gold-color / deposit / brassmoissanites'

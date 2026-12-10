@@ -1,28 +1,65 @@
 import { accountDatabase } from '../modules/customer-account/database'
 import { reserveSales } from '../modules/storefront-checkout/holds'
-import { catalogOffer } from './storefront-pricing'
+import { catalogOffer, standardVariant } from './storefront-pricing'
+import { highCustomTree } from './storefront-categories'
+import type { Connection } from '../modules/customization/store'
 import {database} from '../modules/payment-shared/security'
 import {MedusaError} from '@medusajs/framework/utils'
-import {activeSale,isDeposit,isSemiFullPaymentOnly,variantPrice} from './catalog-pricing'
+import {activeSale,isDeposit,variantPrice} from './catalog-pricing'
+
+type StandardCartLine = {
+ cart_id: string; product_id: string | null; variant_id: string | null; unit_price: string; quantity: number
+ status: string | null; title: string | null; sku: string | null; product_metadata: Record<string,any> | null
+ variant_metadata: Record<string,any> | null; is_high_custom: boolean; in_cart_channel: boolean
+ options: {value:string; option:{title:string}}[]
+ currency_code?: string; managed_checkout?: boolean
+}
+
+async function standardCartLines(db: Connection, key: string, source: 'cart' | 'collection' | 'session') {
+ const link = source==='cart' ? '' : 'JOIN cart_payment_collection cp ON cp.cart_id=i.cart_id AND cp.deleted_at IS NULL'
+ const session = source==='session' ? 'JOIN payment_session s ON s.payment_collection_id=cp.payment_collection_id AND s.deleted_at IS NULL' : ''
+ const selector = {cart:'i.cart_id',collection:'cp.payment_collection_id',session:'s.id'}[source]
+ const {rows} = await db.query<StandardCartLine>(`WITH RECURSIVE ${highCustomTree}
+   SELECT i.quantity,i.cart_id,i.product_id,i.unit_price,p.status,p.metadata AS product_metadata,
+     v.id AS variant_id,v.metadata AS variant_metadata,v.title,v.sku,
+     (c.sales_channel_id IS NULL OR EXISTS(SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=p.id
+       AND sc.sales_channel_id=c.sales_channel_id AND sc.deleted_at IS NULL)) AS in_cart_channel,
+     ${source==='session' ? `s.currency_code, EXISTS(SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE a.cart_id=i.cart_id
+       AND a.deleted_at IS NULL AND a.state IN ('initiating','awaiting_provider','verifying','captured_order_pending')) AS managed_checkout,` : ''}
+     EXISTS(SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
+       WHERE pc.product_id=p.id) AS is_high_custom,
+     ARRAY(SELECT jsonb_build_object('value',val.value,'option',jsonb_build_object('title',opt.title))
+       FROM product_variant_option vo JOIN product_option_value val ON val.id=vo.option_value_id AND val.deleted_at IS NULL
+       JOIN product_option opt ON opt.id=val.option_id AND opt.deleted_at IS NULL WHERE vo.variant_id=v.id) AS options
+   FROM cart_line_item i JOIN cart c ON c.id=i.cart_id AND c.deleted_at IS NULL
+   ${link} ${session} LEFT JOIN product_variant v ON v.id=i.variant_id AND v.deleted_at IS NULL
+   LEFT JOIN product p ON p.id=v.product_id AND p.id=i.product_id AND p.deleted_at IS NULL
+   WHERE ${selector}=$1 AND i.deleted_at IS NULL`,[key])
+ return rows
+}
+
+function eligible(row: StandardCartLine) {
+ return row.status==='published' && row.in_cart_channel && !!row.variant_id && standardVariant(
+   {title:row.title,sku:row.sku,metadata:row.variant_metadata,options:row.options},
+   {metadata:row.product_metadata,is_high_custom:row.is_high_custom})
+}
+
+export async function standardCartItemsEligible(db: Connection, key: string, source: 'cart' | 'collection') {
+ return (await standardCartLines(db,key,source)).every(eligible)
+}
 
 // Run at provider initiation too, so native Store API callers cannot bypass it.
 // Invoices have no cart and keep their existing, separately validated pricing.
 export async function assertCatalogSession(url:string,sessionId:string,storefront = false){
  const db=database(url)
- const {rows}=await db.query(`SELECT i.quantity,i.cart_id,i.product_id,i.variant_id,s.currency_code,i.unit_price,v.title,v.metadata AS variant_metadata,p.metadata AS product_metadata,
-  EXISTS(SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE a.cart_id=cp.cart_id AND a.deleted_at IS NULL
-    AND a.state IN ('initiating','awaiting_provider','verifying','captured_order_pending')) AS managed_checkout
-  FROM payment_session s JOIN cart_payment_collection cp ON cp.payment_collection_id=s.payment_collection_id AND cp.deleted_at IS NULL
-  JOIN cart_line_item i ON i.cart_id=cp.cart_id AND i.deleted_at IS NULL
-  JOIN product_variant v ON v.id=i.variant_id AND v.deleted_at IS NULL
-  JOIN product p ON p.id=v.product_id AND p.deleted_at IS NULL
-  WHERE s.id=$1 AND s.deleted_at IS NULL`,[sessionId])
+ const rows=await standardCartLines(db,sessionId,'session')
+ if (!rows.every(eligible))
+  throw new MedusaError(MedusaError.Types.CONFLICT,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
  const quantities=new Map<string,number>()
  for(const row of rows){
   if(!storefront && row.managed_checkout)throw new MedusaError(MedusaError.Types.CONFLICT,'USE_CHECKOUT_ATTEMPT')
   const legacy=row.product_metadata?.legacy,variant=row.variant_metadata?.catalog_pricing
   if(!legacy?.parity_version||!variant)continue
-  if(isSemiFullPaymentOnly(legacy)&&isDeposit(variant))throw new MedusaError(MedusaError.Types.INVALID_DATA,'This product requires full payment. Please update your shopping bag.')
   if(storefront && row.currency_code!=='usd')continue
   const expected=variantPrice(variant,legacy.seckill)
   if(Math.abs(Number(row.unit_price)-expected)>.005)throw new MedusaError(MedusaError.Types.INVALID_DATA,'The offer or product price has changed. Please refresh your shopping bag before payment.')

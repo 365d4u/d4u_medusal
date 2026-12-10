@@ -4,6 +4,7 @@ import http.server
 import io
 import os
 import re
+import shlex
 import runpy
 import ssl
 import subprocess
@@ -25,6 +26,79 @@ deploy = runpy.run_path(str(SCRIPTS / 'deploy-test.py'))
 
 
 class TestCustomDeployment(unittest.TestCase):
+    def web_release_fixture(self, directory):
+        folder = Path(directory)
+        commands = []
+        def local(path):
+            return folder / ('build-settings' if path.endswith('/.env.production.local') else Path(path).name)
+        def execute(_, cmd):
+            commands.append(cmd)
+            words = cmd.split()
+            if words[0] == 'install':
+                local(words[-1]).touch(mode=0o600)
+            elif words[0] == 'flock':
+                script = shlex.split(cmd)[-1].replace('/var/www/d4u_medusa/apps/web/',str(folder)+'/')
+                subprocess.run(['sh','-c',script], check=True)
+            elif words[:2] == ['rm', '-f']:
+                local(words[-1]).unlink(missing_ok=True)
+        sftp = SimpleNamespace(file=lambda path, mode: local(path).open(mode), putfo=Mock(),
+            chmod=lambda path, mode: local(path).chmod(mode))
+        return SimpleNamespace(open_sftp=lambda: nullcontext(sftp)), execute, commands
+
+    def test_cookie_secret_generation_preservation_and_override_are_runtime_only(self):
+        deploy_web = deploy['deploy_web']
+        with tempfile.TemporaryDirectory() as directory:
+            c, run, commands = self.web_release_fixture(directory)
+            runtime = Path(directory)/'storefront-cookie.env'
+            unit = Path(directory)/'d4u-medusa-web.service'
+            with patch.dict(deploy_web.__globals__, {'run':run, 'package_web':Mock(), 'print':Mock()}), \
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY':'pk_fixture'}, clear=True):
+                runtime.touch()
+                deploy_web(c)
+                generated = runtime.read_text()
+                self.assertRegex(generated, r'^STOREFRONT_COOKIE_SECRET="[a-f0-9]{64}"\n$')
+                self.assertEqual(runtime.stat().st_mode & 0o777, 0o600)
+                deploy_web(c)
+                self.assertEqual(runtime.read_text(), generated)
+                self.assertIn('/apps/web/storefront-cookie.env', unit.read_text())
+                self.assertNotIn('SECRET', (Path(directory)/'build-settings').read_text())
+                self.assertIn('d4u_web_cart_v1=readiness',commands[-1])
+                self.assertIn('/account/api/cart',commands[-1])
+                supplied = 'server-secret-with-special-characters-' + '"$\\'
+                os.environ['STOREFRONT_COOKIE_SECRET'] = supplied
+                deploy_web(c)
+                with c.open_sftp() as sftp:
+                    self.assertEqual(deploy['read_cookie_secret'](sftp, str(runtime)), supplied)
+                self.assertNotIn(supplied, str(commands) + unit.read_text())
+
+    def test_short_supplied_or_existing_cookie_secret_prevents_activation(self):
+        deploy_web = deploy['deploy_web']
+        with tempfile.TemporaryDirectory() as directory:
+            c, run, commands = self.web_release_fixture(directory)
+            with patch.dict(deploy_web.__globals__, {'run':run, 'package_web':Mock()}), \
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY':'pk_fixture'}, clear=True):
+                (Path(directory)/'storefront-cookie.env').write_text('STOREFRONT_COOKIE_SECRET=short\n')
+                for value in (None, '', 'short', 'x'*40+'\nNEXT_PUBLIC_EXPOSE=1'):
+                    if value is not None:
+                        os.environ['STOREFRONT_COOKIE_SECRET'] = value
+                    with self.assertRaisesRegex(ValueError, 'STOREFRONT_COOKIE_SECRET'):
+                        deploy_web(c)
+                self.assertFalse(any('systemctl restart' in cmd for cmd in commands))
+
+    def test_existing_unit_cookie_secret_migrates_to_private_runtime_file(self):
+        deploy_web = deploy['deploy_web']
+        with tempfile.TemporaryDirectory() as directory:
+            c, run, _ = self.web_release_fixture(directory)
+            root = Path(directory)
+            preserved = 'existing-host-specific-secret-from-the-previous-release'
+            (root/'d4u-medusa-web.service').write_text('EnvironmentFile=/var/www/d4u_medusa/apps/web/releases/previous/server-settings\n')
+            (root/'server-settings').write_text('STOREFRONT_COOKIE_SECRET='+preserved+'\n')
+            with patch.dict(deploy_web.__globals__, {'run':run, 'package_web':Mock(), 'print':Mock()}), \
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY':'pk_fixture'}, clear=True):
+                deploy_web(c)
+            with c.open_sftp() as sftp:
+                self.assertEqual(deploy['read_cookie_secret'](sftp, str(root/'storefront-cookie.env')),preserved)
+
     def test_db_tunnel_defaults_and_port_overrides(self):
         parse_args = runpy.run_path(str(SCRIPTS / 'db-tunnel.py'))['parse_args']
         with patch.dict(os.environ, {}, clear=True):
@@ -40,11 +114,11 @@ class TestCustomDeployment(unittest.TestCase):
         origin = 'https://testmedusa.365d4u.com'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            sftp = SimpleNamespace(file=lambda path, mode: (root/Path(path).name).open(mode), putfo=Mock())
-            with patch.dict(deploy_web.__globals__, {'run': Mock(), 'package_web': Mock(), 'print': Mock()}), \
+            c, run, _ = self.web_release_fixture(directory)
+            with patch.dict(deploy_web.__globals__, {'run': run, 'package_web': Mock(), 'print': Mock()}), \
                  patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture'}):
-                deploy_web(SimpleNamespace(open_sftp=lambda: nullcontext(sftp)))
-            env_file = root/'.env.production.local'
+                deploy_web(c)
+            env_file = root/'build-settings'
             settings = dict(line.split('=', 1) for line in env_file.read_text().splitlines())
             for key in ('APP_ORIGIN', 'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_MEDUSA_BACKEND_URL'):
                 self.assertEqual(settings[key], origin)

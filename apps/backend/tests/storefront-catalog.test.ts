@@ -6,6 +6,9 @@ import { parseCatalogProductsQuery } from '../src/shared/contracts'
 import { PGlite } from '@electric-sql/pglite'
 import { GET } from '../src/api/store/catalog/products/route'
 import { saleVersion } from '../src/lib/storefront-pricing'
+import { GET as contextRoute } from '../src/api/store/catalog/context/route'
+import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/route'
+import { storefrontPostgres } from './storefront-postgres'
 
 const variant = (id: string,price: number | null,original=price) => ({id,title:'Full',metadata:{},options:[],
   calculated_price:{calculated_amount:price,original_amount:original},manage_inventory:false})
@@ -69,9 +72,10 @@ test('native products ignore orphan reviews and sort finite ranks ahead of inval
   assert.equal(page([native],{},reviews).products[0].rating_avg,null)
 })
 
-async function catalogFixture(t, size: number) {
-  const pg = new PGlite()
-  t.after(()=>pg.close())
+async function catalogFixture(t, size: number, real = false) {
+  const isolated = real ? await storefrontPostgres(t) : null
+  const pg = isolated ? {query:isolated.pool.query.bind(isolated.pool),exec:(sql:string)=>isolated.pool.query(sql)} : new PGlite()
+  if (pg instanceof PGlite) t.after(()=>pg.close())
   const url='postgres://catalog-route-fixture'
   const previous = process.env.DATABASE_URL
   process.env.DATABASE_URL=url
@@ -85,24 +89,29 @@ async function catalogFixture(t, size: number) {
     if (sql.includes('AS variant_reserved')) reads.holds.push(...args[0])
     return pg.query(sql,args)
   })
-  await pg.exec(`CREATE TABLE region(id text,currency_code text,created_at timestamptz,deleted_at timestamptz);
+  await pg.exec(`CREATE TABLE region(id text,currency_code text,created_at timestamptz,deleted_at timestamptz,name text DEFAULT 'USD');
+    CREATE TABLE region_country(iso_2 text,display_name text,region_id text,deleted_at timestamptz);
     INSERT INTO region VALUES('r','usd',now(),null);
     CREATE TABLE product(id text PRIMARY KEY,status text,collection_id text,deleted_at timestamptz,
       title text,handle text,subtitle text,description text,created_at timestamptz,metadata jsonb,thumbnail text);
-    CREATE TABLE sales_channel(id text PRIMARY KEY,deleted_at timestamptz);
+    CREATE TABLE sales_channel(id text PRIMARY KEY,deleted_at timestamptz,is_disabled boolean DEFAULT false,created_at timestamptz DEFAULT now());
     INSERT INTO sales_channel VALUES('A',null),('B',null);
     CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
-    CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,is_internal boolean,deleted_at timestamptz,handle text);
+    CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,is_internal boolean,deleted_at timestamptz,handle text,name text,rank int);
     CREATE TABLE product_category_product(product_id text,product_category_id text);
     CREATE TABLE product_tags(product_id text,product_tag_id text);
     CREATE TABLE product_tag(id text,value text,deleted_at timestamptz);
-    CREATE TABLE product_variant(id text PRIMARY KEY,product_id text,sku text,title text,metadata jsonb,allow_backorder boolean,manage_inventory boolean,deleted_at timestamptz);
+    CREATE TABLE product_variant(id text PRIMARY KEY,product_id text,sku text,title text,metadata jsonb,allow_backorder boolean,manage_inventory boolean,deleted_at timestamptz,variant_rank int);
     CREATE TABLE product_variant_price_set(variant_id text,price_set_id text,deleted_at timestamptz);
     CREATE TABLE price_set(id text PRIMARY KEY,deleted_at timestamptz);
     CREATE TABLE price(price_set_id text,currency_code text,amount numeric,deleted_at timestamptz);
+    CREATE TABLE price_list(id text);
+    CREATE TABLE price_preference(id text);
+    CREATE TABLE price_rule(id text);
+    CREATE TABLE price_list_rule(id text);
     CREATE TABLE product_variant_option(variant_id text,option_value_id text);
     CREATE TABLE product_option_value(id text,option_id text,value text,deleted_at timestamptz);
-    CREATE TABLE product_product_option(product_id text,product_option_id text,deleted_at timestamptz);
+    CREATE TABLE product_product_option(product_id text,product_option_id text,deleted_at timestamptz,created_at timestamptz DEFAULT now());
     CREATE TABLE product_option(id text,title text,deleted_at timestamptz);
     CREATE TABLE image(id text,product_id text,url text,rank int,deleted_at timestamptz);
     CREATE TABLE product_variant_inventory_item(id text,variant_id text,inventory_item_id text,required_quantity numeric,deleted_at timestamptz);
@@ -154,6 +163,97 @@ test('published PK channel union, visible subtree and collection scope over 2,00
   assert.deepEqual(res.data.products.map(p=>p.id),['p1'])
   assert.equal((await get({},['A','B'])).count,2009)
   await GET({...req,query:{sort:'unknown'}},res); assert.equal(res.code,400)
+})
+
+test('context, detail, alias and ID batch use the same active classification, stock, channel and price',async t=>{
+  const {pg,scope} = await catalogFixture(t,0)
+  await pg.exec(`INSERT INTO region SELECT 'reg_'||i,'eur','2020-01-01',null FROM generate_series(1,25)i;
+    INSERT INTO region VALUES('reg_later','usd',now()+interval '1 day',null);
+    INSERT INTO region_country VALUES('us','United States','r',null);
+    INSERT INTO sales_channel VALUES('sc_second',null,false,now()+interval '1 second');
+    INSERT INTO product VALUES('prod_leaf','published',null,null,'Leaf','leaf',null,'<b>Ring</b>',now(),
+      '{"legacy":{"original_url":"/product/old-leaf/","specifications":"<script>private()</script>14k <b>gold</b>","gallery_images":["https://img.365d4u.com/photo.jpg","https://img.365d4u.com/clip.mp4"],"video":"https://img.365d4u.com/clip.mp4"}}',
+      'https://img.365d4u.com/photo.jpg');
+    INSERT INTO product_sales_channel VALUES('prod_leaf','sc_second',null);
+    INSERT INTO product_category VALUES('hc',null,true,false,null,'high-custom','Custom',1),('chain','hc',true,false,null,'chain','Chain',1),('tennis','chain',true,false,null,'tennis','Tennis',1);
+    INSERT INTO product_category_product VALUES('prod_leaf','tennis');
+    INSERT INTO product_variant VALUES('v_leaf','prod_leaf','RING','Default','{"source_stock_status":"outofstock"}',true,true,null),
+      ('v_dep','prod_leaf','DEP','Custom','{"catalog_pricing":{"options":{"type":"first-deposit"}}}',true,false,null);
+    INSERT INTO price_set VALUES ('set_leaf',null),('set_dep',null);
+    INSERT INTO product_variant_price_set VALUES('v_leaf','set_leaf',null),('v_dep','set_dep',null);
+    INSERT INTO product_option VALUES ('opt','Metal',null);
+    INSERT INTO product_product_option VALUES ('prod_leaf','opt',null);
+    INSERT INTO product_option_value VALUES ('gold','opt','Gold',null);
+    INSERT INTO product_variant_option VALUES ('v_leaf','gold');
+    INSERT INTO product_tag VALUES ('tag','Rings',null);
+    INSERT INTO product_tags VALUES ('prod_leaf','tag')`)
+  async function call(route,handle='leaf',query={},channels=['A','sc_second']) {
+    const res:any = {code:200,status(code){this.code=code;return this},json(value){this.value=value}}
+    await route({scope,params:{handle},query,publishable_key_context:{sales_channel_ids:channels}},res)
+    return res
+  }
+  const ctx=(await call(contextRoute)).value
+  assert.deepEqual(ctx,{region:{id:'r',name:'USD',currency_code:'usd',countries:[{iso_2:'us',display_name:'United States'}]},
+    sales_channel_ids:['A','sc_second'],default_sales_channel_id:'A'})
+  assert.equal((await call(detailRoute,'old-leaf',{},['A'])).code,404)
+  assert.deepEqual((await call(detailRoute,'old-leaf')).value,{redirect_to:'/product/leaf'})
+  for (const route of [GET,detailRoute,contextRoute]) assert.equal((await call(route,'leaf',{},[])).code,403)
+  for (const ready of [false,true]) {
+    if (ready) await pg.exec(`UPDATE product SET metadata=metadata || '{"is_ready_to_ship":true}'::jsonb`)
+    const {product,region}=(await call(detailRoute)).value
+    const card=(await call(GET,'',{ids:'prod_leaf'})).value.products[0]
+    assert.deepEqual(region,ctx.region)
+    for (const [field,value] of Object.entries(card)) assert.deepEqual(product[field],value,field)
+    assert.equal(card.sales_channel_id,'sc_second')
+    assert.equal(card.region_id,'r')
+    assert.equal(card.requires_quote,!ready)
+    assert.equal(card.from_price,ready?'25.00':null)
+    assert.equal(card.in_stock,ready)
+    assert.deepEqual(product.variants.map(v=>v.id),ready?['v_leaf']:[])
+    assert.deepEqual(product.options,[{id:'opt',title:'Metal',values:['Gold']}])
+    assert.deepEqual(product.tags,[{id:'tag',value:'Rings'}])
+    assert.equal(product.categories[0].handle,'tennis')
+    assert.equal(product.specifications,'14k gold')
+    assert.deepEqual(product.media.map(m=>m.type),['image','video'])
+  }
+  await pg.exec(`INSERT INTO sales_channel VALUES('sc_first',null,false,'2020-01-01');
+    INSERT INTO product_sales_channel VALUES ('prod_leaf','sc_first',null)`)
+  for (const [preferred,expected] of [['sc_first','sc_first'],['sc_second','sc_second'],['sc_foreign','sc_first']]) {
+    const {product}=(await call(detailRoute,'leaf',{cart_sales_channel_id:preferred},['sc_second','sc_first'])).value
+    assert.equal(product.sales_channel_id,expected)
+  }
+  await pg.exec(`UPDATE product SET metadata=metadata || '{"legacy":{"seckill":{"enabled":true,"price":25,"total":3}}}'::jsonb`)
+  const version=saleVersion({}, {enabled:true,price:25,total:3})
+  await pg.query(`INSERT INTO d4u_catalog_sale_hold VALUES('a','prod_leaf','v_leaf','cart',$1,2,'held',now()+interval '1 hour',null)`,[version])
+  const sale=(await call(detailRoute)).value.product
+  assert.equal(sale.sale.remaining,1)
+  assert.deepEqual(sale.variants[0].sale,sale.sale)
+  await pg.exec("UPDATE region SET deleted_at=now() WHERE currency_code='usd'")
+  assert.equal((await call(contextRoute)).code,404)
+  assert.equal((await call(GET,'',{ids:'prod_leaf'})).code,404)
+})
+
+if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 price sort re-reads bounds when a concurrent import moves two products across the cutoff',async t=>{
+  const {pg,scope,get,amounts}=await catalogFixture(t,40,true)
+  await pg.exec(`INSERT INTO price SELECT 'set-vp'||i,'usd',i,null FROM generate_series(1,40)i`)
+  for (let i=1;i<=40;i++) amounts.set('set-vp'+i,[i,i])
+  const pricing = scope.resolve('pricing')
+  let imported=false
+  scope.resolve=()=>({calculatePrices:async (...args)=>{
+    if (!imported) {
+      imported=true
+      await pg.exec(`UPDATE price SET amount=CASE WHEN price_set_id='set-vp40' THEN 0 ELSE 80 END
+        WHERE price_set_id IN ('set-vp40','set-vp1')`)
+      amounts.set('set-vp1',[80,80]); amounts.set('set-vp40',[0,0])
+    }
+    return pricing.calculatePrices(...args)
+  }})
+  for (const [sort,expected] of [['price',['p40','0.00']],['price-desc',['p1','80.00']]] as const) {
+    await pg.exec("UPDATE price SET amount=substring(price_set_id FROM 7)::int")
+    for (let i=1;i<=40;i++) amounts.set('set-vp'+i,[i,i])
+    imported=false
+    assert.deepEqual((await get({sort,limit:1})).products.map(p=>[p.id,p.from_price]),[expected])
+  }
 })
 
 test('header filters, SKU search, fresh cap and global header sorts hydrate only the exact requested page',async t=>{

@@ -9,6 +9,9 @@ import { shippingContext } from '../src/workflows/hooks/shipping'
 import { minimumShippingRule } from '../src/scripts/configure-store'
 import { database } from '../src/modules/payment-shared/security'
 import { crmIntegrationAccess } from '../src/lib/crm-integration-auth'
+import { POST as updateCart } from '../src/api/store/carts/[id]/route'
+import { storefrontPostgres } from './storefront-postgres'
+import { Modules } from '@medusajs/framework/utils'
 
 test('verified single guest upgrades in place and subsequent guest order leaves password, OTP and Google on registered customer',async t=>{
   const {pg}=await fixture();t.after(()=>pg.close())
@@ -89,4 +92,56 @@ test('public native cart retains legacy provider data and hides storefront SDK p
   const deletion = {id:'line',object:'line-item',deleted:true,parent:{id:'cart',payment_collection:{payment_sessions:sessions}}}
   assert.deepEqual(res.json(deletion),{...deletion,parent:{id:'cart',payment_collection:body.cart.payment_collection}})
   assert.equal(deletion.parent.payment_collection.payment_sessions[1].data.return_profile,'next_storefront')
+})
+
+if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 concurrent native updates preserve first touch and advance only to a later last touch',async t=>{
+  const {url,pool} = await storefrontPostgres(t)
+  const lockUrl=new URL(url)
+  lockUrl.searchParams.set('application_name','d4u_storefront_locks')
+  const previous=process.env.DATABASE_URL
+  process.env.DATABASE_URL=url
+  t.after(async()=>{
+    await database(lockUrl.href).end()
+    if (previous === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL=previous
+  })
+  await pool.query(`CREATE TABLE cart(id text,sales_channel_id text,customer_id text,metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE customer(id text,has_account boolean,deleted_at timestamptz);
+    INSERT INTO cart VALUES('cart','sc_a',null,'{}',null)`)
+  let entered!: ()=>void, release!: ()=>void
+  const firstEntered=new Promise<void>(resolve=>{entered=resolve})
+  const proceed=new Promise<void>(resolve=>{release=resolve})
+  const request = async (tab:string, date:string, wait=false) => {
+    const touch={utm_campaign:tab,captured_at:date+'T00:00:00Z'}
+    const body={metadata:{d4u_attribution_v1:{first_touch:touch,last_touch:touch}}}
+    const req:any={params:{id:'cart'},headers:{},publishable_key_context:{sales_channel_ids:['sc_a']},body,
+      validatedBody:body,queryConfig:{fields:['id','metadata']},scope:{resolve(key){
+        if (key===Modules.WORKFLOW_ENGINE) return {run:async(_id,{input})=>{
+          if (wait) { entered(); await proceed }
+          await pool.query('UPDATE cart SET metadata=metadata || $1::jsonb WHERE id=$2',[input.metadata,input.id])
+        }}
+        return async()=>(await pool.query("SELECT id,metadata FROM cart WHERE id='cart'")).rows
+      }}}
+    const res:any={status(code){assert.equal(code,200);return this},json(value){this.body=value}}
+    await updateCart(req,res)
+    return res.body.cart.metadata.d4u_attribution_v1
+  }
+  const first=request('one','2026-12-01',true)
+  await firstEntered
+  const second=request('two','2026-12-03')
+  let waiting=false
+  try {
+    const deadline=Date.now()+5000
+    while (!waiting && Date.now()<deadline) {
+      const {rows:[state]}=await pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE
+        application_name='d4u_storefront_locks' AND wait_event='advisory') AS waiting`)
+      waiting=state.waiting
+      if (!waiting) await new Promise(resolve=>setTimeout(resolve,10))
+    }
+  } finally { release() }
+  const [,merged]=await Promise.all([first,second])
+  assert.ok(waiting,'second writer must wait until the first native update has committed')
+  assert.equal(merged.first_touch.utm_campaign,'one')
+  assert.equal(merged.last_touch.utm_campaign,'two')
+  assert.deepEqual(await request('stale','2026-12-02'),merged)
 })

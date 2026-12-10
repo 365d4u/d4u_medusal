@@ -5,15 +5,16 @@ import { QueryContext, getVariantAvailability } from '@medusajs/framework/utils'
 import { createPaymentCollectionForCartWorkflow, createPaymentSessionsWorkflow, completeCartWorkflowId } from '@medusajs/medusa/core-flows'
 import { Modules } from '@medusajs/framework/utils'
 import { decimal, seal, sha256 } from '../payment-shared/security'
-import { checkoutPaymentSettings } from '../../lib/store-management'
+import { checkoutPaymentSettings, managementDb } from '../../lib/store-management'
 import { oceanAllowed } from '../../lib/payment-policy'
 import { CheckoutError } from './database'
 import { checkStandardItem } from './holds'
 import { readStorefrontPayPalEvidence } from '../paypal/service'
+import { highCustomProducts } from '../../lib/storefront-categories'
 
 const fields = ['id','region_id','email','sales_channel_id','currency_code','customer_id','customer.has_account','customer.groups.id',
   'shipping_address.*','billing_address.*','total','completed_at','promotions.code','items.id','items.product_id','items.variant_id','items.quantity',
-  'items.unit_price','items.variant.metadata','items.product.id','items.product.metadata','items.product.status','items.product.categories.handle','items.product.options.id','items.product.options.title',
+  'items.unit_price','items.variant.metadata','items.product.id','items.product.metadata','items.product.status','items.product.options.id','items.product.options.title',
   'shipping_methods.id','shipping_methods.shipping_option_id','shipping_methods.amount','payment_collection.id','payment_collection.amount',
   'payment_collection.payment_sessions.id','payment_collection.payment_sessions.provider_id']
 
@@ -33,10 +34,11 @@ export function checkoutNative(scope: MedusaContainer) {
           !cart.shipping_methods.some(m=>m.shipping_option_id) || !(Number(cart.total)>0) || !cart.items.length)
         throw new CheckoutError(409,'CART_INCOMPLETE')
       const ids = cart.items.map(i=>i.variant_id)
-      const {data} = await query.graph({entity:'variant',filters:{id:ids},fields:['id','product_id','title','metadata','calculated_price.*','manage_inventory',
+      const {data} = await query.graph({entity:'variant',filters:{id:ids},fields:['id','product_id','title','sku','metadata','calculated_price.*','manage_inventory',
         'allow_backorder','options.value','options.option_id','product.sales_channels.id'],pagination:{take:ids.length},
         context:{calculated_price:QueryContext({currency_code:cart.currency_code,region_id:cart.region_id,
           customer:{groups:cart.customer?.groups ?? []}})}})
+      const bespoke = await highCustomProducts(managementDb(),cart.items.map(i=>i.product_id))
       const variants = new Map(data.map(v=>[v.id,v]))
       const managed = data.filter(v=>v.manage_inventory && !v.allow_backorder).map(v=>v.id)
       const stock = managed.length ? await getVariantAvailability(query,{sales_channel_id:cart.sales_channel_id,variant_ids:managed}) : {}
@@ -46,6 +48,7 @@ export function checkoutNative(scope: MedusaContainer) {
         if (!v || v.product_id !== item.product_id || !v.product?.sales_channels?.some(c=>c?.id === cart.sales_channel_id))
           throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
         item.variant = v
+        if (item.product) item.product.is_high_custom = bespoke.has(item.product_id)
         checkStandardItem(item,cart.currency_code)
         const n = (quantity.get(v.id) ?? 0)+Number(item.quantity)
         quantity.set(v.id,n)

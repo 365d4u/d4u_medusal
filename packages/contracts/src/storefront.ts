@@ -1,5 +1,6 @@
 export type CatalogSort = 'menu_order' | 'popularity' | 'rating' | 'date' | 'price' | 'price-desc'
 export interface CatalogProductsQuery {
+  ids?: string[]
   q?: string
   category_id?: string
   collection_id?: string
@@ -13,6 +14,8 @@ export interface CatalogProductsQuery {
 }
 export interface CatalogProductCard {
   id: string
+  sales_channel_id: string
+  region_id: string
   handle: string
   title: string
   subtitle: string | null
@@ -33,6 +36,33 @@ export interface CatalogProductCard {
 }
 export interface CatalogProductsResponse { products: CatalogProductCard[]; count: number; limit: number; offset: number }
 
+export interface CatalogRegion {
+  id: string
+  name: string
+  currency_code: string
+  countries: {iso_2: string; display_name: string}[]
+}
+export interface CatalogContextResponse {
+  region: CatalogRegion
+  sales_channel_ids: string[]
+  default_sales_channel_id: string
+}
+export interface CatalogProductDetail extends CatalogProductCard {
+  description: string
+  specifications: string
+  media: {type: 'image' | 'video'; url: string}[]
+  options: {id: string; title: string; values: string[]}[]
+  categories: {id: string; name: string; handle: string}[]
+  tags: {id: string; value: string}[]
+  variants: {
+    id: string; title: string; sku: string | null
+    options: {option_id: string; value: string}[]
+    price: string; compare_at_price: string | null; in_stock: boolean
+    sale: CatalogProductCard['sale']
+  }[]
+}
+export type CatalogProductDetailResponse = {product: CatalogProductDetail; region: CatalogRegion} | {redirect_to: string}
+
 export interface StorefrontCheckoutAttemptInput {
   cart_id: string
   provider_id: string
@@ -44,6 +74,7 @@ export type CheckoutState = 'initiating' | 'awaiting_provider' | 'verifying' | '
 export type CheckoutAction = { kind: 'paypal_redirect'; approval_url: string } |
   { kind: 'ocean_embedded'; method: 'Credit Card' | 'ApplePay'; sandbox: boolean; fields: Record<string, string> }
 export interface StorefrontCheckoutAttemptView {
+  safe_to_retry: boolean
   attempt_ref: string
   capability_token?: string
   state: CheckoutState
@@ -84,10 +115,18 @@ function integer(value: unknown, key: string, min: number, max: number) {
 }
 export function parseCatalogProductsQuery(value: unknown): CatalogProductsQuery {
   const keys = ['q','category_id','collection_id','legacy_collection','tag','region_id'] as const
-  const r = record(value,[...keys,'sort','feed','limit','offset'])
+  const r = record(value,[...keys,'sort','feed','limit','offset','ids'])
   const result: CatalogProductsQuery = { limit: r.limit === undefined ? 24 : integer(r.limit,'limit',1,100),
     offset: r.offset === undefined ? 0 : integer(r.offset,'offset',0,100000) }
   for (const k of keys) if (r[k] !== undefined) result[k] = string(r[k],k,k === 'q' ? 120 : 200)
+  if (r.ids !== undefined) {
+    if (typeof r.ids !== 'string' || r.ids.length > 6500) invalid('ids')
+    const ids = r.ids.split(',')
+    if (ids.length > 50 || ids.some(id=>!/^prod_[A-Za-z0-9_-]{1,120}$/.test(id))) invalid('ids')
+    result.ids = [...new Set(ids)]
+    if (r.limit === undefined) result.limit = result.ids.length
+    if (r.region_id !== undefined) invalid('region_id')
+  }
   if (r.sort !== undefined) {
     if (!['menu_order','popularity','rating','date','price','price-desc'].includes(String(r.sort)) || typeof r.sort !== 'string') invalid('sort')
     result.sort = r.sort as CatalogSort
@@ -116,7 +155,15 @@ export function parseAttributionV1(value: unknown): AttributionV1 {
       const raw = input[field]
       if (typeof raw !== 'string' || raw.length > (field === 'landing_path' ? 1024 : 256)) invalid(field)
       const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim()
-      if (field === 'landing_path' && (!/^\/(?!\/)/.test(clean) || /[?#\\]/.test(clean))) invalid(field)
+      if (field === 'landing_path') {
+        let decoded: string
+        try { decoded = decodeURIComponent(clean) } catch { return invalid(field) }
+        if (!/^\/(?!\/)/.test(decoded) || /[%?#\\\x00-\x1f\x7f]/.test(decoded)) invalid(field)
+        const path = new URL(decoded,'https://store.invalid').pathname
+        if (path.startsWith('//') || /^\/(pay|payit|account|checkout|share-collection|invoices)(?:\/|$)/i.test(path)) invalid(field)
+        touch[field] = path
+        continue
+      }
       if (field === 'captured_at' && (!/^\d{4}-\d\d-\d\dT/.test(clean) || !Number.isFinite(Date.parse(clean)))) invalid(field)
       touch[field] = clean
     }
@@ -138,14 +185,15 @@ export function storefrontCartRevisionPayload(cart: {
   email?: string | null; currency_code: string; total: unknown
   shipping_address?: Record<string,unknown> | null; billing_address?: Record<string,unknown> | null
   items: {id:string;variant_id:string;quantity:unknown;unit_price:unknown}[]
-  promotions?: {code:string}[]; shipping_methods: {shipping_option_id:string;amount:unknown}[]
+  promotions?: {code:string | null}[]; shipping_methods: {shipping_option_id:string;amount:unknown}[]
 }) {
   const address = (row?: Record<string,unknown> | null) => ['first_name','last_name','company','address_1','address_2','city','province','postal_code','country_code','phone'].map(k=>row?.[k] ?? '')
   const sorted = (rows: string[][]) => rows.sort((a,b)=>a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
   return JSON.stringify([cart.id,cart.region_id,cart.sales_channel_id,cart.customer_id ?? cart.customer?.id ?? null,
     cart.email,cart.currency_code,storefrontAmount(cart.total),address(cart.shipping_address),address(cart.billing_address),
     sorted(cart.items.map(i=>[i.id,i.variant_id,String(Number(i.quantity)),storefrontAmount(i.unit_price)])),
-    (cart.promotions ?? []).map(p=>p.code).sort(),sorted(cart.shipping_methods.map(m=>[m.shipping_option_id,storefrontAmount(m.amount)]))])
+    (cart.promotions ?? []).map(p=>p.code).filter((code): code is string=>typeof code==='string' && !!code.trim()).sort(),
+    sorted(cart.shipping_methods.map(m=>[m.shipping_option_id,storefrontAmount(m.amount)]))])
 }
 
 function responseText(value: unknown, field: string) {
@@ -167,7 +215,7 @@ function major(value: unknown, field: string) {
   return text
 }
 export function parseCatalogProductCard(value: unknown): CatalogProductCard {
-  const r = record(value,['id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
+  const r = record(value,['id','sales_channel_id','region_id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
     'has_price_range','is_ready_to_ship','requires_quote','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
   let sale: CatalogProductCard['sale'] = null
   if (r.sale !== null) {
@@ -182,7 +230,8 @@ export function parseCatalogProductCard(value: unknown): CatalogProductCard {
   if (!Array.isArray(handles)) invalid('category_handles')
   const rating = r.rating_avg
   if (rating !== null && !(typeof rating === 'number' && rating >= 1 && rating <= 5)) invalid('rating_avg')
-  return {id:string(r.id,'id'),handle:responseText(r.handle,'handle'),title:responseText(r.title,'title'),
+  return {id:string(r.id,'id'),sales_channel_id:string(r.sales_channel_id,'sales_channel_id'),region_id:string(r.region_id,'region_id'),
+    handle:responseText(r.handle,'handle'),title:responseText(r.title,'title'),
     subtitle:r.subtitle===null?null:responseText(r.subtitle,'subtitle'),thumbnail:r.thumbnail===null?null:responseText(r.thumbnail,'thumbnail'),
     hover_image:r.hover_image===null?null:responseText(r.hover_image,'hover_image'),currency_code:string(r.currency_code,'currency_code',3),
     from_price:r.from_price===null?null:major(r.from_price,'from_price'),compare_at_price:r.compare_at_price===null?null:major(r.compare_at_price,'compare_at_price'),
@@ -216,10 +265,11 @@ function parseAction(value: unknown): CheckoutAction {
 }
 export function parseStorefrontCheckoutAttemptView(value: unknown): StorefrontCheckoutAttemptView {
   const r = record(value,['attempt_ref','capability_token','state','provider_id','cart_id','cart_revision','amount','currency_code','expires_at',
-    'action','order','retry_after_seconds','failure_code'])
+    'action','order','retry_after_seconds','failure_code','safe_to_retry'])
   const state = string(r.state,'state')
   if (!['initiating','awaiting_provider','verifying','completed','captured_order_pending','declined','cancelled','expired'].includes(state)) invalid('state')
   const result: StorefrontCheckoutAttemptView = {attempt_ref:string(r.attempt_ref,'attempt_ref'),state:state as CheckoutState,
+    safe_to_retry:bool(r.safe_to_retry,'safe_to_retry'),
     provider_id:string(r.provider_id,'provider_id'),cart_id:string(r.cart_id,'cart_id'),cart_revision:string(r.cart_revision,'cart_revision'),
     amount:major(r.amount,'amount'),currency_code:string(r.currency_code,'currency_code',3),expires_at:timestamp(r.expires_at,'expires_at')}
   if (r.capability_token !== undefined) result.capability_token = string(r.capability_token,'capability_token')

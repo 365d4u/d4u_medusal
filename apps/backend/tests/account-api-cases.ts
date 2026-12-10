@@ -37,7 +37,8 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
   async function assertNativeRoutesRevoked(...tokens: string[]) {
     for (const bearer of tokens) {
       for (const path of ['/store/customers/me','/store/customers/me/addresses','/store/customers/me/legacy-orders',
-        '/store/customers/me/wishlist','/store/orders','/store/orders/fixture','/store/account/profile','/store/custom-orders']) {
+        '/store/customers/me/wishlist','/store/orders','/store/orders/fixture','/store/account/profile','/store/custom-orders',
+        '/store/carts/test-cart','/store/shipping-options?cart_id=test-cart']) {
         assert.deepEqual(await request(path,401,undefined,bearer),{code:'SESSION_REVOKED'})
       }
       for (const path of ['/store/orders/fixture/transfer/cancel','/auth/session','/store/carts','/store/carts/fixture/customer','/store/checkout/attempts']) {

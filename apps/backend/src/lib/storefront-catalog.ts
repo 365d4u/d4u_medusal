@@ -2,9 +2,9 @@ import { Modules } from '@medusajs/framework/utils'
 import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework/types'
 import type { Pool } from 'pg'
 import { saleHoldUsage } from '../modules/storefront-checkout/holds'
-import type { CatalogProductCard, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
+import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
 import { managementDb } from './store-management'
-import { hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
+import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
 import { catalogOffer, priceAmount, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
 const majorPrice = new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:20})
@@ -23,10 +23,11 @@ function candidate(p: any) {
   if (legacy.id != null && legacy.id !== '') reviewIds.add(String(legacy.id))
   return {
     product:p, id:String(p.id), createdAt:new Date(p.created_at).toISOString(), handles:handles.sort(),
-    ready:!!(p.metadata?.is_ready_to_ship ?? legacy.is_ready_to_ship),
+    ready:(p.metadata?.is_ready_to_ship ?? legacy.is_ready_to_ship) === true,
     rank:finite(legacy.sort ?? p.metadata?.menu_order),
     popularity:finite(legacy.total_sales ?? p.metadata?.total_sales ?? legacy.favorites_count),
     reviewIds, reviewCount:0, rating:null as number | null, card:undefined as CatalogProductCard | undefined,
+    variants:[] as CatalogProductDetail['variants'],
   }
 }
 
@@ -62,7 +63,13 @@ function fresh(entry: Candidate) {
     !entry.product.metadata?.legacy?.category_slugs?.includes('ready-to-ship')
 }
 
-function productCard(entry: Candidate, variants: any[], holds: any[], currency: string, now: number): CatalogProductCard {
+function saleView(offer: ReturnType<typeof catalogOffer> | undefined): CatalogProductCard['sale'] {
+  return offer?.active ? {active:true,is_live:offer.live,...(Number.isFinite(offer.end) && {ends_at:new Date(offer.end*1000).toISOString()}),
+    ...(Number.isFinite(offer.remaining) && {remaining:offer.remaining})} : null
+}
+
+function productCard(entry: Candidate, variants: any[], holds: any[], currency: string, now: number,
+  stock?: Set<string>, detail = false): CatalogProductCard {
   const p = entry.product
   let hasStandardPrice = false
   const priced = variants.flatMap(v=>{
@@ -79,23 +86,29 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
       offer.active = offer.active && offer.remaining>0
     }
     if (offer && !offer.active) return []
-    const available = v.allow_backorder || (v.metadata?.source_stock_status !== 'outofstock' && (!v.manage_inventory || v.inventory_quantity > 0))
-    return [{price,original,offer,available,id:v.id}]
+    const availableIn = (channel: string) => !!v.allow_backorder || (v.metadata?.source_stock_status !== 'outofstock' &&
+      (!v.manage_inventory || (stock ? stock.has(channel+'/'+v.id) : v.inventory_quantity > 0)))
+    return [{price,original,offer,availableIn,v,id:v.id}]
   }).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id))
-  const available = priced.filter(v=>v.available)
+  const channel = p.preferred_channel_id ?? p.channel_ids?.find(id=>priced.some(v=>v.availableIn(id))) ?? p.sales_channel_id
+  const available = priced.filter(v=>v.availableIn(channel))
   const pool = available.length ? available : priced
   const first = pool[0]
   const offer = available.find(v=>v.offer?.active)?.offer
   const thumbnail = p.thumbnail ?? null
+  if (detail) entry.variants = priced.map(({v,price,original,offer,availableIn})=>({
+    id:v.id,title:v.title,sku:v.sku,options:v.options.map(o=>({option_id:o.option_id,value:o.value})),
+    price:majorPrice.format(price),compare_at_price:original != null && original>price ? majorPrice.format(original) : null,
+    in_stock:availableIn(channel),sale:saleView(offer),
+  }))
   return {
-    id:entry.id, handle:p.handle, title:p.title, subtitle:p.subtitle ?? null, thumbnail,
+    id:entry.id,sales_channel_id:channel,region_id:p.region_id,handle:p.handle, title:p.title, subtitle:p.subtitle ?? null, thumbnail,
     hover_image:p.images?.find(img=>img.url && img.url !== thumbnail)?.url ?? null,
     currency_code:currency, from_price:first ? majorPrice.format(first.price) : null,
     compare_at_price:first?.original != null && first.original > first.price ? majorPrice.format(first.original) : null,
     has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:entry.ready,
     requires_quote:!hasStandardPrice, in_stock:available.length > 0,
-    sale:offer ? {active:true,is_live:offer.live,...(Number.isFinite(offer.end) && {ends_at:new Date(offer.end*1000).toISOString()}),
-      ...(Number.isFinite(offer.remaining) && {remaining:offer.remaining})} : null,
+    sale:saleView(offer),
     rating_avg:entry.rating,review_count:entry.reviewCount,category_handles:entry.handles,created_at:entry.createdAt,
   }
 }
@@ -154,7 +167,7 @@ async function saleCandidates(db: Pool, entries: Candidate[], live: boolean, cur
   return entries.filter(e=>eligible(e.product.metadata?.legacy?.seckill) || ids.has(e.id))
 }
 
-async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number) {
+async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
   const byProduct = new Map(entries.map(e=>[e.id,e.product]))
   const rows = await productVariants(db,entries.map(e=>e.id))
   const variants = rows.filter(v=>v.price_set_id && standardVariant(v,byProduct.get(v.product_id)))
@@ -169,7 +182,6 @@ async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate
   const limited = new Set<string>()
   for (const v of variants) {
     v.calculated_price = byPriceSet.get(v.price_set_id)
-    v.inventory_quantity = stock.has(v.id) ? 1 : 0
     const list = grouped.get(v.product_id) ?? []
     list.push(v)
     grouped.set(v.product_id,list)
@@ -179,7 +191,7 @@ async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate
   }
   const holds = limited.size ? await saleHoldUsage(db,Array.from(limited)) : []
   for (const e of entries) {
-    e.card = productCard(e,grouped.get(e.id) ?? [],holds.filter(h=>h.product_id===e.id),region.currency_code,now)
+    e.card = productCard(e,grouped.get(e.id) ?? [],holds.filter(h=>h.product_id===e.id),region.currency_code,now,stock,detail)
   }
 }
 
@@ -230,17 +242,15 @@ async function pricePage(db: Pool, entries: Candidate[], region: Region, input: 
   return {count,page:selectPage([...first,...contenders],input).page}
 }
 
-export async function storefrontCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery): Promise<CatalogProductsResponse | null> {
+async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery): Promise<CatalogProductsResponse | null> {
   const db = managementDb()
-  const [regionResult,headers] = await Promise.all([
-    db.query<Region>(`SELECT id,currency_code FROM region WHERE deleted_at IS NULL AND
-      (CASE WHEN $1::text IS NULL THEN currency_code='usd' ELSE id=$1 END) ORDER BY created_at,id LIMIT 1`,[input.region_id ?? null]),
+  const [region,headers] = await Promise.all([
+    catalogRegion(db,input.region_id),
     productHeaders(db,channels,input),
   ])
-  const region = regionResult.rows[0]
   if (!region) return null
   const now = Date.now()
-  let entries = headers.map(candidate)
+  let entries = headers.map(p=>candidate({...p,region_id:region.id}))
   if (input.feed === 'fresh') entries = entries.filter(fresh)
   if (saleFeed(input)) entries = await saleCandidates(db,entries,input.feed === 'live',region.currency_code,now)
   const rankByRating = input.feed !== 'fresh' && input.sort === 'rating'
@@ -256,4 +266,36 @@ export async function storefrontCatalog(scope: MedusaContainer, channels: string
   ])
   const products = page.map(e=>({...e.card!,hover_image:images.get(e.id) ?? null,rating_avg:e.rating,review_count:e.reviewCount}))
   return {count,limit:input.limit,offset:input.offset,products}
+}
+
+export class CatalogPricesChanged extends Error {}
+
+// Native pricing uses its own module connection. Compare every visible row
+// version (including inserts, hard deletes and rule/list edits) on both sides
+// of the read. A max(updated_at) stamp would miss overlapping transactions.
+async function pricingRevision(db: Pool) {
+  const tables = ['price','price_list','price_rule','price_list_rule','price_preference','price_set','product_variant_price_set']
+  const columns = tables.map(table=>`(SELECT md5(string_agg(ctid::text||':'||xmin::text,',' ORDER BY ctid)) FROM ${table})`)
+  const {rows:[row]} = await db.query(`SELECT ARRAY[${columns.join(',')}] AS revision`)
+  return JSON.stringify(row.revision)
+}
+
+export async function storefrontCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery) {
+  if (input.feed || (input.sort !== 'price' && input.sort !== 'price-desc')) return readCatalog(scope,channels,input)
+  const db = managementDb()
+  let before = await pricingRevision(db)
+  for (let attempt=0; attempt<2; attempt++) {
+    const result = await readCatalog(scope,channels,input)
+    const after = await pricingRevision(db)
+    if (before === after) return result
+    before = after
+  }
+  throw new CatalogPricesChanged()
+}
+
+export async function detailCard(scope: MedusaContainer, db: Pool, header: any, channels: string[], region: Region) {
+  const entry = candidate({...header,region_id:region.id})
+  const [images] = await Promise.all([hoverImages(db,[entry.id]),loadRatings(db,[entry]),
+    hydrateBatch(scope,db,[entry],channels,region,Date.now(),true)])
+  return {...entry.card!,hover_image:images.get(entry.id) ?? null,rating_avg:entry.rating,review_count:entry.reviewCount,variants:entry.variants}
 }

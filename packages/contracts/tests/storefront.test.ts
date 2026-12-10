@@ -21,6 +21,11 @@ test('attribution strips controls, validates both touchpoints, paths and timesta
   for (const input of [{other:{}},{last_touch:{cookie:'pii'}},{first_touch:{landing_path:'/shop?q=1'}},
     {first_touch:{landing_path:'//other.com'}},{last_touch:{utm_content:'x'.repeat(257)}},{first_touch:{captured_at:'yesterday'}}])
     assert.throws(()=>parseAttributionV1(input))
+  for (const family of ['pay','payit','account','checkout','share-collection','invoices'])
+    for (const path of ['/'+family,'/Shop/%2e%2e/'+family.toUpperCase()+'/private','/'+family+'%2fprivate'])
+      for (const touch of ['first_touch','last_touch']) assert.throws(()=>parseAttributionV1({[touch]:{landing_path:path}}))
+  for (const path of ['/payday','/shop/../rings','/summer%20sale'])
+    assert.ok(parseAttributionV1({first_touch:{landing_path:path}}).first_touch)
 })
 test('checkout quote revision material is stable across native collection order and decimal representations',()=>{
   const cart = {id:'a',region_id:'r',sales_channel_id:'ch',currency_code:'usd',total:100,shipping_methods:[],
@@ -28,16 +33,27 @@ test('checkout quote revision material is stable across native collection order 
   const before = storefrontCartRevisionPayload(cart)
   assert.equal(before,storefrontCartRevisionPayload({...cart,total:'100.000000000000000000',items:[...cart.items].reverse()}))
   assert.notEqual(before,storefrontCartRevisionPayload({...cart,promotions:[{code:'discount'}]}))
+  assert.equal(before,storefrontCartRevisionPayload({...cart,promotions:[{code:null},{code:'  '},{code:''}]}))
+  assert.notEqual(storefrontCartRevisionPayload({...cart,promotions:[{code:'A'},{code:'a'}]}),
+    storefrontCartRevisionPayload({...cart,promotions:[{code:'A'}]}))
+})
+
+test('batch product IDs strictly validate, bound raw cardinality and return up to fifty by default',()=>{
+  const ids = Array.from({length:50},(_,i)=>'prod_'+i)
+  assert.deepEqual(parseCatalogProductsQuery({ids:ids.join(',')}),{ids,limit:50,offset:0})
+  for (const ids of ['','prod_x,','prod_x,prod_ x','wrong',Array(51).fill('prod_1').join(','),['prod_x']])
+    assert.throws(()=>parseCatalogProductsQuery({ids}))
+  assert.throws(()=>parseCatalogProductsQuery({ids:'prod_x',region_id:'r'}))
 })
 
 test('BFF response decoders enforce public cards, private checkout state and safe provider actions',()=>{
-  const card={id:'p',handle:'h',title:'Title',subtitle:null,thumbnail:null,hover_image:null,currency_code:'usd',
+  const card={id:'p',sales_channel_id:'sc_a',region_id:'reg_a',handle:'h',title:'Title',subtitle:null,thumbnail:null,hover_image:null,currency_code:'usd',
     from_price:'10.00',compare_at_price:null,has_price_range:false,is_ready_to_ship:true,requires_quote:false,
     in_stock:true,sale:null,rating_avg:null,review_count:0,category_handles:[],created_at:'2026-01-01T00:00:00Z'}
   const page={products:[card],count:1,offset:0,limit:24}
   assert.deepEqual(parseCatalogProductsResponse(page),page)
   assert.throws(()=>parseCatalogProductsResponse({...page,products:[{...card,metadata:{}}]}))
-  const attempt={attempt_ref:'chk_ref',state:'awaiting_provider',provider_id:'pp_paypal_paypal',cart_id:'cart',cart_revision:'revision',
+  const attempt={safe_to_retry:false,attempt_ref:'chk_ref',state:'awaiting_provider',provider_id:'pp_paypal_paypal',cart_id:'cart',cart_revision:'revision',
     amount:'10.00',currency_code:'usd',expires_at:'2026-12-11T00:00:00Z',action:{kind:'paypal_redirect',approval_url:'https://www.paypal.com/checkoutnow'}}
   assert.deepEqual(parseStorefrontCheckoutCompleteResponse(attempt),attempt)
   assert.throws(()=>parseStorefrontCheckoutCompleteResponse({...attempt,state:'completed'}))

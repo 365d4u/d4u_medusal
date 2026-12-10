@@ -219,16 +219,16 @@ test('Full payment only toggle preserves a concurrent quota deduction, records h
   // catalog-checkout immediately rejects deposit variant
   const depositVariant={title:'Deposit',regular_price:100,price:100,options:{Payment:'Deposit'}}
   t.mock.method(database(url),'query',async()=>({
-   rows:[{quantity:1,unit_price:100,title:'Deposit',variant_metadata:{catalog_pricing:depositVariant},product_metadata:storedMetadata}],
+   rows:[{quantity:1,unit_price:100,status:'published',in_cart_channel:true,variant_id:'v',title:'Deposit',variant_metadata:{catalog_pricing:depositVariant},product_metadata:storedMetadata}],
   }))
-  await assert.rejects(()=>assertCatalogSession(url,'payses_deposit_1'),/requires full payment/)
+  await assert.rejects(()=>assertCatalogSession(url,'payses_deposit_1'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
 
-  // Admin unchecks full_payment_only: false -> clears both keys and deposit checkout passes
+  // Admin can clear both import flags. Standard cart checkout still excludes deposit SKUs.
   await saveManagement({...reqBase,body:{id:'prod_semi_1',attributes:{...baseAttributes,full_payment_only:false}}},res)
   storedMetadata=(await service.retrieveProduct()).metadata
   assert.equal(storedMetadata.legacy.full_payment_only,false)
   assert.equal(storedMetadata.legacy.semi_full_payment_only,false)
-  await assert.doesNotReject(()=>assertCatalogSession(url,'payses_deposit_1'))
+  await assert.rejects(()=>assertCatalogSession(url,'payses_deposit_1'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
  }finally{
   if(prevDb===undefined)delete process.env.DATABASE_URL
   else process.env.DATABASE_URL=prevDb

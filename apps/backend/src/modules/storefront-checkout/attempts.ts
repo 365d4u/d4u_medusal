@@ -36,6 +36,7 @@ async function sessionEvidence(db: Connection, row: Row) {
 
 type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView['order']; approved?: boolean; safeToRetry?: boolean}
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
+const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
 const captured = (session?: Row) => session?.captured || session?.ocean_status === '1'
 
 async function observed(db: Connection, native: CheckoutNative, row: Row): Promise<Observation> {
@@ -64,18 +65,21 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
       approved = evidence === 'approved'
       if (approved && row.state === 'verifying' && uncertain.state !== 'expired')
         return {...uncertain,approved:!expired}
-      if (expired) return {state:'expired',safeToRetry:true}
+      // APPROVED can still describe an interrupted capture whose remote result
+      // has not arrived. Expiry alone cannot retire that payment authority.
+      if (expired) return {state:'expired',safeToRetry:evidence==='pending'}
     } catch { return uncertain }
   }
   if (row.payment_session_id && (!session || session.deleted_at || !session.data?.binding)) return uncertain
-  if (expired) return {state:'expired'}
+  if (expired) return {state:'expired',safeToRetry:!row.payment_session_id}
   if (row.action_ciphertext && session?.data?.binding) return {state:'awaiting_provider',approved}
   return {state:'initiating'}
 }
 
 function view(row: Row, result: Awaited<ReturnType<typeof observed>>, secret: string): StorefrontCheckoutAttemptView {
   const {state,order} = result
-  return {attempt_ref:row.attempt_ref,state,provider_id:row.provider_id,cart_id:row.cart_id,cart_revision:row.cart_revision,
+  return {attempt_ref:row.attempt_ref,state,safe_to_retry:safeToRetry(result),
+    provider_id:row.provider_id,cart_id:row.cart_id,cart_revision:row.cart_revision,
     amount:row.amount_major,currency_code:row.currency_code,expires_at:new Date(row.expires_at).toISOString(),
     ...(order && {order}),...(state==='awaiting_provider' && row.action_ciphertext && {
       action:open<CheckoutAction>(secret,'storefront-action:'+row.attempt_ref,row.action_ciphertext)}),
@@ -128,7 +132,7 @@ async function initialize(db: AccountWork, native: CheckoutNative, cart: Row, ro
   try { await native.initiate(cart,row,caller.ip,secret) } catch { failed = true }
   const saved = (await db.query(`SELECT * FROM ${table} WHERE id=$1`,[row.id])).rows[0]
   const result = await observed(db,native,saved)
-  if (failed && !saved.action_ciphertext && result.state !== 'captured_order_pending' && !result.order) result.state = 'declined'
+  if (failed && !saved.action_ciphertext && !saved.payment_session_id && result.state === 'initiating') result.state = 'declined'
   await persist(db,native,saved,result,failed ? 'SESSION_INITIALIZATION_FAILED' : undefined)
   return view(saved,result,secret)
 }
@@ -138,6 +142,8 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   if (!key || !/^[A-Za-z0-9._:-]{1,200}$/.test(key)) throw new CheckoutError(400,'IDEMPOTENCY_KEY_REQUIRED')
   const cart = await native.cart(input.cart_id)
   if (!caller.channels.includes(cart.sales_channel_id)) throw new CheckoutError(404,'CART_NOT_FOUND')
+  if (caller.capability !== undefined && !tokenPattern.test(caller.capability)) throw new CheckoutError(400,'INVALID_CAPABILITY')
+  if (cart.customer?.has_account === true && !caller.actor) throw new CheckoutError(401,'AUTHENTICATION_REQUIRED')
   if (cartOwnerConflict(cart,caller.actor)) throw new CheckoutError(403,'CART_OWNERSHIP_CONFLICT')
   const fingerprint = sha256(JSON.stringify([cart.id,input.cart_revision,input.provider_id,'next_storefront',caller.actor ?? null]))
   const {rows} = await db.query(`SELECT * FROM ${table} WHERE cart_id=$1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC`,[cart.id])
@@ -147,25 +153,32 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
     // Ambiguous expiry of an already-issued external payment is never proof it cannot settle.
     const result = await observed(db,native,prior)
     const reusable = prior.fingerprint_hash === fingerprint
-    const closed = rejected(result.state) || (result.state==='expired' && (!prior.payment_session_id || result.safeToRetry))
+    const closed = safeToRetry(result)
     if (!same && closed) {
       await persist(db,native,prior,result)
       if (rejected(result.state) || result.state==='expired') continue
     }
-    if (!same && ['verifying','captured_order_pending'].includes(result.state)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
-    if (!same && !reusable && result.state!=='completed') throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
-    const owner = caller.actor && prior.customer_id === caller.actor
+    const owner = !!caller.actor && cart.customer?.has_account === true && cart.customer_id === caller.actor && prior.customer_id === caller.actor
+    if (!owner && !same && ['verifying','captured_order_pending'].includes(result.state)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
+    if (!owner && !same && !reusable && result.state!=='completed') throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
     if (!owner && !caller.capability && same && result.state!=='completed') {
       // An exact retry acknowledges the attempt even if its first response
       // was lost. A checkout capability is required to recover action fields.
       return view({...prior,action_ciphertext:null},result,secret)
     }
     if (!owner) requireCapability(prior,caller.capability)
-    if (result.state==='awaiting_provider' && cartRevision(cart)!==prior.cart_revision)
+    // createAttempt runs under the same cart advisory lock as complete. The
+    // UPDATE takes the attempt row lock and never stores the capability itself.
+    if (owner && caller.capability) await db.query(`UPDATE ${table} SET capability_hash=$2,updated_at=now() WHERE id=$1`,
+      [prior.id,sha256(caller.capability)])
+    if (result.state==='awaiting_provider' && cartRevision(cart)!==prior.cart_revision) {
+      if (owner && caller.capability) return view({...prior,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
       throw new CheckoutError(409,'CART_CHANGED',cartRevision(cart))
+    }
     if (!same && reusable) await db.query(`UPDATE ${table} SET idempotency_aliases=idempotency_aliases || jsonb_build_array($2::text)
       WHERE id=$1`,[prior.id,key])
     if (result.state === 'initiating' && !prior.payment_session_id) {
+      if (!reusable) return view(prior,result,secret)
       if (cartRevision(cart) !== prior.cart_revision) throw new CheckoutError(409,'CART_CHANGED',cartRevision(cart))
       await native.validate(cart)
       await native.policy(cart,prior.provider_id,caller.ip)

@@ -17,8 +17,14 @@ export async function checkoutFixture() {
   const pg = new PGlite()
   await migrateV9(pg,'up')
   await pg.exec(`CREATE TABLE cart(id text PRIMARY KEY,sales_channel_id text,deleted_at timestamptz);
-    CREATE TABLE product(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz);
-    CREATE TABLE product_variant(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE product(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz,status text DEFAULT 'published');
+    CREATE TABLE product_variant(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz,product_id text DEFAULT 'prod',title text DEFAULT 'Full',sku text);
+    CREATE TABLE cart_line_item(cart_id text,product_id text,variant_id text,deleted_at timestamptz,quantity int,unit_price numeric);
+    CREATE TABLE product_option_value(id text,value text,option_id text,deleted_at timestamptz);
+    CREATE TABLE product_option(id text,title text,deleted_at timestamptz);
+    CREATE TABLE product_variant_option(variant_id text,option_value_id text);
+    CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,deleted_at timestamptz,handle text);
+    CREATE TABLE product_category_product(product_id text,product_category_id text);
     CREATE TABLE d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
     CREATE TABLE payment_session(id text PRIMARY KEY,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz);
     CREATE TABLE payment(payment_session_id text,captured_at timestamptz,deleted_at timestamptz);

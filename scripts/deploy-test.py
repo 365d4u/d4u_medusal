@@ -6,6 +6,7 @@ on both scripts to override 3001. NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY defaults to
 the existing test storefront's publishable key. --upload-only skips activation.
 """
 import os,sys,tarfile,json,shlex,secrets,tempfile
+import re
 from pathlib import Path
 from storefront_release import add_storefront
 
@@ -145,6 +146,69 @@ def package_web(archive):
                 if file.is_file() and not file.name.startswith('.'):
                     tar.add(file, arcname=file.relative_to(web))
 
+def read_cookie_secret(sftp, path):
+    try:
+        with sftp.file(path, 'r') as source:
+            contents = source.read()
+    except FileNotFoundError:
+        return None
+    if isinstance(contents, bytes):
+        contents = contents.decode('utf-8')
+    for line in reversed(contents.splitlines()):
+        if line.startswith('STOREFRONT_COOKIE_SECRET='):
+            value = line.partition('=')[2]
+            if value.startswith('"') and value.endswith('"'):
+                return re.sub(r'\\(["\\`$])', r'\1', value[1:-1])
+            return value.strip("'")
+    return None
+
+def validate_cookie_secret(value):
+    if not isinstance(value, str) or len(value.strip()) < 32 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError('STOREFRONT_COOKIE_SECRET must contain at least 32 characters on one line')
+    return value
+
+def provision_web_secret(c, sftp, root, release, unit):
+    runtime = root + '/storefront-cookie.env'
+    supplied = os.environ.get('STOREFRONT_COOKIE_SECRET')
+    existing = read_cookie_secret(sftp, runtime)
+    if supplied is None and existing is not None:
+        validate_cookie_secret(existing)
+        sftp.chmod(runtime, 0o600)
+        return runtime
+    # Upgrade a release whose existing unit already points to a private env file.
+    if supplied is None:
+        try:
+            with sftp.file('/etc/systemd/system/' + unit, 'r') as service:
+                contents = service.read()
+        except FileNotFoundError:
+            contents = ''
+        if isinstance(contents, bytes):
+            contents = contents.decode('utf-8')
+        for path in re.findall(r'^EnvironmentFile=-?([^\r\n]+)$', contents, re.M):
+            if path.startswith(root + '/') and '..' not in Path(path).parts:
+                candidate = read_cookie_secret(sftp, path)
+                if candidate is not None:
+                    existing = candidate
+    value = validate_cookie_secret(supplied if supplied is not None else existing if existing is not None else secrets.token_hex(32))
+    # Stage outside the release tree, private from the moment of creation.
+    staged = runtime + '.' + release.rsplit('/', 1)[-1]
+    run(c, f'install -m 600 /dev/null {staged}')
+    try:
+        quoted = re.sub(r'(["\\`$])', r'\\\1', value)
+        with sftp.file(staged, 'w') as target:
+            target.write(f'STOREFRONT_COOKIE_SECRET="{quoted}"\n')
+        sftp.chmod(staged, 0o600)
+        install = f'mv -f -- {staged} {runtime}'
+        if supplied is None:
+            # First deployments converge even if a prior install left an empty file.
+            install = f"if ! grep -qs '^STOREFRONT_COOKIE_SECRET=' {runtime}; then {install}; fi"
+        run(c, f'flock {runtime}.lock sh -c {shlex.quote(install)}')
+        sftp.chmod(runtime, 0o600)
+        validate_cookie_secret(read_cookie_secret(sftp, runtime))
+    finally:
+        run(c, f'rm -f -- {staged}')
+    return runtime
+
 def deploy_web(c, upload_only=False):
     port = web_port()
     root = REMOTE + '/apps/web'
@@ -175,6 +239,7 @@ def deploy_web(c, upload_only=False):
         if upload_only:
             print('Prepared web release ' + release)
             return
+        runtime = provision_web_secret(c, s, root, release, unit)
         with s.file('/etc/systemd/system/' + unit, 'w') as f:
             f.write(f'''[Unit]
 Description=365D4U custom order storefront
@@ -185,6 +250,7 @@ User=d4umedusa
 Group=d4umedusa
 WorkingDirectory={release}
 EnvironmentFile={release}/.env.production.local
+EnvironmentFile={runtime}
 ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port {port}
 Restart=on-failure
 RestartSec=5
@@ -195,7 +261,8 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ''')
     run(c, f'systemctl daemon-reload && systemctl enable {unit} && systemctl restart {unit}'
-           f' && curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:{port}/account/custom-orders')
+           f' && curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:{port}/account/custom-orders'
+           f" && curl -fsS -H 'Cookie: d4u_web_cart_v1=readiness' -o /dev/null http://127.0.0.1:{port}/account/api/cart")
     print('Activated web release ' + release)
 
 if __name__=='__main__':
