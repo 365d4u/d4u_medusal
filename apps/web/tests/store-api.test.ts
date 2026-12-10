@@ -4,8 +4,13 @@ import {
   assertSessionStorageAvailable,
   buildCallbackRedirectLocation,
   buildSafeReturnPath,
+  buildStatelessReturnConfirmPayload,
+  CANCELLED_CARD_RETURN_MESSAGE,
+  CANCELLED_NO_REF_RETURN_MESSAGE,
+  CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
   capturePaymentIntent,
+  clearCardPaymentAttempt,
   clearCustomerSession,
   clearCustomerSessionIfMatches,
   clearPaymentAttempt,
@@ -22,6 +27,7 @@ import {
   formatPaymentMethodLabel,
   getCustomerEmail,
   getCustomerToken,
+  getOrCreateCardPaymentAttempt,
   getOrCreatePaymentAttempt,
   hashBillingAddress,
   isAllowedOceanEndpoint,
@@ -33,15 +39,18 @@ import {
   resolvePaymentContext,
   resolveTimelineStageState,
   reviewStoreOrderArtifact,
+  runStatelessReturnCheck,
   sanitizeBillingAddress,
   saveCustomerSession,
   savePaymentContext,
   shouldApplyOrderSnapshot,
+  shouldClearCardAttemptOnConflict,
   StoreApiError,
   submitOceanCheckoutForm,
   toSafeHttpUrl,
   validateBillingAddress,
   validateBillingAddressFields,
+  type MemoryPaymentAttempt,
   type StorageLike,
 } from '../src/lib/store-api.ts'
 import nextConfig from '../next.config.ts'
@@ -1616,6 +1625,292 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
     )
     assert.equal(capturedBody, '{}')
     assert.equal('Authorization' in capturedHeaders, false)
+  })
+
+  it('formatPaymentMethodLabel maps backend credit_card, apple_pay, paypal, and paypal_pay_in_4 cleanly for receipts', async () => {
+    assert.equal(formatPaymentMethodLabel('credit_card'), 'Credit Card')
+    assert.equal(formatPaymentMethodLabel('CREDIT_CARD'), 'Credit Card')
+    assert.equal(formatPaymentMethodLabel('apple_pay'), 'Apple Pay')
+    assert.equal(formatPaymentMethodLabel('APPLE_PAY'), 'Apple Pay')
+    assert.equal(formatPaymentMethodLabel('paypal'), 'PayPal')
+    assert.equal(formatPaymentMethodLabel('paypal_ppcp'), 'PayPal')
+    assert.equal(formatPaymentMethodLabel('paypal_pay_in_4'), 'PayPal Pay in 4')
+    assert.equal(formatPaymentMethodLabel('ocean_card'), 'Credit / Debit Card')
+    assert.equal(formatPaymentMethodLabel('ocean_applepay'), 'Apple Pay')
+
+    // Receipt formatting renders clean human labels instead of raw snake_case strings
+    const receiptFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'settled',
+          receipt: {
+            amount_cents: 95000,
+            currency_code: 'usd',
+            payment_method: 'credit_card',
+            masked_customer_email: 'c***@example.com',
+            paid_at: '2026-12-10T14:00:00.000Z',
+            items: [{ order_no: 'CO_2026_0701', title: '18K Sapphire Ring', amount_cents: 95000 }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    const settledCredit = await confirmStatelessPaymentReturn(
+      { return_ref: 'rt_credit_card_receipt_test' },
+      receiptFetch
+    )
+    assert.equal(settledCredit.status, 'settled')
+    if (settledCredit.status === 'settled') {
+      const renderedLine = `${formatPaymentMethodLabel(settledCredit.receipt.payment_method)} · Paid`
+      assert.equal(renderedLine, 'Credit Card · Paid')
+      assert.equal(renderedLine.includes('credit_card'), false)
+    }
+
+    const applePayReceiptFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'settled',
+          receipt: {
+            amount_cents: 75000,
+            currency_code: 'usd',
+            payment_method: 'apple_pay',
+            masked_customer_email: 'd***@example.com',
+            paid_at: '2026-12-10T14:15:00.000Z',
+            items: [{ order_no: 'CO_2026_0702', title: 'Diamond Studs', amount_cents: 75000 }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    const settledApple = await confirmStatelessPaymentReturn(
+      { return_ref: 'rt_apple_pay_receipt_test' },
+      applePayReceiptFetch
+    )
+    assert.equal(settledApple.status, 'settled')
+    if (settledApple.status === 'settled') {
+      const renderedLine = `${formatPaymentMethodLabel(settledApple.receipt.payment_method)} · Paid`
+      assert.equal(renderedLine, 'Apple Pay · Paid')
+      assert.equal(renderedLine.includes('apple_pay'), false)
+    }
+  })
+
+  it('runStatelessReturnCheck resets retrying on pending/429/errors so retry transitions to settled, and enforces read-only check on cancelled=1', async () => {
+    const sampleReceipt = {
+      amount_cents: 120000,
+      currency_code: 'usd',
+      payment_method: 'credit_card',
+      masked_customer_email: 'e***@example.com',
+      paid_at: '2026-12-10T15:00:00.000Z',
+      items: [{ order_no: 'CO_2026_0801', title: 'Emerald Pendant', amount_cents: 120000 }],
+    }
+
+    // 1. pending -> retrying resets to false -> Check Status Again -> settled
+    const retryingHistory1: boolean[] = []
+    let attempt1 = 0
+    const pendingThenSettledConfirm: typeof confirmStatelessPaymentReturn = async () => {
+      attempt1 += 1
+      if (attempt1 === 1) return { status: 'pending' }
+      return { status: 'settled', receipt: sampleReceipt }
+    }
+
+    const firstPending = await runStatelessReturnCheck(
+      { returnRef: 'rt_pending_retry', providerToken: 'EC-1', payerId: 'P1' },
+      {
+        confirmFn: pendingThenSettledConfirm,
+        onRetryingChange: (val) => retryingHistory1.push(val),
+      }
+    )
+    assert.equal(firstPending.kind, 'pending')
+    assert.deepEqual(retryingHistory1, [true, false])
+
+    const secondSettled = await runStatelessReturnCheck(
+      { returnRef: 'rt_pending_retry', providerToken: 'EC-1', payerId: 'P1' },
+      {
+        confirmFn: pendingThenSettledConfirm,
+        onRetryingChange: (val) => retryingHistory1.push(val),
+      }
+    )
+    assert.equal(secondSettled.kind, 'settled')
+    assert.deepEqual(retryingHistory1, [true, false, true, false])
+
+    // 2. 429 Retry-After -> retrying resets to false with canRetry: true -> retry succeeds
+    const retryingHistory2: boolean[] = []
+    let attempt2 = 0
+    const rateLimitThenSettledConfirm: typeof confirmStatelessPaymentReturn = async () => {
+      attempt2 += 1
+      if (attempt2 === 1) {
+        throw new StoreApiError(429, 'RATE_LIMITED', 'Too many requests', undefined, 15)
+      }
+      return { status: 'settled', receipt: sampleReceipt }
+    }
+
+    const rateLimited = await runStatelessReturnCheck(
+      { returnRef: 'rt_429_retry' },
+      {
+        confirmFn: rateLimitThenSettledConfirm,
+        onRetryingChange: (val) => retryingHistory2.push(val),
+      }
+    )
+    assert.equal(rateLimited.kind, 'error')
+    if (rateLimited.kind === 'error') {
+      assert.equal(rateLimited.canRetry, true)
+      assert.match(rateLimited.message, /15 seconds/)
+    }
+    assert.deepEqual(retryingHistory2, [true, false])
+
+    const recovered = await runStatelessReturnCheck(
+      { returnRef: 'rt_429_retry' },
+      {
+        confirmFn: rateLimitThenSettledConfirm,
+        onRetryingChange: (val) => retryingHistory2.push(val),
+      }
+    )
+    assert.equal(recovered.kind, 'settled')
+    assert.deepEqual(retryingHistory2, [true, false, true, false])
+
+    // 3. cancelled=1 deliberately omits provider_token & payer_id (read-only mayCapture=false)
+    assert.deepEqual(
+      buildStatelessReturnConfirmPayload({
+        returnRef: 'rt_cancel_readonly',
+        providerToken: 'EC-CANCEL-TOKEN',
+        payerId: 'PAYER_1',
+        readOnly: true,
+      }),
+      { return_ref: 'rt_cancel_readonly' }
+    )
+    assert.deepEqual(
+      buildStatelessReturnConfirmPayload({
+        returnRef: 'rt_normal_capture',
+        providerToken: 'EC-NORMAL-TOKEN',
+        payerId: 'PAYER_2',
+        readOnly: false,
+      }),
+      {
+        return_ref: 'rt_normal_capture',
+        provider_token: 'EC-NORMAL-TOKEN',
+        payer_id: 'PAYER_2',
+      }
+    )
+
+    const seenCancelledPayloads: Array<Record<string, unknown>> = []
+    const cancelledPendingHistory: boolean[] = []
+    const cancelledPending = await runStatelessReturnCheck(
+      {
+        returnRef: 'rt_cancel_1',
+        providerToken: 'EC-SHOULD-BE-OMITTED',
+        payerId: 'PAYER-SHOULD-BE-OMITTED',
+        isExplicitlyCancelled: true,
+      },
+      {
+        confirmFn: async (payload) => {
+          seenCancelledPayloads.push(payload as unknown as Record<string, unknown>)
+          return { status: 'pending' }
+        },
+        onRetryingChange: (val) => cancelledPendingHistory.push(val),
+      }
+    )
+    assert.deepEqual(seenCancelledPayloads, [{ return_ref: 'rt_cancel_1' }])
+    assert.equal(cancelledPending.kind, 'cancelled')
+    if (cancelledPending.kind === 'cancelled') {
+      assert.equal(cancelledPending.message, CANCELLED_CARD_RETURN_MESSAGE)
+      assert.equal(/no charge was finalized|not been charged/i.test(cancelledPending.message), false)
+      assert.equal(cancelledPending.cleanupLocal, false)
+    }
+    assert.deepEqual(cancelledPendingHistory, [true, false])
+
+    // Neutral cancelled messages for order & no-ref also never make unverified non-charge guarantees
+    assert.equal(/no charge was finalized|not been charged/i.test(CANCELLED_ORDER_RETURN_MESSAGE), false)
+    assert.equal(/no charge was finalized|not been charged/i.test(CANCELLED_NO_REF_RETURN_MESSAGE), false)
+
+    // If PayPal/external settlement actually completed despite cancelled=1, receipt is shown!
+    const cancelledButSettled = await runStatelessReturnCheck(
+      {
+        returnRef: 'rt_cancel_actually_settled',
+        providerToken: 'EC-OMITTED',
+        isExplicitlyCancelled: true,
+      },
+      {
+        confirmFn: async (payload) => {
+          assert.deepEqual(payload, { return_ref: 'rt_cancel_actually_settled' })
+          return { status: 'settled', receipt: sampleReceipt }
+        },
+      }
+    )
+    assert.equal(cancelledButSettled.kind, 'settled')
+
+    // If read-only status check fails with 503 during cancelled=1, still enters neutral cancelled state
+    const cancelledUnavailable = await runStatelessReturnCheck(
+      {
+        returnRef: 'rt_cancel_503',
+        providerToken: 'EC-OMITTED',
+        isExplicitlyCancelled: true,
+      },
+      {
+        confirmFn: async () => {
+          throw new StoreApiError(503, 'GATEWAY_UNAVAILABLE', 'Temporarily unavailable')
+        },
+      }
+    )
+    assert.equal(cancelledUnavailable.kind, 'cancelled')
+  })
+
+  it('CardCheckoutClient in-memory idempotency fallback clears ONLY on explicit 409 conflicts and preserves keys on 5xx/network errors', () => {
+    const blockedStorage = createThrowingStorage()
+    const inMemory = new Map<string, MemoryPaymentAttempt>()
+    const scope = 'card:CPC_WEBVIEW_1'
+    const fingerprint = JSON.stringify({
+      card_no: 'CPC_WEBVIEW_1',
+      provider: 'paypal_ppcp',
+      selected: ['co_1'],
+      overrides: {},
+    })
+
+    // First attempt falls back to in-memory map and reuses key across retries
+    const first = getOrCreateCardPaymentAttempt(scope, fingerprint, inMemory, blockedStorage)
+    const retry = getOrCreateCardPaymentAttempt(scope, fingerprint, inMemory, blockedStorage)
+    assert.equal(retry.idempotencyKey, first.idempotencyKey)
+    assert.equal(retry.returnRef, first.returnRef)
+
+    // Network/5xx/429/indeterminate 409 errors MUST NOT clear the idempotency key
+    assert.equal(shouldClearCardAttemptOnConflict(new TypeError('Failed to fetch')), false)
+    assert.equal(shouldClearCardAttemptOnConflict(new StoreApiError(502, 'SESSION_FAILED', 'Bad gateway')), false)
+    assert.equal(shouldClearCardAttemptOnConflict(new StoreApiError(503, 'GATEWAY_UNAVAILABLE', 'Down')), false)
+    assert.equal(shouldClearCardAttemptOnConflict(new StoreApiError(429, 'RATE_LIMITED', 'Slow down')), false)
+    assert.equal(shouldClearCardAttemptOnConflict(new StoreApiError(409, 'PAYMENT_PENDING', 'Pending')), false)
+    assert.equal(shouldClearCardAttemptOnConflict(new StoreApiError(409, 'SESSION_NOT_READY', 'Not ready')), false)
+
+    // Explicit 409 card/intent conflicts MUST clear the matching in-memory attempt
+    assert.equal(
+      shouldClearCardAttemptOnConflict(new StoreApiError(409, 'PAYMENT_CONFLICT', 'Payment intent has expired')),
+      true
+    )
+    assert.equal(
+      shouldClearCardAttemptOnConflict(
+        new StoreApiError(409, 'COMBINED_PAYMENT_CONFLICT', 'Card conflict', [
+          { custom_order_id: 'co_1', reason: 'REMAINING_BALANCE_CHANGED' },
+        ])
+      ),
+      true
+    )
+    assert.equal(
+      shouldClearCardAttemptOnConflict(new StoreApiError(409, 'CARD_EXPIRED', 'Card expired')),
+      true
+    )
+
+    // Mismatched returnRef does NOT delete current in-memory entry
+    clearCardPaymentAttempt(scope, inMemory, { returnRef: 'ref_unrelated' }, blockedStorage)
+    assert.equal(inMemory.has(scope), true)
+
+    // Matching returnRef clears in-memory entry so retry issues a fresh idempotency key
+    clearCardPaymentAttempt(scope, inMemory, { returnRef: first.returnRef }, blockedStorage)
+    assert.equal(inMemory.has(scope), false)
+
+    const freshAfterConflict = getOrCreateCardPaymentAttempt(
+      scope,
+      fingerprint,
+      inMemory,
+      blockedStorage
+    )
+    assert.notEqual(freshAfterConflict.idempotencyKey, first.idempotencyKey)
+    assert.notEqual(freshAfterConflict.returnRef, first.returnRef)
   })
 })
 

@@ -6,6 +6,7 @@ import {
   buildPaymentCardSharePath,
   clearPendingFinanceOp,
   customOrdersApi,
+  findOpenPaymentCardAcrossPages,
   formatCentsToMajor,
   formatCurrencyCode,
   formatMoney,
@@ -776,4 +777,102 @@ test('Phase 4A: top-level /admin/payment-cards endpoints, /pay/<token> share tar
   for (const req of requests) {
     assert.equal(req.url.startsWith('/admin/payment-cards'), true)
   }
+})
+
+test('findOpenPaymentCardAcrossPages paginates beyond 100 open cards, safely skips on truncation, and respects stale-request abort', async () => {
+  const makeCard = (id: string) =>
+    ({
+      id,
+      card_no: `CPC_${id}`,
+      effective_status: 'open',
+      status: 'open',
+      currency_code: 'usd',
+      total_amount_cents: 50000,
+    }) as never
+
+  // 1. Target card on page 2 when customer has >100 open cards (count = 135)
+  const visitedOffsets1: number[] = []
+  const foundOnPage2 = await findOpenPaymentCardAcrossPages(
+    async ({ limit, offset }) => {
+      visitedOffsets1.push(offset)
+      if (offset === 0) {
+        return {
+          payment_cards: Array.from({ length: limit }, (_, idx) => makeCard(`cc_${idx}`)),
+          count: 135,
+          limit,
+          offset,
+        }
+      }
+      return {
+        payment_cards: Array.from({ length: 35 }, (_, idx) => makeCard(`cc_${100 + idx}`)),
+        count: 135,
+        limit,
+        offset,
+      }
+    },
+    'cc_128'
+  )
+  assert.deepEqual(visitedOffsets1, [0, 100])
+  assert.equal(foundOnPage2?.status, 'found')
+  if (foundOnPage2?.status === 'found') {
+    assert.equal(foundOnPage2.card.id, 'cc_128')
+  }
+
+  // 2. Target card genuinely absent across all 135 open cards -> returns not_found
+  const visitedOffsets2: number[] = []
+  const absentAfterAllPages = await findOpenPaymentCardAcrossPages(
+    async ({ limit, offset }) => {
+      visitedOffsets2.push(offset)
+      const remaining = Math.max(0, 135 - offset)
+      const size = Math.min(limit, remaining)
+      return {
+        payment_cards: Array.from({ length: size }, (_, idx) => makeCard(`cc_${offset + idx}`)),
+        count: 135,
+        limit,
+        offset,
+      }
+    },
+    'cc_closed_999'
+  )
+  assert.deepEqual(visitedOffsets2, [0, 100])
+  assert.deepEqual(absentAfterAllPages, { status: 'not_found' })
+
+  // 3. Open cards exceed maxPages cap (count = 650 > 500) -> returns truncated so banner is NEVER falsely cleared
+  const visitedOffsets3: number[] = []
+  const truncatedRes = await findOpenPaymentCardAcrossPages(
+    async ({ limit, offset }) => {
+      visitedOffsets3.push(offset)
+      return {
+        payment_cards: Array.from({ length: limit }, (_, idx) => makeCard(`cc_${offset + idx}`)),
+        count: 650,
+        limit,
+        offset,
+      }
+    },
+    'cc_620',
+    { pageSize: 100, maxPages: 5 }
+  )
+  assert.deepEqual(visitedOffsets3, [0, 100, 200, 300, 400])
+  assert.deepEqual(truncatedRes, { status: 'truncated' })
+
+  // 4. Stale cardsSeq / customer switch abort stops pagination immediately and returns null
+  let currentSeq = 1
+  const reqSeq = 1
+  const visitedOffsets4: number[] = []
+  const abortedRes = await findOpenPaymentCardAcrossPages(
+    async ({ limit, offset }) => {
+      visitedOffsets4.push(offset)
+      currentSeq = 2 // Simulate newer cards request or customer switch arriving mid-flight
+      return {
+        payment_cards: Array.from({ length: limit }, (_, idx) => makeCard(`cc_${offset + idx}`)),
+        count: 250,
+        limit,
+        offset,
+      }
+    },
+    'cc_220',
+    { shouldAbort: () => reqSeq !== currentSeq }
+  )
+  assert.deepEqual(visitedOffsets4, [0])
+  assert.equal(abortedRes, null)
 })

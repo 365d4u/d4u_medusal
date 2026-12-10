@@ -1146,6 +1146,56 @@ export function summarizeSpecs(specJson: CustomOrderSpecs | null | undefined): s
   return parts.join(' · ')
 }
 
+export type OpenCardVerificationResult =
+  | { status: 'found'; card: AdminPaymentCard }
+  | { status: 'not_found' }
+  | { status: 'truncated' }
+
+/**
+ * Paginates through a customer's open payment cards to verify whether `targetCardId` is still open.
+ * - Returns `{ status: 'found', card }` immediately when located.
+ * - Returns `{ status: 'not_found' }` ONLY after exhausting all reported open cards (`offset >= count`).
+ * - Returns `{ status: 'truncated' }` when >100 open cards remain beyond `maxPages` or a page ends
+ *   short of `count`, so callers never falsely clear a still-active issued-card banner.
+ * - Returns `null` if `shouldAbort()` triggers before completion.
+ */
+export async function findOpenPaymentCardAcrossPages(
+  fetchPage: (params: { limit: number; offset: number }) => Promise<PaymentCardListResponse>,
+  targetCardId: string,
+  options: {
+    pageSize?: number
+    maxPages?: number
+    shouldAbort?: () => boolean
+  } = {}
+): Promise<OpenCardVerificationResult | null> {
+  const pageSize = Math.max(1, options.pageSize ?? 100)
+  const maxPages = Math.max(1, options.maxPages ?? 5)
+  let offset = 0
+
+  for (let page = 0; page < maxPages; page += 1) {
+    if (options.shouldAbort?.()) return null
+    const res = await fetchPage({ limit: pageSize, offset })
+    if (options.shouldAbort?.()) return null
+
+    const match = res.payment_cards.find(c => c.id === targetCardId)
+    if (match) {
+      return { status: 'found', card: match }
+    }
+
+    const received = res.payment_cards.length
+    offset += received
+
+    if (received === 0) {
+      return offset < res.count ? { status: 'truncated' } : { status: 'not_found' }
+    }
+    if (offset >= res.count) {
+      return { status: 'not_found' }
+    }
+  }
+
+  return { status: 'truncated' }
+}
+
 // ---------------------------------------------------------------------------
 // Error Mapping & Unified Authenticated Fetch Client
 // ---------------------------------------------------------------------------

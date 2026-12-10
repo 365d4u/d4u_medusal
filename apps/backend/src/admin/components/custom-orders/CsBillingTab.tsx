@@ -34,6 +34,7 @@ import {
   MAX_CUSTOM_ORDER_AMOUNT_CENTS,
   buildCustomerLookupQuery,
   customOrdersApi,
+  findOpenPaymentCardAcrossPages,
   formatCentsToMajor,
   formatCurrencyCode,
   formatDateTime,
@@ -258,22 +259,40 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         const currentIssued = issuedCardRef.current
         if (currentIssued && !res.payment_cards.some(c => c.id === currentIssued.id)) {
           try {
-            const openCardsRes = await customOrdersApi.listPaymentCards({
-              customer_email: lookup.customer_email,
-              customer_id: lookup.customer_id,
-              status: 'open',
-              limit: 100,
-              offset: 0,
-            })
-            if (seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
-            const latestCard = openCardsRes.payment_cards.find(c => c.id === currentIssued.id)
-            setIssuedCard(prev =>
-              prev && prev.id === currentIssued.id
-                ? latestCard && getCardShareTarget(latestCard, Date.now(), context.storefront_origin)
-                  ? latestCard
-                  : null
-                : prev
+            const verification = await findOpenPaymentCardAcrossPages(
+              ({ limit, offset: pageOffset }) =>
+                customOrdersApi.listPaymentCards({
+                  customer_email: lookup.customer_email,
+                  customer_id: lookup.customer_id,
+                  status: 'open',
+                  limit,
+                  offset: pageOffset,
+                }),
+              currentIssued.id,
+              {
+                shouldAbort: () =>
+                  seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey,
+              }
             )
+            if (
+              !verification ||
+              seq !== cardsReqSeqRef.current ||
+              activeCustomerKeyRef.current !== targetKey
+            ) {
+              return
+            }
+            if (verification.status === 'found') {
+              const latestCard = verification.card
+              setIssuedCard(prev =>
+                prev && prev.id === currentIssued.id
+                  ? getCardShareTarget(latestCard, Date.now(), context.storefront_origin)
+                    ? latestCard
+                    : null
+                  : prev
+              )
+            } else if (verification.status === 'not_found') {
+              setIssuedCard(prev => (prev && prev.id === currentIssued.id ? null : prev))
+            }
           } catch {
             // Keep existing check based on expiry if open-card refresh fails
           }
@@ -402,27 +421,45 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         const currentIssued = issuedCardRef.current
         if (
           !isSwitchingCustomer &&
+          cardsSeq === cardsReqSeqRef.current &&
           currentIssued &&
           !cardsRes.payment_cards.some(c => c.id === currentIssued.id)
         ) {
-          void customOrdersApi
-            .listPaymentCards({
-              customer_email: lookup.customer_email,
-              customer_id: lookup.customer_id,
-              status: 'open',
-              limit: 100,
-              offset: 0,
-            })
-            .then(openCardsRes => {
-              if (activeCustomerKeyRef.current !== targetKey) return
-              const latestCard = openCardsRes.payment_cards.find(c => c.id === currentIssued.id)
-              setIssuedCard(prev =>
-                prev && prev.id === currentIssued.id
-                  ? latestCard && getCardShareTarget(latestCard, Date.now(), context.storefront_origin)
-                    ? latestCard
-                    : null
-                  : prev
-              )
+          void findOpenPaymentCardAcrossPages(
+            ({ limit, offset: pageOffset }) =>
+              customOrdersApi.listPaymentCards({
+                customer_email: lookup.customer_email,
+                customer_id: lookup.customer_id,
+                status: 'open',
+                limit,
+                offset: pageOffset,
+              }),
+            currentIssued.id,
+            {
+              shouldAbort: () =>
+                cardsSeq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey,
+            }
+          )
+            .then(verification => {
+              if (
+                !verification ||
+                cardsSeq !== cardsReqSeqRef.current ||
+                activeCustomerKeyRef.current !== targetKey
+              ) {
+                return
+              }
+              if (verification.status === 'found') {
+                const latestCard = verification.card
+                setIssuedCard(prev =>
+                  prev && prev.id === currentIssued.id
+                    ? getCardShareTarget(latestCard, Date.now(), context.storefront_origin)
+                      ? latestCard
+                      : null
+                    : prev
+                )
+              } else if (verification.status === 'not_found') {
+                setIssuedCard(prev => (prev && prev.id === currentIssued.id ? null : prev))
+              }
             })
             .catch(() => {
               // Ignore open-card banner refresh failure

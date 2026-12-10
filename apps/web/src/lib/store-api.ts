@@ -415,10 +415,13 @@ export function formatPaymentMethodLabel(method?: string | null): string {
       return 'PayPal'
     case 'paypal_pay_in_4':
       return 'PayPal Pay in 4'
+    case 'credit_card':
+      return 'Credit Card'
     case 'ocean_card':
     case 'credit card':
       return 'Credit / Debit Card'
     case 'ocean_applepay':
+    case 'apple_pay':
     case 'applepay':
     case 'apple pay':
       return 'Apple Pay'
@@ -1199,6 +1202,78 @@ export function clearPaymentAttempt(
   }
 }
 
+export interface MemoryPaymentAttempt {
+  fingerprint: string
+  idempotencyKey: string
+  returnRef: string
+}
+
+/**
+ * Resolves a stable payment attempt using sessionStorage when available, falling back
+ * to an in-memory map when restricted in-app WebViews block sessionStorage.
+ */
+export function getOrCreateCardPaymentAttempt(
+  scopeKey: string,
+  fingerprint: string,
+  inMemoryAttempts: Map<string, MemoryPaymentAttempt>,
+  storage: StorageLike | null = defaultSessionStorage()
+): { idempotencyKey: string; returnRef: string } {
+  try {
+    return getOrCreatePaymentAttempt(scopeKey, fingerprint, storage)
+  } catch {
+    const normalized = normalizeAttemptFingerprint(fingerprint)
+    const existing = inMemoryAttempts.get(scopeKey)
+    if (existing && existing.fingerprint === normalized) {
+      return {
+        idempotencyKey: existing.idempotencyKey,
+        returnRef: existing.returnRef,
+      }
+    }
+    const freshRef = createClientReturnRef()
+    const freshKey = `d4u_web_${freshRef.replace(/^ref_/, '')}`
+    inMemoryAttempts.set(scopeKey, {
+      fingerprint: normalized,
+      idempotencyKey: freshKey,
+      returnRef: freshRef,
+    })
+    return { idempotencyKey: freshKey, returnRef: freshRef }
+  }
+}
+
+/**
+ * Clears both sessionStorage and matching in-memory payment attempt entries for `scopeKey`.
+ */
+export function clearCardPaymentAttempt(
+  scopeKey: string,
+  inMemoryAttempts: Map<string, MemoryPaymentAttempt>,
+  match?: { returnRef?: string; key?: string },
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  clearPaymentAttempt(scopeKey, match, storage)
+  const existing = inMemoryAttempts.get(scopeKey)
+  if (!existing) return
+  if (match?.returnRef && existing.returnRef !== match.returnRef) return
+  if (match?.key && existing.idempotencyKey !== match.key) return
+  inMemoryAttempts.delete(scopeKey)
+}
+
+/**
+ * Returns true ONLY for explicit 409 card/intent conflict errors where the prior attempt
+ * cannot proceed (expired/closed intent, combined card conflicts, etc.), while preserving
+ * idempotency keys on network timeouts, 5xx, 429, or indeterminate states.
+ */
+export function shouldClearCardAttemptOnConflict(err: unknown): boolean {
+  if (!(err instanceof StoreApiError) || err.status !== 409) {
+    return false
+  }
+  return (
+    err.code !== 'PAYMENT_PENDING' &&
+    err.code !== 'SESSION_NOT_READY' &&
+    err.code !== 'UNALLOCATED_NEEDS_REFUND' &&
+    err.code !== 'CAPTURE_REFUNDED'
+  )
+}
+
 // --- Error & Conflict Copy Mapping (365D4U Fine Jewelry Client Tone) ---
 
 export function describeConflictReason(reason: string): string {
@@ -1626,6 +1701,145 @@ export async function confirmStatelessPaymentReturn(
 
   inFlightStatelessReturns.set(dedupeKey, requestPromise)
   return requestPromise
+}
+
+export const CANCELLED_CARD_RETURN_MESSAGE =
+  "You returned before completing checkout. If you didn't approve the payment, you can return to your payment link to try again, or check the payment status below."
+
+export const CANCELLED_ORDER_RETURN_MESSAGE =
+  "You returned before completing checkout. If you didn't approve the payment, you can return to your custom order to try again or check your latest order balance."
+
+export const CANCELLED_NO_REF_RETURN_MESSAGE =
+  "You returned before completing checkout. If you didn't approve the payment, you can return to your payment link to try again."
+
+/**
+ * Builds the allowlisted payload for `POST /store/payment-cards/returns/confirm`.
+ * When `readOnly` is true (e.g. PayPal `cancelled=1` return), deliberately omits
+ * `provider_token` and `payer_id` so the backend observes status (`mayCapture=false`)
+ * without triggering a new capture.
+ */
+export function buildStatelessReturnConfirmPayload(input: {
+  returnRef: string
+  providerToken?: string | null
+  payerId?: string | null
+  readOnly?: boolean
+}): StatelessPaymentReturnRequest {
+  const return_ref = input.returnRef.trim()
+  if (input.readOnly) {
+    return { return_ref }
+  }
+  const providerToken = input.providerToken?.trim() || ''
+  const payerId = input.payerId?.trim() || ''
+  return {
+    return_ref,
+    ...(providerToken ? { provider_token: providerToken } : {}),
+    ...(payerId ? { payer_id: payerId } : {}),
+  }
+}
+
+export type StatelessReturnCheckOutcome =
+  | { kind: 'settled'; receipt: PaymentCardReceipt; cleanupLocal: true }
+  | { kind: 'pending'; message: string; cleanupLocal: false }
+  | { kind: 'cancelled'; message: string; cleanupLocal: boolean }
+  | { kind: 'failed'; message: string; cleanupLocal: true }
+  | { kind: 'auth_required'; error: StoreApiError }
+  | { kind: 'error'; message: string; canRetry: boolean }
+
+export async function runStatelessReturnCheck(
+  input: {
+    returnRef: string
+    providerToken?: string | null
+    payerId?: string | null
+    isExplicitlyCancelled?: boolean
+  },
+  deps: {
+    confirmFn?: typeof confirmStatelessPaymentReturn
+    onRetryingChange?: (retrying: boolean) => void
+  } = {}
+): Promise<StatelessReturnCheckOutcome> {
+  const confirmFn = deps.confirmFn ?? confirmStatelessPaymentReturn
+  const readOnly = Boolean(input.isExplicitlyCancelled)
+  deps.onRetryingChange?.(true)
+  try {
+    const payload = buildStatelessReturnConfirmPayload({
+      returnRef: input.returnRef,
+      providerToken: input.providerToken,
+      payerId: input.payerId,
+      readOnly,
+    })
+    const result = await confirmFn(payload)
+
+    if (result.status === 'settled') {
+      return { kind: 'settled', receipt: result.receipt, cleanupLocal: true }
+    }
+
+    if (readOnly) {
+      return {
+        kind: 'cancelled',
+        message: CANCELLED_CARD_RETURN_MESSAGE,
+        cleanupLocal: result.status === 'cancelled' || result.status === 'failed',
+      }
+    }
+
+    if (result.status === 'pending') {
+      return {
+        kind: 'pending',
+        message:
+          'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
+        cleanupLocal: false,
+      }
+    }
+
+    if (result.status === 'cancelled') {
+      return {
+        kind: 'cancelled',
+        message:
+          'This payment session was cancelled or expired before settlement.',
+        cleanupLocal: true,
+      }
+    }
+
+    return {
+      kind: 'failed',
+      message:
+        'This payment could not be settled. If you believe funds were debited, please contact support@custom365d.com before paying again.',
+      cleanupLocal: true,
+    }
+  } catch (err) {
+    if (
+      err instanceof StoreApiError &&
+      err.status === 401 &&
+      err.code === 'AUTH_REQUIRED'
+    ) {
+      return { kind: 'auth_required', error: err }
+    }
+
+    if (readOnly) {
+      return {
+        kind: 'cancelled',
+        message: CANCELLED_CARD_RETURN_MESSAGE,
+        cleanupLocal: false,
+      }
+    }
+
+    if (err instanceof StoreApiError) {
+      const nonRetryable =
+        err.status === 404 || err.code === 'INVALID_PAYMENT_REFERENCE'
+      return {
+        kind: 'error',
+        message: describeStoreError(err, { phase: 'capture' }),
+        canRetry: !nonRetryable,
+      }
+    }
+
+    return {
+      kind: 'error',
+      message: describeStoreError(err, { phase: 'capture' }),
+      canRetry: true,
+    }
+  } finally {
+    deps.onRetryingChange?.(false)
+  }
 }
 
 export async function fetchCustomerOrders(

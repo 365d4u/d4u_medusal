@@ -12,21 +12,21 @@ import {
 } from '@/lib/format'
 import {
   buildSafeReturnPath,
-  clearPaymentAttempt,
+  clearCardPaymentAttempt,
   createCardPaymentIntent,
-  createClientReturnRef,
   describeConflictReason,
   describeStoreError,
   fetchPaymentCard,
   formatPaymentCardItemKind,
   formatPaymentMethodLabel,
-  getOrCreatePaymentAttempt,
+  getOrCreateCardPaymentAttempt,
   hashBillingAddress,
   isAllowedPaypalEndpoint,
   isOceanProvider,
   resolvePaymentCardItemTitle,
   savePaymentContext,
   SESSION_CHANGE_EVENT,
+  shouldClearCardAttemptOnConflict,
   StoreApiError,
   submitOceanCheckoutForm,
   validateBillingAddressFields,
@@ -34,6 +34,7 @@ import {
   type BillingValidationErrors,
   type CombinedPaymentConflictItem,
   type CustomProvider,
+  type MemoryPaymentAttempt,
   type PublicPaymentCard,
   type PublicPaymentCardItem,
 } from '@/lib/store-api'
@@ -88,11 +89,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const loadSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const activeTokenRef = useRef(token)
-  const memoryAttemptRef = useRef<{
-    fingerprint: string
-    idempotencyKey: string
-    returnRef: string
-  } | null>(null)
+  const inMemoryAttemptsRef = useRef<Map<string, MemoryPaymentAttempt>>(
+    new Map()
+  )
 
   useEffect(() => {
     mountedRef.current = true
@@ -357,35 +356,18 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         : {}),
     })
 
+    const attemptScope = `card:${currentCard.card_no}`
     let idempotencyKey: string
     let returnRef: string
     let returnPath: string
     try {
-      try {
-        const attempt = getOrCreatePaymentAttempt(
-          `card:${currentCard.card_no}`,
-          fingerprint
-        )
-        idempotencyKey = attempt.idempotencyKey
-        returnRef = attempt.returnRef
-      } catch {
-        // Fallback cleanly when a social in-app WebView blocks sessionStorage:
-        // stateless /pay/return verification relies on the server-issued return_ref.
-        if (memoryAttemptRef.current?.fingerprint === fingerprint) {
-          idempotencyKey = memoryAttemptRef.current.idempotencyKey
-          returnRef = memoryAttemptRef.current.returnRef
-        } else {
-          const freshRef = createClientReturnRef()
-          const freshKey = `d4u_web_${freshRef.replace(/^ref_/, '')}`
-          memoryAttemptRef.current = {
-            fingerprint,
-            idempotencyKey: freshKey,
-            returnRef: freshRef,
-          }
-          idempotencyKey = freshKey
-          returnRef = freshRef
-        }
-      }
+      const attempt = getOrCreateCardPaymentAttempt(
+        attemptScope,
+        fingerprint,
+        inMemoryAttemptsRef.current
+      )
+      idempotencyKey = attempt.idempotencyKey
+      returnRef = attempt.returnRef
       returnPath = buildSafeReturnPath('card', undefined, {
         cardToken: currentToken,
       })
@@ -427,10 +409,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         intent.status === 'cancelled' ||
         intent.status === 'failed'
       ) {
-        clearPaymentAttempt(`card:${currentCard.card_no}`, { returnRef })
-        if (memoryAttemptRef.current?.returnRef === returnRef) {
-          memoryAttemptRef.current = null
-        }
+        clearCardPaymentAttempt(attemptScope, inMemoryAttemptsRef.current, {
+          returnRef,
+        })
         setSubmitError(
           'Your previous checkout session expired before completion. Please click Pay again to start a fresh secure session.'
         )
@@ -512,8 +493,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
         }
+        if (shouldClearCardAttemptOnConflict(err)) {
+          clearCardPaymentAttempt(attemptScope, inMemoryAttemptsRef.current, {
+            returnRef,
+          })
+        }
         if (err.code === 'COMBINED_PAYMENT_CONFLICT' && err.conflicts?.length) {
-          clearPaymentAttempt(`card:${currentCard.card_no}`, { returnRef })
           setConflicts(err.conflicts)
         }
       }

@@ -4,17 +4,19 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
 import {
+  CANCELLED_NO_REF_RETURN_MESSAGE,
+  CANCELLED_ORDER_RETURN_MESSAGE,
   capturePaymentIntent,
   clearCustomerSessionIfMatches,
   clearPaymentAttempt,
   clearPaymentContext,
-  confirmStatelessPaymentReturn,
   describeStoreError,
   formatPaymentMethodLabel,
   getCustomerToken,
   isCombinedCardCaptureReceipt,
   isPaymentCardReceiptResponse,
   resolvePaymentContext,
+  runStatelessReturnCheck,
   SESSION_CHANGE_EVENT,
   StoreApiError,
   type CaptureIntentResponse,
@@ -92,10 +94,7 @@ export function PaymentReturnClient() {
   }, [])
 
   const verifyCapture = useCallback(
-    async (
-      overrideBearerToken?: string,
-      options: { ignoreCancelled?: boolean } = {}
-    ) => {
+    async (overrideBearerToken?: string) => {
       // Never overwrite an already settled confirmation for the exact same lookupKey.
       if (settledKeyRef.current === lookupKey) {
         return
@@ -107,226 +106,221 @@ export function PaymentReturnClient() {
       setMessage('')
       setCanRetryError(true)
 
-      const localCtx = resolvePaymentContext({
-        intentId: queryIntentId,
-        ref: queryRef,
-      })
+      try {
+        const localCtx = resolvePaymentContext({
+          intentId: queryIntentId,
+          ref: queryRef,
+        })
 
-      if (!mountedRef.current || requestSeqRef.current !== seq) return
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
 
-      setContext(localCtx)
-      setSavedCardToken(localCtx?.card_token ?? null)
-      setSavedOrderId(
-        localCtx?.order_id ?? (queryTarget === 'order' ? queryOrderId : null)
-      )
-
-      if (isExplicitlyCancelled && !options.ignoreCancelled) {
-        isCardFlowRef.current = queryTarget !== 'order'
-        setPhase('cancelled')
-        setMessage(
-          'Checkout was cancelled before payment completed. No charge was finalized.'
+        setContext(localCtx)
+        setSavedCardToken(localCtx?.card_token ?? null)
+        setSavedOrderId(
+          localCtx?.order_id ?? (queryTarget === 'order' ? queryOrderId : null)
         )
-        setRetrying(false)
-        return
-      }
 
-      const shouldTryStatelessCardReturn =
-        Boolean(queryRef) &&
-        queryTarget !== 'order' &&
-        !statelessAuthRequiredRef.current &&
-        localCtx?.target !== 'order'
+        const shouldTryStatelessCardReturn =
+          Boolean(queryRef) &&
+          queryTarget !== 'order' &&
+          !statelessAuthRequiredRef.current &&
+          localCtx?.target !== 'order'
 
-      // 1. Stateless cross-WebView verification (zero sessionStorage, zero card_token, zero Bearer JWT).
-      if (shouldTryStatelessCardReturn && queryRef) {
-        isCardFlowRef.current = true
-        try {
-          const result = await confirmStatelessPaymentReturn({
-            return_ref: queryRef,
-            ...(queryProviderToken ? { provider_token: queryProviderToken } : {}),
-            ...(queryPayerId ? { payer_id: queryPayerId } : {}),
+        // 1. Stateless cross-WebView verification (zero sessionStorage, zero card_token, zero Bearer JWT).
+        // When cancelled=1 is present on a card return, runStatelessReturnCheck deliberately omits
+        // provider_token/payer_id so the server only observes status (mayCapture=false).
+        if (shouldTryStatelessCardReturn && queryRef) {
+          isCardFlowRef.current = true
+          const outcome = await runStatelessReturnCheck({
+            returnRef: queryRef,
+            providerToken: queryProviderToken,
+            payerId: queryPayerId,
+            isExplicitlyCancelled,
           })
 
           if (!mountedRef.current || requestSeqRef.current !== seq) {
             return
           }
+          if (settledKeyRef.current === lookupKey) return
 
-          if (result.status === 'settled') {
+          if (outcome.kind === 'settled') {
             settledKeyRef.current = lookupKey
-            setStatelessReceipt(result.receipt)
+            setStatelessReceipt(outcome.receipt)
             setReceipt(null)
             setPhase('settled')
             cleanupMatchedPayment(localCtx)
             return
           }
 
-          if (result.status === 'pending') {
+          if (outcome.kind === 'pending') {
             setPhase('pending')
-            setMessage(
-              'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.'
-            )
+            setMessage(outcome.message)
             return
           }
 
-          if (result.status === 'cancelled') {
+          if (outcome.kind === 'cancelled') {
             setPhase('cancelled')
-            setMessage(
-              'This payment session was cancelled or expired before settlement.'
-            )
+            setMessage(outcome.message)
+            if (outcome.cleanupLocal) {
+              cleanupMatchedPayment(localCtx)
+            }
+            return
+          }
+
+          if (outcome.kind === 'failed') {
+            setPhase('failed')
+            setMessage(outcome.message)
             cleanupMatchedPayment(localCtx)
             return
           }
 
-          setPhase('failed')
+          if (outcome.kind === 'error') {
+            setCanRetryError(outcome.canRetry)
+            setPhase('error')
+            setMessage(outcome.message)
+            return
+          }
+
+          // outcome.kind === 'auth_required': this return_ref belongs to a signed-in single-order payment.
+          statelessAuthRequiredRef.current = true
+          isCardFlowRef.current = false
+          if (isExplicitlyCancelled) {
+            setPhase('cancelled')
+            setMessage(CANCELLED_ORDER_RETURN_MESSAGE)
+            return
+          }
+          const bearerToken = overrideBearerToken ?? getCustomerToken()
+          activeTokenRef.current = bearerToken
+          if (!bearerToken) {
+            setPhase('auth_required')
+            setMessage(describeStoreError(outcome.error, { phase: 'capture' }))
+            return
+          }
+          if (!localCtx) {
+            setPhase('missing_session')
+            setMessage(
+              'This return link belongs to a signed-in custom order. Visit My Custom Orders to view your latest order balance and payment status.'
+            )
+            return
+          }
+          // Fall through below to authenticated single-order capture with localCtx + bearerToken.
+        }
+
+        if (isExplicitlyCancelled) {
+          const isOrderCancelled =
+            queryTarget === 'order' ||
+            localCtx?.target === 'order' ||
+            statelessAuthRequiredRef.current
+          isCardFlowRef.current = !isOrderCancelled
+          setPhase('cancelled')
           setMessage(
-            'This payment could not be settled. If you believe funds were debited, please contact support@custom365d.com before paying again.'
+            isOrderCancelled
+              ? CANCELLED_ORDER_RETURN_MESSAGE
+              : CANCELLED_NO_REF_RETURN_MESSAGE
           )
-          cleanupMatchedPayment(localCtx)
           return
+        }
+
+        // 2. Signed-in single-order return (or same-tab fallback when no stateless return_ref exists).
+        if (!localCtx) {
+          isCardFlowRef.current = queryTarget === 'card'
+          setPhase('missing_session')
+          return
+        }
+
+        const effectiveIntentId = localCtx.intent_id
+        const isCardFlow = localCtx.target === 'card'
+        isCardFlowRef.current = isCardFlow
+        const cardToken = localCtx.card_token ?? null
+        const bearerToken = overrideBearerToken ?? getCustomerToken()
+
+        if (!isCardFlow) {
+          activeTokenRef.current = bearerToken
+        }
+
+        if (isCardFlow && !cardToken) {
+          setPhase('missing_session')
+          return
+        }
+
+        if (!isCardFlow && !bearerToken) {
+          setPhase('auth_required')
+          setMessage(
+            'Please sign in to confirm this payment and update your custom order balance.'
+          )
+          return
+        }
+
+        const auth = isCardFlow
+          ? ({ kind: 'card', cardToken: cardToken! } as const)
+          : ({ kind: 'customer', bearerToken: bearerToken! } as const)
+
+        try {
+          const captured = await capturePaymentIntent(effectiveIntentId, auth)
+          if (
+            !mountedRef.current ||
+            requestSeqRef.current !== seq ||
+            (!isCardFlow && getCustomerToken() !== bearerToken)
+          ) {
+            return
+          }
+
+          settledKeyRef.current = lookupKey
+          if (isPaymentCardReceiptResponse(captured)) {
+            setStatelessReceipt(captured.receipt)
+            setReceipt(null)
+          } else {
+            setReceipt(captured)
+            setStatelessReceipt(null)
+          }
+          setPhase('settled')
+          cleanupMatchedPayment(localCtx)
         } catch (err) {
-          if (!mountedRef.current || requestSeqRef.current !== seq) {
+          if (
+            !mountedRef.current ||
+            requestSeqRef.current !== seq ||
+            (!isCardFlow && getCustomerToken() !== bearerToken)
+          ) {
             return
           }
           if (settledKeyRef.current === lookupKey) return
 
           if (err instanceof StoreApiError) {
-            if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
-              // This return_ref belongs to a signed-in single-order payment.
-              statelessAuthRequiredRef.current = true
-              isCardFlowRef.current = false
-              const bearerToken = overrideBearerToken ?? getCustomerToken()
-              activeTokenRef.current = bearerToken
-              if (!bearerToken) {
-                setPhase('auth_required')
-                setMessage(describeStoreError(err, { phase: 'capture' }))
-                return
-              }
-              if (!localCtx) {
-                setPhase('missing_session')
-                setMessage(
-                  'This return link belongs to a signed-in custom order. Visit My Custom Orders to view your latest order balance and payment status.'
-                )
-                return
-              }
-              // Fall through below to authenticated single-order capture with localCtx + bearerToken.
-            } else {
-              const nonRetryable =
-                err.status === 404 || err.code === 'INVALID_PAYMENT_REFERENCE'
-              setCanRetryError(!nonRetryable)
-              setPhase('error')
+            if (err.status === 401 && !isCardFlow && bearerToken) {
+              // Only clear the expired JWT if still active; preserve ctx & intent_id for inline re-auth.
+              activeTokenRef.current = null
+              clearCustomerSessionIfMatches(bearerToken)
+              setPhase('auth_required')
+              setMessage(
+                'Your session expired while completing checkout. Sign in again to continue confirming this authorized payment.'
+              )
+              return
+            }
+            if (
+              err.code === 'PAYMENT_PENDING' ||
+              err.code === 'SESSION_NOT_READY'
+            ) {
+              setPhase('pending')
               setMessage(describeStoreError(err, { phase: 'capture' }))
               return
             }
-          } else {
-            setCanRetryError(true)
-            setPhase('error')
-            setMessage(describeStoreError(err, { phase: 'capture' }))
-            return
+            if (err.code === 'CAPTURE_REFUNDED') {
+              setPhase('refunded')
+              setMessage(describeStoreError(err, { phase: 'capture' }))
+              cleanupMatchedPayment(localCtx)
+              return
+            }
+            if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
+              setPhase('unallocated')
+              setMessage(describeStoreError(err, { phase: 'capture' }))
+              cleanupMatchedPayment(localCtx)
+              return
+            }
           }
+
+          setPhase('error')
+          setMessage(describeStoreError(err, { phase: 'capture' }))
         }
-      }
-
-      // 2. Signed-in single-order return (or same-tab fallback when no stateless return_ref exists).
-      if (!localCtx) {
-        isCardFlowRef.current = queryTarget === 'card'
-        setPhase('missing_session')
-        setRetrying(false)
-        return
-      }
-
-      const effectiveIntentId = localCtx.intent_id
-      const isCardFlow = localCtx.target === 'card'
-      isCardFlowRef.current = isCardFlow
-      const cardToken = localCtx.card_token ?? null
-      const bearerToken = overrideBearerToken ?? getCustomerToken()
-
-      if (!isCardFlow) {
-        activeTokenRef.current = bearerToken
-      }
-
-      if (isCardFlow && !cardToken) {
-        setPhase('missing_session')
-        setRetrying(false)
-        return
-      }
-
-      if (!isCardFlow && !bearerToken) {
-        setPhase('auth_required')
-        setMessage(
-          'Please sign in to confirm this payment and update your custom order balance.'
-        )
-        setRetrying(false)
-        return
-      }
-
-      const auth = isCardFlow
-        ? ({ kind: 'card', cardToken: cardToken! } as const)
-        : ({ kind: 'customer', bearerToken: bearerToken! } as const)
-
-      try {
-        const captured = await capturePaymentIntent(effectiveIntentId, auth)
-        if (
-          !mountedRef.current ||
-          requestSeqRef.current !== seq ||
-          (!isCardFlow && getCustomerToken() !== bearerToken)
-        ) {
-          return
-        }
-
-        settledKeyRef.current = lookupKey
-        if (isPaymentCardReceiptResponse(captured)) {
-          setStatelessReceipt(captured.receipt)
-          setReceipt(null)
-        } else {
-          setReceipt(captured)
-          setStatelessReceipt(null)
-        }
-        setPhase('settled')
-        cleanupMatchedPayment(localCtx)
-      } catch (err) {
-        if (
-          !mountedRef.current ||
-          requestSeqRef.current !== seq ||
-          (!isCardFlow && getCustomerToken() !== bearerToken)
-        ) {
-          return
-        }
-        if (settledKeyRef.current === lookupKey) return
-
-        if (err instanceof StoreApiError) {
-          if (err.status === 401 && !isCardFlow && bearerToken) {
-            // Only clear the expired JWT if still active; preserve ctx & intent_id for inline re-auth.
-            activeTokenRef.current = null
-            clearCustomerSessionIfMatches(bearerToken)
-            setPhase('auth_required')
-            setMessage(
-              'Your session expired while completing checkout. Sign in again to continue confirming this authorized payment.'
-            )
-            return
-          }
-          if (
-            err.code === 'PAYMENT_PENDING' ||
-            err.code === 'SESSION_NOT_READY'
-          ) {
-            setPhase('pending')
-            setMessage(describeStoreError(err, { phase: 'capture' }))
-            return
-          }
-          if (err.code === 'CAPTURE_REFUNDED') {
-            setPhase('refunded')
-            setMessage(describeStoreError(err, { phase: 'capture' }))
-            cleanupMatchedPayment(localCtx)
-            return
-          }
-          if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
-            setPhase('unallocated')
-            setMessage(describeStoreError(err, { phase: 'capture' }))
-            cleanupMatchedPayment(localCtx)
-            return
-          }
-        }
-
-        setPhase('error')
-        setMessage(describeStoreError(err, { phase: 'capture' }))
       } finally {
         if (mountedRef.current && requestSeqRef.current === seq) {
           setRetrying(false)
@@ -662,7 +656,7 @@ export function PaymentReturnClient() {
             <Button
               variant="primary"
               loading={retrying}
-              onClick={() => void verifyCapture(undefined, { ignoreCancelled: true })}
+              onClick={() => void verifyCapture()}
               className="w-full sm:w-auto"
             >
               {retrying ? 'Checking…' : 'Check Status Again'}
@@ -730,14 +724,17 @@ export function PaymentReturnClient() {
                 Open Payment Card
               </ButtonLink>
             )}
-            {queryRef && isExplicitlyCancelled ? (
+            {queryRef &&
+            isExplicitlyCancelled &&
+            queryTarget !== 'order' &&
+            !statelessAuthRequiredRef.current ? (
               <Button
                 variant="secondary"
                 loading={retrying}
-                onClick={() => void verifyCapture(undefined, { ignoreCancelled: true })}
+                onClick={() => void verifyCapture()}
                 className="w-full sm:w-auto"
               >
-                Check Status Again
+                {retrying ? 'Checking…' : 'Check Status Again'}
               </Button>
             ) : null}
           </div>
@@ -933,7 +930,7 @@ export function PaymentReturnClient() {
               <Button
                 variant="primary"
                 loading={retrying}
-                onClick={() => void verifyCapture(undefined, { ignoreCancelled: true })}
+                onClick={() => void verifyCapture()}
                 className="w-full sm:w-auto"
               >
                 {retrying ? 'Checking…' : 'Check Status Again'}
