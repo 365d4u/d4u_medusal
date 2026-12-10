@@ -139,7 +139,7 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
       }
       if (attemptIds.length) await client.query(`UPDATE d4u_storefront_checkout_attempt SET state='completed',order_id=$2,
         action_ciphertext=NULL,failure_code=NULL,updated_at=now() WHERE id=ANY($1::text[])`,[attemptIds,id])
-      if (holds.length) await client.query("UPDATE d4u_catalog_sale_hold SET status='converted',updated_at=now() WHERE id=ANY($1::text[])",[holds.map(h=>h.id)])
+      if (holds.length) await client.query("UPDATE d4u_catalog_sale_hold SET status='converted',updated_at=now() WHERE id=ANY($1::text[]) AND status<>'converted'",[holds.map(h=>h.id)])
       await client.query('INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())',
         ['catalog-paid_' + id, paidKey, JSON.stringify({ order_id: id })])
       await client.query('COMMIT')

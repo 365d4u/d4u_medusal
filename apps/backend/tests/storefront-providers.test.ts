@@ -28,10 +28,10 @@ test('the three native providers bind the new return profile to a saved session,
     const profile={...binding,return_profile:'next_storefront',profile_proof:seal(binding,secret)}
     const input:any={amount:'10',currency_code:'usd',data:{session_id:id,billing_address:{first_name:'Test',last_name:'Buyer',phone:'123',address_1:'Street',country_code:'us'},ip_address:'127.0.0.1',email:'local@example.test'}}
     const callback='http://localhost:3001/checkout/callback?target=storefront&ref='+ref
-    let paths:any
+    let paths:any,approvalUrl='https://www.sandbox.paypal.com/confirm'
     if(Provider===PayPal)t.mock.method(provider as any,'request',async(_route,_method,body)=>{
       paths=body.payment_source.paypal.experience_context
-      return {id:'paypal',links:[{rel:'approve',href:'https://www.sandbox.paypal.com/confirm'}]}
+      return {id:'paypal',links:[{rel:'approve',href:approvalUrl}]}
     })
     const old=await provider.initiatePayment(input)
     if(Provider===PayPal) assert.deepEqual([paths.return_url,paths.cancel_url],['https://old.test/payment/return/','https://old.test/checkout/'])
@@ -42,6 +42,8 @@ test('the three native providers bind the new return profile to a saved session,
     if(Provider===PayPal) {
       assert.equal(action.kind,'paypal_redirect')
       assert.deepEqual([paths.return_url,paths.cancel_url],[callback,'http://localhost:3001/checkout?cancelled=1'])
+      approvalUrl='https://www.sandbox.paypal.com:8443/confirm'
+      await assert.rejects(provider.initiatePayment({...input,data:{...input.data,...profile}}),/Invalid PayPal approval URL/)
     }else{
       assert.equal(action.method,i===1?'Credit Card':'ApplePay');assert.equal(action.sandbox,true)
       assert.equal(action.fields.backUrl,callback);assert.equal(action.fields.noticeUrl,'https://backend.test/webhooks/oceanpayment')

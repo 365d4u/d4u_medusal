@@ -53,6 +53,20 @@ test('fresh caps at twelve and flash/live require a priced, available, unexpired
   assert.deepEqual(page(all,{feed:'flash'}).products.map(c=>c.id),['00'])
   assert.deepEqual(page(all,{feed:'live'}).products.map(c=>c.id),['01'])
 })
+test('native products ignore orphan reviews and sort finite ranks ahead of invalid values',()=>{
+  const native = product('z-new',10), ranked = product('a-ranked',10)
+  delete native.variants
+  native.metadata = {menu_order:'broken',total_sales:'Infinity'}
+  ranked.metadata = {legacy:{id:0,sort:3,total_sales:5}}
+  const reviews = [undefined,null,'','undefined','null',0].map(product_id=>({product_id,rating:5}))
+  for (const sort of ['menu_order','popularity']) {
+    const {products} = page([native,ranked],{sort},reviews)
+    assert.deepEqual(products.map(p=>[p.id,p.review_count]),[['a-ranked',1],['z-new',0]])
+  }
+  assert.equal(page([native],{q:'new'}).products[0].requires_quote,true)
+  native.metadata.legacy = {id:''}
+  assert.equal(page([native],{},reviews).products[0].rating_avg,null)
+})
 test('catalog route SQL scopes over 2,000 native products to PK channels, visible subtree and collection before pagination',async t=>{
   const pg = new PGlite()
   t.after(()=>pg.close())
@@ -66,7 +80,7 @@ test('catalog route SQL scopes over 2,000 native products to PK channels, visibl
     CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,is_internal boolean,deleted_at timestamptz);
     CREATE TABLE product_category_product(product_id text,product_category_id text);
     CREATE TABLE d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
-    CREATE TABLE d4u_storefront_checkout_attempt(id text,state text,deleted_at timestamptz);
+    CREATE TABLE d4u_storefront_checkout_attempt(id text,state text,expires_at timestamptz,deleted_at timestamptz);
     CREATE TABLE d4u_catalog_sale_hold(attempt_id text,product_id text,variant_id text,cart_id text,sale_version text,quantity int,status text,expires_at timestamptz,deleted_at timestamptz);
     CREATE TABLE order_cart(cart_id text,order_id text,deleted_at timestamptz);
     INSERT INTO product_category VALUES('root',null,true,false,null),('child','root',true,false,null),('private','root',true,true,null);

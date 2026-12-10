@@ -13,7 +13,7 @@ function ratings(reviews: any[]) {
   const map = new Map<string,{sum:number; count:number}>()
   for (const review of reviews) {
     const stars = Number(review.rating)
-    if (review.parent_id || !(stars >= 1 && stars <= 5)) continue
+    if (review.product_id == null || review.product_id === '' || review.parent_id || !(stars >= 1 && stars <= 5)) continue
     const key = String(review.product_id)
     const group = map.get(key) ?? {sum:0,count:0}
     group.sum += stars
@@ -27,13 +27,14 @@ function catalogCandidates(products: any[], byProduct: ReturnType<typeof ratings
   const candidates: Candidate[] = []
   for (const p of products) {
     const legacy = p.metadata?.legacy ?? {}
+    const variants = p.variants ?? []
     if (input.legacy_collection && ![...(legacy.brand_slugs ?? []),...(legacy.brand_ids ?? [])].map(String).includes(input.legacy_collection)) continue
     if (input.tag && ![...(legacy.tag_slugs ?? []),...(p.tags ?? []).flatMap(t=>[t.id,t.value])].includes(input.tag)) continue
-    if (input.q && ![p.title,p.description,...p.variants.map(v=>v.sku)].some(v=>v?.toLowerCase().includes(input.q!.toLowerCase()))) continue
+    if (input.q && ![p.title,p.description,...variants.map(v=>v.sku)].some(v=>v?.toLowerCase().includes(input.q!.toLowerCase()))) continue
     const handles: string[] = (p.categories ?? []).filter(c=>c.is_active && !c.is_internal).map(c=>c.handle).sort()
     const ready = !!(p.metadata?.is_ready_to_ship ?? legacy.is_ready_to_ship)
     if (input.feed === 'fresh' && (ready || handles.includes('ready-to-ship') || legacy.category_slugs?.includes('ready-to-ship'))) continue
-    const priced = p.variants.flatMap(v=>{
+    const priced = variants.flatMap(v=>{
       if (!standardVariant(v,p)) return []
       const price = priceAmount(v.calculated_price?.calculated_amount)
       if (price == null) return []
@@ -55,16 +56,20 @@ function catalogCandidates(products: any[], byProduct: ReturnType<typeof ratings
     const first = pool[0]
     const offer = available.find(v=>v.offer?.active)?.offer
     if ((input.feed === 'flash' || input.feed === 'live') && (!offer || offer.live !== (input.feed === 'live'))) continue
-    const groups = [...new Set([p.id,String(legacy.id)])].map(id=>byProduct.get(id))
+    const ids = new Set<string>([p.id])
+    if (legacy.id != null && legacy.id !== '') ids.add(String(legacy.id))
+    const groups = Array.from(ids,id=>byProduct.get(id))
     const count = groups.reduce((n,g)=>n+(g?.count ?? 0),0)
     const thumbnail = p.thumbnail ?? null
-    candidates.push({rank:Number(legacy.sort ?? p.metadata?.menu_order ?? 0),popularity:Number(legacy.total_sales ?? p.metadata?.total_sales ?? legacy.favorites_count ?? 0),
+    const rank = Number(legacy.sort ?? p.metadata?.menu_order ?? 0)
+    const popularity = Number(legacy.total_sales ?? p.metadata?.total_sales ?? legacy.favorites_count ?? 0)
+    candidates.push({rank:Number.isFinite(rank) ? rank : 0,popularity:Number.isFinite(popularity) ? popularity : 0,
       card:{id:p.id,handle:p.handle,title:p.title,subtitle:p.subtitle ?? null,thumbnail,
         hover_image:p.images?.find(img=>img.url && img.url !== thumbnail)?.url ?? null,
         currency_code:currency, from_price:first ? majorPrice.format(first.price) : null,
         compare_at_price:first?.original != null && first.original > first.price ? majorPrice.format(first.original) : null,
         has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:ready,
-        requires_quote:!priced.length && !p.variants.some(v=>standardVariant(v,p) && priceAmount(v.calculated_price?.calculated_amount) != null),
+        requires_quote:!priced.length && !variants.some(v=>standardVariant(v,p) && priceAmount(v.calculated_price?.calculated_amount) != null),
         in_stock:available.length > 0,
         sale:offer ? {active:true,is_live:offer.live,...(Number.isFinite(offer.end) && {ends_at:new Date(offer.end*1000).toISOString()}),
           ...(Number.isFinite(offer.remaining) && {remaining:offer.remaining})} : null,

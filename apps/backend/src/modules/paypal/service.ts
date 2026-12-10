@@ -8,14 +8,16 @@ import { decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontPr
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 type Options = { client_id: string; client_secret: string; webhook_id: string; environment: "sandbox" | "production"; storefront_url: string; session_secret: string; database_url: string; runtime_config?: boolean; config_revision?: string }
 
+// PayPalClient caches OAuth tokens by environment, client ID and configuration revision.
+const paypalClient = new PayPalClient()
+
 export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   static identifier = "paypal"
   private options: Options
-  private client = new PayPalClient()
   constructor(container: Record<string, unknown>, options: Options) { super(container, options); this.options = options }
   static validateOptions(options: Record<string, unknown>) { for (const key of [...(options.runtime_config ? [] : ["client_id","client_secret","webhook_id"]),"storefront_url","session_secret","database_url"]) if (!options[key]) throw new Error(`PayPal ${key} is required`) }
   private request(route: string, method = 'GET', body?: unknown, requestId?: string, options = this.options): Promise<any> {
-    return this.client.request(options, route, method, body, requestId)
+    return paypalClient.request(options, route, method, body, requestId)
   }
   private binding(data: Record<string, unknown> = {}) {
     const binding = data.binding as Record<string,string>
@@ -35,7 +37,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const approval_url = order.links?.find((link: any) => ["payer-action","approve"].includes(link.rel))?.href
     if (profile) {
       const approval = new URL(approval_url)
-      if (approval.protocol !== 'https:' || !['www.paypal.com','www.sandbox.paypal.com','paypal.com','sandbox.paypal.com'].includes(approval.hostname) || approval.username || approval.password)
+      if (approval.protocol !== 'https:' || !['www.paypal.com','www.sandbox.paypal.com','paypal.com','sandbox.paypal.com'].includes(approval.host) || approval.username || approval.password)
         throw new Error('Invalid PayPal approval URL')
       await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,sessionId,{kind:'paypal_redirect',approval_url})
     }
@@ -56,7 +58,9 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
       return 'captured' as const
     if (order.status === 'VOIDED') return 'cancelled' as const
     if (captures.length && captures.every(c=>c.status === 'DECLINED' || c.status === 'DENIED')) return 'declined' as const
-    return 'pending' as const
+    if (!captures.length && order.status === 'APPROVED') return 'approved' as const
+    if (!captures.length && ['CREATED','SAVED','PAYER_ACTION_REQUIRED'].includes(order.status)) return 'pending' as const
+    return 'unknown' as const
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
     const { order } = await this.order(input.data)
@@ -71,7 +75,8 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     }
     const capture = order.purchase_units?.[0]?.payments?.captures?.find((c: any) => c.status === "COMPLETED")
     if (capture && (decimal(capture.amount.value) !== binding.amount || capture.amount.currency_code !== binding.currency)) throw new Error("PayPal capture amount mismatch")
-    if (capture && binding.attempt_ref) await recordCheckoutReceipt(this.options.database_url,binding.attempt_ref,binding.session_id,true)
+    if (capture && binding.attempt_ref && !await recordCheckoutReceipt(this.options.database_url,binding.attempt_ref,binding.session_id,true))
+      throw new Error('Captured checkout requires sale quota reconciliation')
     return { status: capture ? PaymentSessionStatus.CAPTURED : PaymentSessionStatus.PENDING, data: {...input.data,...(capture?{capture_id:capture.id}:{})} }
   }
   async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> { const result = await this.authorizePayment(input); if (result.status !== PaymentSessionStatus.CAPTURED) throw new Error("PayPal capture not confirmed"); return { data: result.data } }

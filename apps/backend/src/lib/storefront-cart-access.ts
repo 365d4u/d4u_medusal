@@ -16,7 +16,7 @@ export async function validateCartBearer(req: MedusaRequest, res: MedusaResponse
 export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
   const metadata = (req.body as { metadata?: Record<string,unknown> })?.metadata
   if (!metadata) return next()
-  if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id)$|^d4u_custom_/i.test(k))) {
+  if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order)$|^(?:d4u_custom_|invoice_)/i.test(k))) {
     res.status(400).json({code:'INVALID_INPUT'})
     return
   }
@@ -69,7 +69,10 @@ export function protectSessionProjection(_req: MedusaRequest, res: MedusaRespons
   const send = res.json.bind(res)
   res.json = (body: any) => {
     if (body?.payment_collection) return send({...body,payment_collection:publicCollection(body.payment_collection)})
-    if (body?.cart?.payment_collection) return send({...body,cart:{...body.cart,payment_collection:publicCollection(body.cart.payment_collection)}})
+    for (const key of ['cart','parent']) {
+      const cart = body?.[key]
+      if (cart?.payment_collection) return send({...body,[key]:{...cart,payment_collection:publicCollection(cart.payment_collection)}})
+    }
     const publicOrder = (order: any) => Array.isArray(order?.payment_collections)
       ? {...order,payment_collections:order.payment_collections.map(publicCollection)} : order
     if (body?.order) return send({...body,order:publicOrder(body.order)})

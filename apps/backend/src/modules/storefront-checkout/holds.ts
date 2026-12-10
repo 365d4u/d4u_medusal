@@ -3,6 +3,29 @@ import type { Connection } from '../customization/store'
 import { catalogOffer, priceAmount, standardVariant } from '../../lib/storefront-pricing'
 import { CheckoutError } from './database'
 
+export const verificationGraceMs = 5 * 60_000
+export const lostSaleHold = 'SALE_HOLD_RECONCILIATION_REQUIRED'
+
+// Serialize a conversion with another cart reserving the last unit at expiry.
+// catalog-paid takes product locks before the attempt and hold locks as well.
+export async function lockHeldSaleProducts(db: Connection, ref: string) {
+  await db.query(`SELECT p.id FROM product p WHERE p.id IN (
+    SELECT h.product_id FROM d4u_catalog_sale_hold h JOIN d4u_storefront_checkout_attempt a ON a.id=h.attempt_id
+    WHERE a.attempt_ref=$1 AND h.status='held' AND h.deleted_at IS NULL
+  ) ORDER BY p.id FOR UPDATE`,[ref])
+}
+
+// Called while the attempt is locked. A repeated receipt must preserve the
+// original conversion timestamp, including after the reservation has expired.
+export async function settleCapturedHolds(db: Connection, attemptId: string) {
+  await db.query(`UPDATE d4u_catalog_sale_hold
+    SET status=CASE WHEN expires_at > statement_timestamp() THEN 'converted' ELSE 'expired' END,updated_at=statement_timestamp()
+    WHERE attempt_id=$1 AND status='held' AND deleted_at IS NULL`,[attemptId])
+  const {rows} = await db.query(`SELECT 1 FROM d4u_catalog_sale_hold WHERE attempt_id=$1 AND deleted_at IS NULL
+    AND (status<>'converted' OR updated_at>expires_at) LIMIT 1`,[attemptId])
+  return rows.length === 0
+}
+
 export function checkStandardItem(item: any, currency: string) {
   const v = item.variant, p = item.product
   const price = priceAmount(item.unit_price)
@@ -52,9 +75,11 @@ export async function reserveSales(db: Connection, cart: any, attemptId: string,
     const variantUsed = campaign.filter(h=>h.variant_id===item.variant_id).reduce((sum,h)=>sum+Number(h.variant_reserved),0)
     if ((offer.productLimit != null && productUsed+item.quantity > offer.productLimit) ||
         (offer.variantLimit != null && variantUsed+item.quantity > offer.variantLimit)) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
+    // A receipt can outlive the price list that created this allocation.
+    const holdExpiry = standard ? new Date(Math.min(expires.getTime(),offer.end*1000)) : expires
     await db.query(`INSERT INTO d4u_catalog_sale_hold(id,product_id,variant_id,sale_version,cart_id,attempt_id,quantity,status,expires_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,'held',$8) ON CONFLICT(attempt_id,variant_id) DO NOTHING`,
-      [randomUUID(),item.product_id,item.variant_id,offer.version,cart.id,attemptId,item.quantity,expires])
+      [randomUUID(),item.product_id,item.variant_id,offer.version,cart.id,attemptId,item.quantity,holdExpiry])
   }
 }
 
@@ -68,7 +93,8 @@ export async function saleHoldUsage(db: Connection, productIds: string[], attemp
     LEFT JOIN d4u_content_record paid ON paid.key='catalog-paid:'||oc.order_id AND paid.deleted_at IS NULL
     WHERE h.product_id=ANY($1::text[]) AND h.deleted_at IS NULL
     AND ($2::text IS NULL OR h.attempt_id<>$2 OR h.variant_id<>$3)
-    AND (h.status='held' AND (h.expires_at>now() OR a.state='verifying') OR h.status='converted')
+    AND (h.status='converted' OR (h.status='held' AND (h.expires_at>now() OR
+      (a.state='verifying' AND a.expires_at + ${verificationGraceMs} * interval '1 millisecond' > now()))))
     GROUP BY h.product_id,h.variant_id,h.sale_version`,[productIds,attemptId,variantId])
   return rows
 }

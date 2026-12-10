@@ -35,7 +35,8 @@ test('verified single guest upgrades in place and subsequent guest order leaves 
 
 test('cart metadata blocks reserved keys and stores cleaned attribution',()=>{
   const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
-  for(const key of ['d4u_ledger_authority','order_kind','custom_order_id','d4u_custom_secret','source','legacy_id'])
+  for(const key of ['d4u_ledger_authority','order_kind','custom_order_id','d4u_custom_secret','source','legacy_id',
+    'is_invoice','invoice_id','INVOICE_CURRENCY','no_ocean_limit','woo_compat','source_type','is_crm_order','is_respond_order'])
     protectCartMetadata({body:{metadata:{[key]:true}}} as any,res,()=>assert.fail())
   assert.equal(res.code,400);assert.deepEqual(res.body,{code:'INVALID_INPUT'})
   const req:any={body:{metadata:{d4u_attribution_v1:{last_touch:{utm_id:'a\u0000b'}},other:'original'}}}
@@ -85,4 +86,7 @@ test('public native cart retains legacy provider data and hides storefront SDK p
   const sessions=[{id:'old',data:{fields:{old:'signed'}}},{id:'new',data:{return_profile:'next_storefront',fields:{private:'signed'}},context:{}}]
   const body=res.json({cart:{payment_collection:{payment_sessions:sessions}}})
   assert.deepEqual(body.cart.payment_collection.payment_sessions,[{id:'old',data:{fields:{old:'signed'}}},{id:'new'}])
+  const deletion = {id:'line',object:'line-item',deleted:true,parent:{id:'cart',payment_collection:{payment_sessions:sessions}}}
+  assert.deepEqual(res.json(deletion),{...deletion,parent:{id:'cart',payment_collection:body.cart.payment_collection}})
+  assert.equal(deletion.parent.payment_collection.payment_sessions[1].data.return_profile,'next_storefront')
 })
