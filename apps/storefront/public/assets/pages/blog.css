@@ -1,0 +1,8 @@
+@media (min-width: 768px) {
+main.content-group{min-height:calc(50vh)}
+    h1.content-post-title,
+    ul{
+      max-width: var(--wide-width)!important;
+    }
+  }
+.content-latest-posts__list li{margin:20px auto;}

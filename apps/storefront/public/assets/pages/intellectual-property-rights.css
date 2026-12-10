@@ -1,0 +1,6 @@
+@media (min-width: 768px) {
+.entry-content{min-height:calc(30vh)}
+    h1.content-post-title,
+    .entry-content p{
+      max-width: var(--wide-width)!important;
+    }

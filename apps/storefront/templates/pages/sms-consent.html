@@ -1,0 +1,67 @@
+<main class="content-group has-global-padding is-layout-constrained" id="main-content" style="margin-top:var(--spacing--60)">
+<div class="content-group alignfull has-global-padding is-layout-constrained" style="padding-top:var(--spacing--60);padding-bottom:var(--spacing--60)">
+<div class="entry-content alignfull content-post-content has-global-padding is-layout-constrained"><div class="sms-consent-v2">
+<section aria-labelledby="sms-consent-heading" class="sms-consent-v2__card">
+<header class="sms-consent-v2__header" style="max-width: unset;">
+<a aria-label="365D4U home" class="sms-consent-v2__logo" href="/">365D4U</a>
+<h2 id="sms-consent-heading">Receive 365D4U Order &amp; Design Updates</h2>
+<p>Receive updates about your custom jewelry inquiry, design progress, order status, shipping updates, and customer support from 365D4U.</p>
+</header>
+<form action="/api/collection" class="sms-consent-v2__form" id="sms-consent-form" method="post">
+<input name="action" type="hidden" value="twentytwentyfive_submit_sms_consent"/>
+<div aria-hidden="true" class="sms-consent-v2__honeypot" style="display:none!important">
+<label for="sms-company">Company</label><br/>
+<input autocomplete="off" id="sms-company" name="company" tabindex="-1" type="text"/>
+</div>
+<div class="sms-consent-v2__grid">
+<div class="sms-consent-v2__field">
+<label for="sms-first-name">First name <span aria-hidden="true">*</span></label>
+<div class="sms-consent-v2__input-wrap">
+<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"></circle><path d="M5.5 20a6.5 6.5 0 0 1 13 0"></path></svg><br/>
+<input autocomplete="given-name" id="sms-first-name" maxlength="100" name="first_name" placeholder="First name" required="" type="text"/>
+</div>
+</div>
+<div class="sms-consent-v2__field">
+<label for="sms-last-name">Last name <span aria-hidden="true">*</span></label>
+<div class="sms-consent-v2__input-wrap">
+<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"></circle><path d="M5.5 20a6.5 6.5 0 0 1 13 0"></path></svg><br/>
+<input autocomplete="family-name" id="sms-last-name" maxlength="100" name="last_name" placeholder="Last name" required="" type="text"/>
+</div>
+</div>
+<div class="sms-consent-v2__field">
+<label for="sms-phone">Phone number <span aria-hidden="true">*</span></label>
+<div class="sms-consent-v2__input-wrap">
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8.2 3.5 10 7.6 7.8 9.4c1.3 2.8 3.6 5.1 6.4 6.4L16 13.6l4.5 1.9v3c0 1.1-.9 2-2 2C10.2 20.5 3.5 13.8 3.5 5.5c0-1.1.9-2 2-2h2.7Z"></path></svg><br/>
+<input autocomplete="tel" id="sms-phone" inputmode="tel" maxlength="32" name="phone" placeholder="+1 555 123 4567" required="" type="tel"/>
+</div>
+</div>
+<div class="sms-consent-v2__field">
+<label for="sms-email">Email address (optional)</label>
+<div class="sms-consent-v2__input-wrap">
+<svg aria-hidden="true" viewBox="0 0 24 24"><rect height="14" rx="2" width="18" x="3" y="5"></rect><path d="m4 7 8 6 8-6"></path></svg><br/>
+<input autocomplete="email" id="sms-email" maxlength="190" name="email" placeholder="you@example.com" type="email"/>
+</div>
+</div>
+</div>
+<p> <label class="sms-consent-v2__choice" for="sms-marketing-consent" style="display:flex!important;width:100%!important;align-items:flex-start!important;gap:12px!important"><br/>
+<input id="sms-marketing-consent" name="sms_consent" style="position:static!important;display:block!important;width:20px!important;height:20px!important;min-width:20px!important;margin:1px 0 0!important;opacity:1!important;pointer-events:auto!important" type="checkbox" value="1"/><br/>
+<span class="sms-consent-v2__choice-copy" style="display:block!important;width:auto!important;max-width:none!important;min-width:0!important;flex:1 1 0%!important;white-space:normal!important;word-break:normal!important;writing-mode:horizontal-tb!important"><strong>Yes, send me SMS updates <em>Optional</em></strong><span>By checking this box, I agree to receive SMS messages from 365D4U regarding my custom jewelry inquiries, design updates, order updates, shipping updates, and customer support.<br/>
+
+Message frequency varies. Message and data rates may apply. Reply <b>HELP</b> for help or <b>STOP</b> to opt out.</span></span><br/>
+</label></p>
+<p> <label class="sms-consent-v2__choice sms-consent-v2__choice--legal" for="sms-terms" style="display:flex!important;width:100%!important;align-items:flex-start!important;gap:12px!important"><br/>
+<input id="sms-terms" name="terms_accepted" required="" style="position:static!important;display:block!important;width:20px!important;height:20px!important;min-width:20px!important;margin:1px 0 0!important;opacity:1!important;pointer-events:auto!important" type="checkbox" value="1"/><br/>
+<span class="sms-consent-v2__choice-copy" style="display:block!important;width:auto!important;max-width:none!important;min-width:0!important;flex:1 1 0%!important;white-space:normal!important;word-break:normal!important;writing-mode:horizontal-tb!important">I agree to the <a href="/terms-conditions/" rel="noopener" target="_blank">Terms of Service</a> and acknowledge the <a href="/privacy-policy/" rel="noopener" target="_blank">Privacy Policy</a>.</span><br/>
+</label></p>
+<p> <button class="sms-consent-v2__submit" type="submit"><br/>
+<span>Save my preferences</span><br/>
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"></path></svg><br/>
+</button></p>
+<p class="sms-consent-v2__footnote">You can submit this form without selecting the optional SMS checkbox.</p>
+<p aria-live="polite" class="sms-consent-v2__status" id="sms-consent-status" role="status">
+</p></form>
+</section>
+</div>
+</div>
+</div>
+</main>

@@ -1,0 +1,152 @@
+{
+  "home": {
+    "title": "365D4U – 365 days for your custom pieces",
+    "style": "home",
+    "script": "home"
+  },
+  "full-custom": {
+    "title": "Custom – 365D4U",
+    "style": "full-custom",
+    "script": "full-custom",
+    "masonry": true
+  },
+  "privacy-policy": {
+    "title": "Privacy Policy – 365D4U",
+    "style": "privacy-policy"
+  },
+  "shop": {
+    "title": "Shop – 365D4U"
+  },
+  "refund_returns": {
+    "title": "Refund&Returns – 365D4U",
+    "style": "refund_returns"
+  },
+  "hcinfo": {
+    "title": "High Custom Info – 365D4U",
+    "style": "hcinfo",
+    "script": "hcinfo"
+  },
+  "collect": {
+    "title": "Collect – 365D4U",
+    "style": "collect",
+    "script": "collect"
+  },
+  "share-collection": {
+    "title": "Share Collection – 365D4U",
+    "style": "share-collection",
+    "script": "share-collection"
+  },
+  "about": {
+    "title": "About – 365D4U",
+    "style": "about"
+  },
+  "faqs": {
+    "title": "Faqs – 365D4U",
+    "style": "faqs"
+  },
+  "contact": {
+    "title": "Contact – 365D4U",
+    "style": "contact"
+  },
+  "terms-conditions": {
+    "title": "Terms & Conditions – 365D4U",
+    "style": "terms-conditions"
+  },
+  "intellectual-property-rights": {
+    "title": "INTELLECTUAL PROPERTY RIGHTS – 365D4U",
+    "style": "intellectual-property-rights"
+  },
+  "shipping-policy2": {
+    "title": "Shipping policy – 365D4U",
+    "style": "shipping-policy2"
+  },
+  "semi-custom": {
+    "title": "Signature Designs – 365D4U",
+    "style": "semi-custom",
+    "script": "semi-custom",
+    "masonry": true
+  },
+  "customer-says": {
+    "title": "Customer says – 365D4U",
+    "style": "customer-says",
+    "script": "customer-says"
+  },
+  "search-page": {
+    "title": "Search – 365D4U",
+    "style": "search-page"
+  },
+  "live": {
+    "title": "365D4U"
+  },
+  "list": {
+    "title": "List – 365D4U",
+    "style": "list",
+    "script": "list",
+    "masonry": true
+  },
+  "how-to-make-dental-impressions": {
+    "title": "How to make dental impressions – 365D4U"
+  },
+  "timeline": {
+    "title": "Daily Completed Customs – 365D4U",
+    "style": "timeline",
+    "script": "timeline",
+    "activity": false
+  },
+  "paint-your-glory-with-canvas-champion-ri": {
+    "title": "Paint Your Glory with Canvas Champion Rings – 365D4U"
+  },
+  "thats-wrong-moissanites-on-pendant-with-hollow-back-shine-better": {
+    "title": "That’s WRONG ! Moissanites on Pendant with Hollow Back Shine Better?? – 365D4U"
+  },
+  "blog": {
+    "title": "Blog – 365D4U",
+    "style": "blog"
+  },
+  "flash-sale": {
+    "title": "Flash Sale – 365D4U",
+    "style": "flash-sale",
+    "script": "flash-sale"
+  },
+  "order-preview": {
+    "title": "order preview – 365D4U",
+    "style": "order-preview",
+    "script": "order-preview"
+  },
+  "trade-in-program-for-returning-customers": {
+    "title": "Trade-In Program for Returning Customers – 365D4U",
+    "style": "trade-in-program-for-returning-customers"
+  },
+  "process-detail-page": {
+    "title": "process detail page – 365D4U",
+    "style": "process-detail-page"
+  },
+  "shipping-policy-page": {
+    "title": "Shipping policy – 365D4U",
+    "style": "shipping-policy2"
+  },
+  "live-sale": {
+    "title": "Live Sale – 365D4U",
+    "style": "flash-sale",
+    "script": "flash-sale"
+  },
+  "custom-jewelry-process": {
+    "title": "custom-jewelry-process – 365D4U",
+    "style": "custom-jewelry-process"
+  },
+  "sms-consent": {
+    "title": "365D4U"
+  },
+  "ready-to-ship": {
+    "title": "ready-to-ship – 365D4U",
+    "style": "ready-to-ship",
+    "script": "ready-to-ship",
+    "masonry": true
+  },
+  "a-better-solution-for-a-more-comfortable-and-secure-grillz-fit": {
+    "title": "A Better Solution for a More Comfortable and Secure grillz Fit – 365D4U"
+  },
+  "paint-your-glory-with-canvas-champion-rings": {
+    "title": "Paint Your Glory with Canvas Champion Rings – 365D4U"
+  }
+}
