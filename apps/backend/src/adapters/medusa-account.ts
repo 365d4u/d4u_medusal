@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { generateJwtToken, Modules } from '@medusajs/framework/utils'
 import type { IAuthModuleService, ICustomerModuleService, MedusaContainer } from '@medusajs/framework/types'
 import { createCustomerAddressesWorkflow, updateCustomerAddressesWorkflow } from '@medusajs/medusa/core-flows'
-import { AmbiguousCustomerEmail, resolveOrEnsureCustomer } from './medusa-customization-acl'
+import { AmbiguousCustomerEmail, customerByEmail, resolveOrEnsureCustomer } from './medusa-customization-acl'
 import { AccountError, invalidCredentials } from '../modules/customer-account/errors'
 import type { AccountAddress, accountInput } from '../shared/contracts'
 
@@ -114,9 +114,11 @@ export function medusaAccount(scope: MedusaContainer) {
       return rows.some(row => row.provider !== legacy || !wordpressRetired)
     },
     async find(email: string) {
-      const rows = await customers.listCustomers({ email },{ take: 2 })
-      if (rows.length > 1) throw new AccountError(409,'IDENTITY_CONFLICT')
-      return rows[0]
+      try { return await customerByEmail(customers,email) }
+      catch (error) {
+        if (error instanceof AmbiguousCustomerEmail) throw new AccountError(409,'IDENTITY_CONFLICT')
+        throw error
+      }
     },
     get: (id: string) => customers.retrieveCustomer(id),
     async exists(email: string) { return Boolean((await customers.listCustomers({ email }, { take: 1 })).length) },

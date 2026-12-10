@@ -40,7 +40,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
         '/store/customers/me/wishlist','/store/orders','/store/orders/fixture','/store/account/profile','/store/custom-orders']) {
         assert.deepEqual(await request(path,401,undefined,bearer),{code:'SESSION_REVOKED'})
       }
-      for (const path of ['/store/orders/fixture/transfer/cancel','/auth/session']) {
+      for (const path of ['/store/orders/fixture/transfer/cancel','/auth/session','/store/carts','/store/carts/fixture/customer','/store/checkout/attempts']) {
         assert.deepEqual(await request(path,401,{},bearer),{code:'SESSION_REVOKED'})
       }
     }

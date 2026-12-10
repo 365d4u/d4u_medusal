@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { accountService } from '../src/modules/customer-account/account'
+import { accountFixture } from './account-fixture'
+import { fixture } from './customization-fixture'
+import { protectCartMetadata,protectSessionProjection,validateCartBearer } from '../src/lib/storefront-cart-access'
+import { POST as transfer } from '../src/api/store/carts/[id]/customer/route'
+import { shippingContext } from '../src/workflows/hooks/shipping'
+import { minimumShippingRule } from '../src/scripts/configure-store'
+import { database } from '../src/modules/payment-shared/security'
+import { crmIntegrationAccess } from '../src/lib/crm-integration-auth'
+
+test('verified single guest upgrades in place and subsequent guest order leaves password, OTP and Google on registered customer',async t=>{
+  const {pg}=await fixture();t.after(()=>pg.close())
+  const f=await accountFixture(pg,'test')
+  const s=accountService(f.deps),user=f.users[0],email=user.email
+  await s.requestOtp({email},'local')
+  assert.equal((await s.verifyOtp({email,code:f.messages.at(-1)!.code})).customer.id,user.id)
+  assert.equal(user.has_account,true)
+  await s.passwordOtp(user.id,'local')
+  await s.changePassword(user.id,{code:f.messages.at(-1)!.code,new_password:'AccountPass123'})
+  const guest={id:'guest-purchase',email:email.toUpperCase(),has_account:false}
+  f.users.unshift(guest)
+  assert.equal((await s.login({email,password:'AccountPass123'})).customer.id,user.id)
+  await pg.query("UPDATE d4u_customer_auth_otp SET created_at=now()-interval '2 minutes'")
+  await s.requestOtp({email},'local')
+  assert.equal((await s.verifyOtp({email,code:f.messages.at(-1)!.code})).customer.id,user.id)
+  assert.equal((await s.google({id_token:'first'})).customer.id,user.id)
+  assert.equal(guest.has_account,false)
+  f.users.push({...user,id:'duplicate'})
+  await assert.rejects(s.login({email,password:'AccountPass123'}),{status:409,code:'IDENTITY_CONFLICT'})
+  f.users.splice(0,f.users.length,guest,{...guest,id:'other-guest'})
+  await assert.rejects(f.deps.native.ensure(email),{status:409,code:'IDENTITY_CONFLICT'})
+})
+
+test('cart metadata blocks reserved keys and stores cleaned attribution',()=>{
+  const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
+  for(const key of ['d4u_ledger_authority','order_kind','custom_order_id','d4u_custom_secret','source','legacy_id'])
+    protectCartMetadata({body:{metadata:{[key]:true}}} as any,res,()=>assert.fail())
+  assert.equal(res.code,400);assert.deepEqual(res.body,{code:'INVALID_INPUT'})
+  const req:any={body:{metadata:{d4u_attribution_v1:{last_touch:{utm_id:'a\u0000b'}},other:'original'}}}
+  let passed=false
+  protectCartMetadata(req,res,()=>{passed=true});assert.ok(passed)
+  assert.deepEqual(req.body.metadata,{d4u_attribution_v1:{last_touch:{utm_id:'ab'}},other:'original'})
+})
+test('native customer transfer serializes owner check, guest claim and same-owner replay; guest cart writes pass without a token',async t=>{
+  const url='postgres://cart-access-fixture'
+  process.env.DATABASE_URL=url
+  const lock=new URL(url);lock.searchParams.set('application_name','d4u_storefront_locks')
+  t.mock.method(database(lock.href),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
+  let actor='alice',cart={id:'cart',customer_id:'bob',customer:{has_account:true}},calls=0
+  const req:any={headers:{},params:{id:'cart'},auth_context:{actor_id:actor,actor_type:'customer'},scope:{
+    resolve(key){return key==='query'?{graph:async()=>({data:[cart]})}:{run:async()=>{calls++;cart.customer_id=actor;cart.customer.has_account=true}}}},
+    queryConfig:{fields:['id']}}
+  const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
+  let passed=false
+  await validateCartBearer({headers:{}} as any,res,()=>{passed=true})
+  assert.ok(passed)
+  await transfer(req,res);assert.equal(res.code,403);assert.equal(res.body.code,'CART_OWNERSHIP_CONFLICT');assert.equal(calls,0)
+  cart.customer.has_account=false
+  await transfer(req,res);assert.equal(res.code,200);assert.equal(res.body.cart.customer_id,'alice')
+  await transfer(req,res);assert.equal(res.code,200)
+})
+test('CRM credentials are rejected at every checkout route with private headers',()=>{
+  for(const path of ['','/chk_opaque','/chk_opaque/complete']){
+    const req={originalUrl:'/store/checkout/attempts'+path,method:'POST',get:()=> 'machine'}
+    const res:any={headers:{},setHeader(k,v){this.headers[k]=v},status(n){this.code=n;return this},json(b){this.body=b}}
+    crmIntegrationAccess(req,res,()=>assert.fail())
+    assert.equal(res.code,403);assert.equal(res.headers['Cache-Control'],'no-store');assert.equal(res.headers['X-Content-Type-Options'],'nosniff')
+  }
+})
+test('US and international free delivery use the pre-coupon $300.00 boundary',async()=>{
+  for(const [amount,expected] of [['299.99',false],['300.00',true],['300.01',true]] as const) {
+    const {output}=await shippingContext({cart:{items:[{unit_price:amount,quantity:1}],total:'250.00',discount_total:'50'}})
+    for(const zone of ['United States','International']){
+      const eligible=minimumShippingRule(zone).every(rule=>output[rule.attribute]===rule.value)
+      assert.equal(eligible,zone==='United States'||expected)
+    }
+  }
+})
+
+test('public native cart retains legacy provider data and hides storefront SDK payloads',()=>{
+  const res:any={json(body){return body}}
+  protectSessionProjection({} as any,res,()=>{})
+  const sessions=[{id:'old',data:{fields:{old:'signed'}}},{id:'new',data:{return_profile:'next_storefront',fields:{private:'signed'}},context:{}}]
+  const body=res.json({cart:{payment_collection:{payment_sessions:sessions}}})
+  assert.deepEqual(body.cart.payment_collection.payment_sessions,[{id:'old',data:{fields:{old:'signed'}}},{id:'new'}])
+})

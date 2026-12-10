@@ -18,7 +18,7 @@ export async function accountFixture(pg: PGlite, secret: string, initialize = tr
   const providers: Row[] = []
   const addresses: Row[] = [{id:'addr_other',customer_id:'other',country_code:'ca',metadata:{private:1}}]
   const customers = {
-    async listCustomers(filter: Row) { return users.filter(c=>Object.keys(filter).every(k=>c[k]===filter[k])) },
+    async listCustomers(filter: Row) { return users.filter(c=>Object.keys(filter).every(k=>k === 'q' ? c.email.toLowerCase().includes(filter.q) : c[k]===filter[k])) },
     async retrieveCustomer(id: string) { return users.find(c=>c.id===id)! },
     async createCustomers(input: Row) { const row = {id:randomUUID(),...input}; users.push(row); return row },
     async updateCustomers(id: string,input: Row) { return Object.assign(await this.retrieveCustomer(id),input) },

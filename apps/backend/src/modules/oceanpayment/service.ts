@@ -1,10 +1,11 @@
+import { recordCheckoutReceipt } from '../storefront-checkout/receipts'
 import {assertMethodEnabled} from '../../lib/store-management'
 import {assertCatalogSession} from '../../lib/catalog-checkout'
 import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medusajs/framework/utils"
 import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput, AuthorizePaymentOutput, CapturePaymentInput, CapturePaymentOutput, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, CancelPaymentInput, CancelPaymentOutput, DeletePaymentInput, DeletePaymentOutput, UpdatePaymentInput, UpdatePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, ProviderWebhookPayload, WebhookActionResult } from "@medusajs/framework/types"
 import { XMLParser } from "fast-xml-parser"
 import { oceanSessionFields } from './session'
-import { database, decimal, equal, seal, verifySession, paymentReturnUrl } from "../payment-shared/security"
+import { database, decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontProfile, saveStorefrontAction } from "../payment-shared/security"
 import { verifyNotification } from "./protocol"
 import { assertOceanSessionAllowed } from "../../lib/payment-policy"
 import { configuredPaymentOptions } from '../../lib/payment-connections'
@@ -22,14 +23,18 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const options = await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, undefined, true)
     const id = String(input.data?.session_id || input.context?.idempotency_key || "")
     if (!id.startsWith("payses_")) throw new Error("A Medusa payment session is required")
-    await assertCatalogSession(this.options.database_url,id)
+    const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,id,input.data)
+    await assertCatalogSession(this.options.database_url,id,!!profile)
     await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
     const fields = oceanSessionFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),
       currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
-      storefront: this.options.storefront_url, backUrl: paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
+      storefront: this.options.storefront_url, backUrl: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
       noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
-    const binding = { session_id: id, amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
+    const binding = { session_id: id, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
+    if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
+      kind:'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
+    })
     return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method } }
   }
   protected binding(data: Record<string, unknown> = {}) {
@@ -78,6 +83,8 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const db = database(this.options.database_url), key = "ocean-receipt:" + fields.order_number
     await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'payment_status'='1' THEN d4u_content_record.payload ELSE EXCLUDED.payload END,updated_at=NOW()`, ["ocean_" + fields.order_number, key, JSON.stringify(fields)])
     const saved = await this.receipt(session.data)
+    if (binding.attempt_ref && ['0','1'].includes(String(saved.payment_status)))
+      await recordCheckoutReceipt(this.options.database_url,binding.attempt_ref,binding.session_id,String(saved.payment_status)==='1')
     if (String(saved.payment_status) !== "1") return { action: "not_supported" }
     return { action: "captured", data: { session_id: fields.order_number, amount: new BigNumber(fields.order_amount) } }
   }

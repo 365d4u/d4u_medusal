@@ -3,6 +3,7 @@ import { Modules, PriceListStatus } from '@medusajs/framework/utils'
 import { updatePriceListsWorkflow } from '@medusajs/medusa/core-flows'
 import type { PoolClient } from 'pg'
 import { database } from '../modules/payment-shared/security'
+import { saleVersion } from '../lib/storefront-pricing'
 import { activeSale } from '../lib/catalog-pricing'
 import { invoiceOrder } from '../lib/invoices'
 
@@ -79,7 +80,6 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
   const settings = (await db.query(
     "SELECT payload FROM d4u_content_record WHERE key='settings:catalog-parity' AND deleted_at IS NULL"
   )).rows[0]?.payload
-  if (!settings?.enabled) return
 
   const ids = event.name === 'order.placed' ? [event.data.id] : (await db.query(
     'SELECT order_id FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id WHERE p.id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL',
@@ -89,7 +89,7 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
   for (const id of ids) {
     const order = await invoiceOrder(container, { order_id: id })
     const captured = (order.payment_collections || []).reduce((sum: number, c: any) => sum + Number(c.captured_amount || 0), 0)
-    if (Date.parse(order.created_at) < Date.parse(settings.activated_at) || Number(order.total) <= 0 || captured < Number(order.total)) continue
+    if (Date.parse(order.created_at) < Date.parse(settings?.activated_at) || Number(order.total) <= 0 || captured < Number(order.total)) continue
 
     const quantities = new Map<string, number>()
     for (const item of order.items || []) {
@@ -105,10 +105,22 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
         await client.query('ROLLBACK')
         continue
       }
-      for (const [productId, quantity] of [...quantities].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const sessionIds = (order.payment_collections ?? []).flatMap(c=>(c.payments ?? [])
+        .filter(p=>p.captured_at && p.payment_session_id).map(p=>p.payment_session_id))
+      const attemptIds = sessionIds.length ? (await client.query(
+        'SELECT id FROM d4u_storefront_checkout_attempt WHERE payment_session_id=ANY($1::text[]) AND deleted_at IS NULL',[sessionIds])).rows.map(a=>a.id) : []
+      const holdOwners = [...attemptIds,...sessionIds.map(id=>'native:'+id)]
+      const holds = holdOwners.length ? (await client.query(
+        'SELECT * FROM d4u_catalog_sale_hold WHERE attempt_id=ANY($1::text[]) AND deleted_at IS NULL',[holdOwners])).rows : []
+      const managed = !!(attemptIds.length || holds.length)
+      if (!managed && !settings?.enabled) { await client.query('ROLLBACK'); continue }
+      for (const [productId, orderQuantity] of [...quantities].sort((a, b) => a[0].localeCompare(b[0]))) {
         const row = (await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [productId])).rows[0]
         const legacy = row?.metadata?.legacy
-        if (!legacy?.parity_version) continue
+        if (!legacy || (!managed && !legacy.parity_version)) continue
+        const version = saleVersion(legacy,legacy.seckill)
+        const quantity = managed ? holds.filter(h=>h.product_id===productId && h.sale_version===version).reduce((n,h)=>n+h.quantity,0) : orderQuantity
+        if (!quantity) continue
         const sale = { ...legacy.seckill, sold: Number(legacy.seckill?.sold || 0) + quantity }
         if (sale.enabled && sale.total != null) sale.total = Math.max(0, Number(sale.total) - quantity)
         if (sale.total === 0) sale.enabled = false
@@ -125,6 +137,9 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
           )
         }
       }
+      if (attemptIds.length) await client.query(`UPDATE d4u_storefront_checkout_attempt SET state='completed',order_id=$2,
+        action_ciphertext=NULL,failure_code=NULL,updated_at=now() WHERE id=ANY($1::text[])`,[attemptIds,id])
+      if (holds.length) await client.query("UPDATE d4u_catalog_sale_hold SET status='converted',updated_at=now() WHERE id=ANY($1::text[])",[holds.map(h=>h.id)])
       await client.query('INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())',
         ['catalog-paid_' + id, paidKey, JSON.stringify({ order_id: id })])
       await client.query('COMMIT')

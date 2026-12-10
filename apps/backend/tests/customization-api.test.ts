@@ -1,3 +1,4 @@
+import { migrateV9 } from './storefront-fixture'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -26,6 +27,7 @@ import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
 test('Medusa file router serves all custom order endpoints with live staff grants, bearer ownership and token-only payment cards', async t => {
   const { rt, pg } = await fixture()
   t.after(() => pg.close())
+  await migrateV9(pg,'up')
   const url = 'postgres://phase2a-access-fixture', secret = 'test-customization-auth'
   const original = { ...process.env }
   const origin = 'https://store.example.test'
@@ -91,6 +93,10 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     const data = await response.json() as Row
     assert.equal(response.status, status, method + ' ' + path + ' ' + JSON.stringify(data))
     return data
+  }
+  for (const path of ['/store/carts','/store/carts/test-cart']) {
+    for (const name of ['order_kind','legacy_id','source','d4u_custom_billing'])
+      assert.deepEqual(await request(path,400,undefined,{metadata:{[name]:true}}),{code:'INVALID_INPUT'})
   }
   const admin = '/admin/custom-orders', store = '/store/custom-orders'
   await t.test('Retired card API handlers return 404 with valid credentials', async () => {

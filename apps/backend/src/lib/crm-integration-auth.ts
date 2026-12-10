@@ -18,7 +18,7 @@ export function crmScope(method: string, path: string) {
 }
 
 export function crmIntegrationAccess(req, res, next) {
-  if (/^\/store\/account(?:[/?]|$)/i.test(req.originalUrl)) {
+  if (/^\/store\/(?:account|checkout\/attempts)(?:[/?]|$)/i.test(req.originalUrl)) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('X-Content-Type-Options', 'nosniff')
