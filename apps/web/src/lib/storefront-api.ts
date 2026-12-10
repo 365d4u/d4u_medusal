@@ -1,0 +1,1465 @@
+import {
+  decodeHtmlEntities,
+  toSafeImageUrl,
+  toSafeInternalHref,
+  toSafeVideoUrl,
+} from './media-url.ts'
+
+export const DEFAULT_TOP_ANNOUNCEMENT =
+  'New pieces from $2xx all pass diamond test'
+
+export interface TopAnnouncement {
+  text: string
+  href: string | null
+}
+
+export interface NavSubItem {
+  name: string
+  slug: string
+  href: string
+  children: Array<{
+    name: string
+    slug: string
+    href: string
+  }>
+}
+
+export interface NavMenuItem {
+  key: string
+  name: string
+  href: string
+  hideShopAll?: boolean
+  children: NavSubItem[]
+}
+
+export interface HeroSlide {
+  id: string
+  desktopImage: string | null
+  mobileImage: string | null
+  desktopVideo: string | null
+  mobileVideo: string | null
+  href: string
+  eyebrow: string
+  title: string
+  subtitle: string
+  ctaLabel: string
+}
+
+export interface HomepageCategoryBanner {
+  id: string
+  name: string
+  slug: string
+  href: string
+  desktopImage: string | null
+  mobileImage: string | null
+  desktopVideo: string | null
+  mobileVideo: string | null
+}
+
+export interface HomepageVideoItem {
+  id: string
+  title: string
+  videoUrl: string
+  posterUrl: string | null
+}
+
+export interface HomepageLiveAd {
+  imageUrl: string | null
+  videoUrl: string | null
+  href: string | null
+}
+
+export interface CategorySpotlight {
+  id: string
+  name: string
+  handle: string
+  href: string
+  image: string | null
+  subtitle: string
+}
+
+export interface ProductTagBadge {
+  name: string
+  type: number
+}
+
+export interface CatalogProductSale {
+  active: boolean
+  label: string | null
+  endsAt: string | null
+  remaining: number | null
+  isLive: boolean
+}
+
+export interface CatalogProductCard {
+  id: string
+  handle: string
+  title: string
+  subtitle: string | null
+  href: string
+  image: string | null
+  hoverImage: string | null
+  video: string | null
+  price: string | null
+  compareAtPrice: string | null
+  currencyCode: string
+  hasFromPrefix: boolean
+  requiresQuote: boolean
+  isReadyToShip: boolean
+  inStock: boolean
+  discountPercent: number | null
+  badge: string | null
+  primaryTag: ProductTagBadge | null
+  sale: CatalogProductSale | null
+  ratingAvg: number | null
+  reviewCount: number
+  isFlashSale: boolean
+  flashEndTs: number | null
+  flashRemaining: number | null
+  flashSold: number | null
+  isSemiCustom: boolean
+}
+
+export interface VerifiedReviewItem {
+  id: string
+  reviewerName: string
+  rating: number | null
+  title: string | null
+  content: string
+  reviewDate: string | null
+  mediaType: 'image' | 'video' | 'none'
+  mediaUrl: string
+  previewImageUrl: string | null
+}
+
+export interface CuratedTagLink {
+  id: string
+  name: string
+  slug: string
+  href: string
+  count: number
+}
+
+export interface CuratedCollectionLink {
+  id: string
+  name: string
+  slug: string
+  href: string
+}
+
+export interface HomepageData {
+  announcement: TopAnnouncement
+  announcements: TopAnnouncement[]
+  slides: HeroSlide[]
+  categories: CategorySpotlight[]
+  categoryBanners: HomepageCategoryBanner[]
+  videos: HomepageVideoItem[]
+  liveAd: HomepageLiveAd | null
+  liveSaleProducts: CatalogProductCard[]
+  freshDrops: CatalogProductCard[]
+  flashSale: CatalogProductCard[]
+  bestSellers: CatalogProductCard[]
+  collections: CuratedCollectionLink[]
+  hotTags: CuratedTagLink[]
+  initialHotTagSlug: string | null
+  initialHotTagProducts: CatalogProductCard[]
+  initialCollectionId: string | null
+  initialCollectionProducts: CatalogProductCard[]
+  totalCatalogCount: number
+}
+
+export interface StorefrontFetchOptions {
+  fetchImpl?: typeof fetch
+  env?: Record<string, string | undefined>
+  timeoutMs?: number
+}
+
+interface StorefrontUpstreamConfig {
+  backendUrl: string
+  publishableKey: string
+}
+
+export const DEFAULT_NAV_MENU: NavMenuItem[] = [
+  { key: 'full-custom', name: 'Custom', href: '/full-custom', children: [] },
+  {
+    key: 'semi-custom',
+    name: 'Signature Designs',
+    href: '/semi-custom',
+    children: [],
+  },
+  {
+    key: 'ready-to-ship',
+    name: 'Ready To Ship',
+    href: '/ready-to-ship',
+    children: [],
+  },
+  {
+    key: 'woman',
+    name: 'Woman',
+    href: '/shop?tag=woman',
+    hideShopAll: true,
+    children: [],
+  },
+]
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function asNonEmptyString(value: unknown, maxLen = 400): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = decodeHtmlEntities(value.trim())
+  if (!trimmed) return null
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed
+}
+
+function parsePositiveDecimalString(value: unknown): string | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null
+    return value.toFixed(2)
+  }
+  if (typeof value !== 'string') return null
+  const cleaned = value.trim().replace(/^\$/, '').replace(/,/g, '')
+  if (!/^\d+(?:\.\d{1,6})?$/.test(cleaned)) return null
+  const num = Number(cleaned)
+  if (!Number.isFinite(num) || num <= 0) return null
+  return num.toFixed(2)
+}
+
+function parsePositiveInt(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return Math.floor(value)
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  }
+  return null
+}
+
+function parseSeckillEndTs(
+  rec: Record<string, unknown>,
+  seckillRec: Record<string, unknown> | null,
+  saleRec: Record<string, unknown> | null
+): number | null {
+  if (typeof saleRec?.ends_at === 'string' && saleRec.ends_at.trim()) {
+    const parsed = Date.parse(saleRec.ends_at.trim())
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed / 1000)
+    }
+  }
+  if (typeof rec.seckill_end_text === 'string' && rec.seckill_end_text.trim()) {
+    const parsed = Date.parse(rec.seckill_end_text.trim().replace(' ', 'T'))
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed / 1000)
+    }
+  }
+  return (
+    parsePositiveInt(rec.seckill_end_ts) ??
+    parsePositiveInt(seckillRec?.end_ts) ??
+    parsePositiveInt(saleRec?.end_ts)
+  )
+}
+
+function extractHandleFromUrl(urlValue: unknown): string | null {
+  if (typeof urlValue !== 'string') return null
+  const match = /\/product\/([^/?#]+)\/?/i.exec(urlValue.trim())
+  if (!match?.[1]) return null
+  const slug = match[1].trim()
+  return /^[A-Za-z0-9._-]{1,160}$/.test(slug) ? slug : null
+}
+
+function extractPrimaryTag(tagsRaw: unknown): ProductTagBadge | null {
+  if (!Array.isArray(tagsRaw) || tagsRaw.length === 0) return null
+  const first = asRecord(tagsRaw[0])
+  if (!first) return null
+  const name = asNonEmptyString(first.name, 60)
+  const type = typeof first.type === 'number' ? first.type : Number(first.type)
+  if (!name || !Number.isFinite(type)) return null
+  if (type === 0 || type === 1) {
+    return { name, type }
+  }
+  return null
+}
+
+function extractProductBadge(
+  tagsRaw: unknown,
+  options: {
+    isFlashSale?: boolean
+    isFreshDrop?: boolean
+    isReadyToShip?: boolean
+    sale?: CatalogProductSale | null
+    discountPercent: number | null
+  }
+): string | null {
+  if (options.sale?.active && options.sale.label) {
+    return options.sale.label
+  }
+  if (options.isFlashSale) {
+    if (options.discountPercent && options.discountPercent >= 5) {
+      return `Flash -${options.discountPercent}%`
+    }
+    return options.sale?.isLive ? 'Live Offer' : 'Flash Drop'
+  }
+  if (options.discountPercent && options.discountPercent >= 5) {
+    return `Save ${options.discountPercent}%`
+  }
+  if (options.isReadyToShip) {
+    return 'Ready to Ship'
+  }
+  if (Array.isArray(tagsRaw)) {
+    for (const item of tagsRaw) {
+      const rec = asRecord(item)
+      const name = asNonEmptyString(rec?.name, 40)
+      const slug = typeof rec?.slug === 'string' ? rec.slug.trim().toLowerCase() : ''
+      if (!name) continue
+      if (slug === 'best-sellers' || /best\s*seller/i.test(name)) {
+        return 'Best Seller'
+      }
+      if (slug === '8xx-set' || /free chain/i.test(name)) {
+        return 'Free Chain Deal'
+      }
+      if (slug === 'new-arrival-2026' || /new arrival/i.test(name)) {
+        return 'New Arrival'
+      }
+    }
+  }
+  if (options.isFreshDrop) return 'New Arrival'
+  return null
+}
+
+/**
+ * Projects a Step 2A `/store/catalog/products` item (or legacy product payload) into a
+ * strictly typed, safe public ProductCard DTO with validated CDN imagery and normalized pricing.
+ */
+export function projectProductCard(
+  raw: unknown,
+  options: { isFlashSale?: boolean; isFreshDrop?: boolean } = {}
+): CatalogProductCard | null {
+  const rec = asRecord(raw)
+  if (!rec) return null
+
+  const title = asNonEmptyString(rec.title ?? rec.name, 180)
+  if (!title) return null
+
+  const subtitle = asNonEmptyString(rec.subtitle, 160)
+
+  const rawHandle =
+    typeof rec.handle === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(rec.handle.trim())
+      ? rec.handle.trim()
+      : extractHandleFromUrl(rec.url)
+
+  const idSource = rec.medusa_id ?? rec.id ?? rawHandle
+  const id = idSource !== undefined && idSource !== null ? String(idSource).trim() : ''
+  if (!id) return null
+
+  const handle = rawHandle ?? id
+  const href = rawHandle
+    ? `/product/${encodeURIComponent(rawHandle)}`
+    : toSafeInternalHref(rec.url, '/shop')
+
+  // Primary & secondary studio images strictly validated against ALLOWED_MEDIA_HOSTS
+  const candidateImages: string[] = []
+  const pushUniqueImage = (candidate: unknown) => {
+    const safe = toSafeImageUrl(candidate)
+    if (safe && !candidateImages.includes(safe)) {
+      candidateImages.push(safe)
+    }
+  }
+
+  pushUniqueImage(rec.thumbnail)
+  pushUniqueImage(rec.image)
+
+  const explicitHover = toSafeImageUrl(rec.hover_image)
+  if (explicitHover && !candidateImages.includes(explicitHover)) {
+    candidateImages.push(explicitHover)
+  }
+
+  if (Array.isArray(rec.gallery_images)) {
+    for (const item of rec.gallery_images) {
+      if (typeof item === 'string') {
+        pushUniqueImage(item)
+      } else {
+        const media = asRecord(item)
+        if (!media) continue
+        if (media.type === undefined || media.type === 'image') {
+          pushUniqueImage(media.url)
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(rec.images)) {
+    for (const item of rec.images) {
+      const media = asRecord(item)
+      pushUniqueImage(media?.url ?? item)
+    }
+  }
+
+  const image = candidateImages[0] ?? null
+  const hoverImage =
+    explicitHover && explicitHover !== image
+      ? explicitHover
+      : candidateImages.find((img) => img !== image) ?? null
+  const video = toSafeVideoUrl(rec.video)
+
+  // Pricing projection (Step 2A `from_price`/`compare_at_price`/`requires_quote` + legacy fallback)
+  const isStep2aPayload =
+    'from_price' in rec || 'requires_quote' in rec || 'hover_image' in rec
+  const seckillRec = asRecord(rec.seckill)
+  const saleRec = asRecord(rec.sale)
+  const sale: CatalogProductSale | null =
+    saleRec && saleRec.active === true
+      ? {
+          active: true,
+          label: asNonEmptyString(saleRec.label, 48),
+          endsAt:
+            typeof saleRec.ends_at === 'string' &&
+            Number.isFinite(Date.parse(saleRec.ends_at.trim()))
+              ? saleRec.ends_at.trim()
+              : null,
+          remaining: parsePositiveInt(saleRec.remaining),
+          isLive: Boolean(saleRec.is_live),
+        }
+      : null
+
+  const isFlashSale = Boolean(
+    options.isFlashSale ||
+      rec.seckill_enabled === true ||
+      seckillRec?.active === 1 ||
+      sale?.active === true
+  )
+
+  const parsedFromPrice = parsePositiveDecimalString(rec.from_price)
+  const rawEffectivePrice = isStep2aPayload
+    ? parsedFromPrice
+    : parsedFromPrice ??
+      (isFlashSale ? parsePositiveDecimalString(rec.seckill_price ?? seckillRec?.price) : null) ??
+      parsePositiveDecimalString(rec.price)
+
+  const requiresQuote = Boolean(rec.requires_quote) || rawEffectivePrice === null
+  const effectivePrice = requiresQuote ? null : rawEffectivePrice
+
+  const rawCompareAt =
+    parsePositiveDecimalString(rec.compare_at_price) ??
+    parsePositiveDecimalString(rec.compare_at) ??
+    parsePositiveDecimalString(rec.regular_price)
+
+  let compareAtPrice: string | null = null
+  let discountPercent: number | null = null
+
+  if (effectivePrice && rawCompareAt) {
+    const effNum = Number(effectivePrice)
+    const cmpNum = Number(rawCompareAt)
+    if (Number.isFinite(effNum) && Number.isFinite(cmpNum) && cmpNum > effNum + 0.005) {
+      compareAtPrice = rawCompareAt
+      const pct = Math.round(((cmpNum - effNum) / cmpNum) * 100)
+      if (pct >= 1 && pct <= 95) {
+        discountPercent = pct
+      }
+    }
+  }
+
+  const currencyCode =
+    typeof rec.currency_code === 'string' && /^[a-z]{3}$/i.test(rec.currency_code.trim())
+      ? rec.currency_code.trim().toUpperCase()
+      : 'USD'
+
+  const flashEndTs = parseSeckillEndTs(rec, seckillRec, saleRec)
+
+  const flashRemaining =
+    parsePositiveInt(rec.seckill_total) ??
+    parsePositiveInt(seckillRec?.total) ??
+    sale?.remaining ??
+    null
+
+  const flashSold =
+    parsePositiveInt(rec.seckill_sold) ??
+    parsePositiveInt(seckillRec?.sold)
+
+  const isReadyToShip = Boolean(rec.is_ready_to_ship)
+  const inStock = typeof rec.in_stock === 'boolean' ? rec.in_stock : true
+
+  const ratingAvgRaw =
+    typeof rec.rating_avg === 'number' ? rec.rating_avg : Number(rec.rating_avg)
+  const ratingAvg =
+    rec.rating_avg !== null &&
+    rec.rating_avg !== undefined &&
+    Number.isFinite(ratingAvgRaw) &&
+    ratingAvgRaw >= 1 &&
+    ratingAvgRaw <= 5
+      ? Math.round(ratingAvgRaw * 10) / 10
+      : null
+  const reviewCount = parsePositiveInt(rec.review_count) ?? 0
+
+  const badge = extractProductBadge(rec.tags, {
+    isFlashSale,
+    isFreshDrop: options.isFreshDrop,
+    isReadyToShip,
+    sale,
+    discountPercent,
+  })
+  const primaryTag = extractPrimaryTag(rec.tags)
+
+  return {
+    id,
+    handle,
+    title,
+    subtitle,
+    href,
+    image,
+    hoverImage,
+    video,
+    price: effectivePrice,
+    compareAtPrice,
+    currencyCode,
+    hasFromPrefix:
+      typeof rec.has_price_range === 'boolean'
+        ? rec.has_price_range
+        : Boolean(rec.is_semi),
+    requiresQuote,
+    isReadyToShip,
+    inStock,
+    discountPercent,
+    badge,
+    primaryTag,
+    sale,
+    ratingAvg,
+    reviewCount,
+    isFlashSale,
+    flashEndTs,
+    flashRemaining,
+    flashSold,
+    isSemiCustom: Boolean(rec.is_semi),
+  }
+}
+
+export function projectTopAnnouncements(raw: unknown): TopAnnouncement[] {
+  const root = asRecord(raw)
+  const payload = asRecord(root?.data) ?? root
+  const list = Array.isArray(payload?.top_ads) ? payload.top_ads : []
+  const items: TopAnnouncement[] = []
+  for (const item of list) {
+    const rec = asRecord(item)
+    const text = asNonEmptyString(rec?.text ?? rec?.title, 180)
+    if (text) {
+      const href = rec?.link_url ? toSafeInternalHref(rec.link_url, '/shop') : null
+      items.push({ text, href })
+    }
+  }
+  return items
+}
+
+export function projectTopAnnouncement(raw: unknown): TopAnnouncement {
+  const items = projectTopAnnouncements(raw)
+  return items[0] ?? { text: DEFAULT_TOP_ANNOUNCEMENT, href: null }
+}
+
+/**
+ * Projects `/store/legacy?action=category_tree_all` into the exact 4-item original header
+ * navigation hierarchy (`Custom`, `Signature Designs`, `Ready To Ship`, `Woman`) with
+ * Level 1 and Level 2 dropdown children.
+ */
+export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
+  const list = Array.isArray(raw) ? raw : []
+  const allowed = new Set(['full-custom', 'high-custom', 'semi-custom', 'ready-to-ship'])
+  const alias: Record<string, string> = {
+    'high-custom': 'full-custom',
+    'full-custom': 'full-custom',
+    'semi-custom': 'semi-custom',
+    'ready-to-ship': 'ready-to-ship',
+  }
+  const titles: Record<string, string> = {
+    'full-custom': 'Custom',
+    'semi-custom': 'Signature Designs',
+    'ready-to-ship': 'Ready To Ship',
+  }
+  const basePaths: Record<string, string> = {
+    'full-custom': '/full-custom',
+    'semi-custom': '/semi-custom',
+    'ready-to-ship': '/ready-to-ship',
+  }
+
+  const norm = (value: unknown) =>
+    String(value ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+
+  const resolveKey = (rec: Record<string, unknown>): string => {
+    const s1 = norm(rec.slug)
+    const s2 = norm(rec.name)
+    const u = String(rec.url ?? '').toLowerCase()
+    if (allowed.has(s1)) return s1
+    if (allowed.has(s2)) return s2
+    if (u.includes('/high-custom')) return 'high-custom'
+    if (u.includes('/full-custom')) return 'full-custom'
+    if (u.includes('/semi-custom')) return 'semi-custom'
+    if (u.includes('/ready-to-ship')) return 'ready-to-ship'
+    return ''
+  }
+
+  const seen = new Set<string>()
+  const result: NavMenuItem[] = []
+
+  for (const item of list) {
+    const rec = asRecord(item)
+    if (!rec) continue
+    const kRaw = resolveKey(rec)
+    const key = alias[kRaw] ?? ''
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+
+    const basePath = basePaths[key]
+    const childrenRaw = Array.isArray(rec.children) ? rec.children : []
+    const children: NavSubItem[] = []
+
+    for (const childItem of childrenRaw.slice(0, 12)) {
+      const ch = asRecord(childItem)
+      if (!ch) continue
+      const chName = asNonEmptyString(ch.name, 60)
+      const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
+      if (!chName || !chSlug) continue
+
+      const chHref = `${basePath}?type=${encodeURIComponent(chSlug)}`
+      const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
+      const grandChildren: NavSubItem['children'] = []
+
+      for (const gcItem of grandChildrenRaw.slice(0, 15)) {
+        const gc = asRecord(gcItem)
+        if (!gc) continue
+        const gcName = asNonEmptyString(gc.name, 60)
+        const gcSlug = typeof gc.slug === 'string' ? gc.slug.trim() : ''
+        if (!gcName || !gcSlug) continue
+        grandChildren.push({
+          name: gcName,
+          slug: gcSlug,
+          href: `${basePath}?type=${encodeURIComponent(chSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
+        })
+      }
+
+      children.push({
+        name: chName,
+        slug: chSlug,
+        href: chHref,
+        children: grandChildren,
+      })
+    }
+
+    result.push({
+      key,
+      name: titles[key] ?? asNonEmptyString(rec.name, 60) ?? 'Category',
+      href: basePath,
+      children,
+    })
+  }
+
+  const order = ['full-custom', 'semi-custom', 'ready-to-ship']
+  result.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
+
+  if (result.length === 0) {
+    return DEFAULT_NAV_MENU
+  }
+
+  if (!result.some((it) => it.key === 'ready-to-ship')) {
+    result.push({
+      key: 'ready-to-ship',
+      name: 'Ready To Ship',
+      href: '/ready-to-ship',
+      children: [],
+    })
+  }
+
+  result.push({
+    key: 'woman',
+    name: 'Woman',
+    href: '/shop?tag=woman',
+    hideShopAll: true,
+    children: [],
+  })
+
+  return result
+}
+
+const DEFAULT_HERO_COPY = [
+  {
+    eyebrow: '365D4U · 2026 ATELIER COLLECTION',
+    title: 'Bespoke Fine Jewelry, Engineered to Ice Out Every Detail.',
+    subtitle:
+      'Hand-set VVS moissanite and solid 14K/18K gold pendants, Cuban chains, and custom commissions—crafted with transparent 4-stage milestone previews and insured worldwide delivery.',
+    ctaLabel: 'Shop New Arrivals',
+  },
+  {
+    eyebrow: 'LIMITED STUDIO DROPS',
+    title: 'Precision-Set Chains & Custom Silhouettes.',
+    subtitle:
+      'Direct from our master jewelers’ bench to your collection. Every diamond-tested piece ships insured worldwide.',
+    ctaLabel: 'Explore Catalog',
+  },
+] as const
+
+export function projectHomepageSettings(raw: unknown): {
+  announcement: TopAnnouncement
+  announcements: TopAnnouncement[]
+  slides: HeroSlide[]
+  cmsCategories: Array<{ name: string; handle: string; href: string; image: string | null }>
+  categoryBanners: HomepageCategoryBanner[]
+  videos: HomepageVideoItem[]
+  liveAd: HomepageLiveAd | null
+  collections: CuratedCollectionLink[]
+  hotTags: CuratedTagLink[]
+} {
+  const root = asRecord(raw)
+  const payload = asRecord(root?.data) ?? root ?? {}
+
+  const announcements = projectTopAnnouncements(payload)
+  const announcement = announcements[0] ?? {
+    text: DEFAULT_TOP_ANNOUNCEMENT,
+    href: null,
+  }
+
+  const slidesRaw = Array.isArray(payload.slides) ? payload.slides : []
+  const slides: HeroSlide[] = []
+  slidesRaw.forEach((item, index) => {
+    const rec = asRecord(item)
+    if (!rec) return
+    const desktopImage =
+      toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
+    const mobileImage =
+      toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
+    const desktopVideo =
+      toSafeVideoUrl(rec.pc_video_url) ?? toSafeVideoUrl(rec.video_url)
+    const mobileVideo =
+      toSafeVideoUrl(rec.mobile_video_url) ?? desktopVideo
+
+    if (!desktopImage && !mobileImage && !desktopVideo) return
+
+    const copy = DEFAULT_HERO_COPY[index % DEFAULT_HERO_COPY.length]
+    slides.push({
+      id: `slide-${index + 1}`,
+      desktopImage,
+      mobileImage,
+      desktopVideo,
+      mobileVideo,
+      href: toSafeInternalHref(rec.link_url, '/shop'),
+      eyebrow: asNonEmptyString(rec.eyebrow, 80) ?? copy.eyebrow,
+      title: asNonEmptyString(rec.title, 140) ?? copy.title,
+      subtitle: asNonEmptyString(rec.subtitle, 260) ?? copy.subtitle,
+      ctaLabel: asNonEmptyString(rec.cta_label, 40) ?? copy.ctaLabel,
+    })
+  })
+
+  const cmsCategoriesRaw = Array.isArray(payload.categories) ? payload.categories : []
+  const cmsCategories: Array<{
+    name: string
+    handle: string
+    href: string
+    image: string | null
+  }> = []
+  const categoryBanners: HomepageCategoryBanner[] = []
+
+  cmsCategoriesRaw.forEach((item, index) => {
+    const rec = asRecord(item)
+    if (!rec) return
+    const name = asNonEmptyString(rec.name, 80)
+    if (!name) return
+    const slug =
+      typeof rec.slug === 'string' && rec.slug.trim()
+        ? rec.slug.trim().toLowerCase()
+        : name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    const desktopImage =
+      toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
+    const mobileImage =
+      toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
+    const desktopVideo =
+      toSafeVideoUrl(rec.pc_video_url) ?? toSafeVideoUrl(rec.video_url)
+    const mobileVideo =
+      toSafeVideoUrl(rec.mobile_video_url) ?? desktopVideo
+    const image = desktopImage ?? mobileImage
+    const href = toSafeInternalHref(
+      rec.link_url ?? rec.url,
+      `/product-category/${encodeURIComponent(slug)}`
+    )
+    cmsCategories.push({ name, handle: slug, href, image })
+    if (desktopImage || mobileImage || desktopVideo || mobileVideo) {
+      categoryBanners.push({
+        id: String(rec.id ?? `cat-banner-${index + 1}`),
+        name,
+        slug,
+        href,
+        desktopImage,
+        mobileImage,
+        desktopVideo,
+        mobileVideo,
+      })
+    }
+  })
+
+  const videosRaw = Array.isArray(payload.videos) ? payload.videos : []
+  const videos: HomepageVideoItem[] = []
+  videosRaw.forEach((item, index) => {
+    const rec = asRecord(item)
+    if (!rec) return
+    const videoUrl = toSafeVideoUrl(rec.video_url)
+    if (!videoUrl) return
+    const posterUrl = toSafeImageUrl(rec.poster_url)
+    const title = asNonEmptyString(rec.title, 120) ?? `365D4U Showcase ${index + 1}`
+    videos.push({
+      id: `video-${index + 1}`,
+      title,
+      videoUrl,
+      posterUrl,
+    })
+  })
+
+  let liveAd: HomepageLiveAd | null = null
+  const liveAdRec = asRecord(payload.live_ad)
+  if (liveAdRec) {
+    const imageUrl = toSafeImageUrl(liveAdRec.image_url)
+    const videoUrl = toSafeVideoUrl(liveAdRec.video_url)
+    if (imageUrl || videoUrl) {
+      liveAd = {
+        imageUrl,
+        videoUrl,
+        href: liveAdRec.link_url
+          ? toSafeInternalHref(liveAdRec.link_url, '/shop')
+          : null,
+      }
+    }
+  }
+
+  const collectionsRaw = Array.isArray(payload.collections) ? payload.collections : []
+  const collections: CuratedCollectionLink[] = []
+  for (const item of collectionsRaw) {
+    const rec = asRecord(item)
+    const name = asNonEmptyString(rec?.name, 60)
+    const slug = typeof rec?.slug === 'string' ? rec.slug.trim() : ''
+    if (!name || !slug) continue
+    collections.push({
+      id: String(rec?.id ?? slug),
+      name,
+      slug,
+      href: `/shop?collection=${encodeURIComponent(slug)}`,
+    })
+  }
+
+  const hotTagsRaw = Array.isArray(payload.hot_tags) ? payload.hot_tags : []
+  const hotTags: CuratedTagLink[] = []
+  for (const item of hotTagsRaw) {
+    const rec = asRecord(item)
+    const name = asNonEmptyString(rec?.name, 60)
+    const slug = typeof rec?.slug === 'string' ? rec.slug.trim() : ''
+    if (!name || !slug) continue
+    hotTags.push({
+      id: String(rec?.id ?? slug),
+      name,
+      slug,
+      href:
+        slug === 'all'
+          ? '/shop'
+          : slug === 'flash-sale'
+            ? '/shop?sale=flash'
+            : `/shop?tag=${encodeURIComponent(slug)}`,
+      count: parsePositiveInt(rec?.count) ?? 0,
+    })
+  }
+
+  return {
+    announcement,
+    announcements,
+    slides,
+    cmsCategories,
+    categoryBanners,
+    videos,
+    liveAd,
+    collections,
+    hotTags,
+  }
+}
+
+const CURATED_CATEGORY_DEFS: ReadonlyArray<{
+  handle: string
+  displayName: string
+  subtitle: string
+  matchHandles: readonly string[]
+  productKeywords: readonly string[]
+}> = [
+  {
+    handle: 'chain',
+    displayName: 'Chains',
+    subtitle: 'Cuban, Tennis & Iced Links',
+    matchHandles: ['chain', 'chain-popular', 'chain-personalized'],
+    productKeywords: ['chain', 'cuban', 'tennis', 'rope'],
+  },
+  {
+    handle: 'pendant',
+    displayName: 'Custom Pendants',
+    subtitle: 'Letters, Logos & Photo Pieces',
+    matchHandles: ['pendant', 'multiple-letters', 'pendant-popular'],
+    productKeywords: ['pendant', 'letter', 'photo', 'cross', 'medallion'],
+  },
+  {
+    handle: 'bracelet',
+    displayName: 'Bracelets',
+    subtitle: 'Clover, Tennis & Cuban Wrists',
+    matchHandles: ['bracelet', 'bracelet-personalized'],
+    productKeywords: ['bracelet', 'bangle', 'clover'],
+  },
+  {
+    handle: 'ring',
+    displayName: 'Rings',
+    subtitle: 'Full & Semi-Custom Signets',
+    matchHandles: ['fullsemi', 'ring'],
+    productKeywords: ['ring', 'band', 'signet'],
+  },
+  {
+    handle: 'earrings',
+    displayName: 'Earrings',
+    subtitle: 'VVS Studs & Iced Hoops',
+    matchHandles: ['earrings'],
+    productKeywords: ['earring', 'stud', 'hoop'],
+  },
+  {
+    handle: 'semi-custom',
+    displayName: 'Signature Designs',
+    subtitle: 'Ready-to-Personalize Icons',
+    matchHandles: ['semi-custom', 'grillz', 'ready-to-ship'],
+    productKeywords: ['custom', 'iced', 'grillz', 'watch'],
+  },
+]
+
+/**
+ * Merges CMS visual category banners with native Medusa product-categories and
+ * representative catalog studio photos into 4–6 clean, deduplicated category cards.
+ */
+export function projectCategorySpotlights(
+  cmsCategories: Array<{ name: string; handle: string; href: string; image: string | null }>,
+  nativeCategoriesRaw: unknown,
+  catalogProducts: CatalogProductCard[]
+): CategorySpotlight[] {
+  const nativeRec = asRecord(nativeCategoriesRaw)
+  const nativeList = Array.isArray(nativeRec?.product_categories)
+    ? nativeRec.product_categories
+    : Array.isArray(nativeCategoriesRaw)
+      ? nativeCategoriesRaw
+      : []
+
+  const nativeByHandle = new Map<string, { id: string; name: string; handle: string }>()
+  for (const item of nativeList) {
+    const rec = asRecord(item)
+    const handle = typeof rec?.handle === 'string' ? rec.handle.trim().toLowerCase() : ''
+    const name = asNonEmptyString(rec?.name, 80)
+    const id = typeof rec?.id === 'string' ? rec.id.trim() : handle
+    if (handle && name && handle !== 'uncategorized' && handle !== 'default') {
+      nativeByHandle.set(handle, { id, name, handle })
+    }
+  }
+
+  const cmsByHandle = new Map(cmsCategories.map((c) => [c.handle.toLowerCase(), c]))
+  const usedImages = new Set<string>()
+
+  const pickProductPhoto = (keywords: readonly string[]): string | null => {
+    for (const product of catalogProducts) {
+      if (!product.image || usedImages.has(product.image)) continue
+      const haystack = `${product.title} ${product.handle}`.toLowerCase()
+      if (keywords.some((kw) => haystack.includes(kw))) {
+        usedImages.add(product.image)
+        return product.image
+      }
+    }
+    for (const product of catalogProducts) {
+      if (product.image && !usedImages.has(product.image)) {
+        usedImages.add(product.image)
+        return product.image
+      }
+    }
+    return null
+  }
+
+  const results: CategorySpotlight[] = []
+  const seenHandles = new Set<string>()
+
+  for (const def of CURATED_CATEGORY_DEFS) {
+    let matchedCms: { name: string; handle: string; href: string; image: string | null } | undefined
+    for (const h of def.matchHandles) {
+      if (cmsByHandle.has(h)) {
+        matchedCms = cmsByHandle.get(h)
+        break
+      }
+    }
+
+    let matchedNative: { id: string; name: string; handle: string } | undefined
+    for (const h of def.matchHandles) {
+      if (nativeByHandle.has(h)) {
+        matchedNative = nativeByHandle.get(h)
+        break
+      }
+    }
+
+    if (!matchedCms && !matchedNative) continue
+
+    const handle = matchedNative?.handle ?? matchedCms?.handle ?? def.handle
+    if (seenHandles.has(handle)) continue
+    seenHandles.add(handle)
+
+    const productPhoto = pickProductPhoto(def.productKeywords)
+    const image = productPhoto ?? matchedCms?.image ?? null
+    if (image) {
+      usedImages.add(image)
+    }
+
+    results.push({
+      id: matchedNative?.id ?? `cat-${handle}`,
+      name: def.displayName,
+      handle,
+      href: `/product-category/${encodeURIComponent(handle)}`,
+      image,
+      subtitle: def.subtitle,
+    })
+  }
+
+  return results.slice(0, 6)
+}
+
+/**
+ * Detects legacy WordPress charset-corrupted mojibake strings (e.g., broken emojis
+ * stored as repeated `???` / `????` or Unicode replacement chars).
+ */
+export function hasMojibakeCorruption(text: string | null | undefined): boolean {
+  if (!text) return false
+  return /\?{3,}/.test(text) || text.includes('\uFFFD')
+}
+
+function isSubstantiveReviewText(text: string | null | undefined): boolean {
+  if (!text) return false
+  if (hasMojibakeCorruption(text)) return false
+  const stripped = text.replace(/[?!.,;:\s\-–—_'"`~*]+/g, '')
+  return stripped.length >= 3
+}
+
+/**
+ * Strictly projects public verified customer reviews with allowlisted media URLs.
+ * - Never exposes reviewer_email, email, or ip_address.
+ * - Drops reviews whose declared media URLs fail the CDN host allowlist.
+ * - Filters out legacy WP charset-corrupted `????` mojibake or empty reviews from the homepage.
+ * - Preserves honest ratings (`1..5` or `null` when unrated) without fabricating 5 stars.
+ * - Prioritizes clean real-photo/video verified reviews ahead of text-only reviews.
+ */
+export function projectHomeReviews(raw: unknown): VerifiedReviewItem[] {
+  const root = asRecord(raw)
+  const payload = asRecord(root?.data) ?? root
+  const list = Array.isArray(payload?.reviews) ? payload.reviews : []
+
+  const projected: VerifiedReviewItem[] = []
+  const seenKeys = new Set<string>()
+  for (const item of list) {
+    const rec = asRecord(item)
+    if (!rec) continue
+
+    const content = asNonEmptyString(rec.content, 480)
+    if (!isSubstantiveReviewText(content)) continue
+    if (!content) continue
+
+    const title = asNonEmptyString(rec.title, 120)
+    if (hasMojibakeCorruption(title)) continue
+
+    const mediaList = Array.isArray(rec.media) ? rec.media : []
+    let primaryImage: string | null = null
+    let primaryVideo: string | null = null
+    let chosenMediaType: 'image' | 'video' | 'none' = 'none'
+    let chosenMediaUrl = ''
+
+    for (const mediaItem of mediaList) {
+      const m = asRecord(mediaItem)
+      if (!m) continue
+      const safePreview = toSafeImageUrl(m.preview_url)
+      const safeImg = safePreview ?? toSafeImageUrl(m.url)
+      const safeVid = toSafeVideoUrl(m.url)
+
+      if (m.type === 'video' && safeVid) {
+        if (!primaryVideo) primaryVideo = safeVid
+        if (safePreview && !primaryImage) primaryImage = safePreview
+        if (chosenMediaType === 'none') {
+          chosenMediaType = 'video'
+          chosenMediaUrl = safeVid
+        }
+      } else if (safeImg) {
+        if (!primaryImage) primaryImage = safeImg
+        if (chosenMediaType === 'none') {
+          chosenMediaType = 'image'
+          chosenMediaUrl = safeImg
+        }
+      } else if (safeVid) {
+        if (!primaryVideo) primaryVideo = safeVid
+        if (chosenMediaType === 'none') {
+          chosenMediaType = 'video'
+          chosenMediaUrl = safeVid
+        }
+      }
+    }
+
+    // Drop any review whose declared media URLs were all rejected by the CDN allowlist
+    if (mediaList.length > 0 && chosenMediaType === 'none') {
+      continue
+    }
+
+    const dedupKey = `${chosenMediaUrl}::${content.slice(0, 60).toLowerCase()}`
+    if (seenKeys.has(dedupKey)) continue
+    seenKeys.add(dedupKey)
+
+    const ratingRaw =
+      rec.rating === null || rec.rating === undefined || rec.rating === ''
+        ? Number.NaN
+        : typeof rec.rating === 'number'
+          ? rec.rating
+          : Number(rec.rating)
+    const rating =
+      Number.isFinite(ratingRaw) && ratingRaw >= 1 && ratingRaw <= 5
+        ? Math.round(ratingRaw)
+        : null
+
+    const id =
+      rec.id !== undefined && rec.id !== null ? String(rec.id) : `rev-${projected.length + 1}`
+
+    const reviewerNameRaw = asNonEmptyString(rec.reviewer_name, 60)
+    const reviewerName =
+      reviewerNameRaw && !hasMojibakeCorruption(reviewerNameRaw)
+        ? reviewerNameRaw
+        : 'Verified Client'
+
+    projected.push({
+      id,
+      reviewerName,
+      rating,
+      title,
+      content,
+      reviewDate: typeof rec.review_date === 'string' ? rec.review_date.trim() : null,
+      mediaType: chosenMediaType,
+      mediaUrl: chosenMediaUrl,
+      previewImageUrl: primaryImage,
+    })
+  }
+
+  // Prioritize clean real-photo/video verified reviews, then rated reviews, preserving recency order
+  const ranked = projected
+    .map((review, index) => ({
+      review,
+      index,
+      mediaScore: review.mediaType !== 'none' ? 2 : 0,
+      ratingScore: review.rating !== null ? 1 : 0,
+    }))
+    .sort((a, b) => {
+      if (b.mediaScore !== a.mediaScore) return b.mediaScore - a.mediaScore
+      if (b.ratingScore !== a.ratingScore) return b.ratingScore - a.ratingScore
+      return a.index - b.index
+    })
+    .map((entry) => entry.review)
+
+  return ranked.slice(0, 10)
+}
+
+export function resolveStorefrontUpstreamConfig(
+  env: Record<string, string | undefined> = process.env
+): StorefrontUpstreamConfig | null {
+  const backendUrl = (
+    env.MEDUSA_BACKEND_URL ||
+    env.NEXT_PUBLIC_MEDUSA_BACKEND_URL ||
+    'http://localhost:9000'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+
+  const publishableKey = (
+    env.MEDUSA_PUBLISHABLE_KEY ||
+    env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY ||
+    ''
+  ).trim()
+
+  if (!publishableKey) return null
+  return { backendUrl, publishableKey }
+}
+
+async function fetchStoreJson(
+  config: StorefrontUpstreamConfig,
+  path: string,
+  options: {
+    fetchImpl: typeof fetch
+    timeoutMs: number
+    revalidate?: number
+    noStore?: boolean
+  }
+): Promise<unknown | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs)
+  try {
+    const fetchInit: RequestInit & { next?: { revalidate: number } } = {
+      method: 'GET',
+      headers: {
+        'x-publishable-api-key': config.publishableKey,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    }
+    if (options.noStore) {
+      fetchInit.cache = 'no-store'
+    } else if (typeof options.revalidate === 'number') {
+      fetchInit.next = { revalidate: options.revalidate }
+    }
+    const response = await options.fetchImpl(`${config.backendUrl}${path}`, fetchInit)
+    if (!response.ok) return null
+    return await response.json()
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Builds the canonical Step 2A `GET /store/catalog/products` upstream path for
+ * homepage shelves ("What's Hot" tag tabs and "Collections" brand/collection tabs).
+ */
+export function buildCatalogShelfUpstreamPath(
+  kind: 'tag' | 'collection',
+  key: string,
+  limit = 12
+): string {
+  const safeLimit = Math.max(1, Math.min(24, Math.floor(limit)))
+  const trimmed = key.trim()
+  if (kind === 'tag') {
+    const lower = trimmed.toLowerCase()
+    if (lower === 'all') {
+      return `/store/catalog/products?limit=${safeLimit}`
+    }
+    if (lower === 'flash-sale') {
+      return `/store/catalog/products?feed=flash&limit=${safeLimit}`
+    }
+    return `/store/catalog/products?tag=${encodeURIComponent(trimmed)}&limit=${safeLimit}`
+  }
+  return `/store/catalog/products?legacy_collection=${encodeURIComponent(trimmed)}&limit=${safeLimit}`
+}
+
+export function extractProductsArray(raw: unknown): { items: unknown[]; total: number } {
+  const root = asRecord(raw)
+  const payload = asRecord(root?.data) ?? root
+  const items = Array.isArray(payload?.products) ? payload.products : []
+  const total =
+    parsePositiveInt(payload?.total) ??
+    parsePositiveInt(payload?.total_products) ??
+    parsePositiveInt(payload?.count) ??
+    items.length
+  return { items, total }
+}
+
+/**
+ * Fetches all rotating top announcement items with fast timeout and graceful fallback.
+ */
+export async function fetchTopAnnouncements(
+  options: StorefrontFetchOptions = {}
+): Promise<TopAnnouncement[]> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) {
+    return [{ text: DEFAULT_TOP_ANNOUNCEMENT, href: null }]
+  }
+  const raw = await fetchStoreJson(config, '/store/legacy?action=top_ads', {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? 2000,
+    revalidate: 300,
+  })
+  const items = projectTopAnnouncements(raw)
+  return items.length > 0 ? items : [{ text: DEFAULT_TOP_ANNOUNCEMENT, href: null }]
+}
+
+/**
+ * Fetches the top announcement bar content with fast timeout and graceful default fallback.
+ */
+export async function fetchTopAnnouncement(
+  options: StorefrontFetchOptions = {}
+): Promise<TopAnnouncement> {
+  const items = await fetchTopAnnouncements(options)
+  return items[0] ?? { text: DEFAULT_TOP_ANNOUNCEMENT, href: null }
+}
+
+/**
+ * Fetches the header navigation category tree matching the original storefront menu.
+ */
+export async function fetchNavCategoryTree(
+  options: StorefrontFetchOptions = {}
+): Promise<NavMenuItem[]> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) return DEFAULT_NAV_MENU
+
+  const raw = await fetchStoreJson(
+    config,
+    '/store/legacy?action=category_tree_all&only_with_products=1&hide_empty=false&orderby=name&order=ASC',
+    {
+      fetchImpl: options.fetchImpl ?? fetch,
+      timeoutMs: options.timeoutMs ?? 2500,
+      revalidate: 300,
+    }
+  )
+  return projectNavCategoryTree(raw)
+}
+
+/**
+ * Loads all primary public homepage sections in parallel with full fault isolation:
+ * any single failing endpoint degrades cleanly without breaking the page.
+ */
+export async function fetchHomepageData(
+  options: StorefrontFetchOptions = {}
+): Promise<HomepageData> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) {
+    return {
+      announcement: { text: DEFAULT_TOP_ANNOUNCEMENT, href: null },
+      announcements: [{ text: DEFAULT_TOP_ANNOUNCEMENT, href: null }],
+      slides: [],
+      categories: [],
+      categoryBanners: [],
+      videos: [],
+      liveAd: null,
+      liveSaleProducts: [],
+      freshDrops: [],
+      flashSale: [],
+      bestSellers: [],
+      collections: [],
+      hotTags: [],
+      initialHotTagSlug: null,
+      initialHotTagProducts: [],
+      initialCollectionId: null,
+      initialCollectionProducts: [],
+      totalCatalogCount: 0,
+    }
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch
+  const timeoutMs = options.timeoutMs ?? 30000
+
+  const [settingsRaw, freshRaw, liveSaleRaw] = await Promise.all([
+    fetchStoreJson(config, '/store/legacy?action=homepage_settings&is_mobile=0', {
+      fetchImpl,
+      timeoutMs,
+      revalidate: 120,
+    }),
+    fetchStoreJson(config, '/store/catalog/products?feed=fresh&limit=12', {
+      fetchImpl,
+      timeoutMs,
+      revalidate: 60,
+    }),
+    fetchStoreJson(config, '/store/catalog/products?feed=live&limit=12', {
+      fetchImpl,
+      timeoutMs,
+      revalidate: 30,
+    }),
+  ])
+
+  const settings = projectHomepageSettings(settingsRaw)
+
+  const initialHotTagSlug = settings.hotTags[0]?.slug ?? null
+  const initialCollectionId =
+    settings.collections[0]?.slug ?? settings.collections[0]?.id ?? null
+
+  const [hotTagRaw, collectionRaw] = await Promise.all([
+    initialHotTagSlug
+      ? fetchStoreJson(
+          config,
+          buildCatalogShelfUpstreamPath('tag', initialHotTagSlug, 12),
+          {
+            fetchImpl,
+            timeoutMs,
+            revalidate: 60,
+          }
+        )
+      : Promise.resolve(null),
+    initialCollectionId
+      ? fetchStoreJson(
+          config,
+          buildCatalogShelfUpstreamPath('collection', initialCollectionId, 12),
+          {
+            fetchImpl,
+            timeoutMs,
+            revalidate: 60,
+          }
+        )
+      : Promise.resolve(null),
+  ])
+
+  const freshExtracted = extractProductsArray(freshRaw)
+  const freshDrops = freshExtracted.items
+    .map((item) => projectProductCard(item, { isFreshDrop: true }))
+    .filter((card): card is CatalogProductCard => card !== null)
+    .slice(0, 12)
+
+  const liveSaleExtracted = extractProductsArray(liveSaleRaw)
+  const liveSaleProducts = liveSaleExtracted.items
+    .map((item) => projectProductCard(item, { isFlashSale: true }))
+    .filter((card): card is CatalogProductCard => card !== null)
+    .slice(0, 12)
+
+  const hotTagExtracted = extractProductsArray(hotTagRaw)
+  const initialHotTagProducts = hotTagExtracted.items
+    .map((item) => projectProductCard(item))
+    .filter((card): card is CatalogProductCard => card !== null)
+    .slice(0, 12)
+
+  const collectionExtracted = extractProductsArray(collectionRaw)
+  const initialCollectionProducts = collectionExtracted.items
+    .map((item) => projectProductCard(item))
+    .filter((card): card is CatalogProductCard => card !== null)
+    .slice(0, 12)
+
+  const allLoadedProducts = [
+    ...freshDrops,
+    ...initialHotTagProducts,
+    ...initialCollectionProducts,
+  ]
+  const categories = projectCategorySpotlights(
+    settings.cmsCategories,
+    [],
+    allLoadedProducts
+  )
+
+  return {
+    announcement: settings.announcement,
+    announcements: settings.announcements,
+    slides: settings.slides,
+    categories,
+    categoryBanners: settings.categoryBanners,
+    videos: settings.videos,
+    liveAd: settings.liveAd,
+    liveSaleProducts,
+    freshDrops,
+    flashSale: liveSaleProducts,
+    bestSellers: initialHotTagProducts.slice(0, 8),
+    collections: settings.collections,
+    hotTags: settings.hotTags,
+    initialHotTagSlug,
+    initialHotTagProducts,
+    initialCollectionId,
+    initialCollectionProducts,
+    totalCatalogCount: freshExtracted.total,
+  }
+}
+
+/**
+ * Fetches verified media reviews with `cache: 'no-store'` for the dynamic homepage reviews island.
+ */
+export async function fetchHomeReviews(
+  options: StorefrontFetchOptions = {}
+): Promise<VerifiedReviewItem[]> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) return []
+
+  const raw = await fetchStoreJson(
+    config,
+    '/store/legacy?action=reviews&per_page=24&page=1&sort_by=date_desc&context=home',
+    {
+      fetchImpl: options.fetchImpl ?? fetch,
+      timeoutMs: options.timeoutMs ?? 20000,
+      noStore: true,
+    }
+  )
+
+  return projectHomeReviews(raw)
+}

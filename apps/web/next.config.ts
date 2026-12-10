@@ -16,10 +16,34 @@ const securityHeaders = [
   },
 ]
 
+const privateStorefrontHeaders = [
+  ...securityHeaders,
+  {
+    key: 'X-Robots-Tag',
+    value: 'noindex, nofollow',
+  },
+]
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   outputFileTracingRoot: path.resolve(import.meta.dirname),
+  images: {
+    remotePatterns: [
+      {
+        protocol: 'https',
+        hostname: 'img.3654u.top',
+        port: '',
+        pathname: '/**',
+      },
+      {
+        protocol: 'https',
+        hostname: 'img.365d4u.com',
+        port: '',
+        pathname: '/**',
+      },
+    ],
+  },
   async headers() {
     return [
       {
@@ -37,6 +61,26 @@ const nextConfig: NextConfig = {
       {
         source: '/account/:path*',
         headers: securityHeaders,
+      },
+      {
+        source: '/cart',
+        headers: privateStorefrontHeaders,
+      },
+      {
+        source: '/cart/:path*',
+        headers: privateStorefrontHeaders,
+      },
+      {
+        source: '/checkout',
+        headers: privateStorefrontHeaders,
+      },
+      {
+        source: '/checkout/:path*',
+        headers: privateStorefrontHeaders,
+      },
+      {
+        source: '/share-collection',
+        headers: privateStorefrontHeaders,
       },
     ]
   },

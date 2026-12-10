@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 750" fill="none">
+  <rect width="600" height="750" fill="#F5F5F5" />
+  <rect x="44" y="44" width="512" height="662" stroke="#E5E5E5" stroke-width="1.5" />
+  <g transform="translate(300 325)" stroke="#111111" stroke-width="1.75" stroke-linejoin="round">
+    <polygon points="0,-64 56,-14 0,64 -56,-14" fill="#FFFFFF" />
+    <line x1="-56" y1="-14" x2="56" y2="-14" />
+    <polyline points="-28,-39 0,-14 28,-39" />
+    <line x1="0" y1="-64" x2="0" y2="64" stroke="#D4D4D4" />
+  </g>
+  <text x="300" y="446" text-anchor="middle" fill="#111111" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="22" font-weight="800" letter-spacing="4">365D4U</text>
+  <text x="300" y="474" text-anchor="middle" fill="#737373" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="11" font-weight="600" letter-spacing="3.5">BESPOKE FINE JEWELRY</text>
+</svg>

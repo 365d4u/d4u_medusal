@@ -1,0 +1,51 @@
+'use client'
+
+import { useState } from 'react'
+import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
+
+export interface SafeMediaImageProps {
+  src: string | null | undefined
+  alt: string
+  className?: string
+  loading?: 'eager' | 'lazy'
+  fetchPriority?: 'high' | 'low' | 'auto'
+  hideOnError?: boolean
+  'aria-hidden'?: boolean | 'true' | 'false'
+  'data-hover-image'?: string
+}
+
+/**
+ * Renders a validated CDN image with automatic graceful fallback to the local
+ * 365D4U monochrome studio placeholder SVG so broken-image icons never appear.
+ */
+export function SafeMediaImage({
+  src,
+  alt,
+  className = '',
+  loading = 'lazy',
+  fetchPriority = 'auto',
+  hideOnError = false,
+  'aria-hidden': ariaHidden,
+  'data-hover-image': dataHoverImage,
+}: SafeMediaImageProps) {
+  const [failed, setFailed] = useState(false)
+  if (failed && hideOnError) return null
+  const resolvedSrc = !failed && src ? src : PLACEHOLDER_JEWELRY_IMAGE
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      loading={loading}
+      fetchPriority={fetchPriority}
+      decoding="async"
+      aria-hidden={ariaHidden}
+      data-hover-image={dataHoverImage}
+      onError={() => {
+        if (!failed) setFailed(true)
+      }}
+      className={className}
+    />
+  )
+}

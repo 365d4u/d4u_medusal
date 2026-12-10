@@ -1,0 +1,142 @@
+import Link from 'next/link'
+import type { CatalogProductCard } from '@/lib/storefront-api'
+import { SafeMediaImage } from './SafeMediaImage'
+
+export interface ProductCardProps {
+  product: CatalogProductCard
+  priority?: boolean
+}
+
+function formatCatalogMoney(amount: string, currencyCode: string): string {
+  const num = Number(amount)
+  if (!Number.isFinite(num)) return `$${amount}`
+  const currency = /^[A-Z]{3}$/.test(currencyCode) ? currencyCode : 'USD'
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(num)
+  } catch {
+    return `$${num.toFixed(2)}`
+  }
+}
+
+/**
+ * Refined 1:1 homepage product card powered by Step 2A `/store/catalog/products`:
+ * - Rounded 12px card with square studio photo (`70vw` max 300px mobile, 250px desktop)
+ * - Smooth desktop hover crossfade to `hoverImage` (or subtle scale when single image)
+ * - Restrained luxury top-left micro-badge (no legacy WP orange text or notched ribbon)
+ * - Honest `tabular-nums` major-unit pricing or quiet `Custom Quote` (zero Deposit strings)
+ */
+export function ProductCard({ product, priority = false }: ProductCardProps) {
+  const pillLabel =
+    product.sale?.label ||
+    product.badge ||
+    (product.isReadyToShip ? 'Ready to Ship' : null) ||
+    product.primaryTag?.name ||
+    null
+
+  const hasHoverSwap = Boolean(
+    product.image && product.hoverImage && product.hoverImage !== product.image
+  )
+  const isQuoteOnly = product.requiresQuote || !product.price
+  const formattedPrice =
+    !isQuoteOnly && product.price
+      ? formatCatalogMoney(product.price, product.currencyCode)
+      : null
+  const formattedCompareAt =
+    !isQuoteOnly && product.compareAtPrice
+      ? formatCatalogMoney(product.compareAtPrice, product.currencyCode)
+      : null
+  const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
+
+  return (
+    <Link
+      href={product.href}
+      prefetch={false}
+      className="group relative block shrink-0 bg-white rounded-[12px] overflow-hidden text-inherit no-underline snap-start w-[70vw] min-w-[250px] max-w-[300px] md:w-[calc(33.333%-20px)] md:min-w-0 md:max-w-none lg:w-[calc(25%-22.5px)] lg:max-w-[280px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+    >
+      <div className="relative w-full h-[70vw] max-h-[300px] md:h-[250px] bg-[#f5f5f5] overflow-hidden rounded-[12px]">
+        {pillLabel ? (
+          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/90 text-white backdrop-blur-[2px] px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
+            {pillLabel}
+          </span>
+        ) : null}
+
+        <SafeMediaImage
+          src={product.image}
+          alt={product.title}
+          loading={priority ? 'eager' : 'lazy'}
+          className={
+            hasHoverSwap
+              ? 'w-full h-full object-cover block transition-opacity duration-300 ease-out md:group-hover:opacity-0'
+              : 'w-full h-full object-cover block transition-transform duration-300 ease-out md:group-hover:scale-[1.02]'
+          }
+        />
+
+        {hasHoverSwap && product.hoverImage ? (
+          <SafeMediaImage
+            src={product.hoverImage}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            hideOnError
+            data-hover-image="true"
+            className="pointer-events-none absolute inset-0 w-full h-full object-cover block opacity-0 transition-all duration-300 ease-out md:group-hover:opacity-100 md:group-hover:scale-[1.02]"
+          />
+        ) : null}
+      </div>
+
+      <div className="pt-[12px] pb-[15px] md:pb-[20px]">
+        <h3 className="m-0 mb-[8px] text-[15px] md:text-[15.5px] font-semibold text-[#222222] leading-[1.4] line-clamp-2 min-h-[42px] md:min-h-[44px] transition-colors duration-200 group-hover:text-[#000000]">
+          {product.title}
+        </h3>
+
+        <div className="flex items-baseline justify-between gap-2">
+          {formattedPrice ? (
+            <div className="flex items-baseline gap-[6px] text-[14px] leading-[1.4] tabular-nums">
+              <span
+                className={
+                  isSaleActive
+                    ? 'font-semibold text-[#b91c1c]'
+                    : 'font-medium text-[#111111]'
+                }
+              >
+                {product.hasFromPrefix ? `From ${formattedPrice}` : formattedPrice}
+              </span>
+              {formattedCompareAt ? (
+                <span className="text-[12.5px] line-through text-[#8c8c8c]">
+                  {formattedCompareAt}
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="text-[13.5px] leading-[1.4] font-medium text-[#666666] tracking-[0.01em]">
+              Custom Quote
+            </div>
+          )}
+
+          {product.ratingAvg !== null && product.reviewCount > 0 ? (
+            <span
+              className="inline-flex items-center gap-[3px] text-[12px] text-[#555555] tabular-nums shrink-0"
+              aria-label={`Rated ${product.ratingAvg.toFixed(1)} out of 5 from ${product.reviewCount} reviews`}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                className="w-[12px] h-[12px] text-[#c89b3c]"
+              >
+                <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+              </svg>
+              <span>{product.ratingAvg.toFixed(1)}</span>
+              <span className="text-[#8c8c8c]">({product.reviewCount})</span>
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </Link>
+  )
+}
