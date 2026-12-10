@@ -1,9 +1,12 @@
+import { readBoundedJson } from './bounded-json.ts'
 import {
   decodeHtmlEntities,
   toSafeImageUrl,
   toSafeInternalHref,
   toSafeVideoUrl,
 } from './media-url.ts'
+
+const MAX_STOREFRONT_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 
 export const DEFAULT_TOP_ANNOUNCEMENT =
   'New pieces from $2xx all pass diamond test'
@@ -118,6 +121,8 @@ export interface CatalogProductCard {
   flashRemaining: number | null
   flashSold: number | null
   isSemiCustom: boolean
+  salesChannelId?: string | null
+  regionId?: string | null
 }
 
 export interface VerifiedReviewItem {
@@ -532,6 +537,12 @@ export function projectProductCard(
     flashRemaining,
     flashSold,
     isSemiCustom: Boolean(rec.is_semi),
+    ...(typeof rec.sales_channel_id === 'string' && rec.sales_channel_id.trim()
+      ? { salesChannelId: rec.sales_channel_id.trim() }
+      : {}),
+    ...(typeof rec.region_id === 'string' && rec.region_id.trim()
+      ? { regionId: rec.region_id.trim() }
+      : {}),
   }
 }
 
@@ -1188,10 +1199,16 @@ async function fetchStoreJson(
     timeoutMs: number
     revalidate?: number
     noStore?: boolean
+    maxResponseBytes?: number
   }
 ): Promise<unknown | null> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, options.timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
   try {
     const fetchInit: RequestInit & { next?: { revalidate: number } } = {
       method: 'GET',
@@ -1208,7 +1225,14 @@ async function fetchStoreJson(
     }
     const response = await options.fetchImpl(`${config.backendUrl}${path}`, fetchInit)
     if (!response.ok) return null
-    return await response.json()
+    return await readBoundedJson(
+      response,
+      options.maxResponseBytes ?? MAX_STOREFRONT_UPSTREAM_BYTES,
+      {
+        signal: controller.signal,
+        isTimedOut: () => timedOut,
+      }
+    )
   } catch {
     return null
   } finally {

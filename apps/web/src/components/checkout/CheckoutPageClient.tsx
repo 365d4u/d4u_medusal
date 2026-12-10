@@ -37,11 +37,14 @@ import {
 } from '@/lib/account-api'
 import { readBrowserAttribution } from '@/lib/attribution'
 import {
+  bindCartToAccount,
+  clearCart,
   createCheckoutPayment,
   describeCheckoutError,
   fetchCheckoutPaymentMethods,
   fetchCheckoutShippingOptions,
   isSafePayPalRedirectUrl,
+  prepareCheckoutPayment,
   saveCheckoutAddress,
   selectCheckoutShippingOption,
   type PublicCheckoutAttemptView,
@@ -145,6 +148,7 @@ export function CheckoutPageClient() {
     mutating: cartMutating,
     refreshCart,
     setCartDirect,
+    clearCartLocal,
     applyPromo,
     removePromo,
   } = useCart()
@@ -153,6 +157,10 @@ export function CheckoutPageClient() {
 
   // Account saved addresses (checked cleanly on /checkout mount — never on public landing pages!)
   const [signedIn, setSignedIn] = useState(false)
+  const [sessionRevokedBanner, setSessionRevokedBanner] = useState(false)
+  const [accountTransientError, setAccountTransientError] = useState<string | null>(null)
+  const [ownershipConflictError, setOwnershipConflictError] = useState<string | null>(null)
+  const [resettingBag, setResettingBag] = useState(false)
   const [savedAddresses, setSavedAddresses] = useState<AccountAddress[]>([])
   const [saveAddressToAccount, setSaveAddressToAccount] = useState(false)
 
@@ -192,6 +200,24 @@ export function CheckoutPageClient() {
   } | null>(null)
 
   const initializedFormCartIdRef = useRef<string | null>(null)
+  const autoBoundCartIdRef = useRef<string | null>(null)
+
+  const handleStartFreshBag = useCallback(async () => {
+    if (resettingBag) return
+    setResettingBag(true)
+    try {
+      await clearCart()
+    } catch {
+      // Clear local state regardless so shopper can immediately start fresh
+    } finally {
+      clearCartLocal()
+      setOwnershipConflictError(null)
+      setPaymentError(null)
+      setActiveAttempt(null)
+      setResettingBag(false)
+      router.push('/shop')
+    }
+  }, [clearCartLocal, resettingBag, router])
 
   // Initial load: fresh cart + live payment methods + optional saved addresses + Apple Pay capability
   useEffect(() => {
@@ -228,13 +254,67 @@ export function CheckoutPageClient() {
       try {
         const addrRes = await fetchAccountAddresses()
         setSignedIn(true)
+        setSessionRevokedBanner(false)
+        setAccountTransientError(null)
         setSavedAddresses(addrRes.addresses ?? [])
-      } catch {
-        setSignedIn(false)
-        setSavedAddresses([])
+      } catch (err) {
+        if (err instanceof StoreApiError) {
+          if (err.status === 401 && err.code === 'SESSION_REVOKED') {
+            // Revoked account session: NEVER silently demote to guest — prompt reauthentication!
+            setSignedIn(false)
+            setSavedAddresses([])
+            setSessionRevokedBanner(true)
+            clearCartLocal()
+            return
+          }
+          if (err.status === 401) {
+            // Genuine unauthenticated guest
+            setSignedIn(false)
+            setSavedAddresses([])
+            return
+          }
+          if (err.status >= 500) {
+            // Transient upstream error — do NOT silently claim guest status
+            setAccountTransientError(
+              'Unable to load saved account addresses right now. You can continue below or refresh.'
+            )
+            return
+          }
+        }
+        setAccountTransientError(
+          'Unable to verify account status right now. You can refresh or continue below.'
+        )
       }
     })()
-  }, [refreshCart])
+  }, [clearCartLocal, refreshCart])
+
+  // Auto-bind a guest cart once on /checkout mount when the shopper is already signed in
+  useEffect(() => {
+    if (!signedIn || !cart || cart.customer_id) return
+    if (autoBoundCartIdRef.current === cart.id) return
+    autoBoundCartIdRef.current = cart.id
+
+    void (async () => {
+      try {
+        const bound = await bindCartToAccount()
+        if (bound.cart) {
+          setCartDirect(bound.cart)
+        }
+      } catch (err) {
+        if (err instanceof StoreApiError) {
+          if (err.code === 'CART_OWNERSHIP_CONFLICT') {
+            setOwnershipConflictError(describeCheckoutError(err))
+            return
+          }
+          if (err.status === 401 && err.code === 'SESSION_REVOKED') {
+            setSignedIn(false)
+            setSessionRevokedBanner(true)
+            clearCartLocal()
+          }
+        }
+      }
+    })()
+  }, [signedIn, cart, setCartDirect, clearCartLocal])
 
   // Populate address form once from cart
   useEffect(() => {
@@ -455,6 +535,13 @@ export function CheckoutPageClient() {
     setActiveAttempt(null)
 
     try {
+      // Step 1: Acknowledge & persist HttpOnly recovery binding BEFORE upstream payment side effect
+      await prepareCheckoutPayment({
+        provider_id: selectedProvider,
+        cart_revision: cart.cart_revision,
+      })
+
+      // Step 2: Create/recover managed payment attempt using the already-persisted binding
       const attempt = await createCheckoutPayment({
         provider_id: selectedProvider,
         cart_revision: cart.cart_revision,
@@ -506,7 +593,13 @@ export function CheckoutPageClient() {
     } catch (err) {
       setPaymentError(describeCheckoutError(err))
       if (err instanceof StoreApiError) {
-        if (
+        if (err.code === 'CART_OWNERSHIP_CONFLICT') {
+          setOwnershipConflictError(describeCheckoutError(err))
+        } else if (err.status === 401 && err.code === 'SESSION_REVOKED') {
+          setSignedIn(false)
+          setSessionRevokedBanner(true)
+          clearCartLocal()
+        } else if (
           err.code === 'CART_CHANGED' ||
           err.code === 'SALE_EXPIRED' ||
           err.code === 'SALE_QUOTA_EXHAUSTED' ||
@@ -525,9 +618,15 @@ export function CheckoutPageClient() {
     }
   }
 
-  const handleOceanError = useCallback((msg: string) => {
-    setPaymentError(msg)
-  }, [])
+  const handleOceanError = useCallback(
+    (msg: string, options?: { clearAttempt?: boolean }) => {
+      setPaymentError(msg)
+      if (options?.clearAttempt) {
+        setActiveAttempt(null)
+      }
+    },
+    []
+  )
 
   if (cartLoading && !cart) {
     return (
@@ -539,6 +638,32 @@ export function CheckoutPageClient() {
           </div>
           <div className="lg:col-span-5 h-80 rounded-2xl bg-[#f3f4f6] animate-pulse" />
         </div>
+      </PageContainer>
+    )
+  }
+
+  if (sessionRevokedBanner && (!cart || cart.items.length === 0)) {
+    return (
+      <PageContainer width="narrow">
+        <Card padding="lg" className="my-10 space-y-5" data-testid="checkout-session-revoked">
+          <Alert variant="warning" title="Session Expired — Please Sign In Again">
+            Your 365D4U account session expired or was signed out. For your security,
+            your previous account checkout state was cleared. Sign in again to continue
+            checkout with your account.
+          </Alert>
+          <div className="flex flex-wrap gap-3">
+            <ButtonLink
+              href="/account/login?next=%2Fcheckout&reason=expired"
+              variant="primary"
+              size="md"
+            >
+              Sign In Again
+            </ButtonLink>
+            <ButtonLink href="/shop" variant="secondary" size="md">
+              Continue Shopping
+            </ButtonLink>
+          </div>
+        </Card>
       </PageContainer>
     )
   }
@@ -596,6 +721,49 @@ export function CheckoutPageClient() {
             ← Return to Shopping Bag
           </Link>
         </div>
+
+        {sessionRevokedBanner ? (
+          <Alert variant="warning" title="Session Expired — Please Sign In Again">
+            <div className="space-y-3" data-testid="checkout-session-revoked">
+              <p className="m-0">
+                Your 365D4U account session was signed out or expired. For your security,
+                your previous account checkout state was cleared. Sign in again to resume
+                with your account.
+              </p>
+              <ButtonLink
+                href="/account/login?next=%2Fcheckout&reason=expired"
+                variant="primary"
+                size="sm"
+              >
+                Sign In Again
+              </ButtonLink>
+            </div>
+          </Alert>
+        ) : null}
+
+        {accountTransientError ? (
+          <Alert variant="info" title="Account Address Sync">
+            {accountTransientError}
+          </Alert>
+        ) : null}
+
+        {ownershipConflictError ? (
+          <Alert variant="warning" title="Shopping Bag Linked to Another Account">
+            <div className="space-y-3" data-testid="checkout-ownership-conflict">
+              <p className="m-0">{ownershipConflictError}</p>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={resettingBag}
+                data-testid="checkout-start-fresh-bag"
+                onClick={() => void handleStartFreshBag()}
+              >
+                Start a Fresh Bag
+              </Button>
+            </div>
+          </Alert>
+        ) : null}
 
         {cancelledBanner ? (
           <Alert variant="info" title="Payment Cancelled">

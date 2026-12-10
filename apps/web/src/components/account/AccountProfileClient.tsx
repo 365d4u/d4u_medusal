@@ -13,6 +13,7 @@ import {
 import { StoreApiError } from '@/lib/store-api'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { PasswordRequirementsChecklist } from './PasswordRequirementsChecklist'
+import { useCart } from '@/components/cart/CartProvider'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -21,6 +22,7 @@ import { Input } from '@/components/ui/Input'
 
 function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, setCustomer, refreshSession, redirectToLogin } = ctx
+  const { clearCartLocal } = useCart()
 
   // Profile fields
   const [firstName, setFirstName] = useState(customer.first_name ?? '')
@@ -283,10 +285,12 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       const res = await logoutAccount({ all_devices: false })
       if (!mountedRef.current) return
       if (res.ok && res.remote_revoked) {
+        clearCartLocal()
         redirectToLogin('signed_out')
         return
       }
       if (res.ok && res.already_signed_out) {
+        clearCartLocal()
         setSessionLocalClearedAction('already_signed_out')
         setSessionError(
           'No active session was found on this browser. Local session data is cleared, though remote revocation could not be confirmed.'
@@ -295,6 +299,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         return
       }
       if (res.local_cleared) {
+        clearCartLocal()
         setSessionLocalClearedAction('continue_login')
         setSessionError(
           res.message ||
@@ -323,10 +328,12 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       const res = await logoutAccount({ all_devices: true })
       if (!mountedRef.current) return
       if (res.ok && res.remote_revoked) {
+        clearCartLocal()
         redirectToLogin('signed_out')
         return
       }
       if (res.local_cleared || res.code === 'SESSION_REVOKED') {
+        clearCartLocal()
         setSessionLocalClearedAction('reauth_all_devices')
         setSessionError(
           'Your local session expired before other devices could be signed out. Please sign in again and retry "Sign out of all devices".'

@@ -1,8 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   buildAuthSetCookieHeaders,
-  buildClearAuthSetCookieHeaders,
-  isLocalDirectHttpRequest,
+  buildClearSessionAndCommerceCookieHeaders,
   isSecureCookieRequest,
   isSessionAuth401,
   jsonBffResponse,
@@ -10,10 +9,13 @@ import {
   parseCookieHeader,
   readAllowedJsonBody,
   readAuthCookies,
+  readBoundedText,
   refreshWithSingleFlight,
   resolveBffUpstreamConfig,
   sha256Hex,
   UPSTREAM_FETCH_TIMEOUT_MS,
+  UpstreamResponseTooLargeError,
+  UpstreamTimeoutError,
   validateMutationRequest,
   validatePathId,
   type BffRuntimeOptions,
@@ -33,8 +35,11 @@ export const RECEIPT_COOKIE_NAME = 'd4u_web_rcpt_v1'
 export const CART_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60 // 30 days
 export const CHECKOUT_COOKIE_MAX_AGE_SECONDS = 60 * 60 // 60 minutes
 export const RECEIPT_COOKIE_MAX_AGE_SECONDS = 30 * 60 // 30 minutes
+export const COOKIE_IAT_FUTURE_SKEW_SECONDS = 60
 export const CART_UPSTREAM_TIMEOUT_MS = 45_000
-const REGION_CACHE_TTL_MS = 5 * 60 * 1000
+const REGION_CACHE_TTL_MS = 60 * 1000
+const SAFE_SALES_CHANNEL_PATTERN = /^sc_[A-Za-z0-9_-]{1,120}$/
+const SAFE_PRODUCT_HANDLE_PATTERN = /^[A-Za-z0-9._-]{1,160}$/
 
 export const FREE_INTL_SHIPPING_THRESHOLD_CENTS = 30_000 // USD 300.00
 
@@ -77,6 +82,7 @@ export interface StorefrontCheckoutAttemptView {
   attempt_ref: string
   capability_token?: string
   state: CheckoutState
+  safe_to_retry: boolean
   provider_id: string
   cart_id: string
   cart_revision: string
@@ -96,7 +102,10 @@ export type PublicCheckoutAttemptView = Omit<
 
 export interface CartCookiePayload {
   cart_id: string
+  sales_channel_id?: string
   updated_at: string
+  iat: number
+  exp: number
 }
 
 export interface CheckoutCookiePayload {
@@ -107,6 +116,8 @@ export interface CheckoutCookiePayload {
   capability_token: string
   attempt_ref?: string
   updated_at: string
+  iat: number
+  exp: number
 }
 
 export interface OrderReceiptCookiePayload {
@@ -116,6 +127,8 @@ export interface OrderReceiptCookiePayload {
   currency_code: string
   status: string
   completed_at: string
+  iat: number
+  exp: number
 }
 
 export interface StorefrontCartAddress {
@@ -283,7 +296,7 @@ export function storefrontCartRevisionPayload(cart: {
   shipping_address?: Record<string, unknown> | null
   billing_address?: Record<string, unknown> | null
   items: { id: string; variant_id: string; quantity: unknown; unit_price: unknown }[]
-  promotions?: { code: string }[]
+  promotions?: { code: string | null }[]
   shipping_methods: { shipping_option_id: string; amount: unknown }[]
 }): string {
   const address = (row?: Record<string, unknown> | null) =>
@@ -321,7 +334,10 @@ export function storefrontCartRevisionPayload(cart: {
         storefrontAmount(i.unit_price),
       ])
     ),
-    (cart.promotions ?? []).map((p) => p.code).sort(),
+    (cart.promotions ?? [])
+      .map((p) => p.code)
+      .filter((code): code is string => typeof code === 'string' && !!code.trim())
+      .sort(),
     sorted(
       (cart.shipping_methods ?? []).map((m) => [
         m.shipping_option_id,
@@ -442,6 +458,7 @@ export function parseStorefrontCheckoutAttemptView(
     'attempt_ref',
     'capability_token',
     'state',
+    'safe_to_retry',
     'provider_id',
     'cart_id',
     'cart_revision',
@@ -457,9 +474,13 @@ export function parseStorefrontCheckoutAttemptView(
   if (!VALID_CHECKOUT_STATES.has(state)) {
     throw new StorefrontContractError('Invalid state')
   }
+  if (typeof r.safe_to_retry !== 'boolean') {
+    throw new StorefrontContractError('Invalid safe_to_retry')
+  }
   const result: StorefrontCheckoutAttemptView = {
     attempt_ref: parseNonEmptyString(r.attempt_ref, 'attempt_ref'),
     state: state as CheckoutState,
+    safe_to_retry: r.safe_to_retry,
     provider_id: parseNonEmptyString(r.provider_id, 'provider_id'),
     cart_id: parseNonEmptyString(r.cart_id, 'cart_id'),
     cart_revision: parseNonEmptyString(r.cart_revision, 'cart_revision'),
@@ -517,25 +538,39 @@ export function toPublicCheckoutAttemptView(
 
 // --- Signed HttpOnly Storefront Cookies ---
 
+const EPHEMERAL_DEV_SECRET_SYMBOL = Symbol.for(
+  'd4u.storefront.ephemeral.cookie.secret.v1'
+)
+
+function getProcessEphemeralDevSecret(): string {
+  const g = globalThis as Record<symbol, string | undefined>
+  if (!g[EPHEMERAL_DEV_SECRET_SYMBOL]) {
+    g[EPHEMERAL_DEV_SECRET_SYMBOL] = randomBytes(32).toString('hex')
+  }
+  return g[EPHEMERAL_DEV_SECRET_SYMBOL]!
+}
+
+/**
+ * Resolves the HMAC signing key for storefront commerce cookies.
+ * - Production (`NODE_ENV === 'production'`): ALWAYS requires a real private
+ *   `STOREFRONT_COOKIE_SECRET` (>= 32 chars) — fails closed (`null` -> 503) even
+ *   when `ALLOW_LOCAL_HTTP_AUTH_COOKIES=1` is enabled for loopback HTTP.
+ *   NEVER derives a signing key from `NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY` or a constant.
+ * - Non-production (`dev`/`test`): uses configured `STOREFRONT_COOKIE_SECRET` (>= 32 chars)
+ *   or an ephemeral per-process `crypto.randomBytes(32)` key.
+ */
 export function resolveCookieSigningSecret(
-  request: Request,
+  _request: Request,
   env: Record<string, string | undefined> = process.env
 ): string | null {
   const configured = env.STOREFRONT_COOKIE_SECRET?.trim()
-  if (configured && configured.length >= 16) {
+  if (configured && configured.length >= 32) {
     return configured
   }
-  const isStrictProduction =
-    env.NODE_ENV === 'production' &&
-    !(env.ALLOW_LOCAL_HTTP_AUTH_COOKIES === '1' && isLocalDirectHttpRequest(request))
-  if (isStrictProduction) {
+  if (env.NODE_ENV === 'production') {
     return null
   }
-  const seed =
-    env.MEDUSA_PUBLISHABLE_KEY?.trim() ||
-    env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim() ||
-    'd4u-local-storefront-dev'
-  return sha256Hex(`d4u-local-cookie-secret-v1:${seed}`)
+  return getProcessEphemeralDevSecret()
 }
 
 function computeCookieMac(
@@ -643,9 +678,48 @@ export function buildClearStorefrontCookieHeader(
   })
 }
 
+export function buildCookieTimestamps(
+  maxAgeSeconds: number,
+  nowMs = Date.now()
+): { iat: number; exp: number } {
+  const iat = Math.floor(nowMs / 1000)
+  const ttl = Math.max(1, Math.floor(maxAgeSeconds))
+  return { iat, exp: iat + ttl }
+}
+
+function isValidSignedCookieLifetime(
+  payload: { iat?: unknown; exp?: unknown },
+  maxAllowedLifetimeSeconds: number,
+  nowMs = Date.now()
+): boolean {
+  if (
+    typeof payload.iat !== 'number' ||
+    typeof payload.exp !== 'number' ||
+    !Number.isInteger(payload.iat) ||
+    !Number.isInteger(payload.exp)
+  ) {
+    return false
+  }
+  if (payload.iat <= 0 || payload.exp <= payload.iat) {
+    return false
+  }
+  if (payload.exp - payload.iat > maxAllowedLifetimeSeconds + 60) {
+    return false
+  }
+  const nowSec = Math.floor(nowMs / 1000)
+  if (payload.iat > nowSec + COOKIE_IAT_FUTURE_SKEW_SECONDS) {
+    return false
+  }
+  if (nowSec >= payload.exp) {
+    return false
+  }
+  return true
+}
+
 export function readSignedCartCookie(
   request: Request,
-  secret: string
+  secret: string,
+  nowMs = Date.now()
 ): { present: boolean; payload: CartCookiePayload | null } {
   const cookies = parseCookieHeader(request.headers.get('cookie'))
   const raw = cookies[CART_COOKIE_NAME]
@@ -658,16 +732,55 @@ export function readSignedCartCookie(
   if (
     !verified ||
     typeof verified.cart_id !== 'string' ||
-    !/^[A-Za-z0-9_-]{4,128}$/.test(verified.cart_id)
+    !/^[A-Za-z0-9_-]{4,128}$/.test(verified.cart_id) ||
+    (verified.sales_channel_id !== undefined &&
+      (typeof verified.sales_channel_id !== 'string' ||
+        !SAFE_SALES_CHANNEL_PATTERN.test(verified.sales_channel_id))) ||
+    !isValidSignedCookieLifetime(verified, CART_COOKIE_MAX_AGE_SECONDS, nowMs)
   ) {
     return { present: true, payload: null }
   }
   return { present: true, payload: verified }
 }
 
+/**
+ * Safely extracts the signed cart's `sales_channel_id` from a raw Cookie header
+ * (for Server Component PDP canonical detail queries) without making any network calls.
+ */
+export function readCartSalesChannelFromCookieHeader(
+  cookieHeader: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+  nowMs = Date.now()
+): string | null {
+  if (!cookieHeader) return null
+  const cookies = parseCookieHeader(cookieHeader)
+  const raw = cookies[CART_COOKIE_NAME]
+  if (!raw) return null
+  const secret = resolveCookieSigningSecret(
+    new Request('https://localhost/product'),
+    env
+  )
+  if (!secret) return null
+  const verified = verifyStorefrontCookieValue<CartCookiePayload>(
+    CART_COOKIE_NAME,
+    raw,
+    secret
+  )
+  if (
+    !verified ||
+    typeof verified.sales_channel_id !== 'string' ||
+    !SAFE_SALES_CHANNEL_PATTERN.test(verified.sales_channel_id) ||
+    !isValidSignedCookieLifetime(verified, CART_COOKIE_MAX_AGE_SECONDS, nowMs)
+  ) {
+    return null
+  }
+  return verified.sales_channel_id
+}
+
 export function readSignedCheckoutCookie(
   request: Request,
-  secret: string
+  secret: string,
+  nowMs = Date.now()
 ): { present: boolean; payload: CheckoutCookiePayload | null } {
   const cookies = parseCookieHeader(request.headers.get('cookie'))
   const raw = cookies[CHECKOUT_COOKIE_NAME]
@@ -690,7 +803,8 @@ export function readSignedCheckoutCookie(
     !CAPABILITY_TOKEN_PATTERN.test(verified.capability_token) ||
     (verified.attempt_ref !== undefined &&
       (typeof verified.attempt_ref !== 'string' ||
-        !CHECKOUT_REF_PATTERN.test(verified.attempt_ref)))
+        !CHECKOUT_REF_PATTERN.test(verified.attempt_ref))) ||
+    !isValidSignedCookieLifetime(verified, CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs)
   ) {
     return { present: true, payload: null }
   }
@@ -699,7 +813,8 @@ export function readSignedCheckoutCookie(
 
 export function readSignedReceiptCookie(
   request: Request,
-  secret: string
+  secret: string,
+  nowMs = Date.now()
 ): { present: boolean; payload: OrderReceiptCookiePayload | null } {
   const cookies = parseCookieHeader(request.headers.get('cookie'))
   const raw = cookies[RECEIPT_COOKIE_NAME]
@@ -719,7 +834,8 @@ export function readSignedReceiptCookie(
     !/^\d+(?:\.\d+)?$/.test(verified.total) ||
     typeof verified.currency_code !== 'string' ||
     !verified.currency_code.trim() ||
-    typeof verified.status !== 'string'
+    typeof verified.status !== 'string' ||
+    !isValidSignedCookieLifetime(verified, RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs)
   ) {
     return { present: true, payload: null }
   }
@@ -787,45 +903,10 @@ async function fetchJsonBounded(
       signal: controller.signal,
       cache: 'no-store',
     })
-    let text = ''
-    if (res.body) {
-      const reader = res.body.getReader()
-      const chunks: Uint8Array[] = []
-      let total = 0
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (!value || value.byteLength === 0) continue
-          total += value.byteLength
-          if (total > maxBytes) {
-            void reader.cancel().catch(() => {})
-            throw new Error('UPSTREAM_TOO_LARGE')
-          }
-          chunks.push(value)
-        }
-      } finally {
-        try {
-          reader.releaseLock()
-        } catch {
-          // ignore
-        }
-      }
-      if (total > 0) {
-        const buf = new Uint8Array(total)
-        let offset = 0
-        for (const chunk of chunks) {
-          buf.set(chunk, offset)
-          offset += chunk.byteLength
-        }
-        text = new TextDecoder('utf-8').decode(buf)
-      }
-    } else {
-      text = await res.text()
-      if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-        throw new Error('UPSTREAM_TOO_LARGE')
-      }
-    }
+    const text = await readBoundedText(res, maxBytes, {
+      signal: controller.signal,
+      isTimedOut: () => timedOut,
+    })
 
     let body: Record<string, unknown> = {}
     if (text) {
@@ -840,8 +921,11 @@ async function fetchJsonBounded(
     }
     return { status: res.status, ok: res.ok, headers: res.headers, body }
   } catch (err) {
-    if (timedOut) {
+    if (timedOut || err instanceof UpstreamTimeoutError) {
       throw new Error('UPSTREAM_TIMEOUT')
+    }
+    if (err instanceof UpstreamResponseTooLargeError) {
+      throw new Error('UPSTREAM_TOO_LARGE')
     }
     throw err
   } finally {
@@ -908,7 +992,7 @@ async function callMedusaStore(
           code: 'SESSION_REVOKED',
           message: 'Your session has expired. Please sign in again.',
         },
-        authSetCookies: buildClearAuthSetCookieHeaders({ secure }),
+        authSetCookies: buildClearSessionAndCommerceCookieHeaders({ secure }),
         retryAfter: null,
       }
     }
@@ -928,7 +1012,7 @@ async function callMedusaStore(
           message: refreshed.message,
         },
         authSetCookies: refreshed.clearCookies
-          ? buildClearAuthSetCookieHeaders({ secure })
+          ? buildClearSessionAndCommerceCookieHeaders({ secure })
           : [],
         retryAfter: refreshed.retryAfter ?? null,
       }
@@ -992,7 +1076,7 @@ async function callMedusaStore(
       isSessionAuth401(res.status, res.body)
     ) {
       if (!currentRefreshToken || didRefresh) {
-        authSetCookies = buildClearAuthSetCookieHeaders({ secure })
+        authSetCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
       }
       return {
         status: 401,
@@ -1058,15 +1142,27 @@ async function callMedusaStore(
   }
 }
 
-// --- Region & Cart Projection Helpers ---
+// --- Region, Sales Channel & Cart Projection Helpers ---
 
-interface ResolvedUsdRegion {
-  id: string
-  currency_code: string
-  countries: RegionCountryOption[]
+interface ResolvedCatalogContext {
+  region: {
+    id: string
+    name: string
+    currency_code: string
+    countries: RegionCountryOption[]
+  }
+  sales_channel_ids: string[]
+  default_sales_channel_id: string
 }
 
-const regionCache = new Map<string, { expiresAt: number; region: ResolvedUsdRegion }>()
+const catalogContextCache = new Map<
+  string,
+  { expiresAt: number; context: ResolvedCatalogContext }
+>()
+
+export function resetCartCatalogContextCacheForTests(): void {
+  catalogContextCache.clear()
+}
 
 function projectRegionCountries(rawCountries: unknown): RegionCountryOption[] {
   if (!Array.isArray(rawCountries)) return []
@@ -1092,10 +1188,12 @@ function projectRegionCountries(rawCountries: unknown): RegionCountryOption[] {
   })
 }
 
-async function resolveEarliestUsdRegion(
+async function resolveCanonicalCatalogContext(
   request: Request,
   options: BffRuntimeOptions
-): Promise<{ ok: true; region: ResolvedUsdRegion } | { ok: false; response: Response }> {
+): Promise<
+  { ok: true; context: ResolvedCatalogContext } | { ok: false; response: Response }
+> {
   const cfg = resolveBffUpstreamConfig(options.env)
   const cacheKey =
     !options.fetchImpl && cfg.ok
@@ -1103,65 +1201,88 @@ async function resolveEarliestUsdRegion(
       : null
   const now = (options.nowMs ?? Date.now)()
   if (cacheKey) {
-    const cached = regionCache.get(cacheKey)
+    const cached = catalogContextCache.get(cacheKey)
     if (cached && cached.expiresAt > now) {
-      return { ok: true, region: cached.region }
+      return { ok: true, context: cached.context }
     }
   }
 
   const res = await callMedusaStore(request, {
     ...options,
     method: 'GET',
-    path: '/store/regions',
+    path: '/store/catalog/context',
     authMode: 'none',
   })
   if (!res.ok) {
     return {
       ok: false,
-      response: jsonBffResponse(res.body, { status: res.status }),
+      response: jsonBffResponse(
+        normalizeErrorPayload(
+          res.body,
+          res.status,
+          'USD storefront catalog context is unavailable.'
+        ),
+        { status: res.status === 404 ? 503 : res.status }
+      ),
     }
   }
-  const regions = Array.isArray(res.body.regions) ? res.body.regions : []
-  const usdRegions = regions
-    .filter((r): r is Record<string, unknown> => {
-      if (!r || typeof r !== 'object') return false
-      const rec = r as Record<string, unknown>
-      return (
-        typeof rec.id === 'string' &&
-        typeof rec.currency_code === 'string' &&
-        rec.currency_code.trim().toLowerCase() === 'usd'
-      )
-    })
-    .sort((a, b) => {
-      const ta = Date.parse(String(a.created_at ?? '')) || 0
-      const tb = Date.parse(String(b.created_at ?? '')) || 0
-      if (ta !== tb) return ta - tb
-      return String(a.id).localeCompare(String(b.id))
-    })
 
-  const chosen = usdRegions[0]
-  if (!chosen) {
+  const rawRegion =
+    res.body.region && typeof res.body.region === 'object' && !Array.isArray(res.body.region)
+      ? (res.body.region as Record<string, unknown>)
+      : null
+  const regionId = typeof rawRegion?.id === 'string' ? rawRegion.id.trim() : ''
+  const currencyCode =
+    typeof rawRegion?.currency_code === 'string'
+      ? rawRegion.currency_code.trim().toLowerCase()
+      : ''
+  const salesChannelIds = Array.isArray(res.body.sales_channel_ids)
+    ? res.body.sales_channel_ids
+        .filter(
+          (id): id is string =>
+            typeof id === 'string' && SAFE_SALES_CHANNEL_PATTERN.test(id.trim())
+        )
+        .map((id) => id.trim())
+    : []
+  const defaultChannel =
+    typeof res.body.default_sales_channel_id === 'string' &&
+    SAFE_SALES_CHANNEL_PATTERN.test(res.body.default_sales_channel_id.trim())
+      ? res.body.default_sales_channel_id.trim()
+      : ''
+
+  if (!regionId || currencyCode !== 'usd' || !defaultChannel || salesChannelIds.length === 0) {
     return {
       ok: false,
       response: jsonBffResponse(
-        { code: 'REGION_NOT_FOUND', message: 'USD storefront region is unavailable.' },
+        {
+          code: 'CATALOG_CONTEXT_NOT_FOUND',
+          message: 'USD storefront region or sales channel is unavailable.',
+        },
         { status: 503 }
       ),
     }
   }
 
-  const resolved: ResolvedUsdRegion = {
-    id: String(chosen.id),
-    currency_code: 'usd',
-    countries: projectRegionCountries(chosen.countries),
+  const context: ResolvedCatalogContext = {
+    region: {
+      id: regionId,
+      name:
+        typeof rawRegion?.name === 'string' && rawRegion.name.trim()
+          ? rawRegion.name.trim()
+          : 'United States',
+      currency_code: currencyCode,
+      countries: projectRegionCountries(rawRegion?.countries),
+    },
+    sales_channel_ids: salesChannelIds,
+    default_sales_channel_id: defaultChannel,
   }
   if (cacheKey) {
-    regionCache.set(cacheKey, {
+    catalogContextCache.set(cacheKey, {
       expiresAt: now + REGION_CACHE_TTL_MS,
-      region: resolved,
+      context,
     })
   }
-  return { ok: true, region: resolved }
+  return { ok: true, context }
 }
 
 function projectAddress(raw: unknown): StorefrontCartAddress | null {
@@ -1351,14 +1472,48 @@ export function projectStorefrontCart(
       ? projectRegionCountries(regionRec?.countries)
       : fallbackCountries
 
+  // Compute cart_revision strictly from the RAW unmodified upstream cart BEFORE display
+  // projection (preserving exact nonblank promo code case/multiplicity, raw quantities,
+  // and strict amounts matching `packages/contracts/src/storefront.ts#storefrontCartRevisionPayload`).
+  const rawRevisionItems = rawItems.map((entry) => {
+    const item = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+    return {
+      id: typeof item.id === 'string' ? item.id : String(item.id ?? ''),
+      variant_id:
+        typeof item.variant_id === 'string' ? item.variant_id : String(item.variant_id ?? ''),
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+    }
+  })
+  const rawRevisionPromotions = rawPromotions.map((entry) => {
+    const promo = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+    return {
+      code: typeof promo.code === 'string' ? promo.code : null,
+    }
+  })
+  const rawRevisionShippingMethods = rawShippingMethods.map((entry) => {
+    const m = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+    return {
+      shipping_option_id:
+        typeof m.shipping_option_id === 'string'
+          ? m.shipping_option_id
+          : String(m.shipping_option_id ?? ''),
+      amount: m.amount,
+    }
+  })
+
   const cartRevision = computeCartRevision({
     id: String(rawCart.id ?? ''),
     region_id: String(rawCart.region_id ?? ''),
     sales_channel_id: String(rawCart.sales_channel_id ?? ''),
-    customer_id: customerId,
+    customer_id:
+      typeof rawCart.customer_id === 'string' || rawCart.customer_id === null
+        ? rawCart.customer_id
+        : undefined,
+    customer: customerRec ? { id: typeof customerRec.id === 'string' ? customerRec.id : undefined } : null,
     email: typeof rawCart.email === 'string' ? rawCart.email : null,
     currency_code: String(rawCart.currency_code ?? 'usd'),
-    total: safeStorefrontAmount(rawCart.total, '0.00'),
+    total: rawCart.total,
     shipping_address:
       rawCart.shipping_address && typeof rawCart.shipping_address === 'object'
         ? (rawCart.shipping_address as Record<string, unknown>)
@@ -1367,17 +1522,9 @@ export function projectStorefrontCart(
       rawCart.billing_address && typeof rawCart.billing_address === 'object'
         ? (rawCart.billing_address as Record<string, unknown>)
         : null,
-    items: items.map((i) => ({
-      id: i.id,
-      variant_id: i.variant_id,
-      quantity: i.quantity,
-      unit_price: i.unit_price,
-    })),
-    promotions: promotions.map((p) => ({ code: p.code })),
-    shipping_methods: shippingMethods.map((m) => ({
-      shipping_option_id: m.shipping_option_id,
-      amount: m.amount,
-    })),
+    items: rawRevisionItems,
+    promotions: rawRevisionPromotions,
+    shipping_methods: rawRevisionShippingMethods,
   })
 
   return {
@@ -1411,13 +1558,51 @@ export function projectStorefrontCart(
 
 const CART_FETCH_FIELDS = encodeURIComponent('+shipping_methods.name')
 
+function buildClearCartAndCheckoutHeaders(secure: boolean): string[] {
+  return [
+    buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
+    buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
+  ]
+}
+
+function isStaleAccountCartError(
+  request: Request,
+  status: number,
+  body: Record<string, unknown>
+): boolean {
+  if (status !== 401) return false
+  const code = typeof body.code === 'string' ? body.code.trim() : ''
+  if (code !== 'AUTHENTICATION_REQUIRED') return false
+  const auth = readAuthCookies(request)
+  return !auth.accessToken && !auth.refreshToken
+}
+
+function isCartOwnershipConflict(
+  status: number,
+  body: Record<string, unknown>
+): boolean {
+  return (
+    status === 403 &&
+    typeof body.code === 'string' &&
+    body.code.trim() === 'CART_OWNERSHIP_CONFLICT'
+  )
+}
+
 async function fetchRawCart(
   request: Request,
   cartId: string,
   options: BffRuntimeOptions
 ): Promise<
   | { ok: true; cart: Record<string, unknown>; authSetCookies: string[] }
-  | { ok: false; status: number; body: Record<string, unknown>; authSetCookies: string[]; clearCartCookie: boolean }
+  | {
+      ok: false
+      status: number
+      body: Record<string, unknown>
+      authSetCookies: string[]
+      clearCartCookie: boolean
+      staleAccountBound: boolean
+      ownershipConflict: boolean
+    }
 > {
   const res = await callMedusaStore(request, {
     ...options,
@@ -1426,12 +1611,16 @@ async function fetchRawCart(
     authMode: 'optional',
   })
   if (!res.ok) {
+    const staleAccountBound = isStaleAccountCartError(request, res.status, res.body)
+    const ownershipConflict = isCartOwnershipConflict(res.status, res.body)
     return {
       ok: false,
       status: res.status,
       body: res.body,
       authSetCookies: res.authSetCookies,
-      clearCartCookie: res.status === 404,
+      clearCartCookie: res.status === 404 || staleAccountBound || ownershipConflict,
+      staleAccountBound,
+      ownershipConflict,
     }
   }
   const cartObj =
@@ -1445,6 +1634,8 @@ async function fetchRawCart(
       body: { code: 'CART_NOT_FOUND', message: 'Shopping bag is no longer active.' },
       authSetCookies: res.authSetCookies,
       clearCartCookie: true,
+      staleAccountBound: false,
+      ownershipConflict: false,
     }
   }
   return { ok: true, cart: cartObj, authSetCookies: res.authSetCookies }
@@ -1548,7 +1739,7 @@ function normalizeErrorPayload(
   }
 }
 
-// --- 1. GET /account/api/cart ---
+// --- 1. GET & DELETE /account/api/cart ---
 
 export async function handleCartGet(
   request: Request,
@@ -1563,41 +1754,65 @@ export async function handleCartGet(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { cart: null },
       {
         status: 200,
-        setCookies: [buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure })],
+        setCookies: buildClearCartAndCheckoutHeaders(secure),
       }
     )
   }
 
   const fetched = await fetchRawCart(request, parsedCartCookie.payload.cart_id, options)
   if (!fetched.ok) {
-    if (fetched.clearCartCookie) {
+    if (fetched.status === 404 || fetched.staleAccountBound) {
       return jsonBffResponse(
         { cart: null },
         {
           status: 200,
           setCookies: [
             ...fetched.authSetCookies,
-            buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
+            ...buildClearCartAndCheckoutHeaders(secure),
           ],
         }
       )
     }
+    const extraClear = fetched.ownershipConflict
+      ? buildClearCartAndCheckoutHeaders(secure)
+      : []
     return jsonBffResponse(
       normalizeErrorPayload(fetched.body, fetched.status, 'Unable to load shopping bag.'),
-      { status: fetched.status, setCookies: fetched.authSetCookies }
+      { status: fetched.status, setCookies: [...fetched.authSetCookies, ...extraClear] }
     )
   }
 
   return jsonBffResponse(
     { cart: projectStorefrontCart(fetched.cart) },
     { status: 200, setCookies: fetched.authSetCookies }
+  )
+}
+
+export async function handleCartDelete(
+  request: Request,
+  options: BffRuntimeOptions = {}
+): Promise<Response> {
+  const csrfError = validateMutationRequest(request, {
+    requireJson: false,
+    env: options.env,
+  })
+  if (csrfError) return csrfError
+
+  const secure = isSecureCookieRequest(request, options.env)
+  return jsonBffResponse(
+    { cleared: true },
+    {
+      status: 200,
+      setCookies: buildClearCartAndCheckoutHeaders(secure),
+    }
   )
 }
 
@@ -1616,11 +1831,14 @@ export async function handleCartAddItem(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const bodyResult = await readAllowedJsonBody(request, [
     'variant_id',
     'quantity',
     'attribution',
+    'sales_channel_id',
+    'product_handle',
   ])
   if (!bodyResult.ok) return bodyResult.response
 
@@ -1645,37 +1863,140 @@ export async function handleCartAddItem(
     )
   }
 
+  let requestedSalesChannelId: string | null = null
+  if (bodyResult.body.sales_channel_id !== undefined && bodyResult.body.sales_channel_id !== null) {
+    if (
+      typeof bodyResult.body.sales_channel_id !== 'string' ||
+      !SAFE_SALES_CHANNEL_PATTERN.test(bodyResult.body.sales_channel_id.trim())
+    ) {
+      return jsonBffResponse(
+        { code: 'INVALID_INPUT', message: 'Invalid sales_channel_id.' },
+        { status: 400 }
+      )
+    }
+    requestedSalesChannelId = bodyResult.body.sales_channel_id.trim()
+  }
+
+  let requestedProductHandle: string | null = null
+  if (bodyResult.body.product_handle !== undefined && bodyResult.body.product_handle !== null) {
+    if (
+      typeof bodyResult.body.product_handle !== 'string' ||
+      !SAFE_PRODUCT_HANDLE_PATTERN.test(bodyResult.body.product_handle.trim())
+    ) {
+      return jsonBffResponse(
+        { code: 'INVALID_INPUT', message: 'Invalid product_handle.' },
+        { status: 400 }
+      )
+    }
+    requestedProductHandle = bodyResult.body.product_handle.trim()
+  }
+
   const attrCheck = parseOptionalAttributionField(bodyResult.body.attribution)
   if (!attrCheck.ok) return attrCheck.response
 
-  const existingCookie = readSignedCartCookie(request, secret)
+  const existingCookie = readSignedCartCookie(request, secret, nowMs)
   let cartId = existingCookie.payload?.cart_id ?? null
+  let cartSalesChannelId = existingCookie.payload?.sales_channel_id ?? null
   let authSetCookies: string[] = []
   let regionCountries: RegionCountryOption[] = []
+  let createdNewCart = false
 
   // Verify existing cart is still active (not completed/deleted) before adding
   if (cartId) {
     const probe = await fetchRawCart(request, cartId, options)
     authSetCookies = [...authSetCookies, ...probe.authSetCookies]
     if (!probe.ok) {
-      if (probe.clearCartCookie) {
+      if (probe.status === 404) {
         cartId = null
+        cartSalesChannelId = null
+      } else if (probe.staleAccountBound || probe.ownershipConflict) {
+        return jsonBffResponse(
+          normalizeErrorPayload(
+            probe.body,
+            probe.status,
+            probe.ownershipConflict
+              ? 'This shopping bag belongs to another account. Please start a fresh bag.'
+              : 'Your previous account shopping bag requires signing in again.'
+          ),
+          {
+            status: probe.status,
+            setCookies: [...authSetCookies, ...buildClearCartAndCheckoutHeaders(secure)],
+          }
+        )
       } else {
         return jsonBffResponse(
           normalizeErrorPayload(probe.body, probe.status, 'Unable to access shopping bag.'),
           { status: probe.status, setCookies: authSetCookies }
         )
       }
+    } else {
+      const existingChannel =
+        typeof probe.cart.sales_channel_id === 'string' &&
+        SAFE_SALES_CHANNEL_PATTERN.test(probe.cart.sales_channel_id.trim())
+          ? probe.cart.sales_channel_id.trim()
+          : cartSalesChannelId
+      cartSalesChannelId = existingChannel
+      if (
+        requestedSalesChannelId &&
+        existingChannel &&
+        requestedSalesChannelId !== existingChannel
+      ) {
+        return jsonBffResponse(
+          {
+            code: 'CART_SALES_CHANNEL_MISMATCH',
+            message:
+              'This piece is fulfilled through a different storefront channel than your current shopping bag. Please complete or clear your current bag first.',
+          },
+          { status: 409, setCookies: authSetCookies }
+        )
+      }
     }
   }
 
   if (!cartId) {
-    const regionResult = await resolveEarliestUsdRegion(request, options)
-    if (!regionResult.ok) return regionResult.response
-    regionCountries = regionResult.region.countries
+    const contextResult = await resolveCanonicalCatalogContext(request, options)
+    if (!contextResult.ok) return contextResult.response
+    const ctx = contextResult.context
+    regionCountries = ctx.region.countries
+
+    let resolvedChannel = requestedSalesChannelId
+    if (resolvedChannel && !ctx.sales_channel_ids.includes(resolvedChannel)) {
+      return jsonBffResponse(
+        {
+          code: 'CART_SALES_CHANNEL_MISMATCH',
+          message: 'Selected product channel is not enabled for this storefront.',
+        },
+        { status: 409, setCookies: authSetCookies }
+      )
+    }
+
+    if (!resolvedChannel && requestedProductHandle) {
+      const detailRes = await callMedusaStore(request, {
+        ...options,
+        method: 'GET',
+        path: `/store/catalog/products/${encodeURIComponent(requestedProductHandle)}`,
+        authMode: 'none',
+      })
+      const detailProd =
+        detailRes.ok &&
+        detailRes.body.product &&
+        typeof detailRes.body.product === 'object'
+          ? (detailRes.body.product as Record<string, unknown>)
+          : null
+      const candidateChannel =
+        typeof detailProd?.sales_channel_id === 'string'
+          ? detailProd.sales_channel_id.trim()
+          : ''
+      if (candidateChannel && ctx.sales_channel_ids.includes(candidateChannel)) {
+        resolvedChannel = candidateChannel
+      }
+    }
+
+    const chosenSalesChannelId = resolvedChannel ?? ctx.default_sales_channel_id
 
     const createPayload: Record<string, unknown> = {
-      region_id: regionResult.region.id,
+      region_id: ctx.region.id,
+      sales_channel_id: chosenSalesChannelId,
       ...(attrCheck.value
         ? { metadata: { d4u_attribution_v1: attrCheck.value } }
         : {}),
@@ -1705,7 +2026,25 @@ export async function handleCartAddItem(
       )
     }
     cartId = createdCart.id
+    cartSalesChannelId =
+      typeof createdCart.sales_channel_id === 'string' &&
+      SAFE_SALES_CHANNEL_PATTERN.test(createdCart.sales_channel_id.trim())
+        ? createdCart.sales_channel_id.trim()
+        : chosenSalesChannelId
+    createdNewCart = true
   }
+
+  const buildCartCookie = (channelId: string | null) =>
+    buildSetSignedCookieHeader(
+      CART_COOKIE_NAME,
+      {
+        cart_id: cartId!,
+        ...(channelId ? { sales_channel_id: channelId } : {}),
+        updated_at: new Date(nowMs).toISOString(),
+        ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
+      } satisfies CartCookiePayload,
+      { maxAge: CART_COOKIE_MAX_AGE_SECONDS, secure, secret }
+    )
 
   const addRes = await callMedusaStore(request, {
     ...options,
@@ -1719,11 +2058,20 @@ export async function handleCartAddItem(
   })
   authSetCookies = [...authSetCookies, ...addRes.authSetCookies]
   if (!addRes.ok) {
+    const extraClear =
+      !createdNewCart &&
+      (isCartOwnershipConflict(addRes.status, addRes.body) ||
+        isStaleAccountCartError(request, addRes.status, addRes.body))
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(addRes.body, addRes.status, 'Unable to add item to bag.'),
-      { status: addRes.status, setCookies: authSetCookies }
+      { status: addRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
+
+  // Mutation is committed: ALWAYS persist the new cart cookie even if refresh/readback fails!
+  const committedCartCookie = buildCartCookie(cartSalesChannelId)
 
   const refreshRes = await callMedusaStore(request, {
     ...options,
@@ -1733,30 +2081,61 @@ export async function handleCartAddItem(
     authMode: 'optional',
   })
   authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
+  if (!refreshRes.ok) {
+    const isRevoked =
+      refreshRes.status === 401 && isSessionAuth401(refreshRes.status, refreshRes.body)
+    return jsonBffResponse(
+      {
+        ...normalizeErrorPayload(
+          refreshRes.body,
+          refreshRes.status,
+          'Item was added, but we could not refresh bag totals. Please reload your bag.'
+        ),
+        cart_mutated: true,
+      },
+      {
+        status: refreshRes.status,
+        setCookies: isRevoked
+          ? authSetCookies
+          : [...authSetCookies, committedCartCookie],
+      }
+    )
+  }
 
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
+    const isRevoked =
+      finalCart.status === 401 && isSessionAuth401(finalCart.status, finalCart.body)
     return jsonBffResponse(
-      normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-      { status: finalCart.status, setCookies: authSetCookies }
+      {
+        ...normalizeErrorPayload(
+          finalCart.body,
+          finalCart.status,
+          'Item was added, but we could not read back your shopping bag. Please reload your bag.'
+        ),
+        cart_mutated: true,
+      },
+      {
+        status: finalCart.status,
+        setCookies: isRevoked
+          ? authSetCookies
+          : [...authSetCookies, committedCartCookie],
+      }
     )
   }
 
-  const cartCookieHeader = buildSetSignedCookieHeader(
-    CART_COOKIE_NAME,
-    {
-      cart_id: cartId,
-      updated_at: new Date((options.nowMs ?? Date.now)()).toISOString(),
-    } satisfies CartCookiePayload,
-    { maxAge: CART_COOKIE_MAX_AGE_SECONDS, secure, secret }
-  )
+  const finalChannel =
+    typeof finalCart.cart.sales_channel_id === 'string' &&
+    SAFE_SALES_CHANNEL_PATTERN.test(finalCart.cart.sales_channel_id.trim())
+      ? finalCart.cart.sales_channel_id.trim()
+      : cartSalesChannelId
 
   return jsonBffResponse(
     { cart: projectStorefrontCart(finalCart.cart, regionCountries) },
     {
       status: 200,
-      setCookies: [...authSetCookies, cartCookieHeader],
+      setCookies: [...authSetCookies, buildCartCookie(finalChannel)],
     }
   )
 }
@@ -1797,11 +2176,17 @@ export async function handleCartUpdateItem(
     )
   }
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const nowMs = (options.nowMs ?? Date.now)()
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Shopping bag not found.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
@@ -1815,7 +2200,7 @@ export async function handleCartUpdateItem(
         setCookies: [
           ...currentCart.authSetCookies,
           ...(currentCart.clearCartCookie
-            ? [buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure })]
+            ? buildClearCartAndCheckoutHeaders(secure)
             : []),
         ],
       }
@@ -1856,9 +2241,14 @@ export async function handleCartUpdateItem(
         })
   authSetCookies = [...authSetCookies, ...mutRes.authSetCookies]
   if (!mutRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(mutRes.status, mutRes.body) ||
+      isStaleAccountCartError(request, mutRes.status, mutRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(mutRes.body, mutRes.status, 'Unable to update item quantity.'),
-      { status: mutRes.status, setCookies: authSetCookies }
+      { status: mutRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
 
@@ -1870,13 +2260,40 @@ export async function handleCartUpdateItem(
     authMode: 'optional',
   })
   authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
+  if (!refreshRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(refreshRes.status, refreshRes.body) ||
+      isStaleAccountCartError(request, refreshRes.status, refreshRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
+    return jsonBffResponse(
+      {
+        ...normalizeErrorPayload(
+          refreshRes.body,
+          refreshRes.status,
+          'Quantity was updated, but we could not refresh bag totals.'
+        ),
+        cart_mutated: true,
+      },
+      { status: refreshRes.status, setCookies: [...authSetCookies, ...extraClear] }
+    )
+  }
 
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
     return jsonBffResponse(
-      normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-      { status: finalCart.status, setCookies: authSetCookies }
+      {
+        ...normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
+        cart_mutated: true,
+      },
+      {
+        status: finalCart.status,
+        setCookies: [
+          ...authSetCookies,
+          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
+        ],
+      }
     )
   }
 
@@ -1900,15 +2317,21 @@ export async function handleCartDeleteItem(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const lineIdCheck = validatePathId(params.lineId, 'lineId')
   if (!lineIdCheck.ok) return lineIdCheck.response
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Shopping bag not found.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
@@ -1922,7 +2345,7 @@ export async function handleCartDeleteItem(
         setCookies: [
           ...currentCart.authSetCookies,
           ...(currentCart.clearCartCookie
-            ? [buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure })]
+            ? buildClearCartAndCheckoutHeaders(secure)
             : []),
         ],
       }
@@ -1954,9 +2377,14 @@ export async function handleCartDeleteItem(
   })
   authSetCookies = [...authSetCookies, ...delRes.authSetCookies]
   if (!delRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(delRes.status, delRes.body) ||
+      isStaleAccountCartError(request, delRes.status, delRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(delRes.body, delRes.status, 'Unable to remove item from bag.'),
-      { status: delRes.status, setCookies: authSetCookies }
+      { status: delRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
 
@@ -1968,13 +2396,40 @@ export async function handleCartDeleteItem(
     authMode: 'optional',
   })
   authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
+  if (!refreshRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(refreshRes.status, refreshRes.body) ||
+      isStaleAccountCartError(request, refreshRes.status, refreshRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
+    return jsonBffResponse(
+      {
+        ...normalizeErrorPayload(
+          refreshRes.body,
+          refreshRes.status,
+          'Item was removed, but we could not refresh bag totals.'
+        ),
+        cart_mutated: true,
+      },
+      { status: refreshRes.status, setCookies: [...authSetCookies, ...extraClear] }
+    )
+  }
 
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
     return jsonBffResponse(
-      normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-      { status: finalCart.status, setCookies: authSetCookies }
+      {
+        ...normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
+        cart_mutated: true,
+      },
+      {
+        status: finalCart.status,
+        setCookies: [
+          ...authSetCookies,
+          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
+        ],
+      }
     )
   }
 
@@ -1999,6 +2454,8 @@ async function handleCartPromotionMutation(
 
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const bodyResult = await readAllowedJsonBody(request, ['code'])
   if (!bodyResult.ok) return bodyResult.response
@@ -2012,11 +2469,16 @@ async function handleCartPromotionMutation(
     )
   }
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Your shopping bag is empty.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
@@ -2030,6 +2492,11 @@ async function handleCartPromotionMutation(
   })
   let authSetCookies = [...promoRes.authSetCookies]
   if (!promoRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(promoRes.status, promoRes.body) ||
+      isStaleAccountCartError(request, promoRes.status, promoRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(
         promoRes.body,
@@ -2038,7 +2505,7 @@ async function handleCartPromotionMutation(
           ? 'That promo code is invalid or cannot be applied.'
           : 'Unable to remove promo code.'
       ),
-      { status: promoRes.status, setCookies: authSetCookies }
+      { status: promoRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
 
@@ -2047,7 +2514,13 @@ async function handleCartPromotionMutation(
   if (!finalCart.ok) {
     return jsonBffResponse(
       normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-      { status: finalCart.status, setCookies: authSetCookies }
+      {
+        status: finalCart.status,
+        setCookies: [
+          ...authSetCookies,
+          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
+        ],
+      }
     )
   }
 
@@ -2099,6 +2572,8 @@ export async function handleCartBind(
 
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const bodyResult = await readAllowedJsonBody(request, [])
   if (!bodyResult.ok) return bodyResult.response
@@ -2111,9 +2586,17 @@ export async function handleCartBind(
     )
   }
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
-    return jsonBffResponse({ cart: null, bound: false }, { status: 200 })
+    return jsonBffResponse(
+      { cart: null, bound: false },
+      {
+        status: 200,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
+    )
   }
   const cartId = parsedCartCookie.payload.cart_id
 
@@ -2126,13 +2609,17 @@ export async function handleCartBind(
   })
   let authSetCookies = [...bindRes.authSetCookies]
   if (!bindRes.ok) {
+    const extraClear =
+      bindRes.status === 404 || isCartOwnershipConflict(bindRes.status, bindRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(
         bindRes.body,
         bindRes.status,
         'Unable to attach this shopping bag to your account.'
       ),
-      { status: bindRes.status, setCookies: authSetCookies }
+      { status: bindRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
 
@@ -2141,7 +2628,13 @@ export async function handleCartBind(
   if (!finalCart.ok) {
     return jsonBffResponse(
       normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-      { status: finalCart.status, setCookies: authSetCookies }
+      {
+        status: finalCart.status,
+        setCookies: [
+          ...authSetCookies,
+          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
+        ],
+      }
     )
   }
 
@@ -2257,6 +2750,8 @@ export async function handleCheckoutAddress(
 
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const bodyResult = await readAllowedJsonBody(request, [
     'email',
@@ -2292,20 +2787,25 @@ export async function handleCheckoutAddress(
   const attrCheck = parseOptionalAttributionField(bodyResult.body.attribution)
   if (!attrCheck.ok) return attrCheck.response
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Your shopping bag is empty.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  const regionResult = await resolveEarliestUsdRegion(request, options)
-  if (!regionResult.ok) return regionResult.response
+  const contextResult = await resolveCanonicalCatalogContext(request, options)
+  if (!contextResult.ok) return contextResult.response
 
   const allowedCountryCodes = new Set(
-    regionResult.region.countries.map((c) => c.iso_2.toLowerCase())
+    contextResult.context.region.countries.map((c) => c.iso_2.toLowerCase())
   )
 
   const shippingCheck = validateCheckoutAddressInput(
@@ -2354,9 +2854,14 @@ export async function handleCheckoutAddress(
   })
   let authSetCookies = [...updateRes.authSetCookies]
   if (!updateRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(updateRes.status, updateRes.body) ||
+      isStaleAccountCartError(request, updateRes.status, updateRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(updateRes.body, updateRes.status, 'Unable to save checkout address.'),
-      { status: updateRes.status, setCookies: authSetCookies }
+      { status: updateRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
 
@@ -2369,8 +2874,9 @@ export async function handleCheckoutAddress(
     ...options,
     method: 'GET',
     path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
-    authMode: 'none',
+    authMode: 'optional',
   })
+  authSetCookies = [...authSetCookies, ...shippingRes.authSetCookies]
 
   let cartForProjection = returnedCart
   if (!cartForProjection) {
@@ -2387,7 +2893,7 @@ export async function handleCheckoutAddress(
 
   const projectedCart = projectStorefrontCart(
     cartForProjection,
-    regionResult.region.countries
+    contextResult.context.region.countries
   )
   const shippingOptions = shippingRes.ok
     ? projectShippingOptions(
@@ -2413,12 +2919,19 @@ export async function handleCheckoutShippingGet(
 ): Promise<Response> {
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Your shopping bag is empty.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
@@ -2427,12 +2940,17 @@ export async function handleCheckoutShippingGet(
     ...options,
     method: 'GET',
     path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
-    authMode: 'none',
+    authMode: 'optional',
   })
   if (!res.ok) {
+    const extraClear =
+      isCartOwnershipConflict(res.status, res.body) ||
+      isStaleAccountCartError(request, res.status, res.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(res.body, res.status, 'Unable to load shipping options.'),
-      { status: res.status }
+      { status: res.status, setCookies: [...res.authSetCookies, ...extraClear] }
     )
   }
 
@@ -2440,7 +2958,7 @@ export async function handleCheckoutShippingGet(
     {
       shipping_options: projectShippingOptions(res.body.shipping_options, 'usd'),
     },
-    { status: 200 }
+    { status: 200, setCookies: res.authSetCookies }
   )
 }
 
@@ -2456,6 +2974,8 @@ export async function handleCheckoutShippingPost(
 
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const bodyResult = await readAllowedJsonBody(request, ['option_id'])
   if (!bodyResult.ok) return bodyResult.response
@@ -2468,30 +2988,41 @@ export async function handleCheckoutShippingPost(
   )
   if (!optionIdCheck.ok) return optionIdCheck.response
 
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Your shopping bag is empty.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  // Re-verify option_id exists in the current filtered shipping options list
+  // Re-verify option_id exists in the current filtered shipping options list (forwarding customer bearer!)
   const optionsRes = await callMedusaStore(request, {
     ...options,
     method: 'GET',
     path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
-    authMode: 'none',
+    authMode: 'optional',
   })
+  let authSetCookies = [...optionsRes.authSetCookies]
   if (!optionsRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(optionsRes.status, optionsRes.body) ||
+      isStaleAccountCartError(request, optionsRes.status, optionsRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(
         optionsRes.body,
         optionsRes.status,
         'Unable to verify shipping options.'
       ),
-      { status: optionsRes.status }
+      { status: optionsRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
   const currentOptions = projectShippingOptions(
@@ -2505,7 +3036,7 @@ export async function handleCheckoutShippingPost(
         message: 'Selected delivery option is no longer available. Please choose another method.',
         shipping_options: currentOptions,
       },
-      { status: 409 }
+      { status: 409, setCookies: authSetCookies }
     )
   }
 
@@ -2516,15 +3047,20 @@ export async function handleCheckoutShippingPost(
     body: { option_id: optionIdCheck.value },
     authMode: 'optional',
   })
-  let authSetCookies = [...addShipRes.authSetCookies]
+  authSetCookies = [...authSetCookies, ...addShipRes.authSetCookies]
   if (!addShipRes.ok) {
+    const extraClear =
+      isCartOwnershipConflict(addShipRes.status, addShipRes.body) ||
+      isStaleAccountCartError(request, addShipRes.status, addShipRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
     return jsonBffResponse(
       normalizeErrorPayload(
         addShipRes.body,
         addShipRes.status,
         'Unable to select shipping method.'
       ),
-      { status: addShipRes.status, setCookies: authSetCookies }
+      { status: addShipRes.status, setCookies: [...authSetCookies, ...extraClear] }
     )
   }
 
@@ -2559,8 +3095,8 @@ export async function handleCheckoutPaymentMethodsGet(
   request: Request,
   options: BffRuntimeOptions = {}
 ): Promise<Response> {
-  const regionResult = await resolveEarliestUsdRegion(request, options)
-  if (!regionResult.ok) return regionResult.response
+  const contextResult = await resolveCanonicalCatalogContext(request, options)
+  if (!contextResult.ok) return contextResult.response
 
   const [policyRes, providersRes] = await Promise.all([
     callMedusaStore(request, {
@@ -2572,7 +3108,7 @@ export async function handleCheckoutPaymentMethodsGet(
     callMedusaStore(request, {
       ...options,
       method: 'GET',
-      path: `/store/payment-providers?region_id=${encodeURIComponent(regionResult.region.id)}`,
+      path: `/store/payment-providers?region_id=${encodeURIComponent(contextResult.context.region.id)}`,
       authMode: 'none',
     }),
   ])
@@ -2672,7 +3208,128 @@ export async function handleCheckoutPaymentMethodsGet(
   return jsonBffResponse(responsePayload, { status: 200 })
 }
 
-// --- 9. POST /account/api/checkout/payment ---
+// --- 9. POST /account/api/checkout/prepare & POST /account/api/checkout/payment ---
+
+async function parseCheckoutPaymentInput(
+  request: Request
+): Promise<
+  | { ok: true; providerId: StorefrontProviderId; cartRevision: string }
+  | { ok: false; response: Response }
+> {
+  // Strictly accept ONLY { provider_id, cart_revision } — reject client amount, return_url, billing_address, etc.
+  const bodyResult = await readAllowedJsonBody(request, [
+    'provider_id',
+    'cart_revision',
+  ])
+  if (!bodyResult.ok) return bodyResult
+
+  const providerId =
+    typeof bodyResult.body.provider_id === 'string'
+      ? bodyResult.body.provider_id.trim()
+      : ''
+  if (!(ALLOWED_STOREFRONT_PROVIDERS as readonly string[]).includes(providerId)) {
+    return {
+      ok: false,
+      response: jsonBffResponse(
+        { code: 'INVALID_INPUT', message: 'Unsupported payment provider.' },
+        { status: 400 }
+      ),
+    }
+  }
+
+  const cartRevision =
+    typeof bodyResult.body.cart_revision === 'string'
+      ? bodyResult.body.cart_revision.trim()
+      : ''
+  if (!SHA256_HEX_PATTERN.test(cartRevision)) {
+    return {
+      ok: false,
+      response: jsonBffResponse(
+        { code: 'INVALID_INPUT', message: 'Invalid cart revision.' },
+        { status: 400 }
+      ),
+    }
+  }
+
+  return {
+    ok: true,
+    providerId: providerId as StorefrontProviderId,
+    cartRevision,
+  }
+}
+
+/**
+ * Step 1 of the two-step acknowledged checkout flow (`POST /account/api/checkout/prepare`):
+ * Mints and persists the signed `HttpOnly` `d4u_web_chk_v1` recovery binding
+ * (`idempotency_key` + 32-byte `capability_token` + `iat`/`exp`) BEFORE any upstream
+ * payment side effect so a lost first browser response can always be recovered.
+ * Preserves an existing active non-retryable binding for the same `(cart_id, cart_revision, provider_id)`.
+ */
+export async function handleCheckoutPreparePost(
+  request: Request,
+  options: BffRuntimeOptions = {}
+): Promise<Response> {
+  const csrfError = validateMutationRequest(request, {
+    requireJson: true,
+    env: options.env,
+  })
+  if (csrfError) return csrfError
+
+  const secret = resolveCookieSigningSecret(request, options.env)
+  if (!secret) return cookieSecretUnavailableResponse()
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
+
+  const input = await parseCheckoutPaymentInput(request)
+  if (!input.ok) return input.response
+
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
+  if (!parsedCartCookie.payload) {
+    return jsonBffResponse(
+      { code: 'CART_NOT_FOUND', message: 'Your shopping bag is empty.' },
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
+    )
+  }
+  const cartId = parsedCartCookie.payload.cart_id
+  const nowIso = new Date(nowMs).toISOString()
+
+  const existingChk = readSignedCheckoutCookie(request, secret, nowMs).payload
+  const hasMatchingActiveBinding =
+    existingChk &&
+    existingChk.cart_id === cartId &&
+    existingChk.cart_revision === input.cartRevision &&
+    existingChk.provider_id === input.providerId
+
+  if (hasMatchingActiveBinding) {
+    return jsonBffResponse({ prepared: true, reused: true }, { status: 200 })
+  }
+
+  const preparedPayload: CheckoutCookiePayload = {
+    cart_id: cartId,
+    cart_revision: input.cartRevision,
+    provider_id: input.providerId,
+    idempotency_key: `chk_idem_${randomBytes(18).toString('base64url')}`,
+    capability_token: randomBytes(32).toString('base64url'),
+    updated_at: nowIso,
+    ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs),
+  }
+
+  const preparedCookieHeader = buildSetSignedCookieHeader(
+    CHECKOUT_COOKIE_NAME,
+    preparedPayload,
+    { maxAge: CHECKOUT_COOKIE_MAX_AGE_SECONDS, secure, secret }
+  )
+
+  return jsonBffResponse(
+    { prepared: true },
+    { status: 200, setCookies: [preparedCookieHeader] }
+  )
+}
 
 export async function handleCheckoutPaymentPost(
   request: Request,
@@ -2687,48 +3344,29 @@ export async function handleCheckoutPaymentPost(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
-  // Strictly accept ONLY { provider_id, cart_revision } — reject client amount, return_url, billing_address, etc.
-  const bodyResult = await readAllowedJsonBody(request, [
-    'provider_id',
-    'cart_revision',
-  ])
-  if (!bodyResult.ok) return bodyResult.response
+  const input = await parseCheckoutPaymentInput(request)
+  if (!input.ok) return input.response
 
-  const providerId =
-    typeof bodyResult.body.provider_id === 'string'
-      ? bodyResult.body.provider_id.trim()
-      : ''
-  if (!(ALLOWED_STOREFRONT_PROVIDERS as readonly string[]).includes(providerId)) {
-    return jsonBffResponse(
-      { code: 'INVALID_INPUT', message: 'Unsupported payment provider.' },
-      { status: 400 }
-    )
-  }
-
-  const cartRevision =
-    typeof bodyResult.body.cart_revision === 'string'
-      ? bodyResult.body.cart_revision.trim()
-      : ''
-  if (!SHA256_HEX_PATTERN.test(cartRevision)) {
-    return jsonBffResponse(
-      { code: 'INVALID_INPUT', message: 'Invalid cart revision.' },
-      { status: 400 }
-    )
-  }
-
-  const parsedCartCookie = readSignedCartCookie(request, secret)
+  const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   if (!parsedCartCookie.payload) {
     return jsonBffResponse(
       { code: 'CART_NOT_FOUND', message: 'Your shopping bag is empty.' },
-      { status: 404 }
+      {
+        status: 404,
+        setCookies: parsedCartCookie.present
+          ? buildClearCartAndCheckoutHeaders(secure)
+          : [],
+      }
     )
   }
   const cartId = parsedCartCookie.payload.cart_id
-  const typedProvider = providerId as StorefrontProviderId
-  const nowIso = new Date((options.nowMs ?? Date.now)()).toISOString()
+  const typedProvider = input.providerId
+  const cartRevision = input.cartRevision
+  const nowIso = new Date(nowMs).toISOString()
 
-  const existingChk = readSignedCheckoutCookie(request, secret).payload
+  const existingChk = readSignedCheckoutCookie(request, secret, nowMs).payload
   const canReuseExisting =
     existingChk &&
     existingChk.cart_id === cartId &&
@@ -2752,6 +3390,7 @@ export async function handleCheckoutPaymentPost(
       ? { attempt_ref: existingChk.attempt_ref }
       : {}),
     updated_at: nowIso,
+    ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs),
   }
 
   const preboundCookieHeader = buildSetSignedCookieHeader(
@@ -2777,12 +3416,22 @@ export async function handleCheckoutPaymentPost(
     authMode: 'optional',
   })
 
+  const hasExistingCartBinding = Boolean(
+    existingChk && existingChk.cart_id === cartId
+  )
+
   if (!attemptRes.ok) {
-    // On indeterminate upstream errors (5xx), still persist the pre-bound cookie
-    // so retrying can recover the lost first response with the same idempotency key & capability token.
-    // On 409 CHECKOUT_ALREADY_IN_PROGRESS / PAYMENT_SESSION_ALREADY_EXISTS, do NOT overwrite an existing active cookie.
+    const extraClear =
+      isCartOwnershipConflict(attemptRes.status, attemptRes.body) ||
+      isStaleAccountCartError(request, attemptRes.status, attemptRes.body)
+        ? buildClearCartAndCheckoutHeaders(secure)
+        : []
+    // NEVER overwrite an existing bound/prepared cookie for this cart on upstream 5xx or 409 conflict!
     const shouldPersistPrebound =
-      attemptRes.status >= 500 && !(existingChk && existingChk.attempt_ref)
+      attemptRes.status >= 500 &&
+      !canReuseExisting &&
+      !hasExistingCartBinding &&
+      extraClear.length === 0
     return jsonBffResponse(
       normalizeErrorPayload(
         attemptRes.body,
@@ -2793,6 +3442,7 @@ export async function handleCheckoutPaymentPost(
         status: attemptRes.status,
         setCookies: [
           ...attemptRes.authSetCookies,
+          ...extraClear,
           ...(shouldPersistPrebound ? [preboundCookieHeader] : []),
         ],
       }
@@ -2803,6 +3453,8 @@ export async function handleCheckoutPaymentPost(
   try {
     view = parseStorefrontCheckoutAttemptView(attemptRes.body)
   } catch {
+    // NEVER overwrite an existing bound/prepared cookie for this cart on malformed 2xx!
+    const shouldPersistFallback = !canReuseExisting && !hasExistingCartBinding
     return jsonBffResponse(
       {
         code: 'INVALID_UPSTREAM_RESPONSE',
@@ -2810,7 +3462,10 @@ export async function handleCheckoutPaymentPost(
       },
       {
         status: 502,
-        setCookies: [...attemptRes.authSetCookies, preboundCookieHeader],
+        setCookies: [
+          ...attemptRes.authSetCookies,
+          ...(shouldPersistFallback ? [preboundCookieHeader] : []),
+        ],
       }
     )
   }
@@ -2823,22 +3478,32 @@ export async function handleCheckoutPaymentPost(
         {
           ...view.order,
           completed_at: nowIso,
+          ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
       buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
-  } else if (view.state === 'declined' || view.state === 'cancelled') {
+  } else if (view.safe_to_retry === true) {
+    // Authoritative Wave 1 `safe_to_retry: true` (declined, cancelled, safely expired PayPal/unstarted):
+    // ALWAYS clear `d4u_web_chk_v1` so the next submission mints a fresh idempotency key!
     setCookies.push(
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
   } else {
+    // `safe_to_retry === false`: retain & bind attempt_ref + capability_token for reconciliation.
+    // For registered-customer recovery (where backend rotates capability and omits `capability_token`),
+    // persist the submitted `capabilityToken` alongside the returned `view.attempt_ref`!
     const boundCookie: CheckoutCookiePayload = {
-      ...preboundPayload,
+      cart_id: view.cart_id,
+      cart_revision: view.cart_revision,
+      provider_id: typedProvider,
+      idempotency_key: idempotencyKey,
       attempt_ref: view.attempt_ref,
       capability_token: view.capability_token ?? capabilityToken,
       updated_at: nowIso,
+      ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs),
     }
     setCookies.push(
       buildSetSignedCookieHeader(CHECKOUT_COOKIE_NAME, boundCookie, {
@@ -2860,12 +3525,14 @@ export async function handleCheckoutPaymentPost(
 function resolveBoundAttemptFromCookie(
   request: Request,
   secret: string,
+  secure: boolean,
+  nowMs: number,
   optionalRef?: string | null
 ):
   | { ok: true; attempt_ref: string; capability_token: string }
   | { ok: false; response: Response } {
-  const parsedChk = readSignedCheckoutCookie(request, secret).payload
-  if (!parsedChk || !parsedChk.attempt_ref) {
+  const parsedChk = readSignedCheckoutCookie(request, secret, nowMs)
+  if (!parsedChk.payload || !parsedChk.payload.attempt_ref) {
     return {
       ok: false,
       response: jsonBffResponse(
@@ -2874,14 +3541,20 @@ function resolveBoundAttemptFromCookie(
           message:
             'No active checkout session was found on this browser. If you completed payment, check your email or Order History.',
         },
-        { status: 404 }
+        {
+          status: 404,
+          setCookies:
+            parsedChk.present && !parsedChk.payload
+              ? [buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })]
+              : [],
+        }
       ),
     }
   }
 
   if (optionalRef !== undefined && optionalRef !== null && optionalRef !== '') {
     const trimmed = optionalRef.trim()
-    if (!CHECKOUT_REF_PATTERN.test(trimmed) || trimmed !== parsedChk.attempt_ref) {
+    if (!CHECKOUT_REF_PATTERN.test(trimmed) || trimmed !== parsedChk.payload.attempt_ref) {
       return {
         ok: false,
         response: jsonBffResponse(
@@ -2897,8 +3570,8 @@ function resolveBoundAttemptFromCookie(
 
   return {
     ok: true,
-    attempt_ref: parsedChk.attempt_ref,
-    capability_token: parsedChk.capability_token,
+    attempt_ref: parsedChk.payload.attempt_ref,
+    capability_token: parsedChk.payload.capability_token,
   }
 }
 
@@ -2909,6 +3582,7 @@ export async function handleCheckoutStatusGet(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   let refParam: string | null = null
   try {
@@ -2917,7 +3591,7 @@ export async function handleCheckoutStatusGet(
     refParam = null
   }
 
-  const resolved = resolveBoundAttemptFromCookie(request, secret, refParam)
+  const resolved = resolveBoundAttemptFromCookie(request, secret, secure, nowMs, refParam)
   if (!resolved.ok) return resolved.response
 
   const statusRes = await callMedusaStore(request, {
@@ -2954,7 +3628,7 @@ export async function handleCheckoutStatusGet(
     )
   }
 
-  const nowIso = new Date((options.nowMs ?? Date.now)()).toISOString()
+  const nowIso = new Date(nowMs).toISOString()
   const setCookies: string[] = []
   if (view.state === 'completed' && view.order) {
     setCookies.push(
@@ -2963,13 +3637,14 @@ export async function handleCheckoutStatusGet(
         {
           ...view.order,
           completed_at: nowIso,
+          ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
       buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
-  } else if (view.state === 'declined' || view.state === 'cancelled') {
+  } else if (view.safe_to_retry === true) {
     setCookies.push(
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
@@ -2994,13 +3669,26 @@ export async function handleCheckoutCompletePost(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
   const bodyResult = await readAllowedJsonBody(request, ['ref'])
   if (!bodyResult.ok) return bodyResult.response
 
-  const optionalRef =
-    typeof bodyResult.body.ref === 'string' ? bodyResult.body.ref : null
-  const resolved = resolveBoundAttemptFromCookie(request, secret, optionalRef)
+  let optionalRef: string | null = null
+  if (bodyResult.body.ref !== undefined) {
+    if (
+      typeof bodyResult.body.ref !== 'string' ||
+      !CHECKOUT_REF_PATTERN.test(bodyResult.body.ref.trim())
+    ) {
+      return jsonBffResponse(
+        { code: 'INVALID_INPUT', message: 'Invalid checkout reference.' },
+        { status: 400 }
+      )
+    }
+    optionalRef = bodyResult.body.ref.trim()
+  }
+
+  const resolved = resolveBoundAttemptFromCookie(request, secret, secure, nowMs, optionalRef)
   if (!resolved.ok) return resolved.response
 
   const completeRes = await callMedusaStore(request, {
@@ -3038,7 +3726,7 @@ export async function handleCheckoutCompletePost(
     )
   }
 
-  const nowIso = new Date((options.nowMs ?? Date.now)()).toISOString()
+  const nowIso = new Date(nowMs).toISOString()
   const setCookies: string[] = []
   if (view.state === 'completed' && view.order) {
     setCookies.push(
@@ -3047,13 +3735,14 @@ export async function handleCheckoutCompletePost(
         {
           ...view.order,
           completed_at: nowIso,
+          ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
       buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
-  } else if (view.state === 'declined' || view.state === 'cancelled') {
+  } else if (view.safe_to_retry === true) {
     setCookies.push(
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
@@ -3074,8 +3763,9 @@ export async function handleCheckoutReceiptGet(
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
 
-  const parsed = readSignedReceiptCookie(request, secret)
+  const parsed = readSignedReceiptCookie(request, secret, nowMs)
   if (!parsed.payload) {
     return jsonBffResponse(
       {

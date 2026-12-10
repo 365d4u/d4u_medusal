@@ -3,13 +3,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
 
 const OCEAN_CARD_SCRIPT_SRC = '/vendor/oceanpayment-0e7a4e5cebd8.js'
 const OCEAN_APPLEPAY_SCRIPT_SRC = '/vendor/oceanpayment-applepay-b57c3ce46ca9.js'
-const ALLOWED_OCEAN_REDIRECT_HOSTS = new Set([
-  'secure.oceanpayment.com',
-  'test-secure.oceanpayment.com',
-])
+
+export { isAllowedOceanRedirectUrl }
 
 interface OceanWindow extends Window {
   Oceanpayment?: {
@@ -76,7 +75,7 @@ export interface OceanEmbeddedPanelProps {
   method: 'Credit Card' | 'ApplePay'
   sandbox: boolean
   fields: Record<string, string>
-  onDeclinedOrError: (message: string) => void
+  onDeclinedOrError: (message: string, options?: { clearAttempt?: boolean }) => void
 }
 
 /**
@@ -95,16 +94,20 @@ export function OceanEmbeddedPanel({
   const [sdkError, setSdkError] = useState<string | null>(null)
   const fieldsRef = useRef(fields)
   fieldsRef.current = fields
+  const activeAttemptRef = useRef(attemptRef)
+  activeAttemptRef.current = attemptRef
 
   useEffect(() => {
     let cancelled = false
+    const mountedAttemptRef = attemptRef
     setReady(false)
     setSdkError(null)
 
     const win = window as unknown as OceanWindow
+    const isStale = () => cancelled || activeAttemptRef.current !== mountedAttemptRef
 
     const handleGatewayCallback = (result: unknown) => {
-      if (cancelled) return
+      if (isStale()) return
       setSubmitting(false)
       const rec =
         result && typeof result === 'object'
@@ -124,21 +127,15 @@ export function OceanEmbeddedPanel({
         try {
           const parsed = new DOMParser().parseFromString(raw, 'text/xml')
           const redirect = parsed.querySelector('pay_url')?.textContent?.trim()
-          if (redirect) {
-            const url = new URL(redirect)
-            if (
-              url.protocol === 'https:' &&
-              ALLOWED_OCEAN_REDIRECT_HOSTS.has(url.hostname)
-            ) {
-              window.location.assign(url.href)
-              return
-            }
+          if (redirect && isAllowedOceanRedirectUrl(redirect, sandbox)) {
+            window.location.assign(new URL(redirect).href)
+            return
           }
           if (parsed.querySelector('payment_status')?.textContent === '0') {
             const details =
               parsed.querySelector('payment_details')?.textContent?.trim() ||
               'Card payment was declined. Please check your details or try another payment method.'
-            onDeclinedOrError(details)
+            onDeclinedOrError(details, { clearAttempt: true })
             return
           }
         } catch {
@@ -146,12 +143,12 @@ export function OceanEmbeddedPanel({
         }
       }
       window.location.assign(
-        `/checkout/return?ref=${encodeURIComponent(attemptRef)}`
+        `/checkout/return?ref=${encodeURIComponent(mountedAttemptRef)}`
       )
     }
 
-    win.oceanpaymentCallBack = handleGatewayCallback
-    win.oceanpaymentApplePayCallBack = (result: unknown) => {
+    const applePayCallback = (result: unknown) => {
+      if (isStale()) return
       const rec =
         result && typeof result === 'object'
           ? (result as Record<string, unknown>)
@@ -168,11 +165,16 @@ export function OceanEmbeddedPanel({
       }
     }
 
+    let registeredOpApplepay: (() => void) | undefined
+
+    win.oceanpaymentCallBack = handleGatewayCallback
+    win.oceanpaymentApplePayCallBack = applePayCallback
+
     void (async () => {
       try {
         if (method === 'ApplePay') {
           await loadPinnedScript(OCEAN_APPLEPAY_SCRIPT_SRC)
-          if (cancelled) return
+          if (isStale()) return
           const f = fieldsRef.current
           win.onePageApplePay?.init(sandbox, {
             language: 'en_US',
@@ -185,19 +187,21 @@ export function OceanEmbeddedPanel({
               billAddress: f.billing_address ?? '',
             },
           })
-          win.opApplepay = () => {
+          registeredOpApplepay = () => {
+            if (isStale()) return
             setSubmitting(true)
             win.onePageApplePay?.checkout(fieldsRef.current)
           }
+          win.opApplepay = registeredOpApplepay
           setReady(true)
         } else {
           await loadPinnedScript(OCEAN_CARD_SCRIPT_SRC)
-          if (cancelled) return
+          if (isStale()) return
           win.Oceanpayment?.init(sandbox, '', 'en_US', { showCardName: false })
           setReady(true)
         }
       } catch (err) {
-        if (cancelled) return
+        if (isStale()) return
         setSdkError(
           err instanceof Error
             ? err.message
@@ -208,6 +212,15 @@ export function OceanEmbeddedPanel({
 
     return () => {
       cancelled = true
+      if (win.oceanpaymentCallBack === handleGatewayCallback) {
+        delete win.oceanpaymentCallBack
+      }
+      if (win.oceanpaymentApplePayCallBack === applePayCallback) {
+        delete win.oceanpaymentApplePayCallBack
+      }
+      if (registeredOpApplepay && win.opApplepay === registeredOpApplepay) {
+        delete win.opApplepay
+      }
       const cardEl = document.getElementById('oceanpayment-element')
       if (cardEl) cardEl.replaceChildren()
       const appleEl = document.getElementById('oceanpayment-applepayelement')

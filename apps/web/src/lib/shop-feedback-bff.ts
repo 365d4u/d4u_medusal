@@ -1,8 +1,11 @@
 import {
   jsonBffResponse,
   readAllowedJsonBody,
+  readBoundedJson,
   resolveBffUpstreamConfig,
   UPSTREAM_FETCH_TIMEOUT_MS,
+  UpstreamResponseTooLargeError,
+  UpstreamTimeoutError,
   validateMutationRequest,
   type BffRuntimeOptions,
 } from './bff-auth.ts'
@@ -10,7 +13,94 @@ import { toSafeImageUrl, toSafeVideoUrl } from './media-url.ts'
 
 export const MAX_REVIEW_MEDIA_BYTES = 10 * 1024 * 1024 // 10 MiB
 export const MAX_VIDEO_UPLOAD_CONTROL_BYTES = 4 * 1024 // 4 KiB
+export const MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES = 64 * 1024 // 64 KiB
 const MIN_VIDEO_UPLOAD_BYTES = 12
+const R2_STORAGE_HOST_PATTERN = /^[a-z0-9][a-z0-9.-]*\.r2\.cloudflarestorage\.com$/i
+const ALLOWED_R2_SIGNED_HEADER_PATTERN = /^(?:content-type|content-md5|x-amz-[a-z0-9-]+)$/i
+
+/**
+ * Validates that a prepared direct video upload destination strictly targets
+ * Cloudflare R2 (`*.r2.cloudflarestorage.com`) or an explicitly configured HTTPS
+ * `R2_UPLOAD_ORIGIN`, with no credentials and default HTTPS port only.
+ */
+export function isAllowedR2UploadUrl(
+  rawUrl: unknown,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed || /[\s\\\x00-\x1f\x7f]/.test(trimmed)) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+
+  if (parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  if (parsed.port !== '') return null
+  if (!parsed.pathname || parsed.pathname === '/') return null
+
+  const hostname = parsed.hostname.toLowerCase()
+  const configuredOriginRaw = env.R2_UPLOAD_ORIGIN?.trim()
+  if (configuredOriginRaw) {
+    try {
+      const allowedOrigin = new URL(configuredOriginRaw)
+      if (
+        allowedOrigin.protocol === 'https:' &&
+        !allowedOrigin.username &&
+        !allowedOrigin.password &&
+        allowedOrigin.port === '' &&
+        allowedOrigin.origin.toLowerCase() === parsed.origin.toLowerCase()
+      ) {
+        return parsed.href
+      }
+    } catch {
+      // Ignore malformed R2_UPLOAD_ORIGIN and fall back to strict R2 host check.
+    }
+  }
+
+  if (!R2_STORAGE_HOST_PATTERN.test(hostname)) {
+    return null
+  }
+
+  return parsed.href
+}
+
+/**
+ * Filters and canonicalizes prepared R2 PUT headers to an explicit allowlist
+ * (`content-type`, `content-md5`, `x-amz-*`) with deduplicated lowercase names
+ * so `content-type` is emitted once with its exact signed value.
+ */
+export function sanitizeR2UploadHeaders(
+  rawHeaders: unknown
+): Record<string, string> | null {
+  const out: Record<string, string> = {}
+  if (
+    rawHeaders &&
+    typeof rawHeaders === 'object' &&
+    !Array.isArray(rawHeaders)
+  ) {
+    for (const [key, value] of Object.entries(rawHeaders as Record<string, unknown>)) {
+      const normalizedKey = key.trim().toLowerCase()
+      if (!ALLOWED_R2_SIGNED_HEADER_PATTERN.test(normalizedKey)) {
+        continue
+      }
+      if (typeof value !== 'string') return null
+      const cleanVal = value.trim()
+      if (!cleanVal || cleanVal.length > 2048 || /[\r\n\x00-\x1f\x7f]/.test(cleanVal)) {
+        return null
+      }
+      out[normalizedKey] = cleanVal
+    }
+  }
+  if (!out['content-type']) {
+    out['content-type'] = 'video/mp4'
+  }
+  return out
+}
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,120}$/
@@ -218,7 +308,12 @@ async function forwardFeedbackSubmission(
   if (!upstream.ok) return upstream.response
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
 
   try {
     const res = await fetchImpl(`${upstream.config.backendUrl}/store/feedback`, {
@@ -232,10 +327,15 @@ async function forwardFeedbackSubmission(
       signal: controller.signal,
     })
 
-    const upstreamJson = (await res.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null
+    const upstreamRaw = await readBoundedJson(
+      res,
+      options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
+      { signal: controller.signal, isTimedOut: () => timedOut }
+    )
+    const upstreamJson =
+      upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
+        ? (upstreamRaw as Record<string, unknown>)
+        : null
 
     if (res.ok) {
       const requiresApproval = Boolean(upstreamJson?.requires_approval)
@@ -286,7 +386,20 @@ async function forwardFeedbackSubmission(
       { status: 502 }
     )
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream response exceeded size limit.',
+        },
+        { status: 502 }
+      )
+    }
+    if (
+      timedOut ||
+      err instanceof UpstreamTimeoutError ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
       return jsonBffResponse(
         { code: 'UPSTREAM_TIMEOUT', message: 'Request timed out. Please try again.' },
         { status: 504 }
@@ -548,7 +661,12 @@ export async function handleReviewMediaUpload(
   if (!upstream.ok) return upstream.response
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
 
   try {
     const res = await fetchImpl(`${upstream.config.backendUrl}/store/review-media`, {
@@ -562,10 +680,15 @@ export async function handleReviewMediaUpload(
       signal: controller.signal,
     })
 
-    const upstreamJson = (await res.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null
+    const upstreamRaw = await readBoundedJson(
+      res,
+      options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
+      { signal: controller.signal, isTimedOut: () => timedOut }
+    )
+    const upstreamJson =
+      upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
+        ? (upstreamRaw as Record<string, unknown>)
+        : null
 
     if (!res.ok) {
       return jsonBffResponse(
@@ -598,7 +721,20 @@ export async function handleReviewMediaUpload(
 
     return jsonBffResponse({ url: safeUrl, type }, { status: 200 })
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream upload response exceeded size limit.',
+        },
+        { status: 502 }
+      )
+    }
+    if (
+      timedOut ||
+      err instanceof UpstreamTimeoutError ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
       return jsonBffResponse(
         { code: 'UPSTREAM_TIMEOUT', message: 'Upload timed out. Please try again.' },
         { status: 504 }
@@ -727,7 +863,12 @@ export async function handleReviewVideoUpload(
   if (!upstream.ok) return upstream.response
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
 
   try {
     const res = await fetchImpl(
@@ -744,10 +885,15 @@ export async function handleReviewVideoUpload(
       }
     )
 
-    const upstreamJson = (await res.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null
+    const upstreamRaw = await readBoundedJson(
+      res,
+      options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
+      { signal: controller.signal, isTimedOut: () => timedOut }
+    )
+    const upstreamJson =
+      upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
+        ? (upstreamRaw as Record<string, unknown>)
+        : null
 
     if (!res.ok) {
       return jsonBffResponse(
@@ -763,10 +909,11 @@ export async function handleReviewVideoUpload(
     }
 
     if (action === 'prepare') {
-      const uploadUrl = typeof upstreamJson?.url === 'string' ? upstreamJson.url : ''
+      const safeUploadUrl = isAllowedR2UploadUrl(upstreamJson?.url, env)
       const issuedReceipt =
-        typeof upstreamJson?.receipt === 'string' ? upstreamJson.receipt : ''
-      if (!uploadUrl.startsWith('https://') || !issuedReceipt) {
+        typeof upstreamJson?.receipt === 'string' ? upstreamJson.receipt.trim() : ''
+      const sanitizedHeaders = sanitizeR2UploadHeaders(upstreamJson?.headers)
+      if (!safeUploadUrl || !issuedReceipt || !sanitizedHeaders) {
         return jsonBffResponse(
           {
             code: 'INVALID_UPSTREAM_RESPONSE',
@@ -775,17 +922,11 @@ export async function handleReviewVideoUpload(
           { status: 502 }
         )
       }
-      const headersRaw =
-        upstreamJson?.headers &&
-        typeof upstreamJson.headers === 'object' &&
-        !Array.isArray(upstreamJson.headers)
-          ? (upstreamJson.headers as Record<string, string>)
-          : { 'Content-Type': 'video/mp4' }
 
       return jsonBffResponse(
         {
-          url: uploadUrl,
-          headers: headersRaw,
+          url: safeUploadUrl,
+          headers: sanitizedHeaders,
           receipt: issuedReceipt,
         },
         { status: 200 }
@@ -805,7 +946,20 @@ export async function handleReviewVideoUpload(
 
     return jsonBffResponse({ url: finalUrl, type: 'video' }, { status: 200 })
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream video upload response exceeded size limit.',
+        },
+        { status: 502 }
+      )
+    }
+    if (
+      timedOut ||
+      err instanceof UpstreamTimeoutError ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
       return jsonBffResponse(
         { code: 'UPSTREAM_TIMEOUT', message: 'Video upload timed out. Please try again.' },
         { status: 504 }

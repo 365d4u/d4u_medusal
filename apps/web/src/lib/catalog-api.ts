@@ -1,4 +1,9 @@
 import {
+  readBoundedJson,
+  UpstreamResponseTooLargeError,
+  UpstreamTimeoutError,
+} from './bounded-json.ts'
+import {
   decodeHtmlEntities,
   toSafeImageUrl,
   toSafeVideoUrl,
@@ -11,6 +16,11 @@ import {
   type CuratedTagLink,
   type StorefrontFetchOptions,
 } from './storefront-api.ts'
+
+export const MAX_CATALOG_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
+const CATALOG_CONTEXT_CACHE_TTL_MS = 60 * 1000
+const SAFE_SALES_CHANNEL_ID = /^sc_[A-Za-z0-9_-]{1,120}$/
+const CANONICAL_PRODUCT_ID = /^prod_[A-Za-z0-9_-]{1,120}$/
 
 export type CatalogSort =
   | 'menu_order'
@@ -136,12 +146,27 @@ export interface ProductVariantView {
   options: Record<string, string>
 }
 
+export interface CatalogContextRegion {
+  id: string
+  name: string
+  currency_code: string
+  countries: Array<{ iso_2: string; display_name: string }>
+}
+
+export interface CatalogContextView {
+  region: CatalogContextRegion
+  sales_channel_ids: string[]
+  default_sales_channel_id: string
+}
+
 export interface ProductDetailView {
   id: string
   legacyId: string | null
   handle: string
   title: string
   subtitle: string | null
+  salesChannelId: string | null
+  regionId: string | null
   descriptionBlocks: StructuredContentBlock[]
   shortDescriptionBlocks: StructuredContentBlock[]
   specificationBlocks: StructuredContentBlock[]
@@ -165,6 +190,7 @@ export type ProductDetailResolution =
   | { kind: 'match'; product: ProductDetailView }
   | { kind: 'redirect'; destination: string }
   | { kind: 'not_found' }
+  | { kind: 'error'; status?: number; message: string }
 
 export interface PolicyFaqItem {
   question: string
@@ -388,20 +414,46 @@ export function serializeJsonLd(value: unknown): string {
     .replace(/\u2029/g, '\\u2029')
 }
 
-async function fetchStoreJson(
+type DetailedStoreFetchResult =
+  | { ok: true; status: number; data: unknown }
+  | {
+      ok: false
+      status: number
+      code?: string
+      message?: string
+      tooLarge?: boolean
+      timedOut?: boolean
+      networkError?: boolean
+    }
+
+async function fetchStoreJsonDetailed(
   path: string,
   options: StorefrontFetchOptions & {
     revalidate?: number
     noStore?: boolean
+    maxResponseBytes?: number
   } = {}
-): Promise<unknown | null> {
+): Promise<DetailedStoreFetchResult> {
   const config = resolveStorefrontUpstreamConfig(options.env)
-  if (!config) return null
+  if (!config) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'BFF_CONFIG_UNAVAILABLE',
+      message: 'Storefront catalog configuration is unavailable.',
+    }
+  }
 
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 15000
+  const maxBytes = options.maxResponseBytes ?? MAX_CATALOG_UPSTREAM_BYTES
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
 
   try {
     const init: RequestInit & { next?: { revalidate: number } } = {
@@ -418,51 +470,179 @@ async function fetchStoreJson(
       init.next = { revalidate: options.revalidate }
     }
     const response = await fetchImpl(`${config.backendUrl}${path}`, init)
-    if (!response.ok) return null
-    return await response.json()
-  } catch {
-    return null
+    const parsed = await readBoundedJson(response, maxBytes, {
+      signal: controller.signal,
+      isTimedOut: () => timedOut,
+    })
+    if (!response.ok) {
+      const rec = asRecord(parsed)
+      return {
+        ok: false,
+        status: response.status,
+        code: typeof rec?.code === 'string' ? rec.code.trim() : undefined,
+        message: typeof rec?.message === 'string' ? rec.message.trim() : undefined,
+      }
+    }
+    return { ok: true, status: response.status, data: parsed }
+  } catch (err) {
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return {
+        ok: false,
+        status: 502,
+        code: 'INVALID_UPSTREAM_RESPONSE',
+        message: 'Catalog upstream response exceeded byte limit.',
+        tooLarge: true,
+      }
+    }
+    if (timedOut || err instanceof UpstreamTimeoutError) {
+      return {
+        ok: false,
+        status: 504,
+        code: 'UPSTREAM_TIMEOUT',
+        message: 'Catalog service timed out. Please try again.',
+        timedOut: true,
+      }
+    }
+    return {
+      ok: false,
+      status: 503,
+      code: 'STORE_UNAVAILABLE',
+      message: 'Catalog service is temporarily unavailable. Please try again.',
+      networkError: true,
+    }
   } finally {
     clearTimeout(timer)
   }
 }
 
+async function fetchStoreJson(
+  path: string,
+  options: StorefrontFetchOptions & {
+    revalidate?: number
+    noStore?: boolean
+    maxResponseBytes?: number
+  } = {}
+): Promise<unknown | null> {
+  const res = await fetchStoreJsonDetailed(path, options)
+  return res.ok ? res.data : null
+}
+
+const catalogContextCache = new Map<
+  string,
+  { expiresAt: number; context: CatalogContextView }
+>()
+
+export function resetCatalogContextCacheForTests(): void {
+  catalogContextCache.clear()
+}
+
+function parseCatalogContextResponse(raw: unknown): CatalogContextView | null {
+  const rec = asRecord(raw)
+  const regionRec = asRecord(rec?.region)
+  if (!rec || !regionRec) return null
+
+  const regionId = typeof regionRec.id === 'string' ? regionRec.id.trim() : ''
+  const regionName =
+    typeof regionRec.name === 'string' && regionRec.name.trim()
+      ? regionRec.name.trim()
+      : 'United States'
+  const currencyCode =
+    typeof regionRec.currency_code === 'string'
+      ? regionRec.currency_code.trim().toLowerCase()
+      : ''
+  if (!regionId || currencyCode !== 'usd') return null
+
+  const countries: Array<{ iso_2: string; display_name: string }> = []
+  const seenIso = new Set<string>()
+  if (Array.isArray(regionRec.countries)) {
+    for (const item of regionRec.countries) {
+      const c = asRecord(item)
+      const iso = typeof c?.iso_2 === 'string' ? c.iso_2.trim().toUpperCase() : ''
+      if (!/^[A-Z]{2}$/.test(iso) || seenIso.has(iso)) continue
+      seenIso.add(iso)
+      const displayName =
+        (typeof c?.display_name === 'string' && c.display_name.trim()) || iso
+      countries.push({ iso_2: iso, display_name: displayName })
+    }
+  }
+
+  const salesChannelIds = Array.isArray(rec.sales_channel_ids)
+    ? rec.sales_channel_ids
+        .filter(
+          (id): id is string =>
+            typeof id === 'string' && SAFE_SALES_CHANNEL_ID.test(id.trim())
+        )
+        .map((id) => id.trim())
+    : []
+  const defaultChannel =
+    typeof rec.default_sales_channel_id === 'string' &&
+    SAFE_SALES_CHANNEL_ID.test(rec.default_sales_channel_id.trim())
+      ? rec.default_sales_channel_id.trim()
+      : ''
+
+  if (!defaultChannel || salesChannelIds.length === 0) return null
+
+  return {
+    region: {
+      id: regionId,
+      name: regionName,
+      currency_code: currencyCode,
+      countries,
+    },
+    sales_channel_ids: salesChannelIds,
+    default_sales_channel_id: defaultChannel,
+  }
+}
+
 /**
- * Resolves the default USD region (earliest created USD region, tie-broken by ID),
- * matching Step 2A's catalog pricing contract.
+ * Resolves the canonical storefront catalog context (`GET /store/catalog/context`):
+ * earliest undeleted USD region across the entire database plus enabled sales channels.
+ * Fails closed (`null`) if unavailable — NEVER falls back to a non-USD region.
+ */
+export async function fetchCatalogContext(
+  options: StorefrontFetchOptions & { maxResponseBytes?: number } = {}
+): Promise<CatalogContextView | null> {
+  const cfg = resolveStorefrontUpstreamConfig(options.env)
+  const cacheKey =
+    !options.fetchImpl && cfg
+      ? `${cfg.backendUrl}\0${cfg.publishableKey}`
+      : null
+  const now = Date.now()
+  if (cacheKey) {
+    const cached = catalogContextCache.get(cacheKey)
+    if (cached && cached.expiresAt > now) {
+      return cached.context
+    }
+  }
+
+  const res = await fetchStoreJsonDetailed('/store/catalog/context', {
+    ...options,
+    revalidate: 60,
+    maxResponseBytes: options.maxResponseBytes ?? 256 * 1024,
+  })
+  if (!res.ok) return null
+
+  const context = parseCatalogContextResponse(res.data)
+  if (!context) return null
+
+  if (cacheKey) {
+    catalogContextCache.set(cacheKey, {
+      expiresAt: now + CATALOG_CONTEXT_CACHE_TTL_MS,
+      context,
+    })
+  }
+  return context
+}
+
+/**
+ * Resolves the canonical USD region ID via `GET /store/catalog/context`.
+ * NEVER silently falls back to a non-USD region.
  */
 export async function fetchDefaultUsdRegionId(
   options: StorefrontFetchOptions = {}
 ): Promise<string | null> {
-  const raw = await fetchStoreJson('/store/regions', {
-    ...options,
-    revalidate: 300,
-  })
-  const rec = asRecord(raw)
-  const regions = Array.isArray(rec?.regions) ? rec.regions : []
-
-  const usdRegions = regions
-    .map((item) => asRecord(item))
-    .filter(
-      (r): r is Record<string, unknown> =>
-        r !== null &&
-        typeof r.id === 'string' &&
-        typeof r.currency_code === 'string' &&
-        r.currency_code.trim().toLowerCase() === 'usd'
-    )
-    .sort((a, b) => {
-      const ta = Date.parse(String(a.created_at ?? '')) || 0
-      const tb = Date.parse(String(b.created_at ?? '')) || 0
-      if (ta !== tb) return ta - tb
-      return String(a.id).localeCompare(String(b.id))
-    })
-
-  if (usdRegions.length > 0) {
-    return String(usdRegions[0].id)
-  }
-
-  const first = asRecord(regions[0])
-  return typeof first?.id === 'string' ? first.id : null
+  const ctx = await fetchCatalogContext(options)
+  return ctx?.region.id ?? null
 }
 
 /**
@@ -1061,21 +1241,29 @@ export async function fetchShopFacets(
 const DEPOSIT_VALUE_PATTERN = /(?:^|[\s/_-])(first[\s_-]*deposit|deposit)(?:$|[\s/_-])/i
 const PAYMENT_TYPE_TITLE_PATTERN = /payment[\s_-]*type/i
 
+function isDepositMarkerText(text: string): boolean {
+  if (!text) return false
+  const parts = text.split(/[\/|–—-]/).map((p) => p.trim())
+  return (
+    DEPOSIT_VALUE_PATTERN.test(text) ||
+    parts.some((part) => DEPOSIT_VALUE_PATTERN.test(part))
+  )
+}
+
 /**
  * Determines whether a variant represents a legacy deposit SKU (which MUST be hidden
- * from standard full-payment PDP selection and pricing).
+ * from standard full-payment PDP selection and pricing), mirroring backend
+ * `storefront-pricing.ts#standardVariant`.
  */
 export function isDepositVariant(
   variant: Record<string, unknown>,
   optionTitleById: Map<string, string>
 ): boolean {
+  const sku = typeof variant.sku === 'string' ? variant.sku : ''
+  if (sku && isDepositMarkerText(sku)) return true
+
   const title = typeof variant.title === 'string' ? variant.title : ''
-  if (title) {
-    const parts = title.split('/').map((p) => p.trim())
-    if (parts.some((part) => DEPOSIT_VALUE_PATTERN.test(part))) {
-      return true
-    }
-  }
+  if (title && isDepositMarkerText(title)) return true
 
   const varOptions = Array.isArray(variant.options) ? variant.options : []
   for (const optItem of varOptions) {
@@ -1083,7 +1271,7 @@ export function isDepositVariant(
     if (!opt) continue
     const val = typeof opt.value === 'string' ? opt.value.trim() : ''
     if (!val) continue
-    if (DEPOSIT_VALUE_PATTERN.test(val)) return true
+    if (isDepositMarkerText(val)) return true
     const optId = typeof opt.option_id === 'string' ? opt.option_id : ''
     const optTitle = optionTitleById.get(optId) ?? ''
     if (PAYMENT_TYPE_TITLE_PATTERN.test(optTitle) && /deposit/i.test(val)) {
@@ -1091,7 +1279,47 @@ export function isDepositVariant(
     }
   }
 
+  const vMeta = asRecord(variant.metadata)
+  const catalogPricing = asRecord(vMeta?.catalog_pricing)
+  if (catalogPricing) {
+    const cpTitle = typeof catalogPricing.title === 'string' ? catalogPricing.title : ''
+    if (cpTitle && isDepositMarkerText(cpTitle)) return true
+    const cpOptions = asRecord(catalogPricing.options)
+    if (cpOptions) {
+      for (const [k, v] of Object.entries(cpOptions)) {
+        const val = typeof v === 'string' ? v.trim() : ''
+        if (!val) continue
+        if (isDepositMarkerText(val)) return true
+        if (PAYMENT_TYPE_TITLE_PATTERN.test(k) && /deposit/i.test(val)) {
+          return true
+        }
+      }
+    }
+  }
+
   return false
+}
+
+function isQuoteOnlyProductRecord(
+  metadata: Record<string, unknown> | null,
+  legacy: Record<string, unknown> | null,
+  categoryHandles: ReadonlySet<string>
+): boolean {
+  if (metadata?.requires_quote === true) return true
+  const ready =
+    metadata?.is_ready_to_ship !== undefined && metadata?.is_ready_to_ship !== null
+      ? metadata.is_ready_to_ship
+      : legacy?.is_ready_to_ship
+  const legacySlugs = Array.isArray(legacy?.category_slugs)
+    ? legacy.category_slugs
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim().toLowerCase())
+    : []
+  const isHighCustom =
+    categoryHandles.has('high-custom') ||
+    categoryHandles.has('full-custom') ||
+    legacySlugs.includes('high-custom')
+  return ready !== true && isHighCustom
 }
 
 function humanizeOptionValue(
@@ -1270,12 +1498,19 @@ export function projectProductDetail(
 
   const optionLabels = asRecord(legacy?.option_labels)
   const categoryHandles = new Set(categories.map((c) => c.handle))
+  const readyFlag =
+    metadata?.is_ready_to_ship !== undefined && metadata?.is_ready_to_ship !== null
+      ? metadata.is_ready_to_ship
+      : legacy?.is_ready_to_ship
   const isReadyToShip =
-    Boolean(legacy?.is_ready_to_ship) || categoryHandles.has('ready-to-ship')
+    readyFlag === true ||
+    (readyFlag !== false && categoryHandles.has('ready-to-ship'))
   const isSemiCustom = Boolean(legacy?.is_semi) || categoryHandles.has('semi-custom')
-  const isHighCustomCategory =
-    (categoryHandles.has('high-custom') || categoryHandles.has('full-custom')) &&
-    !isReadyToShip
+  const isHighCustomCategory = isQuoteOnlyProductRecord(
+    metadata,
+    legacy,
+    categoryHandles
+  )
 
   const seckillRec = asRecord(legacy?.seckill)
   const nowSec = Math.floor(Date.now() / 1000)
@@ -1330,7 +1565,7 @@ export function projectProductDetail(
         : null
 
     let inStock = true
-    if (sourceStockStatus === 'outofstock') {
+    if (sourceStockStatus === 'outofstock' && !allowBackorder) {
       inStock = false
     } else if (manageInventory) {
       inStock = allowBackorder || (invQty !== null ? invQty > 0 : true)
@@ -1464,6 +1699,14 @@ export function projectProductDetail(
     handle,
     title,
     subtitle,
+    salesChannelId:
+      typeof prod.sales_channel_id === 'string' && prod.sales_channel_id.trim()
+        ? prod.sales_channel_id.trim()
+        : null,
+    regionId:
+      typeof prod.region_id === 'string' && prod.region_id.trim()
+        ? prod.region_id.trim()
+        : null,
     descriptionBlocks,
     shortDescriptionBlocks,
     specificationBlocks,
@@ -1485,85 +1728,380 @@ export function projectProductDetail(
 }
 
 /**
- * Medusa 2.23.2 dual-fetch PDP loader:
- * 1) Fetches product WITHOUT `variants.metadata` (strictly respecting 2.23.2 allowlist).
- * 2) Falls back once to `/store/legacy?action=resolve_handle` for 308 redirects.
- * 3) Paginates `GET /store/product-variants` with USD `region_id`.
+ * Projects Wave 1's canonical `GET /store/catalog/products/:handle` response
+ * (`{ product, region }`) directly into `ProductDetailView` with ZERO duplicated
+ * client-side deposit/quote heuristics.
+ */
+export function projectCanonicalProductDetail(
+  rawDetail: unknown,
+  rawRegion?: unknown
+): ProductDetailView | null {
+  const prod = asRecord(rawDetail)
+  if (!prod) return null
+
+  const id = typeof prod.id === 'string' ? prod.id.trim() : ''
+  const handle = typeof prod.handle === 'string' ? prod.handle.trim() : ''
+  const title = asCleanText(prod.title, 200)
+  if (!id || !handle || !title) return null
+
+  const subtitle = asCleanText(prod.subtitle, 200)
+  const regionRec = asRecord(rawRegion)
+  const salesChannelId =
+    typeof prod.sales_channel_id === 'string' && prod.sales_channel_id.trim()
+      ? prod.sales_channel_id.trim()
+      : null
+  const regionId =
+    (typeof prod.region_id === 'string' && prod.region_id.trim()) ||
+    (typeof regionRec?.id === 'string' && regionRec.id.trim()) ||
+    null
+
+  const currencyCode =
+    typeof prod.currency_code === 'string' && /^[a-z]{3}$/i.test(prod.currency_code.trim())
+      ? prod.currency_code.trim().toUpperCase()
+      : typeof regionRec?.currency_code === 'string' &&
+          /^[a-z]{3}$/i.test(regionRec.currency_code.trim())
+        ? regionRec.currency_code.trim().toUpperCase()
+        : 'USD'
+
+  const categories: Array<{ id: string; handle: string; name: string }> = []
+  if (Array.isArray(prod.categories)) {
+    for (const item of prod.categories) {
+      const c = asRecord(item)
+      const cid = typeof c?.id === 'string' ? c.id.trim() : ''
+      const chandle = typeof c?.handle === 'string' ? c.handle.trim().toLowerCase() : ''
+      const cname = asCleanText(c?.name, 100)
+      if (cid && chandle && cname) {
+        categories.push({ id: cid, handle: chandle, name: cname })
+      }
+    }
+  }
+
+  const tags: Array<{ id: string; value: string }> = []
+  if (Array.isArray(prod.tags)) {
+    for (const item of prod.tags) {
+      const t = asRecord(item)
+      const tid = typeof t?.id === 'string' ? t.id.trim() : ''
+      const tval = asCleanText(t?.value, 60)
+      if (tid && tval) {
+        tags.push({ id: tid, value: tval })
+      }
+    }
+  }
+
+  const media: ProductMediaItem[] = []
+  const seenUrls = new Set<string>()
+  let firstSafeImage: string | null = null
+
+  const pushImage = (candidate: unknown) => {
+    const safe = toSafeImageUrl(candidate)
+    if (!safe || seenUrls.has(safe)) return
+    seenUrls.add(safe)
+    if (!firstSafeImage) firstSafeImage = safe
+    media.push({
+      id: `img-${media.length + 1}`,
+      type: 'image',
+      url: safe,
+      posterUrl: null,
+      alt: title,
+    })
+  }
+  const pushVideo = (candidate: unknown) => {
+    const safe = toSafeVideoUrl(candidate)
+    if (!safe || seenUrls.has(safe)) return
+    seenUrls.add(safe)
+    media.push({
+      id: `vid-${media.length + 1}`,
+      type: 'video',
+      url: safe,
+      posterUrl: firstSafeImage,
+      alt: `${title} showcase video`,
+    })
+  }
+
+  if (Array.isArray(prod.media)) {
+    for (const item of prod.media) {
+      const m = asRecord(item)
+      if (!m) continue
+      if (m.type === 'video') {
+        pushVideo(m.url)
+      } else if (m.type === 'image') {
+        pushImage(m.url)
+      }
+    }
+  }
+  pushImage(prod.thumbnail)
+  pushImage(prod.hover_image)
+
+  if (firstSafeImage) {
+    for (const m of media) {
+      if (m.type === 'video' && !m.posterUrl) {
+        m.posterUrl = firstSafeImage
+      }
+    }
+  }
+
+  const isCustomQuote = Boolean(prod.requires_quote)
+  const isReadyToShip = Boolean(prod.is_ready_to_ship)
+  const categoryHandleSet = new Set([
+    ...categories.map((c) => c.handle),
+    ...(Array.isArray(prod.category_handles)
+      ? prod.category_handles
+          .filter((h): h is string => typeof h === 'string')
+          .map((h) => h.trim().toLowerCase())
+      : []),
+  ])
+  const isSemiCustom = categoryHandleSet.has('semi-custom')
+
+  const saleRec = asRecord(prod.sale)
+  const isFlashSale = Boolean(saleRec?.active)
+  const saleLabel =
+    typeof saleRec?.label === 'string' && saleRec.label.trim()
+      ? saleRec.label.trim()
+      : isFlashSale
+        ? saleRec?.is_live === true
+          ? 'Live Offer'
+          : 'Flash Offer'
+        : null
+
+  const canonicalVariants: ProductVariantView[] = []
+  if (!isCustomQuote && Array.isArray(prod.variants)) {
+    for (const item of prod.variants) {
+      const v = asRecord(item)
+      if (!v) continue
+      const vid = typeof v.id === 'string' ? v.id.trim() : ''
+      const price = parsePositiveAmount(v.price)
+      if (!vid || !price) continue
+      const compareRaw = parsePositiveAmount(v.compare_at_price)
+      const compareAtPrice =
+        compareRaw && Number(compareRaw) > Number(price) + 0.005 ? compareRaw : null
+      const optMap: Record<string, string> = {}
+      if (Array.isArray(v.options)) {
+        for (const voItem of v.options) {
+          const vo = asRecord(voItem)
+          const optId = typeof vo?.option_id === 'string' ? vo.option_id.trim() : ''
+          const val = typeof vo?.value === 'string' ? vo.value.trim() : ''
+          if (optId && val) {
+            optMap[optId] = val
+          }
+        }
+      }
+      canonicalVariants.push({
+        id: vid,
+        title: asCleanText(v.title, 160) ?? 'Standard',
+        sku: typeof v.sku === 'string' && v.sku.trim() ? v.sku.trim() : null,
+        price,
+        compareAtPrice,
+        currencyCode,
+        inStock: v.in_stock === true,
+        inventoryQuantity: null,
+        image: null,
+        options: optMap,
+      })
+    }
+  }
+
+  canonicalVariants.sort((a, b) => Number(a.price) - Number(b.price))
+  const finalVariants = isCustomQuote ? [] : canonicalVariants
+
+  const optionOrder: Array<{ id: string; title: string; rawValues: string[] }> = []
+  if (Array.isArray(prod.options)) {
+    for (const item of prod.options) {
+      const o = asRecord(item)
+      const oid = typeof o?.id === 'string' ? o.id.trim() : ''
+      const otitle = asCleanText(o?.title, 80)
+      if (!oid || !otitle) continue
+      const values = Array.isArray(o?.values)
+        ? o.values
+            .map((val) => {
+              if (typeof val === 'string') return val.trim()
+              const vr = asRecord(val)
+              return typeof vr?.value === 'string' ? vr.value.trim() : ''
+            })
+            .filter(Boolean)
+        : []
+      optionOrder.push({ id: oid, title: otitle, rawValues: values })
+    }
+  }
+
+  const optionGroups: ProductOptionGroup[] = []
+  const defaultSelection: Record<string, string> = {}
+  const preferredVariant =
+    finalVariants.find((v) => v.inStock) ?? finalVariants[0] ?? null
+
+  if (!isCustomQuote && preferredVariant) {
+    for (const opt of optionOrder) {
+      const availableSet = new Set<string>()
+      for (const v of finalVariants) {
+        const val = v.options[opt.id]
+        if (val) availableSet.add(val)
+      }
+      if (availableSet.size === 0) continue
+
+      const orderedValues = [
+        ...opt.rawValues.filter((v) => availableSet.has(v)),
+        ...[...availableSet].filter((v) => !opt.rawValues.includes(v)),
+      ]
+      if (orderedValues.every((v) => /^\d+(?:\.\d+)?$/.test(v))) {
+        orderedValues.sort((a, b) => Number(a) - Number(b))
+      }
+
+      defaultSelection[opt.id] = preferredVariant.options[opt.id] ?? orderedValues[0]
+
+      const isSinglePaymentType =
+        PAYMENT_TYPE_TITLE_PATTERN.test(opt.title) && orderedValues.length <= 1
+      const isTrivialDefault =
+        orderedValues.length <= 1 &&
+        (opt.title.toLowerCase() === 'option' ||
+          orderedValues[0].toLowerCase() === 'default' ||
+          orderedValues[0].toLowerCase() === 'default option')
+
+      if (isSinglePaymentType || isTrivialDefault) {
+        continue
+      }
+
+      optionGroups.push({
+        id: opt.id,
+        title: opt.title,
+        values: orderedValues.map((val) => ({
+          value: val,
+          label: humanizeOptionValue(val, null),
+        })),
+      })
+    }
+  }
+
+  const prices = finalVariants.map((v) => Number(v.price)).filter(Number.isFinite)
+  const fallbackFromPrice = !isCustomQuote ? parsePositiveAmount(prod.from_price) : null
+  const minPrice =
+    prices.length > 0 ? Math.min(...prices).toFixed(2) : fallbackFromPrice
+  const maxPrice =
+    prices.length > 0 ? Math.max(...prices).toFixed(2) : fallbackFromPrice
+
+  const descriptionBlocks = sanitizeLegacyHtmlToBlocks(prod.description)
+  const specificationBlocks = sanitizeLegacyHtmlToBlocks(prod.specifications)
+
+  return {
+    id,
+    legacyId: null,
+    handle,
+    title,
+    subtitle,
+    salesChannelId,
+    regionId,
+    descriptionBlocks,
+    shortDescriptionBlocks: [],
+    specificationBlocks,
+    media,
+    categories,
+    tags,
+    isCustomQuote,
+    isReadyToShip,
+    isSemiCustom,
+    isFlashSale,
+    saleLabel,
+    currencyCode,
+    minPrice,
+    maxPrice,
+    optionGroups,
+    defaultSelection,
+    variants: finalVariants,
+  }
+}
+
+/**
+ * Loads canonical product detail from Wave 1 `GET /store/catalog/products/:handle`
+ * (optionally forwarding `?cart_sales_channel_id=` when the shopper has an active cart).
+ * - `{ redirect_to }` -> permanent 308 redirect
+ * - `404 PRODUCT_NOT_FOUND` -> `{ kind: 'not_found' }`
+ * - Upstream 5xx / timeout / network / missing context -> `{ kind: 'error' }`
+ *   (NEVER silently downgrading a failed catalog read into "Custom Quote"!)
  */
 export async function fetchProductDetailByHandle(
   rawHandle: string,
-  options: StorefrontFetchOptions = {}
+  options: StorefrontFetchOptions & {
+    cartSalesChannelId?: string | null
+    maxResponseBytes?: number
+  } = {}
 ): Promise<ProductDetailResolution> {
   const handle = rawHandle.trim()
   if (!SAFE_PRODUCT_HANDLE.test(handle)) {
     return { kind: 'not_found' }
   }
 
-  const productFields =
-    'id,handle,title,subtitle,description,thumbnail,metadata,collection_id,*images,*options,*options.values,*categories,*tags'
+  const qs = new URLSearchParams()
+  const cartChannel =
+    typeof options.cartSalesChannelId === 'string'
+      ? options.cartSalesChannelId.trim()
+      : ''
+  if (cartChannel && SAFE_SALES_CHANNEL_ID.test(cartChannel)) {
+    qs.set('cart_sales_channel_id', cartChannel)
+  }
+  const querySuffix = qs.toString() ? `?${qs.toString()}` : ''
 
-  const [productRaw, regionId] = await Promise.all([
-    fetchStoreJson(
-      `/store/products?handle=${encodeURIComponent(handle)}&fields=${encodeURIComponent(productFields)}`,
-      { ...options, revalidate: 60 }
-    ),
-    fetchDefaultUsdRegionId(options),
-  ])
+  const res = await fetchStoreJsonDetailed(
+    `/store/catalog/products/${encodeURIComponent(handle)}${querySuffix}`,
+    {
+      ...options,
+      noStore: Boolean(cartChannel),
+      revalidate: cartChannel ? undefined : 60,
+    }
+  )
 
-  const prodRec = asRecord(productRaw)
-  const products = Array.isArray(prodRec?.products) ? prodRec.products : []
-  const foundProduct = asRecord(products[0])
+  if (!res.ok) {
+    if (res.status === 404 && res.code !== 'CATALOG_CONTEXT_NOT_FOUND') {
+      return { kind: 'not_found' }
+    }
+    return {
+      kind: 'error',
+      status: res.status,
+      message:
+        res.message ||
+        'We could not load this product right now. Please refresh and try again.',
+    }
+  }
 
-  if (!foundProduct) {
-    const resolved = await fetchStoreJson(
-      `/store/legacy?action=resolve_handle&handle=${encodeURIComponent(handle)}`,
-      { ...options, revalidate: 300 }
-    )
-    const resolvedRec = asRecord(resolved)
-    const rawUrl = typeof resolvedRec?.url === 'string' ? resolvedRec.url.trim() : ''
-    const match = /^\/product\/([A-Za-z0-9._-]{1,160})\/?$/.exec(rawUrl)
-    if (match?.[1] && match[1].toLowerCase() !== handle.toLowerCase()) {
-      return {
-        kind: 'redirect',
-        destination: `/product/${encodeURIComponent(match[1])}`,
+  const body = asRecord(res.data)
+  if (!body) {
+    return {
+      kind: 'error',
+      status: 502,
+      message: 'Catalog service returned an invalid product payload.',
+    }
+  }
+
+  if (typeof body.redirect_to === 'string') {
+    const rawDest = body.redirect_to.trim()
+    const match = /^\/product\/([A-Za-z0-9._%-]{1,200})\/?$/.exec(rawDest)
+    if (match?.[1]) {
+      let decodedHandle = match[1]
+      try {
+        decodedHandle = decodeURIComponent(match[1])
+      } catch {
+        // use raw segment
+      }
+      if (SAFE_PRODUCT_HANDLE.test(decodedHandle)) {
+        return {
+          kind: 'redirect',
+          destination: `/product/${encodeURIComponent(decodedHandle)}`,
+        }
       }
     }
-    return { kind: 'not_found' }
+    return {
+      kind: 'error',
+      status: 502,
+      message: 'Catalog service returned an invalid redirect destination.',
+    }
   }
 
-  const productId = typeof foundProduct.id === 'string' ? foundProduct.id : ''
-  if (!productId) return { kind: 'not_found' }
-
-  // Paginate ALL product variants (Medusa default limit is 20)
-  const variantFields =
-    'id,title,sku,metadata,inventory_quantity,manage_inventory,allow_backorder,*options,*calculated_price'
-  const allVariants: unknown[] = []
-  const limit = 100
-  let offset = 0
-
-  for (let page = 0; page < 10; page += 1) {
-    const qs = new URLSearchParams({
-      product_id: productId,
-      limit: String(limit),
-      offset: String(offset),
-      fields: variantFields,
-    })
-    if (regionId) qs.set('region_id', regionId)
-
-    const varRaw = await fetchStoreJson(`/store/product-variants?${qs.toString()}`, {
-      ...options,
-      revalidate: 60,
-    })
-    const varRec = asRecord(varRaw)
-    const batch = Array.isArray(varRec?.variants) ? varRec.variants : []
-    allVariants.push(...batch)
-    const count = parseNonNegInt(varRec?.count) ?? allVariants.length
-    if (batch.length < limit || allVariants.length >= count) break
-    offset += limit
+  const projected = projectCanonicalProductDetail(body.product, body.region)
+  if (!projected) {
+    return {
+      kind: 'error',
+      status: 502,
+      message: 'Catalog service returned an incomplete product payload.',
+    }
   }
 
-  const projected = projectProductDetail(foundProduct, allVariants)
-  if (!projected) return { kind: 'not_found' }
   return { kind: 'match', product: projected }
 }
 
@@ -1808,11 +2346,14 @@ export function projectHydratedWishlistProduct(
         .filter(Boolean)
     : []
 
+  const categorySet = new Set(categories)
+  const readyFlag =
+    metadata?.is_ready_to_ship !== undefined && metadata?.is_ready_to_ship !== null
+      ? metadata.is_ready_to_ship
+      : legacy?.is_ready_to_ship
   const isReadyToShip =
-    Boolean(legacy?.is_ready_to_ship) || categories.includes('ready-to-ship')
-  const isHighCustom =
-    (categories.includes('high-custom') || categories.includes('full-custom')) &&
-    !isReadyToShip
+    readyFlag === true || (readyFlag !== false && categorySet.has('ready-to-ship'))
+  const isHighCustom = isQuoteOnlyProductRecord(metadata, legacy, categorySet)
 
   const variants = Array.isArray(rec.variants) ? rec.variants : []
   const emptyMap = new Map<string, string>()
@@ -1826,6 +2367,8 @@ export function projectHydratedWishlistProduct(
     for (const vItem of variants) {
       const v = asRecord(vItem)
       if (!v) continue
+      const vMeta = asRecord(v.metadata)
+      if (vMeta?.requires_quote === true) continue
       if (isDepositVariant(v, emptyMap)) continue
       const calc = asRecord(v.calculated_price)
       const priceStr = parsePositiveAmount(calc?.calculated_amount)
@@ -1872,48 +2415,38 @@ export function projectHydratedWishlistProduct(
 }
 
 /**
- * Batch-hydrates Medusa product IDs (in original order, ignoring unpublished/unavailable items)
- * using native `/store/products?id[]=` without requesting `variants.metadata`.
+ * Batch-hydrates Medusa product IDs (in original saved order, omitting invisible/deleted items)
+ * using Wave 1's canonical `GET /store/catalog/products?ids=...` endpoint (chunked <=50 IDs).
  */
 export async function hydrateWishlistProducts(
   ids: string[],
-  options: StorefrontFetchOptions = {}
+  options: StorefrontFetchOptions & { maxResponseBytes?: number } = {}
 ): Promise<CatalogProductCard[]> {
   const uniqueIds: string[] = []
   const seen = new Set<string>()
   for (const rawId of ids) {
     const clean = typeof rawId === 'string' ? rawId.trim() : ''
-    if (!clean || !SAFE_PRODUCT_ID.test(clean) || seen.has(clean)) continue
+    if (!clean || !CANONICAL_PRODUCT_ID.test(clean) || seen.has(clean)) continue
     seen.add(clean)
     uniqueIds.push(clean)
   }
   if (uniqueIds.length === 0) return []
 
-  const regionId = await fetchDefaultUsdRegionId(options)
-  const fields =
-    'id,handle,title,subtitle,thumbnail,metadata,*images,*categories,*variants.id,*variants.title,*variants.calculated_price'
-
   const byId = new Map<string, CatalogProductCard>()
 
   for (let i = 0; i < uniqueIds.length; i += 50) {
     const chunk = uniqueIds.slice(i, i + 50)
-    const qs = new URLSearchParams({
-      limit: String(chunk.length),
-      fields,
-    })
-    if (regionId) qs.set('region_id', regionId)
-    for (const id of chunk) {
-      qs.append('id[]', id)
-    }
-
-    const raw = await fetchStoreJson(`/store/products?${qs.toString()}`, {
-      ...options,
-      noStore: true,
-    })
+    const raw = await fetchStoreJson(
+      `/store/catalog/products?ids=${encodeURIComponent(chunk.join(','))}`,
+      {
+        ...options,
+        noStore: true,
+      }
+    )
     const rec = asRecord(raw)
     const products = Array.isArray(rec?.products) ? rec.products : []
     for (const item of products) {
-      const card = projectHydratedWishlistProduct(item)
+      const card = projectProductCard(item)
       if (card) {
         byId.set(card.id, card)
       }

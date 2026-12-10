@@ -10,13 +10,17 @@ import {
 } from '../src/lib/attribution.ts'
 import { sanitizeAccountNextPath } from '../src/lib/account-api.ts'
 import {
+  buildCookieTimestamps,
   buildSetSignedCookieHeader,
+  CART_COOKIE_MAX_AGE_SECONDS,
   CART_COOKIE_NAME,
+  CHECKOUT_COOKIE_MAX_AGE_SECONDS,
   CHECKOUT_COOKIE_NAME,
   computeCartRevision,
   handleCartAddItem,
   handleCartAddPromotion,
   handleCartBind,
+  handleCartDelete,
   handleCartDeleteItem,
   handleCartGet,
   handleCartRemovePromotion,
@@ -26,6 +30,7 @@ import {
   handleCheckoutCompletePost,
   handleCheckoutPaymentMethodsGet,
   handleCheckoutPaymentPost,
+  handleCheckoutPreparePost,
   handleCheckoutReceiptGet,
   handleCheckoutShippingGet,
   handleCheckoutShippingPost,
@@ -52,7 +57,19 @@ const TEST_ENV: Record<string, string | undefined> = {
 }
 
 function makeSignedCookie(name: string, payload: unknown, secret = TEST_SECRET): string {
-  return `${name}=${encodeURIComponent(signStorefrontCookieValue(name, payload, secret))}`
+  const rec =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : {}
+  const ttl =
+    name === CART_COOKIE_NAME
+      ? CART_COOKIE_MAX_AGE_SECONDS
+      : CHECKOUT_COOKIE_MAX_AGE_SECONDS
+  const enriched =
+    rec.iat === undefined && rec.exp === undefined
+      ? { ...rec, ...buildCookieTimestamps(ttl) }
+      : payload
+  return `${name}=${encodeURIComponent(signStorefrontCookieValue(name, enriched, secret))}`
 }
 
 function makeJsonResponse(body: unknown, status = 200): Response {
@@ -156,6 +173,7 @@ describe('Step 2C Signed HttpOnly Cookies & Production Fail-Closed Enforcement',
     const payload: CartCookiePayload = {
       cart_id: 'cart_01TEST',
       updated_at: '2026-12-11T00:00:00.000Z',
+      ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS),
     }
     const signed = signStorefrontCookieValue(CART_COOKIE_NAME, payload, TEST_SECRET)
     const verified = verifyStorefrontCookieValue<CartCookiePayload>(
@@ -190,20 +208,36 @@ describe('Step 2C Signed HttpOnly Cookies & Production Fail-Closed Enforcement',
       null
     )
 
-    // Fail-closed in strict production when STOREFRONT_COOKIE_SECRET is unset
+    // Fail-closed in ALL production modes (including loopback HTTP) when STOREFRONT_COOKIE_SECRET is unset
     const prodReq = new Request('https://shop.365d4u.com/account/api/cart')
     assert.equal(
       resolveCookieSigningSecret(prodReq, { NODE_ENV: 'production' }),
       null
     )
-    // Local loopback smoke-test override allows deterministic local dev secret
     const localReq = new Request('http://127.0.0.1:3195/account/api/cart')
-    const localSecret = resolveCookieSigningSecret(localReq, {
-      NODE_ENV: 'production',
-      ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+    assert.equal(
+      resolveCookieSigningSecret(localReq, {
+        NODE_ENV: 'production',
+        ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+        MEDUSA_PUBLISHABLE_KEY: 'pk_local',
+      }),
+      null
+    )
+    // Production with a real >=32-char STOREFRONT_COOKIE_SECRET succeeds
+    assert.equal(
+      resolveCookieSigningSecret(localReq, {
+        NODE_ENV: 'production',
+        ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+        STOREFRONT_COOKIE_SECRET: TEST_SECRET,
+      }),
+      TEST_SECRET
+    )
+    // Non-production dev mode uses an ephemeral random process secret (never derived from PK)
+    const devSecret = resolveCookieSigningSecret(localReq, {
+      NODE_ENV: 'development',
       MEDUSA_PUBLISHABLE_KEY: 'pk_local',
     })
-    assert.ok(localSecret && localSecret.length >= 32)
+    assert.ok(devSecret && devSecret.length >= 64)
 
     // Cookie header flags
     const prodHeader = buildSetSignedCookieHeader(CART_COOKIE_NAME, payload, {
@@ -478,6 +512,21 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
         }),
         { env: TEST_ENV }
       ),
+      handleCheckoutPreparePost(
+        new Request('https://shop.365d4u.com/account/api/checkout/prepare', {
+          method: 'POST',
+          headers: evilHeaders,
+          body: JSON.stringify({}),
+        }),
+        { env: TEST_ENV }
+      ),
+      handleCartDelete(
+        new Request('https://shop.365d4u.com/account/api/cart', {
+          method: 'DELETE',
+          headers: { Origin: 'https://evil.attacker.test' },
+        }),
+        { env: TEST_ENV }
+      ),
       handleCheckoutPaymentPost(
         new Request('https://shop.365d4u.com/account/api/checkout/payment', {
           method: 'POST',
@@ -545,9 +594,16 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
         env: TEST_ENV,
         fetchImpl: async (url) => {
           const u = String(url)
-          if (u.includes('/store/regions')) {
+          if (u.includes('/store/catalog/context')) {
             return makeJsonResponse({
-              regions: [{ id: 'reg_usd_01', currency_code: 'usd', created_at: '2025-01-01T00:00:00Z' }],
+              region: {
+                id: 'reg_usd_01',
+                name: 'United States',
+                currency_code: 'usd',
+                countries: [{ iso_2: 'us', display_name: 'United States' }],
+              },
+              sales_channel_ids: ['sc_01MAIN'],
+              default_sales_channel_id: 'sc_01MAIN',
             })
           }
           if (u.includes('/store/payment-policy')) {
@@ -685,17 +741,17 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
         env: TEST_ENV,
         fetchImpl: async () =>
           makeJsonResponse({
-            regions: [
-              {
-                id: 'reg_usd_01',
-                currency_code: 'usd',
-                created_at: '2025-01-01T00:00:00Z',
-                countries: [
-                  { iso_2: 'us', display_name: 'United States' },
-                  { iso_2: 'ca', display_name: 'Canada' },
-                ],
-              },
-            ],
+            region: {
+              id: 'reg_usd_01',
+              name: 'United States',
+              currency_code: 'usd',
+              countries: [
+                { iso_2: 'us', display_name: 'United States' },
+                { iso_2: 'ca', display_name: 'Canada' },
+              ],
+            },
+            sales_channel_ids: ['sc_01MAIN'],
+            default_sales_channel_id: 'sc_01MAIN',
           }),
       }
     )
@@ -795,6 +851,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
               attempt_ref: 'chk_liveattempt01',
               capability_token: h['X-D4U-Checkout-Capability'],
               state: 'awaiting_provider',
+              safe_to_retry: false,
               provider_id: 'pp_paypal_paypal',
               cart_id: 'cart_01STEP2C',
               cart_revision: validRev,
@@ -873,6 +930,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
       capability_token: 'A'.repeat(43),
       attempt_ref: 'chk_attempt_complete1',
       updated_at: '2026-12-11T00:00:00.000Z',
+      ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS),
     }
     const chkCookie = makeSignedCookie(CHECKOUT_COOKIE_NAME, chkPayload)
 
@@ -908,6 +966,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
           makeJsonResponse({
             attempt_ref: chkPayload.attempt_ref,
             state: 'captured_order_pending',
+            safe_to_retry: false,
             provider_id: chkPayload.provider_id,
             cart_id: chkPayload.cart_id,
             cart_revision: chkPayload.cart_revision,
@@ -933,6 +992,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
           makeJsonResponse({
             attempt_ref: chkPayload.attempt_ref,
             state: 'verifying',
+            safe_to_retry: false,
             provider_id: chkPayload.provider_id,
             cart_id: chkPayload.cart_id,
             cart_revision: chkPayload.cart_revision,
@@ -963,6 +1023,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
           makeJsonResponse({
             attempt_ref: chkPayload.attempt_ref,
             state: 'completed',
+            safe_to_retry: false,
             provider_id: chkPayload.provider_id,
             cart_id: chkPayload.cart_id,
             cart_revision: chkPayload.cart_revision,

@@ -97,6 +97,50 @@ function assertPlainRecord(
   return value as Record<string, unknown>
 }
 
+const PRIVATE_ATTRIBUTION_PATH_PATTERN =
+  /^\/(pay|payit|account|checkout|share-collection|invoices)(?:\/|$)/i
+
+/**
+ * Validates and normalizes a public storefront landing path, mirroring
+ * `packages/contracts/src/storefront.ts#parseAttributionV1` byte-for-byte.
+ * Rejects private route families (`/pay`, `/payit`, `/account`, `/checkout`,
+ * `/share-collection`, `/invoices` case-insensitively after percent-decoding and
+ * dot-segment normalization), queries, fragments, backslashes, double-leading
+ * slashes, malformed escapes, and residual encoded percent signs.
+ */
+function normalizePublicLandingPath(raw: string): string | null {
+  if (typeof raw !== 'string' || raw.length > 1024) return null
+  const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(clean)
+  } catch {
+    return null
+  }
+  if (!/^\/(?!\/)/.test(decoded) || /[%?#\\\x00-\x1f\x7f]/.test(decoded)) {
+    return null
+  }
+  let normalizedPath: string
+  try {
+    normalizedPath = new URL(decoded, 'https://store.invalid').pathname
+  } catch {
+    return null
+  }
+  if (
+    normalizedPath.startsWith('//') ||
+    PRIVATE_ATTRIBUTION_PATH_PATTERN.test(normalizedPath)
+  ) {
+    return null
+  }
+  return normalizedPath
+}
+
+export function isPrivateAttributionPath(pathname: string): boolean {
+  if (typeof pathname !== 'string') return true
+  const withoutQueryOrHash = pathname.split(/[?#]/, 1)[0] ?? ''
+  return normalizePublicLandingPath(withoutQueryOrHash) === null
+}
+
 /**
  * Validates and sanitizes `d4u_attribution_v1` strictly matching
  * `packages/contracts/src/storefront.ts#parseAttributionV1`.
@@ -118,11 +162,13 @@ export function parseAttributionV1(value: unknown): AttributionV1 {
         throw new AttributionInputError(`Invalid ${field}`)
       }
       const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()
-      if (
-        field === 'landing_path' &&
-        (!/^\/(?!\/)/.test(clean) || /[?#\\]/.test(clean))
-      ) {
-        throw new AttributionInputError(`Invalid ${field}`)
+      if (field === 'landing_path') {
+        const normalizedPath = normalizePublicLandingPath(clean)
+        if (!normalizedPath) {
+          throw new AttributionInputError(`Invalid ${field}`)
+        }
+        touch[field] = normalizedPath
+        continue
       }
       if (
         field === 'captured_at' &&
@@ -142,16 +188,17 @@ const ATTRIBUTION_STORAGE_KEY = 'd4u_attribution_v1'
 export function sanitizeLandingPath(pathname: string): string | null {
   if (typeof pathname !== 'string') return null
   const withoutQueryOrHash = pathname.split(/[?#]/, 1)[0] ?? ''
-  const clean = withoutQueryOrHash.replace(/[\x00-\x1f\x7f-\x9f\\]/g, '').trim()
-  if (!clean || !/^\/(?!\/)/.test(clean)) return null
-  return clean.slice(0, 1024)
+  return normalizePublicLandingPath(withoutQueryOrHash)
 }
 
 /**
  * Pure helper that updates an existing `AttributionV1` snapshot on navigation.
+ * - Private routes (`/pay/*`, `/payit/*`, `/account/*`, `/checkout/*`, `/share-collection/*`, `/invoices/*`)
+ *   are NEVER captured into `first_touch` or `last_touch`.
+ * - Any invalid or private-path `existing` touches are immediately discarded.
  * - `first_touch` is preserved once set.
  * - `last_touch` is updated ONLY when at least one non-empty allowlisted marketing param is present.
- * - Direct visits (no marketing params) never wipe prior touches.
+ * - Direct visits (no marketing params) never wipe prior valid touches.
  */
 export function mergeArrivalAttribution(
   existing: AttributionV1 | null | undefined,
@@ -159,7 +206,20 @@ export function mergeArrivalAttribution(
   searchParams: URLSearchParams,
   nowIso: string = new Date().toISOString()
 ): AttributionV1 | null {
+  let base: AttributionV1 = {}
+  if (existing) {
+    try {
+      base = parseAttributionV1(existing)
+    } catch {
+      base = {}
+    }
+  }
+
   const safePath = sanitizeLandingPath(pathname)
+  if (!safePath) {
+    return base.first_touch || base.last_touch ? base : null
+  }
+
   const marketingValues: Partial<Record<MarketingParamKey, string>> = {}
   let hasMarketingParam = false
 
@@ -173,20 +233,10 @@ export function mergeArrivalAttribution(
     }
   }
 
-  let base: AttributionV1 = {}
-  if (existing) {
-    try {
-      base = parseAttributionV1(existing)
-    } catch {
-      base = {}
-    }
-  }
-
   if (!hasMarketingParam) {
     if (base.first_touch) {
       return base
     }
-    if (!safePath) return null
     const initialTouch: AttributionTouch = {
       landing_path: safePath,
       captured_at: nowIso,
@@ -198,13 +248,22 @@ export function mergeArrivalAttribution(
 
   const touch: AttributionTouch = {
     ...marketingValues,
-    ...(safePath ? { landing_path: safePath } : {}),
+    landing_path: safePath,
     captured_at: nowIso,
   }
 
   return {
     first_touch: base.first_touch ?? touch,
     last_touch: touch,
+  }
+}
+
+export function clearBrowserAttribution(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(ATTRIBUTION_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors in private browsing modes.
   }
 }
 
@@ -217,6 +276,8 @@ export function readBrowserAttribution(): AttributionV1 | null {
     const validated = parseAttributionV1(parsed)
     return validated.first_touch || validated.last_touch ? validated : null
   } catch {
+    // Immediately discard previously saved invalid or private-route attribution touches.
+    clearBrowserAttribution()
     return null
   }
 }
@@ -228,9 +289,15 @@ export function captureBrowserAttribution(
   if (typeof window === 'undefined') return null
   try {
     const current = readBrowserAttribution()
+    if (isPrivateAttributionPath(pathname)) {
+      return current
+    }
     const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
     const merged = mergeArrivalAttribution(current, pathname, params)
-    if (!merged) return null
+    if (!merged) {
+      clearBrowserAttribution()
+      return null
+    }
     window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(merged))
     return merged
   } catch {

@@ -187,111 +187,85 @@ describe('Step 2B-2b: Shop query parsing, filtering, pagination & category chain
   })
 })
 
-describe('Step 2B-2b: PDP Medusa 2.23.2 dual-fetch, deposit SKU filtering & High-Custom boundary', () => {
-  it('enforces Medusa 2.23.2 dual fetch (never requests variants.metadata on /store/products) and strips deposit SKUs', async () => {
+describe('Step 2B-2b: PDP Canonical Wave 1 Detail, Deposit SKU Filtering & High-Custom Boundary', () => {
+  it('fetches canonical GET /store/catalog/products/:handle, passes cart_sales_channel_id, and validates media/text safely', async () => {
     const requestedUrls: string[] = []
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input)
       requestedUrls.push(url)
 
-      if (url.includes('/store/regions')) {
+      if (url.includes('/store/catalog/products/custom-openable-double-band-ring-set')) {
         return new Response(
           JSON.stringify({
-            regions: [
-              { id: 'reg_usd_1', currency_code: 'usd', created_at: '2026-01-01T00:00:00Z' },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-
-      if (url.includes('/store/products?handle=custom-openable-double-band-ring-set')) {
-        assert.equal(url.includes('variants.metadata'), false)
-        return new Response(
-          JSON.stringify({
-            products: [
-              {
-                id: 'prod_ring_1',
-                handle: 'custom-openable-double-band-ring-set',
-                title: 'Custom Openable Double Band Ring Set',
-                subtitle: null,
-                description: '<p>Hand-set VVS ring</p><script>alert(1)</script>',
-                thumbnail: 'https://img.3654u.top/c365/2025/12/ring-1.jpg',
-                images: [
-                  { url: 'https://img.3654u.top/c365/2025/12/ring-1.jpg' },
-                  { url: 'https://evil.example.com/blocked.jpg' },
-                ],
-                categories: [{ id: 'pcat_sc', handle: 'semi-custom', name: 'Signature Designs' }],
-                tags: [],
-                options: [
-                  { id: 'opt_size', title: 'Ring Size', values: [{ value: '9' }, { value: '10' }] },
-                  {
-                    id: 'opt_pay',
-                    title: 'Payment Type',
-                    values: [{ value: 'first-deposit' }, { value: 'full-payment' }],
-                  },
-                ],
-                metadata: {
-                  legacy: {
-                    id: 111157,
-                    is_semi: true,
-                    is_ready_to_ship: false,
-                    option_labels: { 'full-payment': 'Full Payment' },
-                    video: 'https://img.3654u.top/c365/2025/12/ring.mp4',
-                  },
+            region: {
+              id: 'reg_usd_1',
+              name: 'United States',
+              currency_code: 'usd',
+              countries: [{ iso_2: 'us', display_name: 'United States' }],
+            },
+            product: {
+              id: 'prod_ring_1',
+              handle: 'custom-openable-double-band-ring-set',
+              title: 'Custom Openable Double Band Ring Set',
+              subtitle: null,
+              thumbnail: 'https://img.3654u.top/c365/2025/12/ring-1.jpg',
+              hover_image: null,
+              region_id: 'reg_usd_1',
+              sales_channel_id: 'sc_secondary_02',
+              currency_code: 'usd',
+              from_price: '390.00',
+              compare_at_price: '490.00',
+              has_price_range: true,
+              is_ready_to_ship: false,
+              requires_quote: false,
+              in_stock: true,
+              sale: null,
+              rating_avg: null,
+              review_count: 0,
+              category_handles: ['semi-custom'],
+              created_at: '2025-12-01T00:00:00.000Z',
+              description: '<p>Hand-set VVS ring</p><script>alert(1)</script>',
+              specifications: '925 Sterling Silver',
+              media: [
+                { type: 'image', url: 'https://img.3654u.top/c365/2025/12/ring-1.jpg' },
+                { type: 'image', url: 'https://evil.example.com/blocked.jpg' },
+                { type: 'video', url: 'https://img.3654u.top/c365/2025/12/ring.mp4' },
+              ],
+              categories: [{ id: 'pcat_sc', handle: 'semi-custom', name: 'Signature Designs' }],
+              tags: [],
+              options: [
+                { id: 'opt_size', title: 'Ring Size', values: ['9', '10'] },
+                { id: 'opt_pay', title: 'Payment Type', values: ['full-payment'] },
+              ],
+              variants: [
+                {
+                  id: 'var_full_9',
+                  title: '9 / full-payment',
+                  sku: 'WP-FULL-9',
+                  options: [
+                    { option_id: 'opt_size', value: '9' },
+                    { option_id: 'opt_pay', value: 'full-payment' },
+                  ],
+                  price: '390.00',
+                  compare_at_price: '490.00',
+                  in_stock: true,
+                  sale: null,
                 },
-              },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-
-      if (url.includes('/store/product-variants?')) {
-        return new Response(
-          JSON.stringify({
-            count: 3,
-            variants: [
-              {
-                id: 'var_dep',
-                title: '9 / first-deposit',
-                sku: 'WP-DEP',
-                manage_inventory: false,
-                allow_backorder: false,
-                metadata: { requires_quote: false, source_stock_status: 'instock' },
-                options: [
-                  { option_id: 'opt_size', value: '9' },
-                  { option_id: 'opt_pay', value: 'first-deposit' },
-                ],
-                calculated_price: { calculated_amount: 100, original_amount: 100, currency_code: 'usd' },
-              },
-              {
-                id: 'var_full_9',
-                title: '9 / full-payment',
-                sku: 'WP-FULL-9',
-                manage_inventory: false,
-                allow_backorder: false,
-                metadata: { requires_quote: false, source_stock_status: 'instock' },
-                options: [
-                  { option_id: 'opt_size', value: '9' },
-                  { option_id: 'opt_pay', value: 'full-payment' },
-                ],
-                calculated_price: { calculated_amount: 390, original_amount: 490, currency_code: 'usd' },
-              },
-              {
-                id: 'var_full_10',
-                title: '10 / full-payment',
-                sku: 'WP-FULL-10',
-                manage_inventory: false,
-                allow_backorder: false,
-                metadata: { requires_quote: false, source_stock_status: 'instock' },
-                options: [
-                  { option_id: 'opt_size', value: '10' },
-                  { option_id: 'opt_pay', value: 'full-payment' },
-                ],
-                calculated_price: { calculated_amount: 420, original_amount: 420, currency_code: 'usd' },
-              },
-            ],
+                {
+                  id: 'var_full_10',
+                  title: '10 / full-payment',
+                  sku: 'WP-FULL-10',
+                  options: [
+                    { option_id: 'opt_size', value: '10' },
+                    { option_id: 'opt_pay', value: 'full-payment' },
+                  ],
+                  price: '420.00',
+                  compare_at_price: null,
+                  in_stock: true,
+                  sale: null,
+                },
+              ],
+            },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
@@ -303,16 +277,18 @@ describe('Step 2B-2b: PDP Medusa 2.23.2 dual-fetch, deposit SKU filtering & High
     const res = await fetchProductDetailByHandle('custom-openable-double-band-ring-set', {
       env: TEST_ENV,
       fetchImpl: mockFetch,
+      cartSalesChannelId: 'sc_secondary_02',
     })
 
     assert.equal(res.kind, 'match')
     if (res.kind !== 'match') return
 
     assert.equal(res.product.isCustomQuote, false)
+    assert.equal(res.product.salesChannelId, 'sc_secondary_02')
+    assert.equal(res.product.regionId, 'reg_usd_1')
     assert.equal(res.product.variants.length, 2)
     assert.equal(res.product.minPrice, '390.00')
     assert.equal(res.product.maxPrice, '420.00')
-    assert.equal(res.product.variants.some((v) => v.id === 'var_dep'), false)
 
     // Redundant single-value Payment Type row must be hidden, while defaultSelection still tracks it
     assert.deepEqual(
@@ -331,7 +307,11 @@ describe('Step 2B-2b: PDP Medusa 2.23.2 dual-fetch, deposit SKU filtering & High
       JSON.stringify(res.product.descriptionBlocks).includes('alert(1)'),
       false
     )
-    assert.ok(requestedUrls.some((u) => u.includes('/store/product-variants?')))
+    assert.ok(
+      requestedUrls.some((u) =>
+        u.includes('/store/catalog/products/custom-openable-double-band-ring-set?cart_sales_channel_id=sc_secondary_02')
+      )
+    )
   })
 
   it('isolates high-custom products to Custom Quote even if legacy variant has $50 deposit amount', () => {
@@ -364,18 +344,13 @@ describe('Step 2B-2b: PDP Medusa 2.23.2 dual-fetch, deposit SKU filtering & High
     assert.equal(projected.optionGroups.length, 0)
   })
 
-  it('resolves legacy product handles via resolve_handle with 308 redirect and escapes JSON-LD safely', async () => {
+  it('resolves legacy product handles via canonical redirect_to with 308 redirect and escapes JSON-LD safely', async () => {
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input)
-      if (url.includes('/store/regions')) {
-        return new Response(JSON.stringify({ regions: [] }), { status: 200 })
-      }
-      if (url.includes('/store/products?handle=old-ring-slug')) {
-        return new Response(JSON.stringify({ products: [] }), { status: 200 })
-      }
-      if (url.includes('action=resolve_handle&handle=old-ring-slug')) {
-        return new Response(JSON.stringify({ url: '/product/new-ring-slug/' }), {
+      if (url.includes('/store/catalog/products/old-ring-slug')) {
+        return new Response(JSON.stringify({ redirect_to: '/product/new-ring-slug' }), {
           status: 200,
+          headers: { 'Content-Type': 'application/json' },
         })
       }
       return new Response('Not found', { status: 404 })
@@ -646,8 +621,8 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
         fetchImpl: async () =>
           new Response(
             JSON.stringify({
-              url: 'https://r2-staging.example.com/presigned',
-              headers: { 'Content-Type': 'video/mp4' },
+              url: 'https://acct123.r2.cloudflarestorage.com/d4u-media/staging/vid.mp4?X-Amz-Signature=abc',
+              headers: { 'content-type': 'video/mp4' },
               receipt: 'rcpt_signed_123',
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -761,34 +736,57 @@ describe('Step 2B-2b: Real Wishlist BFF, Share Collection, Next Path Security & 
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             )
           }
-          if (url.includes('/store/regions')) {
-            return new Response(
-              JSON.stringify({ regions: [{ id: 'reg_1', currency_code: 'usd' }] }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } }
-            )
-          }
-          if (url.includes('/store/products?')) {
+          if (url.includes('/store/catalog/products?ids=')) {
+            assert.equal(url.includes('region_id='), false)
             return new Response(
               JSON.stringify({
+                count: 2,
+                limit: 3,
+                offset: 0,
                 products: [
                   {
                     id: 'prod_a',
                     handle: 'high-custom-chain',
                     title: 'Bespoke Chain',
+                    subtitle: null,
                     thumbnail: 'https://img.3654u.top/c365/2026/09/a.jpg',
-                    categories: [{ handle: 'high-custom' }],
-                    variants: [{ id: 'v1', title: 'Default', calculated_price: { calculated_amount: 50, currency_code: 'usd' } }],
+                    hover_image: null,
+                    region_id: 'reg_1',
+                    sales_channel_id: 'sc_1',
+                    currency_code: 'usd',
+                    from_price: null,
+                    compare_at_price: null,
+                    has_price_range: false,
+                    is_ready_to_ship: false,
+                    requires_quote: true,
+                    in_stock: true,
+                    sale: null,
+                    rating_avg: null,
+                    review_count: 0,
+                    category_handles: ['high-custom'],
+                    created_at: '2026-09-01T00:00:00.000Z',
                   },
                   {
                     id: 'prod_b',
                     handle: 'ring-set',
                     title: 'Ring Set',
+                    subtitle: null,
                     thumbnail: 'https://img.3654u.top/c365/2026/09/b.jpg',
-                    categories: [{ handle: 'semi-custom' }],
-                    variants: [
-                      { id: 'v_dep', title: '10 / first-deposit', calculated_price: { calculated_amount: 100, currency_code: 'usd' } },
-                      { id: 'v_full', title: '10 / full-payment', calculated_price: { calculated_amount: 390, currency_code: 'usd' } },
-                    ],
+                    hover_image: null,
+                    region_id: 'reg_1',
+                    sales_channel_id: 'sc_1',
+                    currency_code: 'usd',
+                    from_price: '390.00',
+                    compare_at_price: null,
+                    has_price_range: false,
+                    is_ready_to_ship: false,
+                    requires_quote: false,
+                    in_stock: true,
+                    sale: null,
+                    rating_avg: null,
+                    review_count: 0,
+                    category_handles: ['semi-custom'],
+                    created_at: '2026-09-01T00:00:00.000Z',
                   },
                 ],
               }),

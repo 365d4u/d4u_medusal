@@ -7,16 +7,31 @@ import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useCart } from '@/components/cart/CartProvider'
-import { bindCartToAccount, describeCheckoutError } from '@/lib/cart-api'
+import { bindCartToAccount, clearCart, describeCheckoutError } from '@/lib/cart-api'
 import { StoreApiError } from '@/lib/store-api'
 
 export function CheckoutResumeClient() {
   const router = useRouter()
-  const { setCartDirect, refreshCart } = useCart()
+  const { setCartDirect, refreshCart, clearCartLocal } = useCart()
   const startedRef = useRef(false)
 
   const [conflictError, setConflictError] = useState<string | null>(null)
+  const [resettingBag, setResettingBag] = useState(false)
   const [fatalError, setFatalError] = useState<string | null>(null)
+
+  const handleStartFreshBag = async () => {
+    if (resettingBag) return
+    setResettingBag(true)
+    try {
+      await clearCart()
+    } catch {
+      // Clear local state and proceed to /shop even if cookie was already cleared
+    } finally {
+      clearCartLocal()
+      setResettingBag(false)
+      router.push('/shop')
+    }
+  }
 
   useEffect(() => {
     if (startedRef.current) return
@@ -65,9 +80,16 @@ export function CheckoutResumeClient() {
             cannot be transferred automatically.
           </Alert>
           <div className="flex flex-wrap gap-3">
-            <ButtonLink href="/shop" variant="primary" size="md">
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              loading={resettingBag}
+              data-testid="start-fresh-bag-button"
+              onClick={() => void handleStartFreshBag()}
+            >
               Start a Fresh Bag
-            </ButtonLink>
+            </Button>
             <ButtonLink href="/cart" variant="secondary" size="md">
               Return to Bag
             </ButtonLink>

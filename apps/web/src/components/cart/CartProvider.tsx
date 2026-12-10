@@ -13,11 +13,13 @@ import {
 import { usePathname } from 'next/navigation'
 import {
   captureBrowserAttribution,
+  isPrivateAttributionPath,
   readBrowserAttribution,
 } from '@/lib/attribution'
 import {
   addCartItem,
   applyCartPromoCode,
+  clearCart,
   describeCheckoutError,
   fetchCart,
   removeCartItem,
@@ -25,6 +27,7 @@ import {
   updateCartItemQuantity,
   type StorefrontCartView,
 } from '@/lib/cart-api'
+import { StoreApiError } from '@/lib/store-api'
 import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
@@ -41,7 +44,8 @@ export interface CartContextValue {
   refreshCart: () => Promise<StorefrontCartView | null>
   addItem: (
     variantId: string,
-    quantity: number
+    quantity: number,
+    options?: { salesChannelId?: string | null; productHandle?: string | null }
   ) => Promise<{ ok: true; cart: StorefrontCartView } | { ok: false; error: string }>
   updateItemQuantity: (
     lineId: string,
@@ -57,6 +61,7 @@ export interface CartContextValue {
     code: string
   ) => Promise<{ ok: true; cart: StorefrontCartView } | { ok: false; error: string }>
   clearCartLocal: () => void
+  resetCart: () => Promise<void>
 }
 
 const CartContext = createContext<CartContextValue | null>(null)
@@ -70,10 +75,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const hydratedRef = useRef(false)
 
-  // Capture allowlisted marketing attribution (`d4u_attribution_v1`) on navigation
-  // without forcing root layout into Suspense via useSearchParams().
+  // Capture allowlisted marketing attribution (`d4u_attribution_v1`) ONLY on public routes
+  // (NEVER on `/pay/*`, `/payit/*`, `/account/*`, `/checkout/*`, `/share-collection/*`, `/invoices/*`).
+  // Always validates/purges any invalid previously stored touch in sessionStorage.
   useEffect(() => {
     if (typeof window === 'undefined') return
+    if (isPrivateAttributionPath(window.location.pathname)) {
+      readBrowserAttribution()
+      return
+    }
     captureBrowserAttribution(window.location.pathname, window.location.search)
   }, [pathname])
 
@@ -86,6 +96,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
       hydratedRef.current = true
       return res.cart
     } catch (err) {
+      if (
+        err instanceof StoreApiError &&
+        (err.code === 'SESSION_REVOKED' ||
+          err.code === 'CART_OWNERSHIP_CONFLICT' ||
+          err.code === 'AUTHENTICATION_REQUIRED')
+      ) {
+        setCart(null)
+      }
       setError(describeCheckoutError(err))
       return null
     } finally {
@@ -119,30 +137,50 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const clearCartLocal = useCallback(() => {
     setCart(null)
+    setError(null)
   }, [])
 
-  const addItem = useCallback(async (variantId: string, quantity: number) => {
-    setMutating(true)
-    setError(null)
+  const resetCart = useCallback(async () => {
     try {
-      const attribution = readBrowserAttribution()
-      const res = await addCartItem({
-        variant_id: variantId,
-        quantity,
-        attribution,
-      })
-      setCart(res.cart)
-      hydratedRef.current = true
-      setDrawerOpen(true)
-      return { ok: true as const, cart: res.cart }
-    } catch (err) {
-      const msg = describeCheckoutError(err)
-      setError(msg)
-      return { ok: false as const, error: msg }
-    } finally {
-      setMutating(false)
+      await clearCart()
+    } catch {
+      // Clear local state regardless so UI recovers cleanly
     }
+    setCart(null)
+    setError(null)
   }, [])
+
+  const addItem = useCallback(
+    async (
+      variantId: string,
+      quantity: number,
+      options?: { salesChannelId?: string | null; productHandle?: string | null }
+    ) => {
+      setMutating(true)
+      setError(null)
+      try {
+        const attribution = readBrowserAttribution()
+        const res = await addCartItem({
+          variant_id: variantId,
+          quantity,
+          attribution,
+          sales_channel_id: options?.salesChannelId ?? undefined,
+          product_handle: options?.productHandle ?? undefined,
+        })
+        setCart(res.cart)
+        hydratedRef.current = true
+        setDrawerOpen(true)
+        return { ok: true as const, cart: res.cart }
+      } catch (err) {
+        const msg = describeCheckoutError(err)
+        setError(msg)
+        return { ok: false as const, error: msg }
+      } finally {
+        setMutating(false)
+      }
+    },
+    []
+  )
 
   const updateItemQuantity = useCallback(async (lineId: string, quantity: number) => {
     setMutating(true)
@@ -229,6 +267,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       applyPromo,
       removePromo,
       clearCartLocal,
+      resetCart,
     }),
     [
       cart,
@@ -247,6 +286,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       applyPromo,
       removePromo,
       clearCartLocal,
+      resetCart,
     ]
   )
 

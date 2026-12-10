@@ -1368,7 +1368,11 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAll401.local_cleared, true)
     assert.equal(bodyAll401.remote_revoked, false)
     assert.equal(bodyAll401.code, 'SESSION_REVOKED')
-    assert.equal(resAll401.headers.getSetCookie().length, 3)
+    const all401Cookies = resAll401.headers.getSetCookie()
+    assert.equal(all401Cookies.length, 6)
+    assert.ok(all401Cookies.some((c) => c.startsWith('d4u_web_cart_v1=') && c.includes('Max-Age=0')))
+    assert.ok(all401Cookies.some((c) => c.startsWith('d4u_web_chk_v1=') && c.includes('Max-Age=0')))
+    assert.ok(all401Cookies.some((c) => c.startsWith('d4u_web_rcpt_v1=') && c.includes('Max-Age=0')))
 
     // 1b. P2-c: all_devices: true uses strict isSessionAuth401() — MFA 401, unknown 401, and empty-body 401
     //     MUST preserve local cookies (0 Set-Cookie headers, local_cleared: false) and original status/error code!
@@ -1493,7 +1497,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodySingle503.local_cleared, true)
     assert.equal(bodySingle503.remote_revoked, false)
     assert.equal(bodySingle503.code, 'LOGOUT_REMOTE_FAILED')
-    assert.equal(resSingle503.headers.getSetCookie().length, 3)
+    assert.equal(resSingle503.headers.getSetCookie().length, 6)
 
     // 4. Single-device logout when upstream succeeds -> 200 { ok: true, local_cleared: true, remote_revoked: true }
     const reqSingleOk = new Request('https://www.365d4u.com/account/api/auth/logout', {
@@ -1521,7 +1525,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
       remote_revoked: true,
       revoked_count: 1,
     })
-    assert.equal(resSingleOk.headers.getSetCookie().length, 3)
+    assert.equal(resSingleOk.headers.getSetCookie().length, 6)
   })
 
   it('uses { current_device: true } Bearer revocation for AT-only single-device logout and returns already_signed_out when no auth cookies exist', async () => {
@@ -1558,7 +1562,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
       remote_revoked: true,
       revoked_count: 1,
     })
-    assert.equal(resAtOnlyOk.headers.getSetCookie().length, 3)
+    assert.equal(resAtOnlyOk.headers.getSetCookie().length, 6)
 
     // 2. AT-only single-device logout when backend returns 401 -> clears local cookies but reports remote_revoked: false
     const reqAtOnly401 = new Request('https://www.365d4u.com/account/api/auth/logout', {
@@ -1583,7 +1587,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAtOnly401.ok, false)
     assert.equal(bodyAtOnly401.local_cleared, true)
     assert.equal(bodyAtOnly401.remote_revoked, false)
-    assert.equal(resAtOnly401.headers.getSetCookie().length, 3)
+    assert.equal(resAtOnly401.headers.getSetCookie().length, 6)
 
     // 3. AT-only single-device logout when backend returns 503 -> clears local cookies and returns 503 remote_revoked: false
     const reqAtOnly503 = new Request('https://www.365d4u.com/account/api/auth/logout', {
@@ -1608,7 +1612,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAtOnly503.ok, false)
     assert.equal(bodyAtOnly503.local_cleared, true)
     assert.equal(bodyAtOnly503.remote_revoked, false)
-    assert.equal(resAtOnly503.headers.getSetCookie().length, 3)
+    assert.equal(resAtOnly503.headers.getSetCookie().length, 6)
 
     // 4. Neither RT nor AT present -> does NOT call upstream, clears local cookies, returns already_signed_out: true & remote_revoked: false
     let upstreamCalled = false
@@ -1637,7 +1641,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
       remote_revoked: false,
       revoked_count: 0,
     })
-    assert.equal(resNoCookies.headers.getSetCookie().length, 3)
+    assert.equal(resNoCookies.headers.getSetCookie().length, 6)
 
     // 5. Client logoutAccount() preserves remote_revoked: false & already_signed_out: true faithfully
     const clientRes = await logoutAccount({ all_devices: false }, async () =>

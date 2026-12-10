@@ -13,6 +13,28 @@ const ALLOWED_INTERNAL_ORIGINS: ReadonlySet<string> = new Set([
   'www.365d4u.com',
 ])
 
+const FIXED_INTERNAL_ORIGIN = 'https://365d4u.invalid'
+
+function isStrictSingleSlashPath(pathname: string): boolean {
+  return /^\/(?!\/)/.test(pathname)
+}
+
+function finalizeSafeInternalHref(candidate: string, fallback: string): string {
+  if (!candidate || /[\x00-\x1f\x7f\\]/.test(candidate)) return fallback
+  if (candidate.startsWith('#')) {
+    return /^#[A-Za-z0-9_-]{1,80}$/.test(candidate) ? candidate : fallback
+  }
+  if (!isStrictSingleSlashPath(candidate)) return fallback
+  try {
+    const reparsed = new URL(candidate, FIXED_INTERNAL_ORIGIN)
+    if (reparsed.origin !== FIXED_INTERNAL_ORIGIN) return fallback
+    if (!isStrictSingleSlashPath(reparsed.pathname)) return fallback
+    return candidate
+  } catch {
+    return fallback
+  }
+}
+
 /**
  * Strictly validates an external media URL against the 365D4U CDN host allowlist.
  * - Requires `https:` scheme only (no `http:`, `javascript:`, `data:`, `//`).
@@ -143,7 +165,10 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
       }
       if (parsed.username || parsed.password) return fallback
     } else if (trimmed.startsWith('/')) {
-      parsed = new URL(trimmed, 'https://www.365d4u.com')
+      parsed = new URL(trimmed, FIXED_INTERNAL_ORIGIN)
+      if (parsed.origin !== FIXED_INTERNAL_ORIGIN) {
+        return fallback
+      }
     } else {
       return fallback
     }
@@ -151,7 +176,14 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
     return fallback
   }
 
+  if (!isStrictSingleSlashPath(parsed.pathname)) {
+    return fallback
+  }
+
   const normalizedPath = stripTrailingSlash(parsed.pathname)
+  if (!isStrictSingleSlashPath(normalizedPath)) {
+    return fallback
+  }
 
   // Map legacy /list/ catalog filters to /shop
   if (normalizedPath === '/list') {
@@ -204,5 +236,8 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
   const qs = parsed.searchParams.toString()
   const hash =
     parsed.hash && /^#[A-Za-z0-9_-]{1,80}$/.test(parsed.hash) ? parsed.hash : ''
-  return `${normalizedPath}${qs ? `?${qs}` : ''}${hash}`
+  return finalizeSafeInternalHref(
+    `${normalizedPath}${qs ? `?${qs}` : ''}${hash}`,
+    fallback
+  )
 }

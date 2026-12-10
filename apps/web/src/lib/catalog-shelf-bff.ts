@@ -1,4 +1,9 @@
 import {
+  readBoundedJson,
+  UpstreamResponseTooLargeError,
+  UpstreamTimeoutError,
+} from './bff-auth.ts'
+import {
   buildCatalogShelfUpstreamPath,
   extractProductsArray,
   projectProductCard,
@@ -8,11 +13,13 @@ import {
 
 const SAFE_TAG_SLUG = /^[a-z0-9][a-z0-9._-]{0,80}$/i
 const SAFE_COLLECTION_KEY = /^[a-z0-9][a-z0-9._-]{0,80}$/i
+export const MAX_CATALOG_SHELF_UPSTREAM_BYTES = 512 * 1024 // 512 KiB
 
 export interface CatalogShelfBffOptions {
   fetchImpl?: typeof fetch
   env?: Record<string, string | undefined>
   timeoutMs?: number
+  maxResponseBytes?: number
 }
 
 function jsonResponse(body: Record<string, unknown>, status: number, cacheable = false): Response {
@@ -61,7 +68,12 @@ export async function handleCatalogShelfQuery(
 
   const fetchImpl = options.fetchImpl ?? fetch
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 8000)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, options.timeoutMs ?? 8000)
+  if (typeof timer.unref === 'function') timer.unref()
 
   try {
     const response = await fetchImpl(`${config.backendUrl}${upstreamPath}`, {
@@ -75,7 +87,14 @@ export async function handleCatalogShelfQuery(
     if (!response.ok) {
       return jsonResponse({ products: [] }, 200)
     }
-    const raw = await response.json()
+    const raw = await readBoundedJson(
+      response,
+      options.maxResponseBytes ?? MAX_CATALOG_SHELF_UPSTREAM_BYTES,
+      {
+        signal: controller.signal,
+        isTimedOut: () => timedOut,
+      }
+    )
     const { items } = extractProductsArray(raw)
     const products = items
       .map((item) => projectProductCard(item))
@@ -83,7 +102,19 @@ export async function handleCatalogShelfQuery(
       .slice(0, 12)
 
     return jsonResponse({ products }, 200, true)
-  } catch {
+  } catch (err) {
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return jsonResponse(
+        { code: 'INVALID_UPSTREAM_RESPONSE', error: 'Upstream catalog response exceeded size limit.', products: [] },
+        502
+      )
+    }
+    if (timedOut || err instanceof UpstreamTimeoutError) {
+      return jsonResponse(
+        { code: 'UPSTREAM_TIMEOUT', error: 'Catalog shelf request timed out.', products: [] },
+        504
+      )
+    }
     return jsonResponse({ products: [] }, 200)
   } finally {
     clearTimeout(timer)

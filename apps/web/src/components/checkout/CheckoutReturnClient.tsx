@@ -18,6 +18,9 @@ import {
   completeCheckoutAttempt,
   describeCheckoutError,
   fetchCheckoutStatus,
+  isValidCheckoutReturnRef,
+  shouldAutoCompleteCapturedPending,
+  shouldAutoPollCheckoutReturnState,
   type PublicCheckoutAttemptView,
 } from '@/lib/cart-api'
 import { formatMajorDecimalCurrency } from '@/lib/format'
@@ -25,12 +28,19 @@ import { StoreApiError } from '@/lib/store-api'
 
 const MAX_AUTO_POLLS = 10
 
+export {
+  isValidCheckoutReturnRef,
+  shouldAutoCompleteCapturedPending,
+  shouldAutoPollCheckoutReturnState,
+}
+
 export function CheckoutReturnClient() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { clearCartLocal } = useCart()
 
-  const refParam = searchParams.get('ref')?.trim() || null
+  const rawRefParam = searchParams.get('ref')?.trim() || null
+  const validRefParam = isValidCheckoutReturnRef(rawRefParam) ? rawRefParam : null
 
   const [attempt, setAttempt] = useState<PublicCheckoutAttemptView | null>(null)
   const [busy, setBusy] = useState(true)
@@ -40,6 +50,7 @@ export function CheckoutReturnClient() {
 
   const initialTriggeredRef = useRef(false)
   const inFlightRef = useRef(false)
+  const autoCompletedCapturedRef = useRef<string | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const clearPollTimer = useCallback(() => {
@@ -69,7 +80,7 @@ export function CheckoutReturnClient() {
     setBusy(true)
     setErrorMessage(null)
     try {
-      const view = await completeCheckoutAttempt(refParam)
+      const view = await completeCheckoutAttempt(validRefParam)
       handleViewResult(view)
     } catch (err) {
       if (
@@ -86,7 +97,7 @@ export function CheckoutReturnClient() {
       inFlightRef.current = false
       setBusy(false)
     }
-  }, [handleViewResult, refParam])
+  }, [handleViewResult, validRefParam])
 
   const runStatusCheck = useCallback(async () => {
     if (inFlightRef.current) return
@@ -94,7 +105,7 @@ export function CheckoutReturnClient() {
     setBusy(true)
     setErrorMessage(null)
     try {
-      const view = await fetchCheckoutStatus(refParam)
+      const view = await fetchCheckoutStatus(validRefParam)
       handleViewResult(view)
     } catch (err) {
       if (
@@ -111,26 +122,45 @@ export function CheckoutReturnClient() {
       inFlightRef.current = false
       setBusy(false)
     }
-  }, [handleViewResult, refParam])
+  }, [handleViewResult, validRefParam])
 
-  // Single-flight initial completion on mount (safe under React StrictMode)
+  // Single-flight initial action on mount (safe under React StrictMode):
+  // - ONLY auto-POST `complete` when a syntactically valid `ref` query param is present
+  //   (matching the active `d4u_web_chk_v1` cookie server-side).
+  // - Without a valid `ref`, run read-only `GET /account/api/checkout/status` and require
+  //   an explicit user click to invoke `complete`.
   useEffect(() => {
     if (initialTriggeredRef.current) return
     initialTriggeredRef.current = true
-    void runComplete()
+    if (validRefParam) {
+      void runComplete()
+    } else {
+      void runStatusCheck()
+    }
     return () => clearPollTimer()
-  }, [runComplete, clearPollTimer])
+  }, [validRefParam, runComplete, runStatusCheck, clearPollTimer])
 
-  // Bounded polling ONLY for initiating / verifying states
+  // Auto-finalize once when status transitions to non-manual `captured_order_pending`
+  // (only when arrived via valid ref; ref-less visits stay read-only until explicit user click).
+  useEffect(() => {
+    if (!attempt || !validRefParam) return
+    if (!shouldAutoCompleteCapturedPending(attempt)) return
+    if (autoCompletedCapturedRef.current === attempt.attempt_ref) return
+    autoCompletedCapturedRef.current = attempt.attempt_ref
+    void runComplete()
+  }, [attempt, validRefParam, runComplete])
+
+  // Bounded auto-polling for `initiating`, `verifying`, AND `awaiting_provider`
+  // (closes the Oceanpayment post-redirect webhook race cleanly!).
   useEffect(() => {
     clearPollTimer()
     if (!attempt) return
-    if (attempt.state !== 'initiating' && attempt.state !== 'verifying') return
+    if (!shouldAutoPollCheckoutReturnState(attempt.state)) return
     if (pollCount >= MAX_AUTO_POLLS) return
 
     const delayMs = Math.max(
       2000,
-      Math.min(10000, (attempt.retry_after_seconds ?? 3) * 1000)
+      Math.min(10000, (attempt.retry_after_seconds ?? 2) * 1000)
     )
     timerRef.current = setTimeout(() => {
       setPollCount((c) => c + 1)
@@ -261,7 +291,11 @@ export function CheckoutReturnClient() {
     )
   }
 
-  if (attempt?.state === 'initiating' || attempt?.state === 'verifying') {
+  if (
+    attempt?.state === 'initiating' ||
+    attempt?.state === 'verifying' ||
+    (attempt?.state === 'awaiting_provider' && validRefParam && pollCount < MAX_AUTO_POLLS)
+  ) {
     return (
       <PageContainer width="narrow">
         <Card padding="lg" className="my-10 space-y-5" data-testid="checkout-return-verifying">
@@ -299,6 +333,17 @@ export function CheckoutReturnClient() {
               <RefreshCw className="h-4 w-4" strokeWidth={1.8} />
               <span>Check Status Again</span>
             </Button>
+            {!validRefParam ? (
+              <Button
+                variant="secondary"
+                size="md"
+                loading={busy}
+                data-testid="manual-complete-order-button"
+                onClick={() => void runComplete()}
+              >
+                <span>Complete &amp; Verify Order</span>
+              </Button>
+            ) : null}
             <ButtonLink href="/account/orders" variant="secondary" size="md">
               Order History
             </ButtonLink>
@@ -374,10 +419,13 @@ export function CheckoutReturnClient() {
             variant="primary"
             size="md"
             loading={busy}
+            data-testid="manual-complete-order-button"
             onClick={() => void runComplete()}
           >
             <RefreshCw className="h-4 w-4" strokeWidth={1.8} />
-            <span>Check Status Again</span>
+            <span>
+              {validRefParam ? 'Check Status Again' : 'Complete & Verify Order'}
+            </span>
           </Button>
           <ButtonLink href="/checkout" variant="secondary" size="md">
             Return to Checkout

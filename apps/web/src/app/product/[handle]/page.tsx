@@ -1,10 +1,12 @@
 import { Suspense } from 'react'
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
 import Link from 'next/link'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { ProductDetailClient } from '@/components/pdp/ProductDetailClient'
 import { ProductDiscussionClient } from '@/components/pdp/ProductDiscussionClient'
 import { ProductPoliciesAccordion } from '@/components/pdp/ProductPoliciesAccordion'
+import { readCartSalesChannelFromCookieHeader } from '@/lib/cart-checkout-bff'
 import {
   fetchGlobalPolicies,
   fetchProductDetailByHandle,
@@ -54,14 +56,54 @@ export default async function ProductDetailPage({
   params,
   searchParams,
 }: ProductPageProps) {
-  const [{ handle }, rawSearch] = await Promise.all([params, searchParams])
+  const [{ handle }, rawSearch, reqHeaders] = await Promise.all([
+    params,
+    searchParams,
+    headers(),
+  ])
+  const cartSalesChannelId = readCartSalesChannelFromCookieHeader(
+    reqHeaders.get('cookie')
+  )
 
-  const resolution = await fetchProductDetailByHandle(handle)
+  const resolution = await fetchProductDetailByHandle(handle, {
+    cartSalesChannelId,
+  })
   if (resolution.kind === 'redirect') {
     permanentRedirect(resolution.destination)
   }
   if (resolution.kind === 'not_found') {
     notFound()
+  }
+  if (resolution.kind === 'error') {
+    return (
+      <main id="main-content" className="w-full bg-white text-[#111111]">
+        <div className="mx-auto max-w-[680px] px-4 sm:px-6 py-20 text-center space-y-5">
+          <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+            TEMPORARY AVAILABILITY ISSUE
+          </p>
+          <h1 className="m-0 font-serif-luxury text-3xl font-semibold text-[#111111]">
+            Unable to Load Product Details Right Now
+          </h1>
+          <p className="m-0 text-sm text-[#595959] leading-relaxed">
+            {resolution.message}
+          </p>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <Link
+              href={`/product/${encodeURIComponent(handle)}`}
+              className="rounded-full bg-[#111111] px-6 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#333333]"
+            >
+              Try Again
+            </Link>
+            <Link
+              href="/shop"
+              className="rounded-full border border-[#d4d4d4] bg-white px-6 py-2.5 text-[13.5px] font-medium text-[#111111] no-underline hover:border-[#111111]"
+            >
+              Browse Catalog
+            </Link>
+          </div>
+        </div>
+      </main>
+    )
   }
 
   const { product } = resolution

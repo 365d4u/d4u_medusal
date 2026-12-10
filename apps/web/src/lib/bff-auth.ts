@@ -1,9 +1,28 @@
 import { createHash, randomBytes } from 'node:crypto'
+import {
+  readBoundedJson,
+  readBoundedText,
+  UpstreamResponseTooLargeError,
+  UpstreamTimeoutError,
+} from './bounded-json.ts'
+
+export {
+  readBoundedJson,
+  readBoundedText,
+  UpstreamResponseTooLargeError,
+  UpstreamTimeoutError,
+}
 
 export const ACCESS_COOKIE_NAME = 'd4u_cust_at'
 export const REFRESH_COOKIE_NAME = 'd4u_cust_rt'
 export const DEVICE_ID_COOKIE_NAME = 'd4u_cust_did'
 export const AUTH_COOKIE_PATH = '/account'
+
+const STOREFRONT_COMMERCE_COOKIE_NAMES = [
+  'd4u_web_cart_v1',
+  'd4u_web_chk_v1',
+  'd4u_web_rcpt_v1',
+] as const
 
 export const DEFAULT_ACCESS_MAX_AGE_SECONDS = 900
 export const REFRESH_FAMILY_TTL_SECONDS = 30 * 24 * 60 * 60 // 2,592,000s (30 days)
@@ -131,20 +150,6 @@ export function isValidDeviceId(value: string | null | undefined): value is stri
   return typeof value === 'string' && VALID_DEVICE_ID_PATTERN.test(value)
 }
 
-class UpstreamTimeoutError extends Error {
-  constructor() {
-    super('Upstream request timed out.')
-    this.name = 'UpstreamTimeoutError'
-  }
-}
-
-class UpstreamResponseTooLargeError extends Error {
-  constructor() {
-    super('Upstream response exceeded byte limit.')
-    this.name = 'UpstreamResponseTooLargeError'
-  }
-}
-
 interface UpstreamJsonResponse {
   status: number
   ok: boolean
@@ -158,114 +163,10 @@ async function readUpstreamTextBounded(
   isTimedOut: () => boolean,
   maxBytes: number
 ): Promise<string> {
-  const rawContentLength = response.headers?.get?.('content-length')?.trim()
-  if (rawContentLength) {
-    const parsedLength = Number(rawContentLength)
-    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
-      try {
-        void response.body?.cancel().catch(() => {})
-      } catch {
-        // Ignore cancel errors.
-      }
-      throw new UpstreamResponseTooLargeError()
-    }
-  }
-
-  if (controller.signal.aborted) {
-    try {
-      void response.body?.cancel().catch(() => {})
-    } catch {
-      // Ignore cancel errors.
-    }
-    throw new UpstreamTimeoutError()
-  }
-
-  let rejectAbort: ((err: unknown) => void) | null = null
-  const abortPromise = new Promise<never>((_resolve, reject) => {
-    rejectAbort = reject
+  return readBoundedText(response, maxBytes, {
+    signal: controller.signal,
+    isTimedOut,
   })
-  // Prevent unhandled rejection if reader/text rejects concurrently with abort.
-  abortPromise.catch(() => {})
-
-  if (response.body) {
-    const reader = response.body.getReader()
-    const onAbort = () => {
-      rejectAbort?.(new UpstreamTimeoutError())
-      void reader.cancel().catch(() => {})
-    }
-    controller.signal.addEventListener('abort', onAbort, { once: true })
-
-    const chunks: Uint8Array[] = []
-    let totalBytes = 0
-    try {
-      while (true) {
-        if (isTimedOut() || controller.signal.aborted) {
-          throw new UpstreamTimeoutError()
-        }
-        const { done, value } = await Promise.race([reader.read(), abortPromise])
-        if (isTimedOut() || controller.signal.aborted) {
-          throw new UpstreamTimeoutError()
-        }
-        if (done) break
-        if (!value || value.byteLength === 0) continue
-        totalBytes += value.byteLength
-        if (totalBytes > maxBytes) {
-          try {
-            void reader.cancel().catch(() => {})
-          } catch {
-            // Ignore cancel errors.
-          }
-          throw new UpstreamResponseTooLargeError()
-        }
-        chunks.push(value)
-      }
-      if (isTimedOut() || controller.signal.aborted) {
-        throw new UpstreamTimeoutError()
-      }
-    } catch (err) {
-      if (isTimedOut() || err instanceof UpstreamTimeoutError) {
-        throw new UpstreamTimeoutError()
-      }
-      throw err
-    } finally {
-      controller.signal.removeEventListener('abort', onAbort)
-      try {
-        reader.releaseLock()
-      } catch {
-        // Ignore if reader already released.
-      }
-    }
-
-    if (totalBytes === 0) {
-      return ''
-    }
-    const combined = new Uint8Array(totalBytes)
-    let offset = 0
-    for (const chunk of chunks) {
-      combined.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    return new TextDecoder('utf-8').decode(combined)
-  }
-
-  const onAbort = () => {
-    rejectAbort?.(new UpstreamTimeoutError())
-  }
-  controller.signal.addEventListener('abort', onAbort, { once: true })
-  try {
-    const text = await Promise.race([response.text(), abortPromise])
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw new UpstreamResponseTooLargeError()
-    }
-    return text
-  } catch (err) {
-    if (isTimedOut() || err instanceof UpstreamTimeoutError) {
-      throw new UpstreamTimeoutError()
-    }
-    throw err
-  } finally {
-    controller.signal.removeEventListener('abort', onAbort)
-  }
 }
 
 function parseJsonObjectSafe(rawText: string): Record<string, unknown> {
@@ -667,6 +568,33 @@ export function buildClearAuthSetCookieHeaders(options: {
       maxAge: 0,
       secure: options.secure,
     }),
+  ]
+}
+
+export function buildClearStorefrontCommerceCookieHeaders(options: {
+  secure: boolean
+}): string[] {
+  return STOREFRONT_COMMERCE_COOKIE_NAMES.map((name) => {
+    const parts = [
+      `${name}=`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      'Max-Age=0',
+    ]
+    if (options.secure) {
+      parts.push('Secure')
+    }
+    return parts.join('; ')
+  })
+}
+
+export function buildClearSessionAndCommerceCookieHeaders(options: {
+  secure: boolean
+}): string[] {
+  return [
+    ...buildClearAuthSetCookieHeaders(options),
+    ...buildClearStorefrontCommerceCookieHeaders(options),
   ]
 }
 
@@ -1363,7 +1291,7 @@ export async function executeAuthenticatedMedusa(
           code: 'AUTH_REQUIRED',
           message: 'Please sign in to continue.',
         },
-        setCookies: buildClearAuthSetCookieHeaders({ secure }),
+        setCookies: buildClearSessionAndCommerceCookieHeaders({ secure }),
         retryAfter: null,
       }
     }
@@ -1395,7 +1323,7 @@ export async function executeAuthenticatedMedusa(
           message: refreshed.message,
         },
         setCookies: refreshed.clearCookies
-          ? buildClearAuthSetCookieHeaders({ secure })
+          ? buildClearSessionAndCommerceCookieHeaders({ secure })
           : [],
         retryAfter: refreshed.retryAfter ?? null,
       }
@@ -1476,7 +1404,7 @@ export async function executeAuthenticatedMedusa(
 
     if (isSessionAuth401(result.status, result.body)) {
       if (!currentRefreshToken || didRefresh) {
-        setCookies = buildClearAuthSetCookieHeaders({ secure })
+        setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
       }
     }
 
@@ -1575,7 +1503,7 @@ export async function handleAccountSession(
     const clearCookies =
       result.setCookies.length > 0
         ? result.setCookies
-        : buildClearAuthSetCookieHeaders({ secure })
+        : buildClearSessionAndCommerceCookieHeaders({ secure })
     return jsonBffResponse(
       { authenticated: false, customer: null },
       { status: 200, setCookies: clearCookies }
@@ -1839,7 +1767,7 @@ export async function handleAccountLogout(
   }
 
   const secure = isSecureCookieRequest(request, runtime.env)
-  const clearCookies = buildClearAuthSetCookieHeaders({ secure })
+  const clearCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
   const { accessToken, refreshToken } = readAuthCookies(request)
 
   if (allDevices === true) {

@@ -12,6 +12,80 @@ const ALLOWED_IMAGE_MIME = new Set([
   'image/gif',
 ])
 
+const R2_STORAGE_HOST_PATTERN = /^[a-z0-9][a-z0-9.-]*\.r2\.cloudflarestorage\.com$/i
+const ALLOWED_DIRECT_PUT_HEADER_PATTERN = /^(?:content-type|content-md5|x-amz-[a-z0-9-]+)$/i
+
+/**
+ * Validates that a prepared direct R2 upload destination is HTTPS, has no embedded
+ * credentials, uses default port 443, and targets Cloudflare R2 storage (or an
+ * explicit allowed origin passed in tests/runtime).
+ */
+export function validateClientR2UploadUrl(
+  rawUrl: unknown,
+  allowedOrigin?: string
+): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed || /[\s\\\x00-\x1f\x7f]/.test(trimmed)) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  if (parsed.port !== '') return null
+  if (!parsed.pathname || parsed.pathname === '/') return null
+
+  if (allowedOrigin) {
+    try {
+      const allowed = new URL(allowedOrigin)
+      if (
+        allowed.protocol === 'https:' &&
+        !allowed.username &&
+        !allowed.password &&
+        allowed.port === '' &&
+        allowed.origin.toLowerCase() === parsed.origin.toLowerCase()
+      ) {
+        return parsed.href
+      }
+    } catch {
+      // ignore invalid override
+    }
+  }
+
+  return R2_STORAGE_HOST_PATTERN.test(parsed.hostname.toLowerCase())
+    ? parsed.href
+    : null
+}
+
+/**
+ * Constructs a single deduplicated `Headers` instance for the direct R2 PUT request
+ * so `content-type` is set exactly once with the signed canonical value (never
+ * `video/mp4, video/mp4`) and only allowlisted signed headers are forwarded.
+ */
+export function buildDirectVideoPutHeaders(
+  preparedHeaders?: Record<string, string>
+): Headers {
+  const headers = new Headers()
+  if (preparedHeaders && typeof preparedHeaders === 'object') {
+    for (const [key, value] of Object.entries(preparedHeaders)) {
+      const lower = key.trim().toLowerCase()
+      if (!ALLOWED_DIRECT_PUT_HEADER_PATTERN.test(lower)) continue
+      if (typeof value !== 'string') continue
+      const cleanVal = value.trim()
+      if (!cleanVal || /[\r\n\x00-\x1f\x7f]/.test(cleanVal)) continue
+      headers.set(lower, cleanVal)
+    }
+  }
+  if (!headers.has('content-type')) {
+    headers.set('content-type', 'video/mp4')
+  }
+  return headers
+}
+
 /**
  * Uploads a customer review or discussion photo/video through our same-origin BFF:
  * - Images (JPG/PNG/WebP/GIF, <=10 MiB): raw binary POST `/shop/api/review-media`
@@ -20,8 +94,10 @@ const ALLOWED_IMAGE_MIME = new Set([
  *   if direct R2 staging is unavailable in a dev environment.
  */
 export async function uploadReviewMediaFile(
-  file: File
+  file: File,
+  options: { fetchImpl?: typeof fetch; allowedUploadOrigin?: string } = {}
 ): Promise<UploadedReviewMedia> {
+  const fetchImpl = options.fetchImpl ?? fetch
   if (file.size <= 0) {
     throw new Error('Selected file is empty.')
   }
@@ -45,7 +121,7 @@ export async function uploadReviewMediaFile(
   }
 
   if (isVideo) {
-    const prepareRes = await fetch('/shop/api/review-video-upload', {
+    const prepareRes = await fetchImpl('/shop/api/review-video-upload', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -64,20 +140,27 @@ export async function uploadReviewMediaFile(
         receipt: string
       }
 
-      const putHeaders: Record<string, string> = {
-        ...(prepared.headers ?? {}),
-        'Content-Type': 'video/mp4',
+      const safePutUrl = validateClientR2UploadUrl(
+        prepared.url,
+        options.allowedUploadOrigin
+      )
+      if (!safePutUrl) {
+        throw new Error('Video upload destination failed security verification.')
       }
-      const putRes = await fetch(prepared.url, {
+
+      const putHeaders = buildDirectVideoPutHeaders(prepared.headers)
+      const putRes = await fetchImpl(safePutUrl, {
         method: 'PUT',
         headers: putHeaders,
         body: file,
+        credentials: 'omit',
+        redirect: 'error',
       })
       if (!putRes.ok) {
         throw new Error('Video upload failed during storage transfer. Please try again.')
       }
 
-      const completeRes = await fetch('/shop/api/review-video-upload', {
+      const completeRes = await fetchImpl('/shop/api/review-video-upload', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -106,7 +189,7 @@ export async function uploadReviewMediaFile(
   }
 
   const buffer = await file.arrayBuffer()
-  const res = await fetch('/shop/api/review-media', {
+  const res = await fetchImpl('/shop/api/review-media', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/octet-stream',

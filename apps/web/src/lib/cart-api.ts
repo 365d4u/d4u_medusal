@@ -115,7 +115,12 @@ export function describeCheckoutError(error: unknown): string {
         return 'That delivery method is no longer available for your address. Please select from the updated delivery options.'
       case 'CART_OWNERSHIP_CONFLICT':
         return 'This shopping bag is already linked to another 365D4U account. You can sign out or start a fresh bag with your current account.'
+      case 'CART_SALES_CHANNEL_MISMATCH':
+        return 'This piece is fulfilled through a different storefront channel than your current shopping bag. Please finish or clear your current bag first.'
+      case 'AUTHENTICATION_REQUIRED':
+        return 'This shopping bag requires signing in to the account that created it, or starting a fresh bag.'
       case 'SESSION_REVOKED':
+        return 'Your account session expired. Please sign in again to continue.'
       case 'AUTH_REQUIRED':
       case 'UNAUTHORIZED':
         return 'Your account session expired. Please sign in again to continue with your account, or continue as a guest.'
@@ -214,8 +219,23 @@ export async function fetchCart(
   })
 }
 
+export async function clearCart(
+  fetchImpl?: typeof fetch
+): Promise<{ cleared: boolean }> {
+  return cartBffRequest<{ cleared: boolean }>('/account/api/cart', {
+    method: 'DELETE',
+    fetchImpl,
+  })
+}
+
 export async function addCartItem(
-  payload: { variant_id: string; quantity: number; attribution?: AttributionV1 | null },
+  payload: {
+    variant_id: string
+    quantity: number
+    attribution?: AttributionV1 | null
+    sales_channel_id?: string | null
+    product_handle?: string | null
+  },
   fetchImpl?: typeof fetch
 ): Promise<{ cart: StorefrontCartView }> {
   return cartBffRequest<{ cart: StorefrontCartView }>('/account/api/cart/items', {
@@ -224,6 +244,12 @@ export async function addCartItem(
       variant_id: payload.variant_id,
       quantity: payload.quantity,
       ...(payload.attribution ? { attribution: payload.attribution } : {}),
+      ...(payload.sales_channel_id
+        ? { sales_channel_id: payload.sales_channel_id }
+        : {}),
+      ...(payload.product_handle
+        ? { product_handle: payload.product_handle }
+        : {}),
     },
     fetchImpl,
   })
@@ -353,6 +379,23 @@ export async function fetchCheckoutPaymentMethods(
   )
 }
 
+export async function prepareCheckoutPayment(
+  payload: { provider_id: StorefrontProviderId; cart_revision: string },
+  fetchImpl?: typeof fetch
+): Promise<{ prepared: boolean; reused?: boolean }> {
+  return cartBffRequest<{ prepared: boolean; reused?: boolean }>(
+    '/account/api/checkout/prepare',
+    {
+      method: 'POST',
+      body: {
+        provider_id: payload.provider_id,
+        cart_revision: payload.cart_revision,
+      },
+      fetchImpl,
+    }
+  )
+}
+
 export async function createCheckoutPayment(
   payload: { provider_id: StorefrontProviderId; cart_revision: string },
   fetchImpl?: typeof fetch
@@ -399,4 +442,62 @@ export async function fetchCheckoutReceipt(
     '/account/api/checkout/receipt',
     { method: 'GET', fetchImpl }
   )
+}
+
+const VALID_CHECKOUT_RETURN_REF_PATTERN = /^chk_[A-Za-z0-9_-]{8,128}$/
+const MANUAL_RECONCILIATION_FAILURE_CODES = new Set([
+  'SALE_HOLD_RECONCILIATION_REQUIRED',
+  'CART_CHANGED',
+  'PAYMENT_SESSION_CHANGED',
+])
+const OCEAN_PROD_ORIGIN = 'https://secure.oceanpayment.com'
+const OCEAN_SANDBOX_ORIGIN = 'https://test-secure.oceanpayment.com'
+
+export function isValidCheckoutReturnRef(
+  ref: string | null | undefined
+): ref is string {
+  return (
+    typeof ref === 'string' && VALID_CHECKOUT_RETURN_REF_PATTERN.test(ref.trim())
+  )
+}
+
+export function shouldAutoPollCheckoutReturnState(
+  state: PublicCheckoutAttemptView['state']
+): boolean {
+  return (
+    state === 'initiating' ||
+    state === 'verifying' ||
+    state === 'awaiting_provider'
+  )
+}
+
+export function shouldAutoCompleteCapturedPending(
+  attempt: Pick<PublicCheckoutAttemptView, 'state' | 'failure_code'>
+): boolean {
+  if (attempt.state !== 'captured_order_pending') return false
+  return (
+    !attempt.failure_code ||
+    !MANUAL_RECONCILIATION_FAILURE_CODES.has(attempt.failure_code)
+  )
+}
+
+export function isAllowedOceanRedirectUrl(
+  rawUrl: string,
+  sandbox: boolean
+): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port !== ''
+    ) {
+      return false
+    }
+    const expectedOrigin = sandbox ? OCEAN_SANDBOX_ORIGIN : OCEAN_PROD_ORIGIN
+    return parsed.origin.toLowerCase() === expectedOrigin
+  } catch {
+    return false
+  }
 }

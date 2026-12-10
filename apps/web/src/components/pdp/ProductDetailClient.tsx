@@ -186,7 +186,10 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
     setAddingToBag(true)
     setBagError(null)
     try {
-      const res = await addItem(selectedVariant.id, quantity)
+      const res = await addItem(selectedVariant.id, quantity, {
+        salesChannelId: product.salesChannelId,
+        productHandle: product.handle,
+      })
       if (!res.ok) {
         setBagError(res.error)
       }

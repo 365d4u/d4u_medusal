@@ -16,6 +16,7 @@ import {
   logoutAccount,
   type AccountCustomerProfile,
 } from '@/lib/account-api'
+import { useCart } from '@/components/cart/CartProvider'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
@@ -144,6 +145,7 @@ function getCustomerInitials(customer: AccountCustomerProfile): string {
 export function AccountShell({ activeTab, children }: AccountShellProps) {
   const router = useRouter()
   const pathname = usePathname()
+  const { clearCartLocal } = useCart()
 
   const [customer, setCustomer] = useState<AccountCustomerProfile | null>(null)
   const [loading, setLoading] = useState(true)
@@ -165,6 +167,9 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     (reason?: AccountLoginRedirectReason) => {
       if (redirectingRef.current) return
       redirectingRef.current = true
+      if (reason) {
+        clearCartLocal()
+      }
       const params = new URLSearchParams()
       if (pathname && pathname.startsWith('/account') && pathname !== '/account/login') {
         params.set('next', pathname)
@@ -175,7 +180,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       const query = params.toString()
       router.replace(query ? `/account/login?${query}` : '/account/login')
     },
-    [pathname, router]
+    [clearCartLocal, pathname, router]
   )
 
   const refreshSession = useCallback(async (): Promise<AccountCustomerProfile | null> => {
@@ -213,14 +218,17 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       const res = await logoutAccount({ all_devices: false })
       if (!mountedRef.current) return
       if (res.ok && res.remote_revoked) {
+        clearCartLocal()
         redirectToLogin('signed_out')
         return
       }
       if (res.ok && res.already_signed_out) {
+        clearCartLocal()
         redirectToLogin('already_signed_out')
         return
       }
       if (res.local_cleared) {
+        clearCartLocal()
         redirectToLogin('local_only')
         return
       }
