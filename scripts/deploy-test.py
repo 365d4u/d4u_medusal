@@ -11,6 +11,11 @@ from storefront_release import add_storefront
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
+TEST_DOMAIN = 'testmedusa.365d4u.com'
+TEST_BACKEND_PORT = 9055
+TEST_ORIGIN = f'https://{TEST_DOMAIN}'
+TEST_BACKEND_URL = f'http://127.0.0.1:{TEST_BACKEND_PORT}'
+
 def unpack_backend_release(root, archive, exclude=()):
     retired = [f'apps/backend/{base}/api/{scope}/custom-orders/payment-cards'
                for base in ('src', '.medusa/server/src', '.medusa/server') for scope in ('admin', 'store')]
@@ -71,11 +76,11 @@ def environments(c):
     for field in ('PAID_RABBIT_USER','PAID_RABBIT_PASSWORD','PAID_RABBIT_PUBLISH_URL'):
         backend.pop(field, None)
     backend.update(BUSINESS_ENVIRONMENT='test', PAID_RABBIT_PUBLISH_URL='https://medusa.365d4u.com/v1/order-paid-test')
-    backend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',HOST='127.0.0.1',PORT='9055',DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS='https://testmedusa.365d4u.com',ADMIN_CORS='https://testmedusa.365d4u.com',AUTH_CORS='https://testmedusa.365d4u.com',STOREFRONT_URL='https://testmedusa.365d4u.com',PUBLIC_BACKEND_URL='https://testmedusa.365d4u.com')
+    backend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',HOST='127.0.0.1',PORT=str(TEST_BACKEND_PORT),DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS=TEST_ORIGIN,ADMIN_CORS=TEST_ORIGIN,AUTH_CORS=TEST_ORIGIN,STOREFRONT_URL=TEST_ORIGIN,PUBLIC_BACKEND_URL=TEST_ORIGIN)
     backend['CUSTOM_STOREFRONT_URL'] = backend['STOREFRONT_URL']
     frontend=parse((ROOT/'apps/storefront/.env').read_text())
     frontend.pop('REVIEW_MEDIA_DIR',None)
-    frontend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',PORT='8100',HOST='127.0.0.1',COOKIE_SECURE='true',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',PAYPAL_CLIENT_ID=backend.get('PAYPAL_CLIENT_ID',''),OCEAN_ENVIRONMENT=backend.get('OCEAN_ENVIRONMENT','sandbox'))
+    frontend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',PORT='8100',HOST='127.0.0.1',COOKIE_SECURE='true',MEDUSA_BACKEND_URL=TEST_BACKEND_URL,PAYPAL_CLIENT_ID=backend.get('PAYPAL_CLIENT_ID',''),OCEAN_ENVIRONMENT=backend.get('OCEAN_ENVIRONMENT','sandbox'))
     with c.open_sftp() as s:
         def remote_environment(app):
             try:
@@ -112,7 +117,7 @@ def infrastructure(c):
     install_client(s, lambda command: run(c, command), 'test')
     definitions={
         'd4u-medusa-redis':('Dedicated Medusa Redis',REMOTE+'/shared','/usr/bin/redis-server '+REMOTE+'/shared/redis.conf',''),
-        'd4u-medusa-backend':('365D4U Medusa Backend',REMOTE+'/apps/backend/.medusa/server','/usr/bin/node '+REMOTE+'/apps/backend/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port 9055',REMOTE+'/apps/backend/.env'),
+        'd4u-medusa-backend':('365D4U Medusa Backend',REMOTE+'/apps/backend/.medusa/server','/usr/bin/node '+REMOTE+f'/apps/backend/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port {TEST_BACKEND_PORT}',REMOTE+'/apps/backend/.env'),
         'd4u-medusa-storefront':('365D4U Storefront',REMOTE+'/apps/storefront','/usr/bin/node src/server.mjs',REMOTE+'/apps/storefront/.env'),
     }
     for name,(description,cwd,command,env) in definitions.items():
@@ -160,7 +165,8 @@ def deploy_web(c, upload_only=False):
             archive.seek(0)
             s.putfo(archive, release + '/source.tar.gz')
         with s.file(release + '/.env.production.local', 'w') as f:
-            f.write('NODE_ENV=production\nNEXT_PUBLIC_MEDUSA_BACKEND_URL=https://testmedusa.365d4u.com\n'
+            f.write(f'NODE_ENV=production\nAPP_ORIGIN={TEST_ORIGIN}\nNEXT_PUBLIC_SITE_URL={TEST_ORIGIN}\n'
+                    f'MEDUSA_BACKEND_URL={TEST_BACKEND_URL}\nNEXT_PUBLIC_MEDUSA_BACKEND_URL={TEST_ORIGIN}\n'
                     f'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY={key}\nPORT={port}\n')
         run(c, f'cd {release} && tar -xzf source.tar.gz && rm source.tar.gz && chown -R d4umedusa:d4umedusa {release}')
         # Build before changing the running unit; Next embeds NEXT_PUBLIC_* at build time.

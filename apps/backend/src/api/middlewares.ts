@@ -1,6 +1,6 @@
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
-import { limitNativePassword, validateAccountAccess, validateWordpressLogin } from '../lib/account-http'
+import { limitNativePasswordByEmail, validateAccountAccess, validateWordpressLogin } from '../lib/account-http'
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
@@ -22,8 +22,8 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
-  { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePassword] },
-  { matcher: '/auth/customer/wordpress', method: ['GET','POST'], middlewares: [limitNativePassword,validateWordpressLogin] },
+  { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail] },
+  { matcher: '/auth/customer/wordpress', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail,validateWordpressLogin] },
   // Only the server-side history importer can establish WordPress provenance.
   { matcher: /^\/store\/customers(?:\/me)?\/?$/i, method: 'POST', middlewares: [
     (req,res,next) => {

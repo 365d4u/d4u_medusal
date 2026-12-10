@@ -8,7 +8,7 @@ import { accountDatabase, type AccountDatabase, type AccountWork } from './datab
 import { AccountError, invalidCode, invalidCredentials, revoked } from './errors'
 import { consumeOtp, issueOtp, otpReceipt, synchronousMailTimeout, type OtpSender } from './otp'
 import { credentialState, markPasswordVerified, verifyMailbox } from './credentials'
-import { drainAuthMailOutbox, scheduleMailCleanup, sendImmediate, triggerOutboxDrain } from './outbox'
+import { drainAuthMailOutbox, outboxBatchSize, scheduleMailCleanup, scheduleOutboxDrain, sendImmediate } from './outbox'
 import { purgeExpiredAccountRecords } from './maintenance'
 import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
 import { profile, standardOrders } from './queries'
@@ -24,6 +24,8 @@ export interface AccountDependencies {
 }
 
 export function accountService({ db, native, secret, mailer, google }: AccountDependencies) {
+  const drain = (batchSize: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize)
+  const scheduleDrain = () => scheduleOutboxDrain(db,drain)
   async function verify(work: AccountWork,email: string,purpose: AccountOtpPurpose,code: string, beforeConsume?: () => Promise<void>) {
     const accepted = await work.transaction(tx => consumeOtp(tx,secret,email,purpose,code,beforeConsume))
     if (!accepted) throw invalidCode()
@@ -35,7 +37,7 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
       return work.transaction(tx => issueOtp(tx,secret,email,purpose,ip))
     })
     scheduleMailCleanup(db,message.expiryDelay)
-    if (purpose === 'password_reset') triggerOutboxDrain(db,() => drainAuthMailOutbox(db,secret,mailer,native.exists))
+    if (purpose === 'password_reset') void scheduleDrain().catch(() => { /* Maintenance retries persisted work. */ })
     else await sendImmediate(db,mailer,message,deadline)
     return otpReceipt(purpose)
   }
@@ -58,7 +60,8 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
     }
   }
   return {
-    drainAuthMailOutbox: (batchSize?: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize),
+    drainAuthMailOutbox: (batchSize = outboxBatchSize) => scheduleOutboxDrain(db,drain,batchSize),
+    scheduleOutboxDrain: scheduleDrain,
     purgeExpiredAccountRecords: (options: {now: Date; batchSize: number}) => db.run(work =>
       work.transaction(tx => purgeExpiredAccountRecords(tx,options))),
     resumeExpiryTimers() {
@@ -186,13 +189,14 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
           limit?.(email)
           const state = await credentialState(work,id)
           const { migrated } = await native.verifyPassword(id,email,input.current_password,Boolean(state?.wp_password_retired_at))
+          if (migrated) await native.assertNoMfa(id)
           // An old unverified registrant cannot establish mailbox ownership merely by changing their own password.
           if (!migrated && state?.password_verified_source !== 'account_verified') {
             throw new AccountError(403,'PASSWORD_EMAIL_VERIFICATION_REQUIRED')
           }
         } else {
           if (!input.code || input.current_password) throw invalidCode()
-          await verify(work,email,'set_password',input.code)
+          await verify(work,email,'set_password',input.code,() => native.assertNoMfa(id))
         }
         const count = await work.transaction(tx => revokeCustomer(tx,id,'password_changed',keep))
         await writePassword(work,id,email,input.new_password)

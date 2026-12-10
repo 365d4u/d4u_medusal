@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { AccountDatabase } from './database'
 import type { Connection } from '../customization/store'
 import type { AccountOtpPurpose } from '../../shared/contracts'
@@ -69,31 +70,41 @@ export const scheduleMailCleanup = expiryScheduler(db => db.run(work => work.tra
   return rows[0].delay == null ? null : Number(rows[0].delay)
 })))
 
-const drainBatch = 20
-const wakeups = new WeakMap<AccountDatabase,{ requested: boolean }>()
+export const outboxBatchSize = 20
+const wakeups = new WeakMap<AccountDatabase,{ requested: boolean; done: Promise<number> }>()
 
-export function triggerOutboxDrain(db: AccountDatabase, drain: () => Promise<number>) {
+export function scheduleOutboxDrain(db: AccountDatabase, drain: (limit: number) => Promise<number>, singleBatch?: number): Promise<number> {
   const pending = wakeups.get(db)
   if (pending) {
+    // An explicit bounded batch keeps its own limit and result count.
+    if (singleBatch !== undefined) return pending.done.then(() => scheduleOutboxDrain(db,drain,singleBatch))
     pending.requested = true
-    return
+    return pending.done
   }
-  const wakeup = { requested: false }
+  const wakeup = { requested: false, done: run() }
   wakeups.set(db,wakeup)
-  setImmediate(async () => {
-    wakeup.requested = false
-    let full = false
-    try { full = await drain() === drainBatch }
-    catch { /* The maintenance job retries persisted work. */ }
-    finally {
+  return wakeup.done
+
+  async function run() {
+    try {
+      await nextTurn()
+      if (singleBatch === undefined) wakeup.requested = false
+      const first = await drain(singleBatch ?? outboxBatchSize)
+      let full = singleBatch === undefined && first === outboxBatchSize
+      while (full || wakeup.requested) {
+        await nextTurn()
+        wakeup.requested = false
+        full = await drain(outboxBatchSize) === outboxBatchSize
+      }
+      return first
+    } finally {
       wakeups.delete(db)
-      if (full || wakeup.requested) triggerOutboxDrain(db,drain)
     }
-  })
+  }
 }
 
 export async function drainAuthMailOutbox(db: AccountDatabase, secret: string, mailer: () => OtpSender,
-  exists: (email: string) => Promise<boolean>, batchSize = drainBatch) {
+  exists: (email: string) => Promise<boolean>, batchSize = outboxBatchSize) {
   const limit = boundedBatch(batchSize)
   await db.run(work => work.transaction(tx => expireAuthMail(tx,null,limit)))
   let processed = 0

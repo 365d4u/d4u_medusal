@@ -65,8 +65,9 @@ export function medusaAccount(scope: MedusaContainer) {
       await auth.deleteProviderIdentities([existing.id])
     }
     if (!alreadyBound) {
-      const owner = rows[0] ?? await auth.createAuthIdentities({ app_metadata: { customer_id: id } })
-      await auth.createProviderIdentities({ provider: native, entity_id: email, auth_identity_id: owner.id })
+      // Reusing an identity after takeover would make its late-issued native JWTs valid again.
+      await auth.createAuthIdentities({ app_metadata: { customer_id: id },
+        provider_identities: [{ provider: native, entity_id: email }] })
     }
     // Disable the old credential before the independent native password commit.
     // A partial provider failure can then only require another verified reset.
@@ -103,12 +104,14 @@ export function medusaAccount(scope: MedusaContainer) {
     jwt, hasPassword, verifyPassword, writePassword, assertNoMfa, passwordProviders,
     removePasswordProviders: (providerIds: string[]) => auth.deleteProviderIdentities(providerIds),
     async identityCustomer(identityId: string) {
-      const identity = await auth.retrieveAuthIdentity(identityId,{ select:['app_metadata'] })
+      const [identity] = await auth.listAuthIdentities({ id: [identityId] },{ take: 1, select:['app_metadata'] })
       const id = identity?.app_metadata?.customer_id
       return typeof id === 'string' ? id : undefined
     },
-    async validRefreshIdentity(identityId: string, provider?: string) {
-      return Boolean((await auth.listProviderIdentities({ auth_identity_id: identityId, ...(provider && { provider }) },{ take: 1, select:['id'] })).length)
+    async hasActiveProvider(identityId: string, provider: string | undefined, wordpressRetired: boolean) {
+      const rows = await auth.listProviderIdentities({ auth_identity_id: identityId, ...(provider && { provider }) },
+        { take: provider ? 1 : null, select: ['provider'] })
+      return rows.some(row => row.provider !== legacy || !wordpressRetired)
     },
     async find(email: string) {
       const rows = await customers.listCustomers({ email },{ take: 2 })

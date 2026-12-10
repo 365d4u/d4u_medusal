@@ -14,8 +14,6 @@ import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import type { Row } from '../src/modules/customization/store'
 
 export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, base: string, secret: string, f: Awaited<ReturnType<typeof accountFixture>>) {
-  services.accountDependencies = f.deps
-  services.auth = f.auth
   const prefix = '/store/account'
   async function request(path: string, status: number, body?: Row, bearer?: string, method = body ? 'POST' : 'GET', headers: Row = {}) {
     const res = await fetch(base + path,{method,headers:{'content-type':'application/json','x-publishable-api-key':'pk_test',
@@ -32,13 +30,14 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
   }
   const api = (path:string,status:number,body?:Row,bearer?:string,method?:string)=>request(prefix+path,status,body,bearer,method)
   const nativeBearer = (session: Row) => {
-    const { actor_id,auth_identity_id } = decode(session.access_token) as Row
-    return sign({actor_type:'customer',actor_id,auth_identity_id,auth_provider:'customer-emailpass'},secret)
+    const provider = f.providers.find(p=>p.entity_id===session.customer.email && p.provider==='customer-emailpass')
+    assert.ok(provider)
+    return sign({actor_type:'customer',actor_id:session.customer.id,auth_identity_id:provider.auth_identity_id,auth_provider:'customer-emailpass'},secret)
   }
   async function assertNativeRoutesRevoked(...tokens: string[]) {
     for (const bearer of tokens) {
       for (const path of ['/store/customers/me','/store/customers/me/addresses','/store/customers/me/legacy-orders',
-        '/store/customers/me/wishlist','/store/orders','/store/orders/fixture']) {
+        '/store/customers/me/wishlist','/store/orders','/store/orders/fixture','/store/account/profile','/store/custom-orders']) {
         assert.deepEqual(await request(path,401,undefined,bearer),{code:'SESSION_REVOKED'})
       }
       for (const path of ['/store/orders/fixture/transfer/cancel','/auth/session']) {
@@ -172,7 +171,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     await api('/password/otp',429,{},session.access_token)
     const claims=decode(session.access_token) as Row
     const legacy=sign({actor_type:'customer',actor_id:claims.actor_id,auth_identity_id:claims.auth_identity_id},secret)
-    await api('/profile',200,undefined,legacy)
+    assert.deepEqual(await api('/profile',401,undefined,legacy),{code:'SESSION_REVOKED'})
     const done=await api('/password',200,{code:code('set_password'),new_password:'NewPass123',keep_refresh_token:session.refresh_token},session.access_token)
     await assertNativeRoutesRevoked(legacy,second.access_token)
     for (const token of [legacy,second.access_token]) {
@@ -237,14 +236,38 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.equal(Buffer.from(native.provider_metadata.password,'base64').subarray(0,6).toString(),'scrypt')
     assert.equal((await auth('password/login',200,{email:wp,password})).migrated_legacy_password,undefined)
   })
-  await t.test('mailbox takeover immediately invalidates native and account tokens on every customer route',async()=>{
+  await t.test('mailbox takeover immediately rejects late native tokens even after the new password is installed',async t=>{
     const user=await f.deps.native.ensure('takeover@account.test')
     await f.deps.native.writePassword(user.id,user.email,'OldPass123')
     const old=await accountService(f.deps).login({email:user.email,password:'OldPass123'})
     const native=nativeBearer(old)
     await auth('otp/request',200,{email:user.email})
-    await auth('otp/verify',200,{email:user.email,code:f.messages.at(-1)!.code})
+    const owner=await auth('otp/verify',200,{email:user.email,code:f.messages.at(-1)!.code})
     await assertNativeRoutesRevoked(native,old.access_token)
+    const oldClaims=decode(native) as Row
+    async function afterCutoff() {
+      const cutoff=await pg.query<Row>(`SELECT floor(extract(epoch FROM tokens_revoked_before)) AS seconds
+        FROM d4u_customer_credential_state WHERE customer_id=$1`,[user.id])
+      return Number(cutoff.rows[0].seconds)+1
+    }
+    await assertNativeRoutesRevoked(sign({...oldClaims,iat:await afterCutoff()},secret))
+    await api('/password/otp',200,{},owner.access_token)
+    await api('/password',200,{code:f.messages.at(-1)!.code,new_password:'NewOwner123'},owner.access_token)
+    const replacement=await request('/auth/customer/customer-emailpass',200,{email:user.email,password:'NewOwner123'})
+    const newClaims=decode(replacement.token) as Row
+    assert.notEqual(oldClaims.auth_identity_id,newClaims.auth_identity_id)
+    const iat=await afterCutoff()
+    await assertNativeRoutesRevoked(sign({...oldClaims,iat},secret))
+    const active=sign({...newClaims,iat},secret)
+    t.mock.method(services,'remoteQuery',async (query: Row)=>{
+      if (query.entryPoint==='orders') return {rows:[],metadata:{count:0,skip:0,take:20}}
+      assert.equal(query.__value.customer.__args.filters.id,user.id)
+      return [user]
+    })
+    assert.equal((await request('/store/customers/me',200,undefined,active)).customer.id,user.id)
+    assert.deepEqual((await request('/store/orders',200,undefined,active)).orders,[])
+    assert.equal((await api('/profile',200,undefined,active)).id,user.id)
+    assert.equal((await request('/auth/session',200,{},active)).user.actor_id,user.id)
   })
   await t.test('changing an established password revokes both bearer types on all native customer routes',async()=>{
     const user=await f.deps.native.ensure('change@account.test')
@@ -321,6 +344,18 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const limiter=accountLimiter(2,()=>1000)
     limiter([['a',1],['b',1]])
     assert.throws(()=>limiter([['c',10]]),{code:'RATE_LIMITED'})
+    assert.throws(()=>{ const prev=process.env.PAID_SMTP_HOST; delete process.env.PAID_SMTP_HOST
+      try { accountMailer() } finally { if (prev !== undefined) process.env.PAID_SMTP_HOST=prev } },{code:'EMAIL_DELIVERY_UNAVAILABLE'})
+  })
+  await t.test('legacy loopback can log in 35 different native customers without spending an IP budget',async()=>{
+    for(let i=0;i<35;i++) {
+      const user=await f.deps.native.ensure('loopback-'+i+'@account.test')
+      await f.deps.native.writePassword(user.id,user.email,'KnownPass123')
+      const result=await request('/auth/customer/customer-emailpass',200,{email:user.email,password:'KnownPass123'})
+      assert.equal((decode(result.token) as Row).actor_id,user.id)
+    }
+  })
+  await t.test('native GET and POST, account login and password change share eight attempts per canonical email',async()=>{
     await f.wordpress('limit@account.test','Known pass123')
     const limited=await auth('password/login',200,{email:'limit@account.test',password:'Known pass123'})
     for(let i=0;i<3;i++) await request('/auth/customer/customer-emailpass',401,{email:' LIMIT@Account.Test ',password:'wrong'})
@@ -332,7 +367,20 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
       assert.deepEqual(await request('/auth/customer/'+provider+'?email=%20LIMIT%40ACCOUNT.TEST%20',429),{code:'RATE_LIMITED'})
       assert.deepEqual(await request('/auth/customer/'+provider,429,{email:'LIMIT@ACCOUNT.TEST',password:'wrong'}),{code:'RATE_LIMITED'})
     }
-    assert.throws(()=>{ const prev=process.env.PAID_SMTP_HOST; delete process.env.PAID_SMTP_HOST
-      try { accountMailer() } finally { if (prev !== undefined) process.env.PAID_SMTP_HOST=prev } },{code:'EMAIL_DELIVERY_UNAVAILABLE'})
+  })
+  await t.test('direct account login and password change retain the shared IP limit across different emails',async()=>{
+    const user=await f.deps.native.ensure('ip-budget@account.test')
+    await f.deps.native.writePassword(user.id,user.email,'KnownPass123')
+    const signedIn=await accountService(f.deps).login({email:user.email,password:'KnownPass123'})
+    for(let i=0;i<30;i++) {
+      const res=await fetch(base+prefix+'/auth/password/login',{method:'POST',
+        headers:{'content-type':'application/json','x-publishable-api-key':'pk_test'},
+        body:JSON.stringify({email:'ip-attempt-'+i+'@account.test',password:'wrong'})})
+      await res.body?.cancel()
+      if(res.status===429) break
+      assert.equal(res.status,401)
+    }
+    assert.deepEqual(await auth('password/login',429,{email:user.email,password:'KnownPass123'}),{code:'RATE_LIMITED'})
+    assert.deepEqual(await api('/password',429,{current_password:'wrong',new_password:'NewPass123'},signedIn.access_token),{code:'RATE_LIMITED'})
   })
 }

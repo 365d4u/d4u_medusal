@@ -7,6 +7,8 @@ import express from 'express'
 import sessionMiddleware from 'express-session'
 import { feishuIdentity } from '../src/lib/feishu-access'
 import { authenticate } from '@medusajs/framework/http'
+import { createMedusaContainer } from '@medusajs/framework/utils'
+import { asFunction } from '@medusajs/framework/awilix'
 import { register } from '../instrumentation'
 import { sign } from 'jsonwebtoken'
 import { configManager } from '@medusajs/framework/config'
@@ -50,8 +52,13 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     async remoteQuery() { return [{ id: 'test-cart', customer: { email: 'a@example.test' } }] },
     query: { async graph() { return { data: [{ token: 'pk_test', sales_channels_link: [] }] } } } }
   const account = await accountFixture(pg,secret)
+  for (const actor of ['cus_a','cus_b','cus_other']) {
+    await account.auth.createProviderIdentities({ provider:'customer-emailpass', entity_id:actor+'@example.test', auth_identity_id:'identity-'+actor })
+  }
   services.accountDependencies = account.deps
-  const scope = { resolve(key: string) { return services[key] } }
+  services.auth = account.auth
+  const scope = createMedusaContainer()
+  for (const key of Object.keys(services)) scope.register(key,asFunction(() => services[key]))
   app.use(sessionMiddleware({ secret, resave: false, saveUninitialized: false }))
   app.use((req: any, _res, next) => {
     req.scope = scope

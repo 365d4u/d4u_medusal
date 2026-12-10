@@ -15,7 +15,7 @@ import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -25,6 +25,40 @@ deploy = runpy.run_path(str(SCRIPTS / 'deploy-test.py'))
 
 
 class TestCustomDeployment(unittest.TestCase):
+    def test_web_release_accepts_only_the_configured_origin_and_calls_medusa_on_loopback(self):
+        deploy_web = deploy['deploy_web']
+        origin = 'https://testmedusa.365d4u.com'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sftp = SimpleNamespace(file=lambda path, mode: (root/Path(path).name).open(mode), putfo=Mock())
+            with patch.dict(deploy_web.__globals__, {'run': Mock(), 'package_web': Mock(), 'print': Mock()}), \
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture'}):
+                deploy_web(SimpleNamespace(open_sftp=lambda: nullcontext(sftp)))
+            env_file = root/'.env.production.local'
+            settings = dict(line.split('=', 1) for line in env_file.read_text().splitlines())
+            for key in ('APP_ORIGIN', 'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_MEDUSA_BACKEND_URL'):
+                self.assertEqual(settings[key], origin)
+            self.assertEqual(settings['MEDUSA_BACKEND_URL'], 'http://127.0.0.1:9055')
+            probe = """
+                import assert from 'node:assert/strict'
+                import { handlePublicAuthForward } from './src/lib/bff-auth.ts'
+                const site = process.env.APP_ORIGIN
+                const path = '/store/account/auth/otp/request'
+                const calls = []
+                const fetchImpl = async url => { calls.push(url); return Response.json({ ok: true }) }
+                const post = origin => handlePublicAuthForward(new Request(site + '/account/api/auth/otp/request', {
+                    method: 'POST', headers: { origin, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: 'customer@example.test' })
+                }), path, ['email'], { fetchImpl })
+                assert.equal((await post(site)).status, 200)
+                const rejected = await post('https://other.example.test')
+                assert.equal(rejected.status, 403)
+                assert.equal((await rejected.json()).code, 'FORBIDDEN_ORIGIN')
+                assert.deepEqual(calls, ['http://127.0.0.1:9055' + path])
+            """
+            subprocess.run(['node', '--experimental-strip-types', f'--env-file={env_file}', '--input-type=module',
+                            '-e', probe], cwd=SCRIPTS.parent/'apps/web', env={'PATH': os.environ['PATH']}, check=True)
+
     def test_crm_scope_uses_builtin_map_and_preserves_client_headers(self):
         config = nginx['render_test_config']()
         self.assertIn('map $http_x_d4u_integration_key $d4u_crm_key_nonempty {\n    "" 0;\n    default 1;', config)

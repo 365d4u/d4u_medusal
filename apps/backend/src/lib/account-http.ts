@@ -26,9 +26,10 @@ function nativeLoginEmail(req: MedusaRequest) {
   return typeof email === 'string' ? email.trim().toLowerCase() : undefined
 }
 
-export function limitNativePassword(req: MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
+export function limitNativePasswordByEmail(req: MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
   try {
-    limitPassword(req,nativeLoginEmail(req))
+    // The legacy storefront calls these providers over a shared loopback connection.
+    passwordLimit(passwordEmailKeys(nativeLoginEmail(req)))
     next()
   } catch (error) {
     if (!(error instanceof AccountError)) return next(error)
@@ -87,7 +88,8 @@ export function otpIp(req: Request) {
   return ip
 }
 export function limitPassword(req: MedusaRequest,email?: string) {
-  const keys: [string,number][] = [['ip:' + (req.ip ?? 'unknown'),30]]
-  if (email && email.length <= 254) keys.push(['email:' + email.trim().toLowerCase(),8])
-  passwordLimit(keys)
+  passwordLimit([['ip:' + (req.ip ?? 'unknown'),30],...passwordEmailKeys(email)])
+}
+function passwordEmailKeys(email?: string): [string,number][] {
+  return email && email.length <= 254 ? [['email:' + email.trim().toLowerCase(),8]] : []
 }

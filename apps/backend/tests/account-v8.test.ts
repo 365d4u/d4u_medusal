@@ -18,6 +18,9 @@ import { fixture } from './customization-fixture'
 import { accountService } from '../src/modules/customer-account/account'
 import { tokenHash, type AccountClaims } from '../src/modules/customer-account/sessions'
 import type { Row } from '../src/modules/customization/store'
+import runMaintenance from '../src/jobs/customer-auth-maintenance'
+import { createMedusaContainer } from '@medusajs/framework/utils'
+import { asValue } from '@medusajs/framework/awilix'
 
 async function setup(t: TestContext) {
   const { pg,draft } = await fixture()
@@ -52,6 +55,10 @@ test('verified mailbox takes over an unverified native password and revokes prev
   await assert.rejects(service.checkAccess(decode(original.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
   await service.checkAccess(decode(owner.access_token) as AccountClaims)
   await service.passwordOtp(id,'local')
+  const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
+  await assert.rejects(service.changePassword(id,{code:f.messages.at(-1)!.code,new_password:'SafePass123'}),{code:'MFA_REQUIRED'})
+  assert.deepEqual(await state(id),takeover)
+  mfa.mock.restore()
   await service.changePassword(id,{code:f.messages.at(-1)!.code,new_password:'SafePass123'})
   const record = await state(id)
   assert.ok(record.password_verified_at && record.wp_password_retired_at)
@@ -94,18 +101,30 @@ test('a stored wp_imported source cannot vouch for a native password, even along
   await assert.rejects(service.changePassword(customer.id,{current_password:'OldNative123',new_password:'Unverified123'}),{status:403})
   await mailbox(email)
   assert.deepEqual((await f.deps.native.passwordProviders(customer.id)).map(p=>p.provider),['wordpress'])
-  assert.equal((await state(customer.id)).password_verified_source,'wp_imported')
+  const takeover = await state(customer.id)
+  assert.equal(takeover.password_verified_source,'wp_imported')
+  const claims = {actor_type:'customer',actor_id:customer.id,auth_identity_id:wp.auth_identity_id,
+    iat:Math.floor(new Date(takeover.tokens_revoked_before).getTime()/1000)+1}
+  await assert.rejects(service.checkAccess({...claims,auth_provider:'customer-emailpass'}),{code:'SESSION_REVOKED'})
+  await service.checkAccess({...claims,auth_provider:'wordpress'})
   await assert.rejects(service.checkAccess(decode(old.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
   await assert.rejects(service.login({email,password:'OldNative123'}),{status:401})
   assert.ok((await service.login({email,password:'Imported123'})).migrated_legacy_password)
 })
 
 test('mailbox verification removes a tombstoned WordPress provider left by an interrupted password update',async t=>{
-  const { f,mailbox,pg,state } = await setup(t)
+  const { f,service,mailbox,pg,state } = await setup(t)
   const email = 'retired@wp.test'
   await f.wordpress(email,'Retired123')
   const { id } = await f.deps.native.find(email)
   await pg.query("INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source,wp_password_retired_at) VALUES($1,'wp_imported',now())",[id])
+  const identity = f.providers.find(p=>p.entity_id===email)!.auth_identity_id
+  for (const auth_provider of ['wordpress',undefined]) {
+    const claims = {actor_type:'customer',actor_id:id,auth_identity_id:identity,auth_provider}
+    await assert.rejects(service.checkAccess(claims),{status:401,code:'SESSION_REVOKED'})
+    await assert.rejects(service.checkAccess({...claims,actor_id:''}),{status:401,code:'SESSION_REVOKED'})
+    await assert.rejects(service.checkAccess({...claims,actor_id:''},true),{status:401,code:'SESSION_REVOKED'})
+  }
   assert.equal((await mailbox(email)).customer.has_password,false)
   assert.deepEqual(await f.deps.native.passwordProviders(id),[])
   assert.equal((await state(id)).password_verified_source,'account_verified')
@@ -238,6 +257,35 @@ test('reset wakes a single dispatcher after commit and returns the receipt while
   }
   assert.equal((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='sent' AND payload_ciphertext IS NULL")).n,3)
   assert.equal(sends,2)
+})
+
+test('maintenance and a reset wakeup share a dispatcher while the first delivery is pending',async t=>{
+  const { f,queueReset,row } = await setup(t)
+  const email = f.users[0].email, second = 'queued@account.test'
+  f.users.push({id:'queued',email:second})
+  await queueReset(email)
+  const deliveries: string[] = []
+  let started!: () => void, release!: () => void
+  const firstDelivery = new Promise<void>(resolve => { started = resolve })
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const deps = {...f.deps,mailer:()=>async (address: string)=>{
+    deliveries.push(address)
+    if (address===email) { started(); await blocked }
+  }}
+  const scope = createMedusaContainer()
+  scope.register('accountDependencies',asValue(deps))
+  const job = runMaintenance(scope)
+  let joined!: Promise<number>
+  try {
+    await firstDelivery
+    const request = accountService(deps)
+    await request.requestOtp({email:second,purpose:'password_reset'},'local')
+    joined = request.scheduleOutboxDrain()
+    assert.equal((await row('SELECT status FROM d4u_customer_auth_mail_outbox WHERE email_normalized=$1',[second])).status,'pending')
+  } finally { release(); await job }
+  assert.equal(await joined,2) // Both callers observed the batch already delivering the first row.
+  assert.deepEqual(deliveries,[email,second])
+  assert.equal((await row("SELECT count(*) n FROM d4u_customer_auth_mail_outbox WHERE status='sent' AND attempts=1")).n,2)
 })
 
 test('both synchronous OTP purposes cancel at six seconds and release the OTP and resend cooldown',async t=>{

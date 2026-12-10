@@ -49,11 +49,14 @@ export async function accountFixture(pg: PGlite, secret: string, initialize = tr
     },
   })
   const auth = {
-    async listAuthIdentities(f: Row) { return identities.filter(i=>i.app_metadata.customer_id===f.app_metadata.customer_id)
+    async listAuthIdentities(f: Row) { return identities.filter(i=>f.id ? f.id.includes(i.id) : i.app_metadata.customer_id===f.app_metadata.customer_id)
       .map(i=>({...i,provider_identities:providers.filter(p=>p.auth_identity_id===i.id)})) },
     async createAuthIdentities(input: Row) {
       const row={id:randomUUID(),app_metadata:input.app_metadata}
       identities.push(row)
+      for (const provider of input.provider_identities ?? []) {
+        await this.createProviderIdentities({...provider,auth_identity_id:row.id})
+      }
       return row
     },
     async retrieveAuthIdentity(id: string) { return identities.find(i=>i.id===id) },
