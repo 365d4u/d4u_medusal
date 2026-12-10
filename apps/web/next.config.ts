@@ -44,6 +44,20 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  async redirects() {
+    return [
+      {
+        source: '/shipping-policy-page',
+        destination: '/shipping-policy2',
+        permanent: true,
+      },
+      {
+        source: '/paint-your-glory-with-canvas-champion-ri',
+        destination: '/paint-your-glory-with-canvas-champion-rings',
+        permanent: true,
+      },
+    ]
+  },
   async headers() {
     return [
       {

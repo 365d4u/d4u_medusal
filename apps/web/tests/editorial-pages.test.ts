@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, it } from 'node:test'
+import nextConfig from '../next.config.ts'
+import robots from '../src/app/robots.ts'
+import {
+  ABOUT_PILLARS,
+  CONTACT_CHANNELS,
+  CRAFTSMANSHIP_SETTING_SHOWCASE,
+  CUSTOM_PROCESS_STEPS,
+  PROCESS_PAYMENT_PLANS,
+  TRADE_IN_STEPS,
+} from '../src/content/pages/brand.ts'
+import { BLOG_ARTICLES, getBlogArticleBySlug } from '../src/content/pages/blog.ts'
+import {
+  EDITORIAL_CANONICAL_ROUTES,
+  EDITORIAL_LEGACY_REDIRECTS,
+  VERIFIED_EDITORIAL_MEDIA,
+} from '../src/content/pages/editorial-routes.ts'
+import {
+  buildFaqJsonLd,
+  FAQ_ITEMS,
+  FAQ_OVERVIEW_PARAGRAPHS,
+} from '../src/content/pages/faqs.ts'
+import {
+  PRIVACY_COOKIES,
+  SMS_CONSENT_DISCLOSURES,
+  TERMS_SECTIONS,
+} from '../src/content/pages/legal.ts'
+import {
+  NON_US_SHIPPING_RATES,
+  SHIPPING_CUSTOMS_BULLETS,
+  US_SHIPPING_RATES,
+} from '../src/content/pages/shipping.ts'
+import {
+  buildEditorialMetadata,
+  serializeJsonLd,
+  SITE_ORIGIN,
+} from '../src/lib/editorial-metadata.ts'
+import {
+  ALLOWED_MEDIA_HOSTS,
+  toSafeImageUrl,
+  toSafeVideoUrl,
+} from '../src/lib/media-url.ts'
+
+const APP_DIR = path.resolve(import.meta.dirname, '../src/app')
+const COMPONENTS_EDITORIAL_DIR = path.resolve(
+  import.meta.dirname,
+  '../src/components/editorial'
+)
+const SITE_FOOTER_PATH = path.resolve(
+  import.meta.dirname,
+  '../src/components/layout/SiteFooter.tsx'
+)
+
+function collectStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') {
+    out.push(value)
+    return out
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out)
+    return out
+  }
+  if (value && typeof value === 'object') {
+    for (const entry of Object.values(value)) collectStrings(entry, out)
+  }
+  return out
+}
+
+describe('Step 2B-2a canonical footer routes, redirects, and static rendering', () => {
+  it('implements a concrete Next.js page.tsx for every canonical editorial route', () => {
+    assert.ok(EDITORIAL_CANONICAL_ROUTES.length >= 17)
+
+    for (const route of EDITORIAL_CANONICAL_ROUTES) {
+      const relativeSegment = route.path.replace(/^\/+/, '')
+      const pageFile = path.join(APP_DIR, relativeSegment, 'page.tsx')
+      assert.equal(
+        fs.existsSync(pageFile),
+        true,
+        `Missing static page.tsx for route ${route.path} at ${pageFile}`
+      )
+
+      const source = fs.readFileSync(pageFile, 'utf8')
+      assert.equal(
+        /dynamic\s*=\s*['"]force-dynamic['"]/.test(source),
+        false,
+        `Static route ${route.path} must not force-dynamic`
+      )
+      assert.equal(
+        source.includes('/account/api/auth/session'),
+        false,
+        `Static route ${route.path} must never probe /account/api/auth/session`
+      )
+      assert.equal(
+        source.includes('buildEditorialMetadata'),
+        true,
+        `Static route ${route.path} must declare canonical metadata via buildEditorialMetadata`
+      )
+    }
+  })
+
+  it('aligns every implemented Service & Information footer link in SiteFooter.tsx', () => {
+    const footerSource = fs.readFileSync(SITE_FOOTER_PATH, 'utf8')
+    const expectedFooterRoutes = [
+      '/refund_returns',
+      '/contact',
+      '/faqs',
+      '/shipping-policy2',
+      '/custom-jewelry-process',
+      '/about',
+      '/terms-conditions',
+      '/intellectual-property-rights',
+      '/privacy-policy',
+      '/trade-in-program-for-returning-customers',
+      '/blog',
+    ]
+
+    const canonicalSet = new Set(EDITORIAL_CANONICAL_ROUTES.map((r) => r.path))
+    for (const href of expectedFooterRoutes) {
+      assert.equal(
+        footerSource.includes(`href: '${href}'`),
+        true,
+        `SiteFooter.tsx must link to canonical route ${href}`
+      )
+      assert.equal(
+        canonicalSet.has(href as `/${string}`),
+        true,
+        `Canonical registry must include footer route ${href}`
+      )
+    }
+  })
+
+  it('configures permanent (308) legacy redirects in next.config.ts', async () => {
+    assert.equal(typeof nextConfig.redirects, 'function')
+    const configured = await nextConfig.redirects!()
+
+    for (const expected of EDITORIAL_LEGACY_REDIRECTS) {
+      const match = configured.find(
+        (rule) =>
+          rule.source === expected.source &&
+          rule.destination === expected.destination &&
+          rule.permanent === true
+      )
+      assert.ok(
+        match,
+        `Expected permanent redirect ${expected.source} -> ${expected.destination}`
+      )
+    }
+  })
+
+  it('builds canonical metadata with 365d4u.com alternates and OpenGraph fields', () => {
+    const meta = buildEditorialMetadata({
+      path: '/shipping-policy2',
+      title: 'Shipping Policy',
+      description: 'Shipping rates and transit times.',
+    })
+    assert.equal(meta.title, 'Shipping Policy')
+    assert.equal(meta.alternates?.canonical, `${SITE_ORIGIN}/shipping-policy2`)
+    assert.equal(meta.openGraph?.url, `${SITE_ORIGIN}/shipping-policy2`)
+  })
+})
+
+describe('Step 2B-2a blog catalog and article completeness', () => {
+  it('registers all four canonical SEO blog articles with unique slugs and valid media', () => {
+    const expectedSlugs = [
+      'thats-wrong-moissanites-on-pendant-with-hollow-back-shine-better',
+      'paint-your-glory-with-canvas-champion-rings',
+      'how-to-make-dental-impressions',
+      'a-better-solution-for-a-more-comfortable-and-secure-grillz-fit',
+    ]
+
+    assert.equal(BLOG_ARTICLES.length, expectedSlugs.length)
+    for (const slug of expectedSlugs) {
+      const article = getBlogArticleBySlug(slug)
+      assert.ok(article, `Missing blog article for slug ${slug}`)
+      assert.equal(article.path, `/${slug}`)
+      assert.ok(article.title.length > 10)
+      assert.ok(article.excerpt.length > 20)
+      assert.ok(article.blocks.length >= 4)
+      assert.ok(
+        toSafeImageUrl(article.coverImage),
+        `Invalid cover image for blog article ${slug}: ${article.coverImage}`
+      )
+    }
+  })
+})
+
+describe('Step 2B-2a strict R2 media allowlist and zero raw HTML injection', () => {
+  it('ensures every editorial and blog media asset uses an allowlisted HTTPS R2 host', () => {
+    const imageUrls: string[] = []
+    const videoUrls: string[] = []
+
+    for (const [key, url] of Object.entries(VERIFIED_EDITORIAL_MEDIA)) {
+      if (url.endsWith('.mp4')) {
+        videoUrls.push(url)
+      } else {
+        imageUrls.push(url)
+      }
+      const parsed = new URL(url)
+      assert.equal(parsed.protocol, 'https:', `Media ${key} must use HTTPS`)
+      assert.equal(
+        ALLOWED_MEDIA_HOSTS.has(parsed.hostname.toLowerCase()),
+        true,
+        `Media ${key} host ${parsed.hostname} must be in ALLOWED_MEDIA_HOSTS`
+      )
+    }
+
+    for (const item of CRAFTSMANSHIP_SETTING_SHOWCASE) {
+      imageUrls.push(item.src)
+    }
+
+    for (const article of BLOG_ARTICLES) {
+      imageUrls.push(article.coverImage)
+      for (const block of article.blocks) {
+        if (block.type === 'image') imageUrls.push(block.src)
+        if (block.type === 'video') videoUrls.push(block.src)
+      }
+    }
+
+    assert.ok(imageUrls.length >= 10)
+    assert.ok(videoUrls.length >= 3)
+
+    for (const img of imageUrls) {
+      assert.equal(toSafeImageUrl(img), img, `Image URL rejected by allowlist: ${img}`)
+    }
+    for (const vid of videoUrls) {
+      assert.equal(toSafeVideoUrl(vid), vid, `Video URL rejected by allowlist: ${vid}`)
+    }
+
+    // Legacy untrusted third-party URLs must never pass allowlist
+    assert.equal(toSafeImageUrl('https://www.9-bill.com/index/legal'), null)
+    assert.equal(toSafeImageUrl('https://www.9-bill.com/index/img'), null)
+    assert.equal(
+      toSafeImageUrl('https://b5s1ydl53m.feishu.cn/space/api/box/stream/download/asynccode/?code=abc'),
+      null
+    )
+  })
+
+  it('contains zero raw HTML tags, inline scripts, or event handlers in content modules', () => {
+    const allStrings = collectStrings([
+      ABOUT_PILLARS,
+      CONTACT_CHANNELS,
+      CUSTOM_PROCESS_STEPS,
+      PROCESS_PAYMENT_PLANS,
+      TRADE_IN_STEPS,
+      BLOG_ARTICLES,
+      FAQ_ITEMS,
+      FAQ_OVERVIEW_PARAGRAPHS,
+      PRIVACY_COOKIES,
+      SMS_CONSENT_DISCLOSURES,
+      TERMS_SECTIONS,
+      US_SHIPPING_RATES,
+      NON_US_SHIPPING_RATES,
+      SHIPPING_CUSTOMS_BULLETS,
+    ])
+
+    assert.ok(allStrings.length > 100)
+    const dangerousPattern =
+      /<\/?(script|iframe|object|embed|img|style|div|span|a)\b|javascript:|on(click|error|load)\s*=|9-bill\.com|feishu\.cn/i
+
+    for (const text of allStrings) {
+      assert.equal(
+        dangerousPattern.test(text),
+        false,
+        `Detected disallowed raw HTML / untrusted URL in editorial content: ${text.slice(0, 120)}`
+      )
+    }
+  })
+
+  it('never uses dangerouslySetInnerHTML on editorial templates except JSON-LD on /faqs', () => {
+    const editorialComponentFiles = fs
+      .readdirSync(COMPONENTS_EDITORIAL_DIR)
+      .filter((name) => name.endsWith('.tsx'))
+      .map((name) => path.join(COMPONENTS_EDITORIAL_DIR, name))
+
+    for (const file of editorialComponentFiles) {
+      const source = fs.readFileSync(file, 'utf8')
+      assert.equal(
+        source.includes('dangerouslySetInnerHTML'),
+        false,
+        `Editorial component ${path.basename(file)} must not use dangerouslySetInnerHTML`
+      )
+    }
+
+    for (const route of EDITORIAL_CANONICAL_ROUTES) {
+      const pageFile = path.join(APP_DIR, route.path.replace(/^\/+/, ''), 'page.tsx')
+      const source = fs.readFileSync(pageFile, 'utf8')
+      if (route.path === '/faqs') {
+        assert.equal(source.includes('application/ld+json'), true)
+        assert.equal(source.includes('serializeJsonLd'), true)
+      } else {
+        assert.equal(
+          source.includes('dangerouslySetInnerHTML'),
+          false,
+          `Route ${route.path} must not use dangerouslySetInnerHTML`
+        )
+      }
+    }
+  })
+})
+
+describe('Step 2B-2a FAQPage JSON-LD XSS escaping and robots.ts rules', () => {
+  it('generates valid FAQPage JSON-LD and escapes HTML/script breakouts cleanly', () => {
+    const faqLd = buildFaqJsonLd()
+    assert.equal(faqLd['@context'], 'https://schema.org')
+    assert.equal(faqLd['@type'], 'FAQPage')
+    assert.equal(faqLd.mainEntity.length, FAQ_ITEMS.length)
+
+    const serialized = serializeJsonLd(faqLd)
+    assert.equal(serialized.includes('<'), false)
+    assert.doesNotThrow(() => JSON.parse(serialized))
+
+    const xssPayload = {
+      name: '</script><script>alert("xss")</script> & \u2028\u2029',
+    }
+    const escaped = serializeJsonLd(xssPayload)
+    assert.equal(escaped.includes('<'), false)
+    assert.equal(escaped.includes('>'), false)
+    assert.equal(escaped.includes('&'), false)
+    assert.equal(escaped.includes('\\u003c/script\\u003e'), true)
+    assert.equal(JSON.parse(escaped).name, xssPayload.name)
+  })
+
+  it('configures robots.ts to allow public pages and disallow private/API routes', () => {
+    const config = robots()
+    const rules = Array.isArray(config.rules) ? config.rules : [config.rules]
+    assert.ok(rules.length >= 1)
+    const primary = rules[0]
+    assert.equal(primary.userAgent, '*')
+    assert.equal(primary.allow, '/')
+
+    const disallowed = Array.isArray(primary.disallow)
+      ? primary.disallow
+      : primary.disallow
+        ? [primary.disallow]
+        : []
+
+    for (const privatePath of [
+      '/pay',
+      '/account',
+      '/cart',
+      '/checkout',
+      '/shop/api',
+      '/account/api',
+    ]) {
+      assert.equal(
+        disallowed.includes(privatePath),
+        true,
+        `robots.ts must disallow ${privatePath}`
+      )
+    }
+  })
+})
