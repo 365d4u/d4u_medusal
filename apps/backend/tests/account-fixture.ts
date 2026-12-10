@@ -11,8 +11,8 @@ import type { AccountDependencies } from '../src/modules/customer-account/accoun
 import { accountSchemaV8 } from '../src/modules/customer-account/schema-v8'
 import { accountSchemaV7 } from '../src/modules/customer-account/schema-v7'
 
-export async function accountFixture(pg: PGlite, secret: string) {
-  for (const sql of [...accountSchemaV7,...accountSchemaV8]) await pg.query(sql)
+export async function accountFixture(pg: PGlite, secret: string, initialize = true) {
+  if (initialize) for (const sql of [...accountSchemaV7,...accountSchemaV8]) await pg.query(sql)
   const users: Row[] = [{id:'cus_account',email:'pre@account.test',metadata:{private:1},has_account:false}]
   const identities: Row[] = []
   const providers: Row[] = []

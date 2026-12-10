@@ -152,13 +152,14 @@ server {
 
 def render_test_config(port=None):
     port = deploy.web_port(port)
-    routes = ('^~ /_next/', '= /pay', '^~ /pay/', '^~ /account')
+    routes = ('^~ /_next/', '= /pay', '^~ /pay/', '^~ /account', '^~ /account/api/')
     blocks = []
     for route in routes:
         # A card URL contains a bearer token.
         access = '        access_log off;\n        error_log /dev/null crit;\n' if route == '^~ /pay/' else ''
+        body_limit = '        client_max_body_size 64k;\n' if route == '^~ /account/api/' else ''
         blocks.append(f'''    location {route} {{
-{access}        proxy_pass http://127.0.0.1:{port};
+{access}{body_limit}        proxy_pass http://127.0.0.1:{port};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Host $host;

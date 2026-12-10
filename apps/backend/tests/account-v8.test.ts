@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import { Socket } from 'node:net'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PGlite } from '@electric-sql/pglite'
+import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
+import nodemailer, { type SMTPTransportOptions } from 'nodemailer'
+import { accountMailer } from '../src/adapters/account-email'
+import { issueOtp } from '../src/modules/customer-account/otp'
 import { decode } from 'jsonwebtoken'
 import { importHistoricalPassword } from '../src/scripts/import-history'
 import { accountFixture } from './account-fixture'
@@ -20,19 +30,24 @@ async function setup(t: TestContext) {
   }
   const row = async (sql: string,params: unknown[] = []) => (await pg.query<Row>(sql,params)).rows[0]
   const state = (id: string) => row('SELECT * FROM d4u_customer_credential_state WHERE customer_id=$1',[id])
-  return { pg,f,service,mailbox,state,draft,row }
+  const queueReset = (email: string) => pg.transaction(tx=>issueOtp(tx,f.deps.secret,email,'password_reset','local'))
+  return { pg,f,service,mailbox,state,draft,row,queueReset }
 }
 
 test('verified mailbox takes over an unverified native password and revokes previous account and native access',async t=>{
   const { f,service,mailbox,state } = await setup(t)
   const { email,id } = f.users[0]
+  f.users[0].metadata = { source: 'wordpress', legacy_id: '99' }
   await f.deps.native.writePassword(id,email,'OldPass123')
   const original = await service.login({email,password:'OldPass123'})
   await assert.rejects(service.changePassword(id,{current_password:'OldPass123',new_password:'OtherPass123'}),{code:'PASSWORD_EMAIL_VERIFICATION_REQUIRED'})
   const owner = await mailbox(email)
   assert.equal(owner.customer.has_password,false)
-  assert.equal((await state(id)).password_verified_source,'account_verified')
-  await assert.rejects(service.login({email,password:'OldPass123'}),{code:'INVALID_CREDENTIALS'})
+  const takeover = await state(id)
+  assert.equal(takeover.password_verified_source,'account_verified')
+  assert.ok(takeover.tokens_revoked_before && takeover.session_version === 2)
+  assert.equal((await f.deps.native.passwordProviders(id)).length,0)
+  await assert.rejects(service.login({email,password:'OldPass123'}),{status:401,code:'INVALID_CREDENTIALS'})
   await assert.rejects(service.refresh({refresh_token:original.refresh_token}),{code:'SESSION_REVOKED'})
   await assert.rejects(service.checkAccess(decode(original.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
   await service.checkAccess(decode(owner.access_token) as AccountClaims)
@@ -61,24 +76,73 @@ test('verified mailbox preserves imported credentials and leaves a passwordless 
   assert.equal(f.providers.some(p=>p.provider==='wordpress' && p.entity_id==='import@wp.test'),false)
   await assert.rejects(service.login({email:'import@wp.test',password:'OldPass123'}),{code:'INVALID_CREDENTIALS'})
   await service.login({email:'import@wp.test',password:'NativePass123'})
-  await f.deps.native.removeNativePassword(wp.customer.id)
+  await f.deps.native.removePasswordProviders((await f.deps.native.passwordProviders(wp.customer.id)).map(p=>p.id))
   await restore()
   assert.equal(f.providers.some(p=>p.entity_id==='import@wp.test'),false)
-  const marked = {id:'marked',email:'historical@wp.test',metadata:{source:'wordpress',legacy_id:82}}
-  f.users.push(marked)
-  await f.deps.native.writePassword(marked.id,marked.email,'Already123')
-  assert.equal((await mailbox(marked.email)).customer.has_password,true)
-  assert.equal((await state(marked.id)).password_verified_source,'wp_imported')
 })
 
-test('MFA blocks a verified reset before consuming the challenge, updating credentials or revoking any session',async t=>{
-  const { f,service,row,state } = await setup(t)
+test('a stored wp_imported source cannot vouch for a native password, even alongside a genuine import',async t=>{
+  const { f,service,mailbox,pg,state } = await setup(t)
+  const email = 'mixed@wp.test'
+  await f.wordpress(email,'Imported123')
+  const customer = await f.deps.native.find(email)
+  const [wp] = await f.deps.native.passwordProviders(customer.id)
+  await pg.query("INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source) VALUES($1,'wp_imported')",[customer.id])
+  await f.auth.createProviderIdentities({entity_id:email,provider:'customer-emailpass',auth_identity_id:wp.auth_identity_id})
+  await f.auth.updateProvider('customer-emailpass',{entity_id:email,password:'OldNative123'})
+  const old = await service.login({email,password:'OldNative123'})
+  await assert.rejects(service.changePassword(customer.id,{current_password:'OldNative123',new_password:'Unverified123'}),{status:403})
+  await mailbox(email)
+  assert.deepEqual((await f.deps.native.passwordProviders(customer.id)).map(p=>p.provider),['wordpress'])
+  assert.equal((await state(customer.id)).password_verified_source,'wp_imported')
+  await assert.rejects(service.checkAccess(decode(old.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
+  await assert.rejects(service.login({email,password:'OldNative123'}),{status:401})
+  assert.ok((await service.login({email,password:'Imported123'})).migrated_legacy_password)
+})
+
+test('mailbox verification removes a tombstoned WordPress provider left by an interrupted password update',async t=>{
+  const { f,mailbox,pg,state } = await setup(t)
+  const email = 'retired@wp.test'
+  await f.wordpress(email,'Retired123')
+  const { id } = await f.deps.native.find(email)
+  await pg.query("INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source,wp_password_retired_at) VALUES($1,'wp_imported',now())",[id])
+  assert.equal((await mailbox(email)).customer.has_password,false)
+  assert.deepEqual(await f.deps.native.passwordProviders(id),[])
+  assert.equal((await state(id)).password_verified_source,'account_verified')
+})
+
+test('MFA preserves the OTP, native password, sessions and Google binding on mailbox login or first linking',async t=>{
+  const { f,service,state,row } = await setup(t)
   const { id,email } = f.users[0]
   await f.deps.native.writePassword(id,email,'Original123')
   const original = await service.login({email,password:'Original123'})
-  await service.requestOtp({email,purpose:'password_reset'},'local')
-  await service.drainAuthMailOutbox()
+  await service.requestOtp({email},'local')
   const code = f.messages.at(-1)!.code
+  const before = await state(id)
+  const providers = structuredClone(f.providers)
+  const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
+  const thirdParty = accountService({...f.deps,google:async()=>({subject:'other',email,email_authoritative:false,hosted_domain:null})})
+  for (const attempt of [() => service.verifyOtp({email,code}), () => service.google({id_token:'first'}),
+    () => thirdParty.google({id_token:'third',code})]) {
+    await assert.rejects(attempt(),{status:403,code:'MFA_REQUIRED'})
+    assert.deepEqual(await row('SELECT consumed_at,attempt_count FROM d4u_customer_auth_otp'),{consumed_at:null,attempt_count:0})
+    assert.equal(await row('SELECT id FROM d4u_customer_auth_identity'),undefined)
+    assert.deepEqual(await state(id),before)
+    assert.deepEqual(f.providers,providers)
+    await service.checkAccess(decode(original.access_token) as AccountClaims)
+  }
+  mfa.mock.restore()
+  await service.refresh({refresh_token:original.refresh_token})
+  await service.login({email,password:'Original123'})
+  await service.verifyOtp({email,code})
+})
+
+test('MFA blocks a verified reset before consuming the challenge, updating credentials or revoking any session',async t=>{
+  const { f,service,row,state,queueReset } = await setup(t)
+  const { id,email } = f.users[0]
+  await f.deps.native.writePassword(id,email,'Original123')
+  const original = await service.login({email,password:'Original123'})
+  const { code } = await queueReset(email)
   const before = await state(id)
   const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
   await assert.rejects(service.reset({email,code,new_password:'Updated123'}),{code:'MFA_REQUIRED'})
@@ -92,7 +156,7 @@ test('MFA blocks a verified reset before consuming the challenge, updating crede
 })
 
 test('durable outbox delivers outside checked-out connections, fences retries and erases terminal ciphertext',async t=>{
-  const { f,pg,row } = await setup(t)
+  const { f,pg,row,queueReset } = await setup(t)
   const { id,email } = f.users[0]
   let held = 0, count = 0, fail = false
   const db = { run: async <T>(fn: Parameters<typeof f.deps.db.run<T>>[0]) => {
@@ -116,8 +180,8 @@ test('durable outbox delivers outside checked-out connections, fences retries an
   assert.equal(failed.last_error_code,'DELIVERY_UNAVAILABLE')
   fail=false
   await first.requestOtp({email:'retry@local.test'},'local')
-  const receipt = await first.requestOtp({email,purpose:'password_reset'},'local')
-  assert.deepEqual(await first.requestOtp({email:'unknown@local.test',purpose:'password_reset'},'local'),receipt)
+  // Persist without a wakeup, as when a process exits immediately after commit.
+  await queueReset(email)
   const pending = await row("SELECT * FROM d4u_customer_auth_mail_outbox WHERE email_normalized=$1 AND status='pending'",[email])
   assert.match(pending.payload_ciphertext,/^[\w-]+$/)
   const restarted = accountService(deps)
@@ -133,7 +197,7 @@ test('durable outbox delivers outside checked-out connections, fences retries an
   assert.ok(sent.status==='sent' && sent.attempts===2 && sent.payload_ciphertext===null)
   assert.equal(count,6)
   await pg.query("UPDATE d4u_customer_auth_otp SET created_at=now()-interval '2 minutes' WHERE purpose='password_reset'")
-  await first.requestOtp({email,purpose:'password_reset'},'local')
+  await queueReset(email)
   fail=true
   for (let i=0;i<3;i++) {
     // Include the restart interval after a worker claimed the row and exited before sending.
@@ -143,10 +207,106 @@ test('durable outbox delivers outside checked-out connections, fences retries an
   }
   const exhausted=await row("SELECT * FROM d4u_customer_auth_mail_outbox WHERE purpose='password_reset' AND status='failed'")
   assert.ok(exhausted.attempts===3 && exhausted.payload_ciphertext===null && exhausted.last_error_code==='DELIVERY_UNAVAILABLE')
-  await first.requestOtp({email:'expired@local.test',purpose:'password_reset'},'local')
+  await queueReset('expired@local.test')
   await pg.query("UPDATE d4u_customer_auth_mail_outbox SET expires_at=now() WHERE status='pending'")
   await restarted.drainAuthMailOutbox()
   assert.equal((await row("SELECT payload_ciphertext FROM d4u_customer_auth_mail_outbox WHERE status='expired'")).payload_ciphertext,null)
+})
+
+test('reset wakes a single dispatcher after commit and returns the receipt while SMTP is pending',async t=>{
+  const { f,row } = await setup(t)
+  let sends = 0
+  let start!: () => void, release!: () => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const service = accountService({...f.deps,mailer:()=>async()=>{ sends++; start(); await blocked }})
+  const {email} = f.users[0]
+  const second = 'second@local.test'
+  f.users.push({id:'second',email:second})
+  const receipt = await service.requestOtp({email,purpose:'password_reset'},'local')
+  try {
+    await Promise.race([started, wait(950).then(()=>{ throw new Error('Missing immediate reset dispatch') })])
+    await service.requestOtp({email:second,purpose:'password_reset'},'local')
+    const unknown = await service.requestOtp({email:'unknown@local.test',purpose:'password_reset'},'local')
+    assert.deepEqual(receipt,unknown)
+    assert.equal((await row("SELECT status FROM d4u_customer_auth_mail_outbox WHERE email_normalized=$1",[email])).status,'sending')
+    assert.equal((await row("SELECT status FROM d4u_customer_auth_mail_outbox WHERE email_normalized=$1",[second])).status,'pending')
+  } finally { release() }
+  for (let i=0;i<100;i++) {
+    if ((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='sent'")).n === 3) break
+    await wait(10)
+  }
+  assert.equal((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='sent' AND payload_ciphertext IS NULL")).n,3)
+  assert.equal(sends,2)
+})
+
+test('both synchronous OTP purposes cancel at six seconds and release the OTP and resend cooldown',async t=>{
+  const { f,row,service } = await setup(t)
+  const signals: AbortSignal[] = []
+  const timeouts: number[] = []
+  const slow = accountService({...f.deps,mailer:()=>async(_email,_purpose,_code,signal,deadline)=>{
+    signals.push(signal)
+    timeouts.push(deadline - Date.now())
+    await new Promise<void>(()=>{})
+  }})
+  const { id,email } = f.users[0]
+  await Promise.all([slow.requestOtp({email},'local'),slow.passwordOtp(id,'local')].map(request =>
+    assert.rejects(request,{status:503,code:'EMAIL_DELIVERY_UNAVAILABLE'})))
+  assert.equal(signals.length,2)
+  assert.ok(signals.every(signal=>signal.aborted) && timeouts.every(ms=>ms>5000 && ms<=6000))
+  assert.equal((await row("SELECT count(*) n FROM d4u_customer_auth_otp WHERE consumed_at IS NOT NULL AND deleted_at IS NOT NULL")).n,2)
+  assert.equal((await row("SELECT count(*) n FROM d4u_customer_auth_mail_outbox WHERE status='failed' AND payload_ciphertext IS NULL")).n,2)
+  await service.requestOtp({email},'local')
+  await service.passwordOtp(id,'local')
+})
+
+test('Nodemailer receives the delivery signal and closes an in-flight SMTP connection on abort',async t=>{
+  const socket = new Socket()
+  const original = nodemailer.createTransport
+  let options: SMTPTransportOptions | undefined
+  let messageSignal: AbortSignal | undefined
+  let connected!: () => void
+  const ready = new Promise<void>(resolve => { connected = resolve })
+  t.mock.method(nodemailer,'createTransport',(opts: SMTPTransportOptions)=>{
+    options = opts
+    const transport = original({...opts,secure:false,getSocket(_opts,callback) {
+      callback(null,{connection:socket})
+      setImmediate(connected)
+    }})
+    transport.use('compile',(mail,next)=>{ messageSignal = mail.data.signal; next() })
+    return transport
+  })
+  const env = {PAID_SMTP_HOST:'localhost',PAID_SMTP_USER:'test',PAID_SMTP_PASSWORD:'test',PAID_SMTP_FROM:'test@local.test'}
+  for (const [key,value] of Object.entries(env)) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(()=>{ if (previous === undefined) delete process.env[key]; else process.env[key]=previous })
+  }
+  const controller = new AbortController()
+  const sending = accountMailer()('mail@local.test','login','123456',controller.signal,Date.now()+1500)
+  await ready
+  assert.equal(socket.destroyed,false)
+  controller.abort()
+  await assert.rejects(sending,{code:'EMAIL_DELIVERY_UNAVAILABLE'})
+  assert.equal(messageSignal,controller.signal)
+  assert.ok(socket.destroyed)
+  for (const timeout of [options?.connectionTimeout,options?.greetingTimeout,options?.socketTimeout]) assert.ok(timeout && timeout<=1500)
+})
+
+test('a separate Node process recovers the committed same-device response nine seconds into grace',async t=>{
+  const directory = await mkdtemp(join(tmpdir(),'account-rotation-'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  const pg = new PGlite(directory)
+  let retry: string
+  try {
+    await initializeCustomizationSchema(pg)
+    const { deps } = await accountFixture(pg,'local-only')
+    const service = accountService(deps)
+    const original = await service.google({id_token:'first',device_id:'phone'})
+    const input = {refresh_token:original.refresh_token,device_id:'phone'}
+    retry = JSON.stringify({directory,input,expected:await service.refresh(input)})
+  } finally { await pg.close() }
+  execFileSync(process.execPath,['--require','ts-node/register',require.resolve('./account-refresh-retry')],{input:retry,timeout:30_000})
 })
 
 test('bound family receipts replay across instances only inside grace and logout erases them',async t=>{
@@ -161,7 +321,7 @@ test('bound family receipts replay across instances only inside grace and logout
     const stored = await row(`SELECT *,extract(epoch FROM rotation_grace_until-rotated_at) AS grace
       FROM d4u_customer_refresh_session WHERE token_hash=$1`,[tokenHash(s.refresh_token)])
     assert.ok(stored.rotation_receipt_ciphertext && stored.device_id_hash!=='phone')
-    assert.equal(Number(stored.grace),5)
+    assert.equal(Number(stored.grace),15)
     if (variant==='expired') await pg.query("UPDATE d4u_customer_refresh_session SET rotation_grace_until=now()-interval '1 second' WHERE id=$1",[stored.id])
     if (variant==='logout') await another.logout({refresh_token:rotated.refresh_token})
     await assert.rejects(another.refresh({refresh_token:s.refresh_token,device_id:variant==='unbound'?undefined:variant==='other-device'?'other':'phone'}),{code:'SESSION_REVOKED'})
@@ -169,18 +329,25 @@ test('bound family receipts replay across instances only inside grace and logout
     const cleared = await row('SELECT * FROM d4u_customer_refresh_session WHERE id=$1',[stored.id])
     assert.ok(cleared.revoked_at && cleared.rotation_receipt_ciphertext===null && cleared.rotation_grace_until===null)
   }
-
+  const unbound = await service.google({id_token:'first'})
+  const input = {refresh_token:unbound.refresh_token,device_id:'phone'}
+  const successor = await another.refresh(input)
+  const parent = await row('SELECT rotation_receipt_ciphertext,rotation_grace_until FROM d4u_customer_refresh_session WHERE token_hash=$1',[tokenHash(input.refresh_token)])
+  assert.deepEqual(parent,{rotation_receipt_ciphertext:null,rotation_grace_until:null})
+  await assert.rejects(service.refresh(input),{code:'SESSION_REVOKED'})
+  await assert.rejects(another.refresh({refresh_token:successor.refresh_token,device_id:'phone'}),{code:'SESSION_REVOKED'})
 })
 
 test('persisted deadlines erase secrets without another request or loss of the active successor',async t=>{
-  const { f,service,row,pg } = await setup(t)
+  const { f,service,row,pg,queueReset } = await setup(t)
   const session=await service.google({id_token:'first',device_id:'phone'})
   const rotated=await service.refresh({refresh_token:session.refresh_token,device_id:'phone'})
   const {email}=f.users[0]
-  await service.requestOtp({email,purpose:'password_reset'},'local')
+  await queueReset(email)
+  await pg.query("UPDATE d4u_customer_refresh_session SET rotation_grace_until=now()+interval '0.1 seconds' WHERE rotated_at IS NOT NULL")
   await pg.query("UPDATE d4u_customer_auth_mail_outbox SET expires_at=now()+interval '0.1 seconds' WHERE status='pending'")
   accountService({...f.deps}).resumeExpiryTimers()
-  await wait(5200)
+  await wait(350)
   const old=await row('SELECT * FROM d4u_customer_refresh_session WHERE token_hash=$1',[tokenHash(session.refresh_token)])
   assert.ok(old.rotated_at && old.rotation_receipt_ciphertext===null && old.rotation_grace_until===null)
   const mail=await row("SELECT status,payload_ciphertext FROM d4u_customer_auth_mail_outbox WHERE purpose='password_reset'")

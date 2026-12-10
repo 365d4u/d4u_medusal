@@ -101,10 +101,7 @@ export function medusaAccount(scope: MedusaContainer) {
   }
   return {
     jwt, hasPassword, verifyPassword, writePassword, assertNoMfa, passwordProviders,
-    async removeNativePassword(id: string) {
-      const ids = (await passwordProviders(id)).filter(p => p.provider === native).map(p => p.id)
-      if (ids.length) await auth.deleteProviderIdentities(ids)
-    },
+    removePasswordProviders: (providerIds: string[]) => auth.deleteProviderIdentities(providerIds),
     async identityCustomer(identityId: string) {
       const identity = await auth.retrieveAuthIdentity(identityId,{ select:['app_metadata'] })
       const id = identity?.app_metadata?.customer_id

@@ -4,7 +4,8 @@ import type { Connection } from '../customization/store'
 import { seal } from './cipher'
 import { AccountError } from './errors'
 
-export type OtpSender = (email: string, purpose: AccountOtpPurpose, code: string, signal?: AbortSignal) => Promise<void>
+export const synchronousMailTimeout = 6_000
+export type OtpSender = (email: string, purpose: AccountOtpPurpose, code: string, signal: AbortSignal, deadline: number) => Promise<void>
 export const otpReceipt = (purpose: AccountOtpPurpose) => ({ ok: true, purpose, cooldown_seconds: 60, expires_in_seconds: 600 })
 const mac = (secret: string, value: string) => createHmac('sha256', secret).update(value).digest()
 

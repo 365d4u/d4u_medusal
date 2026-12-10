@@ -7,22 +7,22 @@ export async function credentialState(db: Connection, id: string) {
   return (await db.query('SELECT * FROM d4u_customer_credential_state WHERE customer_id=$1',[id])).rows[0]
 }
 
-export function importedWordpress(metadata: Record<string,unknown> | null | undefined, providers: {provider: string}[]) {
-  return providers.some(p => p.provider === 'wordpress') || (metadata?.source === 'wordpress' && metadata.legacy_id != null)
-}
-
 // The customer lock spans the revocation ledger and native provider commits.
 export async function verifyMailbox(work: AccountWork, native: ReturnType<typeof medusaAccount>, id: string) {
   const state = await credentialState(work,id)
-  if (state && state.password_verified_source !== 'none') return
   const providers = await native.passwordProviders(id)
-  const { metadata } = await native.get(id)
-  if (importedWordpress(metadata,providers)) {
+  const verified = state?.password_verified_source === 'account_verified'
+  const untrusted = providers.filter(p => p.provider === 'customer-emailpass' && !verified)
+  const wordpress = providers.filter(p => p.provider === 'wordpress')
+  const retired = state?.wp_password_retired_at ? untrusted.concat(wordpress) : untrusted
+  if (untrusted.length) await work.transaction(tx => revokeCustomer(tx,id,'mailbox_takeover'))
+  if (retired.length) await native.removePasswordProviders(retired.map(p => p.id))
+  if (verified) return
+  if (wordpress.length && !state?.wp_password_retired_at) {
+    if (state?.password_verified_source === 'wp_imported') return
     await work.query(`INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source) VALUES($1,'wp_imported')
       ON CONFLICT(customer_id) DO UPDATE SET password_verified_source='wp_imported',updated_at=now()`,[id])
-  } else if (providers.some(p => p.provider === 'customer-emailpass')) {
-    await work.transaction(tx => revokeCustomer(tx,id,'mailbox_takeover'))
-    await native.removeNativePassword(id)
+  } else if (retired.length || state?.password_verified_source === 'wp_imported') {
     await markPasswordVerified(work,id)
   }
 }

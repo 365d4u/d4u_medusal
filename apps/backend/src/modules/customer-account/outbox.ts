@@ -9,14 +9,17 @@ import type { OtpSender } from './otp'
 interface Delivery { id: string; email: string; purpose: AccountOtpPurpose; code: string }
 const unavailable = () => new AccountError(503,'EMAIL_DELIVERY_UNAVAILABLE')
 
-async function deliver(send: OtpSender, message: Delivery) {
+async function deliver(send: OtpSender, message: Delivery, deadline: number) {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) throw unavailable()
   const controller = new AbortController()
   let timer: NodeJS.Timeout | undefined
   try {
     await Promise.race([
-      new Promise<never>((_,reject) => { timer = setTimeout(() => { controller.abort(); reject(unavailable()) },20_000) }),
-      send(message.email,message.purpose,message.code,controller.signal),
+      new Promise<never>((_,reject) => { timer = setTimeout(() => { controller.abort(); reject(unavailable()) },remaining) }),
+      send(message.email,message.purpose,message.code,controller.signal,deadline),
     ])
+    if (Date.now() >= deadline) throw unavailable()
   } finally { clearTimeout(timer) }
 }
 
@@ -33,9 +36,9 @@ async function finish(tx: Connection, id: string, attempt: number, success: bool
   }
 }
 
-export async function sendImmediate(db: AccountDatabase, mailer: () => OtpSender, message: Delivery) {
+export async function sendImmediate(db: AccountDatabase, mailer: () => OtpSender, message: Delivery, deadline: number) {
   let success = false
-  try { await deliver(mailer(),message); success = true }
+  try { await deliver(mailer(),message,deadline); success = true }
   catch { /* Store a fixed delivery outcome. */ }
   await db.run(work => work.transaction(tx => finish(tx,message.id,1,success)))
   if (!success) throw unavailable()
@@ -66,8 +69,31 @@ export const scheduleMailCleanup = expiryScheduler(db => db.run(work => work.tra
   return rows[0].delay == null ? null : Number(rows[0].delay)
 })))
 
+const drainBatch = 20
+const wakeups = new WeakMap<AccountDatabase,{ requested: boolean }>()
+
+export function triggerOutboxDrain(db: AccountDatabase, drain: () => Promise<number>) {
+  const pending = wakeups.get(db)
+  if (pending) {
+    pending.requested = true
+    return
+  }
+  const wakeup = { requested: false }
+  wakeups.set(db,wakeup)
+  setImmediate(async () => {
+    wakeup.requested = false
+    let full = false
+    try { full = await drain() === drainBatch }
+    catch { /* The maintenance job retries persisted work. */ }
+    finally {
+      wakeups.delete(db)
+      if (full || wakeup.requested) triggerOutboxDrain(db,drain)
+    }
+  })
+}
+
 export async function drainAuthMailOutbox(db: AccountDatabase, secret: string, mailer: () => OtpSender,
-  exists: (email: string) => Promise<boolean>, batchSize = 20) {
+  exists: (email: string) => Promise<boolean>, batchSize = drainBatch) {
   const limit = boundedBatch(batchSize)
   await db.run(work => work.transaction(tx => expireAuthMail(tx,null,limit)))
   let processed = 0
@@ -83,7 +109,7 @@ export async function drainAuthMailOutbox(db: AccountDatabase, secret: string, m
     try {
       if (await exists(row.email_normalized)) {
         const { code } = open<{code:string}>(secret,'mail:'+row.id,row.payload_ciphertext)
-        await deliver(mailer(),{ id: row.id, purpose: 'password_reset', email: row.email_normalized, code })
+        await deliver(mailer(),{ id: row.id, purpose: 'password_reset', email: row.email_normalized, code },Date.now()+20_000)
       }
       success = true
     } catch { /* The lease and attempt number fence concurrent dispatchers. */ }

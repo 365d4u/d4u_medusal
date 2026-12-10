@@ -37,7 +37,7 @@ async function tokenOwner(db: AccountWork, hash: string) {
   return rows[0]?.customer_id as string | undefined
 }
 const clearReceipt = 'rotation_receipt_ciphertext=NULL,rotation_grace_until=NULL'
-async function revokeFamily(db: Connection, family: string, reason: string) {
+export async function revokeFamily(db: Connection, family: string, reason: string) {
   const { rows } = await db.query(`UPDATE d4u_customer_refresh_session SET revoked_at=coalesce(revoked_at,now()),revoke_reason=$2,${clearReceipt}
     WHERE family_id=$1 AND deleted_at IS NULL AND (revoked_at IS NULL OR ($2='reuse_detected' AND revoke_reason IS DISTINCT FROM $2))
     RETURNING rotated_at IS NULL AND expires_at>now() AS active`,[family,reason])
@@ -77,10 +77,11 @@ export async function rotate(db: AccountDatabase, native: Native, secret: string
       const receipt = await issueSession(tx,native,row.customer_id,row.device_label,row.device_id_hash ?? device,row.family_id,row.exact_expiry)
       // An unbound parent cannot be made replayable by whoever first presents it.
       const { rows: [deadline] } = await tx.query(`UPDATE d4u_customer_refresh_session SET rotated_at=statement_timestamp(),last_used_at=statement_timestamp(),
-        rotation_grace_until=statement_timestamp()+interval '5 seconds',rotation_receipt_ciphertext=$2 WHERE id=$1 RETURNING
+        rotation_grace_until=CASE WHEN device_id_hash IS NOT NULL THEN statement_timestamp()+interval '15 seconds' END,
+        rotation_receipt_ciphertext=$2 WHERE id=$1 RETURNING
         extract(epoch FROM least(rotation_grace_until,expires_at)-clock_timestamp())*1000 AS delay`,
-        [row.id,seal(secret,'rotation:'+row.id,receipt)])
-      cleanupAt = Date.now()+Number(deadline.delay)
+        [row.id,row.device_id_hash ? seal(secret,'rotation:'+row.id,receipt) : null])
+      if (row.device_id_hash) cleanupAt = Date.now()+Number(deadline.delay)
       return { ...receipt, customer: await profile(tx,native,row.customer_id) }
     })
   })

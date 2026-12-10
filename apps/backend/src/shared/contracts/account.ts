@@ -124,7 +124,7 @@ export const accountInput = {
   reset: object({ ...identity, code, new_password: accountNewPassword }, { ...deviceFields }),
   google: object({ id_token: string(16384) }, { ...deviceFields, code }),
   refresh: object({ refresh_token: token }, { device_id: deviceFields.device_id }),
-  logout: object({}, { refresh_token: token, all_devices: bool }),
+  logout: object({}, { refresh_token: token, all_devices: bool, current_device: bool }),
   empty: object({}, {}),
   changePassword: object({ new_password: accountNewPassword }, { current_password: password, code, keep_current_device: bool, keep_refresh_token: token }),
   profile: object({}, profile, true),

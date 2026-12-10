@@ -1,4 +1,4 @@
-import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { accounts } from '../modules/customer-account/account'
 import { AccountError } from '../modules/customer-account/errors'
 import { AccountInputError } from '../shared/contracts'
@@ -21,10 +21,26 @@ export function accountEndpoint(fn: (service: Service, req: Request) => Promise<
   }
 }
 
-export async function validateWordpressLogin(req: import('@medusajs/framework/http').MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
+function nativeLoginEmail(req: MedusaRequest) {
+  const email = (req.body as { email?: unknown } | undefined)?.email ?? req.query.email
+  return typeof email === 'string' ? email.trim().toLowerCase() : undefined
+}
+
+export function limitNativePassword(req: MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
   try {
-    const email = (req.body as { email?: unknown } | undefined)?.email
-    if (typeof email === 'string') await accounts(req.scope).checkWordpressLogin(email.trim().toLowerCase())
+    limitPassword(req,nativeLoginEmail(req))
+    next()
+  } catch (error) {
+    if (!(error instanceof AccountError)) return next(error)
+    res.setHeader('Retry-After',String(error.retryAfter))
+    res.status(error.status).json({ code: error.code })
+  }
+}
+
+export async function validateWordpressLogin(req: MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
+  try {
+    const email = nativeLoginEmail(req)
+    if (email) await accounts(req.scope).checkWordpressLogin(email)
     next()
   } catch (error) {
     if (error instanceof AccountError) { res.status(error.status).json({code:error.code}); return }
@@ -70,6 +86,8 @@ export function otpIp(req: Request) {
   otpLimit([[ip,30]])
   return ip
 }
-export function limitPassword(req: Request,email: string) {
-  passwordLimit([['ip:' + (req.ip ?? 'unknown'),30],['email:' + email,8]])
+export function limitPassword(req: MedusaRequest,email?: string) {
+  const keys: [string,number][] = [['ip:' + (req.ip ?? 'unknown'),30]]
+  if (email && email.length <= 254) keys.push(['email:' + email.trim().toLowerCase(),8])
+  passwordLimit(keys)
 }

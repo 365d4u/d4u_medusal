@@ -15,6 +15,7 @@ import type { Row } from '../src/modules/customization/store'
 
 export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, base: string, secret: string, f: Awaited<ReturnType<typeof accountFixture>>) {
   services.accountDependencies = f.deps
+  services.auth = f.auth
   const prefix = '/store/account'
   async function request(path: string, status: number, body?: Row, bearer?: string, method = body ? 'POST' : 'GET', headers: Row = {}) {
     const res = await fetch(base + path,{method,headers:{'content-type':'application/json','x-publishable-api-key':'pk_test',
@@ -30,6 +31,21 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     return result
   }
   const api = (path:string,status:number,body?:Row,bearer?:string,method?:string)=>request(prefix+path,status,body,bearer,method)
+  const nativeBearer = (session: Row) => {
+    const { actor_id,auth_identity_id } = decode(session.access_token) as Row
+    return sign({actor_type:'customer',actor_id,auth_identity_id,auth_provider:'customer-emailpass'},secret)
+  }
+  async function assertNativeRoutesRevoked(...tokens: string[]) {
+    for (const bearer of tokens) {
+      for (const path of ['/store/customers/me','/store/customers/me/addresses','/store/customers/me/legacy-orders',
+        '/store/customers/me/wishlist','/store/orders','/store/orders/fixture']) {
+        assert.deepEqual(await request(path,401,undefined,bearer),{code:'SESSION_REVOKED'})
+      }
+      for (const path of ['/store/orders/fixture/transfer/cancel','/auth/session']) {
+        assert.deepEqual(await request(path,401,{},bearer),{code:'SESSION_REVOKED'})
+      }
+    }
+  }
   const email = 'pre@account.test'
   const code = (purpose:string)=>f.messages.filter(m=>m.email===email && m.purpose===purpose).at(-1)!.code
   const auth = (path:string,status:number,body:Row)=>api('/auth/'+path,status,body)
@@ -158,6 +174,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const legacy=sign({actor_type:'customer',actor_id:claims.actor_id,auth_identity_id:claims.auth_identity_id},secret)
     await api('/profile',200,undefined,legacy)
     const done=await api('/password',200,{code:code('set_password'),new_password:'NewPass123',keep_refresh_token:session.refresh_token},session.access_token)
+    await assertNativeRoutesRevoked(legacy,second.access_token)
     for (const token of [legacy,second.access_token]) {
       assert.deepEqual(await api('/profile',401,undefined,token),{code:'SESSION_REVOKED'})
       assert.deepEqual(await request('/store/custom-orders',401,undefined,token),{code:'SESSION_REVOKED'})
@@ -180,12 +197,15 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const count=await pg.query<Row>("SELECT count(*) n FROM d4u_customer_refresh_session WHERE revoke_reason='reuse_detected'")
     assert.equal(Number(count.rows[0].n),2)
     await auth('logout',401,{all_devices:true})
+    const native=nativeBearer(second)
     assert.equal((await api('/auth/logout',200,{all_devices:true},second.access_token)).revoked_count,1)
+    await assertNativeRoutesRevoked(native,second.access_token)
     await auth('refresh',401,{refresh_token:second.refresh_token})
     assert.deepEqual(await api('/profile',401,undefined,second.access_token),{code:'SESSION_REVOKED'})
   })
   await t.test('reset hides existence, isolates purpose, rotates credentials and invalidates all existing devices',async()=>{
     session=await auth('password/login',200,{email,password:'Changed123'})
+    const native=nativeBearer(session)
     const known=await otp('password_reset')
     const absent=await auth('otp/request',200,{email:'absent@account.test',purpose:'password_reset'})
     await accountService(f.deps).drainAuthMailOutbox()
@@ -194,6 +214,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     await auth('otp/verify',401,{email,code:code('password_reset')})
     await auth('password/reset',400,{email,code:code('password_reset'),new_password:'weak'})
     second=await auth('password/reset',200,{email,code:code('password_reset'),new_password:'ResetPass123'})
+    await assertNativeRoutesRevoked(native,session.access_token)
     await auth('refresh',401,{refresh_token:session.refresh_token})
     assert.equal(second.customer.active_session_count,1)
     const unknown=await auth('password/login',401,{email:'unregistered@foo.test',password:'x'})
@@ -210,10 +231,48 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.deepEqual(await request('/auth/token/refresh',401,{},legacy),{code:'SESSION_REVOKED'})
     assert.equal(migrated.migrated_legacy_password,true)
     assert.deepEqual(await request('/auth/customer/wordpress',401,{email:wp,password}),{code:'INVALID_CREDENTIALS'})
+    assert.deepEqual(await request('/auth/customer/wordpress?email=WP%40ACCOUNT.TEST',401),{code:'INVALID_CREDENTIALS'})
     assert.equal(f.providers.some(p=>p.provider==='wordpress' && p.entity_id===wp),false)
     const native=f.providers.find(p=>p.provider==='customer-emailpass' && p.entity_id===wp)!
     assert.equal(Buffer.from(native.provider_metadata.password,'base64').subarray(0,6).toString(),'scrypt')
     assert.equal((await auth('password/login',200,{email:wp,password})).migrated_legacy_password,undefined)
+  })
+  await t.test('mailbox takeover immediately invalidates native and account tokens on every customer route',async()=>{
+    const user=await f.deps.native.ensure('takeover@account.test')
+    await f.deps.native.writePassword(user.id,user.email,'OldPass123')
+    const old=await accountService(f.deps).login({email:user.email,password:'OldPass123'})
+    const native=nativeBearer(old)
+    await auth('otp/request',200,{email:user.email})
+    await auth('otp/verify',200,{email:user.email,code:f.messages.at(-1)!.code})
+    await assertNativeRoutesRevoked(native,old.access_token)
+  })
+  await t.test('changing an established password revokes both bearer types on all native customer routes',async()=>{
+    const user=await f.deps.native.ensure('change@account.test')
+    await f.deps.native.writePassword(user.id,user.email,'Original123')
+    await pg.query("INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source) VALUES($1,'account_verified')",[user.id])
+    const old=await accountService(f.deps).login({email:user.email,password:'Original123'})
+    const native=nativeBearer(old)
+    await api('/profile',200,undefined,native)
+    await api('/password',200,{current_password:'Original123',new_password:'Changed123'},old.access_token)
+    await assertNativeRoutesRevoked(native,old.access_token)
+  })
+  await t.test('a bearer alone logs out its signed family and leaves the other device active',async()=>{
+    const one=await auth('google',200,{id_token:'first',device_id:'phone'})
+    const two=await auth('google',200,{id_token:'first',device_id:'tablet'})
+    const rotated=await auth('refresh',200,{refresh_token:one.refresh_token,device_id:'phone'})
+    await auth('logout',401,{current_device:true})
+    const native=sign({actor_id:'unrelated',actor_type:'customer',auth_identity_id:'native'},secret)
+    await api('/auth/logout',401,{current_device:true},native)
+    await api('/auth/logout',400,{current_device:true,family_id:'other'},one.access_token)
+    assert.deepEqual(await api('/auth/logout',200,{current_device:true},one.access_token),{ok:true,revoked_count:1})
+    assert.deepEqual((await pg.query<Row>('SELECT rotation_receipt_ciphertext,rotation_grace_until FROM d4u_customer_refresh_session WHERE token_hash=$1',[tokenHash(one.refresh_token)])).rows[0],
+      {rotation_receipt_ciphertext:null,rotation_grace_until:null})
+    for (const token of [one,rotated]) {
+      assert.deepEqual(await api('/profile',401,undefined,token.access_token),{code:'SESSION_REVOKED'})
+      assert.deepEqual(await auth('refresh',401,{refresh_token:token.refresh_token,device_id:'phone'}),{code:'SESSION_REVOKED'})
+    }
+    await api('/profile',200,undefined,two.access_token)
+    await auth('refresh',200,{refresh_token:two.refresh_token,device_id:'tablet'})
   })
   await t.test('logout-all immediately revokes native access and native refresh with a still-present provider',async()=>{
     const user=await f.deps.native.ensure('native-logout@account.test')
@@ -264,10 +323,15 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.throws(()=>limiter([['c',10]]),{code:'RATE_LIMITED'})
     await f.wordpress('limit@account.test','Known pass123')
     const limited=await auth('password/login',200,{email:'limit@account.test',password:'Known pass123'})
-    for(let i=0;i<6;i++) await auth('password/login',401,{email:'limit@account.test',password:'wrong'})
+    for(let i=0;i<3;i++) await request('/auth/customer/customer-emailpass',401,{email:' LIMIT@Account.Test ',password:'wrong'})
+    for(let i=0;i<3;i++) await auth('password/login',401,{email:'limit@account.test',password:'wrong'})
     await api('/password',401,{current_password:'wrong',new_password:'New-pass123'},limited.access_token)
-    await api('/password',429,{current_password:'wrong',new_password:'New-pass123'},limited.access_token)
-    await auth('password/login',429,{email:'limit@account.test',password:'wrong'})
+    assert.deepEqual(await api('/password',429,{current_password:'wrong',new_password:'New-pass123'},limited.access_token),{code:'RATE_LIMITED'})
+    assert.deepEqual(await auth('password/login',429,{email:'limit@account.test',password:'wrong'}),{code:'RATE_LIMITED'})
+    for (const provider of ['wordpress','customer-emailpass']) {
+      assert.deepEqual(await request('/auth/customer/'+provider+'?email=%20LIMIT%40ACCOUNT.TEST%20',429),{code:'RATE_LIMITED'})
+      assert.deepEqual(await request('/auth/customer/'+provider,429,{email:'LIMIT@ACCOUNT.TEST',password:'wrong'}),{code:'RATE_LIMITED'})
+    }
     assert.throws(()=>{ const prev=process.env.PAID_SMTP_HOST; delete process.env.PAID_SMTP_HOST
       try { accountMailer() } finally { if (prev !== undefined) process.env.PAID_SMTP_HOST=prev } },{code:'EMAIL_DELIVERY_UNAVAILABLE'})
   })

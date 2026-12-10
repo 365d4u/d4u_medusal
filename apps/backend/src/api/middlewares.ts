@@ -1,6 +1,6 @@
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
-import { validateAccountAccess, validateWordpressLogin } from '../lib/account-http'
+import { limitNativePassword, validateAccountAccess, validateWordpressLogin } from '../lib/account-http'
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
@@ -22,7 +22,8 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
-  { matcher: '/auth/customer/wordpress', method: 'POST', middlewares: [validateWordpressLogin] },
+  { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePassword] },
+  { matcher: '/auth/customer/wordpress', method: ['GET','POST'], middlewares: [limitNativePassword,validateWordpressLogin] },
   // Only the server-side history importer can establish WordPress provenance.
   { matcher: /^\/store\/customers(?:\/me)?\/?$/i, method: 'POST', middlewares: [
     (req,res,next) => {
@@ -38,6 +39,7 @@ export default defineMiddlewares({ routes: [
     authenticate('*',['session','bearer'],{ allowUnregistered: true, requireMfa: false }),validateAccountAccess(true),
   ] },
   { matcher: '/auth/session', method: 'POST', middlewares: [
+    validateAccountAccess(),
     (req, res, next) => {
       const claims = 'auth_context' in req ? req.auth_context : undefined
       if (claims && typeof claims === 'object' && 'd4u_account_access' in claims && claims.d4u_account_access === true) {
@@ -58,9 +60,14 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' } },
+  { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
+  { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
   { matcher: '/store/account/auth/logout', method: 'POST', middlewares: [
-    (req, res, next) => (req.body as { all_devices?: boolean })?.all_devices === true ? authenticate('customer',['bearer'])(req,res,next) : next(),
+    (req, res, next) => {
+      const input = req.body as { all_devices?: boolean; current_device?: boolean } | undefined
+      return input?.all_devices === true || input?.current_device === true ? authenticate('customer',['bearer'])(req,res,next) : next()
+    },
     validateAccountAccess(),
   ] },
   { matcher: '/store/custom-orders/payment-intents/:id/capture', method: 'POST', middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },

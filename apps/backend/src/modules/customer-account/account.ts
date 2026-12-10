@@ -6,11 +6,11 @@ import { accountMailer } from '../../adapters/account-email'
 import { database } from '../payment-shared/security'
 import { accountDatabase, type AccountDatabase, type AccountWork } from './database'
 import { AccountError, invalidCode, invalidCredentials, revoked } from './errors'
-import { consumeOtp, issueOtp, otpReceipt, type OtpSender } from './otp'
-import { credentialState, importedWordpress, markPasswordVerified, verifyMailbox } from './credentials'
-import { drainAuthMailOutbox, scheduleMailCleanup, sendImmediate } from './outbox'
+import { consumeOtp, issueOtp, otpReceipt, synchronousMailTimeout, type OtpSender } from './otp'
+import { credentialState, markPasswordVerified, verifyMailbox } from './credentials'
+import { drainAuthMailOutbox, scheduleMailCleanup, sendImmediate, triggerOutboxDrain } from './outbox'
 import { purgeExpiredAccountRecords } from './maintenance'
-import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
+import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
 import { profile, standardOrders } from './queries'
 import type { AccountOtpPurpose, accountInput } from '../../shared/contracts'
 
@@ -28,14 +28,15 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
     const accepted = await work.transaction(tx => consumeOtp(tx,secret,email,purpose,code,beforeConsume))
     if (!accepted) throw invalidCode()
   }
-  async function requestMail(email: string,purpose: AccountOtpPurpose,ip: string,customerId?: string) {
+  async function requestMail(email: string,purpose: AccountOtpPurpose,ip: string,customerId?: string,deadline = Date.now() + synchronousMailTimeout) {
     const message = await db.run(async work => {
       await work.lock('email:'+email)
       if (customerId && await native.hasPassword(customerId)) throw new AccountError(409,'PASSWORD_ALREADY_SET')
       return work.transaction(tx => issueOtp(tx,secret,email,purpose,ip))
     })
     scheduleMailCleanup(db,message.expiryDelay)
-    if (purpose !== 'password_reset') await sendImmediate(db,mailer,message)
+    if (purpose === 'password_reset') triggerOutboxDrain(db,() => drainAuthMailOutbox(db,secret,mailer,native.exists))
+    else await sendImmediate(db,mailer,message,deadline)
     return otpReceipt(purpose)
   }
   async function writePassword(work: AccountWork,id: string,email: string,password: string) {
@@ -48,6 +49,13 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
   }
   async function owner<T>(id: string, run: (work: AccountWork) => Promise<T>) {
     return db.run(async work => { await work.lock('customer:' + id); return run(work) })
+  }
+  async function preflightMailbox(work: AccountWork, email: string) {
+    const customer = await native.find(email)
+    if (customer) {
+      await work.lock('customer:' + customer.id)
+      await native.assertNoMfa(customer.id)
+    }
   }
   return {
     drainAuthMailOutbox: (batchSize?: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize),
@@ -74,7 +82,7 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
     verifyOtp(input: Input<'verifyOtp'>) {
       return db.run(async work => {
         await work.lock('email:' + input.email)
-        await verify(work,input.email,'login',input.code)
+        await verify(work,input.email,'login',input.code,() => preflightMailbox(work,input.email))
         const customer = await native.ensure(input.email,input)
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
@@ -120,11 +128,12 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
           await work.lock('email:' + email)
           if (!email_authoritative) {
             if (!input.code) throw new AccountError(409,'GOOGLE_EMAIL_VERIFICATION_REQUIRED')
-            await verify(work,email,'login',input.code)
-          }
+            await verify(work,email,'login',input.code,() => preflightMailbox(work,email))
+          } else await preflightMailbox(work,email)
           id = (await native.ensure(email)).id
         }
         await work.lock('customer:' + id)
+        if (rows.length) await native.assertNoMfa(id)
         if (!rows.length || (email_authoritative && (await native.get(id)).email?.toLowerCase() === email))
           await verifyMailbox(work,native,id)
         return work.transaction(async tx => {
@@ -135,7 +144,14 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
       })
     },
     refresh: (input: Input<'refresh'>) => rotate(db,native,secret,input.refresh_token,input.device_id),
-    logout(input: Input<'logout'>, actor?: string) {
+    async logout(input: Input<'logout'>, actor?: string, family?: unknown) {
+      if (input.current_device && !input.all_devices) {
+        if (!actor || typeof family !== 'string') throw new AccountError(401,'AUTH_REQUIRED')
+        return owner(actor,async work => {
+          if (!await activeFamily(work,actor,family)) throw revoked()
+          return { ok: true, revoked_count: await revokeFamily(work,family,'logout') }
+        })
+      }
       if (input.all_devices && !actor) throw new AccountError(401,'AUTH_REQUIRED')
       return db.run(async work => ({ ok: true, revoked_count: await logout(work,input.refresh_token,input.all_devices ? actor : undefined) }))
     },
@@ -145,8 +161,9 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
       return profile(work,native,id)
     }),
     async passwordOtp(id: string, ip: string) {
+      const deadline = Date.now() + synchronousMailTimeout
       const email = (await native.get(id)).email.toLowerCase()
-      return requestMail(email,'set_password',ip,id)
+      return requestMail(email,'set_password',ip,id,deadline)
     },
     async changePassword(id: string, input: Input<'changePassword'>, family?: unknown, limit?: (email: string) => void) {
       const customer = await native.get(id)
@@ -170,8 +187,7 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
           const state = await credentialState(work,id)
           const { migrated } = await native.verifyPassword(id,email,input.current_password,Boolean(state?.wp_password_retired_at))
           // An old unverified registrant cannot establish mailbox ownership merely by changing their own password.
-          if (!migrated && (!state || state.password_verified_source === 'none') &&
-              !importedWordpress(customer.metadata,await native.passwordProviders(id))) {
+          if (!migrated && state?.password_verified_source !== 'account_verified') {
             throw new AccountError(403,'PASSWORD_EMAIL_VERIFICATION_REQUIRED')
           }
         } else {

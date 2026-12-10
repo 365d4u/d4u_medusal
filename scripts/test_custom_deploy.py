@@ -31,7 +31,7 @@ class TestCustomDeployment(unittest.TestCase):
         self.assertNotRegex(config, r'(?im)^\s*(?:perl_\w+|proxy_pass_request_headers\s+off|proxy_set_header\s+x-d4u-integration-key)\b')
 
     def test_both_entry_points_preserve_legacy_routes_and_protect_bearer_paths(self):
-        routes = {'/_next/', '/pay', '/pay/', '/account'}
+        routes = {'/_next/', '/pay', '/pay/', '/account', '/account/api/'}
         api_route = '/store/payment-cards/'
         with patch.dict(os.environ, {'D4U_TEST_WEB_PORT': '3201'}):
             configured = nginx['render_test_config']()
@@ -54,6 +54,8 @@ class TestCustomDeployment(unittest.TestCase):
             if route == api_route:
                 self.assertIn('limit_req zone=d4u_invoice burst=30 nodelay;', block)
                 self.assertIn('limit_req_status 429;', block)
+            if route == '/account/api/':
+                self.assertIn('client_max_body_size 64k;', block)
             legacy = legacy.replace(block, '')
         redirect = re.search(r'^    location ~ \^/\(pay\|store/payment-cards\)/ \{.*?^    \}\n',
                              legacy, re.M | re.S)
