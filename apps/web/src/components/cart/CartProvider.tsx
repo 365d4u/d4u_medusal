@@ -20,6 +20,7 @@ import {
   addCartItem,
   applyCartPromoCode,
   clearCart,
+  createDirectCartSetter,
   describeCheckoutError,
   fetchCart,
   reconcileCommittedCartMutation,
@@ -41,7 +42,8 @@ export interface CartContextValue {
   setDrawerOpen: (open: boolean) => void
   openDrawer: () => void
   clearError: () => void
-  setCartDirect: (cart: StorefrontCartView | null) => void
+  getSessionEpoch: () => number
+  setCartDirect: (cart: StorefrontCartView | null, expectedEpoch?: number) => void
   refreshCart: () => Promise<StorefrontCartView | null>
   addItem: (
     variantId: string,
@@ -76,6 +78,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const hydratedRef = useRef(false)
   const clearEpochRef = useRef(0)
+  const mountedRef = useRef(true)
+  const getSessionEpoch = useCallback(() => clearEpochRef.current, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   // Capture allowlisted marketing attribution (`d4u_attribution_v1`) ONLY on public routes
   // (NEVER on `/pay/*`, `/payit/*`, `/account/*`, `/checkout/*`, `/share-collection/*`, `/invoices/*`).
@@ -140,10 +149,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const clearError = useCallback(() => setError(null), [])
 
-  const setCartDirect = useCallback((next: StorefrontCartView | null) => {
-    setCart(next)
-    hydratedRef.current = true
-  }, [])
+  const setCartDirect = useMemo(() => createDirectCartSetter(
+    getSessionEpoch,
+    () => mountedRef.current,
+    next => {
+      setCart(next)
+      hydratedRef.current = true
+    }
+  ), [getSessionEpoch])
 
   const clearCartLocal = useCallback(() => {
     clearEpochRef.current += 1
@@ -394,6 +407,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setDrawerOpen,
       openDrawer,
       clearError,
+      getSessionEpoch,
       setCartDirect,
       refreshCart,
       addItem,
@@ -413,6 +427,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       drawerOpen,
       openDrawer,
       clearError,
+      getSessionEpoch,
       setCartDirect,
       refreshCart,
       addItem,

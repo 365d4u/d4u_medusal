@@ -147,6 +147,7 @@ export function CheckoutPageClient() {
     loading: cartLoading,
     mutating: cartMutating,
     refreshCart,
+    getSessionEpoch,
     setCartDirect,
     clearCartLocal,
     applyPromo,
@@ -199,6 +200,13 @@ export function CheckoutPageClient() {
     text: string
   } | null>(null)
 
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const sessionChanged = (epoch: number) => !mountedRef.current || getSessionEpoch() !== epoch
+
   const initializedFormCartIdRef = useRef<string | null>(null)
   const autoBoundCartIdRef = useRef<string | null>(null)
   const autoBindInFlightCartIdRef = useRef<string | null>(null)
@@ -239,22 +247,27 @@ export function CheckoutPageClient() {
 
   // Initial load: fresh cart + live payment methods + optional saved addresses + Apple Pay capability
   useEffect(() => {
+    let cancelled = false
+    const epoch = getSessionEpoch()
     setApplePaySupported(detectApplePay())
 
     void (async () => {
       const freshCart = await refreshCart()
+      if (cancelled || getSessionEpoch() !== epoch) return
       if (freshCart && hasCompleteShippingAddress(freshCart.shipping_address)) {
         setShippingLoading(true)
         try {
           const shipRes = await fetchCheckoutShippingOptions()
+          if (cancelled || getSessionEpoch() !== epoch) return
           setShippingOptions(shipRes.shipping_options)
         } catch (err) {
+          if (cancelled || getSessionEpoch() !== epoch) return
           if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
             handleSessionRevoked()
           }
           // Otherwise user can re-save address to load options
         } finally {
-          setShippingLoading(false)
+          if (!cancelled) setShippingLoading(false)
         }
       }
     })()
@@ -263,22 +276,25 @@ export function CheckoutPageClient() {
       setPaymentMethodsLoading(true)
       try {
         const pm = await fetchCheckoutPaymentMethods()
+        if (cancelled) return
         setPaymentPolicy(pm)
       } catch (err) {
-        setPaymentError(describeCheckoutError(err))
+        if (!cancelled) setPaymentError(describeCheckoutError(err))
       } finally {
-        setPaymentMethodsLoading(false)
+        if (!cancelled) setPaymentMethodsLoading(false)
       }
     })()
 
     void (async () => {
       try {
         const addrRes = await fetchAccountAddresses()
+        if (cancelled || getSessionEpoch() !== epoch) return
         setSignedIn(true)
         setSessionRevokedBanner(false)
         setAccountTransientError(null)
         setSavedAddresses(addrRes.addresses ?? [])
       } catch (err) {
+        if (cancelled || getSessionEpoch() !== epoch) return
         if (err instanceof StoreApiError) {
           if (err.status === 401 && err.code === 'SESSION_REVOKED') {
             // Revoked account session: NEVER silently demote to guest — prompt reauthentication!
@@ -304,7 +320,8 @@ export function CheckoutPageClient() {
         )
       }
     })()
-  }, [handleSessionRevoked, refreshCart])
+    return () => { cancelled = true }
+  }, [getSessionEpoch, handleSessionRevoked, refreshCart])
 
   // Idempotent authenticated cart binding on /checkout mount/sign-in (even when a guest email
   // already populated `cart.customer_id`!). Latches `autoBoundCartIdRef` ONLY after success
@@ -318,16 +335,20 @@ export function CheckoutPageClient() {
     ) {
       return
     }
+    let cancelled = false
+    const epoch = getSessionEpoch()
     autoBindInFlightCartIdRef.current = targetCartId
 
     void (async () => {
       try {
         const bound = await bindCartToAccount()
+        if (cancelled || getSessionEpoch() !== epoch) return
         autoBoundCartIdRef.current = targetCartId
         if (bound.cart) {
-          setCartDirect(bound.cart)
+          setCartDirect(bound.cart, epoch)
         }
       } catch (err) {
+        if (cancelled || getSessionEpoch() !== epoch) return
         if (err instanceof StoreApiError) {
           if (err.code === 'CART_OWNERSHIP_CONFLICT') {
             autoBoundCartIdRef.current = targetCartId
@@ -342,12 +363,16 @@ export function CheckoutPageClient() {
         }
         // Transient 5xx / network error: leave autoBoundCartIdRef unset so retry is permitted
       } finally {
-        if (autoBindInFlightCartIdRef.current === targetCartId) {
+        if (!cancelled && autoBindInFlightCartIdRef.current === targetCartId) {
           autoBindInFlightCartIdRef.current = null
         }
       }
     })()
-  }, [signedIn, cart?.id, cart?.cart_revision, setCartDirect, handleSessionRevoked])
+    return () => {
+      cancelled = true
+      autoBindInFlightCartIdRef.current = null
+    }
+  }, [signedIn, cart?.id, cart?.cart_revision, getSessionEpoch, setCartDirect, handleSessionRevoked])
 
   // Populate address form once from cart
   useEffect(() => {
@@ -445,6 +470,7 @@ export function CheckoutPageClient() {
   const handleSaveAddress = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (addressSaving) return
+    const epoch = getSessionEpoch()
     setAddressSaving(true)
     setAddressError(null)
     setAddressSavedMessage(null)
@@ -460,7 +486,8 @@ export function CheckoutPageClient() {
         ...(sameAsShipping ? {} : { billing_address: billing }),
         attribution: readBrowserAttribution(),
       })
-      setCartDirect(res.cart)
+      if (sessionChanged(epoch)) return
+      setCartDirect(res.cart, epoch)
       setShippingOptions(res.shipping_options)
       setAddressSavedMessage('Address saved. Choose a delivery method below.')
 
@@ -478,9 +505,11 @@ export function CheckoutPageClient() {
             country_code: shipping.country_code,
             phone: shipping.phone,
           })
+          if (sessionChanged(epoch)) return
           setSavedAddresses((prev) => [created.address, ...prev])
           setSaveAddressToAccount(false)
         } catch (saveAddrErr) {
+          if (sessionChanged(epoch)) return
           if (
             saveAddrErr instanceof StoreApiError &&
             saveAddrErr.status === 401 &&
@@ -503,13 +532,15 @@ export function CheckoutPageClient() {
           const shipSelected = await selectCheckoutShippingOption(
             res.shipping_options[0].id
           )
-          setCartDirect(shipSelected.cart)
+          if (sessionChanged(epoch)) return
+          setCartDirect(shipSelected.cart, epoch)
           setShippingOptions(shipSelected.shipping_options)
         } finally {
           setShippingSelectingId(null)
         }
       }
     } catch (err) {
+      if (sessionChanged(epoch)) return
       if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
         handleSessionRevoked()
         return
@@ -522,15 +553,18 @@ export function CheckoutPageClient() {
 
   const handleSelectShipping = async (optionId: string) => {
     if (shippingSelectingId) return
+    const epoch = getSessionEpoch()
     setShippingSelectingId(optionId)
     setShippingError(null)
     setPaymentError(null)
     setActiveAttempt(null)
     try {
       const res = await selectCheckoutShippingOption(optionId)
-      setCartDirect(res.cart)
+      if (sessionChanged(epoch)) return
+      setCartDirect(res.cart, epoch)
       setShippingOptions(res.shipping_options)
     } catch (err) {
+      if (sessionChanged(epoch)) return
       if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
         handleSessionRevoked()
         return
@@ -539,8 +573,10 @@ export function CheckoutPageClient() {
       if (err instanceof StoreApiError && err.code === 'SHIPPING_OPTION_UNAVAILABLE') {
         try {
           const refreshed = await fetchCheckoutShippingOptions()
+          if (sessionChanged(epoch)) return
           setShippingOptions(refreshed.shipping_options)
         } catch (refreshErr) {
+          if (sessionChanged(epoch)) return
           if (
             refreshErr instanceof StoreApiError &&
             refreshErr.status === 401 &&
@@ -584,6 +620,7 @@ export function CheckoutPageClient() {
 
   const handleInitiatePayment = async () => {
     if (!cart || !selectedProvider || !isDeliveryReady || paymentSubmitting) return
+    const epoch = getSessionEpoch()
     setPaymentSubmitting(true)
     setPaymentError(null)
     setPendingRecoveryHint(false)
@@ -595,9 +632,10 @@ export function CheckoutPageClient() {
       // If mount-time bind hit a transient error, retry idempotent account bind before preparing payment
       if (signedIn && autoBoundCartIdRef.current !== cart.id) {
         const bound = await bindCartToAccount()
+        if (sessionChanged(epoch)) return
         autoBoundCartIdRef.current = cart.id
         if (bound.cart) {
-          setCartDirect(bound.cart)
+          setCartDirect(bound.cart, epoch)
           activeCartRevision = bound.cart.cart_revision
         }
       }
@@ -608,12 +646,15 @@ export function CheckoutPageClient() {
         cart_revision: activeCartRevision,
       })
 
+      if (sessionChanged(epoch)) return
+
       // Step 2: Create/recover managed payment attempt using the already-persisted binding
       const attempt = await createCheckoutPayment({
         provider_id: selectedProvider,
         cart_revision: activeCartRevision,
       })
 
+      if (sessionChanged(epoch)) return
       if (attempt.state === 'completed' && attempt.order) {
         router.replace('/checkout/success')
         return
@@ -658,6 +699,7 @@ export function CheckoutPageClient() {
         setActiveAttempt(attempt)
       }
     } catch (err) {
+      if (sessionChanged(epoch)) return
       setPaymentError(describeCheckoutError(err))
       if (err instanceof StoreApiError) {
         if (err.code === 'CART_OWNERSHIP_CONFLICT') {

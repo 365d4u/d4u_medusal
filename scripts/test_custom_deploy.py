@@ -34,6 +34,12 @@ class TestCustomDeployment(unittest.TestCase):
         def execute(_, cmd):
             commands.append(cmd)
             words = cmd.split()
+            if words[0] == 'awk':
+                source = ('MEDUSA_R2_ENDPOINT=https://acct123.r2.cloudflarestorage.com/\n'
+                          'MEDUSA_R2_BUCKET=d4u-media\nMEDUSA_R2_PREFIX=/test_c365/medusa/\n'
+                          'MEDUSA_R2_SECRET_ACCESS_KEY=fixture-secret\nR2_ACCESS_KEY_ID=fixture-key\n')
+                # Exercise the deployment's actual field selection against a synthetic backend.
+                return subprocess.check_output(['awk', shlex.split(cmd)[1]], input=source, text=True)
             if words[0] == 'install':
                 local(words[-1]).touch(mode=0o600)
             elif words[0] == 'flock':
@@ -123,6 +129,10 @@ class TestCustomDeployment(unittest.TestCase):
             for key in ('APP_ORIGIN', 'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_MEDUSA_BACKEND_URL'):
                 self.assertEqual(settings[key], origin)
             self.assertEqual(settings['MEDUSA_BACKEND_URL'], 'http://127.0.0.1:9055')
+            for scope in ('', 'NEXT_PUBLIC_'):
+                self.assertEqual(settings[scope + 'R2_UPLOAD_ORIGIN'], 'https://acct123.r2.cloudflarestorage.com')
+                self.assertEqual(settings[scope + 'R2_UPLOAD_PATH_PREFIX'], '/d4u-media/test_c365/medusa/pending-video/')
+            self.assertNotRegex(env_file.read_text(), r'ACCESS_KEY|fixture-secret|fixture-key')
             probe = """
                 import assert from 'node:assert/strict'
                 import { handlePublicAuthForward } from './src/lib/bff-auth.ts'
@@ -142,6 +152,22 @@ class TestCustomDeployment(unittest.TestCase):
             """
             subprocess.run(['node', '--experimental-strip-types', f'--env-file={env_file}', '--input-type=module',
                             '-e', probe], cwd=SCRIPTS.parent/'apps/web', env={'PATH': os.environ['PATH']}, check=True)
+
+    def test_r2_pin_validation_uses_backend_names_and_rejects_invalid_locations(self):
+        settings = deploy['web_upload_settings']
+        backend = dict(R2_ENDPOINT='acct.r2.cloudflarestorage.com', R2_BUCKET='media', R2_PREFIX='test/custom')
+        def resolve(values):
+            output = ''.join(f'{key}={value}\n' for key, value in values.items())
+            with patch.dict(settings.__globals__, {'run': Mock(return_value=output)}):
+                return settings(None)
+        self.assertEqual(resolve(backend), ('https://acct.r2.cloudflarestorage.com', '/media/test/custom/pending-video/'))
+        for key, value in [('R2_ENDPOINT', 'https://other.example'), ('R2_ENDPOINT', 'https://secret@acct.r2.cloudflarestorage.com'),
+                           ('R2_BUCKET', 'media/foreign'), ('R2_PREFIX', '../other'), ('R2_PREFIX', ''),
+                           ('MEDUSA_R2_BUCKET', 'conflicting-bucket')]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                resolve({**backend, key: value})
+        with self.assertRaises(ValueError):
+            resolve({})
 
     def test_crm_scope_uses_builtin_map_and_preserves_client_headers(self):
         config = nginx['render_test_config']()
@@ -298,7 +324,7 @@ class TestCustomDeployment(unittest.TestCase):
             (root/'.private/deployment.json').write_text('{"database_password":"fixture","redis_password":"fixture"}')
             for app in ['backend', 'storefront']:
                 (root/'apps'/app).mkdir(parents=True)
-                (root/'apps'/app/'.env').write_text('CUSTOM_ORDER_EMAIL_ENABLED=true\nCUSTOM_ORDER_AMQP_URL=amqp://local\n')
+                (root/'apps'/app/'fixture-settings').write_text('CUSTOM_ORDER_EMAIL_ENABLED=true\nCUSTOM_ORDER_AMQP_URL=amqp://local\n')
                 (remote/app).write_text('')
             (remote/'backend').write_text('CUSTOM_ORDER_AMQP_QUEUE=remote_queue\nCUSTOM_ORDER_EMAIL_ENABLED=false\n'
                                           'PUBLIC_BACKEND_URL=https://api.test\nCUSTOM_STOREFRONT_URL=https://shop.test\n'
@@ -306,7 +332,12 @@ class TestCustomDeployment(unittest.TestCase):
             sftp = SimpleNamespace(file=lambda path, mode='rb': (remote/Path(path).parent.name).open(mode),
                                    chmod=lambda path, mode: (remote/Path(path).parent.name).chmod(mode))
             write_env = deploy['environments']
-            with patch.dict(write_env.__globals__, {'ROOT': root}):
+            read_text = Path.read_text
+            def read_fixture(path, *args, **kwargs):
+                if path.name == '.env':
+                    path = path.with_name('fixture-settings')
+                return read_text(path, *args, **kwargs)
+            with patch.dict(write_env.__globals__, {'ROOT': root}), patch.object(Path, 'read_text', read_fixture):
                 write_env(SimpleNamespace(open_sftp=lambda: nullcontext(sftp)))
             saved = dict(line.split('=', 1) for line in (remote/'backend').read_text().splitlines())
             self.assertEqual(saved['CUSTOM_ORDER_EMAIL_ENABLED'], 'false')

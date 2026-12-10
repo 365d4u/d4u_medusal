@@ -21,6 +21,7 @@ import {
   handleCheckoutPaymentMethodsGet,
   handleCheckoutPaymentPost,
   handleCheckoutPreparePost,
+  handleCheckoutStatusGet,
   projectStorefrontCart,
   readSignedCartCookie,
   readSignedCheckoutCookie,
@@ -32,6 +33,9 @@ import {
 } from '../src/lib/cart-checkout-bff.ts'
 import {
   addCartItem,
+  bindCartToAccount,
+  createDirectCartSetter,
+  isValidCheckoutReturnRef,
   reconcileCommittedCartMutation,
 } from '../src/lib/cart-api.ts'
 import {
@@ -107,6 +111,23 @@ function makeCartCookieHeader(cartId = 'cart_r2_01', attemptEpoch = 0): string {
     ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, NOW_MS),
   }
   return makeSignedCookie(CART_COOKIE_NAME, payload as unknown as Record<string, unknown>)
+}
+
+function checkoutRequest(route: string, cookie: string, revision: string, provider = 'pp_paypal_paypal') {
+  return new Request(`https://shop.365d4u.com/account/api/checkout/${route}`, {
+    method: 'POST',
+    headers: { Origin: 'https://shop.365d4u.com', 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ cart_revision: revision, provider_id: provider }),
+  })
+}
+
+function preparedCookie(response: Response) {
+  const pair = extractCookiePair(getSetCookies(response), CHECKOUT_COOKIE_NAME)
+  assert.ok(pair)
+  const req = new Request('https://shop.365d4u.com', { headers: { Cookie: pair } })
+  const payload = readSignedCheckoutCookie(req, TEST_SECRET, NOW_MS).payload
+  assert.ok(payload)
+  return { pair, payload }
 }
 
 describe('Step 2 Round-2 Remediation Regression Suite', () => {
@@ -264,10 +285,168 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
     assert.equal(rotatedCart?.attempt_epoch, 1)
   })
 
+  it('preserves a bound reference until a 200 view of that attempt explicitly allows retry', async () => {
+    const revision = 'a'.repeat(64)
+    const cartId = 'cart_bound'
+    const cart = makeCartCookieHeader(cartId)
+    const runtime = { env: TEST_ENV, nowMs: () => NOW_MS }
+    const first = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart, revision), runtime))
+    const ref = 'chk_1'
+    const cookie = makeSignedCookie(CHECKOUT_COOKIE_NAME, { ...first.payload, attempt_ref: ref })
+    const view = { cart_id: cartId, provider_id: first.payload.provider_id, cart_revision: revision,
+      amount: '10.00', currency_code: 'usd', expires_at: new Date(NOW_MS).toISOString(),
+      state: 'cancelled', safe_to_retry: true, attempt_ref: ref }
+    const retryable = jsonResp(view)
+    for (const lookup of [
+      new Response(null, { status: 404 }), new Response('invalid', { status: 404 }),
+      jsonResp({ code: 'ATTEMPT_NOT_FOUND' }, 404), jsonResp(view, 503), jsonResp(view, 201),
+      jsonResp({ safe_to_retry: true }), jsonResp({ ...view, safe_to_retry: false }),
+      jsonResp({ ...view, attempt_ref: 'chk_other' }), retryable,
+    ]) {
+      const calls: string[] = []
+      const result = await handleCheckoutPreparePost(
+        checkoutRequest('prepare', cart + '; ' + cookie, 'b'.repeat(64), 'pp_oceanpayment_oceanpayment'),
+        { ...runtime, fetchImpl: async (url, init) => {
+          calls.push(`${init?.method} ${new URL(url.toString()).pathname}`)
+          return lookup
+        } }
+      )
+      assert.deepEqual(calls, ['GET /store/checkout/attempts/' + ref])
+      if (lookup === retryable) {
+        assert.equal(result.status, 200)
+        const next = preparedCookie(result)
+        assert.equal(next.payload.attempt_epoch, 1)
+        assert.notEqual(next.payload.capability_token, first.payload.capability_token)
+      } else {
+        assert.equal(result.status, 409)
+        assert.equal((await result.json()).code, 'CHECKOUT_ALREADY_IN_PROGRESS')
+        assert.deepEqual(getSetCookies(result), [])
+      }
+    }
+  })
+
+  it('replays the original lost payment with the same credentials and binds its authoritative result', async () => {
+    const cartId = 'cart_recover'
+    const cart = makeCartCookieHeader(cartId)
+    const r1 = '1'.repeat(64)
+    const r2 = '2'.repeat(64)
+    const runtime = { env: TEST_ENV, nowMs: () => NOW_MS }
+    const first = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart, r1), runtime))
+    const original = { cart_revision: r1, provider_id: first.payload.provider_id, idempotency_key: first.payload.idempotency_key }
+    let committed = false
+    const calls: { revision: string; key: string | null; token: string | null; provider: string }[] = []
+    const upstreamView = { attempt_ref: 'chk_1', cart_id: cartId, cart_revision: r1,
+      provider_id: original.provider_id, state: 'verifying', safe_to_retry: false, amount: '15.00',
+      currency_code: 'usd', expires_at: new Date(NOW_MS + 600_000).toISOString() }
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      const headers = new Headers(init?.headers)
+      const key = headers.get('idempotency-key')
+      calls.push({ revision: body.cart_revision, key, token: headers.get('x-d4u-checkout-capability'), provider: body.provider_id })
+      if (!committed) {
+        committed = true
+        throw new Error('connection lost after commit')
+      }
+      if (key !== original.idempotency_key) return jsonResp({ code: 'CHECKOUT_ALREADY_IN_PROGRESS' }, 409)
+      return jsonResp(upstreamView, 201)
+    }
+    const lost = await handleCheckoutPaymentPost(checkoutRequest('payment', cart + '; ' + first.pair, r1), { ...runtime, fetchImpl })
+    assert.equal(lost.status, 503)
+    assert.deepEqual(getSetCookies(lost), [])
+    const second = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart + '; ' + first.pair, r2), runtime))
+    assert.deepEqual(second.payload.prior_bindings, [original])
+    assert.equal(second.payload.attempt_epoch, first.payload.attempt_epoch)
+    assert.notEqual(second.payload.idempotency_key, original.idempotency_key)
+    const pay = () => checkoutRequest('payment', cart + '; ' + second.pair, r2)
+    const result = await handleCheckoutPaymentPost(pay(), { ...runtime, fetchImpl })
+    assert.equal(result.status, 200)
+    assert.deepEqual(await result.json(), upstreamView)
+    assert.deepEqual(calls.map(c => [c.revision, c.key]), [
+      [r1, original.idempotency_key], [r2, second.payload.idempotency_key], [r1, original.idempotency_key],
+    ])
+    assert.ok(calls.every(c => c.token === first.payload.capability_token && c.provider === original.provider_id))
+    const bound = preparedCookie(result)
+    assert.deepEqual([bound.payload.attempt_ref, bound.payload.idempotency_key, bound.payload.cart_revision,
+      bound.payload.provider_id, bound.payload.capability_token], ['chk_1', original.idempotency_key, r1,
+      original.provider_id, first.payload.capability_token])
+    assert.ok(isValidCheckoutReturnRef(bound.payload.attempt_ref))
+    const status = await handleCheckoutStatusGet(new Request('https://shop.365d4u.com/account/api/checkout/status?ref=chk_1',
+      { headers: { Cookie: bound.pair } }), { ...runtime, fetchImpl: async (url, init) => {
+        assert.equal(new URL(String(url)).pathname, '/store/checkout/attempts/chk_1')
+        assert.equal(new Headers(init?.headers).get('x-d4u-checkout-capability'), first.payload.capability_token)
+        return jsonResp(upstreamView)
+      } })
+    assert.equal(status.status, 200)
+
+    upstreamView.safe_to_retry = true
+    upstreamView.state = 'declined'
+    const retry = await handleCheckoutPaymentPost(pay(), { ...runtime, fetchImpl })
+    assert.equal(retry.status, 200)
+    assert.equal((await retry.json()).safe_to_retry, true)
+    assert.ok(getSetCookies(retry).some(c => c.startsWith(CHECKOUT_COOKIE_NAME + '=;') && c.includes('Max-Age=0')))
+    const rotated = extractCookiePair(getSetCookies(retry), CART_COOKIE_NAME)
+    assert.equal(readSignedCartCookie(new Request('https://shop.365d4u.com', {
+      headers: { Cookie: rotated! } }), TEST_SECRET, NOW_MS).payload?.attempt_epoch, 1)
+
+    const unresolved = await handleCheckoutPaymentPost(pay(), { ...runtime, fetchImpl: async (_url, init) =>
+      jsonResp({ code: JSON.parse(String(init?.body)).cart_revision === r1 ? 'CART_CHANGED' : 'CHECKOUT_ALREADY_IN_PROGRESS' }, 409) })
+    assert.equal(unresolved.status, 409)
+    assert.equal((await unresolved.json()).code, 'CHECKOUT_ALREADY_IN_PROGRESS')
+    assert.deepEqual(getSetCookies(unresolved), [])
+  })
+
+  it('retains the five most recent distinct prior bindings in this cart epoch', async () => {
+    const cart = makeCartCookieHeader('cart_history', 2)
+    const runtime = { env: TEST_ENV, nowMs: () => NOW_MS }
+    let cookie = ''
+    const prepare = async (digit: string, cartPair = cart) => preparedCookie(await handleCheckoutPreparePost(
+      checkoutRequest('prepare', [cartPair, cookie].filter(Boolean).join('; '), digit.repeat(64)), runtime))
+    for (const revision of '123243567') cookie = (await prepare(revision)).pair
+    const next = await prepare('8')
+    assert.deepEqual(next.payload.prior_bindings?.map(b => b.cart_revision[0]), ['7', '6', '5', '3', '4'])
+    cookie = next.pair
+    const newEpoch = await prepare('9', makeCartCookieHeader('cart_history', 3))
+    assert.equal(newEpoch.payload.prior_bindings, undefined)
+    assert.notEqual(newEpoch.payload.capability_token, next.payload.capability_token)
+  })
+
+  it('tries a more recent prior provider before recovering the original legacy key', async () => {
+    const runtime = { env: TEST_ENV, nowMs: () => NOW_MS }
+    const cartId = 'cart_legacy'
+    const cart = makeCartCookieHeader(cartId)
+    const r1 = 'a'.repeat(64)
+    const r2 = 'b'.repeat(64)
+    const first = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart, r1), runtime))
+    const { attempt_epoch: _oldFormat, ...old } = first.payload
+    old.idempotency_key = 'chk_idem_legacy_unique_key'
+    const legacy = makeSignedCookie(CHECKOUT_COOKIE_NAME, old)
+    const ocean = 'pp_oceanpayment_oceanpayment'
+    const other = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart + '; ' + legacy, r1, ocean), runtime))
+    const back = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart + '; ' + other.pair, r1), runtime))
+    assert.equal(back.payload.idempotency_key, old.idempotency_key)
+    const next = preparedCookie(await handleCheckoutPreparePost(checkoutRequest('prepare', cart + '; ' + other.pair, r2), runtime))
+    const requests: (string | null)[] = []
+    const response = await handleCheckoutPaymentPost(checkoutRequest('payment', cart + '; ' + next.pair, r2), {
+      ...runtime, fetchImpl: async (_url, init) => {
+        const key = new Headers(init?.headers).get('idempotency-key')
+        requests.push(key)
+        if (key !== old.idempotency_key) return jsonResp({ code: 'CHECKOUT_ALREADY_IN_PROGRESS' }, 409)
+        return jsonResp({ cart_id: cartId, cart_revision: r1, provider_id: old.provider_id, attempt_ref: 'chk_1',
+          state: 'verifying', safe_to_retry: false, amount: '10.00', currency_code: 'usd',
+          expires_at: new Date(NOW_MS).toISOString() })
+      },
+    })
+    assert.deepEqual(requests, [next.payload.idempotency_key, other.payload.idempotency_key, old.idempotency_key])
+    assert.equal(response.status, 200)
+    assert.equal(preparedCookie(response).payload.provider_id, old.provider_id)
+  })
+
   it('P1-C: aborts checkout address on shipping-options 401 SESSION_REVOKED and reports revoked on account session clearing all 6 cookies', async () => {
     resetCatalogContextCacheForTests()
     const cartCookie = makeCartCookieHeader('cart_r2_p1c', 0)
     const authCookies = `${ACCESS_COOKIE_NAME}=at_revoked; ${DEVICE_ID_COOKIE_NAME}=dev_0123456789abcdef`
+    let refreshCalls = 0
+    let sawAddressUpdate = false
     let sawShippingSubrequest = false
     const addrRes = await handleCheckoutAddress(
       new Request('https://shop.365d4u.com/account/api/checkout/address', {
@@ -275,7 +454,7 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
         headers: {
           Origin: 'https://shop.365d4u.com',
           'Content-Type': 'application/json',
-          Cookie: `${cartCookie}; ${authCookies}`,
+          Cookie: `${cartCookie}; ${authCookies}; ${REFRESH_COOKIE_NAME}=rt_revoked`,
         },
         body: JSON.stringify({
           email: 'shopper@example.com',
@@ -309,18 +488,28 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
               default_sales_channel_id: 'sc_01MAIN',
             })
           }
+          if (url.includes('/store/account/refresh')) {
+            refreshCalls++
+            return jsonResp({ code: 'STORE_UNAVAILABLE' }, 503)
+          }
           if (url.includes('/store/shipping-options')) {
             sawShippingSubrequest = true
             return jsonResp({ code: 'SESSION_REVOKED', message: 'Revoked' }, 401)
           }
-          return jsonResp({ cart: { id: 'cart_r2_p1c', email: 'shopper@example.com' } }, 200)
+          sawAddressUpdate = new URL(url).pathname === '/store/carts/cart_r2_p1c'
+          return jsonResp({ cart: { id: 'cart_r2_p1c', email: 'shopper@example.com',
+            shipping_address: { address_1: '100 Main St' } } }, 200)
         },
       }
     )
+    assert.equal(sawAddressUpdate, true)
     assert.equal(sawShippingSubrequest, true)
+    assert.equal(refreshCalls, 0)
     assert.equal(addrRes.status, 401)
     const addrBody = await addrRes.json()
     assert.equal(addrBody.code, 'SESSION_REVOKED')
+    assert.equal(addrBody.revoked, true)
+    assert.doesNotMatch(JSON.stringify(addrBody), /shopper@example|100 Main St|shipping_address/)
     assert.equal('cart' in addrBody, false)
     assert.equal('shipping_options' in addrBody, false)
     assertClearedAllSixCookies(getSetCookies(addrRes))
@@ -346,6 +535,26 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
       code: 'SESSION_REVOKED',
     })
     assertClearedAllSixCookies(getSetCookies(sessionRes))
+  })
+
+  it('discards a delayed account bind after the bag is cleared or its provider unmounts', async () => {
+    const writes: unknown[] = []
+    let epoch = 0
+    let mounted = true
+    const setCartDirect = createDirectCartSetter(() => epoch, () => mounted, cart => writes.push(cart))
+    const oldEpoch = epoch
+    let resolve!: (response: Response) => void
+    const delayed = bindCartToAccount(() => new Promise<Response>(done => { resolve = done }))
+      .then(({ cart }) => setCartDirect(cart, oldEpoch))
+    epoch++
+    setCartDirect(null)
+    resolve(jsonResp({ bound: true, cart: { id: 'old-customer-cart' } }))
+    await delayed
+    assert.deepEqual(writes, [null])
+    mounted = false
+    setCartDirect(null, epoch)
+    setCartDirect(null)
+    assert.deepEqual(writes, [null])
   })
 
   it('P2-F: card projection with requires_quote: false and from_price: null does NOT become requiresQuote: true', () => {
@@ -386,6 +595,27 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
     }
   })
 
+  it('requires a nullable canonical from_price and preserves free and paid variants', async () => {
+    const product = { id: 'prod_price', handle: 'ring', title: 'Ring', requires_quote: false, region_id: 'reg_us',
+      sales_channel_id: 'sc_main', currency_code: 'usd', in_stock: false, variants: [] }
+    const read = (detail: object) => fetchProductDetailByHandle('ring', { env: TEST_ENV, fetchImpl: async () =>
+      jsonResp({ region: { id: 'reg_us', currency_code: 'usd' }, product: detail }) })
+    assert.equal((await read({ ...product, from_price: null })).kind, 'match')
+    const missing = await read(product)
+    assert.ok(missing.kind === 'error' && missing.status === 502)
+    const variant = { id: 'free', title: 'Free', price: '0.00', in_stock: true }
+    const paid = { ...variant, id: 'paid', title: 'Paid', price: '15.00' }
+    for (const zero of ['0', '0.00', 0]) {
+      const result = await read({ ...product, in_stock: true, from_price: zero, variants: [paid, { ...variant, price: zero }] })
+      assert.equal(result.kind, 'match')
+      assert.deepEqual(result.product.variants.map(v => [v.id, v.price]), [['free', '0.00'], ['paid', '15.00']])
+    }
+    for (const invalid of ['-1.00', 'NaN', '$1', '1,2']) {
+      assert.equal((await read({ ...product, from_price: invalid, variants: [paid] })).kind, 'error')
+      assert.equal((await read({ ...product, from_price: '15.00', variants: [{ ...variant, price: invalid }] })).kind, 'error')
+    }
+  })
+
   it('P2-H: CheckoutPageClient binds cart even when cart.customer_id is populated and retries after transient errors', () => {
     const src = readFileSync(
       path.resolve(process.cwd(), 'src/components/checkout/CheckoutPageClient.tsx'),
@@ -393,7 +623,7 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
     )
     const bindIdx = src.indexOf('await bindCartToAccount()')
     assert.ok(bindIdx > 0)
-    const effectWindow = src.slice(Math.max(0, bindIdx - 420), bindIdx + 750)
+    const effectWindow = src.slice(src.lastIndexOf('useEffect(() =>', bindIdx), src.indexOf('// Populate address form', bindIdx))
     assert.doesNotMatch(effectWindow, /cart\.customer_id/)
     assert.match(effectWindow, /autoBindInFlightCartIdRef/)
     assert.match(effectWindow, /autoBoundCartIdRef\.current = targetCartId/)
@@ -433,37 +663,51 @@ describe('Step 2 Round-2 Remediation Regression Suite', () => {
     assert.equal(projected.cart_revision, expectedHash)
   })
 
-  it('P2-J: R2 direct upload allowlist rejects foreign buckets/prefixes and origin mismatches while accepting valid staging prefix', () => {
-    const envWithOrigin = {
-      R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
-      R2_BUCKET: 'd4u-media',
+  it('pins production uploads to one origin and bucket path in both the BFF and browser', () => {
+    const origin = 'https://acct123.r2.cloudflarestorage.com'
+    const prefix = '/d4u-media/c365/medusa/pending-video/'
+    const valid = origin + prefix + 'review-abc.mp4?X-Amz-Signature=abc'
+    const foreign = [
+      valid.replace('acct123.', 'foreign.'), valid.replace('d4u-media', 'other-bucket'),
+      valid.replace('c365/medusa/pending-video', 'review-video-staging'),
+      valid.replace('/pending-video/', '/staging/'), valid.replace('review-abc', 'sub/review-abc'),
+      valid.replace('/d4u-media', '/other-bucket/d4u-media'),
+    ]
+    const env: Record<string, string | undefined> = process.env
+    const keys = ['NODE_ENV', 'NEXT_PUBLIC_R2_UPLOAD_ORIGIN', 'NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX']
+    const saved = keys.map(key => env[key])
+    try {
+      env.NODE_ENV = 'production'
+      for (const [pinOrigin, pinPrefix] of [[origin, prefix], [origin, ''], ['', prefix], ['', '']]) {
+        env.NEXT_PUBLIC_R2_UPLOAD_ORIGIN = pinOrigin
+        env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX = pinPrefix
+        const server = { NODE_ENV: 'production', R2_UPLOAD_ORIGIN: pinOrigin, R2_UPLOAD_PATH_PREFIX: pinPrefix }
+        const expected = pinOrigin && pinPrefix ? valid : null
+        assert.equal(isAllowedR2UploadUrl(valid, server), expected)
+        assert.equal(validateClientR2UploadUrl(valid), expected)
+        for (const url of foreign) {
+          assert.equal(isAllowedR2UploadUrl(url, server), null)
+          assert.equal(validateClientR2UploadUrl(url), null)
+        }
+      }
+      assert.equal(validateClientR2UploadUrl(valid, origin, prefix), null)
+      for (const badPrefix of ['/c365/medusa/', '/d4u-media/staging/', '/d4u-media/../pending-video/']) {
+        assert.equal(isAllowedR2UploadUrl(origin + badPrefix + 'clip.mp4',
+          { NODE_ENV: 'production', R2_UPLOAD_ORIGIN: origin, R2_UPLOAD_PATH_PREFIX: badPrefix }), null)
+      }
+      env.NODE_ENV = 'test'
+      assert.equal(validateClientR2UploadUrl(valid), valid)
+      assert.equal(isAllowedR2UploadUrl(valid, { NODE_ENV: 'development' }), valid)
+      for (const path of ['/review-video-staging/clip.mp4', '/d4u-media/staging/clip.mp4']) {
+        assert.equal(validateClientR2UploadUrl(origin + path), null)
+        assert.equal(isAllowedR2UploadUrl(origin + path, { NODE_ENV: 'development' }), null)
+      }
+    } finally {
+      keys.forEach((key, i) => {
+        if (saved[i] === undefined) delete env[key]
+        else env[key] = saved[i]
+      })
     }
-    const validUrl =
-      'https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/review-abc123.mp4?X-Amz-Signature=deadbeef'
-    const foreignOriginUrl =
-      'https://attacker.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/review-abc123.mp4'
-    const foreignBucketUrl =
-      'https://acct123.r2.cloudflarestorage.com/foreign-bucket/c365/medusa/pending-video/review-abc123.mp4'
-    const foreignPrefixUrl =
-      'https://acct123.r2.cloudflarestorage.com/d4u-media/private-exports/review-abc123.mp4'
-
-    assert.equal(isAllowedR2UploadUrl(validUrl, envWithOrigin), validUrl)
-    assert.equal(isAllowedR2UploadUrl(foreignOriginUrl, envWithOrigin), null)
-    assert.equal(isAllowedR2UploadUrl(foreignBucketUrl, envWithOrigin), null)
-    assert.equal(isAllowedR2UploadUrl(foreignPrefixUrl, envWithOrigin), null)
-
-    assert.equal(
-      validateClientR2UploadUrl(validUrl, 'https://acct123.r2.cloudflarestorage.com'),
-      validUrl
-    )
-    assert.equal(
-      validateClientR2UploadUrl(foreignOriginUrl, 'https://acct123.r2.cloudflarestorage.com'),
-      null
-    )
-    assert.equal(
-      validateClientR2UploadUrl(foreignPrefixUrl, 'https://acct123.r2.cloudflarestorage.com'),
-      null
-    )
   })
 
   it('P2-K: ocean-message-guard blocks unmounted, foreign-iframe, and wrong-env postMessage while allowing active iframe', () => {

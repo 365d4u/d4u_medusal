@@ -279,6 +279,14 @@ function parsePositiveAmount(value: unknown): string | null {
   return num.toFixed(2)
 }
 
+function parseCanonicalPrice(value: unknown): string | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value))) {
+    return null
+  }
+  const amount = Number(value)
+  return Number.isFinite(amount) && amount >= 0 ? amount.toFixed(2) : null
+}
+
 function parseNonNegInt(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
     return Math.floor(value)
@@ -1745,6 +1753,9 @@ export function projectCanonicalProductDetail(
   const title = asCleanText(prod.title, 200)
   if (!id || !handle || !title) return null
 
+  if (!Object.prototype.hasOwnProperty.call(prod, 'from_price')) return null
+  const fromPrice = parseCanonicalPrice(prod.from_price)
+  if (prod.from_price !== null && fromPrice === null) return null
   if (typeof prod.requires_quote !== 'boolean') return null
 
   const salesChannelId =
@@ -1879,7 +1890,7 @@ export function projectCanonicalProductDetail(
     if (!v) return null
     const vid = typeof v.id === 'string' ? v.id.trim() : ''
     const vtitle = asCleanText(v.title, 160)
-    const price = parsePositiveAmount(v.price)
+    const price = parseCanonicalPrice(v.price)
     if (!vid || !vtitle || !price || typeof v.in_stock !== 'boolean') {
       return null
     }
@@ -1914,7 +1925,7 @@ export function projectCanonicalProductDetail(
 
   if (
     !isCustomQuote &&
-    parsePositiveAmount(prod.from_price) !== null &&
+    fromPrice !== null &&
     canonicalVariants.length === 0
   ) {
     return null
@@ -1991,7 +2002,7 @@ export function projectCanonicalProductDetail(
   }
 
   const prices = finalVariants.map((v) => Number(v.price)).filter(Number.isFinite)
-  const fallbackFromPrice = !isCustomQuote ? parsePositiveAmount(prod.from_price) : null
+  const fallbackFromPrice = !isCustomQuote ? fromPrice : null
   const minPrice =
     prices.length > 0 ? Math.min(...prices).toFixed(2) : fallbackFromPrice
   const maxPrice =

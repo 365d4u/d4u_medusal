@@ -209,6 +209,36 @@ def provision_web_secret(c, sftp, root, release, unit):
         run(c, f'rm -f -- {staged}')
     return runtime
 
+def web_upload_settings(c):
+    # Filter on the host so storage credentials never enter the web release.
+    selected = run(c, f"awk '/^(MEDUSA_)?R2_(ENDPOINT|BUCKET|PREFIX)=/' {REMOTE}/apps/backend/.env")
+    settings = {}
+    for line in selected.splitlines():
+        key, _, value = line.partition('=')
+        value = value.strip()
+        if value[:1] in ('"', "'") and value.endswith(value[0]):
+            value = value[1:-1]
+        settings[key] = value
+
+    def setting(name):
+        values = {settings[key] for key in ('MEDUSA_R2_' + name, 'R2_' + name) if key in settings}
+        if len(values) != 1:
+            raise ValueError('Missing or conflicting backend R2 ' + name)
+        return values.pop()
+
+    endpoint = setting('ENDPOINT')
+    match = re.fullmatch(r'(?:https://)?([a-z0-9][a-z0-9-]*\.r2\.cloudflarestorage\.com)(?::443)?/?',
+                         endpoint, flags=re.ASCII | re.IGNORECASE)
+    if not match:
+        raise ValueError('Invalid backend R2 endpoint')
+    bucket = setting('BUCKET')
+    prefix = setting('PREFIX').strip('/')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,61}[a-z0-9]', bucket):
+        raise ValueError('Invalid backend R2 bucket')
+    if not all(re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._-]*', part) for part in prefix.split('/')):
+        raise ValueError('Invalid backend R2 prefix')
+    return 'https://' + match[1].lower(), f'/{bucket}/{prefix}/pending-video/'
+
 def deploy_web(c, upload_only=False):
     port = web_port()
     root = REMOTE + '/apps/web'
@@ -223,6 +253,7 @@ def deploy_web(c, upload_only=False):
                         key = line.partition('=')[2].strip().strip('"\'')
         if not key or not key.startswith('pk_') or not key.isascii() or not key.replace('_', '').replace('-', '').isalnum():
             raise ValueError('Provide the staging NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY')
+        upload_origin, upload_prefix = web_upload_settings(c)
         run(c, f'mkdir -p {release}')
         with tempfile.TemporaryFile() as archive:
             package_web(archive)
@@ -231,7 +262,9 @@ def deploy_web(c, upload_only=False):
         with s.file(release + '/.env.production.local', 'w') as f:
             f.write(f'NODE_ENV=production\nAPP_ORIGIN={TEST_ORIGIN}\nNEXT_PUBLIC_SITE_URL={TEST_ORIGIN}\n'
                     f'MEDUSA_BACKEND_URL={TEST_BACKEND_URL}\nNEXT_PUBLIC_MEDUSA_BACKEND_URL={TEST_ORIGIN}\n'
-                    f'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY={key}\nPORT={port}\n')
+                    f'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY={key}\nPORT={port}\n'
+                    f'R2_UPLOAD_ORIGIN={upload_origin}\nR2_UPLOAD_PATH_PREFIX={upload_prefix}\n'
+                    f'NEXT_PUBLIC_R2_UPLOAD_ORIGIN={upload_origin}\nNEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX={upload_prefix}\n')
         run(c, f'cd {release} && tar -xzf source.tar.gz && rm source.tar.gz && chown -R d4umedusa:d4umedusa {release}')
         # Build before changing the running unit; Next embeds NEXT_PUBLIC_* at build time.
         run(c, f'cd {release} && runuser -u d4umedusa -- npm ci --cache .npm-cache --include=dev --no-audit --no-fund 2>&1'

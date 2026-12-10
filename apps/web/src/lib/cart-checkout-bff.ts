@@ -109,11 +109,16 @@ export interface CartCookiePayload {
   exp: number
 }
 
-export interface CheckoutCookiePayload {
-  cart_id: string
+interface CheckoutBinding {
   cart_revision: string
   provider_id: StorefrontProviderId
   idempotency_key: string
+}
+
+export interface CheckoutCookiePayload extends CheckoutBinding {
+  cart_id: string
+  attempt_epoch?: number
+  prior_bindings?: CheckoutBinding[]
   capability_token: string
   attempt_ref?: string
   updated_at: string
@@ -237,7 +242,8 @@ export class StorefrontContractError extends Error {
   }
 }
 
-const CHECKOUT_REF_PATTERN = /^chk_[A-Za-z0-9_-]{8,128}$/
+const MAX_PRIOR_BINDINGS = 5
+const CHECKOUT_REF_PATTERN = /^chk_[A-Za-z0-9_-]{1,128}$/
 const CAPABILITY_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43,128}$/
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/
@@ -851,6 +857,17 @@ export function readCartSalesChannelFromCookieHeader(
   return verified.sales_channel_id
 }
 
+function isCheckoutBinding(binding: CheckoutBinding): boolean {
+  return Boolean(
+    binding &&
+    typeof binding.cart_revision === 'string' &&
+    SHA256_HEX_PATTERN.test(binding.cart_revision) &&
+    ALLOWED_STOREFRONT_PROVIDERS.includes(binding.provider_id) &&
+    typeof binding.idempotency_key === 'string' &&
+    IDEMPOTENCY_KEY_PATTERN.test(binding.idempotency_key)
+  )
+}
+
 export function readSignedCheckoutCookie(
   request: Request,
   secret: string,
@@ -868,11 +885,13 @@ export function readSignedCheckoutCookie(
     !verified ||
     typeof verified.cart_id !== 'string' ||
     !/^[A-Za-z0-9_-]{4,128}$/.test(verified.cart_id) ||
-    typeof verified.cart_revision !== 'string' ||
-    !SHA256_HEX_PATTERN.test(verified.cart_revision) ||
-    !ALLOWED_STOREFRONT_PROVIDERS.includes(verified.provider_id) ||
-    typeof verified.idempotency_key !== 'string' ||
-    !IDEMPOTENCY_KEY_PATTERN.test(verified.idempotency_key) ||
+    !isCheckoutBinding(verified) ||
+    (verified.attempt_epoch !== undefined &&
+      (!Number.isSafeInteger(verified.attempt_epoch) || verified.attempt_epoch < 0)) ||
+    (verified.prior_bindings !== undefined &&
+      (!Array.isArray(verified.prior_bindings) ||
+        verified.prior_bindings.length > MAX_PRIOR_BINDINGS ||
+        !verified.prior_bindings.every(isCheckoutBinding))) ||
     typeof verified.capability_token !== 'string' ||
     !CAPABILITY_TOKEN_PATTERN.test(verified.capability_token) ||
     (verified.attempt_ref !== undefined &&
@@ -1136,6 +1155,7 @@ async function callMedusaStore(
       authMode !== 'none' &&
       (currentAccessToken || currentRefreshToken) &&
       isSessionAuth401(res.status, res.body) &&
+      res.body.code !== 'SESSION_REVOKED' &&
       !didRefresh &&
       currentRefreshToken
     ) {
@@ -1149,9 +1169,7 @@ async function callMedusaStore(
       (currentAccessToken || currentRefreshToken) &&
       isSessionAuth401(res.status, res.body)
     ) {
-      if (!currentRefreshToken || didRefresh) {
-        authSetCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
-      }
+      authSetCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
       return {
         status: 401,
         ok: false,
@@ -1806,6 +1824,7 @@ function buildSessionRevokedResponse(secure: boolean): Response {
   return jsonBffResponse(
     {
       code: 'SESSION_REVOKED',
+      revoked: true,
       message,
       error: message,
     },
@@ -3438,13 +3457,24 @@ async function parseCheckoutPaymentInput(
   }
 }
 
+function matchesCheckoutEpoch(cookie: CheckoutCookiePayload, epoch: number, secret: string): boolean {
+  if (cookie.attempt_epoch !== undefined) return cookie.attempt_epoch === epoch
+
+  // Older prepares stored the epoch in their derived credentials only. The pre-epoch
+  // format used a random idempotency key and belonged to the initial epoch.
+  const derived = deriveCheckoutAttemptCredentials(secret, cookie.cart_id, epoch, cookie.cart_revision, cookie.provider_id)
+  return cookie.capability_token === derived.capability_token ||
+    cookie.idempotency_key === derived.idempotency_key ||
+    (epoch === 0 && cookie.idempotency_key.startsWith('chk_idem_'))
+}
+
 /**
  * Step 1 of the two-step acknowledged checkout flow (`POST /account/api/checkout/prepare`):
  * Derives deterministic epoch-scoped `(idempotency_key, capability_token)` from the server-only
  * `STOREFRONT_COOKIE_SECRET` + `(cart_id, attempt_epoch, cart_revision, provider_id)` so two
  * simultaneous first `prepare` calls across tabs converge to the exact same credentials.
  * Never overwrites an active unsettled `attempt_ref` binding until backend authoritatively confirms
- * `safe_to_retry === true` (or `404 ATTEMPT_NOT_FOUND`), rotating `attempt_epoch` on rotation.
+ * `safe_to_retry === true` for that reference.
  */
 export async function handleCheckoutPreparePost(
   request: Request,
@@ -3482,21 +3512,23 @@ export async function handleCheckoutPreparePost(
   const nowIso = new Date(nowMs).toISOString()
 
   const existingChk = readSignedCheckoutCookie(request, secret, nowMs).payload
-  const hasSameCartBinding = Boolean(existingChk && existingChk.cart_id === cartId)
-  const hasMatchingActiveBinding =
-    hasSameCartBinding &&
-    existingChk!.cart_revision === input.cartRevision &&
-    existingChk!.provider_id === input.providerId
-
-  if (hasMatchingActiveBinding) {
+  const sameCart = existingChk?.cart_id === cartId
+  const sameEpoch = sameCart && matchesCheckoutEpoch(existingChk, currentEpoch, secret)
+  if (
+    sameEpoch &&
+    existingChk.cart_revision === input.cartRevision &&
+    existingChk.provider_id === input.providerId
+  ) {
     return jsonBffResponse({ prepared: true, reused: true }, { status: 200 })
   }
 
   let targetEpoch = currentEpoch
   let rotatedCartCookieHeader: string | null = null
   let preservedCapabilityToken: string | null = null
+  let priorBindings: CheckoutBinding[] = []
+  let previousKey: string | undefined
 
-  if (hasSameCartBinding && existingChk) {
+  if (sameCart) {
     if (existingChk.attempt_ref) {
       // Query read-only attempt status before allowing replacement of an existing attempt_ref.
       const statusRes = await callMedusaStore(request, {
@@ -3510,17 +3542,13 @@ export async function handleCheckoutPreparePost(
       })
 
       let safeToRotate = false
-      if (
-        statusRes.status === 404 &&
-        (!statusRes.body.code || statusRes.body.code === 'ATTEMPT_NOT_FOUND')
-      ) {
-        safeToRotate = true
-      } else if (statusRes.ok) {
+      if (statusRes.status === 200) {
         try {
           const existingView = parseStorefrontCheckoutAttemptView(statusRes.body)
-          if (existingView.safe_to_retry === true) {
-            safeToRotate = true
-          }
+          safeToRotate =
+            existingView.safe_to_retry === true &&
+            existingView.attempt_ref === existingChk.attempt_ref &&
+            existingView.cart_id === cartId
         } catch {
           safeToRotate = false
         }
@@ -3545,10 +3573,17 @@ export async function handleCheckoutPreparePost(
         targetEpoch,
         { nowMs, secure, secret }
       )
-    } else {
+    } else if (sameEpoch) {
       // No attempt_ref recorded yet: keep the SAME epoch & capability_token so any
       // in-flight / lost-response payment from another tab can still be recovered cleanly.
       preservedCapabilityToken = existingChk.capability_token
+      const { cart_revision, provider_id, idempotency_key } = existingChk
+      const history = [{ cart_revision, provider_id, idempotency_key }, ...(existingChk.prior_bindings ?? [])]
+      const preparingAgain = (binding: CheckoutBinding) =>
+        binding.cart_revision === input.cartRevision && binding.provider_id === input.providerId
+      previousKey = history.find(preparingAgain)?.idempotency_key
+      priorBindings = history.filter(binding => !preparingAgain(binding))
+        .slice(0, MAX_PRIOR_BINDINGS)
     }
   }
 
@@ -3564,7 +3599,9 @@ export async function handleCheckoutPreparePost(
     cart_id: cartId,
     cart_revision: input.cartRevision,
     provider_id: input.providerId,
-    idempotency_key: derived.idempotency_key,
+    attempt_epoch: targetEpoch,
+    ...(priorBindings.length > 0 && { prior_bindings: priorBindings }),
+    idempotency_key: previousKey ?? derived.idempotency_key,
     capability_token: preservedCapabilityToken ?? derived.capability_token,
     updated_at: nowIso,
     ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs),
@@ -3629,6 +3666,7 @@ export async function handleCheckoutPaymentPost(
   const hasPreparedBinding = Boolean(
     existingChk &&
       existingChk.cart_id === cartId &&
+      matchesCheckoutEpoch(existingChk, currentEpoch, secret) &&
       existingChk.cart_revision === cartRevision &&
       existingChk.provider_id === typedProvider
   )
@@ -3644,25 +3682,46 @@ export async function handleCheckoutPaymentPost(
     )
   }
 
-  const idempotencyKey = existingChk.idempotency_key
   const capabilityToken = existingChk.capability_token
-
-  const attemptRes = await callMedusaStore(request, {
+  const postAttempt = (binding: CheckoutBinding) => callMedusaStore(request, {
     ...options,
     method: 'POST',
     path: '/store/checkout/attempts',
     body: {
       cart_id: cartId,
-      provider_id: typedProvider,
-      cart_revision: cartRevision,
+      provider_id: binding.provider_id,
+      cart_revision: binding.cart_revision,
       return_profile: 'next_storefront',
     },
     extraHeaders: {
-      'Idempotency-Key': idempotencyKey,
+      'Idempotency-Key': binding.idempotency_key,
       'X-D4U-Checkout-Capability': capabilityToken,
     },
     authMode: 'optional',
   })
+
+  let binding: CheckoutBinding = existingChk
+  let attemptRes = await postAttempt(binding)
+  let authSetCookies = attemptRes.authSetCookies
+  if (
+    !existingChk.attempt_ref &&
+    attemptRes.status === 409 &&
+    attemptRes.body.code === 'CHECKOUT_ALREADY_IN_PROGRESS'
+  ) {
+    for (const prior of existingChk.prior_bindings ?? []) {
+      const replay = await postAttempt(prior)
+      if (replay.authSetCookies.length) authSetCookies = replay.authSetCookies
+      if (replay.status === 404 && replay.body.code === 'ATTEMPT_NOT_FOUND') continue
+      if (replay.status === 409 && (
+        replay.body.code === 'CHECKOUT_ALREADY_IN_PROGRESS' ||
+        replay.body.code === 'CART_CHANGED' ||
+        replay.body.code === 'IDEMPOTENCY_CONFLICT'
+      )) continue
+      binding = prior
+      attemptRes = replay
+      break
+    }
+  }
 
   if (!attemptRes.ok) {
     if (isConfirmedSessionRevocation(request, attemptRes.status, attemptRes.body)) {
@@ -3681,7 +3740,7 @@ export async function handleCheckoutPaymentPost(
       ),
       {
         status: attemptRes.status,
-        setCookies: [...attemptRes.authSetCookies, ...extraClear],
+        setCookies: [...authSetCookies, ...extraClear],
       }
     )
   }
@@ -3689,6 +3748,13 @@ export async function handleCheckoutPaymentPost(
   let view: StorefrontCheckoutAttemptView
   try {
     view = parseStorefrontCheckoutAttemptView(attemptRes.body)
+    if (binding !== existingChk && (
+      (attemptRes.status !== 200 && attemptRes.status !== 201) ||
+      view.cart_id !== cartId || view.cart_revision !== binding.cart_revision ||
+      view.provider_id !== binding.provider_id || !CHECKOUT_REF_PATTERN.test(view.attempt_ref)
+    )) {
+      throw new StorefrontContractError('Invalid recovered attempt')
+    }
   } catch {
     return jsonBffResponse(
       {
@@ -3697,12 +3763,12 @@ export async function handleCheckoutPaymentPost(
       },
       {
         status: 502,
-        setCookies: attemptRes.authSetCookies,
+        setCookies: authSetCookies,
       }
     )
   }
 
-  const setCookies = [...attemptRes.authSetCookies]
+  const setCookies = [...authSetCookies]
   if (view.state === 'completed' && view.order) {
     setCookies.push(
       buildSetSignedCookieHeader(
@@ -3733,8 +3799,9 @@ export async function handleCheckoutPaymentPost(
     const boundCookie: CheckoutCookiePayload = {
       cart_id: view.cart_id,
       cart_revision: view.cart_revision,
-      provider_id: typedProvider,
-      idempotency_key: idempotencyKey,
+      provider_id: binding.provider_id,
+      idempotency_key: binding.idempotency_key,
+      attempt_epoch: currentEpoch,
       attempt_ref: view.attempt_ref,
       capability_token: view.capability_token ?? capabilityToken,
       updated_at: nowIso,

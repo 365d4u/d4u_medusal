@@ -1341,10 +1341,10 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
         'https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/review-1234.mp4'
       )
     )
-    assert.ok(
+    assert.equal(
       isAllowedR2UploadUrl(
         'https://acct123.r2.cloudflarestorage.com/d4u-media/review-video-staging/clip.mp4'
-      )
+      ), null
     )
     assert.equal(
       isAllowedR2UploadUrl('https://acct123.r2.cloudflarestorage.com/d4u-media/staging/v.mp4'),

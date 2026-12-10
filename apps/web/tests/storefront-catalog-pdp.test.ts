@@ -617,7 +617,11 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
         body: JSON.stringify({ action: 'prepare', bytes: 1024 * 1024 }),
       }),
       {
-        env: TEST_ENV,
+        env: {
+          ...TEST_ENV,
+          R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+          R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
+        },
         fetchImpl: async () =>
           new Response(
             JSON.stringify({

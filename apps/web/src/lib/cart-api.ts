@@ -311,6 +311,16 @@ export async function removeCartPromoCode(
   })
 }
 
+export function createDirectCartSetter(
+  getEpoch: () => number,
+  isMounted: () => boolean,
+  apply: (cart: StorefrontCartView | null) => void
+) {
+  return (cart: StorefrontCartView | null, expectedEpoch?: number) => {
+    if (isMounted() && (expectedEpoch === undefined || expectedEpoch === getEpoch())) apply(cart)
+  }
+}
+
 export async function bindCartToAccount(
   fetchImpl?: typeof fetch
 ): Promise<{ cart: StorefrontCartView | null; bound: boolean }> {
@@ -450,7 +460,7 @@ export async function fetchCheckoutReceipt(
   )
 }
 
-const VALID_CHECKOUT_RETURN_REF_PATTERN = /^chk_[A-Za-z0-9_-]{8,128}$/
+const VALID_CHECKOUT_RETURN_REF_PATTERN = /^chk_[A-Za-z0-9_-]{1,128}$/
 const MANUAL_RECONCILIATION_FAILURE_CODES = new Set([
   'SALE_HOLD_RECONCILIATION_REQUIRED',
   'CART_CHANGED',

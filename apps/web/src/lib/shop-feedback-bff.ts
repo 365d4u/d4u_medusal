@@ -9,144 +9,25 @@ import {
   validateMutationRequest,
   type BffRuntimeOptions,
 } from './bff-auth.ts'
+import { validateR2UploadUrl } from './r2-upload-url.ts'
 import { toSafeImageUrl, toSafeVideoUrl } from './media-url.ts'
 
 export const MAX_REVIEW_MEDIA_BYTES = 10 * 1024 * 1024 // 10 MiB
 export const MAX_VIDEO_UPLOAD_CONTROL_BYTES = 4 * 1024 // 4 KiB
 export const MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES = 64 * 1024 // 64 KiB
 const MIN_VIDEO_UPLOAD_BYTES = 12
-const R2_STORAGE_HOST_PATTERN = /^[a-z0-9][a-z0-9-]*\.r2\.cloudflarestorage\.com$/i
-const R2_BUCKET_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
-const R2_SAFE_MP4_FILENAME_PATTERN = /^[A-Za-z0-9._-]+\.mp4$/
-const R2_DEFAULT_STAGING_PATH_PATTERNS = [
-  // Matches apps/backend/src/lib/r2-video-upload.ts:76 -> /<bucket>/(test_)?c365/medusa/pending-video/(review|video)-*.mp4
-  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:test_c365|c365)\/medusa\/pending-video\/(?:review|video)-[A-Za-z0-9._-]+\.mp4$/,
-  // Explicit review-video-staging prefix (with optional bucket segment)
-  /^\/(?:[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/)?review-video-staging\/[A-Za-z0-9._-]+\.mp4$/,
-]
 const ALLOWED_R2_SIGNED_HEADER_PATTERN = /^(?:content-type|content-md5|x-amz-[a-z0-9-]+)$/i
 
-function isAllowedR2StagingPathname(
-  pathname: string,
-  options: { configuredPrefix?: string; configuredBucket?: string } = {}
-): boolean {
-  if (!pathname || pathname === '/') return false
-  if (
-    pathname.includes('..') ||
-    pathname.includes('//') ||
-    pathname.includes('\\') ||
-    /%(?:2e|2f|5c)/i.test(pathname)
-  ) {
-    return false
-  }
-
-  const bucket = options.configuredBucket?.trim()
-  if (bucket) {
-    if (!R2_BUCKET_SEGMENT_PATTERN.test(bucket)) return false
-    if (!pathname.startsWith(`/${bucket}/`)) return false
-  }
-
-  const rawPrefix = options.configuredPrefix?.trim()
-  if (rawPrefix) {
-    if (
-      rawPrefix.includes('..') ||
-      rawPrefix.includes('\\') ||
-      /[\s\x00-\x1f\x7f]/.test(rawPrefix)
-    ) {
-      return false
-    }
-    const normalizedPrefix = rawPrefix.replace(/^\/+|\/+$/g, '')
-    if (!normalizedPrefix || normalizedPrefix.includes('//')) return false
-
-    const directPrefix = `/${normalizedPrefix}/`
-    if (pathname.startsWith(directPrefix)) {
-      const rest = pathname.slice(directPrefix.length)
-      return R2_SAFE_MP4_FILENAME_PATTERN.test(rest)
-    }
-
-    const segments = pathname.slice(1).split('/')
-    const firstSegment = segments[0]
-    if (firstSegment && R2_BUCKET_SEGMENT_PATTERN.test(firstSegment)) {
-      const bucketedPrefix = `/${firstSegment}/${normalizedPrefix}/`
-      if (pathname.startsWith(bucketedPrefix)) {
-        const rest = pathname.slice(bucketedPrefix.length)
-        return R2_SAFE_MP4_FILENAME_PATTERN.test(rest)
-      }
-    }
-    return false
-  }
-
-  return R2_DEFAULT_STAGING_PATH_PATTERNS.some((pattern) =>
-    pattern.test(pathname)
-  )
-}
-
-/**
- * Validates that a prepared direct video upload destination strictly targets
- * the deployment's configured `R2_UPLOAD_ORIGIN` (no fallthrough to other R2
- * tenants when configured!) or, when unset, a single-account Cloudflare R2 host,
- * AND targets strictly an allowlisted review-video staging key prefix.
- */
 export function isAllowedR2UploadUrl(
   rawUrl: unknown,
   env: Record<string, string | undefined> = process.env
 ): string | null {
-  if (typeof rawUrl !== 'string') return null
-  const trimmed = rawUrl.trim()
-  if (!trimmed || /[\s\\\x00-\x1f\x7f]/.test(trimmed)) return null
-
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return null
-  }
-
-  if (parsed.protocol !== 'https:') return null
-  if (parsed.username || parsed.password) return null
-  if (parsed.port !== '') return null
-  if (!parsed.pathname || parsed.pathname === '/') return null
-
-  const configuredOriginRaw =
-    env.R2_UPLOAD_ORIGIN?.trim() || env.NEXT_PUBLIC_R2_UPLOAD_ORIGIN?.trim()
-  if (configuredOriginRaw) {
-    // Fail closed: when an explicit origin is configured, NEVER fall through to generic *.r2.cloudflarestorage.com!
-    let allowedOrigin: URL
-    try {
-      allowedOrigin = new URL(configuredOriginRaw)
-    } catch {
-      return null
-    }
-    if (
-      allowedOrigin.protocol !== 'https:' ||
-      allowedOrigin.username ||
-      allowedOrigin.password ||
-      allowedOrigin.port !== '' ||
-      allowedOrigin.origin.toLowerCase() !== parsed.origin.toLowerCase()
-    ) {
-      return null
-    }
-  } else {
-    const hostname = parsed.hostname.toLowerCase()
-    if (!R2_STORAGE_HOST_PATTERN.test(hostname)) {
-      return null
-    }
-  }
-
-  const configuredPrefix =
-    env.R2_REVIEW_VIDEO_PREFIX?.trim() ||
-    env.NEXT_PUBLIC_R2_REVIEW_VIDEO_PREFIX?.trim()
-  const configuredBucket = env.R2_BUCKET?.trim()
-  if (
-    !isAllowedR2StagingPathname(parsed.pathname, {
-      configuredPrefix,
-      configuredBucket,
-    })
-  ) {
-    return null
-  }
-
-  return parsed.href
+  return validateR2UploadUrl(rawUrl, {
+    production: env.NODE_ENV === 'production',
+    origin: env.R2_UPLOAD_ORIGIN,
+    prefix: env.R2_UPLOAD_PATH_PREFIX,
+    bucket: env.R2_BUCKET?.trim(),
+  })
 }
 
 /**
