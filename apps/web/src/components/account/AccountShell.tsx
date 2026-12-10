@@ -1,0 +1,432 @@
+'use client'
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import Link from 'next/link'
+import { usePathname, useRouter } from 'next/navigation'
+import {
+  describeAccountError,
+  fetchAccountSession,
+  logoutAccount,
+  type AccountCustomerProfile,
+} from '@/lib/account-api'
+import { PageContainer } from '@/components/layout/PageContainer'
+import { Alert } from '@/components/ui/Alert'
+import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
+
+export type AccountTabKey =
+  | 'overview'
+  | 'custom-orders'
+  | 'orders'
+  | 'wishlist'
+  | 'addresses'
+  | 'profile'
+
+export interface AccountShellContext {
+  customer: AccountCustomerProfile
+  setCustomer: (next: AccountCustomerProfile) => void
+  refreshSession: () => Promise<AccountCustomerProfile | null>
+  redirectToLogin: (reason?: 'expired' | 'signed_out') => void
+}
+
+interface AccountShellProps {
+  activeTab: AccountTabKey
+  children: (ctx: AccountShellContext) => ReactNode
+}
+
+const NAV_ITEMS: ReadonlyArray<{
+  key: AccountTabKey
+  label: string
+  href: string
+  icon: ReactNode
+}> = [
+  {
+    key: 'overview',
+    label: 'Overview',
+    href: '/account',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="7" height="9" rx="1" />
+        <rect x="14" y="3" width="7" height="5" rx="1" />
+        <rect x="14" y="12" width="7" height="9" rx="1" />
+        <rect x="3" y="16" width="7" height="5" rx="1" />
+      </svg>
+    ),
+  },
+  {
+    key: 'custom-orders',
+    label: 'Custom Orders',
+    href: '/account/custom-orders',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6 3h12l4 6-10 13L2 9Z" />
+        <path d="M11 3 8 9l4 13 4-13-3-6" />
+        <path d="M2 9h20" />
+      </svg>
+    ),
+  },
+  {
+    key: 'orders',
+    label: 'Standard Orders',
+    href: '/account/orders',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+        <path d="M3 6h18" />
+        <path d="M16 10a4 4 0 0 1-8 0" />
+      </svg>
+    ),
+  },
+  {
+    key: 'wishlist',
+    label: 'Saved Items',
+    href: '/account/wishlist',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+      </svg>
+    ),
+  },
+  {
+    key: 'addresses',
+    label: 'Address Book',
+    href: '/account/addresses',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+        <circle cx="12" cy="10" r="3" />
+      </svg>
+    ),
+  },
+  {
+    key: 'profile',
+    label: 'Profile & Security',
+    href: '/account/profile',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="8" r="4" />
+        <path d="M20 21a8 8 0 0 0-16 0" />
+      </svg>
+    ),
+  },
+]
+
+function getCustomerDisplayName(customer: AccountCustomerProfile): string {
+  const full = [customer.first_name, customer.last_name]
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .join(' ')
+  if (full) return full
+  const prefix = customer.email.split('@')[0]
+  return prefix || '365D4U Client'
+}
+
+function getCustomerInitials(customer: AccountCustomerProfile): string {
+  const first = customer.first_name?.trim()?.[0]
+  const last = customer.last_name?.trim()?.[0]
+  if (first && last) return `${first}${last}`.toUpperCase()
+  if (first) return first.toUpperCase()
+  return (customer.email[0] || 'C').toUpperCase()
+}
+
+export function AccountShell({ activeTab, children }: AccountShellProps) {
+  const router = useRouter()
+  const pathname = usePathname()
+
+  const [customer, setCustomer] = useState<AccountCustomerProfile | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [sessionError, setSessionError] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
+
+  const mountedRef = useRef(true)
+  const redirectingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const redirectToLogin = useCallback(
+    (reason?: 'expired' | 'signed_out') => {
+      if (redirectingRef.current) return
+      redirectingRef.current = true
+      const params = new URLSearchParams()
+      if (pathname && pathname.startsWith('/account') && pathname !== '/account/login') {
+        params.set('next', pathname)
+      }
+      if (reason) {
+        params.set('reason', reason)
+      }
+      const query = params.toString()
+      router.replace(query ? `/account/login?${query}` : '/account/login')
+    },
+    [pathname, router]
+  )
+
+  const refreshSession = useCallback(async (): Promise<AccountCustomerProfile | null> => {
+    setSessionError(null)
+    try {
+      const res = await fetchAccountSession()
+      if (!mountedRef.current) return null
+      if (!res.authenticated || !res.customer) {
+        setCustomer(null)
+        redirectToLogin()
+        return null
+      }
+      setCustomer(res.customer)
+      return res.customer
+    } catch (err) {
+      if (!mountedRef.current) return null
+      setSessionError(describeAccountError(err))
+      return null
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [redirectToLogin])
+
+  useEffect(() => {
+    void refreshSession()
+  }, [refreshSession])
+
+  const handleSignOut = async () => {
+    if (signingOut) return
+    setSigningOut(true)
+    try {
+      await logoutAccount({ all_devices: false })
+    } catch {
+      // Proceed to login even on transient error.
+    } finally {
+      if (mountedRef.current) {
+        setSigningOut(false)
+        redirectToLogin('signed_out')
+      }
+    }
+  }
+
+  if (loading) {
+    return (
+      <PageContainer>
+        <div className="flex flex-col lg:flex-row gap-8">
+          <div className="hidden lg:block w-[240px] shrink-0 space-y-3">
+            <div className="h-20 rounded-xl bg-[#F7F7F7] border border-[#E5E5E5] animate-pulse" />
+            <div className="h-64 rounded-xl bg-[#F7F7F7] border border-[#E5E5E5] animate-pulse" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <Card padding="lg" className="text-center space-y-3">
+              <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
+              <p className="text-xs text-[#595959]">Loading your account…</p>
+            </Card>
+          </div>
+        </div>
+      </PageContainer>
+    )
+  }
+
+  if (sessionError && !customer) {
+    return (
+      <PageContainer width="narrow">
+        <Alert
+          variant="danger"
+          title="Unable to verify your session"
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setLoading(true)
+                void refreshSession()
+              }}
+            >
+              Retry
+            </Button>
+          }
+        >
+          {sessionError}
+        </Alert>
+      </PageContainer>
+    )
+  }
+
+  if (!customer) {
+    return (
+      <PageContainer width="narrow">
+        <Card padding="lg" className="text-center space-y-3">
+          <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
+          <p className="text-xs text-[#595959]">Redirecting to sign in…</p>
+        </Card>
+      </PageContainer>
+    )
+  }
+
+  const displayName = getCustomerDisplayName(customer)
+  const initials = getCustomerInitials(customer)
+  const pendingReviews = customer.custom_orders_summary?.pending_review_count ?? 0
+
+  return (
+    <PageContainer>
+      {/* Mobile Header + Horizontal Scrollable Tab Bar */}
+      <div className="lg:hidden mb-6 space-y-4">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/60">
+              {initials}
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#0D0D0D] truncate">
+                {displayName}
+              </p>
+              <p className="text-xs text-[#595959] truncate">{customer.email}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={() => void handleSignOut()}
+            className="shrink-0 rounded-full border border-[#D4D4D4] bg-white px-3 py-1.5 text-xs font-medium text-[#0D0D0D] hover:bg-[#F7F7F7] disabled:opacity-50 cursor-pointer"
+          >
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
+        </div>
+
+        <nav
+          aria-label="Account sections"
+          className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive = item.key === activeTab
+            return (
+              <Link
+                key={item.key}
+                href={item.href}
+                aria-current={isActive ? 'page' : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+                  isActive
+                    ? 'bg-[#0D0D0D] text-white'
+                    : 'border border-[#E5E5E5] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
+                }`}
+              >
+                <span>{item.label}</span>
+                {item.key === 'custom-orders' && pendingReviews > 0 ? (
+                  <span
+                    className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums ${
+                      isActive
+                        ? 'bg-[#C9A96E] text-[#0D0D0D]'
+                        : 'bg-[#FAF7F0] text-[#9A783A] border border-[#C9A96E]/40'
+                    }`}
+                  >
+                    {pendingReviews}
+                  </span>
+                ) : null}
+              </Link>
+            )
+          })}
+        </nav>
+      </div>
+
+      {/* Desktop 240px Left Sidebar + Content */}
+      <div className="flex flex-col lg:flex-row gap-8 lg:gap-10 items-start">
+        <aside className="hidden lg:flex lg:flex-col w-[240px] shrink-0 sticky top-28 space-y-6">
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/70">
+                {initials}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#0D0D0D] truncate">
+                  {displayName}
+                </p>
+                <p className="text-xs text-[#595959] truncate">
+                  {customer.email}
+                </p>
+              </div>
+            </div>
+            <div className="pt-2 border-t border-[#E5E5E5] flex items-center justify-between text-[11px] text-[#737373]">
+              <span>365D4U Member</span>
+              <span className="text-[#C9A96E] font-medium">Atelier</span>
+            </div>
+          </div>
+
+          <nav aria-label="Account navigation" className="space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const isActive = item.key === activeTab
+              return (
+                <Link
+                  key={item.key}
+                  href={item.href}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm transition-colors ${
+                    isActive
+                      ? 'bg-[#0D0D0D] text-white font-medium'
+                      : 'text-[#595959] hover:bg-[#F7F7F7] hover:text-[#0D0D0D]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span className={isActive ? 'text-[#C9A96E]' : 'text-[#737373]'}>
+                      {item.icon}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.key === 'custom-orders' && pendingReviews > 0 ? (
+                    <span
+                      className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10px] font-semibold tabular-nums ${
+                        isActive
+                          ? 'bg-[#C9A96E] text-[#0D0D0D]'
+                          : 'bg-[#FAF7F0] text-[#9A783A] border border-[#C9A96E]/45'
+                      }`}
+                    >
+                      {pendingReviews}
+                    </span>
+                  ) : null}
+                </Link>
+              )
+            })}
+          </nav>
+
+          <div className="pt-4 border-t border-[#E5E5E5]">
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              className="w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm text-[#595959] hover:bg-[#F7F7F7] hover:text-[#0D0D0D] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" x2="9" y1="12" y2="12" />
+              </svg>
+              <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+            </button>
+          </div>
+        </aside>
+
+        <section className="flex-1 min-w-0 w-full">
+          {children({
+            customer,
+            setCustomer,
+            refreshSession,
+            redirectToLogin,
+          })}
+        </section>
+      </div>
+    </PageContainer>
+  )
+}

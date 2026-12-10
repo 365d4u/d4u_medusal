@@ -11,37 +11,28 @@ import {
   captureCardPaymentIntent,
   capturePaymentIntent,
   clearCardPaymentAttempt,
-  clearCustomerSession,
-  clearCustomerSessionIfMatches,
+  clearLegacyCustomerSessionStorage,
   clearPaymentAttempt,
   clearPaymentContext,
   confirmStatelessPaymentReturn,
   createCardPaymentIntent,
-  createOrderPaymentIntent,
   describeConflictReason,
   describeStoreError,
-  fetchCustomerOrderDetail,
-  fetchCustomerOrders,
   fetchPaymentCard,
   formatPaymentCardItemKind,
   formatPaymentMethodLabel,
-  getCustomerEmail,
-  getCustomerToken,
   getOrCreateCardPaymentAttempt,
   getOrCreatePaymentAttempt,
   hashBillingAddress,
   isAllowedOceanEndpoint,
   isAllowedPaypalEndpoint,
-  loginCustomer,
   parseRetryAfterSeconds,
   resolveOceanCheckoutUrl,
   resolvePaymentCardItemTitle,
   resolvePaymentContext,
   resolveTimelineStageState,
-  reviewStoreOrderArtifact,
   runStatelessReturnCheck,
   sanitizeBillingAddress,
-  saveCustomerSession,
   savePaymentContext,
   shouldApplyOrderSnapshot,
   shouldClearCardAttemptOnConflict,
@@ -53,6 +44,14 @@ import {
   type MemoryPaymentAttempt,
   type StorageLike,
 } from '../src/lib/store-api.ts'
+import {
+  captureBffOrderPaymentIntent,
+  createBffOrderPaymentIntent,
+  fetchBffCustomOrderDetail,
+  fetchBffCustomOrders,
+  loginWithAccountPassword,
+  reviewBffOrderArtifact,
+} from '../src/lib/account-api.ts'
 import nextConfig from '../next.config.ts'
 
 function createMemoryStorage(): StorageLike {
@@ -84,92 +83,76 @@ function createThrowingStorage(): StorageLike {
   }
 }
 
-describe('customer login provider routing (customer-emailpass + 401 wordpress fallback)', () => {
-  it('authenticates via /auth/customer/customer-emailpass on the primary path', async () => {
+describe('unified Phase 4B BFF account login (zero WordPress branch, zero browser JWT)', () => {
+  it('posts email + password strictly to /account/api/auth/password/login with same-origin credentials and never calls legacy auth providers', async () => {
     const calledUrls: string[] = []
-    const mockFetch: typeof fetch = async (input) => {
+    let capturedInit: RequestInit | undefined
+    const mockFetch: typeof fetch = async (input, init) => {
       calledUrls.push(String(input))
-      return new Response(JSON.stringify({ token: 'jwt_primary_123' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      capturedInit = init
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          customer: {
+            id: 'cus_1',
+            email: 'client@example.com',
+            first_name: 'Evelyn',
+            last_name: 'Sterling',
+            phone: null,
+            has_password: true,
+            linked_providers: [],
+            active_session_count: 1,
+            custom_orders_summary: {
+              active_count: 1,
+              pending_review_count: 0,
+              unpaid_balance_cents: 50000,
+            },
+          },
+          migrated_legacy_password: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
     }
 
-    const result = await loginCustomer(
-      'Client@Example.com',
-      'Secret123!',
+    const result = await loginWithAccountPassword(
+      { email: ' Client@Example.com ', password: 'Secret123!' },
       mockFetch
     )
-    assert.equal(result.token, 'jwt_primary_123')
+    assert.equal(result.authenticated, true)
+    assert.equal(result.customer.email, 'client@example.com')
+    assert.equal(result.migrated_legacy_password, true)
     assert.equal(calledUrls.length, 1)
-    assert.ok(calledUrls[0].endsWith('/auth/customer/customer-emailpass'))
-  })
-
-  it('falls back to /auth/customer/wordpress ONLY on HTTP 401', async () => {
-    const calledUrls: string[] = []
-    const mockFetch: typeof fetch = async (input) => {
-      const url = String(input)
-      calledUrls.push(url)
-      if (url.endsWith('/auth/customer/customer-emailpass')) {
-        return new Response(
-          JSON.stringify({ message: 'Invalid email or password' }),
-          { status: 401, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-      return new Response(JSON.stringify({ token: 'jwt_wp_legacy_456' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-
-    const result = await loginCustomer(
-      'legacy@example.com',
-      'LegacyPass!',
-      mockFetch
+    assert.equal(calledUrls[0], '/account/api/auth/password/login')
+    assert.equal(capturedInit?.credentials, 'same-origin')
+    assert.equal(
+      calledUrls.some((u) => u.includes('wordpress') || u.includes('customer-emailpass')),
+      false
     )
-    assert.equal(result.token, 'jwt_wp_legacy_456')
-    assert.equal(calledUrls.length, 2)
-    assert.ok(calledUrls[0].endsWith('/auth/customer/customer-emailpass'))
-    assert.ok(calledUrls[1].endsWith('/auth/customer/wordpress'))
   })
 
-  it('does NOT fall back to wordpress on non-401 errors such as 400 or 500', async () => {
+  it('surfaces 401 INVALID_CREDENTIALS cleanly without falling back to any legacy provider', async () => {
     const calledUrls: string[] = []
     const mockFetch: typeof fetch = async (input) => {
       calledUrls.push(String(input))
       return new Response(
-        JSON.stringify({ message: 'Bad request', code: 'BAD_REQUEST' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
+        JSON.stringify({ code: 'INVALID_CREDENTIALS', message: 'Invalid credentials' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
       )
     }
 
     await assert.rejects(
-      () => loginCustomer('client@example.com', 'pw', mockFetch),
-      (err: unknown) => err instanceof StoreApiError && err.status === 400
-    )
-    assert.equal(calledUrls.length, 1)
-    assert.ok(calledUrls[0].endsWith('/auth/customer/customer-emailpass'))
-  })
-
-  it('does NOT fall back to wordpress when HTTP 200 response omits token (throws 502)', async () => {
-    const calledUrls: string[] = []
-    const mockFetch: typeof fetch = async (input) => {
-      calledUrls.push(String(input))
-      return new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-
-    await assert.rejects(
-      () => loginCustomer('client@example.com', 'pw', mockFetch),
+      () =>
+        loginWithAccountPassword(
+          { email: 'client@example.com', password: 'wrong' },
+          mockFetch
+        ),
       (err: unknown) =>
         err instanceof StoreApiError &&
-        err.status === 502 &&
-        err.code === 'INVALID_AUTH_RESPONSE'
+        err.status === 401 &&
+        err.code === 'INVALID_CREDENTIALS'
     )
     assert.equal(calledUrls.length, 1)
-    assert.ok(calledUrls[0].endsWith('/auth/customer/customer-emailpass'))
+    assert.equal(calledUrls[0], '/account/api/auth/password/login')
   })
 })
 
@@ -551,22 +534,28 @@ describe('sessionStorage strict payment context, storage preflight, and idempote
     assert.notEqual(oceanChanged.returnRef, oceanFirst.returnRef)
   })
 
-  it('stores and selectively clears Bearer customer JWT without cookies', () => {
+  it('clearLegacyCustomerSessionStorage removes leftover JWT keys while preserving pending payment contexts', () => {
     const storage = createMemoryStorage()
-    saveCustomerSession('jwt_A', 'Client@Example.com', storage)
-    assert.equal(getCustomerToken(storage), 'jwt_A')
-    assert.equal(getCustomerEmail(storage), 'client@example.com')
+    storage.setItem('d4u_custom_customer_jwt', 'stale_jwt_123')
+    storage.setItem('d4u_custom_customer_email', 'legacy@example.com')
+    savePaymentContext(
+      {
+        intent_id: 'pi_keep_1',
+        ref: 'ref_keep_1',
+        target: 'order',
+        order_id: 'co_keep_1',
+        amount_cents: 50000,
+        currency_code: 'usd',
+        payment_provider: 'paypal_ppcp',
+        created_at: '2026-12-10T12:00:00.000Z',
+      },
+      storage
+    )
 
-    // Does not clear if a newer token replaced it
-    assert.equal(clearCustomerSessionIfMatches('jwt_OLD', storage), false)
-    assert.equal(getCustomerToken(storage), 'jwt_A')
-
-    assert.equal(clearCustomerSessionIfMatches('jwt_A', storage), true)
-    assert.equal(getCustomerToken(storage), null)
-    assert.equal(getCustomerEmail(storage), null)
-
-    clearCustomerSession(storage)
-    assert.equal(getCustomerToken(storage), null)
+    clearLegacyCustomerSessionStorage(storage)
+    assert.equal(storage.getItem('d4u_custom_customer_jwt'), null)
+    assert.equal(storage.getItem('d4u_custom_customer_email'), null)
+    assert.equal(resolvePaymentContext({ ref: 'ref_keep_1' }, storage)?.intent_id, 'pi_keep_1')
   })
 })
 
@@ -855,12 +844,16 @@ describe('Store API request contracts and honest error mapping', () => {
     assert.match(paymentConflictMsg, /refresh to load the latest balance/i)
   })
 
-  it('sends Bearer auth, amount_cents, and expected_version for single-order intents', async () => {
+  it('routes single-order intents through BFF /account/api/custom-orders/:id/payment-intents with same-origin cookie and zero browser Bearer header', async () => {
+    let capturedUrl = ''
     let capturedHeaders: Record<string, string> = {}
     let capturedBody: Record<string, unknown> = {}
+    let capturedCredentials: RequestCredentials | undefined
 
-    const mockFetch: typeof fetch = async (_input, init) => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input)
       capturedHeaders = (init?.headers ?? {}) as Record<string, string>
+      capturedCredentials = init?.credentials
       capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
         string,
         unknown
@@ -885,8 +878,7 @@ describe('Store API request contracts and honest error mapping', () => {
       )
     }
 
-    const intent = await createOrderPaymentIntent(
-      'jwt_bearer_token',
+    const intent = await createBffOrderPaymentIntent(
       'co_999',
       {
         payment_provider: 'ocean_card',
@@ -910,7 +902,10 @@ describe('Store API request contracts and honest error mapping', () => {
     )
 
     assert.equal(intent.id, 'pi_ord_1')
-    assert.equal(capturedHeaders.Authorization, 'Bearer jwt_bearer_token')
+    assert.equal(capturedUrl, '/account/api/custom-orders/co_999/payment-intents')
+    assert.equal(capturedCredentials, 'same-origin')
+    assert.equal('Authorization' in capturedHeaders, false)
+    assert.equal(capturedHeaders['Idempotency-Key'], 'idem_ord_1')
     assert.equal(capturedBody.amount_cents, 50000)
     assert.equal(capturedBody.expected_version, 3)
     assert.equal('selected_order_ids' in capturedBody, false)
@@ -1043,7 +1038,7 @@ describe('Store API request contracts and honest error mapping', () => {
     assert.equal(formatPaymentCardItemKind(undefined), 'Custom Commission')
   })
 
-  it('reviewStoreOrderArtifact sends only decision/review_note with Bearer auth, omits blank notes, and handles 409/401', async () => {
+  it('reviewBffOrderArtifact sends only decision/review_note via BFF without Bearer auth, omits blank notes, and handles 409/401', async () => {
     const calls: Array<{
       url: string
       method?: string
@@ -1139,35 +1134,34 @@ describe('Store API request contracts and honest error mapping', () => {
       review_channel: 'staff_proxy',
       reviewed_by: 'staff_fake',
       role: 'admin',
-    } as unknown as Parameters<typeof reviewStoreOrderArtifact>[2]
+    } as unknown as Parameters<typeof reviewBffOrderArtifact>[2]
 
-    const approved = await reviewStoreOrderArtifact(
+    const approved = await reviewBffOrderArtifact(
       'co_review_1',
       'art_1',
       smuggledPayload,
-      'jwt_customer_abc',
       mockFetch
     )
     assert.equal(approved.artifact.review_status, 'approved')
     assert.equal(approved.artifact.review_channel, 'customer_self')
     assert.equal(approved.order.current_stage, 2)
     assert.equal(calls.length, 1)
-    assert.ok(
-      calls[0].url.endsWith('/store/custom-orders/co_review_1/artifacts/art_1/review')
+    assert.equal(
+      calls[0].url,
+      '/account/api/custom-orders/co_review_1/artifacts/art_1/review'
     )
     assert.equal(calls[0].method, 'POST')
-    assert.equal(calls[0].headers.Authorization, 'Bearer jwt_customer_abc')
+    assert.equal('Authorization' in calls[0].headers, false)
     assert.deepEqual(calls[0].body, {
       decision: 'approved',
       review_note: 'Love the gallery profile',
     })
 
     // Blank review_note MUST be omitted (never sent as "")
-    await reviewStoreOrderArtifact(
+    await reviewBffOrderArtifact(
       'co_review_1',
       'art_1',
       { decision: 'approved', review_note: '   ' },
-      'jwt_customer_abc',
       mockFetch
     )
     assert.deepEqual(calls[1].body, { decision: 'approved' })
@@ -1183,11 +1177,10 @@ describe('Store API request contracts and honest error mapping', () => {
       )
     await assert.rejects(
       () =>
-        reviewStoreOrderArtifact(
+        reviewBffOrderArtifact(
           'co_review_1',
           'art_1',
           { decision: 'revision_requested', review_note: 'Need thinner band' },
-          'jwt_customer_abc',
           conflictFetch
         ),
       (err: unknown) => {
@@ -1201,23 +1194,22 @@ describe('Store API request contracts and honest error mapping', () => {
 
     // 401 Unauthorized handling
     const unauthorizedFetch: typeof fetch = async () =>
-      new Response(JSON.stringify({ message: 'Unauthorized' }), {
+      new Response(JSON.stringify({ code: 'AUTH_REQUIRED', message: 'Unauthorized' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       })
     await assert.rejects(
       () =>
-        reviewStoreOrderArtifact(
+        reviewBffOrderArtifact(
           'co_review_1',
           'art_1',
           { decision: 'approved' },
-          'jwt_expired',
           unauthorizedFetch
         ),
       (err: unknown) =>
         err instanceof StoreApiError &&
         err.status === 401 &&
-        err.code === 'UNAUTHORIZED'
+        err.code === 'AUTH_REQUIRED'
     )
   })
 
@@ -1272,7 +1264,7 @@ describe('Store API request contracts and honest error mapping', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
 
-    const listRes = await fetchCustomerOrders('jwt_client_1', { limit: 20, offset: 0 }, mockListFetch)
+    const listRes = await fetchBffCustomOrders({ limit: 20, offset: 0 }, mockListFetch)
     assert.equal(listRes.orders[0].status, 'shipped')
     assert.equal(listRes.orders[0].shipping_carrier, 'DHL Express')
     assert.equal(listRes.orders[0].tracking_number, 'DHL99887766')
@@ -1315,7 +1307,7 @@ describe('Store API request contracts and honest error mapping', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
 
-    const detailRes = await fetchCustomerOrderDetail('jwt_client_1', 'co_ship_1', mockDetailFetch)
+    const detailRes = await fetchBffCustomOrderDetail('co_ship_1', mockDetailFetch)
     assert.equal(detailRes.order.status, 'completed')
     assert.equal(detailRes.order.completed_at, '2026-12-12T15:30:00.000Z')
     assert.equal(detailRes.artifacts[0].review_status, 'approved')
@@ -1433,9 +1425,45 @@ describe('Store API request contracts and honest error mapping', () => {
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
-    const detail = await fetchCustomerOrderDetail('jwt_client_1', 'co_gate_1', mockDetailFetch)
+    const detail = await fetchBffCustomOrderDetail('co_gate_1', mockDetailFetch)
     assert.equal(detail.can_ship, false)
     assert.equal(detail.ship_blocked_reason, 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
+
+    // Single-order capture routes through BFF with StrictMode deduplication and zero Bearer header
+    let bffCapCalls = 0
+    let bffCapUrl = ''
+    let bffCapHeaders: Record<string, string> = {}
+    let resolveBffCap!: (res: Response) => void
+    const deferredBffCap: typeof fetch = (input, init) => {
+      bffCapCalls += 1
+      bffCapUrl = String(input)
+      bffCapHeaders = (init?.headers ?? {}) as Record<string, string>
+      return new Promise<Response>((resolve) => {
+        resolveBffCap = resolve
+      })
+    }
+    const cp1 = captureBffOrderPaymentIntent('co_gate_1', 'pi_bff_1', deferredBffCap)
+    const cp2 = captureBffOrderPaymentIntent('co_gate_1', 'pi_bff_1', deferredBffCap)
+    assert.equal(bffCapCalls, 1)
+    resolveBffCap(
+      new Response(
+        JSON.stringify({
+          tranche_id: 'tr_bff_1',
+          order: { id: 'co_gate_1', order_no: 'CO_2026_0401' },
+          remaining_balance_cents: 0,
+          is_fully_paid: true,
+          highest_threshold_met_stage_no: 4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+    const [cr1, cr2] = await Promise.all([cp1, cp2])
+    assert.deepEqual(cr1, cr2)
+    assert.equal(
+      bffCapUrl,
+      '/account/api/custom-orders/co_gate_1/payment-intents/pi_bff_1/capture'
+    )
+    assert.equal('Authorization' in bffCapHeaders, false)
   })
 })
 
@@ -1921,6 +1949,7 @@ describe('next.config.ts security headers', () => {
     const sources = rules.map((r) => r.source)
     assert.ok(sources.includes('/pay'))
     assert.ok(sources.includes('/pay/:path*'))
+    assert.ok(sources.includes('/account'))
     assert.ok(sources.includes('/account/:path*'))
     assert.equal(sources.includes('/payment/:path*'), false)
     assert.equal(

@@ -481,8 +481,8 @@ export interface PendingPaymentContext {
 
 export const SESSION_CHANGE_EVENT = 'd4u-session-changed'
 
-const CUSTOMER_TOKEN_KEY = 'd4u_custom_customer_jwt'
-const CUSTOMER_EMAIL_KEY = 'd4u_custom_customer_email'
+const LEGACY_CUSTOMER_TOKEN_KEY = 'd4u_custom_customer_jwt'
+const LEGACY_CUSTOMER_EMAIL_KEY = 'd4u_custom_customer_email'
 const PAYMENT_CTX_INTENT_PREFIX = 'd4u_pi_ctx:'
 const PAYMENT_CTX_REF_PREFIX = 'd4u_pi_ref:'
 const IDEMPOTENCY_PREFIX = 'd4u_idem:'
@@ -500,7 +500,6 @@ const ALLOWED_PAYPAL_HOSTS = new Set([
   'sandbox.paypal.com',
 ])
 
-const inFlightCaptures = new Map<string, Promise<CaptureIntentResponse>>()
 const inFlightCardCaptures = new Map<string, Promise<CardCaptureReceiptResponse>>()
 const inFlightStatelessReturns = new Map<
   string,
@@ -516,7 +515,7 @@ function defaultSessionStorage(): StorageLike | null {
   }
 }
 
-function notifySessionChanged(): void {
+export function notifySessionChanged(): void {
   if (typeof window === 'undefined') return
   try {
     window.dispatchEvent(new CustomEvent(SESSION_CHANGE_EVENT))
@@ -893,73 +892,22 @@ export function assertSessionStorageAvailable(
   }
 }
 
-// --- SessionStorage: Customer Bearer JWT (Zero Cookie) ---
+// --- Legacy SessionStorage Cleanup (Customer Auth Lives Strictly in HttpOnly BFF Cookies) ---
 
-export function saveCustomerSession(
-  token: string,
-  email?: string,
+/**
+ * Purges any leftover legacy browser sessionStorage customer JWT keys without touching
+ * pending payment return contexts (`d4u_pi_ctx:*`, `d4u_pi_ref:*`, `d4u_idem:*`).
+ */
+export function clearLegacyCustomerSessionStorage(
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
   if (!storage) return
   try {
-    storage.setItem(CUSTOMER_TOKEN_KEY, token)
-    if (email) storage.setItem(CUSTOMER_EMAIL_KEY, email.trim().toLowerCase())
-    notifySessionChanged()
-  } catch {
-    throw new StoreApiError(
-      0,
-      'STORAGE_UNAVAILABLE',
-      'Could not store your private session in this browser tab. Please enable session storage and try again.'
-    )
-  }
-}
-
-export function getCustomerToken(
-  storage: StorageLike | null = defaultSessionStorage()
-): string | null {
-  if (!storage) return null
-  try {
-    const token = storage.getItem(CUSTOMER_TOKEN_KEY)
-    return token && token.trim() ? token.trim() : null
-  } catch {
-    return null
-  }
-}
-
-export function getCustomerEmail(
-  storage: StorageLike | null = defaultSessionStorage()
-): string | null {
-  if (!storage) return null
-  try {
-    return storage.getItem(CUSTOMER_EMAIL_KEY)
-  } catch {
-    return null
-  }
-}
-
-export function clearCustomerSession(
-  storage: StorageLike | null = defaultSessionStorage()
-): void {
-  if (!storage) return
-  try {
-    storage.removeItem(CUSTOMER_TOKEN_KEY)
-    storage.removeItem(CUSTOMER_EMAIL_KEY)
+    storage.removeItem(LEGACY_CUSTOMER_TOKEN_KEY)
+    storage.removeItem(LEGACY_CUSTOMER_EMAIL_KEY)
   } catch {
     // Ignore storage removal errors.
   }
-  notifySessionChanged()
-}
-
-export function clearCustomerSessionIfMatches(
-  expectedToken: string,
-  storage: StorageLike | null = defaultSessionStorage()
-): boolean {
-  const current = getCustomerToken(storage)
-  if (current && current === expectedToken) {
-    clearCustomerSession(storage)
-    return true
-  }
-  return false
 }
 
 // --- SessionStorage: Pending Payment Context (Strict Matching, No Latest Fallback) ---
@@ -1399,7 +1347,6 @@ export function describeStoreError(
 interface RequestOptions {
   method?: 'GET' | 'POST'
   body?: Record<string, unknown>
-  bearerToken?: string
   includePublishableKey?: boolean
   fetchImpl?: typeof fetch
 }
@@ -1427,7 +1374,6 @@ async function storeRequest<T>(
   const {
     method = 'GET',
     body,
-    bearerToken,
     includePublishableKey = true,
     fetchImpl = fetch,
   } = options
@@ -1441,9 +1387,6 @@ async function storeRequest<T>(
     if (publishableKey) {
       headers['x-publishable-api-key'] = publishableKey
     }
-  }
-  if (bearerToken) {
-    headers.Authorization = `Bearer ${bearerToken}`
   }
   if (method === 'POST') {
     headers['Content-Type'] = 'application/json'
@@ -1501,48 +1444,7 @@ async function storeRequest<T>(
   return parsed as T
 }
 
-// --- Public Store Endpoints ---
-
-/**
- * Authenticates a customer using Medusa v2 configured customer providers:
- * 1. Primary: `POST /auth/customer/customer-emailpass`
- * 2. Fallback ONLY on HTTP 401: `POST /auth/customer/wordpress` (legacy migrated accounts)
- */
-export async function loginCustomer(
-  email: string,
-  password: string,
-  fetchImpl?: typeof fetch
-): Promise<{ token: string }> {
-  const credentials = { email: email.trim().toLowerCase(), password }
-
-  const authenticate = async (
-    providerPath: '/auth/customer/customer-emailpass' | '/auth/customer/wordpress'
-  ) => {
-    const res = await storeRequest<{ token?: string }>(providerPath, {
-      method: 'POST',
-      body: credentials,
-      includePublishableKey: false,
-      fetchImpl,
-    })
-    if (!res.token || typeof res.token !== 'string' || !res.token.trim()) {
-      throw new StoreApiError(
-        502,
-        'INVALID_AUTH_RESPONSE',
-        'Sign-in response did not include an access token.'
-      )
-    }
-    return { token: res.token }
-  }
-
-  try {
-    return await authenticate('/auth/customer/customer-emailpass')
-  } catch (err) {
-    if (err instanceof StoreApiError && err.status === 401) {
-      return authenticate('/auth/customer/wordpress')
-    }
-    throw err
-  }
-}
+// --- Public Anonymous Payment Card Endpoints (Zero Cookies, Zero Customer Session) ---
 
 /**
  * Fetches a public payment card strictly by its path token + publishable key.
@@ -1842,154 +1744,19 @@ export async function runStatelessReturnCheck(
   }
 }
 
-export async function fetchCustomerOrders(
-  bearerToken: string,
-  params?: { limit?: number; offset?: number },
-  fetchImpl?: typeof fetch
-): Promise<CustomerOrderListResponse> {
-  const qs = new URLSearchParams()
-  if (params?.limit !== undefined) qs.set('limit', String(params.limit))
-  if (params?.offset !== undefined) qs.set('offset', String(params.offset))
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return storeRequest<CustomerOrderListResponse>(
-    `/store/custom-orders${suffix}`,
-    {
-      method: 'GET',
-      bearerToken,
-      fetchImpl,
-    }
-  )
-}
-
-export async function fetchCustomerOrderDetail(
-  bearerToken: string,
-  orderId: string,
-  fetchImpl?: typeof fetch
-): Promise<CustomerOrderDetailResponse> {
-  return storeRequest<CustomerOrderDetailResponse>(
-    `/store/custom-orders/${encodeURIComponent(orderId)}`,
-    {
-      method: 'GET',
-      bearerToken,
-      fetchImpl,
-    }
-  )
-}
+export type CaptureAuth = { kind: 'card'; cardToken: string }
 
 /**
- * Submits a customer self-review decision for a studio deliverable.
- * Strictly forwards only `{ decision }` and optional non-empty `{ review_note }`
- * so server-managed fields (`review_channel`, `reviewed_by`, `role`) are never sent.
- */
-export async function reviewStoreOrderArtifact(
-  orderId: string,
-  artifactId: string,
-  payload: ReviewStoreArtifactPayload,
-  bearerToken: string,
-  fetchImpl?: typeof fetch
-): Promise<ReviewStoreArtifactResponse> {
-  const trimmedNote =
-    typeof payload.review_note === 'string' ? payload.review_note.trim() : ''
-  const body: Record<string, unknown> = {
-    decision: payload.decision,
-    ...(trimmedNote ? { review_note: trimmedNote } : {}),
-  }
-
-  return storeRequest<ReviewStoreArtifactResponse>(
-    `/store/custom-orders/${encodeURIComponent(orderId)}/artifacts/${encodeURIComponent(artifactId)}/review`,
-    {
-      method: 'POST',
-      bearerToken,
-      body,
-      fetchImpl,
-    }
-  )
-}
-
-export interface CreateOrderPaymentIntentPayload {
-  payment_provider: CustomProvider
-  payment_mode: PaymentMode
-  currency_code: string
-  amount_cents: number
-  expected_version: number
-  idempotency_key: string
-  return_path: string
-  billing_address?: BillingAddressInput
-}
-
-export async function createOrderPaymentIntent(
-  bearerToken: string,
-  orderId: string,
-  payload: CreateOrderPaymentIntentPayload,
-  fetchImpl?: typeof fetch
-): Promise<PaymentIntentResponse> {
-  const body: Record<string, unknown> = {
-    payment_provider: payload.payment_provider,
-    payment_mode: payload.payment_mode,
-    currency_code: payload.currency_code,
-    amount_cents: payload.amount_cents,
-    expected_version: payload.expected_version,
-    idempotency_key: payload.idempotency_key,
-    return_path: payload.return_path,
-  }
-  if (payload.billing_address && isOceanProvider(payload.payment_provider)) {
-    body.billing_address = sanitizeBillingAddress(payload.billing_address, {
-      includeEmail: false,
-    })
-  }
-
-  return storeRequest<PaymentIntentResponse>(
-    `/store/custom-orders/${encodeURIComponent(orderId)}/payment-intents`,
-    {
-      method: 'POST',
-      bearerToken,
-      body,
-      fetchImpl,
-    }
-  )
-}
-
-export type CaptureAuth =
-  | { kind: 'card'; cardToken: string }
-  | { kind: 'customer'; bearerToken: string }
-
-/**
- * Verifies and settles a payment intent strictly on the server with module-level
- * in-flight deduplication per intentId so React 19 StrictMode double-mounts share
- * a single POST /capture request and never trigger backend lease 409 races.
- * Note: Backend `capture` endpoint enforces `acceptedFields = new Set()`, so body is always `{}`.
+ * Verifies and settles an anonymous payment card intent strictly via card token
+ * + publishable key (never customer Bearer JWT).
+ * Signed-in single-order captures use `captureBffOrderPaymentIntent` via `/account/api/*`.
  */
 export async function capturePaymentIntent(
   intentId: string,
   auth: CaptureAuth,
   fetchImpl?: typeof fetch
-): Promise<CaptureIntentResponse> {
-  if (auth.kind === 'card') {
-    return captureCardPaymentIntent(auth.cardToken, intentId, fetchImpl)
-  }
-
-  const dedupeKey = intentId.trim()
-  const existing = inFlightCaptures.get(dedupeKey)
-  if (existing) {
-    return existing
-  }
-
-  const requestPromise = storeRequest<CaptureIntentResponse>(
-    `/store/custom-orders/payment-intents/${encodeURIComponent(intentId)}/capture`,
-    {
-      method: 'POST',
-      body: {},
-      bearerToken: auth.bearerToken,
-      fetchImpl,
-    }
-  ).finally(() => {
-    if (inFlightCaptures.get(dedupeKey) === requestPromise) {
-      inFlightCaptures.delete(dedupeKey)
-    }
-  })
-
-  inFlightCaptures.set(dedupeKey, requestPromise)
-  return requestPromise
+): Promise<CardCaptureReceiptResponse> {
+  return captureCardPaymentIntent(auth.cardToken, intentId, fetchImpl)
 }
 
 export interface OceanCheckoutFormOptions {

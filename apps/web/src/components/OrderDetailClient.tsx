@@ -13,21 +13,21 @@ import {
   toSafeHttpUrl,
 } from '@/lib/format'
 import {
+  createBffOrderPaymentIntent,
+  describeAccountError,
+  fetchBffCustomOrderDetail,
+  reviewBffOrderArtifact,
+} from '@/lib/account-api'
+import {
   assertSessionStorageAvailable,
   buildSafeReturnPath,
-  clearCustomerSessionIfMatches,
   clearPaymentAttempt,
-  createOrderPaymentIntent,
   describeStoreError,
-  fetchCustomerOrderDetail,
-  getCustomerToken,
   getOrCreatePaymentAttempt,
   hashBillingAddress,
   isAllowedPaypalEndpoint,
   isOceanProvider,
-  reviewStoreOrderArtifact,
   savePaymentContext,
-  SESSION_CHANGE_EVENT,
   shouldApplyOrderSnapshot,
   StoreApiError,
   submitOceanCheckoutForm,
@@ -42,7 +42,10 @@ import {
   type PublicArtifact,
   type PublicCustomOrder,
 } from '@/lib/store-api'
-import { PageContainer } from '@/components/layout/PageContainer'
+import {
+  AccountShell,
+  type AccountShellContext,
+} from '@/components/account/AccountShell'
 import { Alert } from '@/components/ui/Alert'
 import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { Button, ButtonLink, buttonClassName } from '@/components/ui/Button'
@@ -50,7 +53,6 @@ import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
-import { CustomerSignInCard } from './CustomerSignInCard'
 import { PaymentMethodSelector } from './PaymentMethodSelector'
 import { StageTimeline } from './StageTimeline'
 
@@ -153,13 +155,15 @@ async function copyTrackingText(value: string): Promise<boolean> {
   }
 }
 
-export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
-  const [token, setToken] = useState<string | null>(null)
-  const [authChecked, setAuthChecked] = useState(false)
-  const [sessionNotice, setSessionNotice] = useState<string | null>(null)
-
+function OrderDetailContent({
+  orderId,
+  ctx,
+}: {
+  orderId: string
+  ctx: AccountShellContext
+}) {
   const [detail, setDetail] = useState<CustomerOrderDetailResponse | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [preset, setPreset] = useState<PresetChoice>('next_milestone')
@@ -187,7 +191,6 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   const loadSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const reviewSeqRef = useRef(0)
-  const activeTokenRef = useRef<string | null>(null)
   const activeOrderIdRef = useRef(orderId)
   const detailVersionRef = useRef<{ id: string; version: number } | null>(null)
 
@@ -212,111 +215,59 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     setCopiedTracking(false)
   }, [])
 
-  const resetForSignOut = useCallback((notice: string | null) => {
-    loadSeqRef.current += 1
-    submitSeqRef.current += 1
-    detailVersionRef.current = null
-    resetReviewUiState()
-    activeTokenRef.current = null
-    setToken(null)
-    setDetail(null)
-    setLoading(false)
-    setSubmitting(false)
+  const loadDetail = useCallback(async () => {
+    const seq = ++loadSeqRef.current
+    const targetOrderId = orderId
+    activeOrderIdRef.current = targetOrderId
+
+    setLoading(true)
     setLoadError(null)
     setPaymentError(null)
     setConflictNeedsRefresh(false)
     setOceanBlocked(false)
-    setBilling({ ...DEFAULT_BILLING })
-    setBillingErrors({})
-    setSessionNotice(notice)
-  }, [resetReviewUiState])
 
-  const loadDetail = useCallback(
-    async (jwt: string) => {
-      const seq = ++loadSeqRef.current
-      const targetOrderId = orderId
-      activeTokenRef.current = jwt
-      activeOrderIdRef.current = targetOrderId
-
-      setLoading(true)
-      setLoadError(null)
-      setPaymentError(null)
-      setConflictNeedsRefresh(false)
-      setOceanBlocked(false)
-
-      try {
-        const res = await fetchCustomerOrderDetail(jwt, targetOrderId)
-        if (
-          !mountedRef.current ||
-          loadSeqRef.current !== seq ||
-          activeTokenRef.current !== jwt ||
-          activeOrderIdRef.current !== targetOrderId ||
-          !shouldApplyOrderSnapshot(detailVersionRef.current, res.order)
-        ) {
-          return
-        }
-        detailVersionRef.current = {
-          id: res.order.id,
-          version: res.order.version,
-        }
-        setDetail(res)
-        const nextStage = res.stages.find((s) => s.shortfall_cents > 0)
-        if (nextStage && nextStage.shortfall_cents < res.remaining_balance_cents) {
-          setPreset('next_milestone')
-          setCustomAmountInput(formatCentsToInput(nextStage.shortfall_cents))
-        } else if (res.remaining_balance_cents > 0) {
-          setPreset('full_balance')
-          setCustomAmountInput(formatCentsToInput(res.remaining_balance_cents))
-        }
-      } catch (err) {
-        if (
-          !mountedRef.current ||
-          loadSeqRef.current !== seq ||
-          activeTokenRef.current !== jwt ||
-          activeOrderIdRef.current !== targetOrderId
-        ) {
-          return
-        }
-        if (err instanceof StoreApiError && err.status === 401) {
-          activeTokenRef.current = null
-          clearCustomerSessionIfMatches(jwt)
-          resetForSignOut(
-            'Your private client session expired. Please sign in to view this order.'
-          )
-        } else {
-          setLoadError(describeStoreError(err))
-        }
-      } finally {
-        if (mountedRef.current && loadSeqRef.current === seq) {
-          setLoading(false)
-        }
+    try {
+      const res = await fetchBffCustomOrderDetail(targetOrderId)
+      if (
+        !mountedRef.current ||
+        loadSeqRef.current !== seq ||
+        activeOrderIdRef.current !== targetOrderId ||
+        !shouldApplyOrderSnapshot(detailVersionRef.current, res.order)
+      ) {
+        return
       }
-    },
-    [orderId, resetForSignOut]
-  )
-
-  const switchToSession = useCallback(
-    (newToken: string) => {
-      loadSeqRef.current += 1
-      submitSeqRef.current += 1
-      detailVersionRef.current = null
-      resetReviewUiState()
-      activeTokenRef.current = newToken
-      setToken(newToken)
-      setDetail(null)
-      setLoading(false)
-      setSubmitting(false)
-      setLoadError(null)
-      setPaymentError(null)
-      setConflictNeedsRefresh(false)
-      setOceanBlocked(false)
-      setBilling({ ...DEFAULT_BILLING })
-      setBillingErrors({})
-      setSessionNotice(null)
-      void loadDetail(newToken)
-    },
-    [loadDetail, resetReviewUiState]
-  )
+      detailVersionRef.current = {
+        id: res.order.id,
+        version: res.order.version,
+      }
+      setDetail(res)
+      const nextStage = res.stages.find((s) => s.shortfall_cents > 0)
+      if (nextStage && nextStage.shortfall_cents < res.remaining_balance_cents) {
+        setPreset('next_milestone')
+        setCustomAmountInput(formatCentsToInput(nextStage.shortfall_cents))
+      } else if (res.remaining_balance_cents > 0) {
+        setPreset('full_balance')
+        setCustomAmountInput(formatCentsToInput(res.remaining_balance_cents))
+      }
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        loadSeqRef.current !== seq ||
+        activeOrderIdRef.current !== targetOrderId
+      ) {
+        return
+      }
+      if (err instanceof StoreApiError && err.status === 401) {
+        ctx.redirectToLogin('expired')
+        return
+      }
+      setLoadError(describeAccountError(err))
+    } finally {
+      if (mountedRef.current && loadSeqRef.current === seq) {
+        setLoading(false)
+      }
+    }
+  }, [orderId, ctx])
 
   useEffect(() => {
     submitSeqRef.current += 1
@@ -329,31 +280,8 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     setConflictNeedsRefresh(false)
     setOceanBlocked(false)
     setSubmitting(false)
-
-    const storedToken = getCustomerToken()
-    activeTokenRef.current = storedToken
-    setToken(storedToken)
-    setAuthChecked(true)
-    if (storedToken) {
-      void loadDetail(storedToken)
-    }
-
-    const handleSessionChange = () => {
-      const current = getCustomerToken()
-      if (current === activeTokenRef.current) {
-        return
-      }
-      if (!current) {
-        resetForSignOut('You have signed out cleanly.')
-      } else {
-        switchToSession(current)
-      }
-    }
-    window.addEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
-    return () => {
-      window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
-    }
-  }, [orderId, loadDetail, resetForSignOut, resetReviewUiState, switchToSession])
+    void loadDetail()
+  }, [orderId, loadDetail, resetReviewUiState])
 
   const nextUnmetStage = useMemo(
     () => detail?.stages.find((s) => s.shortfall_cents > 0) ?? null,
@@ -402,13 +330,6 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     return groups
   }, [detail])
 
-  const handleSignedIn = (newToken: string) => {
-    if (activeTokenRef.current === newToken) {
-      return
-    }
-    switchToSession(newToken)
-  }
-
   const handleCopyTrackingNumber = async (trackingNo: string) => {
     const ok = await copyTrackingText(trackingNo)
     if (!ok || !mountedRef.current) return
@@ -428,8 +349,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     artifactId: string,
     decision: ArtifactReviewDecision
   ) => {
-    if (!token || !detail || reviewingArtifactId) return
-    const currentJwt = token
+    if (!detail || reviewingArtifactId) return
     const currentOrderId = detail.order.id
     const targetRouteOrderId = orderId
     const rawNote = (reviewDraftNotes[artifactId] ?? '').trim()
@@ -456,7 +376,6 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     }
 
     const seq = ++reviewSeqRef.current
-    // Invalidate any earlier in-flight GET detail refresh so it cannot overwrite the review outcome.
     loadSeqRef.current += 1
     setLoading(false)
     setReviewingArtifactId(artifactId)
@@ -467,20 +386,18 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     })
 
     try {
-      const updated = await reviewStoreOrderArtifact(
+      const updated = await reviewBffOrderArtifact(
         currentOrderId,
         artifactId,
         {
           decision,
           ...(rawNote ? { review_note: rawNote } : {}),
-        },
-        currentJwt
+        }
       )
 
       if (
         !mountedRef.current ||
         reviewSeqRef.current !== seq ||
-        activeTokenRef.current !== currentJwt ||
         activeOrderIdRef.current !== targetRouteOrderId
       ) {
         return
@@ -519,21 +436,17 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
               : 'Your revision notes have been shared with your studio designer.',
         },
       }))
+      void ctx.refreshSession()
     } catch (err) {
       if (
         !mountedRef.current ||
         reviewSeqRef.current !== seq ||
-        activeTokenRef.current !== currentJwt ||
         activeOrderIdRef.current !== targetRouteOrderId
       ) {
         return
       }
       if (err instanceof StoreApiError && err.status === 401) {
-        activeTokenRef.current = null
-        clearCustomerSessionIfMatches(currentJwt)
-        resetForSignOut(
-          'Your private client session expired. Please sign in to submit your review.'
-        )
+        ctx.redirectToLogin('expired')
         return
       }
       setReviewFeedback((prev) => ({
@@ -552,8 +465,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   }
 
   const handlePayNow = async () => {
-    if (!token || !detail || submitting) return
-    const currentJwt = token
+    if (!detail || submitting) return
     const currentDetail = detail
     const currentOrderId = currentDetail.order.id
     const currentProvider = provider
@@ -628,7 +540,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     setSubmitting(true)
 
     try {
-      const intent = await createOrderPaymentIntent(currentJwt, currentOrderId, {
+      const intent = await createBffOrderPaymentIntent(currentOrderId, {
         payment_provider: currentProvider,
         payment_mode: paymentMode,
         currency_code: currentDetail.order.currency_code,
@@ -644,7 +556,6 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       if (
         !mountedRef.current ||
         submitSeqRef.current !== seq ||
-        activeTokenRef.current !== currentJwt ||
         activeOrderIdRef.current !== orderId
       ) {
         return
@@ -723,18 +634,13 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       if (
         !mountedRef.current ||
         submitSeqRef.current !== seq ||
-        activeTokenRef.current !== currentJwt ||
         activeOrderIdRef.current !== orderId
       ) {
         return
       }
       if (err instanceof StoreApiError) {
         if (err.status === 401) {
-          activeTokenRef.current = null
-          clearCustomerSessionIfMatches(currentJwt)
-          resetForSignOut(
-            'Your session expired before checkout started. Please sign in and try again.'
-          )
+          ctx.redirectToLogin('expired')
           return
         }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
@@ -783,19 +689,10 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   const currencySymbol = getCurrencySymbol(order?.currency_code)
 
   return (
-    <PageContainer>
-      {!authChecked ? (
-        <Card padding="lg" className="text-center">
-          <p className="text-sm text-[#595959]">Loading order record…</p>
-        </Card>
-      ) : !token ? (
-        <CustomerSignInCard
-          onSignedIn={handleSignedIn}
-          notice={sessionNotice}
-        />
-      ) : loading && !detail ? (
+    <>
+      {loading && !detail ? (
         <Card padding="lg" className="text-center space-y-3">
-          <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0B0B0B] animate-spin" />
+          <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
           <p className="text-sm text-[#595959]">
             Loading your custom piece timeline…
           </p>
@@ -809,7 +706,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
             {loadError || 'This custom order could not be found on your account.'}
           </p>
           <div className="flex justify-center gap-3 pt-2">
-            <Button variant="secondary" onClick={() => void loadDetail(token)}>
+            <Button variant="secondary" onClick={() => void loadDetail()}>
               Retry
             </Button>
             <ButtonLink href="/account/custom-orders" variant="primary">
@@ -828,7 +725,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
             </Link>
             <button
               type="button"
-              onClick={() => void loadDetail(token)}
+              onClick={() => void loadDetail()}
               disabled={loading || submitting || Boolean(reviewingArtifactId)}
               className="text-xs font-medium text-[#0B0B0B] underline underline-offset-4 hover:opacity-75 disabled:opacity-45 cursor-pointer"
             >
@@ -1210,13 +1107,13 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                                           : 'danger'
                                       }
                                       action={
-                                        feedback.needsRefresh && token ? (
+                                        feedback.needsRefresh ? (
                                           <Button
                                             variant="secondary"
                                             size="sm"
                                             loading={loading}
                                             disabled={Boolean(reviewingArtifactId)}
-                                            onClick={() => void loadDetail(token)}
+                                            onClick={() => void loadDetail()}
                                           >
                                             Refresh Order
                                           </Button>
@@ -1618,7 +1515,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                             size="sm"
                             loading={loading}
                             disabled={submitting}
-                            onClick={() => void loadDetail(token)}
+                            onClick={() => void loadDetail()}
                           >
                             Refresh Latest Balance
                           </Button>
@@ -1696,6 +1593,14 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
           </div>
         </div>
       )}
-    </PageContainer>
+    </>
+  )
+}
+
+export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
+  return (
+    <AccountShell activeTab="custom-orders">
+      {(ctx) => <OrderDetailContent orderId={orderId} ctx={ctx} />}
+    </AccountShell>
   )
 }

@@ -48,8 +48,8 @@ export default function StudioPortalHomePage() {
           </p>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
-            <ButtonLink href="/account/custom-orders" variant="primary" size="lg">
-              Sign In to My Custom Orders
+            <ButtonLink href="/account" variant="primary" size="lg">
+              Sign In to My Account
             </ButtonLink>
             <ButtonLink href="/pay" variant="secondary" size="lg">
               Open Payment Card

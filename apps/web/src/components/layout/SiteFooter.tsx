@@ -16,6 +16,7 @@ const INFO_LINKS = [
 ]
 
 const CATEGORY_LINKS = [
+  { label: 'My Account', href: '/account' },
   { label: 'Custom Orders', href: '/account/custom-orders' },
   { label: 'Payment Card', href: '/pay' },
   { label: 'Studio Home', href: '/' },

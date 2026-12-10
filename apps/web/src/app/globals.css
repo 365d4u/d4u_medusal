@@ -3,13 +3,15 @@
 :root {
   --d4u-canvas: #ffffff;
   --d4u-surface: #ffffff;
-  --d4u-surface-subtle: #f6f6f6;
+  --d4u-surface-subtle: #f7f7f7;
   --d4u-border: #e5e5e5;
   --d4u-border-strong: #d4d4d4;
-  --d4u-ink: #0b0b0b;
-  --d4u-ink-primary: #111111;
+  --d4u-ink: #0d0d0d;
+  --d4u-ink-primary: #0d0d0d;
   --d4u-ink-secondary: #595959;
   --d4u-ink-muted: #737373;
+  --d4u-gold: #c9a96e;
+  --d4u-gold-wash: #faf7f0;
   --d4u-footer-bg: #0d0d0d;
   --d4u-success: #15803d;
   --d4u-success-wash: #f0fdf4;
@@ -17,7 +19,8 @@
   --d4u-warning-wash: #fffbeb;
   --d4u-danger: #b91c1c;
   --d4u-danger-wash: #fef2f2;
-  --font-d4u-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-d4u-sans: "Inter", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-d4u-serif: "Playfair Display", Georgia, "Times New Roman", serif;
 }
 
 @layer base {
@@ -38,6 +41,11 @@
     letter-spacing: -0.02em;
     color: var(--d4u-ink);
   }
+}
+
+.font-serif-luxury {
+  font-family: var(--font-d4u-serif);
+  letter-spacing: -0.01em;
 }
 
 .tabular-nums {

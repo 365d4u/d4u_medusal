@@ -5,6 +5,7 @@ export const metadata: Metadata = {
   title: 'Custom Order Progress | 365D4U Bespoke Studio',
   description:
     'Review four-stage bespoke jewelry progress, complimentary previews, and remaining balance.',
+  referrer: 'no-referrer',
   robots: { index: false, follow: false },
 }
 

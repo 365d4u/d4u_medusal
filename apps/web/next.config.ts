@@ -31,6 +31,10 @@ const nextConfig: NextConfig = {
         headers: securityHeaders,
       },
       {
+        source: '/account',
+        headers: securityHeaders,
+      },
+      {
         source: '/account/:path*',
         headers: securityHeaders,
       },
