@@ -1,12 +1,15 @@
 """Publish only SSO and invoice UI changes to the test host; preserve all payment settings."""
 import json,os,runpy,secrets,tarfile,time
 from pathlib import Path
-import requests
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
 
+def test_nginx_config():
+    return runpy.run_path(str(ROOT/'scripts/configure-nginx.py'))['render_test_config']()
+
 def main():
+    import requests
     cfg=json.loads((ROOT/'.private/feishu-test.json').read_text(encoding='utf8'))
     deploy=runpy.run_path(str(ROOT/'scripts/deploy-test.py'))
     c=deploy['connect']();s=c.open_sftp()
@@ -61,7 +64,7 @@ console.log('Database backup complete');
                 return "'"+value+"'" if '"' in value else json.dumps(value)
             with s.open(target,'w') as out:out.write('\n'.join(lines+[key+'='+encode(value) for key,value in values.items()])+'\n')
             s.chmod(target,0o600)
-        conf=runpy.run_path(str(ROOT/'scripts/configure-nginx.py'))['conf']
+        conf=test_nginx_config()
         with s.open('/etc/nginx/sites-available/testmedusa.365d4u.com.conf','w') as out:out.write(conf)
         deploy['run'](c,'nginx -t && systemctl reload nginx && systemctl restart d4u-medusa-backend d4u-medusa-storefront')
         for attempt in range(30):

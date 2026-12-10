@@ -135,6 +135,7 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
       })
       await db.exec(`INSERT INTO "order"(id,display_id,status,metadata) VALUES
         ('custom-both',200001,'pending','{"d4u_ledger_authority":"customization_module","order_kind":"custom_bespoke"}'),
+        ('early-custom',123,'pending','{"custom_order_id":"co_early"}'),
         ('custom-authority',123,'pending','{"d4u_ledger_authority":"customization_module"}'),
         ('custom-kind',200002,'pending','{"order_kind":"custom_bespoke"}')`)
       const list = response()
@@ -142,6 +143,10 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
       assert.equal(list.code, 200)
       assert.equal(list.headers['X-WP-Total'], '2')
       assert.deepEqual(list.body.map(order => order.id), [200000, 123])
+      const history = response()
+      await wooOrder({ params: { id: '123' }, query: credentials }, history)
+      assert.equal(history.code, 200)
+      assert.equal(history.body.id, 123)
       const status = response()
       await wooStatus({ query: { order_ids: '200000,200001,200002,123' } }, status)
       assert.equal(status.code, 200)

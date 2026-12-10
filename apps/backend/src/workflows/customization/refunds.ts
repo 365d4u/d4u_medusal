@@ -3,9 +3,9 @@ import type { GatewayRefund, PaymentIntent } from '../../adapters/custom-payment
 import { domainEvent } from '../../modules/customization/events'
 import { paymentEvent } from '../../modules/customization/outbox'
 import { refundProviderFamily } from '../../modules/customization/refund-provider'
-import { eligibleForRefundClosure } from '../../modules/customization/refund-eligibility'
+import { eligibleForRefundClosure, orderRefundableCents } from '../../modules/customization/refund-eligibility'
 import { conflict, CustomizationError, forbidden, staff, staffCapabilities, getOrder, insert, newId, notFound, requireFinance, resolveCustomOrderId, update,
-  type CustomOrder, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
+  type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { assertNonEmptyString } from '../../shared/contracts'
 import { getIntent, intentGateway } from './intents'
 import type { Command } from './orders'
@@ -21,10 +21,6 @@ function publicRefund(r: Refund) {
 }
 async function lockTarget(tx: Transaction, target: Target, id: string) {
   return target === 'order' ? { order: await getOrder(tx, id, true) } : { intent: await getIntent(tx, id, true) }
-}
-function cancellationLimit(order: CustomOrder) {
-  const summary = order.cancellation_summary_json
-  return order.status === 'cancelled' ? (summary?.refunded_at_cancellation_cents ?? 0) + (summary?.approved_refund_cents ?? 0) : order.paid_total_cents
 }
 async function total(tx: Transaction, column: 'tranche_id' | 'custom_order_id' | 'payment_intent_id', id: string, pendingOnly = false) {
   const statuses = pendingOnly ? ['pending'] : ['pending','succeeded']
@@ -67,7 +63,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
         const tranche = (await tx.query(`SELECT * FROM d4u_custom_payment_tranche
           WHERE id=$1 AND custom_order_id=$2 AND status='captured' AND deleted_at IS NULL`, [trancheId, id])).rows[0] ?? notFound()
         const pending = await total(tx, 'custom_order_id', order.id, true)
-        if (order.refunded_total_cents + pending + amount > Math.min(order.paid_total_cents, cancellationLimit(order)) ||
+        if (amount > orderRefundableCents(order, pending) ||
             amount + await total(tx, 'tranche_id', tranche.id) > tranche.amount_cents) conflict('Refund exceeds the available approved amount')
         provider = tranche.provider
         currency = tranche.currency_code
@@ -126,7 +122,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
       metadata_json: { offline_reference: offline }, completed_at: complete ? new Date().toISOString() : null,
       failure_reason: result.failure_reason ?? unconfirmed ?? (result.status === 'failed' ? 'Gateway declined refund' : null) })
     if (complete && order) {
-      if (order.refunded_total_cents + amount > Math.min(order.paid_total_cents, cancellationLimit(order))) conflict('Refund exceeds approved amount')
+      if (amount > orderRefundableCents(order, 0)) conflict('Refund exceeds approved amount')
       await update(tx, 'order', order.id, { refunded_total_cents: order.refunded_total_cents + amount })
       await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.refund_recorded', 'refund:' + r.id, {
         refund_id: r.id, tranche_id: r.tranche_id, amount_cents: amount, currency_code: order.currency_code })])

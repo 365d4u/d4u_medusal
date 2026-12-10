@@ -1,6 +1,7 @@
-import type { CustomOrderStatus, FulfillmentStageNo, PublicPaymentCardItemDTO } from '../../shared/contracts'
+import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
 import { CustomizationError, getOrder, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
+import { orderRefundableCents } from './refund-eligibility'
 
 export function domainStatus(o: CustomOrder): CustomOrderStatus {
   if (o.status !== 'active') return o.status
@@ -9,8 +10,12 @@ export function domainStatus(o: CustomOrder): CustomOrderStatus {
 }
 export async function progressInput(db: Connection, o: CustomOrder): Promise<OrderProgressInput> {
   const approved = await db.query('SELECT DISTINCT stage FROM d4u_custom_artifact WHERE custom_order_id=$1 AND stage < 4 AND customer_confirmed_at IS NOT NULL AND deleted_at IS NULL', [o.id])
-  const overrides = await db.query<{target_stage_no: FulfillmentStageNo}>('SELECT target_stage AS target_stage_no FROM d4u_custom_stage_override WHERE custom_order_id=$1 AND target_stage IS NOT NULL AND deleted_at IS NULL', [o.id])
-  return { custom_order_id: o.id, product_total_cents: o.product_total_cents, shipping_fee_cents: o.shipping_fee_cents,
+  const overrides = await db.query<{ target_stage_no: FulfillmentStageNo; final_approval: StageOverrideAuditDTO | null }>(
+    `SELECT target_stage AS target_stage_no, CASE WHEN target_stage=4 AND override_type='superadmin_final_shipment_override'
+      AND btrim(approval_ref)=snapshot_json->>'superadmin_approval_ref' AND actor_staff_id=snapshot_json->>'approved_by_staff_id'
+      AND (snapshot_json->>'is_superadmin' IS NULL OR snapshot_json->>'is_superadmin'='true') THEN snapshot_json END AS final_approval
+      FROM d4u_custom_stage_override WHERE custom_order_id=$1 AND target_stage IS NOT NULL AND deleted_at IS NULL`, [o.id])
+  return { custom_order_id: o.id, status: o.status, product_total_cents: o.product_total_cents, shipping_fee_cents: o.shipping_fee_cents,
     policy: o.threshold_policy_snapshot_json, custom_stage_thresholds_cents: o.custom_stage_thresholds_json ?? undefined,
     current_unlocked_stage: o.stage_started ? o.current_stage : 0, approved_artifact_stages: approved.rows.map(a => a.stage),
     stage_overrides: overrides.rows, refunded_cents: o.refunded_total_cents,
@@ -71,7 +76,7 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
   const history = async (table: string) => (await db.query(`SELECT * FROM d4u_custom_${table}
     WHERE custom_order_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, [id])).rows
   const artifacts = await history('artifact')
-  if (actor.type !== 'staff') return { order: publicOrder(o), stages: p.stages.map(s => ({
+  if (actor.type !== 'staff') return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason, order: publicOrder(o), stages: p.stages.map(s => ({
     stage_no: s.stage_no, label: s.label, unlock_threshold_cents: s.unlock_threshold_cents,
     is_already_unlocked: s.is_already_unlocked, is_threshold_met: s.is_threshold_met, shortfall_cents: s.shortfall_cents,
   })), remaining_balance_cents: p.remaining_balance_cents, artifacts: artifacts.map(a => ({
@@ -84,17 +89,20 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
     LEFT JOIN (
       SELECT tranche_id, SUM(amount_cents) FILTER (WHERE status='succeeded') AS refunded,
         SUM(amount_cents) FILTER (WHERE status='pending') AS pending
-      FROM d4u_custom_refund WHERE custom_order_id=$1 AND deleted_at IS NULL AND status IN ('pending','succeeded')
+      FROM d4u_custom_refund WHERE custom_order_id=$1 AND status IN ('pending','succeeded')
       GROUP BY tranche_id
     ) r ON r.tranche_id=t.id
     WHERE t.custom_order_id=$1 AND t.deleted_at IS NULL ORDER BY t.created_at,t.id`, [id])
-  return { order: o, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
+  const pending = await db.query("SELECT COALESCE(sum(amount_cents),0) AS cents FROM d4u_custom_refund WHERE custom_order_id=$1 AND status='pending'", [id])
+  const order_refundable_cents = orderRefundableCents(o, Number(pending.rows[0].cents))
+  return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason, order_refundable_cents, order: o, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
     custom_order_id: id, highest_started_stage_no: p.current_unlocked_stage, total_paid_cents: p.total_paid_cents, thresholds: p.thresholds }),
     artifacts, quote_revisions: await history('quote_revision'), stage_overrides: await history('stage_override'),
-    payments: payments.map(({ metadata_json, refunded_cents, pending_refund_cents, ...t }) => ({
-      ...t, metadata_json: metadata_json.details, refunded_cents: Number(refunded_cents), pending_refund_cents: Number(pending_refund_cents),
-      refundable_cents: Math.max(0, Number(t.amount_cents) - Number(refunded_cents) - Number(pending_refund_cents)),
-    })) }
+    payments: payments.map(({ metadata_json, refunded_cents, pending_refund_cents, ...t }) => {
+      const refundable = t.status === 'captured' ? Math.max(0, Number(t.amount_cents) - Number(refunded_cents) - Number(pending_refund_cents)) : 0
+      return { ...t, metadata_json: metadata_json.details, refunded_cents: Number(refunded_cents), pending_refund_cents: Number(pending_refund_cents),
+        refundable_cents: refundable, effective_refundable_cents: Math.min(refundable, order_refundable_cents) }
+    }) }
 }
 export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const args: any[] = []

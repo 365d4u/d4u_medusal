@@ -1,3 +1,4 @@
+import { isCustomNativeOrder, legacyNativeOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
 import { database, decimal } from "../modules/payment-shared/security"
@@ -38,7 +39,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   const cutoff=Date.parse(process.env.PAID_NOTIFICATIONS_START_AT||'')
   if(!Number.isFinite(cutoff))throw new Error('A notification start time is required; historical orders are not backfilled')
   const order=await invoiceOrder(scope,{order_id:orderId})
-  if (order.metadata?.d4u_ledger_authority === 'customization_module' || order.metadata?.order_kind === 'custom_bespoke') return
+  if (isCustomNativeOrder(order.metadata)) return
   const collections=order.payment_collections||[]
   if(Number(order.total)<=0||collections.reduce((n:number,c:any)=>n+Number(c.captured_amount||0),0)<Number(order.total))return
   const payments=collections.flatMap((c:any)=>c.payments||[]).filter((p:any)=>p.captured_at&&Date.parse(p.captured_at)>=cutoff).sort((a:any,b:any)=>Date.parse(a.captured_at)-Date.parse(b.captured_at))
@@ -143,11 +144,12 @@ export async function reconcilePaidNotifications(scope: any) {
   if(!cutoff||!Number.isFinite(Date.parse(cutoff)))throw new Error('Notification start time is required')
   const environment=notificationTargets().environment
   const {rows}=await db().query(`SELECT DISTINCT l.order_id FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
-    WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.captured_at >= $1::timestamptz
+    JOIN "order" o ON o.id=l.order_id AND o.deleted_at IS NULL
+    WHERE ${legacyNativeOrderSql} AND l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.captured_at >= $1::timestamptz
     AND (NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$2::text||':'||l.order_id||':email' AND r.deleted_at IS NULL)
     OR NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$2::text||':'||l.order_id||':queue' AND r.deleted_at IS NULL)
     OR ($3::timestamptz IS NOT NULL AND p.captured_at >= $3::timestamptz AND p.provider_id=ANY($4::text[])
-      AND EXISTS(SELECT 1 FROM "order" o WHERE o.id=l.order_id AND o.deleted_at IS NULL AND o.status<>'canceled')
+      AND o.status<>'canceled'
       AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$2::text||':'||l.order_id||':customer_email' AND r.deleted_at IS NULL))) LIMIT 100`,[cutoff,environment,customerEmailCutoff()===null?null:new Date(customerEmailCutoff()!).toISOString(),CUSTOMER_EMAIL_PROVIDERS])
   for(const row of rows){try{await enqueuePaidOrder(scope,row.order_id)}catch{scope.resolve('logger').warn(`Paid notification reconciliation failed for ${row.order_id}`)}}
   await drainPaidNotifications(scope)

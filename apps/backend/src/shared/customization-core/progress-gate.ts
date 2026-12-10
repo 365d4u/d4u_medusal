@@ -14,6 +14,8 @@ import {
   type BasisPoints,
   type BuiltinThresholdPolicyId,
   type Cents,
+  type CustomOrderStatus,
+  type ShipmentEligibility,
   type ComputedStageThresholds,
   type FulfillmentStageCode,
   type FulfillmentStageNo,
@@ -50,6 +52,7 @@ export interface StageGateStatus {
 }
 
 export interface OrderProgressInput {
+  status?: CustomOrderStatus | 'active'
   custom_order_id: string
   custom_stage_thresholds_cents?: StageThresholdOverrides
   product_total_cents: Cents
@@ -68,10 +71,10 @@ export interface OrderProgressInput {
   /** Stages (1, 2, or 3) whose deliverable artifact has been approved by customer or staff_proxy. */
   approved_artifact_stages?: ReadonlyArray<1 | 2 | 3>
   /** Existing supervisor/superadmin overrides granted on this order. */
-  stage_overrides?: ReadonlyArray<Pick<StageOverrideAuditDTO, 'target_stage_no'>>
+  stage_overrides?: ReadonlyArray<{ target_stage_no: FulfillmentStageNo; final_approval?: StageOverrideAuditDTO | null }>
 }
 
-export interface OrderProgressEvaluation {
+export interface OrderProgressEvaluation extends ShipmentEligibility {
   custom_order_id: string
   policy: ThresholdPolicyTemplate
   thresholds: ComputedStageThresholds
@@ -147,6 +150,16 @@ function assertCurrentUnlockedStage(value: unknown): 0 | FulfillmentStageNo {
   return value
 }
 
+export function shipmentStageBlock(status: OrderProgressInput['status'], currentStage: number) {
+  switch (status) {
+    case 'shipped': return 'ORDER_ALREADY_SHIPPED'
+    case 'completed': return 'ORDER_ALREADY_COMPLETED'
+    case 'cancelled': return 'ORDER_CANCELLED'
+    case 'draft': return 'ORDER_NOT_READY_TO_SHIP'
+  }
+  return currentStage === 4 ? null : 'ORDER_NOT_READY_TO_SHIP'
+}
+
 /**
  * Evaluates an order's cumulative payment pool against its configured stage release thresholds.
  *
@@ -197,6 +210,14 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
     (input.stage_overrides ?? []).map((o) => o.target_stage_no)
   )
 
+  let ship_blocked_reason: ShipmentEligibility['ship_blocked_reason'] = shipmentStageBlock(input.status, currentUnlocked)
+  if (!ship_blocked_reason && policy.lock_final_shipment_full_payment && remainingBalance > 0) {
+    const covered = input.stage_overrides?.some(({ final_approval: a }) => a?.is_final_shipment_override &&
+      a.target_stage_no === 4 && a.superadmin_approval_ref?.trim() && a.custom_order_id === customOrderId &&
+      grandTotal <= a.threshold_cents_at_override && totalPaid >= a.total_paid_cents_at_override &&
+      remainingBalance <= a.shortfall_cents_at_override)
+    if (!covered) ship_blocked_reason = 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
+  }
   const nextStageNo: FulfillmentStageNo | null =
     currentUnlocked < 4 ? ((currentUnlocked + 1) as FulfillmentStageNo) : null
 
@@ -263,6 +284,8 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
   return {
     custom_order_id: customOrderId,
     policy,
+    can_ship: ship_blocked_reason === null,
+    ship_blocked_reason,
     thresholds,
     total_paid_cents: totalPaid,
     grand_total_cents: grandTotal,
@@ -326,7 +349,9 @@ export function evaluateStageRelease(
   const meta = FULFILLMENT_STAGES[input.target_stage_no]
 
   // Already unlocked: never locked or rolled back
-  if (stageStatus.is_already_unlocked) {
+  const renewal = stageStatus.is_already_unlocked && input.target_stage_no === 4 && input.override &&
+    input.progress.ship_blocked_reason === 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
+  if (stageStatus.is_already_unlocked && !renewal) {
     return {
       allowed: true,
       target_stage_no: input.target_stage_no,
@@ -338,7 +363,7 @@ export function evaluateStageRelease(
   }
 
   // Must unlock next sequential stage
-  if (input.progress.next_stage_no !== input.target_stage_no) {
+  if (!renewal && input.progress.next_stage_no !== input.target_stage_no) {
     return {
       allowed: false,
       target_stage_no: input.target_stage_no,
@@ -351,7 +376,7 @@ export function evaluateStageRelease(
   }
 
   // Previous stage deliverable must be confirmed before moving forward
-  if (!stageStatus.previous_stage_artifact_approved) {
+  if (!renewal && !stageStatus.previous_stage_artifact_approved) {
     return {
       allowed: false,
       target_stage_no: input.target_stage_no,
@@ -443,7 +468,7 @@ export function evaluateStageRelease(
     total_paid_cents_at_override: input.progress.total_paid_cents,
     threshold_cents_at_override: stageStatus.unlock_threshold_cents,
     is_final_shipment_override: input.target_stage_no === 4,
-    ...(needsSuperadmin ? { superadmin_approval_ref: validatedOverride.superadmin_approval_ref } : {}),
+    ...(needsSuperadmin ? { is_superadmin: true as const, superadmin_approval_ref: validatedOverride.superadmin_approval_ref } : {}),
     approved_at: nowIso,
   }
 

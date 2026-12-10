@@ -26,7 +26,7 @@ export function cardRequest(card: PaymentCard, fields: Row) {
 }
 
 export async function prepareCard(rt: CustomizationRuntime, db: Connection, card: PaymentCard, req: CardRequest,
-  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string) {
+  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string, boundIntent = false) {
   const ids = card.items_json.map(i => i.custom_order_id)
   const key = req.idempotency_key, overrides = req.amount_overrides_cents ?? {}
   const expiredAfterCapture = card.status === 'expired' && at && card.expires_at && Date.parse(at) < new Date(card.expires_at).getTime()
@@ -39,7 +39,7 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
   try {
     plan = planCombinedPaymentAllocations({ card_id: card.id, customer_email: card.customer_email, currency_code: card.currency_code,
       status: 'open', items: card.items_json, expires_at: expiresAt }, req.selected_order_ids, live,
-      { batch_idempotency_key: key, amount_overrides_cents: overrides, now_iso: at })
+      { batch_idempotency_key: key, amount_overrides_cents: overrides, now_iso: at, bound_intent: boundIntent })
   } catch (error) {
     if (!(error instanceof ContractValidationError) || error.code !== ContractErrorCode.COMBINED_PAYMENT_CONFLICT) throw error
     const conflicts = error.details!.conflicts as CombinedPaymentConflictItem[]
@@ -52,14 +52,14 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
 }
 
 export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor, req: CardRequest,
-  prepared: Awaited<ReturnType<typeof prepareCard>>, method: string, reference: string | null, fingerprint: string, note?: string, intentId?: string) {
+  prepared: Awaited<ReturnType<typeof prepareCard>>, method: string, reference: string | null, fingerprint: string, note?: string, intentId?: string, paidAt = new Date().toISOString()) {
   const { orders, plan, overLimit } = prepared
   const key = req.idempotency_key
   const byId = new Map(orders.map(o => [o.id, o]))
   const receipts: Awaited<ReturnType<typeof postTranche>>[] = []
   for (const a of plan.allocations) {
     const o = byId.get(a.custom_order_id)!
-    const p = paymentInput(o, { ...req, note, amount_cents: a.allocated_amount_cents, idempotency_key: a.tranche_idempotency_key })
+    const p = paymentInput(o, { ...req, note, paid_at: paidAt, amount_cents: a.allocated_amount_cents, idempotency_key: a.tranche_idempotency_key })
     receipts.push(await postTranche(tx, o, actor.type === 'card' ? { type: 'card', id: card.id } : actor, p, method, reference, { cardId: card.id, intentId }))
   }
   const executedAt = new Date().toISOString()
@@ -69,12 +69,12 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
     deselected_order_ids: plan.deselected_order_ids, executed_at: executedAt, settled_ocean_over_limit: overLimit }
   const receipt = { card: { ...publicCard({ ...card, status: 'paid' }), ...settlement }, total_charged_cents: plan.total_charged_cents, receipts }
   await update(tx, 'payment_card', card.id, { status: 'paid', idempotency_key: key, provider: req.payment_provider,
-    provider_payment_id: reference, paid_at: executedAt, receipt_json: { ...receipt, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
+    provider_payment_id: reference, paid_at: paidAt, receipt_json: { ...receipt, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
   const event = paymentEvent('custom_payment_card', card.id, 'custom_payment_card.settled',
     'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code })
   await tx.eventSink.append(tx, [event])
   const labels = new Map(card.items_json.map(item => [item.custom_order_id, item.label]))
-  await enqueueReceipt(tx, event, { recipient: card.customer_email, currency_code: card.currency_code,
+  await enqueueReceipt(tx, event, { recipient: card.customer_email, paid_at: paidAt, currency_code: card.currency_code,
     items: receipts.map((receipt, i) => {
       const label = labels.get(receipt.order.id)
       return receiptItem(receipt, plan.allocations[i].allocated_amount_cents, label === receipt.order.order_no ? undefined : label)

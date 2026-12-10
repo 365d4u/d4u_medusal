@@ -114,6 +114,17 @@ async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDelivery
   return events.length
 }
 
+// Pre-upgrade email rows contain the original totals but no timestamp. Use their immutable payment key.
+async function receiptForDelivery(db: Connection, event: Delivery): Promise<ReceiptEmail> {
+  const email = event.payload_json
+  if (email.paid_at) return email
+  const [kind, id] = event.event_key.split(':')
+  const table = kind === 'captured' ? 'd4u_custom_payment_tranche' : kind === 'card-settled' ? 'd4u_custom_payment_card' : null
+  if (!table) return email
+  const { rows } = await db.query('SELECT paid_at FROM ' + table + ' WHERE id=$1', [id])
+  return rows[0]?.paid_at ? { ...email, paid_at: new Date(rows[0].paid_at).toISOString() } : email
+}
+
 export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
   const env = options.env ?? process.env
   const limit = options.limit ?? 20
@@ -126,7 +137,7 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
     },
     customer_email: () => {
       const send = customEmailSender(env, options.createTransport)
-      return send && (async event => { await send(event.id, event.payload_json); return null })
+      return send && (async event => { await send(event.id, await receiptForDelivery(rt.reader, event)); return null })
     },
   }
   // Even a configuration error is isolated to its channel. Surface it after all enabled channels finish.

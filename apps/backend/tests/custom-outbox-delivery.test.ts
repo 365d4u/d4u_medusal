@@ -46,8 +46,8 @@ test('Committed payment snapshots send escaped customer mail once and isolate fa
   const { pg, rt, draft, pay } = await fixture()
   t.after(() => pg.close())
   const order = await draft({ title: '<Ring & "gold">', note: 'internal-workshop' })
-  await pay(order.id, 12345, 'receipt')
-  await pay(order.id, 12345, 'receipt')
+  await pay(order.id, 12345, 'receipt', { paid_at: '2026-10-01T01:00:00Z' })
+  await pay(order.id, 12345, 'receipt', { paid_at: '2026-10-01T01:00:00Z' })
   const rows = async (channel: string) => (await pg.query<Row>(`SELECT * FROM d4u_custom_outbox_event
     WHERE delivery_channel=$1 ORDER BY event_type,id`, [channel])).rows
   const messages: Row[] = []
@@ -71,7 +71,13 @@ test('Committed payment snapshots send escaped customer mail once and isolate fa
   assert.deepEqual((await rows('customer_email')).map(row => row.status), ['delivered'])
   assert.equal(messages.length, 1)
   assert.equal(smtpClosed, 1)
+  const snapshot = (await rows('customer_email'))[0].payload_json
+  assert.equal(snapshot.paid_at, '2026-10-01T01:00:00.000Z')
   const mail = messages[0]
+  for (const body of [mail.text, mail.html]) {
+    assert.ok(body.includes('Payment received at ' + snapshot.paid_at))
+    assert.ok(body.includes('Paid as of this payment: USD 123.45 / USD 1535.00'))
+  }
   assert.deepEqual(mail.to, { address: order.customer_email })
   assert.equal(mail.from.name, '365D4U')
   for (const part of ['365D4U', order.order_no, '&lt;Ring &amp; &quot;gold&quot;&gt;', 'USD 123.45', 'USD 1535.00',
@@ -115,6 +121,10 @@ test('Card rollback creates no deliveries; a settled card produces one email wit
   assert.equal(emails[0].aggregate_id, batch.id)
   assert.deepEqual(emails[0].payload_json.items.map(item => item.label).sort(), ['Ring A','Ring B'])
   assert.ok(!JSON.stringify(emails[0]).includes(batch.access_token))
+  const originalPaidAt = emails[0].payload_json.paid_at
+  assert.equal(originalPaidAt, (await pg.query<Row>('SELECT paid_at FROM d4u_custom_payment_card WHERE id=$1', [batch.id])).rows[0].paid_at.toISOString())
+  // Replaying an email written before paid_at was added still uses the original payment's instant.
+  await pg.query("UPDATE d4u_custom_outbox_event SET payload_json=payload_json-'paid_at' WHERE id=$1", [emails[0].id])
   const getEmail = async () => (await pg.query<Row>('SELECT * FROM d4u_custom_outbox_event WHERE id=$1', [emails[0].id])).rows[0]
   await pg.query('UPDATE d4u_custom_outbox_event SET max_attempts=1 WHERE id=$1', [emails[0].id])
   const failure = { createTransport: () => ({ async sendMail() { return { accepted: [] } }, close() {} }) }
@@ -144,7 +154,7 @@ test('Card rollback creates no deliveries; a settled card produces one email wit
     async sendMail(mail: Row) { html = mail.html; return { accepted: [a.customer_email] } }, close() {} }) })
   assert.equal(mq.published.length, settled)
   assert.equal((await getEmail()).status, 'delivered')
-  for (const no of [a.order_no,b.order_no,'USD 10.02']) assert.ok(html.includes(no))
+  for (const no of [a.order_no,b.order_no,'USD 10.02','Payment received at ' + originalPaidAt]) assert.ok(html.includes(no))
   for (const privateValue of [batch.access_token, c.order_no, 'ocean_over_limit', '/payment-cards/']) assert.ok(!html.includes(privateValue))
 })
 

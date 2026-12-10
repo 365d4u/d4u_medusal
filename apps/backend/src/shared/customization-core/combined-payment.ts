@@ -35,6 +35,8 @@ export interface LiveCustomOrderSnapshot {
 export interface EvaluateCombinedConflictsOptions {
   selected_order_ids?: readonly string[]
   amount_overrides_cents?: Readonly<Record<string, Cents>>
+  /** A reserved PSP amount may still fit after repricing. New cards retain their issuance snapshot checks. */
+  bound_intent?: boolean
   now_iso?: string
 }
 
@@ -47,6 +49,8 @@ export interface PlanCombinedAllocationsOptions {
   amount_overrides_cents?: Readonly<Record<string, Cents>>
   batch_idempotency_key: string
   ocean_limit_cents?: Cents
+  /** A reserved PSP amount may still fit after repricing. New cards retain their issuance snapshot checks. */
+  bound_intent?: boolean
   now_iso?: string
 }
 
@@ -222,7 +226,7 @@ export function evaluateCombinedCardConflicts(
       continue
     }
 
-    if (item.expected_remaining_balance_cents !== undefined &&
+    if (!options?.bound_intent && item.expected_remaining_balance_cents !== undefined &&
         item.expected_remaining_balance_cents !== live.remaining_balance_cents) {
       conflicts.push({
         custom_order_id: live.custom_order_id,
@@ -283,6 +287,7 @@ export function planCombinedPaymentAllocations(
     selected_order_ids: Array.isArray(selectedOrderIds) ? selectedOrderIds : [],
     amount_overrides_cents: options.amount_overrides_cents,
     now_iso: options.now_iso,
+    bound_intent: options.bound_intent,
   })
   if (conflictCheck.has_conflicts && conflictCheck.conflict_payload) {
     throw new ContractValidationError(

@@ -1,7 +1,7 @@
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
 import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
-import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
+import { anchorColumns, assertMutable, conflict, CustomizationError, expireUnissuedOrderIntents, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
 import { recordArtifactDecision } from './fulfillment'
@@ -129,11 +129,11 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
     if (!decision.allowed) throw new CustomizationError(decision.http_status, decision.code, decision.message)
     if (decision.audit) await insert(tx, 'stage_override', { id: decision.audit.override_id, custom_order_id: o.id,
       target_stage: target, override_type: decision.release_mode, reason: decision.audit.override_reason,
-      approval_ref: requested.approval_ref ?? requested.superadmin_approval_ref ?? null, actor_staff_id: employee.id,
+      approval_ref: decision.audit.superadmin_approval_ref ?? requested.approval_ref ?? requested.superadmin_approval_ref ?? null, actor_staff_id: employee.id,
       actor_role: employee.role, snapshot_json: decision.audit })
     if (decision.release_mode !== 'already_unlocked') {
       await update(tx, 'order', o.id, { current_stage: target, stage_started: true })
-      await tx.eventSink.append(tx, [stageEvent(o, p.stages[target - 1], p.total_paid_cents, { release_mode: decision.release_mode,
+      if (!p.stages[target - 1].is_already_unlocked) await tx.eventSink.append(tx, [stageEvent(o, p.stages[target - 1], p.total_paid_cents, { release_mode: decision.release_mode,
         ...(decision.audit ? { override_id: decision.audit.override_id, approved_by_staff_id: employee.id, override_reason: decision.audit.override_reason } : {}) })])
     }
     return decision
@@ -165,6 +165,7 @@ export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, b
       approval_ref: body.approval_ref ?? null, actor_staff_id: employee.id, actor_role: employee.role, snapshot_json: refund })
     const cancelled = await update(tx, 'order', o.id, { status: 'cancelled', cancelled_at: new Date().toISOString(),
       cancellation_summary_json: { ...refund, refunded_at_cancellation_cents: o.refunded_total_cents, reason: cancellation.cancellation_reason, cancelled_by: employee.id } })
+    await expireUnissuedOrderIntents(tx, o.id)
     await tx.eventSink.append(tx, [domainEvent(o, 'custom_order.cancelled', 'cancel:' + o.id, {
       ...refund, cancelled_by_actor: 'staff', actor_id: employee.id, cancellation_reason: cancellation.cancellation_reason })])
     return cancelled

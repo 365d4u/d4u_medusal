@@ -89,6 +89,12 @@ export function owned(order: CustomOrder, actor: Actor) {
 export function assertMutable(order: CustomOrder) {
   if (order.status === 'shipped' || order.status === 'completed' || order.status === 'cancelled') conflict('Order is closed')
 }
+// Unpublished sessions can be closed immediately. Pending gateway sales still need PSP readback.
+export async function expireUnissuedOrderIntents(tx: Transaction, orderId: string) {
+  await tx.query(`UPDATE d4u_custom_payment_intent SET status='expired', failure_code='TARGET_NOT_PAYABLE',
+    updated_at=now(), version=version+1 WHERE provider_payment_id IS NULL AND status IN ('created','failed')
+    AND (custom_order_id=$1 OR (payment_card_id IS NOT NULL AND selected_order_ids_json ? $1))`, [orderId])
+}
 export const newId = (prefix: string) => prefix + '_' + randomUUID()
 export function anchorColumns(a: PhysicalJewelryAnchor) {
   return { product_id: a.physical_product_id, variant_id: a.physical_variant_id, sku: a.physical_sku,

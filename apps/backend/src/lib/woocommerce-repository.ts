@@ -1,3 +1,4 @@
+import { legacyNativeOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
 import { legacyOrder, nativeOrder, orderSource, metaObject, wooError } from './woocommerce-contract'
@@ -17,8 +18,7 @@ export const wooOrdersCTE=`WITH native AS (
    WHERE l.order_id=o.id AND l.deleted_at IS NULL
  ) p ON true
  WHERE o.deleted_at IS NULL AND NOT o.is_draft_order
-   AND COALESCE(o.metadata->>'d4u_ledger_authority', '') <> 'customization_module'
-   AND COALESCE(o.metadata->>'order_kind', '') <> 'custom_bespoke'
+   AND ${legacyNativeOrderSql}
 ), orders AS (
  SELECT id,number,source,metadata,created_at,updated_at,amount,
  CASE WHEN amount>0 AND captured>=amount THEN paid_at ELSE NULL END AS paid_at,

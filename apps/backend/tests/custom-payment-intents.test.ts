@@ -10,8 +10,10 @@ import { oceanSessionFields } from '../src/modules/oceanpayment/session'
 import { createPaymentIntent, capturePaymentIntent, confirmCustomWebhook, getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { refundOrder, refundUnallocatedIntent, recoverPendingRefunds, closePendingRefund } from '../src/workflows/customization/refunds'
 import { recordCustomPayment } from '../src/workflows/customization/payments'
-import { cancelCustomOrder } from '../src/workflows/customization/orders'
-import { createCombinedPaymentCard, settleCombinedPaymentCard } from '../src/workflows/customization/cards'
+import { orderDetail } from '../src/modules/customization/queries'
+import { shipCustomOrder, completeCustomOrder, reviewCustomArtifact } from '../src/workflows/customization/fulfillment'
+import { addCustomArtifact, advanceCustomStage, reviseCustomQuote, cancelCustomOrder } from '../src/workflows/customization/orders'
+import { cancelPaymentCard, createCombinedPaymentCard, settleCombinedPaymentCard } from '../src/workflows/customization/cards'
 import { CustomizationError, getOrder, type Actor, type Row } from '../src/modules/customization/store'
 
 const buyer: Actor = { type: 'customer', id: 'cus_a' }
@@ -87,6 +89,12 @@ test('Single PayPal Intent pins revision, verifies payee and captured amount, al
   assert.equal(psp.refunds.size,1)
   assert.equal((await getOrder(pg,o.id)).refunded_total_cents,4500)
   await cancelCustomOrder(rt,{id:o.id,actor:finance,body:{reason:'Customer request',approved_refund_cents:2000,refund_decision_note:'Approved'}})
+  assert.equal((await session(o.id, key, fields)).status, 'settled')
+  const limits = await orderDetail(pg, o.id, finance)
+  assert.ok('payments' in limits && limits.payments)
+  assert.equal(limits.order_refundable_cents, 2000)
+  assert.equal(limits.payments[0].refundable_cents, 149000)
+  assert.equal(limits.payments[0].effective_refundable_cents, 2000)
   await assert.rejects(postRefund('outside-approval',2001),{httpStatus:409})
   psp.calls.rejectRefund = true
   assert.equal((await postRefund('decline',1000)).status,'failed')
@@ -142,6 +150,7 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
   const cardBody = { ...ocean, return_path: '/payment/callback?target=order&ref=ref_123' }
   const card = await session(a.id,'card',cardBody)
   const apple = await session(b.id,'apple',{...ocean,payment_provider:'ocean_applepay'})
+  assert.equal(apple.session!.fields.backUrl, 'https://store.example.test/custom-payment/return')
   const fields = card.session!.fields
   assert.equal(fields.methods,'Credit Card')
   assert.equal(fields.order_number,card.intent_no)
@@ -384,11 +393,160 @@ test('A cancelled order cannot initiate a PayPal capture; an authenticated late 
   const {rt,pg,draft,session,capture,psp} = await setup(t)
   const order = await draft(), intent = await session(order.id,'cancelled')
   await cancelCustomOrder(rt,{id:order.id,actor:clerk,body:{reason:'Cancelled'}})
+  await assert.rejects(session(order.id, 'cancelled'), { httpStatus: 409 })
+  assert.equal((await getIntent(pg, intent.id)).failure_code, 'TARGET_NOT_PAYABLE')
   await assert.rejects(capture(intent.id),{httpStatus:409})
   assert.equal(psp.operations.filter(path => path.endsWith('/capture')).length,0)
   await assert.rejects(confirmCustomWebhook(rt,'paypal',intent.intent_no,psp.paypalNotice(intent.session!.order_id)),{code:'UNALLOCATED_NEEDS_REFUND'})
   assert.equal((await getOrder(pg,order.id)).paid_total_cents,0)
   assert.equal((await getIntent(pg,intent.id)).status,'unallocated_needs_refund')
+})
+
+test('Order closure fences single and card checkout replays in every unpublished or pending state', async t => {
+  const { rt, pg, draft, pay, card, session, psp } = await setup(t)
+  for (const terminal of ['shipped', 'completed', 'cancelled']) {
+    const o = await draft()
+    const c = await card([{ custom_order_id: o.id, amount_cents: 100 }])
+    const attempts: { id: string; state: string; replay: () => Promise<unknown> }[] = []
+    for (const [target, actor] of [[o.id, buyer], [c.access_token, holder]] as const) {
+      for (const state of ['pending_gateway','created','failed']) {
+        const key = state + '-' + actor.type
+        const fields = { payment_provider: actor === holder ? 'ocean_card' : 'paypal_ppcp', billing_address: billing }
+        const replay = () => session(target, key, fields, actor)
+        const intent = await replay()
+        // Model the durable row before session commit or after an unsuccessful creation.
+        if (state !== 'pending_gateway') await pg.query(`UPDATE d4u_custom_payment_intent SET
+          status=$2,provider_session_id=NULL,gateway_session_json=NULL WHERE id=$1`, [intent.id, state])
+        attempts.push({ id: intent.id, state, replay })
+      }
+    }
+    const cmd = { id: o.id, actor: finance }
+    if (terminal === 'cancelled') {
+      await cancelCustomOrder(rt, { ...cmd, body: { reason: 'Customer request' } })
+      await assert.rejects(shipCustomOrder(rt, { ...cmd, body: { shipping_carrier: 'Courier', tracking_number: 'T' } }), { code: 'ORDER_CANCELLED' })
+    } else {
+      await pay(o.id, 153500, 'paid-elsewhere')
+      for (const stage of [1,2,3]) await addCustomArtifact(rt, { ...cmd, body: { stage, kind: 'other', url: 'https://example.test/a',
+        review: { decision: 'approved', crm_message_ref: 'accepted' } } })
+      await shipCustomOrder(rt, { ...cmd, body: { shipping_carrier: 'Courier', tracking_number: 'T' } })
+      if (terminal === 'completed') await completeCustomOrder(rt, { ...cmd, body: {} })
+    }
+    const calls = psp.operations.length
+    for (const { id, state, replay } of attempts) {
+      const saved = await getIntent(pg, id)
+      assert.equal(saved.status, state === 'pending_gateway' ? state : 'expired')
+      await assert.rejects(replay, { httpStatus: 409 })
+      if (state === 'pending_gateway') {
+        const blocked = await getIntent(pg, id)
+        assert.equal(blocked.failure_code, 'TARGET_NOT_PAYABLE')
+        assert.deepEqual(blocked.expires_at, saved.expires_at)
+        await assert.rejects(replay, { httpStatus: 409 })
+      }
+    }
+    assert.equal(psp.operations.length, calls)
+  }
+})
+
+test('Payability is rechecked after PSP I/O and when replaying an expired, void or settled card', async t => {
+  const { rt, pg, draft, card, session, capture, psp } = await setup(t)
+  const o = await draft()
+  const create = psp.gateway.createSession
+  rt.intentGateway = { ...psp.gateway, async createSession(...args) {
+    const generated = await create(...args)
+    await cancelCustomOrder(rt, { id: o.id, actor: clerk, body: { reason: 'Cancelled during checkout' } })
+    return generated
+  } }
+  await assert.rejects(session(o.id, 'interrupted'), { httpStatus: 409 })
+  rt.intentGateway = psp.gateway
+  for (const state of ['expired','cancelled','paid']) {
+    const order = await draft()
+    const c = await card([{ custom_order_id: order.id, amount_cents: 200 }])
+    const replay = () => session(c.access_token, 'original', {}, holder)
+    await replay()
+    if (state === 'expired') await pg.query("UPDATE d4u_custom_payment_card SET expires_at=now()-interval '1 minute' WHERE id=$1", [c.id])
+    if (state === 'cancelled') await cancelPaymentCard(rt, { id: c.id, actor: clerk, body: {} })
+    if (state === 'paid') {
+      const settled = await session(c.access_token, 'winner', {}, holder)
+      await capture(settled.id, holder, c.access_token)
+      assert.equal((await session(c.access_token, 'winner', {}, holder)).status, 'settled')
+    }
+    const count = psp.operations.length
+    await assert.rejects(replay, { httpStatus: 409 })
+    assert.equal(count, psp.operations.length)
+  }
+})
+
+test('Two verified single captures competing for the last balance produce one posting and one refundable exception', async t => {
+  const { pg, rt, draft, session, psp } = await setup(t)
+  const o = await draft({ product_total_cents: 300, shipping_fee_cents: 0 })
+  const intents = await Promise.all([session(o.id, 'one'), session(o.id, 'two')])
+  const notices = intents.map(i => psp.paypalNotice(i.session!.order_id))
+  const outcomes = await Promise.allSettled(intents.map((i, n) => confirmCustomWebhook(rt, 'paypal', i.intent_no, notices[n])))
+  assert.equal(outcomes.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(outcomes.find(r => r.status === 'rejected')?.reason.code, 'UNALLOCATED_NEEDS_REFUND')
+  const saved = await Promise.all(intents.map(i => getIntent(pg, i.id)))
+  assert.deepEqual(saved.map(i => i.status).sort(), ['settled','unallocated_needs_refund'])
+  assert.equal((await getOrder(pg, o.id)).paid_total_cents, 300)
+})
+
+test('Verified single and card payments survive review and repricing when their allocations fit the live balances', async t => {
+  const { rt, pg, draft, pay, card, session, psp } = await setup(t)
+  for (const combined of [false, true]) {
+    const o = await draft()
+    await pay(o.id, 10000, 'deposit')
+    const cmd = { id: o.id, actor: clerk }
+    const artifact = await addCustomArtifact(rt, { ...cmd, body: { stage: 1, kind: 'other', url: 'https://example.test/a' } })
+    const c = combined ? await card([{ custom_order_id: o.id, amount_cents: 300 }]) : null
+    const intent = c ? await session(c.access_token, 'hosted', { payment_provider: 'ocean_card', billing_address: billing }, holder)
+      : await session(o.id, 'paypal')
+    const notice = c ? psp.oceanNotice(intent.session!.fields, 'OP-review') : psp.paypalNotice(intent.session!.order_id)
+    const before = await getOrder(pg, o.id)
+    await reviewCustomArtifact(rt, { id: o.id, actor: buyer, artifactId: artifact.id, body: { decision: 'revision_requested', review_note: 'Widen the band' } })
+    const after = await getOrder(pg, o.id)
+    assert.ok(after.version > before.version)
+    assert.equal(after.current_stage, before.current_stage)
+    assert.equal(after.paid_total_cents, before.paid_total_cents)
+    if (c) await reviseCustomQuote(rt, { ...cmd, body: { new_product_total_cents: 151000, revision_reason: 'Stone upgrade' } })
+    await confirmCustomWebhook(rt, c ? 'ocean' : 'paypal', intent.intent_no, notice)
+    assert.equal((await getIntent(pg, intent.id)).status, 'settled')
+    assert.equal((await getOrder(pg, o.id)).paid_total_cents, 10300)
+  }
+})
+
+test('A Stage 4 approval covers only its audited price, net receipts and shortfall and can be renewed', async t => {
+  const { rt, pg, draft, pay } = await setup(t)
+  const o = await draft(), cmd = { id: o.id, actor: clerk }
+  const receipt = await pay(o.id, 153500, 'full')
+  for (const stage of [1,2,3]) await addCustomArtifact(rt, { ...cmd, body: { stage, kind: 'other', url: 'https://example.test/a',
+    review: { decision: 'approved', crm_message_ref: 'accepted' } } })
+  const refund = (amount: number, key: string) => refundOrder(rt, { id: o.id, actor: finance, body: { amount_cents: amount,
+    reason: 'Adjustment', offline_reference: key, tranche_id: receipt.tranche_id, idempotency_key: key } })
+  const ship = () => shipCustomOrder(rt, { ...cmd, body: { shipping_carrier: 'Courier', tracking_number: 'TRACK' } })
+  const approve = (actor: Actor, ref: string) => advanceCustomStage(rt, { id: o.id, actor,
+    body: { target_stage: 4, override_reason: 'Authorized final shipment', approval_ref: ref, is_superadmin: true } })
+  const blocked = (cents: number) => assert.rejects(ship, { httpStatus: 409, code: 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP', details: { shortfall_cents: cents } })
+  assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, true)
+  await refund(500, 'refund-1')
+  await blocked(500)
+  await assert.rejects(approve({ ...admin, is_superadmin: false } as Actor, 'forged'), { httpStatus: 403 })
+  await assert.rejects(approve(admin, ' '), { httpStatus: 422 })
+  await approve(admin, 'approval-1')
+  // A pre-upgrade authenticated approval is identified by its release mode, reference and audit snapshot.
+  await pg.query("UPDATE d4u_custom_stage_override SET snapshot_json=snapshot_json-'is_superadmin' WHERE custom_order_id=$1", [o.id])
+  assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, true)
+  await refund(1, 'refund-2')
+  await blocked(501)
+  await approve(admin, 'approval-2')
+  await pay(o.id, 5, 'partial')
+  await reviseCustomQuote(rt, { ...cmd, body: { new_product_total_cents: 150005, revision_reason: 'Upgrade' } })
+  await blocked(501) // same approved shortfall, higher price
+  await approve(admin, 'approval-3')
+  await approve(admin, 'duplicate')
+  const audit = await orderDetail(pg, o.id, clerk)
+  assert.equal(audit.stage_overrides?.length, 3)
+  assert.ok(audit.stage_overrides?.every(row => row.actor_staff_id === admin.id))
+  assert.ok(audit.stage_overrides?.filter(row => row.approval_ref !== 'approval-1').every(row => row.snapshot_json.is_superadmin))
+  assert.equal((await ship()).order.status, 'shipped')
 })
 
 test('Ocean creation validates billing and IP before reserving a key; lookup checks every signed attempt and requires one final sale', async t => {

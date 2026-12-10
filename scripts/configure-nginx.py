@@ -144,18 +144,40 @@ def render_test_config(port=None):
     blocks = []
     for route in routes:
         # A card URL contains a bearer token.
-        access = '        access_log off;\n' if route == '/custom-payment-cards/' else ''
+        access = '        access_log off;\n        error_log /dev/null;\n' if route == '/custom-payment-cards/' else ''
         blocks.append(f'''    location ^~ {route} {{
 {access}        proxy_pass http://127.0.0.1:{port};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
     }}
 ''')
+    blocks.append('''    location ^~ /store/custom-orders/payment-cards/ {
+        access_log off;
+        error_log /dev/null;
+        limit_req zone=d4u_invoice burst=30 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:9055;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 90s;
+    }
+''')
     anchor = '    location ~ ^/(app|admin|store|hooks|webhooks)(/|$) {'
-    return conf.replace(anchor, ''.join(blocks) + anchor, 1)
+    redirect = '    location / { return 301 https://$host$request_uri; }'
+    # Early HTTP redirects and failed HTTPS upstreams can also log the original bearer URL.
+    private_redirect = '''    location ~ ^/(custom-payment-cards|store/custom-orders/payment-cards)/ {
+        access_log off;
+        error_log /dev/null;
+        return 301 https://$host$request_uri;
+    }
+'''
+    return conf.replace(redirect, private_redirect + redirect, 1).replace(anchor, ''.join(blocks) + anchor, 1)
 
 if __name__=='__main__':
     test_config=render_test_config()

@@ -45,6 +45,16 @@ def preserve_media_environment(local, remote, names, prefixes=()):
         local.update({name: value for name, value in remote.items() if is_media(name)})
     return local
 
+def custom_environment(local, remote):
+    # A missing channel on the host stays disabled even when a developer enabled it locally.
+    channels = ('CUSTOM_ORDER_WEBHOOK_URL', 'CUSTOM_ORDER_WEBHOOK_SECRET', 'CUSTOM_ORDER_AMQP_URL',
+                'CUSTOM_ORDER_AMQP_QUEUE', 'CUSTOM_ORDER_EMAIL_ENABLED')
+    merged = {key: value for key, value in local.items() if key not in channels}
+    for key in (*channels, 'CUSTOM_STOREFRONT_URL', 'PUBLIC_BACKEND_URL'):
+        if key in remote:
+            merged[key] = remote[key]
+    return merged
+
 def environments(c):
     saved=json.loads((ROOT/'.private/deployment.json').read_text())
     if 'redis_password' not in saved:
@@ -68,7 +78,9 @@ def environments(c):
             except FileNotFoundError:
                 return {}
 
-        backend = preserve_media_environment(backend, remote_environment('backend'),
+        remote_backend = remote_environment('backend')
+        backend = custom_environment(backend, remote_backend)
+        backend = preserve_media_environment(backend, remote_backend,
             {'MEDUSA_MEDIA_PROVIDER', 'MEDUSA_NONMEDIA_PROVIDER'}, ('R2_',))
         backend = {name: value for name, value in backend.items() if not name.startswith('COS_')}
         backend['MEDUSA_MEDIA_PROVIDER'] = 'r2'

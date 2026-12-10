@@ -397,16 +397,20 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const held = await request(admin+'/'+draft2.id+'/refunds',200,'finance',{...rf,amount_cents:20,idempotency_key:'uncertain'})
   assert.equal(held.status,'pending')
   const trancheAmounts = async () => {
-    const rows = (await request(admin+'/'+draft2.order_no,200,'finance')).payments
+    const detail = await request(admin+'/'+draft2.order_no,200,'finance')
+    const rows = detail.payments
     assert.equal(rows.length, 2)
     const other = rows.find(t => t.id === otherPayment.tranche_id)
     assert.deepEqual([other.refunded_cents, other.pending_refund_cents, other.refundable_cents], [0, 0, 75])
     const tranche = rows.find(t => t.id === receipt.tranche_id)
+    assert.equal(detail.order_refundable_cents, 125 - tranche.pending_refund_cents)
+    for (const row of rows) assert.equal(row.effective_refundable_cents, Math.min(detail.order_refundable_cents, row.refundable_cents))
     return [tranche.refunded_cents, tranche.pending_refund_cents, tranche.refundable_cents]
   }
   assert.deepEqual(await trancheAmounts(), [50, 20, 30])
   await pg.query('UPDATE d4u_custom_refund SET deleted_at=now() WHERE id=$1', [held.id])
-  assert.deepEqual(await trancheAmounts(), [50, 0, 50])
+  assert.deepEqual(await trancheAmounts(), [50, 20, 30])
+  await request(admin+'/'+draft2.id+'/refunds', 409, 'finance', { ...rf, idempotency_key: 'reserved-headroom', amount_cents: 31 })
   await pg.query('UPDATE d4u_custom_refund SET deleted_at=NULL WHERE id=$1', [held.id])
   const close = admin+'/refunds/'+held.id+'/close'
   await t.test('Finance refund pages expose audit fields and the same closure eligibility as the command', async () => {
@@ -560,6 +564,19 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.doesNotMatch(JSON.stringify(third), /private-|staff_id|reviewed_by|review_json|spec_json/)
     const final = await request(customer + reviewPath(await artifact(3)), 200, 'cus_a', approved)
     assert.equal(final.order.current_stage, 4)
+    assert.equal(final.can_ship, true)
+    await request(byId + '/quote-revisions', 200, 'employee', { new_product_total_cents: 10100, revision_reason: 'Upgrade' })
+    const blocked = await request(byId + '/ship', 409, 'employee', shipment)
+    assert.equal(blocked.code, 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
+    assert.deepEqual(blocked.details, { shortfall_cents: 100 })
+    const detail = await request(byId, 200, 'employee')
+    assert.equal(detail.order.current_stage, 4)
+    for (const view of [detail, detail.progress, await request(customer, 200, 'cus_a')]) {
+      assert.equal(view.can_ship, false)
+      assert.equal(view.ship_blocked_reason, blocked.code)
+    }
+    await request(byId + '/payments', 200, 'finance', { note: 'Final balance', amount_cents: 100, idempotency_key: 'balance' })
+    assert.equal((await request(byId, 200, 'employee')).progress.can_ship, true)
     const last = reviewPath(await artifact(4))
     const shipped = (await request(byNumber + '/ship', 200, 'employee', shipment)).order
     assert.equal(shipped.shipped_by, 'employee')
@@ -589,6 +606,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
         assert.equal(result.order.completed_by, 'manager')
       }
     }
+    assert.equal((await request(byNumber + '/ship', 409, 'employee', shipment)).code, 'ORDER_ALREADY_COMPLETED')
     assert.equal((await request(byNumber + '/complete', 409, 'manager', {})).code, 'ORDER_ALREADY_COMPLETED')
     for (const channel of ['webhook','amqp','customer_email']) {
       const tasks = await request(outbox + '?delivery_channel=' + channel + '&aggregate_id=' + order.id, 200, 'finance')

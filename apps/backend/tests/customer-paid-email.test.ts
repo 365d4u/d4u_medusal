@@ -30,12 +30,22 @@ test('Customer receipt includes order details and safely escapes text without in
 })
 test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, and lists both email channels',async t=>{
  const previous={...process.env};Object.assign(process.env,{...activation,DATABASE_URL:'postgres://customer-email-fixture',BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com',PAID_NOTIFICATIONS_ENABLED:'true',PAID_NOTIFICATIONS_START_AT:'2026-09-01T00:00:00Z',PAID_SMTP_HOST:'smtp.invalid',PAID_SMTP_USER:'fixture',PAID_SMTP_PASSWORD:'fixture',PAID_SMTP_FROM:'sender@example.com'})
- const pg=new PGlite(),pool=database(process.env.DATABASE_URL!);await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz); CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL; CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz); CREATE TABLE payment(payment_collection_id text,captured_at timestamptz,provider_id text,deleted_at timestamptz); CREATE TABLE "order"(id text,status text,deleted_at timestamptz); INSERT INTO "order" VALUES ('order_fixture','pending',NULL); INSERT INTO order_payment_collection VALUES ('order_fixture','pc_fixture',NULL); INSERT INTO payment VALUES ('pc_fixture','2026-09-28T06:00:00Z','pp_paypal_paypal',NULL);`)
+ const pg=new PGlite(),pool=database(process.env.DATABASE_URL!);await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz); CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL; CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz); CREATE TABLE payment(payment_collection_id text,captured_at timestamptz,provider_id text,deleted_at timestamptz); CREATE TABLE "order"(id text,status text,deleted_at timestamptz,metadata jsonb); INSERT INTO "order" VALUES ('order_fixture','pending',NULL); INSERT INTO order_payment_collection VALUES ('order_fixture','pc_fixture',NULL); INSERT INTO payment VALUES ('pc_fixture','2026-09-28T06:00:00Z','pp_paypal_paypal',NULL);`)
  t.mock.method(pool,'query',async(sql:string,args:any[])=>pg.query(sql,args))
  const current=structuredClone(order),scope={resolve:(name:string)=>name==='query'?{graph:async()=>({data:[current]})}:{warn:()=>{}}}
  const sent:any[]=[],nodemailer=require('nodemailer');let accept=false
  t.mock.method(nodemailer,'createTransport',()=>({sendMail:async(options:any)=>{sent.push(options);return {accepted:accept?[options.to]:[],messageId:options.messageId}},close:()=>{}}))
  try{
+  const metadata = current.metadata
+  current.metadata = {custom_order_id:'co_early'}
+  await enqueuePaidOrder(scope,order.id)
+  await pg.query('UPDATE "order" SET metadata=$1', [JSON.stringify(current.metadata)])
+  const graph = t.mock.method(scope, 'resolve', scope.resolve)
+  await reconcilePaidNotifications(scope)
+  assert.equal(graph.mock.calls.filter(c => c.arguments[0] === 'query').length, 0)
+  assert.equal((await pg.query('SELECT id FROM d4u_content_record')).rows.length, 0)
+  current.metadata = metadata
+  await pg.query('UPDATE "order" SET metadata=NULL')
   await enqueuePaidOrder(scope,order.id);await enqueuePaidOrder(scope,order.id)
   let rows=await pg.query<any>('SELECT payload FROM d4u_content_record');assert.equal(rows.rows.length,3)
   const customer=rows.rows.find(r=>r.payload.channel==='customer_email')!.payload

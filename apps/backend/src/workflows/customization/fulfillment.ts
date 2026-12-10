@@ -1,8 +1,8 @@
-import { assertArtifactReviewBody, assertCompleteCustomOrderRequest, assertReviewArtifactRequest, assertShipCustomOrderRequest, type CustomOrderArtifactReviewEvent } from '../../shared/contracts'
-import { evaluateAutoReleases } from '../../shared/customization-core'
+import { ContractValidationError, assertArtifactReviewBody, assertCompleteCustomOrderRequest, assertReviewArtifactRequest, assertShipCustomOrderRequest, type CustomOrderArtifactReviewEvent } from '../../shared/contracts'
+import { evaluateAutoReleases, shipmentStageBlock } from '../../shared/customization-core'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
-import { domainStatus, orderDetail, progressInput } from '../../modules/customization/queries'
-import { assertOrderVersion, CustomizationError, forbidden, notFound, orderForChange, staff, update,
+import { orderDetail, progress, progressInput } from '../../modules/customization/queries'
+import { assertOrderVersion, CustomizationError, expireUnissuedOrderIntents, forbidden, notFound, orderForChange, staff, update,
   type CustomizationRuntime, type CustomOrder, type Transaction } from '../../modules/customization/store'
 import type { Command } from './orders'
 
@@ -16,11 +16,21 @@ export async function shipCustomOrder(rt: CustomizationRuntime, { actor, id, bod
   const { expected_version, ...shipment } = assertShipCustomOrderRequest(body)
   return rt.transaction(async tx => {
     const order = await orderForChange(tx, id!)
-    if (order.status === 'shipped') throw new CustomizationError(409, 'ORDER_ALREADY_SHIPPED', 'Order has already shipped')
-    if (domainStatus(order) !== 'ready_to_ship') throw new CustomizationError(409, 'ORDER_NOT_READY_TO_SHIP', 'Final shipment has not been released')
+    const reason = shipmentStageBlock(order.status, order.stage_started ? order.current_stage : 0)
+    if (reason) {
+      const messages = { ORDER_ALREADY_SHIPPED: 'Order has already shipped', ORDER_ALREADY_COMPLETED: 'Order has already completed',
+        ORDER_CANCELLED: 'Order was cancelled', ORDER_NOT_READY_TO_SHIP: 'Final shipment has not been released' }
+      throw new CustomizationError(409, reason, messages[reason])
+    }
+    const eligibility = await progress(tx, order)
+    if (eligibility.ship_blocked_reason) {
+      const shortfall_cents = eligibility.remaining_balance_cents
+      throw new ContractValidationError(eligibility.ship_blocked_reason, `Final shipment requires another ${shortfall_cents} cents`, { shortfall_cents })
+    }
     assertOrderVersion(order, expected_version)
     const shipped_at = await auditTime(tx)
     const result = await update<CustomOrder>(tx, 'order', order.id, { ...shipment, shipped_at, shipped_by: employee.id, status: 'shipped' })
+    await expireUnissuedOrderIntents(tx, order.id)
     await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.shipped', 'shipped:' + order.id, {
       order_id: order.id, order_no: order.order_no, shipping_carrier: shipment.shipping_carrier,
       tracking_number: shipment.tracking_number, tracking_url: shipment.tracking_url ?? null, shipped_at,
@@ -40,6 +50,7 @@ export async function completeCustomOrder(rt: CustomizationRuntime, { actor, id,
     assertOrderVersion(order, expected_version)
     const completed_at = await auditTime(tx)
     const result = await update<CustomOrder>(tx, 'order', order.id, { ...completion, completed_at, completed_by: employee.id, status: 'completed' })
+    await expireUnissuedOrderIntents(tx, order.id)
     await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.completed', 'completed:' + order.id, {
       order_id: order.id, order_no: order.order_no, completed_at,
     })])

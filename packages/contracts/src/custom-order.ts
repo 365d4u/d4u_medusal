@@ -248,6 +248,19 @@ export interface PublicShipmentFields {
 
 export type CustomOrderLedgerStatus = 'draft' | 'active' | 'shipped' | 'completed' | 'cancelled'
 
+export type ShipBlockedReason = 'ORDER_ALREADY_SHIPPED' | 'ORDER_ALREADY_COMPLETED' | 'ORDER_CANCELLED'
+  | 'ORDER_NOT_READY_TO_SHIP' | 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
+
+export interface ShipmentEligibility {
+  can_ship: boolean
+  ship_blocked_reason: ShipBlockedReason | null
+}
+
+export interface AdminOrderDetailLimits extends ShipmentEligibility {
+  /** Order-wide refund headroom after pending reservations and any cancellation approval. */
+  order_refundable_cents: Cents
+}
+
 export interface PublicOrderFulfillmentDTO extends PublicShipmentFields {
   id: string
   order_no: string
@@ -346,6 +359,7 @@ export interface ApproveStageOverrideRequest {
   override_reason: string
   /**
    * Stage 4 (Final Shipment) is locked by default to 100% full settlement (including shipping).
+   * The same request may renew approval for an uncovered balance after Stage 4 release.
    * Both flags express intent only. Authorization comes from the authenticated server actor.
    */
   request_final_shipment_override?: boolean
@@ -364,6 +378,8 @@ export interface StageOverrideAuditDTO {
   threshold_cents_at_override: Cents
   is_final_shipment_override: boolean
   superadmin_approval_ref?: string
+  /** Server-authenticated Stage 4 approval. Older audits identify it by their stored release mode. */
+  is_superadmin?: true
   approved_at: string
 }
 
@@ -432,6 +448,8 @@ export interface PaymentTrancheDTO {
   pending_refund_cents?: Cents
   /** Remaining principal after successful and in-flight refunds. */
   refundable_cents?: Cents
+  /** Per-tranche headroom capped by order_refundable_cents. */
+  effective_refundable_cents?: Cents
   provider_transaction_id?: string
   installment_metadata?: InstallmentMetadata
   idempotency_key: string

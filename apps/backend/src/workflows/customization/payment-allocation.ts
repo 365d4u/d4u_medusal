@@ -54,10 +54,11 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   const before = evaluateOrderProgress(state)
   if (p.amount_cents > before.remaining_balance_cents) conflict('Payment exceeds current balance')
   const captured = o.paid_total_cents + p.amount_cents
-  const after = { ...state, tranches: [{ amount_cents: p.amount_cents, status: 'captured' as const }] }
+  const after = { ...state, status: 'active' as const, tranches: [{ amount_cents: p.amount_cents, status: 'captured' as const }] }
   const evaluation = evaluateAutoReleases(after)
   const promoted = o.status === 'draft'
   const now = new Date().toISOString()
+  const paidAt = p.paid_at ? new Date(p.paid_at).toISOString() : now
   const medusaId = promoted ? await tx.promoteDraftToMedusaOrder(o) : o.medusa_order_id
   const order = await update<CustomOrder>(tx, 'order', o.id, { paid_total_cents: captured, status: 'active',
     medusa_order_id: medusaId, promoted_at: promoted ? now : o.promoted_at,
@@ -80,11 +81,11 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   const receipt = { tranche_id: trancheId, order: publicOrder(order), medusa_order_id: medusaId, progress: evaluation, events }
   await insert(tx, 'payment_tranche', { id: trancheId, custom_order_id: o.id, payment_card_id: cardId ?? null,
     amount_cents: p.amount_cents, currency_code: o.currency_code, provider: p.payment_provider, payment_method: method,
-    provider_payment_id: providerPaymentId, status: 'captured', paid_at: p.paid_at ?? now, idempotency_key: p.idempotency_key,
+    provider_payment_id: providerPaymentId, status: 'captured', paid_at: paidAt, idempotency_key: p.idempotency_key,
     actor_type: actor.type, actor_id: actor.id, metadata_json: { ...(origin.intentId ? { payment_intent_id: origin.intentId } : {}),
       ...('fingerprint' in origin ? { request_fingerprint: origin.fingerprint } : {}), details: { mode: p.payment_mode, installment: p.installment_metadata, note: p.note }, receipt } })
   await tx.eventSink.append(tx, events)
-  if (!cardId) await enqueueReceipt(tx, payment, { recipient: order.customer_email, currency_code: order.currency_code,
+  if (!cardId) await enqueueReceipt(tx, payment, { recipient: order.customer_email, currency_code: order.currency_code, paid_at: paidAt,
     items: [receiptItem(receipt, p.amount_cents)] })
   return receipt
 }
