@@ -12,6 +12,7 @@ import { crmIntegrationAccess } from '../src/lib/crm-integration-auth'
 import { POST as updateCart } from '../src/api/store/carts/[id]/route'
 import { storefrontPostgres } from './storefront-postgres'
 import { Modules } from '@medusajs/framework/utils'
+import { transferCartCustomerWorkflowId } from '@medusajs/medusa/core-flows'
 
 test('verified single guest upgrades in place and subsequent guest order leaves password, OTP and Google on registered customer',async t=>{
   const {pg}=await fixture();t.after(()=>pg.close())
@@ -47,23 +48,34 @@ test('cart metadata blocks reserved keys and stores cleaned attribution',()=>{
   protectCartMetadata(req,res,()=>{passed=true});assert.ok(passed)
   assert.deepEqual(req.body.metadata,{d4u_attribution_v1:{last_touch:{utm_id:'ab'}},other:'original'})
 })
-test('native customer transfer serializes owner check, guest claim and same-owner replay; guest cart writes pass without a token',async t=>{
+test('a signed-in customer claims a guest-email cart once and cannot claim another registered customer’s cart',async t=>{
   const url='postgres://cart-access-fixture'
   process.env.DATABASE_URL=url
   const lock=new URL(url);lock.searchParams.set('application_name','d4u_storefront_locks')
   t.mock.method(database(lock.href),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
-  let actor='alice',cart={id:'cart',customer_id:'bob',customer:{has_account:true}},calls=0
-  const req:any={headers:{},params:{id:'cart'},auth_context:{actor_id:actor,actor_type:'customer'},scope:{
-    resolve(key){return key==='query'?{graph:async()=>({data:[cart]})}:{run:async()=>{calls++;cart.customer_id=actor;cart.customer.has_account=true}}}},
-    queryConfig:{fields:['id']}}
+  const registered={id:'alice',email:'buyer@example.test',has_account:true}
+  const guest={id:'guest',email:registered.email,has_account:false}
+  let cart={id:'cart',email:guest.email,customer_id:guest.id,customer:guest},calls=0
+  const req:any={headers:{authorization:'Bearer fixture'},params:{id:'cart'},auth_context:{actor_id:registered.id,actor_type:'customer'},scope:{
+    resolve(key){return key==='query'?{graph:async()=>({data:[cart]})}:{run:async(workflow,{input})=>{
+      assert.equal(workflow,transferCartCustomerWorkflowId)
+      assert.deepEqual([input.id,input.customer_id],[cart.id,registered.id])
+      calls++
+      cart={...cart,customer_id:registered.id,customer:registered}
+    }}}},
+    queryConfig:{fields:['id','email','customer_id']}}
   const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
   let passed=false
   await validateCartBearer({headers:{}} as any,res,()=>{passed=true})
   assert.ok(passed)
-  await transfer(req,res);assert.equal(res.code,403);assert.equal(res.body.code,'CART_OWNERSHIP_CONFLICT');assert.equal(calls,0)
-  cart.customer.has_account=false
-  await transfer(req,res);assert.equal(res.code,200);assert.equal(res.body.cart.customer_id,'alice')
-  await transfer(req,res);assert.equal(res.code,200)
+  for (let i=0;i<2;i++) {
+    await transfer(req,res)
+    assert.equal(res.code,200)
+    assert.equal(res.body.cart.customer_id,registered.id)
+    assert.equal(calls,1)
+  }
+  req.auth_context.actor_id='bob'
+  await transfer(req,res);assert.equal(res.code,403);assert.equal(res.body.code,'CART_OWNERSHIP_CONFLICT');assert.equal(calls,1)
 })
 test('CRM credentials are rejected at every checkout route with private headers',()=>{
   for(const path of ['','/chk_opaque','/chk_opaque/complete']){
@@ -112,7 +124,7 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 concurrent native updates pre
   const firstEntered=new Promise<void>(resolve=>{entered=resolve})
   const proceed=new Promise<void>(resolve=>{release=resolve})
   const request = async (tab:string, date:string, wait=false) => {
-    const touch={utm_campaign:tab,captured_at:date+'T00:00:00Z'}
+    const touch={utm_campaign:tab,landing_path:'/product/ring',captured_at:date+'T00:00:00Z'}
     const body={metadata:{d4u_attribution_v1:{first_touch:touch,last_touch:touch}}}
     const req:any={params:{id:'cart'},headers:{},publishable_key_context:{sales_channel_ids:['sc_a']},body,
       validatedBody:body,queryConfig:{fields:['id','metadata']},scope:{resolve(key){
@@ -126,6 +138,9 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 concurrent native updates pre
     await updateCart(req,res)
     return res.body.cart.metadata.d4u_attribution_v1
   }
+  const publicLast={landing_path:'/shop',captured_at:'2026-12-02T00:00:00Z'}
+  const privateFirst={landing_path:'/pay/secret_token_123',utm_campaign:'sensitive'}
+  await pool.query('UPDATE cart SET metadata=$1',[{d4u_attribution_v1:{first_touch:privateFirst,last_touch:publicLast}}])
   const first=request('one','2026-12-01',true)
   await firstEntered
   const second=request('two','2026-12-03')
@@ -139,9 +154,15 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 concurrent native updates pre
       if (!waiting) await new Promise(resolve=>setTimeout(resolve,10))
     }
   } finally { release() }
-  const [,merged]=await Promise.all([first,second])
+  const [recovered,merged]=await Promise.all([first,second])
   assert.ok(waiting,'second writer must wait until the first native update has committed')
-  assert.equal(merged.first_touch.utm_campaign,'one')
+  assert.deepEqual(recovered,{first_touch:{utm_campaign:'one',landing_path:'/product/ring',captured_at:'2026-12-01T00:00:00Z'},
+    last_touch:publicLast})
+  assert.deepEqual(merged.first_touch,recovered.first_touch)
   assert.equal(merged.last_touch.utm_campaign,'two')
   assert.deepEqual(await request('stale','2026-12-02'),merged)
+  await pool.query("UPDATE cart SET metadata=jsonb_set(metadata,'{d4u_attribution_v1,last_touch}',$1::jsonb)",
+    [{landing_path:'/account/orders',captured_at:'2026-12-30T00:00:00Z'}])
+  assert.deepEqual(await request('public','2026-12-04'),{first_touch:recovered.first_touch,
+    last_touch:{utm_campaign:'public',landing_path:'/product/ring',captured_at:'2026-12-04T00:00:00Z'}})
 })

@@ -3,6 +3,12 @@ import { PGlite } from '@electric-sql/pglite'
 import { Migration20261210230000 as V9 } from '../src/modules/storefront-checkout/migrations/Migration20261210230000'
 import type { Connection } from '../src/modules/customization/store'
 
+// Use the identical priced, unmanaged import for the catalog and both checkout APIs.
+export const importedHighCustomSku = {
+  productId:'prod', variantId:'var', sku:'IMPORTED-14K', title:'Default', price:10,
+  productMetadata:{legacy:{is_ready_to_ship:false,category_slugs:['high-custom']}},
+}
+
 export async function migrateV9(db: Connection, direction: 'up'|'down') {
   const m = new V9(null!,null!)
   await m[direction]()

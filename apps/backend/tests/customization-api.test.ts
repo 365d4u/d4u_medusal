@@ -1,4 +1,5 @@
-import { migrateV9 } from './storefront-fixture'
+import { importedHighCustomSku, migrateV9, saleCart } from './storefront-fixture'
+import { cartRevision } from '../src/modules/storefront-checkout/cart'
 import { assertCatalogSession, standardCartItemsEligible } from '../src/lib/catalog-checkout'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -45,7 +46,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     INSERT INTO customer VALUES ('cus_a',true,null),('guest',false,null);
     INSERT INTO cart VALUES ('test-cart','cus_a','sc_primary',null),('guest-cart','guest','sc_primary',null),
       ('anonymous-cart',null,'sc_primary',null),('foreign-cart',null,'sc_foreign',null);
-    INSERT INTO cart_payment_collection VALUES('test-cart','collection',null);
+    INSERT INTO cart VALUES('unscoped-cart','guest',null,null);
+    INSERT INTO cart_payment_collection VALUES('test-cart','collection',null),('unscoped-cart','unscoped-collection',null);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
     CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;`)
   for (const id of ['admin', 'employee', 'manager', 'finance', 'order-admin', 'limit-manager', 'viewer']) {
@@ -152,16 +154,19 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     for (const [method,path,body] of endpoints) {
       assert.equal((await request(path,401,undefined,body,method)).code,'AUTHENTICATION_REQUIRED')
       assert.equal((await request(path,403,'cus_b',body,method)).code,'CART_OWNERSHIP_CONFLICT')
+      const unscopedPath = path.replace('test-cart','unscoped-cart').replace('/collection/','/unscoped-collection/')
+      const unscopedBody = body?.cart_id ? {...body,cart_id:'unscoped-cart'} : body
+      assert.deepEqual(await request(unscopedPath,404,undefined,unscopedBody,method),{code:'CART_NOT_FOUND'})
     }
     for (const id of ['guest-cart','anonymous-cart']) await request('/store/carts/'+id,200)
     assert.equal((await request('/store/carts/foreign-cart',404)).code,'CART_NOT_FOUND')
     assert.equal((await request('/store/carts/test-cart',409,'cus_a',{sales_channel_id:'sc_foreign'})).code,'CART_SALES_CHANNEL_MISMATCH')
   })
-  await t.test('native payment initiation and completion reject each quote or deposit classification before the workflow',async()=>{
+  await t.test('native payment initiation and completion reject quote, deposit and unavailable imported stock',async t=>{
     await pg.exec(`CREATE TABLE product(id text,status text,metadata jsonb,deleted_at timestamptz);
-      CREATE TABLE product_variant(id text,title text,product_id text,metadata jsonb,deleted_at timestamptz,sku text);
+      CREATE TABLE product_variant(id text,title text,product_id text,metadata jsonb,deleted_at timestamptz,sku text,
+        allow_backorder boolean DEFAULT false,manage_inventory boolean DEFAULT false);
       CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
-      INSERT INTO product_sales_channel VALUES('p','sc_primary',null);
       CREATE TABLE cart_line_item(cart_id text,product_id text,variant_id text,deleted_at timestamptz,quantity int DEFAULT 1,unit_price numeric DEFAULT 10);
       CREATE TABLE product_category(id text,handle text,parent_category_id text,is_active boolean,deleted_at timestamptz);
       CREATE TABLE product_category_product(product_id text,product_category_id text);
@@ -170,29 +175,66 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       CREATE TABLE product_variant_option(variant_id text,option_value_id text);
       CREATE TABLE payment_session(id text,payment_collection_id text,currency_code text,deleted_at timestamptz);
       INSERT INTO payment_session VALUES('native-session','collection','usd',null),('invoice-session','unlinked-invoice','usd',null);
-      INSERT INTO product VALUES('p','published','{}',null);
-      INSERT INTO product_variant VALUES('v','Default','p','{}',null);
-      INSERT INTO cart_line_item VALUES('test-cart','p','v',null);
-      INSERT INTO product_category VALUES('hc','high-custom',null,true,null),('branch','chain','hc',true,null),('leaf','tennis','branch',true,null);
-      INSERT INTO product_category_product VALUES('p','leaf')`)
-    for (const change of ['SELECT 1',
+      INSERT INTO product_category VALUES('hc','high-custom',null,true,null),('branch','chain','hc',true,null),('leaf','tennis','branch',true,null)`)
+    const {productId,variantId,productMetadata,title,sku,price} = importedHighCustomSku
+    await pg.query("INSERT INTO product VALUES($1,'published',$2,null)",[productId,productMetadata])
+    await pg.query("INSERT INTO product_sales_channel VALUES($1,'sc_primary',null)",[productId])
+    await pg.query("INSERT INTO product_variant VALUES($1,$2,$3,'{}',null,$4)",[variantId,title,productId,sku])
+    await pg.query("INSERT INTO cart_line_item VALUES('test-cart',$1,$2,null,1,$3)",[productId,variantId,price])
+    const rejectNative = async () => {
+      await assert.rejects(assertCatalogSession(url,'native-session'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
+      for (const [path,body] of [['/store/carts/test-cart/complete',{}],['/store/payment-collections/collection/payment-sessions',{provider_id:'pp_test'}]] as const)
+        assert.equal((await request(path,409,'cus_a',body)).code,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
+    }
+    await rejectNative()
+
+    // Graph supplies the Medusa cart/variant projections to the managed route.
+    // The active category lookup and advisory lock still use the same SQL fixture.
+    const importedCart = {...saleCart('test-cart'),sales_channel_id:'sc_primary',customer_id:'cus_a',customer:{has_account:true},
+      items:[{id:'line',quantity:1,product_id:productId,variant_id:variantId,unit_price:price,product:{status:'published',metadata:productMetadata}}]}
+    const variant = {id:variantId,product_id:productId,title,sku,metadata:{},manage_inventory:false,allow_backorder:false,
+      calculated_price:{calculated_amount:price},product:{sales_channels:[{id:importedCart.sales_channel_id}]}}
+    const graph = services.query.graph.bind(services.query)
+    t.mock.method(services.query,'graph',async input=>{
+      if (input.entity==='cart') return {data:[importedCart]}
+      if (input.entity==='variant') return {data:[variant]}
+      if (input.entity==='order_cart') return {data:[]}
+      return graph(input)
+    })
+    const lockUrl = new URL(url)
+    lockUrl.searchParams.set('application_name','d4u_storefront_locks')
+    t.mock.method(database(lockUrl.href),'connect',async()=>({query,release(){}}))
+    process.env.COOKIE_SECRET=secret
+    process.env.CUSTOM_STOREFRONT_URL=origin
+    t.after(()=>{
+      if (original.COOKIE_SECRET===undefined) delete process.env.COOKIE_SECRET
+      else process.env.COOKIE_SECRET=original.COOKIE_SECRET
+      delete process.env.CUSTOM_STOREFRONT_URL
+    })
+    assert.deepEqual(await request('/store/checkout/attempts',409,'cus_a',{
+      cart_id:importedCart.id,cart_revision:cartRevision(importedCart),provider_id:'pp_test',
+    },'POST',false,{'idempotency-key':'imported-quote'}),{code:'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'})
+    await pg.query("INSERT INTO product_category_product VALUES($1,'leaf')",[productId])
+    for (const change of [`UPDATE product SET metadata='{}'`,
       `UPDATE product SET metadata='{"requires_quote":true,"is_ready_to_ship":true}'`,
       `UPDATE product SET metadata='{"is_ready_to_ship":true}'; UPDATE product_variant SET metadata='{"requires_quote":true}'`,
       `UPDATE product_variant SET metadata='{"catalog_pricing":{"title":"ring / First Deposit"}}'`,
       `UPDATE product_variant SET metadata='{"catalog_pricing":{"options":{"Payment":"Deposit"}}}'`,
       `UPDATE product_variant SET metadata='{}',sku='RING-FIRST-DEPOSIT'`]) {
       await pg.exec(change)
-      await assert.rejects(assertCatalogSession(url,'native-session'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
-      for (const [path,body] of [['/store/carts/test-cart/complete',{}],['/store/payment-collections/collection/payment-sessions',{provider_id:'pp_test'}]] as const)
-        assert.equal((await request(path,409,'cus_a',body)).code,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
+      await rejectNative()
     }
-    await pg.exec(`UPDATE product_variant SET metadata='{}',sku='RING-14K'`)
+    await pg.exec(`UPDATE product_variant SET metadata='{"source_stock_status":"outofstock"}',sku='RING-14K',allow_backorder=false`)
+    await rejectNative()
+    await pg.exec('UPDATE product_variant SET allow_backorder=true')
     assert.equal(await standardCartItemsEligible(pg,'collection','collection'),true)
+    assert.equal(await standardCartItemsEligible(pg,'test-cart','cart'),true)
+    await assertCatalogSession(url,'native-session')
     assert.equal(await standardCartItemsEligible(pg,'unlinked-invoice','collection'),true)
     await assertCatalogSession(url,'invoice-session')
     await pg.exec("UPDATE product_sales_channel SET sales_channel_id='sc_foreign'")
     assert.equal(await standardCartItemsEligible(pg,'collection','collection'),false)
-    assert.equal((await request('/store/carts/test-cart/line-items',409,'cus_a',{variant_id:'v',quantity:1})).code,'CART_SALES_CHANNEL_MISMATCH')
+    assert.equal((await request('/store/carts/test-cart/line-items',409,'cus_a',{variant_id:variantId,quantity:1})).code,'CART_SALES_CHANNEL_MISMATCH')
   })
   await request(admin,401)
   await request(admin,403,'viewer')

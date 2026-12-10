@@ -1,6 +1,6 @@
 import { accountDatabase } from '../modules/customer-account/database'
 import { reserveSales } from '../modules/storefront-checkout/holds'
-import { catalogOffer, standardVariant } from './storefront-pricing'
+import { catalogOffer, importedStockAvailable, standardVariant } from './storefront-pricing'
 import { highCustomTree } from './storefront-categories'
 import type { Connection } from '../modules/customization/store'
 import {database} from '../modules/payment-shared/security'
@@ -10,7 +10,7 @@ import {activeSale,isDeposit,variantPrice} from './catalog-pricing'
 type StandardCartLine = {
  cart_id: string; product_id: string | null; variant_id: string | null; unit_price: string; quantity: number
  status: string | null; title: string | null; sku: string | null; product_metadata: Record<string,any> | null
- variant_metadata: Record<string,any> | null; is_high_custom: boolean; in_cart_channel: boolean
+ variant_metadata: Record<string,any> | null; allow_backorder: boolean; is_high_custom: boolean; in_cart_channel: boolean
  options: {value:string; option:{title:string}}[]
  currency_code?: string; managed_checkout?: boolean
 }
@@ -21,7 +21,7 @@ async function standardCartLines(db: Connection, key: string, source: 'cart' | '
  const selector = {cart:'i.cart_id',collection:'cp.payment_collection_id',session:'s.id'}[source]
  const {rows} = await db.query<StandardCartLine>(`WITH RECURSIVE ${highCustomTree}
    SELECT i.quantity,i.cart_id,i.product_id,i.unit_price,p.status,p.metadata AS product_metadata,
-     v.id AS variant_id,v.metadata AS variant_metadata,v.title,v.sku,
+     v.id AS variant_id,v.metadata AS variant_metadata,v.title,v.sku,v.allow_backorder,
      (c.sales_channel_id IS NULL OR EXISTS(SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=p.id
        AND sc.sales_channel_id=c.sales_channel_id AND sc.deleted_at IS NULL)) AS in_cart_channel,
      ${source==='session' ? `s.currency_code, EXISTS(SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE a.cart_id=i.cart_id
@@ -39,7 +39,8 @@ async function standardCartLines(db: Connection, key: string, source: 'cart' | '
 }
 
 function eligible(row: StandardCartLine) {
- return row.status==='published' && row.in_cart_channel && !!row.variant_id && standardVariant(
+ return row.status==='published' && row.in_cart_channel && !!row.variant_id &&
+   importedStockAvailable(row.variant_metadata,row.allow_backorder) && standardVariant(
    {title:row.title,sku:row.sku,metadata:row.variant_metadata,options:row.options},
    {metadata:row.product_metadata,is_high_custom:row.is_high_custom})
 }

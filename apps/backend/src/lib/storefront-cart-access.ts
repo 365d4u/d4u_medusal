@@ -64,7 +64,7 @@ export async function cartAccessError(req: MedusaRequest, id: string, db: Connec
   const {rows:[cart]} = await db.query(`SELECT c.sales_channel_id,c.customer_id,u.has_account FROM cart c
     LEFT JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL WHERE c.id=$1 AND c.deleted_at IS NULL`,[id])
   const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids
-  if (!cart || !channels?.length || (cart.sales_channel_id && !channels.includes(cart.sales_channel_id)) ||
+  if (!cart?.sales_channel_id || !channels?.includes(cart.sales_channel_id) ||
       (cart.customer_id && cart.has_account == null)) return [404,'CART_NOT_FOUND'] as const
   if (cart.has_account) {
     const actor = (req as AuthenticatedMedusaRequest).auth_context
@@ -73,10 +73,9 @@ export async function cartAccessError(req: MedusaRequest, id: string, db: Connec
     if (actor.actor_id !== cart.customer_id) return [403,'CART_OWNERSHIP_CONFLICT'] as const
   }
   const body = req.body as {sales_channel_id?: string | null; variant_id?:string}
-  if (body && Object.hasOwn(body,'sales_channel_id') && ((cart.sales_channel_id && cart.sales_channel_id !== body.sales_channel_id) ||
-      (body.sales_channel_id && !channels.includes(body.sales_channel_id))))
+  if (body && Object.hasOwn(body,'sales_channel_id') && cart.sales_channel_id !== body.sales_channel_id)
     return [409,'CART_SALES_CHANNEL_MISMATCH'] as const
-  if (req.method === 'POST' && /\/line-items\/?$/i.test(req.originalUrl.split('?')[0]) && cart.sales_channel_id &&
+  if (req.method === 'POST' && /\/line-items\/?$/i.test(req.originalUrl.split('?')[0]) &&
       typeof body?.variant_id === 'string' && await variantsOutsideChannel(db,[body.variant_id],cart.sales_channel_id))
     return [409,'CART_SALES_CHANNEL_MISMATCH'] as const
 }
@@ -100,11 +99,21 @@ export function requireCartAccess(source: 'path' | 'query' | 'body' | 'collectio
   }
 }
 
+// Historical carts can contain a private path in just one of the touches.
+function persistedTouch(key: keyof AttributionV1, touch: unknown) {
+  try {
+    return parseAttributionV1({[key]:touch})[key]
+  } catch (error) {
+    if (!(error instanceof StorefrontInputError)) throw error
+    return undefined
+  }
+}
+
 // The update route holds the cart advisory lock through Medusa's independent
 // workflow transaction. A waiting writer sees the last committed first touch.
-export function mergeCartAttribution(previous: AttributionV1 = {}, incoming: AttributionV1): AttributionV1 {
-  const first = previous.first_touch ?? incoming.first_touch
-  const oldLast = previous.last_touch, nextLast = incoming.last_touch
+export function mergeCartAttribution(previous: Partial<Record<keyof AttributionV1,unknown>> | null, incoming: AttributionV1): AttributionV1 {
+  const first = persistedTouch('first_touch',previous?.first_touch) ?? incoming.first_touch
+  const oldLast = persistedTouch('last_touch',previous?.last_touch), nextLast = incoming.last_touch
   const last = !oldLast || (nextLast?.captured_at && (!oldLast.captured_at ||
     Date.parse(nextLast.captured_at) > Date.parse(oldLast.captured_at))) ? nextLast : oldLast
   return {...(first && {first_touch:first}),...(last && {last_touch:last})}

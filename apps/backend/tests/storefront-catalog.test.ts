@@ -9,6 +9,7 @@ import { saleVersion } from '../src/lib/storefront-pricing'
 import { GET as contextRoute } from '../src/api/store/catalog/context/route'
 import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/route'
 import { storefrontPostgres } from './storefront-postgres'
+import { importedHighCustomSku } from './storefront-fixture'
 
 const variant = (id: string,price: number | null,original=price) => ({id,title:'Full',metadata:{},options:[],
   calculated_price:{calculated_amount:price,original_amount:original},manage_inventory:false})
@@ -163,6 +164,37 @@ test('published PK channel union, visible subtree and collection scope over 2,00
   assert.deepEqual(res.data.products.map(p=>p.id),['p1'])
   assert.equal((await get({},['A','B'])).count,2009)
   await GET({...req,query:{sort:'unknown'}},res); assert.equal(res.code,400)
+})
+
+test('listing and detail keep a legacy high-custom Default SKU quote-only until explicitly ready to ship',async t=>{
+  const {pg,scope,amounts} = await catalogFixture(t,0)
+  const {productId,variantId,sku,title,price,productMetadata} = importedHighCustomSku
+  await pg.query("INSERT INTO product(id,handle,title,status,created_at) VALUES($1,$1,'Imported ring','published',now())",[productId])
+  await pg.query("INSERT INTO product_sales_channel VALUES($1,'A',null)",[productId])
+  await pg.query("INSERT INTO product_variant VALUES($1,$2,$3,$4,'{}',false,false,null)",[variantId,productId,sku,title])
+  await pg.query("INSERT INTO product_variant_price_set VALUES($1,'set-imported',null)",[variantId])
+  await pg.exec("INSERT INTO price_set VALUES('set-imported',null)")
+  amounts.set('set-imported',[price,price])
+  const legacyReady = {...productMetadata.legacy,is_ready_to_ship:true}
+  const req:any = {scope,params:{handle:productId},query:{},publishable_key_context:{sales_channel_ids:['A']}}
+  for (const [metadata,ready] of [
+    [productMetadata,false], [{...productMetadata,is_ready_to_ship:true},true],
+    [{legacy:legacyReady},true], [{is_ready_to_ship:null,legacy:legacyReady},true],
+    [{is_ready_to_ship:false,legacy:legacyReady},false],
+  ] as const) {
+    await pg.query('UPDATE product SET metadata=$1 WHERE id=$2',[metadata,productId])
+    const res:any = {json(body){this.body=body}}
+    await GET(req,res)
+    const [card] = res.body.products
+    await detailRoute(req,res)
+    const detail = res.body.product
+    for (const p of [card,detail]) {
+      assert.equal(p.id,productId)
+      assert.equal(p.requires_quote,!ready)
+      assert.equal(p.from_price,ready ? price.toFixed(2) : null)
+    }
+    assert.deepEqual(detail.variants.map(v=>v.id),ready ? [variantId] : [])
+  }
 })
 
 test('context, detail, alias and ID batch use the same active classification, stock, channel and price',async t=>{

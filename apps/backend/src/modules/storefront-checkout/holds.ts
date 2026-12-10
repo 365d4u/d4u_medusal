@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
-import { catalogOffer, priceAmount, standardVariant } from '../../lib/storefront-pricing'
+import { catalogOffer, importedStockAvailable, priceAmount, standardVariant } from '../../lib/storefront-pricing'
 import { CheckoutError } from './database'
 
 export const verificationGraceMs = 5 * 60_000
@@ -37,7 +37,7 @@ export function checkStandardItem(item: any, currency: string) {
   if (offer?.expired) throw new CheckoutError(409,'SALE_EXPIRED')
   if (offer && !offer.active) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
   if (current !== price) throw new CheckoutError(409,'CART_CHANGED')
-  if (v.metadata?.source_stock_status === 'outofstock' && !v.allow_backorder)
+  if (!importedStockAvailable(v.metadata,v.allow_backorder))
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
   return offer
 }

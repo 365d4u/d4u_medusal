@@ -11,8 +11,14 @@ export function quoteOnlyProduct(product: any) {
   const metadata = product.metadata
   if (metadata?.requires_quote) return true
   const ready = metadata?.is_ready_to_ship ?? metadata?.legacy?.is_ready_to_ship
-  return ready !== true && !!(product.is_high_custom ?? (product.category_handles?.includes('high-custom') ||
-    product.categories?.some(c=>c.handle === 'high-custom') || metadata?.legacy?.category_slugs?.includes('high-custom')))
+  const legacySlugs = metadata?.legacy?.category_slugs
+  return ready !== true && (product.is_high_custom === true || product.category_handles?.includes('high-custom') === true ||
+    product.categories?.some(c=>c.handle === 'high-custom' && c.is_active !== false && !c.deleted_at) === true ||
+    (Array.isArray(legacySlugs) && legacySlugs.includes('high-custom')))
+}
+
+export function importedStockAvailable(metadata: Record<string,unknown> | null | undefined, allowBackorder: boolean) {
+  return metadata?.source_stock_status !== 'outofstock' || allowBackorder === true
 }
 
 function depositValue(value: unknown) {

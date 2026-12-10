@@ -13,9 +13,11 @@ export async function POST(req: AuthenticatedMedusaRequest<{additional_data?: Re
     const {data:[cart]} = await query.graph({entity:'cart',filters,fields:['id','customer_id','customer.has_account']})
     if (!cart) return res.status(404).json({code:'CART_NOT_FOUND'})
     if (cartOwnerConflict(cart,actor)) return res.status(403).json({code:'CART_OWNERSHIP_CONFLICT'})
-    await req.scope.resolve(Modules.WORKFLOW_ENGINE).run(transferCartCustomerWorkflowId,{input:{
-      id:req.params.id,customer_id:actor,additional_data:req.validatedBody?.additional_data,
-    }})
+    if (cart.customer_id !== actor || cart.customer?.has_account !== true) {
+      await req.scope.resolve(Modules.WORKFLOW_ENGINE).run(transferCartCustomerWorkflowId,{input:{
+        id:req.params.id,customer_id:actor,additional_data:req.validatedBody?.additional_data,
+      }})
+    }
     const {data:[updated]} = await query.graph({entity:'cart',filters,fields:req.queryConfig.fields})
     return res.status(200).json({cart:updated})
   })
