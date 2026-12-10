@@ -1,0 +1,126 @@
+import { isSimpleEmail } from './custom-order'
+
+export type AccountProvider = 'google' | 'apple'
+export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
+export interface AccountCustomerProfile {
+  id: string
+  email: string
+  first_name: string | null
+  last_name: string | null
+  phone: string | null
+  has_password: boolean
+  linked_providers: AccountProvider[]
+  active_session_count: number
+  custom_orders_summary: { active_count: number; pending_review_count: number; unpaid_balance_cents: number }
+}
+export interface AccountAuthResponse {
+  access_token: string
+  refresh_token: string
+  token_type: 'Bearer'
+  expires_in: number
+  customer: AccountCustomerProfile
+  migrated_legacy_password?: boolean
+}
+export interface AccountStandardOrderSummary {
+  id: string
+  display_id: string
+  status: string
+  currency_code: string
+  total: string | null
+  created_at: string
+}
+export interface AccountAddress {
+  id: string
+  address_name: string | null
+  first_name: string | null
+  last_name: string | null
+  company: string | null
+  address_1: string | null
+  address_2: string | null
+  city: string | null
+  province: string | null
+  postal_code: string | null
+  country_code: string | null
+  phone: string | null
+  is_default_shipping: boolean
+  is_default_billing: boolean
+}
+
+export class AccountInputError extends Error {}
+function invalid(field: string): never { throw new AccountInputError('Invalid ' + field) }
+type Parser<T> = (v: unknown, field: string) => T
+function string(max: number, pattern?: RegExp): Parser<string> {
+  return (v, f) => {
+    if (typeof v !== 'string' || !v.trim() || v.length > max || /[\u0000-\u001f\u007f]/u.test(v) || (pattern && !pattern.test(v))) invalid(f)
+    return v.trim()
+  }
+}
+export function accountAddressId(value: unknown) {
+  return string(128, /^[A-Za-z0-9_-]+$/)(value, 'addressId')
+}
+export function accountEmail(value: unknown) {
+  const email = string(254)(value, 'email').toLowerCase()
+  // One mailbox only. Display names and address lists are never SMTP recipients.
+  if (!isSimpleEmail(email) || !/^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(email)) invalid('email')
+  return email
+}
+export function accountNewPassword(value: unknown) {
+  if (typeof value !== 'string' || value.length > 256 || [...value].length < 8 || [...value].length > 128 ||
+      !/\p{L}/u.test(value) || !/\p{Nd}/u.test(value) || value.includes('\0')) invalid('new_password')
+  return value
+}
+const password: Parser<string> = (v, f) => typeof v === 'string' && v.length && v.length <= 4096 ? v : invalid(f)
+const bool: Parser<boolean> = (v, f) => typeof v === 'boolean' ? v : invalid(f)
+const code = string(6, /^\d{6}$/)
+const token = string(128, /^[A-Za-z0-9_-]+$/)
+const phone = string(40, /^[+0-9(). xX#-]+$/)
+const name = string(100, /^[\p{L}\p{M} .’'‐‑-]+$/u)
+const device = string(120)
+const countries = new Set(('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW').split(' '))
+const country: Parser<string> = (v, f) => typeof v === 'string' && countries.has(v) ? v : invalid(f)
+const purpose: Parser<'login' | 'password_reset'> = (v, f) => v === 'login' || v === 'password_reset' ? v : invalid(f)
+const int = (min: number,max: number): Parser<number> => (v, f) => {
+  if ((typeof v !== 'number' && typeof v !== 'string') || !/^\d{1,10}$/.test(String(v)) || Number(v) < min || Number(v) > max) invalid(f)
+  return Number(v)
+}
+
+type Schema = Record<string, Parser<unknown>>
+type Fields<S extends Schema> = { [K in keyof S]: ReturnType<S[K]> }
+function object<R extends Schema, O extends Schema>(required: R, optional: O, nonempty = false) {
+  return (value: unknown): Fields<R> & Partial<Fields<O>> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('request')
+    const keys = Object.keys(value)
+    if (nonempty && !keys.length) invalid('request')
+    const rules = { ...required, ...optional }
+    const output: Record<string, unknown> = {}
+    const input = value as Record<string, unknown>
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(rules, key)) invalid('field')
+      output[key] = rules[key](input[key], key)
+    }
+    for (const key of Object.keys(required)) if (!Object.prototype.hasOwnProperty.call(output,key)) invalid(key)
+    return output as Fields<R> & Partial<Fields<O>>
+  }
+}
+const identity = { email: accountEmail }
+const names = { first_name: name, last_name: name }
+const profile = { ...names, phone }
+const addressRequired = { address_1: string(200), city: string(100), country_code: country }
+const addressOptional = { ...profile, address_name: string(100), company: string(100), address_2: string(200), province: string(100),
+  postal_code: string(32), is_default_shipping: bool, is_default_billing: bool }
+
+export const accountInput = {
+  requestOtp: object(identity, { purpose }),
+  verifyOtp: object({ ...identity, code }, { ...names, device_label: device }),
+  login: object({ ...identity, password }, { device_label: device }),
+  reset: object({ ...identity, code, new_password: accountNewPassword }, { device_label: device }),
+  google: object({ id_token: string(16384) }, { device_label: device }),
+  refresh: object({ refresh_token: token }, {}),
+  logout: object({}, { refresh_token: token, all_devices: bool }),
+  empty: object({}, {}),
+  changePassword: object({ new_password: accountNewPassword }, { current_password: password, code, keep_refresh_token: token }),
+  profile: object({}, profile, true),
+  createAddress: object(addressRequired, addressOptional),
+  updateAddress: object({}, { ...addressRequired, ...addressOptional }, true),
+  orders: object({}, { limit: int(1,50), offset: int(0,2147483647) }),
+}

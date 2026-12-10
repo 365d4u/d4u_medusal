@@ -39,6 +39,29 @@ async function tagNativeOrder(orders: IOrderModuleService, native: { id: string;
     await orders.updateOrders(native.id, { metadata: { ...native.metadata, ...metadata } })
 }
 
+export async function resolveOrEnsureCustomer(customers: ICustomerModuleService, input: CustomerInput) {
+  if (input.customer_id !== undefined) assertNonEmptyString(input.customer_id, 'customer_id')
+  if (input.customer_email !== undefined && !isSimpleEmail(input.customer_email)) invalid('Invalid customer email')
+  const email = input.customer_email?.trim().toLowerCase()
+  if (!input.customer_id && !email) invalid('A valid customer email is required')
+  const find = async () => {
+    const matches = await customers.listCustomers(input.customer_id ? { id: input.customer_id } : { email }, { take: 2 })
+    if (matches.length > 1) invalid('Select a customer ID for this email')
+    return matches[0]
+  }
+  let customer = await find()
+  if (input.customer_id && (!customer || (email && customer.email.toLowerCase() !== email))) invalid('Customer identity mismatch')
+  if (!customer) {
+    try {
+      customer = await customers.createCustomers({ email: email! })
+    } catch (error) {
+      customer = await find()
+      if (!customer) throw error
+    }
+  }
+  return { id: customer.id, email: customer.email }
+}
+
 function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
   const products = scope.resolve<IProductModuleService>(Modules.PRODUCT)
   const customers = scope.resolve<ICustomerModuleService>(Modules.CUSTOMER)
@@ -82,28 +105,7 @@ function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Po
         is_billable_digital_good: product.is_giftcard === true || facts.some(m => m?.is_billable_digital_good === true),
         is_generic_fallback: variant.sku === GENERIC })
     },
-    async resolveOrEnsureCustomer(input) {
-      if (input.customer_id !== undefined) assertNonEmptyString(input.customer_id, 'customer_id')
-      if (input.customer_email !== undefined && !isSimpleEmail(input.customer_email)) invalid('Invalid customer email')
-      const email = input.customer_email?.trim().toLowerCase()
-      if (!input.customer_id && !email) invalid('A valid customer email is required')
-      const find = async () => {
-        const matches = await customers.listCustomers(input.customer_id ? { id: input.customer_id } : { email }, { take: 2 })
-        if (matches.length > 1) invalid('Select a customer ID for this email')
-        return matches[0]
-      }
-      let customer = await find()
-      if (input.customer_id && (!customer || (email && customer.email.toLowerCase() !== email))) invalid('Customer identity mismatch')
-      if (!customer) {
-        try {
-          customer = await customers.createCustomers({ email: email! })
-        } catch (error) {
-          customer = await find()
-          if (!customer) throw error
-        }
-      }
-      return { id: customer.id, email: customer.email }
-    },
+    resolveOrEnsureCustomer: input => resolveOrEnsureCustomer(customers, input),
     async cancelMedusaOrder(id) {
       // Ledger cancellation is already committed. Serialize simultaneous delivery/retry of the native cancellation.
       await pgTransaction(pool, 'BEGIN', async db => {

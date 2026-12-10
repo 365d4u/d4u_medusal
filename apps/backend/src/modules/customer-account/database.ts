@@ -1,0 +1,51 @@
+import type { Pool } from 'pg'
+import type { Connection } from '../customization/store'
+
+export interface AccountWork extends Connection {
+  lock(key: string): Promise<void>
+  transaction<T>(run: (db: Connection) => Promise<T>): Promise<T>
+}
+export interface AccountDatabase {
+  run<T>(run: (work: AccountWork) => Promise<T>): Promise<T>
+}
+
+// A session lock spans native module commits and our ledger transactions. In
+// particular, a password reset commits revocation before changing credentials,
+// while concurrent logins and rotations wait for the entire change to finish.
+export function accountDatabase(pool: Pool): AccountDatabase {
+  return {
+    async run(run) {
+      const client = await pool.connect()
+      const keys = new Set<string>()
+      let discard = false
+      const work: AccountWork = {
+        query: client.query.bind(client),
+        async lock(value) {
+          const key = 'd4u-account:' + value
+          if (keys.has(key)) return
+          await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key])
+          keys.add(key)
+        },
+        async transaction(fn) {
+          await client.query('BEGIN')
+          try {
+            const result = await fn(work)
+            const commit = await client.query('COMMIT')
+            if (commit.command !== 'COMMIT') throw new Error('Account transaction rolled back')
+            return result
+          } catch (error) {
+            try { await client.query('ROLLBACK') } catch { discard = true }
+            throw error
+          }
+        },
+      }
+      try { return await run(work) }
+      finally {
+        try {
+          for (const key of keys) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key])
+        } catch { discard = true }
+        client.release(discard)
+      }
+    },
+  }
+}

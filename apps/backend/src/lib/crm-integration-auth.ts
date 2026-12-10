@@ -18,6 +18,11 @@ export function crmScope(method: string, path: string) {
 }
 
 export function crmIntegrationAccess(req, res, next) {
+  if (/^\/store\/account(?:[/?]|$)/i.test(req.originalUrl)) {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+  }
   const key = req.get('x-d4u-integration-key')
   if (key === undefined || principals.has(req)) return next()
   const path = req.originalUrl.split('?')[0]

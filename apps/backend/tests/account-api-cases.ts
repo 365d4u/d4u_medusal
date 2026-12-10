@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import type { PGlite } from '@electric-sql/pglite'
+import { createCustomDraft } from '../src/workflows/customization/orders'
+import { clerk } from './customization-fixture'
+import { accountFixture } from './account-fixture'
+import { AccountError } from '../src/modules/customer-account/errors'
+import { tokenHash } from '../src/modules/customer-account/sessions'
+import { accountLimiter } from '../src/lib/account-http'
+import { accountMailer } from '../src/adapters/account-email'
+import { redactWooUrl } from '../src/lib/woocommerce-logging'
+import type { Row } from '../src/modules/customization/store'
+
+export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, base: string, secret: string) {
+  const f = await accountFixture(pg,secret)
+  services.accountDependencies = f.deps
+  const prefix = '/store/account'
+  async function request(path: string, status: number, body?: Row, bearer?: string, method = body ? 'POST' : 'GET', headers: Row = {}) {
+    const res = await fetch(base + path,{method,headers:{'content-type':'application/json','x-publishable-api-key':'pk_test',
+      ...(bearer && {authorization:'Bearer '+bearer}),...headers},body:body && JSON.stringify(body)})
+    if (path.startsWith(prefix)) {
+      assert.equal(res.headers.get('cache-control'),'no-store')
+      assert.equal(res.headers.get('referrer-policy'),'no-referrer')
+      assert.equal(res.headers.get('x-content-type-options'),'nosniff')
+    }
+    if(status===429) assert.ok(Number(res.headers.get('retry-after'))>0)
+    const result = await res.json() as Row
+    assert.equal(res.status,status,method+' '+path+' '+JSON.stringify(result.code ?? result.message))
+    return result
+  }
+  const api = (path:string,status:number,body?:Row,bearer?:string,method?:string)=>request(prefix+path,status,body,bearer,method)
+  const email = 'pre@account.test'
+  const code = (purpose:string)=>f.messages.filter(m=>m.email===email && m.purpose===purpose).at(-1)!.code
+  const auth = (path:string,status:number,body:Row)=>api('/auth/'+path,status,body)
+  const otp = (purpose = 'login')=>auth('otp/request',200,{email,purpose})
+  const cool = ()=>pg.query("UPDATE d4u_customer_auth_otp SET created_at=now()-interval '2 minutes' WHERE email_normalized=$1",[email])
+  const order = await createCustomDraft(services.customizationRuntime, {
+    actor: clerk, body: { customer_id: 'cus_account', customer_email: email, product_total_cents: 15000, shipping_fee_cents: 500 },
+  })
+  await pg.query("UPDATE d4u_custom_order SET status='active',paid_total_cents=6000,refunded_total_cents=100 WHERE id=$1",[order.id])
+  await pg.query(`INSERT INTO d4u_custom_artifact(id,custom_order_id,stage,kind,url,title,media_urls,uploaded_by_staff_id)
+    VALUES ('account-review',$1,1,'other','https://example.test','Review','[]','test')`,[order.id])
+  let session: Row, second: Row
+
+  await t.test('publishable key, bearer-only ownership, CRM root rejection, private headers and log redaction', async()=>{
+    await request(prefix+'/profile',401,undefined,undefined,'GET',{cookie:'fixture=session'})
+    const noKey=await fetch(base+prefix+'/auth/refresh',{method:'POST'})
+    assert.equal(noKey.status,400)
+    await noKey.body?.cancel()
+    for(const key of ['','machine']) {
+      const r=await fetch(base+prefix+'/auth/refresh',{method:'POST',headers:{'x-d4u-integration-key':key}})
+      assert.equal(r.status,403)
+      assert.equal(r.headers.get('cache-control'),'no-store')
+      assert.equal((await r.json() as Row).code,'CRM_SCOPE_FORBIDDEN')
+    }
+    await request('/store/orders?fields=*d4u_customer_auth_otp',400)
+    assert.equal(redactWooUrl('/store/account/auth/google?id_token=secret&code=123456'),'/store/account/auth/google')
+  })
+  await t.test('OTP cooldown and expiry, replacement, five committed wrong attempts and single-use verification', async()=>{
+    await auth('otp/request',400,{email,purpose:'set_password'})
+    const receipt = await otp()
+    assert.deepEqual(receipt,{ok:true,purpose:'login',cooldown_seconds:60,expires_in_seconds:600})
+    await auth('otp/request',429,{email})
+    const bad = (c:string)=>c==='000000'?'111111':'000000'
+    const first = code('login')
+    const row=(await pg.query<Row>('SELECT * FROM d4u_customer_auth_otp')).rows[0]
+    assert.match(row.code_hash,/^[a-f0-9]{64}$/)
+    assert.match(row.request_ip_hash,/^[a-f0-9]{64}$/)
+    for(let i=0;i<5;i++) assert.equal((await auth('otp/verify',401,{email,code:bad(first)})).code,'INVALID_OR_EXPIRED_CODE')
+    await auth('otp/verify',401,{email,code:first})
+    assert.equal((await pg.query<Row>('SELECT attempt_count FROM d4u_customer_auth_otp WHERE id=$1',[row.id])).rows[0].attempt_count,5)
+    await cool()
+    await otp()
+    await pg.query("UPDATE d4u_customer_auth_otp SET expires_at=now()-interval '1 second'")
+    await auth('otp/verify',401,{email,code:code('login')})
+    await cool()
+    await otp()
+    const replaced = code('login')
+    await cool()
+    await otp()
+    assert.notEqual(replaced,code('login'))
+    await auth('otp/verify',401,{email,code:replaced})
+    assert.equal(Number((await pg.query<Row>('SELECT count(*) n FROM d4u_customer_auth_otp WHERE consumed_at IS NULL')).rows[0].n),1)
+    session=await auth('otp/verify',200,{email,code:code('login'),first_name:'First',device_label:'phone'})
+    await auth('otp/verify',401,{email,code:code('login')})
+    assert.equal(session.customer.id,'cus_account')
+    assert.equal(session.customer.first_name,'First')
+    assert.equal(session.customer.has_password,false)
+    assert.equal(session.customer.active_session_count,1)
+    assert.deepEqual((await request('/store/custom-orders',200,undefined,session.access_token)).orders.map(o=>o.id),[order.id])
+    assert.deepEqual(session.customer.custom_orders_summary,{active_count:1,pending_review_count:1,unpaid_balance_cents:9600})
+    await request('/auth/session',403,{},session.access_token)
+    const p=await api('/profile',200,undefined,session.access_token)
+    assert.equal(p.metadata,undefined)
+    await api('/profile',400,{email:'owner@x.test'},session.access_token,'PATCH')
+    assert.equal((await api('/profile',200,{phone:'+1 222 111 1111'},session.access_token,'PATCH')).phone,'+1 222 111 1111')
+  })
+  await t.test('verified Google subject binds once and preserves its original customer when its email changes',async()=>{
+    second=await auth('google',200,{id_token:'first'})
+    const same=await auth('google',200,{id_token:'second'})
+    assert.deepEqual(same.customer.linked_providers,['google'])
+    assert.equal(same.customer.id,session.customer.id)
+    assert.equal(same.customer.active_session_count,3)
+    const expired = await auth('google',200,{id_token:'first'})
+    await pg.query("UPDATE d4u_customer_refresh_session SET expires_at=now()-interval '1 second' WHERE token_hash=$1",[tokenHash(expired.refresh_token)])
+    await auth('refresh',401,{refresh_token:expired.refresh_token})
+    assert.equal(f.users.length,1)
+    await auth('logout',200,{refresh_token:same.refresh_token})
+  })
+  await t.test('first login creates a native customer and missing SMTP is uniform for reset requests',async()=>{
+    const fresh = 'new@account.test'
+    await auth('otp/request',200,{email:fresh})
+    const delivered = f.messages.find(m=>m.email===fresh)!
+    const created = await auth('otp/verify',200,{email:fresh,code:delivered.code,last_name:'New'})
+    assert.equal(created.customer.email,fresh)
+    assert.equal(created.customer.last_name,'New')
+    assert.deepEqual(created.customer.custom_orders_summary,{active_count:0,pending_review_count:0,unpaid_balance_cents:0})
+    const configured = f.deps.mailer
+    f.deps.mailer = () => { throw new AccountError(503,'EMAIL_DELIVERY_UNAVAILABLE') }
+    try {
+      for (const address of [email,'absent@account.test']) {
+        assert.deepEqual(await auth('otp/request',503,{email:address,purpose:'password_reset'}),{code:'EMAIL_DELIVERY_UNAVAILABLE'})
+      }
+    } finally { f.deps.mailer=configured }
+  })
+  await t.test('first password requires its own emailed code and revokes other devices, then existing password must match',async()=>{
+    await api('/password',401,{code:'000000',new_password:'NewPass123'},session.access_token)
+    await api('/password/otp',200,{},session.access_token)
+    await api('/password/otp',429,{},session.access_token)
+    const done=await api('/password',200,{code:code('set_password'),new_password:'NewPass123',keep_refresh_token:session.refresh_token},session.access_token)
+    assert.equal(done.revoked_count,1)
+    await auth('refresh',401,{refresh_token:second.refresh_token})
+    await api('/password/otp',409,{},session.access_token)
+    await api('/password',401,{code:code('set_password'),new_password:'Changed123'},session.access_token)
+    await api('/password',401,{current_password:'wrong',new_password:'Changed123'},session.access_token)
+    await api('/password',200,{current_password:'NewPass123',new_password:'Changed123',keep_refresh_token:session.refresh_token},session.access_token)
+    second=await auth('password/login',200,{email,password:'Changed123'})
+    assert.equal(second.customer.has_password,true)
+  })
+  await t.test('refresh rotates to a fresh JWT, reuse revokes its whole family, logout-all requires a bearer',async()=>{
+    const current=await auth('refresh',200,{refresh_token:session.refresh_token})
+    assert.notEqual(current.access_token,session.access_token)
+    assert.notEqual(current.refresh_token,session.refresh_token)
+    assert.equal((await auth('refresh',401,{refresh_token:session.refresh_token})).code,'SESSION_REVOKED')
+    await auth('refresh',401,{refresh_token:current.refresh_token})
+    const count=await pg.query<Row>("SELECT count(*) n FROM d4u_customer_refresh_session WHERE revoke_reason='reuse_detected'")
+    assert.equal(Number(count.rows[0].n),2)
+    await auth('logout',401,{all_devices:true})
+    assert.equal((await api('/auth/logout',200,{all_devices:true},second.access_token)).revoked_count,1)
+    await auth('refresh',401,{refresh_token:second.refresh_token})
+  })
+  await t.test('reset hides existence, isolates purpose, rotates credentials and invalidates all existing devices',async()=>{
+    session=await auth('password/login',200,{email,password:'Changed123'})
+    const known=await otp('password_reset')
+    const absent=await auth('otp/request',200,{email:'absent@account.test',purpose:'password_reset'})
+    await setImmediate()
+    assert.deepEqual(known,absent)
+    assert.equal(f.messages.some(m=>m.email==='absent@account.test'),false)
+    await auth('otp/verify',401,{email,code:code('password_reset')})
+    await auth('password/reset',400,{email,code:code('password_reset'),new_password:'weak'})
+    second=await auth('password/reset',200,{email,code:code('password_reset'),new_password:'ResetPass123'})
+    await auth('refresh',401,{refresh_token:session.refresh_token})
+    assert.equal(second.customer.active_session_count,1)
+    const unknown=await auth('password/login',401,{email:'unregistered@foo.test',password:'x'})
+    assert.deepEqual(await auth('password/login',401,{email,password:'Changed123'}),unknown)
+    await auth('password/login',200,{email,password:'ResetPass123'})
+  })
+  await t.test('imported WP credentials migrate once through real WP verification and Medusa scrypt',async()=>{
+    const wp='wp@account.test', password='Legacy 12345'
+    await f.wordpress(wp,password)
+    assert.deepEqual(await auth('password/login',401,{email:wp,password:'wrong'}),{code:'INVALID_CREDENTIALS'})
+    const migrated=await auth('password/login',200,{email:wp,password})
+    assert.equal(migrated.migrated_legacy_password,true)
+    assert.equal(f.providers.some(p=>p.provider==='wordpress' && p.entity_id===wp),false)
+    const native=f.providers.find(p=>p.provider==='customer-emailpass' && p.entity_id===wp)!
+    assert.equal(Buffer.from(native.provider_metadata.password,'base64').subarray(0,6).toString(),'scrypt')
+    assert.equal((await auth('password/login',200,{email:wp,password})).migrated_legacy_password,undefined)
+  })
+  await t.test('address ownership, native order filtering, isolated customer summaries and bounded throttles',async()=>{
+    assert.deepEqual(await api('/addresses',200,undefined,second.access_token),{addresses:[]})
+    await api('/addresses/addr_other',404,{city:'new'},second.access_token,'PATCH')
+    await api('/addresses/addr_other',404,undefined,second.access_token,'DELETE')
+    await api('/addresses',400,{country_code:'us',city:'X',address_1:'A'},second.access_token)
+    const create = (country_code: string) => api('/addresses',200,{country_code,province:'BC',city:'City',
+      address_1:'Street',is_default_shipping:true,is_default_billing:true},second.access_token)
+    const first = (await create('CA')).address
+    const last = (await create('GB')).address
+    assert.equal(first.country_code,'CA')
+    const list = (await api('/addresses',200,undefined,second.access_token)).addresses
+    assert.deepEqual(list.filter(a=>a.is_default_shipping || a.is_default_billing).map(a=>a.id),[last.id])
+    const changed = (await api('/addresses/'+first.id,200,{is_default_shipping:true,country_code:'US'},second.access_token,'PATCH')).address
+    assert.equal(changed.country_code,'US')
+    assert.equal(changed.is_default_shipping,true)
+    assert.equal(changed.customer_id,undefined)
+    await api('/addresses/'+last.id,200,undefined,second.access_token,'DELETE')
+    assert.equal((await api('/addresses',200,undefined,second.access_token)).addresses.length,1)
+    await pg.exec(`CREATE TABLE "order" (id text,customer_id text,display_id int,status text,currency_code text,created_at timestamptz,
+      version int,is_draft_order boolean,deleted_at timestamptz,metadata jsonb);
+      CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
+      INSERT INTO "order" SELECT id,owner,1,'pending','usd',now(),1,false,NULL,m::jsonb FROM (VALUES
+      ('standard','cus_account','{}'),('other','someone','{}'),('c1','cus_account','{"custom_order_id":"x"}'),
+      ('c2','cus_account','{"order_kind":"custom_bespoke"}'),('c3','cus_account','{"d4u_ledger_authority":"customization_module"}')) x(id,owner,m);
+      INSERT INTO order_summary VALUES ('standard',1,'{"current_order_total":"10.53"}',NULL)`)
+    const orders=await api('/orders?limit=1',200,undefined,second.access_token)
+    assert.equal(orders.count,1)
+    assert.deepEqual(orders.orders.map(o=>[o.id,o.total,o.metadata]),[['standard','10.53',undefined]])
+    const empty=await api('/orders?offset=1',200,undefined,second.access_token)
+    assert.deepEqual(empty.orders,[])
+    assert.equal(empty.count,1)
+    const limiter=accountLimiter(2,()=>1000)
+    limiter([['a',1],['b',1]])
+    assert.throws(()=>limiter([['c',10]]),{code:'RATE_LIMITED'})
+    for(let i=0;i<8;i++) await auth('password/login',401,{email:'limit@account.test',password:'wrong'})
+    await auth('password/login',429,{email:'limit@account.test',password:'wrong'})
+    assert.throws(()=>{ const prev=process.env.PAID_SMTP_HOST; delete process.env.PAID_SMTP_HOST
+      try { accountMailer() } finally { if (prev !== undefined) process.env.PAID_SMTP_HOST=prev } },{code:'EMAIL_DELIVERY_UNAVAILABLE'})
+  })
+}

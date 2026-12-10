@@ -12,7 +12,7 @@ const privateStoreHeaders: express.RequestHandler = (_req, res, next) => {
 }
 const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
   const fields = req.query.fields
-  if (fields !== undefined && (typeof fields !== 'string' || /d4u_(?:custom|crm)_|custom_orders?\b|crm_(?:contact_id|conversation_id|agent_id|channel)\b/i.test(fields))) {
+  if (fields !== undefined && (typeof fields !== 'string' || /d4u_(?:custom|crm|customer)_|custom_orders?\b|crm_(?:contact_id|conversation_id|agent_id|channel)\b/i.test(fields))) {
     res.status(400).json({ code: 'INVALID_FIELDS', message: 'Unsupported Store fields' })
     return
   }
@@ -21,6 +21,16 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/auth/session', method: 'POST', middlewares: [
+    (req, res, next) => {
+      const claims = 'auth_context' in req ? req.auth_context : undefined
+      if (claims && typeof claims === 'object' && 'd4u_account_access' in claims && claims.d4u_account_access === true) {
+        res.status(403).json({ code: 'ACCOUNT_REFRESH_REQUIRED' })
+        return
+      }
+      next()
+    },
+  ] },
   { matcher: '/wp-json/cus365d/v1/*', bodyParser: {sizeLimit:'256kb'}, middlewares: [express.urlencoded({extended:false,limit:'256kb'})] },
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
   { matcher: '/store/review-media', bodyParser: false, middlewares: [express.raw({type:'application/octet-stream',limit:'10mb'})] },
@@ -28,9 +38,14 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/*', middlewares: [adminIntegrationAccess] },
-  { matcher: /^\/store\/(?!(?:custom-orders|payment-cards)(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
+  { matcher: /^\/store\/(?!(?:custom-orders|payment-cards|account)(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
   { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
+  { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' } },
+  { matcher: /^\/store\/account\/(?:profile|password|addresses|orders)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer'])] },
+  { matcher: '/store/account/auth/logout', method: 'POST', middlewares: [
+    (req, res, next) => (req.body as { all_devices?: boolean })?.all_devices === true ? authenticate('customer',['bearer'])(req,res,next) : next(),
+  ] },
   { matcher: '/store/custom-orders/payment-intents/:id/capture', method: 'POST', middlewares: [authenticate('customer',['bearer'])] },
   { matcher: /^\/store\/custom-orders(?:\/[^/]+(?:\/(?:payments|payment-intents|artifacts\/[^/]+\/review))?)?\/?$/, middlewares: [authenticate('customer',['bearer'])] },
   { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {

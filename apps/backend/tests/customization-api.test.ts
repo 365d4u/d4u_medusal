@@ -14,6 +14,7 @@ import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
 import { billing, protocolFixture } from './custom-gateway-fixture'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
+import { accountRoutes } from './account-api-cases'
 import { verifyCheckoutRoutes } from './checkout-api-cases'
 import { finance, fixture } from './customization-fixture'
 import type { Row } from '../src/modules/customization/store'
@@ -672,6 +673,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.equal((await response.json() as Row).code, 'CRM_SCOPE_FORBIDDEN')
     }
   })
+
+  await t.test('Headless customer account API', t => accountRoutes(t, pg, services, base, secret))
 
 })
 

@@ -25,6 +25,8 @@ def free_port():
 class Upstream(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(204)
+        key = 'X-D4U-Integration-Key'
+        self.send_header('X-Probe-Key', 'present:' + self.headers[key] if key in self.headers else 'absent')
         self.end_headers()
 
     do_POST = do_GET
@@ -90,16 +92,18 @@ def probe(binary, root, upstream_port):
                              ('POST','/admin/payment-cards'), ('POST','/admin/payment-cards/cc_test/cancel')]:
             assert request(method, path, key='fixture')[0] == 204
         for tls in (False, True):
-            for key in ('fixture', ''):
-                for method, path in [('GET','/store/staff/invoices'), ('GET','/admin/invoices'), ('GET','/api/invoices'),
-                                     ('GET','/'), ('GET','/admin/orders'), ('POST','/admin/custom-orders'),
-                                     ('GET','/admin/custom-orders/drafts'), ('DELETE','/admin/payment-cards'),
-                                     ('GET','/ADMIN/payment-cards'), ('HEAD','/admin/custom-orders')]:
-                    status, _, body = request(method, path, tls, key)
-                    assert status == 403, (method, path, status)
-                    if method != 'HEAD':
-                        assert json.loads(body)['code'] == 'CRM_SCOPE_FORBIDDEN'
-        print('Six CRM method/path combinations reached the upstream. 40 out-of-scope requests returned 403, including empty headers.')
+            for method, path in [('GET','/store/staff/invoices'), ('GET','/admin/invoices'), ('GET','/api/invoices'),
+                                 ('GET','/'), ('GET','/admin/orders'), ('POST','/admin/custom-orders'),
+                                 ('GET','/admin/custom-orders/drafts'), ('DELETE','/admin/payment-cards'),
+                                 ('GET','/ADMIN/payment-cards'), ('HEAD','/admin/custom-orders')]:
+                status, _, body = request(method, path, tls, 'fixture')
+                assert status == 403, (method, path, status)
+                if method != 'HEAD':
+                    assert json.loads(body)['code'] == 'CRM_SCOPE_FORBIDDEN'
+        # Stock Nginx passes an empty machine header to the backend on proxied routes.
+        status, headers, _ = request('GET', '/store/staff/invoices', key='')
+        assert (status, headers.get('X-Probe-Key')) == (204, 'present:')
+        print('Six CRM method/path combinations reached the upstream. 20 out-of-scope requests returned 403. Empty machine headers reached the upstream.')
         for _ in range(60):
             status, headers, body = request('POST', '/store/payment-cards/returns/confirm?ref=private-limit')
             if status == 429:

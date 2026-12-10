@@ -4,6 +4,7 @@ import { redactPaymentUrlSecrets } from './payment-url-redaction'
 // token evaluation so auth failures and body-parser errors are covered as well.
 export function redactWooUrl(value:unknown){
   if(typeof value!=='string')return '-'
+  if (/\/store\/account\/auth(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
   const path = redactPaymentUrlSecrets(value)
   return path.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g,(whole,separator,key)=>{
     let decoded:string;try{decoded=decodeURIComponent(key.replace(/\+/g,' ')).toLowerCase()}catch{return whole}

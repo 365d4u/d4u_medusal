@@ -1,0 +1,62 @@
+import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto'
+import { accountEmail } from '../shared/contracts'
+import { AccountError } from '../modules/customer-account/errors'
+
+const invalid = () => new AccountError(401,'INVALID_GOOGLE_TOKEN')
+const unavailable = () => new AccountError(503,'GOOGLE_AUTH_UNAVAILABLE')
+const certsUrl = 'https://www.googleapis.com/oauth2/v3/certs'
+type GoogleKey = JsonWebKey & { kid?: string; alg?: string; use?: string }
+
+export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now) {
+  let keys = new Map<string,KeyObject>()
+  let expires = 0
+  let lastFetch = -Infinity
+  let pending: Promise<void> | undefined
+  async function load() {
+    lastFetch = clock()
+    try {
+      const res = await fetchKeys(certsUrl, { signal: AbortSignal.timeout(5000), redirect: 'error' })
+      if (!res.ok) throw unavailable()
+      const data = await res.json() as { keys: GoogleKey[] }
+      const next = new Map<string,KeyObject>()
+      for (const key of data.keys) {
+        if (key.kty === 'RSA' && key.kid && (!key.alg || key.alg === 'RS256') && (!key.use || key.use === 'sig'))
+          next.set(key.kid,createPublicKey({ key, format: 'jwk' }))
+      }
+      if (!next.size) throw unavailable()
+      const policy = res.headers.get('Cache-Control') ?? ''
+      const age = Number(res.headers.get('Age') ?? 0)
+      const maxAge = Number(/(?:^|[,\s])max-age=(\d+)/i.exec(policy)?.[1] ?? 300)
+      const ttl = /(?:^|[,\s])(?:no-store|no-cache)\b/i.test(policy) || !Number.isFinite(age)
+        ? 0 : Math.max(0, Math.min(86400, maxAge - Math.max(0,age)))
+      keys = next
+      expires = clock() + ttl * 1000
+    } catch { throw unavailable() }
+  }
+  return async (token: string, ids = process.env.GOOGLE_OAUTH_CLIENT_IDS) => {
+    const allowed = ids?.split(',').map(v => v.trim()).filter(Boolean) ?? []
+    if (!allowed.length) throw unavailable()
+    if (token.length > 16384 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw invalid()
+    const [header,payload,signature] = token.split('.')
+    function parse(part: string) {
+      try { return JSON.parse(Buffer.from(part,'base64url').toString('utf8')) } catch { throw invalid() }
+    }
+    const h = parse(header)
+    if (h?.alg !== 'RS256' || typeof h.kid !== 'string' || !h.kid.length || h.kid.length > 256) throw invalid()
+    if (clock() >= expires || (!keys.has(h.kid) && clock() - lastFetch >= 60_000)) {
+      pending ??= load().finally(() => { pending = undefined })
+      await pending
+    }
+    const key = keys.get(h.kid)
+    if (!key || !verify('RSA-SHA256',Buffer.from(header + '.' + payload),key,Buffer.from(signature,'base64url'))) throw invalid()
+    const p = parse(payload)
+    if (!p || !['https://accounts.google.com','accounts.google.com'].includes(p.iss) ||
+        !Number.isSafeInteger(p.exp) || p.exp <= Math.floor(clock()/1000) || p.email_verified !== true ||
+        typeof p.sub !== 'string' || !p.sub.trim() || p.sub.length > 255) throw invalid()
+    const audience = Array.isArray(p.aud) ? p.aud : [p.aud]
+    if (!audience.some(a => allowed.includes(a)) || (audience.length > 1 && !p.azp) ||
+        (p.azp !== undefined && !allowed.includes(p.azp))) throw invalid()
+    try { return { subject: p.sub as string, email: accountEmail(p.email) } } catch { throw invalid() }
+  }
+}
+export const verifyGoogleToken = googleVerifier()
