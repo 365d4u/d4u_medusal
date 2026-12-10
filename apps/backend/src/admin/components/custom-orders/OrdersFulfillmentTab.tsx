@@ -31,7 +31,12 @@ interface OrdersFulfillmentTabProps {
 const PAGE_LIMIT = 20
 
 function StageProgressDots({ order }: { order: CustomOrderRecord }) {
-  const unlockedStage = order.status === 'active' && order.stage_started ? order.current_stage : order.status === 'completed' ? 4 : 0
+  const unlockedStage =
+    order.status === 'shipped' || order.status === 'completed'
+      ? 4
+      : order.status === 'active' && order.stage_started
+        ? order.current_stage
+        : 0
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-1.5">
@@ -72,11 +77,13 @@ function StageProgressDots({ order }: { order: CustomOrderRecord }) {
           ? '草稿未转正'
           : order.status === 'cancelled'
             ? '已取消'
-            : order.status === 'completed'
-              ? '全流程已完成'
-              : order.stage_started
-                ? `第 ${order.current_stage} 阶 · ${STAGE_LABELS[order.current_stage].short}`
-                : '首付已入账 · 待启动'}
+            : order.status === 'shipped'
+              ? '已发货 · 运输中'
+              : order.status === 'completed'
+                ? '全流程已完成'
+                : order.stage_started
+                  ? `第 ${order.current_stage} 阶 · ${STAGE_LABELS[order.current_stage].short}`
+                  : '首付已入账 · 待启动'}
       </span>
     </div>
   )
@@ -184,6 +191,7 @@ export function OrdersFulfillmentTab({
                 <Select.Item value="all">全部状态</Select.Item>
                 <Select.Item value="draft">初创草稿（Draft）</Select.Item>
                 <Select.Item value="active">进行中（Active）</Select.Item>
+                <Select.Item value="shipped">已发货（Shipped）</Select.Item>
                 <Select.Item value="completed">已完结（Completed）</Select.Item>
                 <Select.Item value="cancelled">已取消（Cancelled）</Select.Item>
               </Select.Content>
@@ -364,7 +372,22 @@ export function OrdersFulfillmentTab({
                         </Table.Cell>
 
                         <Table.Cell>
-                          <StatusBadge color={statusMeta.color}>{statusMeta.label}</StatusBadge>
+                          <div className="space-y-1">
+                            <StatusBadge color={statusMeta.color}>{statusMeta.label}</StatusBadge>
+                            {(order.status === 'shipped' || order.status === 'completed') &&
+                              (order.shipping_carrier || order.tracking_number) && (
+                                <div
+                                  className="max-w-[180px] truncate font-mono text-[11px] text-ui-fg-muted"
+                                  title={[order.shipping_carrier, order.tracking_number]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                >
+                                  {[order.shipping_carrier, order.tracking_number]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              )}
+                          </div>
                         </Table.Cell>
 
                         <Table.Cell className="text-xs text-ui-fg-subtle">

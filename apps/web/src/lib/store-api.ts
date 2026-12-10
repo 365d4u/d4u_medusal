@@ -1,5 +1,7 @@
 import { toSafeHttpUrl } from './format.ts'
 
+export { toSafeHttpUrl }
+
 export type CustomProvider =
   | 'paypal_ppcp'
   | 'paypal_pay_in_4'
@@ -8,7 +10,16 @@ export type CustomProvider =
 
 export type PaymentMode = 'full' | 'partial' | 'installment'
 
-export type CustomOrderDbStatus = 'draft' | 'active' | 'completed' | 'cancelled'
+export type CustomOrderDbStatus =
+  | 'draft'
+  | 'active'
+  | 'shipped'
+  | 'completed'
+  | 'cancelled'
+
+export type ArtifactReviewDecision = 'approved' | 'revision_requested'
+export type ArtifactReviewStatus = 'pending_review' | ArtifactReviewDecision
+export type ArtifactReviewChannel = 'customer_self' | 'staff_proxy'
 
 export type PaymentCardEffectiveStatus =
   | 'open'
@@ -66,6 +77,11 @@ export interface PublicCustomOrder {
   paid_total_cents: number
   refunded_total_cents: number
   version: number
+  shipping_carrier?: string | null
+  tracking_number?: string | null
+  tracking_url?: string | null
+  shipped_at?: string | null
+  completed_at?: string | null
 }
 
 export interface PublicOrderStage {
@@ -84,6 +100,19 @@ export interface PublicArtifact {
   title: string
   media_urls: string[]
   customer_confirmed_at: string | null
+  review_status?: ArtifactReviewStatus
+  review_channel?: ArtifactReviewChannel | null
+  reviewed_at?: string | null
+  review_note?: string | null
+}
+
+export interface ReviewStoreArtifactPayload {
+  decision: ArtifactReviewDecision
+  review_note?: string
+}
+
+export interface ReviewStoreArtifactResponse extends CustomerOrderDetailResponse {
+  artifact: PublicArtifact
 }
 
 export interface CustomerOrderListResponse {
@@ -1002,6 +1031,15 @@ export function describeStoreError(
       case 'PAYMENT_CONFLICT':
       case 'CONFLICT':
         return 'This custom order balance or status was recently updated. Please refresh to load the latest balance before continuing.'
+      case 'ORDER_NOT_REVIEWABLE':
+        return 'This custom order is no longer open for design reviews. Please refresh to see the latest status.'
+      case 'ARTIFACT_ALREADY_REVIEWED':
+        return 'A decision has already been recorded for this deliverable. Please refresh to view the latest studio status.'
+      case 'INVALID_ARTIFACT_REQUEST':
+        return (
+          error.message ||
+          'Please check your review selection and note (up to 1,000 characters), then try again.'
+        )
       default:
         if (isCapture) {
           return 'We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'
@@ -1245,6 +1283,36 @@ export async function fetchCustomerOrderDetail(
     {
       method: 'GET',
       bearerToken,
+      fetchImpl,
+    }
+  )
+}
+
+/**
+ * Submits a customer self-review decision for a studio deliverable.
+ * Strictly forwards only `{ decision }` and optional non-empty `{ review_note }`
+ * so server-managed fields (`review_channel`, `reviewed_by`, `role`) are never sent.
+ */
+export async function reviewStoreOrderArtifact(
+  orderId: string,
+  artifactId: string,
+  payload: ReviewStoreArtifactPayload,
+  bearerToken: string,
+  fetchImpl?: typeof fetch
+): Promise<ReviewStoreArtifactResponse> {
+  const trimmedNote =
+    typeof payload.review_note === 'string' ? payload.review_note.trim() : ''
+  const body: Record<string, unknown> = {
+    decision: payload.decision,
+    ...(trimmedNote ? { review_note: trimmedNote } : {}),
+  }
+
+  return storeRequest<ReviewStoreArtifactResponse>(
+    `/store/custom-orders/${encodeURIComponent(orderId)}/artifacts/${encodeURIComponent(artifactId)}/review`,
+    {
+      method: 'POST',
+      bearerToken,
+      body,
       fetchImpl,
     }
   )

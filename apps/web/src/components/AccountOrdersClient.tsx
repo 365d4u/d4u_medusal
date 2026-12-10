@@ -30,6 +30,9 @@ function statusBadge(order: PublicCustomOrder): {
   if (order.status === 'completed') {
     return { label: 'Delivered & Completed', variant: 'success' }
   }
+  if (order.status === 'shipped') {
+    return { label: 'Shipped · In Transit', variant: 'dark' }
+  }
   if (order.status === 'cancelled') {
     return { label: 'Cancelled', variant: 'neutral' }
   }
@@ -291,6 +294,7 @@ export function AccountOrdersClient() {
                           {STAGE_SHORT_NAMES.map((stageName, idx) => {
                             const stageNo = idx + 1
                             const reached =
+                              order.status === 'shipped' ||
                               order.status === 'completed' ||
                               (order.stage_started &&
                                 stageNo <= order.current_stage)
@@ -314,6 +318,19 @@ export function AccountOrdersClient() {
                             )
                           })}
                         </div>
+                        {(order.status === 'shipped' || order.status === 'completed') &&
+                        (order.shipping_carrier || order.tracking_number) ? (
+                          <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="text-[#595959] truncate">
+                              {order.shipping_carrier || 'Insured Courier'}
+                            </span>
+                            {order.tracking_number ? (
+                              <span className="font-mono font-medium text-[#0B0B0B] truncate">
+                                {order.tracking_number}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="space-y-2.5 pt-4 border-t border-[#E5E5E5]">
@@ -346,7 +363,11 @@ export function AccountOrdersClient() {
                             {progressPct}% funded
                           </span>
                           <span className="font-semibold text-[#0B0B0B]">
-                            View Timeline &amp; Pay →
+                            {order.status === 'shipped'
+                              ? 'Track Shipment →'
+                              : order.status === 'completed' || order.status === 'cancelled'
+                                ? 'View Order Details →'
+                                : 'View Timeline & Pay →'}
                           </span>
                         </div>
                       </div>

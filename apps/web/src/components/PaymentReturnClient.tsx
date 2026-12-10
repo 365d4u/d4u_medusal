@@ -303,6 +303,9 @@ export function PaymentReturnClient() {
                 .
               </p>
             )}
+            <p className="text-xs text-[#737373]">
+              A payment confirmation email will be sent to the email address on your custom order.
+            </p>
           </div>
 
           {isCombinedCardCaptureReceipt(receipt) ? (

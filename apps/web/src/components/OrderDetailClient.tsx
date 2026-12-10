@@ -25,21 +25,26 @@ import {
   hashBillingAddress,
   isAllowedPaypalEndpoint,
   isOceanProvider,
+  reviewStoreOrderArtifact,
   savePaymentContext,
   SESSION_CHANGE_EVENT,
   StoreApiError,
   submitOceanCheckoutForm,
   validateBillingAddressFields,
+  type ArtifactReviewDecision,
+  type ArtifactReviewStatus,
   type BillingAddressInput,
   type BillingValidationErrors,
   type CustomerOrderDetailResponse,
   type CustomProvider,
   type PaymentMode,
+  type PublicArtifact,
+  type PublicCustomOrder,
 } from '@/lib/store-api'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
-import { Badge } from '@/components/ui/Badge'
-import { Button, ButtonLink } from '@/components/ui/Button'
+import { Badge, type BadgeVariant } from '@/components/ui/Badge'
+import { Button, ButtonLink, buttonClassName } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { MoneyText } from '@/components/ui/MoneyText'
@@ -76,6 +81,77 @@ const ARTIFACT_KIND_LABELS: Record<string, string> = {
   other: 'Studio Deliverable',
 }
 
+function orderStatusBadge(order: PublicCustomOrder): {
+  label: string
+  variant: BadgeVariant
+} {
+  if (order.status === 'completed') {
+    return { label: 'Delivered & Completed', variant: 'success' }
+  }
+  if (order.status === 'shipped') {
+    return { label: 'Shipped · In Transit', variant: 'dark' }
+  }
+  if (order.status === 'cancelled') {
+    return { label: 'Cancelled', variant: 'neutral' }
+  }
+  if (order.status === 'draft') {
+    return { label: 'Awaiting Initial Deposit', variant: 'warning' }
+  }
+  if (!order.stage_started) {
+    return { label: 'Deposit Received · Onboarding', variant: 'dark' }
+  }
+  const labels = [
+    'Stage 1 · Concept Sketch',
+    'Stage 2 · 3D CAD Design',
+    'Stage 3 · In Production',
+    'Stage 4 · Ready for Insured Delivery',
+  ]
+  return {
+    label: labels[order.current_stage - 1] ?? 'In Studio',
+    variant: 'success',
+  }
+}
+
+function resolveArtifactReviewStatus(artifact: PublicArtifact): ArtifactReviewStatus {
+  if (
+    artifact.review_status === 'approved' ||
+    artifact.review_status === 'revision_requested' ||
+    artifact.review_status === 'pending_review'
+  ) {
+    return artifact.review_status
+  }
+  return artifact.customer_confirmed_at ? 'approved' : 'pending_review'
+}
+
+async function copyTrackingText(value: string): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      await navigator.clipboard.writeText(value)
+      return true
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = value
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    textarea.select()
+    const copied = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return copied
+  } catch {
+    return false
+  }
+}
+
 export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   const [token, setToken] = useState<string | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -95,9 +171,21 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   const [paymentError, setPaymentError] = useState<string | null>(null)
   const [conflictNeedsRefresh, setConflictNeedsRefresh] = useState(false)
 
+  // Shipping copy feedback & client deliverable self-review state
+  const [copiedTracking, setCopiedTracking] = useState(false)
+  const trackingCopyTimerRef = useRef<number | null>(null)
+  const [reviewingArtifactId, setReviewingArtifactId] = useState<string | null>(null)
+  const [expandedRevisionId, setExpandedRevisionId] = useState<string | null>(null)
+  const [expandedApproveNoteId, setExpandedApproveNoteId] = useState<string | null>(null)
+  const [reviewDraftNotes, setReviewDraftNotes] = useState<Record<string, string>>({})
+  const [reviewFeedback, setReviewFeedback] = useState<
+    Record<string, { kind: 'success' | 'error'; message: string; needsRefresh?: boolean }>
+  >({})
+
   const mountedRef = useRef(true)
   const loadSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
+  const reviewSeqRef = useRef(0)
   const activeTokenRef = useRef<string | null>(null)
   const activeOrderIdRef = useRef(orderId)
 
@@ -105,12 +193,27 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (trackingCopyTimerRef.current !== null) {
+        window.clearTimeout(trackingCopyTimerRef.current)
+        trackingCopyTimerRef.current = null
+      }
     }
+  }, [])
+
+  const resetReviewUiState = useCallback(() => {
+    reviewSeqRef.current += 1
+    setReviewingArtifactId(null)
+    setExpandedRevisionId(null)
+    setExpandedApproveNoteId(null)
+    setReviewDraftNotes({})
+    setReviewFeedback({})
+    setCopiedTracking(false)
   }, [])
 
   const resetForSignOut = useCallback((notice: string | null) => {
     loadSeqRef.current += 1
     submitSeqRef.current += 1
+    resetReviewUiState()
     activeTokenRef.current = null
     setToken(null)
     setDetail(null)
@@ -123,7 +226,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     setBilling({ ...DEFAULT_BILLING })
     setBillingErrors({})
     setSessionNotice(notice)
-  }, [])
+  }, [resetReviewUiState])
 
   const loadDetail = useCallback(
     async (jwt: string) => {
@@ -188,6 +291,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     (newToken: string) => {
       loadSeqRef.current += 1
       submitSeqRef.current += 1
+      resetReviewUiState()
       activeTokenRef.current = newToken
       setToken(newToken)
       setDetail(null)
@@ -202,11 +306,12 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       setSessionNotice(null)
       void loadDetail(newToken)
     },
-    [loadDetail]
+    [loadDetail, resetReviewUiState]
   )
 
   useEffect(() => {
     submitSeqRef.current += 1
+    resetReviewUiState()
     activeOrderIdRef.current = orderId
     setDetail(null)
     setLoadError(null)
@@ -238,7 +343,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     return () => {
       window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
     }
-  }, [orderId, loadDetail, resetForSignOut, switchToSession])
+  }, [orderId, loadDetail, resetForSignOut, resetReviewUiState, switchToSession])
 
   const nextUnmetStage = useMemo(
     () => detail?.stages.find((s) => s.shortfall_cents > 0) ?? null,
@@ -292,6 +397,135 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       return
     }
     switchToSession(newToken)
+  }
+
+  const handleCopyTrackingNumber = async (trackingNo: string) => {
+    const ok = await copyTrackingText(trackingNo)
+    if (!ok || !mountedRef.current) return
+    setCopiedTracking(true)
+    if (trackingCopyTimerRef.current !== null) {
+      window.clearTimeout(trackingCopyTimerRef.current)
+    }
+    trackingCopyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedTracking(false)
+      }
+      trackingCopyTimerRef.current = null
+    }, 1800)
+  }
+
+  const handleSubmitArtifactReview = async (
+    artifactId: string,
+    decision: ArtifactReviewDecision
+  ) => {
+    if (!token || !detail || reviewingArtifactId) return
+    const currentJwt = token
+    const currentOrderId = detail.order.id
+    const targetRouteOrderId = orderId
+    const rawNote = (reviewDraftNotes[artifactId] ?? '').trim()
+
+    if (decision === 'revision_requested' && !rawNote) {
+      setReviewFeedback((prev) => ({
+        ...prev,
+        [artifactId]: {
+          kind: 'error',
+          message: 'Please share the adjustments you would like before requesting a revision.',
+        },
+      }))
+      return
+    }
+    if (rawNote.length > 1000) {
+      setReviewFeedback((prev) => ({
+        ...prev,
+        [artifactId]: {
+          kind: 'error',
+          message: 'Your review note must be 1,000 characters or fewer.',
+        },
+      }))
+      return
+    }
+
+    const seq = ++reviewSeqRef.current
+    setReviewingArtifactId(artifactId)
+    setReviewFeedback((prev) => {
+      const next = { ...prev }
+      delete next[artifactId]
+      return next
+    })
+
+    try {
+      const updated = await reviewStoreOrderArtifact(
+        currentOrderId,
+        artifactId,
+        {
+          decision,
+          ...(rawNote ? { review_note: rawNote } : {}),
+        },
+        currentJwt
+      )
+
+      if (
+        !mountedRef.current ||
+        reviewSeqRef.current !== seq ||
+        activeTokenRef.current !== currentJwt ||
+        activeOrderIdRef.current !== targetRouteOrderId
+      ) {
+        return
+      }
+
+      setDetail({
+        order: updated.order,
+        stages: updated.stages,
+        remaining_balance_cents: updated.remaining_balance_cents,
+        artifacts: updated.artifacts,
+      })
+      setExpandedRevisionId((prev) => (prev === artifactId ? null : prev))
+      setExpandedApproveNoteId((prev) => (prev === artifactId ? null : prev))
+      setReviewDraftNotes((prev) => {
+        const next = { ...prev }
+        delete next[artifactId]
+        return next
+      })
+      setReviewFeedback((prev) => ({
+        ...prev,
+        [artifactId]: {
+          kind: 'success',
+          message:
+            decision === 'approved'
+              ? 'Thank you. Your approval has been recorded with the studio.'
+              : 'Your revision notes have been shared with your studio designer.',
+        },
+      }))
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        reviewSeqRef.current !== seq ||
+        activeTokenRef.current !== currentJwt ||
+        activeOrderIdRef.current !== targetRouteOrderId
+      ) {
+        return
+      }
+      if (err instanceof StoreApiError && err.status === 401) {
+        activeTokenRef.current = null
+        clearCustomerSessionIfMatches(currentJwt)
+        resetForSignOut(
+          'Your private client session expired. Please sign in to submit your review.'
+        )
+        return
+      }
+      setReviewFeedback((prev) => ({
+        ...prev,
+        [artifactId]: {
+          kind: 'error',
+          message: describeStoreError(err),
+          needsRefresh: err instanceof StoreApiError && err.status === 409,
+        },
+      }))
+    } finally {
+      if (mountedRef.current && reviewSeqRef.current === seq) {
+        setReviewingArtifactId(null)
+      }
+    }
   }
 
   const handlePayNow = async () => {
@@ -507,7 +741,19 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     Boolean(detail && order) &&
     detail!.remaining_balance_cents > 0 &&
     order!.status !== 'cancelled' &&
-    order!.status !== 'completed'
+    order!.status !== 'completed' &&
+    order!.status !== 'shipped'
+  const showShippingCard = Boolean(
+    order &&
+      (order.status === 'shipped' ||
+        order.status === 'completed' ||
+        order.shipping_carrier ||
+        order.tracking_number)
+  )
+  const safeTrackingUrl = order?.tracking_url
+    ? toSafeHttpUrl(order.tracking_url)
+    : null
+  const heroStatus = order ? orderStatusBadge(order) : null
   const currencySymbol = getCurrencySymbol(order?.currency_code)
 
   return (
@@ -572,6 +818,9 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                   <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959] tabular-nums">
                     {order.order_no}
                   </span>
+                  {heroStatus ? (
+                    <Badge variant={heroStatus.variant}>{heroStatus.label}</Badge>
+                  ) : null}
                   {order.bundle_group_no ? (
                     <Badge variant="neutral">Suite {order.bundle_group_no}</Badge>
                   ) : null}
@@ -640,6 +889,103 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
             </div>
           </Card>
 
+          {/* Shipping & Tracking Card */}
+          {showShippingCard ? (
+            <Card
+              padding="md"
+              className={`space-y-5 ${
+                order.status === 'shipped' ? 'border-[#0B0B0B]' : 'border-[#E5E5E5]'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E5E5E5] pb-4">
+                <div>
+                  <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#595959]">
+                    Insured Courier Delivery
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                    <h2 className="text-xl sm:text-2xl font-bold text-[#0B0B0B]">
+                      Shipping &amp; Tracking
+                    </h2>
+                    <Badge
+                      variant={order.status === 'completed' ? 'success' : 'dark'}
+                    >
+                      {order.status === 'completed'
+                        ? '✓ Delivered & Signed'
+                        : 'In Transit'}
+                    </Badge>
+                  </div>
+                </div>
+                {safeTrackingUrl ? (
+                  <a
+                    href={safeTrackingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={buttonClassName({
+                      variant: 'primary',
+                      size: 'sm',
+                      className: 'shrink-0',
+                    })}
+                  >
+                    Track Package ↗
+                  </a>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+                <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5">
+                  <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
+                    Carrier
+                  </p>
+                  <p className="mt-1 font-semibold text-[#0B0B0B]">
+                    {order.shipping_carrier || 'Insured Fine Jewelry Courier'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5 sm:col-span-2 lg:col-span-1">
+                  <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
+                    Tracking Number
+                  </p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs sm:text-sm font-semibold text-[#0B0B0B] truncate">
+                      {order.tracking_number || '—'}
+                    </span>
+                    {order.tracking_number ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyTrackingNumber(order.tracking_number!)
+                        }
+                        className="shrink-0 rounded-full border border-[#0B0B0B] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {copiedTracking ? 'Copied ✓' : 'Copy'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5">
+                  <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
+                    Dispatched
+                  </p>
+                  <p className="mt-1 font-semibold text-[#0B0B0B] tabular-nums">
+                    {formatDateTime(order.shipped_at)}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5">
+                  <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
+                    {order.completed_at ? 'Delivered & Completed' : 'Delivery Status'}
+                  </p>
+                  <p className="mt-1 font-semibold text-[#0B0B0B] tabular-nums">
+                    {order.completed_at
+                      ? formatDateTime(order.completed_at)
+                      : 'Signature Required on Arrival'}
+                  </p>
+                </div>
+              </div>
+            </Card>
+          ) : null}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             {/* Left Column: 4-Stage Timeline, Deliverables Gallery, Payment Summary */}
             <div className="lg:col-span-7 space-y-8">
@@ -657,6 +1003,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                   currencyCode={order.currency_code}
                   currentStage={order.current_stage}
                   stageStarted={order.stage_started}
+                  orderStatus={order.status}
                 />
               </Card>
 
@@ -701,13 +1048,33 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                               const safeUrls = (artifact.media_urls ?? [])
                                 .map((u) => toSafeHttpUrl(u))
                                 .filter((u): u is string => u !== null)
+                              const reviewStatus = resolveArtifactReviewStatus(artifact)
+                              const reviewedAt =
+                                artifact.reviewed_at ?? artifact.customer_confirmed_at
+                              const channelNote =
+                                artifact.review_channel === 'customer_self'
+                                  ? 'Confirmed by you'
+                                  : artifact.review_channel === 'staff_proxy'
+                                    ? 'Confirmed via concierge'
+                                    : null
+                              const canSelfReview =
+                                order.status === 'active' &&
+                                reviewStatus === 'pending_review'
+                              const isSubmittingThis =
+                                reviewingArtifactId === artifact.id
+                              const isRevisionExpanded =
+                                expandedRevisionId === artifact.id
+                              const isApproveNoteExpanded =
+                                expandedApproveNoteId === artifact.id
+                              const draftNote = reviewDraftNotes[artifact.id] ?? ''
+                              const feedback = reviewFeedback[artifact.id]
 
                               return (
                                 <div
                                   key={artifact.id}
-                                  className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6]/70 p-4 space-y-3"
+                                  className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6]/70 p-4 space-y-3.5"
                                 >
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
                                     <div>
                                       <p className="text-sm font-semibold text-[#0B0B0B]">
                                         {artifact.title}
@@ -717,18 +1084,21 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                                           'Studio Deliverable'}
                                       </p>
                                     </div>
-                                    {artifact.customer_confirmed_at ? (
-                                      <Badge variant="success">
-                                        ✓ Approved{' '}
-                                        {formatDateTime(
-                                          artifact.customer_confirmed_at
-                                        )}
-                                      </Badge>
-                                    ) : (
-                                      <Badge variant="warning">
-                                        Ready for Review
-                                      </Badge>
-                                    )}
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {reviewStatus === 'approved' ? (
+                                        <Badge variant="success">
+                                          ✓ Approved
+                                        </Badge>
+                                      ) : reviewStatus === 'revision_requested' ? (
+                                        <Badge variant="danger">
+                                          Revision Requested
+                                        </Badge>
+                                      ) : (
+                                        <Badge variant="warning">
+                                          Ready for Your Review
+                                        </Badge>
+                                      )}
+                                    </div>
                                   </div>
 
                                   {safeUrls.length > 0 ? (
@@ -781,6 +1151,199 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                                       No external preview links attached.
                                     </p>
                                   )}
+
+                                  {/* Review Metadata Summary (when decided) */}
+                                  {reviewStatus !== 'pending_review' ? (
+                                    <div className="rounded-lg border border-[#E5E5E5] bg-white px-3.5 py-2.5 text-xs space-y-1">
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-[#595959]">
+                                        <span className="font-medium text-[#0B0B0B]">
+                                          {channelNote ||
+                                            (reviewStatus === 'approved'
+                                              ? 'Approved'
+                                              : 'Revision requested')}
+                                        </span>
+                                        {reviewedAt ? (
+                                          <span className="tabular-nums text-[#737373]">
+                                            {formatDateTime(reviewedAt)}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      {artifact.review_note ? (
+                                        <p className="text-[#595959] leading-relaxed">
+                                          Your note: {artifact.review_note}
+                                        </p>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
+
+                                  {feedback ? (
+                                    <Alert
+                                      variant={
+                                        feedback.kind === 'success'
+                                          ? 'success'
+                                          : 'danger'
+                                      }
+                                      action={
+                                        feedback.needsRefresh && token ? (
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            loading={loading}
+                                            onClick={() => void loadDetail(token)}
+                                          >
+                                            Refresh Order
+                                          </Button>
+                                        ) : undefined
+                                      }
+                                    >
+                                      {feedback.message}
+                                    </Alert>
+                                  ) : null}
+
+                                  {/* Customer Self-Review Actions (active order + pending_review only) */}
+                                  {canSelfReview ? (
+                                    <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 space-y-3">
+                                      {isRevisionExpanded ? (
+                                        <div className="space-y-3">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <label
+                                              htmlFor={`revision-note-${artifact.id}`}
+                                              className="text-xs font-semibold text-[#0B0B0B]"
+                                            >
+                                              Requested Revisions *
+                                            </label>
+                                            <span className="text-[11px] text-[#737373] tabular-nums">
+                                              {draftNote.length} / 1000
+                                            </span>
+                                          </div>
+                                          <textarea
+                                            id={`revision-note-${artifact.id}`}
+                                            rows={3}
+                                            maxLength={1000}
+                                            disabled={Boolean(reviewingArtifactId)}
+                                            value={draftNote}
+                                            onChange={(e) =>
+                                              setReviewDraftNotes((prev) => ({
+                                                ...prev,
+                                                [artifact.id]: e.target.value,
+                                              }))
+                                            }
+                                            placeholder="Share the adjustments you would like your designer to make (e.g., slimmer band profile, lower gallery height)…"
+                                            className="w-full rounded-xl border border-[#E5E5E5] bg-white px-3.5 py-2.5 text-sm text-[#0B0B0B] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F6F6F6]"
+                                          />
+                                          <div className="flex flex-wrap items-center justify-end gap-2">
+                                            <Button
+                                              variant="ghost"
+                                              size="sm"
+                                              disabled={Boolean(reviewingArtifactId)}
+                                              onClick={() => {
+                                                setExpandedRevisionId(null)
+                                                setReviewFeedback((prev) => {
+                                                  const next = { ...prev }
+                                                  delete next[artifact.id]
+                                                  return next
+                                                })
+                                              }}
+                                            >
+                                              Cancel
+                                            </Button>
+                                            <Button
+                                              variant="primary"
+                                              size="sm"
+                                              loading={isSubmittingThis}
+                                              disabled={
+                                                Boolean(reviewingArtifactId) &&
+                                                !isSubmittingThis
+                                              }
+                                              onClick={() =>
+                                                void handleSubmitArtifactReview(
+                                                  artifact.id,
+                                                  'revision_requested'
+                                                )
+                                              }
+                                            >
+                                              Submit Revision Request
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="space-y-3">
+                                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                            <p className="text-xs text-[#595959]">
+                                              Review this preview to approve your piece for the next studio milestone or request adjustments.
+                                            </p>
+                                            <button
+                                              type="button"
+                                              disabled={Boolean(reviewingArtifactId)}
+                                              onClick={() =>
+                                                setExpandedApproveNoteId((prev) =>
+                                                  prev === artifact.id ? null : artifact.id
+                                                )
+                                              }
+                                              className="shrink-0 text-left sm:text-right text-[11px] font-medium text-[#595959] underline underline-offset-4 hover:text-[#0B0B0B] disabled:opacity-45 cursor-pointer"
+                                            >
+                                              {isApproveNoteExpanded
+                                                ? 'Hide note'
+                                                : 'Add optional note'}
+                                            </button>
+                                          </div>
+
+                                          {isApproveNoteExpanded ? (
+                                            <input
+                                              type="text"
+                                              maxLength={1000}
+                                              disabled={Boolean(reviewingArtifactId)}
+                                              value={draftNote}
+                                              onChange={(e) =>
+                                                setReviewDraftNotes((prev) => ({
+                                                  ...prev,
+                                                  [artifact.id]: e.target.value,
+                                                }))
+                                              }
+                                              placeholder="Optional note for your studio designer…"
+                                              className="w-full rounded-xl border border-[#E5E5E5] bg-white px-3.5 py-2 text-xs text-[#0B0B0B] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F6F6F6]"
+                                            />
+                                          ) : null}
+
+                                          <div className="flex flex-wrap items-center gap-2.5">
+                                            <Button
+                                              variant="primary"
+                                              size="sm"
+                                              loading={isSubmittingThis}
+                                              disabled={
+                                                Boolean(reviewingArtifactId) &&
+                                                !isSubmittingThis
+                                              }
+                                              onClick={() =>
+                                                void handleSubmitArtifactReview(
+                                                  artifact.id,
+                                                  'approved'
+                                                )
+                                              }
+                                            >
+                                              Approve Design
+                                            </Button>
+                                            <Button
+                                              variant="secondary"
+                                              size="sm"
+                                              disabled={Boolean(reviewingArtifactId)}
+                                              onClick={() => {
+                                                setExpandedApproveNoteId(null)
+                                                setExpandedRevisionId(artifact.id)
+                                                setReviewFeedback((prev) => {
+                                                  const next = { ...prev }
+                                                  delete next[artifact.id]
+                                                  return next
+                                                })
+                                              }}
+                                            >
+                                              Request Revision
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : null}
                                 </div>
                               )
                             })}
@@ -1063,18 +1626,40 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                 </Card>
               ) : (
                 <Card padding="md" className="space-y-3">
-                  <Badge variant={order.status === 'cancelled' ? 'neutral' : 'success'}>
-                    {order.status === 'cancelled' ? 'Order Closed' : '✓ Fully Funded'}
+                  <Badge
+                    variant={
+                      order.status === 'cancelled'
+                        ? 'neutral'
+                        : order.status === 'shipped'
+                          ? 'dark'
+                          : 'success'
+                    }
+                  >
+                    {order.status === 'cancelled'
+                      ? 'Order Closed'
+                      : order.status === 'shipped'
+                        ? 'Shipped · In Transit'
+                        : order.status === 'completed'
+                          ? '✓ Delivered & Completed'
+                          : '✓ Fully Funded'}
                   </Badge>
                   <h2 className="text-2xl font-bold text-[#0B0B0B]">
                     {order.status === 'cancelled'
                       ? 'This Order Is Cancelled'
-                      : 'Balance Paid in Full'}
+                      : order.status === 'shipped'
+                        ? 'Your Piece Is on Its Way'
+                        : order.status === 'completed'
+                          ? 'Delivered & Completed'
+                          : 'Balance Paid in Full'}
                   </h2>
                   <p className="text-sm text-[#595959] leading-relaxed">
                     {order.status === 'cancelled'
                       ? 'No further payments are needed for this order. Contact support@custom365d.com if you have any questions.'
-                      : 'Thank you. Your custom piece is fully funded and progressing through master bench production and insured delivery.'}
+                      : order.status === 'shipped'
+                        ? 'Your bespoke jewelry piece has been dispatched via insured courier. Use the Shipping & Tracking card above to follow delivery.'
+                        : order.status === 'completed'
+                          ? 'Thank you for commissioning with 365D4U. Your piece has been delivered and your order is complete.'
+                          : 'Thank you. Your custom piece is fully funded and progressing through master bench production and insured delivery.'}
                   </p>
                 </Card>
               )}

@@ -1,6 +1,6 @@
 'use client'
 
-import type { PublicOrderStage } from '@/lib/store-api'
+import type { CustomOrderDbStatus, PublicOrderStage } from '@/lib/store-api'
 import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { MoneyText } from '@/components/ui/MoneyText'
 
@@ -31,6 +31,7 @@ interface StageTimelineProps {
   currencyCode: string
   currentStage: number
   stageStarted: boolean
+  orderStatus?: CustomOrderDbStatus
 }
 
 export function StageTimeline({
@@ -38,29 +39,42 @@ export function StageTimeline({
   currencyCode,
   currentStage,
   stageStarted,
+  orderStatus,
 }: StageTimelineProps) {
   return (
     <div className="space-y-3.5">
       {stages.map((stage) => {
         const meta = STAGE_COPY[stage.stage_no]
+        const isFinalDelivered =
+          stage.stage_no === 4 && orderStatus === 'completed'
+        const isFinalShipped =
+          stage.stage_no === 4 && orderStatus === 'shipped'
         const isCurrentActive =
-          stageStarted && stage.stage_no === currentStage && stage.is_already_unlocked
+          orderStatus !== 'completed' &&
+          orderStatus !== 'shipped' &&
+          stageStarted &&
+          stage.stage_no === currentStage &&
+          stage.is_already_unlocked
 
         const badge: { label: string; variant: BadgeVariant } =
-          stage.is_already_unlocked
-            ? {
-                label: isCurrentActive ? 'In Progress' : 'Unlocked',
-                variant: 'success',
-              }
-            : stage.is_threshold_met
-              ? {
-                  label: 'Milestone Funded',
-                  variant: 'dark',
-                }
-              : {
-                  label: 'Awaiting Milestone',
-                  variant: 'neutral',
-                }
+          isFinalDelivered
+            ? { label: 'Delivered', variant: 'success' }
+            : isFinalShipped
+              ? { label: 'Shipped', variant: 'dark' }
+              : stage.is_already_unlocked
+                ? {
+                    label: isCurrentActive ? 'In Progress' : 'Unlocked',
+                    variant: 'success',
+                  }
+                : stage.is_threshold_met
+                  ? {
+                      label: 'Milestone Funded',
+                      variant: 'dark',
+                    }
+                  : {
+                      label: 'Awaiting Milestone',
+                      variant: 'neutral',
+                    }
 
         return (
           <div

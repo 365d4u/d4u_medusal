@@ -74,16 +74,25 @@ export function formatMoney(
 }
 
 /**
- * Strict URL allowlist permitting only http: and https: URLs.
- * Rejects javascript:, data:, vbscript:, file:, blob:, protocol-relative, and malformed URLs.
+ * Strict URL allowlist permitting only http: and https: URLs without embedded credentials.
+ * Rejects javascript:, data:, vbscript:, file:, blob:, user:pass@, control characters,
+ * protocol-relative, and malformed URLs.
  */
 export function toSafeHttpUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.startsWith('//')) return null
+  if (
+    !trimmed ||
+    trimmed.startsWith('//') ||
+    !/^https?:\/\/[^/\\\s]/i.test(trimmed) ||
+    /[\s\\\x00-\x1f]/.test(trimmed)
+  ) {
+    return null
+  }
   try {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (parsed.username || parsed.password) return null
     return parsed.href
   } catch {
     return null

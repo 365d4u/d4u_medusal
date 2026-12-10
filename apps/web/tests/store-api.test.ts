@@ -13,6 +13,8 @@ import {
   createOrderPaymentIntent,
   describeConflictReason,
   describeStoreError,
+  fetchCustomerOrderDetail,
+  fetchCustomerOrders,
   fetchPaymentCard,
   formatPaymentCardItemKind,
   getCustomerEmail,
@@ -25,11 +27,13 @@ import {
   resolveOceanCheckoutUrl,
   resolvePaymentCardItemTitle,
   resolvePaymentContext,
+  reviewStoreOrderArtifact,
   sanitizeBillingAddress,
   saveCustomerSession,
   savePaymentContext,
   StoreApiError,
   submitOceanCheckoutForm,
+  toSafeHttpUrl,
   validateBillingAddress,
   validateBillingAddressFields,
   type StorageLike,
@@ -936,6 +940,286 @@ describe('Store API request contracts and honest error mapping', () => {
       'Final Balance'
     )
     assert.equal(formatPaymentCardItemKind(undefined), 'Custom Commission')
+  })
+
+  it('reviewStoreOrderArtifact sends only decision/review_note with Bearer auth, omits blank notes, and handles 409/401', async () => {
+    const calls: Array<{
+      url: string
+      method?: string
+      headers: Record<string, string>
+      body: Record<string, unknown>
+    }> = []
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >
+      calls.push({ url: String(input), method: init?.method, headers, body })
+
+      return new Response(
+        JSON.stringify({
+          order: {
+            id: 'co_review_1',
+            order_no: 'CO_2026_0201',
+            bundle_group_no: null,
+            title: '2.5ct Emerald Cut Ring',
+            status: 'active',
+            current_stage: 2,
+            stage_started: true,
+            sku: 'D4U-CUSTOM-RING',
+            currency_code: 'usd',
+            product_total_cents: 250000,
+            shipping_fee_cents: 0,
+            paid_total_cents: 150000,
+            refunded_total_cents: 0,
+            version: 4,
+            shipping_carrier: null,
+            tracking_number: null,
+            tracking_url: null,
+            shipped_at: null,
+            completed_at: null,
+          },
+          stages: [
+            {
+              stage_no: 1,
+              label: 'Concept Sketch',
+              unlock_threshold_cents: 50000,
+              is_already_unlocked: true,
+              is_threshold_met: true,
+              shortfall_cents: 0,
+            },
+            {
+              stage_no: 2,
+              label: '3D CAD',
+              unlock_threshold_cents: 125000,
+              is_already_unlocked: true,
+              is_threshold_met: true,
+              shortfall_cents: 0,
+            },
+          ],
+          remaining_balance_cents: 100000,
+          artifact: {
+            id: 'art_1',
+            stage: 1,
+            kind: 'concept_sketch',
+            title: 'Concept Sketch v1',
+            media_urls: ['https://cdn.example.com/sketch.png'],
+            customer_confirmed_at: '2026-12-10T10:00:00.000Z',
+            review_status: 'approved',
+            review_channel: 'customer_self',
+            reviewed_at: '2026-12-10T10:00:00.000Z',
+            review_note: 'Love the gallery profile',
+          },
+          artifacts: [
+            {
+              id: 'art_1',
+              stage: 1,
+              kind: 'concept_sketch',
+              title: 'Concept Sketch v1',
+              media_urls: ['https://cdn.example.com/sketch.png'],
+              customer_confirmed_at: '2026-12-10T10:00:00.000Z',
+              review_status: 'approved',
+              review_channel: 'customer_self',
+              reviewed_at: '2026-12-10T10:00:00.000Z',
+              review_note: 'Love the gallery profile',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // Attempt to smuggle server-managed fields via cast; client MUST strip them.
+    const smuggledPayload = {
+      decision: 'approved',
+      review_note: '  Love the gallery profile  ',
+      review_channel: 'staff_proxy',
+      reviewed_by: 'staff_fake',
+      role: 'admin',
+    } as unknown as Parameters<typeof reviewStoreOrderArtifact>[2]
+
+    const approved = await reviewStoreOrderArtifact(
+      'co_review_1',
+      'art_1',
+      smuggledPayload,
+      'jwt_customer_abc',
+      mockFetch
+    )
+    assert.equal(approved.artifact.review_status, 'approved')
+    assert.equal(approved.artifact.review_channel, 'customer_self')
+    assert.equal(approved.order.current_stage, 2)
+    assert.equal(calls.length, 1)
+    assert.ok(
+      calls[0].url.endsWith('/store/custom-orders/co_review_1/artifacts/art_1/review')
+    )
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(calls[0].headers.Authorization, 'Bearer jwt_customer_abc')
+    assert.deepEqual(calls[0].body, {
+      decision: 'approved',
+      review_note: 'Love the gallery profile',
+    })
+
+    // Blank review_note MUST be omitted (never sent as "")
+    await reviewStoreOrderArtifact(
+      'co_review_1',
+      'art_1',
+      { decision: 'approved', review_note: '   ' },
+      'jwt_customer_abc',
+      mockFetch
+    )
+    assert.deepEqual(calls[1].body, { decision: 'approved' })
+
+    // 409 ARTIFACT_ALREADY_REVIEWED error mapping
+    const conflictFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: 'ARTIFACT_ALREADY_REVIEWED',
+          message: 'This artifact already has a decision',
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      )
+    await assert.rejects(
+      () =>
+        reviewStoreOrderArtifact(
+          'co_review_1',
+          'art_1',
+          { decision: 'revision_requested', review_note: 'Need thinner band' },
+          'jwt_customer_abc',
+          conflictFetch
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof StoreApiError)
+        assert.equal(err.status, 409)
+        assert.equal(err.code, 'ARTIFACT_ALREADY_REVIEWED')
+        assert.match(describeStoreError(err), /already been recorded/i)
+        return true
+      }
+    )
+
+    // 401 Unauthorized handling
+    const unauthorizedFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ message: 'Unauthorized' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    await assert.rejects(
+      () =>
+        reviewStoreOrderArtifact(
+          'co_review_1',
+          'art_1',
+          { decision: 'approved' },
+          'jwt_expired',
+          unauthorizedFetch
+        ),
+      (err: unknown) =>
+        err instanceof StoreApiError &&
+        err.status === 401 &&
+        err.code === 'UNAUTHORIZED'
+    )
+  })
+
+  it('toSafeHttpUrl exported from store-api enforces http(s) protocol and rejects embedded credentials', () => {
+    assert.equal(
+      toSafeHttpUrl('https://www.fedex.com/fedextrack/?trknbr=1234567890'),
+      'https://www.fedex.com/fedextrack/?trknbr=1234567890'
+    )
+    assert.equal(
+      toSafeHttpUrl('http://tracking.example.com/pkg/42'),
+      'http://tracking.example.com/pkg/42'
+    )
+    assert.equal(toSafeHttpUrl('https://user:secret@tracking.example.com/pkg/42'), null)
+    assert.equal(toSafeHttpUrl('https://user@tracking.example.com/pkg/42'), null)
+    assert.equal(toSafeHttpUrl('javascript:alert(1)'), null)
+    assert.equal(toSafeHttpUrl('data:text/html,<script>alert(1)</script>'), null)
+    assert.equal(toSafeHttpUrl('//evil.example.com/track'), null)
+    assert.equal(toSafeHttpUrl(''), null)
+  })
+
+  it('parses shipped and completed orders with tracking fields and artifact review fields', async () => {
+    const mockListFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          orders: [
+            {
+              id: 'co_ship_1',
+              order_no: 'CO_2026_0301',
+              bundle_group_no: null,
+              title: 'Platinum Solitaire',
+              status: 'shipped',
+              current_stage: 4,
+              stage_started: true,
+              sku: 'D4U-PLAT-1',
+              currency_code: 'usd',
+              product_total_cents: 320000,
+              shipping_fee_cents: 5000,
+              paid_total_cents: 325000,
+              refunded_total_cents: 0,
+              version: 6,
+              shipping_carrier: 'DHL Express',
+              tracking_number: 'DHL99887766',
+              tracking_url: 'https://www.dhl.com/track?id=DHL99887766',
+              shipped_at: '2026-12-10T08:00:00.000Z',
+              completed_at: null,
+            },
+          ],
+          count: 1,
+          limit: 20,
+          offset: 0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+
+    const listRes = await fetchCustomerOrders('jwt_client_1', { limit: 20, offset: 0 }, mockListFetch)
+    assert.equal(listRes.orders[0].status, 'shipped')
+    assert.equal(listRes.orders[0].shipping_carrier, 'DHL Express')
+    assert.equal(listRes.orders[0].tracking_number, 'DHL99887766')
+    assert.equal(listRes.orders[0].shipped_at, '2026-12-10T08:00:00.000Z')
+    assert.equal(listRes.orders[0].completed_at, null)
+
+    const mockDetailFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          order: {
+            ...listRes.orders[0],
+            status: 'completed',
+            completed_at: '2026-12-12T15:30:00.000Z',
+          },
+          stages: [
+            {
+              stage_no: 4,
+              label: 'Final Shipment',
+              unlock_threshold_cents: 325000,
+              is_already_unlocked: true,
+              is_threshold_met: true,
+              shortfall_cents: 0,
+            },
+          ],
+          remaining_balance_cents: 0,
+          artifacts: [
+            {
+              id: 'art_qc_1',
+              stage: 3,
+              kind: 'production_qc_photo',
+              title: 'Final QC Photo',
+              media_urls: ['https://cdn.example.com/qc.jpg'],
+              customer_confirmed_at: '2026-12-09T14:00:00.000Z',
+              review_status: 'approved',
+              review_channel: 'staff_proxy',
+              reviewed_at: '2026-12-09T14:00:00.000Z',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+
+    const detailRes = await fetchCustomerOrderDetail('jwt_client_1', 'co_ship_1', mockDetailFetch)
+    assert.equal(detailRes.order.status, 'completed')
+    assert.equal(detailRes.order.completed_at, '2026-12-12T15:30:00.000Z')
+    assert.equal(detailRes.artifacts[0].review_status, 'approved')
+    assert.equal(detailRes.artifacts[0].review_channel, 'staff_proxy')
+    assert.equal(detailRes.artifacts[0].review_note, undefined)
   })
 })
 

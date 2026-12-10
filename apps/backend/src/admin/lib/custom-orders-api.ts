@@ -1,6 +1,10 @@
 export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
 export type FulfillmentStageNo = 1 | 2 | 3 | 4
-export type CustomOrderDbStatus = 'draft' | 'active' | 'completed' | 'cancelled'
+export type CustomOrderDbStatus = 'draft' | 'active' | 'shipped' | 'completed' | 'cancelled'
+export type ArtifactReviewDecision = 'approved' | 'revision_requested'
+export type ArtifactReviewStatus = 'pending_review' | ArtifactReviewDecision
+export type ArtifactReviewChannel = 'customer_self' | 'staff_proxy'
+export type OutboxDeliveryChannel = 'webhook' | 'amqp' | 'customer_email'
 export type PaymentCardEffectiveStatus = 'open' | 'processing' | 'paid' | 'cancelled' | 'expired'
 export type PaymentCardItemKind =
   | 'new_draft_deposit'
@@ -130,6 +134,15 @@ export interface CustomOrderRecord {
   version: number
   promoted_at: string | null
   cancelled_at: string | null
+  shipping_carrier?: string | null
+  tracking_number?: string | null
+  tracking_url?: string | null
+  shipped_at?: string | null
+  shipped_by?: string | null
+  shipping_note?: string | null
+  completed_at?: string | null
+  completed_by?: string | null
+  completion_note?: string | null
   cancellation_summary_json: CancellationSummary | null
   created_at: string
   updated_at: string
@@ -205,6 +218,11 @@ export interface CustomOrderArtifactRecord {
   media_urls: string[]
   uploaded_by_staff_id: string
   customer_confirmed_at: string | null
+  review_status?: ArtifactReviewStatus
+  review_channel?: ArtifactReviewChannel | null
+  reviewed_by?: string | null
+  reviewed_at?: string | null
+  review_note?: string | null
   review_json: {
     decision?: string
     actor_type?: string
@@ -438,6 +456,7 @@ export interface RefundListResponse {
 
 export interface CustomOutboxEventRecord {
   id: string
+  delivery_channel?: OutboxDeliveryChannel | string
   event_key: string
   aggregate_type: string
   aggregate_id: string
@@ -451,6 +470,14 @@ export interface CustomOutboxEventRecord {
   delivered_at: string | null
   locked_at: string | null
   created_at: string
+}
+
+export interface FulfillmentActionResponse {
+  order: CustomOrderRecord
+}
+
+export interface ReviewCustomOrderArtifactResponse extends CustomOrderDetailResponse {
+  artifact: CustomOrderArtifactRecord
 }
 
 export interface OutboxListResponse {
@@ -505,16 +532,19 @@ export function parseMajorToCents(
 }
 
 /**
- * Strictly validates that a URL uses an http: or https: scheme.
- * Blocks javascript:, data:, vbscript:, file:, and malformed inputs.
+ * Strictly validates that a URL uses an http: or https: scheme without embedded credentials.
+ * Blocks javascript:, data:, vbscript:, file:, user:pass@, control characters, and malformed inputs.
  */
 export function toSafeHttpUrl(raw: string): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
-  if (!trimmed) return null
+  if (!trimmed || !/^https?:\/\/[^/\\\s]/i.test(trimmed) || /[\s\\\x00-\x1f]/.test(trimmed)) {
+    return null
+  }
   try {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (parsed.username || parsed.password) return null
     return parsed.href
   } catch {
     return null
@@ -627,6 +657,9 @@ export function getOrderStatusMeta(
   if (order.status === 'draft') {
     return { label: '初创草稿', color: 'grey' }
   }
+  if (order.status === 'shipped') {
+    return { label: '已发货', color: 'purple' }
+  }
   if (order.status === 'completed') {
     return { label: '已完结', color: 'green' }
   }
@@ -710,6 +743,71 @@ export function getOutboxStatusMeta(status: OutboxStatus | string): StatusMeta {
       return { label: '死信待处理', color: 'red' }
     default:
       return { label: status, color: 'grey' }
+  }
+}
+
+export function getOutboxChannelMeta(channel?: OutboxDeliveryChannel | string | null): StatusMeta {
+  switch (channel) {
+    case 'webhook':
+      return { label: 'Webhook', color: 'blue' }
+    case 'amqp':
+      return { label: '阿里云 RabbitMQ', color: 'purple' }
+    case 'customer_email':
+      return { label: '客户收款邮件', color: 'green' }
+    default:
+      return { label: channel ? String(channel) : 'Webhook', color: 'grey' }
+  }
+}
+
+export function getOutboxChannelLabel(channel?: OutboxDeliveryChannel | string | null): string {
+  return getOutboxChannelMeta(channel).label
+}
+
+export function resolveArtifactReviewStatus(
+  artifact: Pick<CustomOrderArtifactRecord, 'review_status' | 'customer_confirmed_at' | 'review_json'>
+): ArtifactReviewStatus {
+  if (
+    artifact.review_status === 'approved' ||
+    artifact.review_status === 'revision_requested' ||
+    artifact.review_status === 'pending_review'
+  ) {
+    return artifact.review_status
+  }
+  if (artifact.customer_confirmed_at || artifact.review_json?.decision === 'approved') {
+    return 'approved'
+  }
+  if (artifact.review_json?.decision === 'revision_requested') {
+    return 'revision_requested'
+  }
+  return 'pending_review'
+}
+
+export function getArtifactReviewStatusMeta(
+  artifact: Pick<CustomOrderArtifactRecord, 'review_status' | 'customer_confirmed_at' | 'review_json'>
+): StatusMeta {
+  const status = resolveArtifactReviewStatus(artifact)
+  switch (status) {
+    case 'approved':
+      return { label: '已确认', color: 'green' }
+    case 'revision_requested':
+      return { label: '需修改', color: 'red' }
+    case 'pending_review':
+    default:
+      return { label: '待确认', color: 'orange' }
+  }
+}
+
+export function getArtifactReviewChannelLabel(
+  channel?: ArtifactReviewChannel | string | null
+): string {
+  switch (channel) {
+    case 'customer_self':
+    case 'customer':
+      return '客户自助'
+    case 'staff_proxy':
+      return '员工代确认'
+    default:
+      return ''
   }
 }
 
@@ -802,6 +900,14 @@ export function getEventTypeLabel(eventType: string): string {
       return '订单 100% 结清'
     case 'custom_order.stage_unlocked':
       return '履约阶段放行'
+    case 'custom_order.stage_advanced':
+      return '履约阶段推进'
+    case 'custom_order.artifact_reviewed':
+      return '交付物审阅确认'
+    case 'custom_order.shipped':
+      return '订单已发货'
+    case 'custom_order.completed':
+      return '订单已完结'
     case 'custom_order.quote_revised':
       return '报价变更修订'
     case 'custom_order.cancelled':
@@ -954,9 +1060,17 @@ export function mapApiErrorMessage(
     INVALID_DRAFT_REQUEST: '草稿参数校验失败，请检查客户邮箱、标题和报价',
     INVALID_SPECS_REQUEST: '规格信息格式不正确，请检查输入内容',
     INVALID_QUOTE_REVISION: '报价修订参数无效，请填写有效新报价和改价原因',
-    INVALID_ARTIFACT_REQUEST: '交付物信息不完整，请检查阶段、类型和媒体链接',
+    INVALID_ARTIFACT_REQUEST: '交付物信息不完整，请检查阶段、类型、审阅说明或媒体链接',
     INVALID_ARTIFACT_URL: '媒体链接必须是有效的 http:// 或 https:// 地址',
     STAFF_PROXY_AUDIT_REQUIRED: '客服代客户确认必须填写沟通渠道编号或确认凭据摘要',
+    INVALID_SHIPMENT: '物流发货参数无效，请检查承运商（1–80 字）、运单号（1–120 字）、追踪链接（须为无凭据的 http(s):// 地址）及备注长度',
+    ORDER_NOT_READY_TO_SHIP: '订单尚未正式放行至第 4 阶待发货，暂不可登记发货',
+    ORDER_ALREADY_SHIPPED: '该定制单已登记发货，请勿重复提交',
+    ORDER_NOT_SHIPPED: '仅已发货状态的定制单才可执行确认签收完结',
+    ORDER_ALREADY_COMPLETED: '该定制单已完结，无需重复操作',
+    ORDER_CANCELLED: '该定制单已取消，无法执行当前操作',
+    ORDER_NOT_REVIEWABLE: '仅活跃在制状态的定制单支持交付物审阅确认',
+    ARTIFACT_ALREADY_REVIEWED: '该条交付物已有审阅结论，不可重复确认（如需修改稿请重新上传新交付物）',
     STAGE_GATE_NOT_MET: '累计实付尚未达到目标阶段水位线，需补款或使用特批放行',
     PREVIOUS_STAGE_NOT_APPROVED: '上一阶段交付物尚未确认通过，无法推进至下一阶段',
     OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写明确的特批原因（第 4 阶还须提供超管审批单号）',
@@ -1295,6 +1409,49 @@ export const customOrdersApi = {
     })
   },
 
+  shipCustomOrder(
+    id: string,
+    body: {
+      expected_version?: number
+      shipping_carrier: string
+      tracking_number: string
+      tracking_url?: string | null
+      shipping_note?: string
+    }
+  ): Promise<FulfillmentActionResponse> {
+    return requestJson<FulfillmentActionResponse>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/ship`,
+      { method: 'POST', body }
+    )
+  },
+
+  completeCustomOrder(
+    id: string,
+    body: {
+      expected_version?: number
+      completion_note?: string
+    } = {}
+  ): Promise<FulfillmentActionResponse> {
+    return requestJson<FulfillmentActionResponse>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/complete`,
+      { method: 'POST', body }
+    )
+  },
+
+  reviewCustomOrderArtifact(
+    id: string,
+    artifactId: string,
+    body: {
+      decision: ArtifactReviewDecision
+      review_note: string
+    }
+  ): Promise<ReviewCustomOrderArtifactResponse> {
+    return requestJson<ReviewCustomOrderArtifactResponse>(
+      `${ADMIN_BASE}/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(artifactId)}/review`,
+      { method: 'POST', body }
+    )
+  },
+
   recordPayment(
     id: string,
     body: {
@@ -1426,6 +1583,7 @@ export const customOrdersApi = {
   },
 
   listOutboxEvents(params: {
+    delivery_channel?: OutboxDeliveryChannel
     status?: OutboxStatus
     event_type?: string
     aggregate_id?: string
@@ -1435,10 +1593,19 @@ export const customOrdersApi = {
     return requestJson<OutboxListResponse>(`${ADMIN_BASE}/outbox${buildQueryString(params)}`)
   },
 
-  retryOutboxEvent(id: string): Promise<{ id: string; status: string; next_retry_at: string }> {
+  replayOutboxEvent(id: string): Promise<{ id: string; status: string; next_retry_at: string }> {
     return requestJson<{ id: string; status: string; next_retry_at: string }>(
-      `${ADMIN_BASE}/outbox/${encodeURIComponent(id)}/retry`,
+      `${ADMIN_BASE}/outbox/${encodeURIComponent(id)}/replay`,
       { method: 'POST', body: {} }
     )
   },
+
+  retryOutboxEvent(id: string): Promise<{ id: string; status: string; next_retry_at: string }> {
+    return this.replayOutboxEvent(id)
+  },
 }
+
+export const shipCustomOrder = customOrdersApi.shipCustomOrder.bind(customOrdersApi)
+export const completeCustomOrder = customOrdersApi.completeCustomOrder.bind(customOrdersApi)
+export const reviewCustomOrderArtifact = customOrdersApi.reviewCustomOrderArtifact.bind(customOrdersApi)
+export const replayOutboxEvent = customOrdersApi.replayOutboxEvent.bind(customOrdersApi)

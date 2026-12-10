@@ -193,7 +193,7 @@ export function PaymentMethodSelector({
               Cardholder Billing Address
             </h4>
             <p className="mt-0.5 text-xs text-[#595959]">
-              Required by the card processor for verification. Confirmation emails are sent to the email on your custom order.
+              Required by the card processor for verification. Payment confirmation emails are sent to the email address on your custom order.
             </p>
           </div>
 

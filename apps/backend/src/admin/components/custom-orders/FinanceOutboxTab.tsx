@@ -32,6 +32,7 @@ import {
   formatMoney,
   generateIdempotencyKey,
   getEventTypeLabel,
+  getOutboxChannelMeta,
   getOutboxStatusMeta,
   getPaymentIntentStatusMeta,
   getProviderLabel,
@@ -48,6 +49,7 @@ import {
   type CustomPaymentIntentRecord,
   type CustomRefundRecord,
   type FinanceShortcutRequest,
+  type OutboxDeliveryChannel,
   type OutboxStatus,
   type PaymentIntentStatus,
   type PaymentMode,
@@ -89,6 +91,10 @@ const OUTBOX_EVENT_TYPE_OPTIONS = [
   'custom_order.payment_recorded',
   'custom_order.fully_paid',
   'custom_order.stage_unlocked',
+  'custom_order.stage_advanced',
+  'custom_order.artifact_reviewed',
+  'custom_order.shipped',
+  'custom_order.completed',
   'custom_order.quote_revised',
   'custom_order.cancelled',
   'custom_order.refund_recorded',
@@ -170,6 +176,7 @@ export function FinanceOutboxTab({
   const [recordPayBusy, setRecordPayBusy] = useState(false)
 
   // --- Section 3: Outbox Events ---
+  const [outboxChannel, setOutboxChannel] = useState<'all' | OutboxDeliveryChannel>('all')
   const [outboxStatus, setOutboxStatus] = useState<'all' | OutboxStatus>('all')
   const [outboxEventType, setOutboxEventType] = useState<string>('all')
   const [outboxAggregateInput, setOutboxAggregateInput] = useState('')
@@ -242,6 +249,7 @@ export function FinanceOutboxTab({
     setOutboxError(null)
     try {
       const res = await customOrdersApi.listOutboxEvents({
+        delivery_channel: outboxChannel === 'all' ? undefined : outboxChannel,
         status: outboxStatus === 'all' ? undefined : outboxStatus,
         event_type: outboxEventType === 'all' ? undefined : outboxEventType,
         aggregate_id: appliedOutboxAggregate || undefined,
@@ -259,7 +267,7 @@ export function FinanceOutboxTab({
         setLoadingOutbox(false)
       }
     }
-  }, [outboxStatus, outboxEventType, appliedOutboxAggregate, outboxOffset])
+  }, [outboxChannel, outboxStatus, outboxEventType, appliedOutboxAggregate, outboxOffset])
 
   useEffect(() => {
     void loadIntents()
@@ -1008,15 +1016,16 @@ export function FinanceOutboxTab({
     }
   }
 
-  // --- Handlers: Outbox Retry ---
+  // --- Handlers: Outbox Replay ---
   const handleRetryOutbox = async (event: CustomOutboxEventRecord) => {
     setRetryingEventId(event.id)
     try {
-      await customOrdersApi.retryOutboxEvent(event.id)
-      toast.success(`事件 ${event.event_key} 已重新加入待投递队列`)
+      await customOrdersApi.replayOutboxEvent(event.id)
+      const channelLabel = getOutboxChannelMeta(event.delivery_channel).label
+      toast.success(`事件 ${event.event_key}（${channelLabel}）已重新加入待投递队列`)
       await loadOutbox()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '手动重推失败')
+      toast.error(err instanceof Error ? err.message : '单通道重推失败')
     } finally {
       setRetryingEventId(null)
     }
@@ -1464,7 +1473,7 @@ export function FinanceOutboxTab({
               </Badge>
             </div>
             <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-              监控定制账本及异常支付意图向外发出的 Webhook 投递状态；管理员可对失败/死信事件触发手动重推。
+              按 Webhook、阿里云 RabbitMQ 与客户收款邮件三通道独立监控定制账本投递状态；管理员可对单条失败/死信记录执行单通道重推。
             </Text>
           </div>
           <Button
@@ -1481,6 +1490,27 @@ export function FinanceOutboxTab({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ui-border-base bg-ui-bg-subtle/60 px-5 py-3">
           <div className="flex flex-wrap items-center gap-2">
+            <div className="w-44">
+              <Select
+                size="small"
+                value={outboxChannel}
+                onValueChange={v => {
+                  setOutboxChannel(v as 'all' | OutboxDeliveryChannel)
+                  setOutboxOffset(0)
+                }}
+              >
+                <Select.Trigger>
+                  <Select.Value />
+                </Select.Trigger>
+                <Select.Content>
+                  <Select.Item value="all">全部投递通道</Select.Item>
+                  <Select.Item value="webhook">Webhook</Select.Item>
+                  <Select.Item value="amqp">阿里云 RabbitMQ</Select.Item>
+                  <Select.Item value="customer_email">客户收款邮件</Select.Item>
+                </Select.Content>
+              </Select>
+            </div>
+
             <div className="w-40">
               <Select
                 size="small"
@@ -1564,6 +1594,7 @@ export function FinanceOutboxTab({
               <Table>
                 <Table.Header>
                   <Table.Row>
+                    <Table.HeaderCell>投递通道</Table.HeaderCell>
                     <Table.HeaderCell>事件键 / 创建时间</Table.HeaderCell>
                     <Table.HeaderCell>事件类型</Table.HeaderCell>
                     <Table.HeaderCell>聚合对象</Table.HeaderCell>
@@ -1576,9 +1607,15 @@ export function FinanceOutboxTab({
                 <Table.Body>
                   {events.map(ev => {
                     const meta = getOutboxStatusMeta(ev.status)
+                    const channelMeta = getOutboxChannelMeta(ev.delivery_channel)
                     const canRetry = isOutboxRetryable(ev, context.actor.can_admin)
                     return (
                       <Table.Row key={ev.id}>
+                        <Table.Cell>
+                          <Badge color={channelMeta.color} size="2xsmall">
+                            {channelMeta.label}
+                          </Badge>
+                        </Table.Cell>
                         <Table.Cell>
                           <div className="max-w-[210px] truncate font-mono text-xs text-ui-fg-base">
                             {ev.event_key}

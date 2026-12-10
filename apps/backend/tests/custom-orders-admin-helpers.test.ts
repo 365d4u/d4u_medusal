@@ -9,9 +9,13 @@ import {
   formatMoney,
   formatSignedDeltaMoney,
   getArtifactKindLabel,
+  getArtifactReviewChannelLabel,
+  getArtifactReviewStatusMeta,
   getCardShareTarget,
   getEventTypeLabel,
   getOrderStatusMeta,
+  getOutboxChannelLabel,
+  getOutboxChannelMeta,
   getOutboxStatusMeta,
   getPaymentCardStatusMeta,
   getPaymentIntentStatusMeta,
@@ -26,6 +30,7 @@ import {
   mapApiErrorMessage,
   matchesOrderLookup,
   parseMajorToCents,
+  resolveArtifactReviewStatus,
   savePendingFinanceOp,
   shouldKeepPendingIdempotencyKey,
   summarizeSpecs,
@@ -457,4 +462,78 @@ test('matchesOrderLookup, getTrancheRefundSummary, and custom_payment_card.settl
 
   // Outbox event type label includes custom_payment_card.settled
   assert.equal(getEventTypeLabel('custom_payment_card.settled'), '聚合支付卡片结清')
+})
+
+test('Closure Pack B: shipped status, 3-channel outbox helpers, artifact review helpers, and new error codes', () => {
+  // Shipped & completed status labels
+  assert.deepEqual(
+    getOrderStatusMeta({ status: 'shipped', current_stage: 4, stage_started: true }),
+    { label: '已发货', color: 'purple' }
+  )
+  assert.deepEqual(
+    getOrderStatusMeta({ status: 'completed', current_stage: 4, stage_started: true }),
+    { label: '已完结', color: 'green' }
+  )
+
+  // Three-channel outbox labels & badge colors
+  assert.deepEqual(getOutboxChannelMeta('webhook'), { label: 'Webhook', color: 'blue' })
+  assert.deepEqual(getOutboxChannelMeta('amqp'), { label: '阿里云 RabbitMQ', color: 'purple' })
+  assert.deepEqual(getOutboxChannelMeta('customer_email'), {
+    label: '客户收款邮件',
+    color: 'green',
+  })
+  assert.equal(getOutboxChannelLabel('webhook'), 'Webhook')
+  assert.equal(getOutboxChannelLabel('amqp'), '阿里云 RabbitMQ')
+  assert.equal(getOutboxChannelLabel('customer_email'), '客户收款邮件')
+
+  // New outbox event type labels
+  assert.equal(getEventTypeLabel('custom_order.shipped'), '订单已发货')
+  assert.equal(getEventTypeLabel('custom_order.completed'), '订单已完结')
+  assert.equal(getEventTypeLabel('custom_order.artifact_reviewed'), '交付物审阅确认')
+  assert.equal(getEventTypeLabel('custom_order.stage_advanced'), '履约阶段推进')
+
+  // New fulfillment & review error code mappings
+  assert.match(mapApiErrorMessage('ORDER_NOT_READY_TO_SHIP'), /第 4 阶待发货/)
+  assert.match(mapApiErrorMessage('ORDER_ALREADY_SHIPPED'), /已登记发货/)
+  assert.match(mapApiErrorMessage('ORDER_NOT_SHIPPED'), /仅已发货状态/)
+  assert.match(mapApiErrorMessage('ORDER_ALREADY_COMPLETED'), /已完结/)
+  assert.match(mapApiErrorMessage('ORDER_NOT_REVIEWABLE'), /活跃在制状态/)
+  assert.match(mapApiErrorMessage('ARTIFACT_ALREADY_REVIEWED'), /已有审阅结论/)
+  assert.match(mapApiErrorMessage('INVALID_SHIPMENT'), /承运商/)
+
+  // Artifact review status & channel helpers
+  assert.equal(
+    resolveArtifactReviewStatus({
+      review_status: 'pending_review',
+      customer_confirmed_at: null,
+      review_json: null,
+    }),
+    'pending_review'
+  )
+  assert.deepEqual(
+    getArtifactReviewStatusMeta({
+      review_status: 'approved',
+      customer_confirmed_at: '2026-12-10T10:00:00.000Z',
+      review_json: null,
+    }),
+    { label: '已确认', color: 'green' }
+  )
+  assert.deepEqual(
+    getArtifactReviewStatusMeta({
+      review_status: 'revision_requested',
+      customer_confirmed_at: null,
+      review_json: null,
+    }),
+    { label: '需修改', color: 'red' }
+  )
+  assert.equal(getArtifactReviewChannelLabel('customer_self'), '客户自助')
+  assert.equal(getArtifactReviewChannelLabel('staff_proxy'), '员工代确认')
+
+  // toSafeHttpUrl rejects embedded credentials as well as unsafe protocols
+  assert.equal(toSafeHttpUrl('https://user:pass@tracking.example.com/123'), null)
+  assert.equal(toSafeHttpUrl('https://user@tracking.example.com/123'), null)
+  assert.equal(
+    toSafeHttpUrl('https://www.dhl.com/global-en/home/tracking.html?tracking-id=12345'),
+    'https://www.dhl.com/global-en/home/tracking.html?tracking-id=12345'
+  )
 })

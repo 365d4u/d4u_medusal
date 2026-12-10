@@ -39,6 +39,8 @@ import {
   formatMoney,
   formatSignedDeltaMoney,
   getArtifactKindLabel,
+  getArtifactReviewChannelLabel,
+  getArtifactReviewStatusMeta,
   getBlockingReasonLabel,
   getOrderStatusMeta,
   getOverrideTypeLabel,
@@ -46,8 +48,10 @@ import {
   getStageLabel,
   getTrancheRefundSummary,
   parseMajorToCents,
+  resolveArtifactReviewStatus,
   toSafeHttpUrl,
   type ArtifactKind,
+  type ArtifactReviewDecision,
   type CustomOrderDetailResponse,
   type CustomOrderSpecsPatch,
   type FinanceShortcutAction,
@@ -110,13 +114,28 @@ export function OrderDetailDrawer({
   const [error, setError] = useState<string | null>(null)
   const [innerTab, setInnerTab] = useState('specs')
   const [copiedOrderId, setCopiedOrderId] = useState(false)
+  const [copiedTrackingNo, setCopiedTrackingNo] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
+  const trackingCopyTimerRef = useRef<number | null>(null)
 
   // Advance stage state
   const [useOverride, setUseOverride] = useState(false)
   const [overrideReason, setOverrideReason] = useState('')
   const [overrideApprovalRef, setOverrideApprovalRef] = useState('')
   const [advancingStage, setAdvancingStage] = useState(false)
+
+  // Stage 4 shipment & completion state
+  const [shipCarrier, setShipCarrier] = useState('')
+  const [shipTrackingNumber, setShipTrackingNumber] = useState('')
+  const [shipTrackingUrl, setShipTrackingUrl] = useState('')
+  const [shipNote, setShipNote] = useState('')
+  const [submittingShip, setSubmittingShip] = useState(false)
+  const [completionNote, setCompletionNote] = useState('')
+  const [submittingComplete, setSubmittingComplete] = useState(false)
+
+  // Post-upload staff proxy review state (per artifact id)
+  const [artifactReviewNotes, setArtifactReviewNotes] = useState<Record<string, string>>({})
+  const [reviewingArtifactId, setReviewingArtifactId] = useState<string | null>(null)
 
   // Specs & SKU update state
   const [specMetal, setSpecMetal] = useState('')
@@ -167,6 +186,14 @@ export function OrderDetailDrawer({
     setUseOverride(false)
     setOverrideReason('')
     setOverrideApprovalRef('')
+
+    setShipCarrier('')
+    setShipTrackingNumber('')
+    setShipTrackingUrl('')
+    setShipNote('')
+    setCompletionNote('')
+    setArtifactReviewNotes({})
+    setReviewingArtifactId(null)
 
     setSpecMetal('')
     setSpecMainStone('')
@@ -256,9 +283,14 @@ export function OrderDetailDrawer({
     reqSeqRef.current += 1
     resetAllFormState()
     setCopiedOrderId(false)
+    setCopiedTrackingNo(false)
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current)
       copyTimerRef.current = null
+    }
+    if (trackingCopyTimerRef.current !== null) {
+      window.clearTimeout(trackingCopyTimerRef.current)
+      trackingCopyTimerRef.current = null
     }
     setDetail(null)
     setError(null)
@@ -272,6 +304,10 @@ export function OrderDetailDrawer({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current)
         copyTimerRef.current = null
+      }
+      if (trackingCopyTimerRef.current !== null) {
+        window.clearTimeout(trackingCopyTimerRef.current)
+        trackingCopyTimerRef.current = null
       }
     }
   }, [orderId, loadDetail, resetAllFormState])
@@ -290,6 +326,23 @@ export function OrderDetailDrawer({
       toast.success(`已复制内部主键 ${idToCopy}`)
     } else {
       toast.error('复制失败，请手动选中主键复制')
+    }
+  }
+
+  const handleCopyTrackingNumber = async (trackingNo: string) => {
+    const ok = await copyTextToClipboard(trackingNo)
+    if (ok) {
+      setCopiedTrackingNo(true)
+      if (trackingCopyTimerRef.current !== null) {
+        window.clearTimeout(trackingCopyTimerRef.current)
+      }
+      trackingCopyTimerRef.current = window.setTimeout(() => {
+        setCopiedTrackingNo(false)
+        trackingCopyTimerRef.current = null
+      }, 1600)
+      toast.success(`已复制运单号 ${trackingNo}`)
+    } else {
+      toast.error('复制失败，请手动选中运单号复制')
     }
   }
 
@@ -320,7 +373,11 @@ export function OrderDetailDrawer({
     progress && progress.next_stage_no
       ? progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null
       : null
-  const isReadyToShipStage = Boolean(order && order.stage_started && order.current_stage >= 4)
+  const isReadyToShipStage = Boolean(
+    order && order.status === 'active' && order.stage_started && order.current_stage === 4
+  )
+  const canShipOrder = isReadyToShipStage
+  const canCompleteOrder = Boolean(order && order.status === 'shipped')
   const orderCurrencyLabel = formatCurrencyCode(order?.currency_code)
   const policyAllowsSupervisorOverrideForNextStage = Boolean(
     nextStage &&
@@ -370,6 +427,146 @@ export function OrderDetailDrawer({
       toast.error(err instanceof Error ? err.message : '推进阶段失败')
     } finally {
       setAdvancingStage(false)
+    }
+  }
+
+  const handleShipOrder = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!detail || !order || !orderId || detail.order.id !== orderId || submittingShip) return
+    const carrier = shipCarrier.trim()
+    const trackingNo = shipTrackingNumber.trim()
+    const rawTrackingUrl = shipTrackingUrl.trim()
+    const note = shipNote.trim()
+
+    if (!carrier || carrier.length > 80) {
+      toast.error('请填写承运商名称（1–80 字）')
+      return
+    }
+    if (!trackingNo || trackingNo.length > 120) {
+      toast.error('请填写运单号（1–120 字）')
+      return
+    }
+    let safeTrackingUrl: string | undefined
+    if (rawTrackingUrl) {
+      if (rawTrackingUrl.length > 500) {
+        toast.error('物流追踪链接最多 500 字符')
+        return
+      }
+      const validated = toSafeHttpUrl(rawTrackingUrl)
+      if (!validated) {
+        toast.error('物流追踪链接必须为有效的 http:// 或 https:// 绝对地址且不含内嵌凭据')
+        return
+      }
+      safeTrackingUrl = validated
+    }
+    if (note.length > 1000) {
+      toast.error('发货备注最多 1000 字符')
+      return
+    }
+
+    const targetOrderId = order.id
+    setSubmittingShip(true)
+    try {
+      await customOrdersApi.shipCustomOrder(targetOrderId, {
+        expected_version: order.version,
+        shipping_carrier: carrier,
+        tracking_number: trackingNo,
+        ...(safeTrackingUrl ? { tracking_url: safeTrackingUrl } : {}),
+        ...(note ? { shipping_note: note } : {}),
+      })
+      toast.success(`定制单 ${order.order_no} 已登记发货（${carrier} · ${trackingNo}）`)
+      if (currentOrderIdRef.current === targetOrderId) {
+        setShipCarrier('')
+        setShipTrackingNumber('')
+        setShipTrackingUrl('')
+        setShipNote('')
+      }
+      await refreshAfterMutation(targetOrderId)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '登记发货失败')
+    } finally {
+      setSubmittingShip(false)
+    }
+  }
+
+  const handleCompleteOrder = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!detail || !order || !orderId || detail.order.id !== orderId || submittingComplete) return
+    const note = completionNote.trim()
+    if (note.length > 1000) {
+      toast.error('完结备注最多 1000 字符')
+      return
+    }
+
+    const targetOrderId = order.id
+    setSubmittingComplete(true)
+    try {
+      await customOrdersApi.completeCustomOrder(targetOrderId, {
+        expected_version: order.version,
+        ...(note ? { completion_note: note } : {}),
+      })
+      toast.success(`定制单 ${order.order_no} 已确认签收并完结`)
+      if (currentOrderIdRef.current === targetOrderId) {
+        setCompletionNote('')
+      }
+      await refreshAfterMutation(targetOrderId)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '确认签收完结失败')
+    } finally {
+      setSubmittingComplete(false)
+    }
+  }
+
+  const handleReviewArtifact = async (
+    artifactId: string,
+    decision: ArtifactReviewDecision
+  ) => {
+    if (!detail || !order || !orderId || detail.order.id !== orderId || reviewingArtifactId) return
+    const note = (artifactReviewNotes[artifactId] ?? '').trim()
+    if (!note) {
+      toast.error(
+        decision === 'approved'
+          ? '员工代客户确认必须填写沟通确认凭据说明'
+          : '标记需修改必须填写具体修改意见'
+      )
+      return
+    }
+    if (note.length > 1000) {
+      toast.error('审阅说明最多 1000 字符')
+      return
+    }
+
+    const targetOrderId = order.id
+    const prevUnlockedStage = progress?.current_unlocked_stage ?? 0
+    setReviewingArtifactId(artifactId)
+    try {
+      const updated = await customOrdersApi.reviewCustomOrderArtifact(targetOrderId, artifactId, {
+        decision,
+        review_note: note,
+      })
+      if (currentOrderIdRef.current === targetOrderId) {
+        setDetail(updated)
+        syncFormsFromDetail(updated)
+        setArtifactReviewNotes(prev => {
+          const next = { ...prev }
+          delete next[artifactId]
+          return next
+        })
+      }
+      onOrderChanged?.()
+      if (decision === 'approved' && updated.progress.current_unlocked_stage > prevUnlockedStage) {
+        toast.success(
+          `已代客户确认通过，订单已自动放行至第 ${updated.progress.current_unlocked_stage} 阶（${getStageLabel(updated.progress.current_unlocked_stage)}）`
+        )
+      } else {
+        toast.success(
+          decision === 'approved' ? '已记录代客户确认通过' : '已标记该交付物需修改'
+        )
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '提交交付物审阅失败')
+    } finally {
+      setReviewingArtifactId(null)
     }
   }
 
@@ -1073,6 +1270,216 @@ export function OrderDetailDrawer({
                       初创草稿收到首笔有效付款后将自动转正进入跟单池，随后可按阶段推进履约。
                     </Text>
                   )}
+
+                  {/* Stage 4 Shipment Registration Card */}
+                  {canShipOrder && (
+                    <form
+                      onSubmit={handleShipOrder}
+                      className="mt-4 rounded-md border border-emerald-300 bg-emerald-50/40 p-4 space-y-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <Text size="small" weight="plus" className="text-ui-fg-base">
+                            第 4 阶发货登记
+                          </Text>
+                          <Text size="xsmall" className="mt-0.5 text-ui-fg-subtle">
+                            订单已正式放行至第 4 阶待发货；提交物流信息后订单将流转至「已发货（shipped）」，并携带乐观锁 v{order.version} 校验。
+                          </Text>
+                        </div>
+                        <Badge color="green" size="2xsmall">
+                          待发货
+                        </Badge>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            物流承运商 *
+                          </Label>
+                          <Input
+                            size="small"
+                            required
+                            maxLength={80}
+                            disabled={submittingShip}
+                            placeholder="如 DHL Express / FedEx / UPS"
+                            value={shipCarrier}
+                            onChange={e => setShipCarrier(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label size="small" weight="plus" className="mb-1 block">
+                            运单号 *
+                          </Label>
+                          <Input
+                            size="small"
+                            required
+                            maxLength={120}
+                            disabled={submittingShip}
+                            className="font-mono"
+                            placeholder="输入快递追踪单号"
+                            value={shipTrackingNumber}
+                            onChange={e => setShipTrackingNumber(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                            物流追踪外链（可选，仅支持 http(s)://）
+                          </Label>
+                          <Input
+                            size="small"
+                            maxLength={500}
+                            disabled={submittingShip}
+                            placeholder="https://www.dhl.com/global-en/home/tracking.html?tracking-id=..."
+                            value={shipTrackingUrl}
+                            onChange={e => setShipTrackingUrl(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                            内部发货备注（可选，不向客户公开）
+                          </Label>
+                          <Input
+                            size="small"
+                            maxLength={1000}
+                            disabled={submittingShip}
+                            placeholder="如 保价单号、礼盒随附证书说明"
+                            value={shipNote}
+                            onChange={e => setShipNote(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end">
+                        <Button type="submit" variant="primary" size="small" isLoading={submittingShip}>
+                          确认登记发货
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Shipped / Completed Logistics Card + Complete Order Action */}
+                  {(order.status === 'shipped' || order.status === 'completed') && (
+                    <div className="mt-4 rounded-md border border-ui-border-strong bg-ui-bg-subtle p-4 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Text size="small" weight="plus" className="text-ui-fg-base">
+                            第 4 阶发货与履约闭环记录
+                          </Text>
+                          <StatusBadge color={getOrderStatusMeta(order).color}>
+                            {getOrderStatusMeta(order).label}
+                          </StatusBadge>
+                        </div>
+                        {order.tracking_url &&
+                          (() => {
+                            const safeTrackingLink = toSafeHttpUrl(order.tracking_url)
+                            return safeTrackingLink ? (
+                              <a
+                                href={safeTrackingLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center rounded-md border border-ui-border-base bg-ui-bg-base px-2.5 py-1 text-xs font-medium text-ui-fg-interactive hover:underline"
+                              >
+                                查看物流追踪 ↗
+                              </a>
+                            ) : null
+                          })()}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-muted">承运商</div>
+                          <div className="mt-0.5 font-medium text-ui-fg-base">
+                            {order.shipping_carrier || '—'}
+                          </div>
+                        </div>
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-muted">运单号</div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <span className="truncate font-mono font-semibold text-ui-fg-base">
+                              {order.tracking_number || '—'}
+                            </span>
+                            {order.tracking_number && (
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyTrackingNumber(order.tracking_number!)}
+                                className="inline-flex shrink-0 items-center gap-1 rounded border border-ui-border-base bg-ui-bg-subtle px-1.5 py-0.5 text-[11px] text-ui-fg-subtle hover:text-ui-fg-base"
+                              >
+                                {copiedTrackingNo ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-600" />
+                                    已复制
+                                  </>
+                                ) : (
+                                  <>
+                                    <SquareTwoStack className="h-3 w-3" />
+                                    复制
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
+                          <div className="text-ui-fg-muted">发货时间 / 操作人</div>
+                          <div className="mt-0.5 font-medium text-ui-fg-base">
+                            {formatDateTime(order.shipped_at)}
+                          </div>
+                          {order.shipped_by && (
+                            <div className="font-mono text-[11px] text-ui-fg-muted">
+                              经办：{order.shipped_by}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {order.shipping_note && (
+                        <div className="text-xs text-ui-fg-subtle">
+                          发货内部备注：{order.shipping_note}
+                        </div>
+                      )}
+
+                      {order.status === 'completed' && (
+                        <div className="rounded border border-emerald-200 bg-emerald-50/50 p-3 text-xs space-y-1">
+                          <div className="font-medium text-emerald-900">
+                            订单已于 {formatDateTime(order.completed_at)} 签收完结
+                            {order.completed_by ? `（操作人：${order.completed_by}）` : ''}
+                          </div>
+                          {order.completion_note && (
+                            <div className="text-emerald-800">完结备注：{order.completion_note}</div>
+                          )}
+                        </div>
+                      )}
+
+                      {canCompleteOrder && (
+                        <form
+                          onSubmit={handleCompleteOrder}
+                          className="border-t border-ui-border-base pt-3 flex flex-col gap-2 sm:flex-row sm:items-end"
+                        >
+                          <div className="flex-1">
+                            <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                              签收 / 完结备注（可选，最多 1000 字）
+                            </Label>
+                            <Input
+                              size="small"
+                              maxLength={1000}
+                              disabled={submittingComplete}
+                              placeholder="如 客户已本人签收确认无误"
+                              value={completionNote}
+                              onChange={e => setCompletionNote(e.target.value)}
+                            />
+                          </div>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="small"
+                            isLoading={submittingComplete}
+                          >
+                            确认签收 / 完结订单
+                          </Button>
+                        </form>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* 3. Operational Tabs inside Drawer */}
@@ -1383,7 +1790,22 @@ export function OrderDetailDrawer({
                           暂无交付物记录。
                         </Text>
                       ) : (
-                        detail.artifacts.map(art => (
+                        detail.artifacts.map(art => {
+                          const reviewStatus = resolveArtifactReviewStatus(art)
+                          const reviewStatusMeta = getArtifactReviewStatusMeta(art)
+                          const reviewChannelLabel = getArtifactReviewChannelLabel(
+                            art.review_channel ?? art.review_json?.actor_type
+                          )
+                          const reviewedTimestamp = art.reviewed_at ?? art.customer_confirmed_at
+                          const reviewerActor =
+                            art.reviewed_by ?? art.review_json?.acted_by_staff_id ?? null
+                          const primaryReviewNote =
+                            art.review_note ?? art.review_json?.evidence_note ?? art.review_json?.comment ?? null
+                          const canStaffProxyReview =
+                            order.status === 'active' && reviewStatus === 'pending_review'
+                          const isReviewingThis = reviewingArtifactId === art.id
+
+                          return (
                           <div
                             key={art.id}
                             className="rounded-md border border-ui-border-base bg-ui-bg-base p-3.5 text-xs"
@@ -1398,15 +1820,27 @@ export function OrderDetailDrawer({
                                 </Badge>
                                 <span className="font-semibold text-ui-fg-base">{art.title}</span>
                               </div>
-                              {art.customer_confirmed_at ? (
-                                <StatusBadge color="green">
-                                  已确认 · {formatDateTime(art.customer_confirmed_at)}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {reviewChannelLabel && reviewStatus !== 'pending_review' && (
+                                  <Badge
+                                    color={
+                                      (art.review_channel ?? art.review_json?.actor_type) ===
+                                      'customer_self'
+                                        ? 'blue'
+                                        : 'purple'
+                                    }
+                                    size="2xsmall"
+                                  >
+                                    {reviewChannelLabel}
+                                  </Badge>
+                                )}
+                                <StatusBadge color={reviewStatusMeta.color}>
+                                  {reviewStatusMeta.label}
+                                  {reviewStatus !== 'pending_review' && reviewedTimestamp
+                                    ? ` · ${formatDateTime(reviewedTimestamp)}`
+                                    : ''}
                                 </StatusBadge>
-                              ) : art.review_json?.decision === 'revision_requested' ? (
-                                <StatusBadge color="red">客户要求修改</StatusBadge>
-                              ) : (
-                                <StatusBadge color="orange">待确认</StatusBadge>
-                              )}
+                              </div>
                             </div>
 
                             <div className="mt-2 flex flex-wrap gap-2">
@@ -1437,23 +1871,64 @@ export function OrderDetailDrawer({
                               })}
                             </div>
 
-                            {(art.notes || art.review_json) && (
+                            {(art.notes || reviewStatus !== 'pending_review' || art.review_json) && (
                               <div className="mt-2 space-y-1 text-ui-fg-subtle">
                                 {art.notes && <div>备注：{art.notes}</div>}
-                                {art.review_json && (
+                                {(reviewStatus !== 'pending_review' || art.review_json) && (
                                   <div>
-                                    确认留痕：
-                                    {art.review_json.actor_type === 'staff_proxy'
-                                      ? `客服代确认（经办人 ${art.review_json.acted_by_staff_id ?? '—'}）`
-                                      : '客户自助确认'}
-                                    {art.review_json.crm_message_ref
+                                    审阅留痕：{reviewChannelLabel || '已审阅'}
+                                    {reviewerActor ? `（操作人 ${reviewerActor}）` : ''}
+                                    {art.review_json?.crm_message_ref
                                       ? ` · 渠道编号：${art.review_json.crm_message_ref}`
                                       : ''}
-                                    {art.review_json.evidence_note
-                                      ? ` · 凭据：${art.review_json.evidence_note}`
-                                      : ''}
+                                    {primaryReviewNote ? ` · 说明：${primaryReviewNote}` : ''}
                                   </div>
                                 )}
+                              </div>
+                            )}
+
+                            {canStaffProxyReview && (
+                              <div className="mt-3 rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 space-y-2">
+                                <div className="text-[11px] font-medium text-ui-fg-base">
+                                  员工代客户审阅（须填写沟通确认凭据或修改意见，最多 1000 字）
+                                </div>
+                                <Input
+                                  size="small"
+                                  maxLength={1000}
+                                  disabled={Boolean(reviewingArtifactId)}
+                                  placeholder="例：客户在 WhatsApp #8821 回复确认通过，可推进下一阶段"
+                                  value={artifactReviewNotes[art.id] ?? ''}
+                                  onChange={e =>
+                                    setArtifactReviewNotes(prev => ({
+                                      ...prev,
+                                      [art.id]: e.target.value,
+                                    }))
+                                  }
+                                />
+                                <div className="flex flex-wrap justify-end gap-2">
+                                  <Button
+                                    type="button"
+                                    size="small"
+                                    variant="secondary"
+                                    disabled={Boolean(reviewingArtifactId) && !isReviewingThis}
+                                    isLoading={isReviewingThis}
+                                    onClick={() =>
+                                      void handleReviewArtifact(art.id, 'revision_requested')
+                                    }
+                                  >
+                                    标记需修改
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="small"
+                                    variant="primary"
+                                    disabled={Boolean(reviewingArtifactId) && !isReviewingThis}
+                                    isLoading={isReviewingThis}
+                                    onClick={() => void handleReviewArtifact(art.id, 'approved')}
+                                  >
+                                    代客户确认通过
+                                  </Button>
+                                </div>
                               </div>
                             )}
 
@@ -1461,7 +1936,8 @@ export function OrderDetailDrawer({
                               上传人：{art.uploaded_by_staff_id} · {formatDateTime(art.created_at)}
                             </div>
                           </div>
-                        ))
+                          )
+                        })
                       )}
                     </div>
                   </Tabs.Content>
@@ -1611,7 +2087,11 @@ export function OrderDetailDrawer({
                           : ''}
                       </Alert>
                     ) : !isMutable ? (
-                      <Alert variant="info">当前订单已完结，无法取消。</Alert>
+                      <Alert variant="info">
+                        {order.status === 'shipped'
+                          ? '当前订单已发货，无法取消（如需售后退款请前往财务对账处理）。'
+                          : '当前订单已完结，无法取消。'}
+                      </Alert>
                     ) : (
                       <form onSubmit={validateAndOpenCancelPrompt} className="space-y-4">
                         {isReadyToShipStage &&
