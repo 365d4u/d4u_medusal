@@ -115,7 +115,9 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
   }
   const receipt = await rt.transaction(async tx => {
     const { order, intent } = await lockTarget(tx, reservation.custom_order_id ? 'order' : 'intent', reservation.custom_order_id ?? reservation.payment_intent_id)
-    const r = (await tx.query<Refund>('SELECT * FROM d4u_custom_refund WHERE id=$1 FOR UPDATE', [reservation.id])).rows[0]
+    const r = (await tx.query<Refund>(`SELECT r.*, t.payment_card_id FROM d4u_custom_refund r
+      LEFT JOIN d4u_custom_payment_tranche t ON t.id=r.tranche_id AND t.custom_order_id=r.custom_order_id
+      WHERE r.id=$1 FOR UPDATE OF r`, [reservation.id])).rows[0]
     if (r.status !== 'pending' || r.metadata_json.lease_token !== reservation.metadata_json.lease_token) return publicRefund(r)
     const complete = result.status === 'succeeded'
     const refund = await update<Refund>(tx, 'refund', r.id, { status: result.status, provider_refund_id: result.id,
@@ -125,7 +127,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
       if (amount > orderRefundableCents(order, 0)) conflict('Refund exceeds approved amount')
       await update(tx, 'order', order.id, { refunded_total_cents: order.refunded_total_cents + amount })
       await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.refund_recorded', 'refund:' + r.id, {
-        refund_id: r.id, tranche_id: r.tranche_id, amount_cents: amount, currency_code: order.currency_code })])
+        refund_id: r.id, tranche_id: r.tranche_id, amount_cents: amount, currency_code: order.currency_code })], r.payment_card_id ?? undefined)
     } else if (complete && intent) {
       const paidBack = Number((await tx.query("SELECT sum(amount_cents) AS n FROM d4u_custom_refund WHERE payment_intent_id=$1 AND status='succeeded'", [intent.id])).rows[0].n)
       if (paidBack === intent.amount_cents) await update(tx, 'payment_intent', intent.id, { status: 'cancelled', failure_code: 'CAPTURE_REFUNDED',

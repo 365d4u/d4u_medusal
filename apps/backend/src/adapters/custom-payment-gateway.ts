@@ -165,11 +165,15 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       const amount = formatCentsToMajorString(i.amount_cents)
       const storefront = resolveCustomStorefrontUrl(options.storefront)
       if (!storefront) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Custom storefront URL is unavailable')
-      const backUrl = new URL(sameOriginReturnPath(i.return_path), storefront).href
+      const returnUrl = new URL(sameOriginReturnPath(i.return_path), storefront)
       if (isPaypal(i.payment_provider)) {
+        returnUrl.searchParams.delete('cancelled')
+        const backUrl = returnUrl.href
+        const cancelUrl = new URL(backUrl)
+        cancelUrl.searchParams.set('cancelled', '1')
         const order = await client.request({ ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders', 'POST', {
           intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
-          payment_source: { paypal: { experience_context: { user_action: 'PAY_NOW', return_url: backUrl, cancel_url: backUrl } } },
+          payment_source: { paypal: { experience_context: { user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
         }, sha256(i.intent_no).slice(0,32))
         const id = externalId(order.id)
         const details = order.purchase_units?.[0]?.payee?.merchant_id ? order : await client.request(
@@ -184,7 +188,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       const backend = httpOrigin(options.backend ?? process.env.PUBLIC_BACKEND_URL)
       if (!backend) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Public backend URL is unavailable')
       const fields = oceanHostedSessionFields(oceanCredentials(c, i.payment_provider), { id: i.intent_no, amount, currency_code: i.currency_code,
-        email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl,
+        email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl: returnUrl.href,
         noticeUrl: backend + '/webhooks/oceanpayment' })
       const sandbox = c.ocean.environment !== 'production'
       const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'

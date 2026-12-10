@@ -2,8 +2,9 @@ import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaRespons
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
-import { adminIntegrationAccess } from '../lib/crm-integration-auth'
+import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
+
 const privateStoreHeaders: express.RequestHandler = (_req, res, next) => {
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Referrer-Policy','no-referrer')
@@ -19,6 +20,7 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 }
 
 export default defineMiddlewares({ routes: [
+  { matcher: '/', middlewares: [crmIntegrationAccess] },
   { matcher: '/wp-json/cus365d/v1/*', bodyParser: {sizeLimit:'256kb'}, middlewares: [express.urlencoded({extended:false,limit:'256kb'})] },
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
   { matcher: '/store/review-media', bodyParser: false, middlewares: [express.raw({type:'application/octet-stream',limit:'10mb'})] },

@@ -1,6 +1,10 @@
+import hashlib
+import io
 import os
 import re
 import runpy
+import subprocess
+import tarfile
 import tempfile
 import unittest
 from contextlib import nullcontext
@@ -48,9 +52,96 @@ class TestCustomDeployment(unittest.TestCase):
         self.assertIn('access_log off;', redirect.group())
         self.assertIn('error_log /dev/null crit;', redirect.group())
         self.assertIn('CRM_SCOPE_FORBIDDEN', configured)
-        original = legacy.replace(redirect.group(), '').split('limit_req_zone', 1)[1]
-        original = re.sub(r'^    if \(\$d4u_crm_outside_api\).*?\n', '', original, flags=re.M)
+        for prefix in ('/custom-payment-cards/', '/store/custom-orders/payment-cards/', '/custom-payment/'):
+            blocks = re.findall(r'^    location \^~ ' + re.escape(prefix) + r' \{\n.*?^    \}\n', legacy, re.M | re.S)
+            self.assertEqual(len(blocks), 2)
+            for block in blocks:
+                for directive in ('access_log off;', 'error_log /dev/null crit;', 'return 404;'):
+                    self.assertIn(directive, block)
+                legacy = legacy.replace(block, '', 1)
+        limited = re.search(r'^    location @d4u_rate_limited \{\n.*?^    \}\n', legacy, re.M | re.S).group()
+        for directive in ('add_header Retry-After 10 always;', 'add_header Cache-Control "no-store" always;',
+                          "return 429 '{\"code\":\"RATE_LIMITED\",\"message\":\"Too many requests\"}';"):
+            self.assertIn(directive, limited)
+        original = legacy.replace(redirect.group(), '').replace(limited, '').split('limit_req_zone', 1)[1]
+        original = re.sub(r'^    (?:if \(\$d4u_crm_outside_api\)|error_page (?:418|429)).*?\n', '', original, flags=re.M)
+        original = re.sub(r'^    location @d4u_crm_forbidden \{\n.*?^    \}\n', '', original, flags=re.M | re.S)
         self.assertEqual('limit_req_zone' + original, nginx['conf'])
+
+    def test_overlay_removes_every_retired_source_and_compiled_route(self):
+        routes = {
+            'admin': ['', '[id]', '[id]/cancel'],
+            'store': ['[token]', '[token]/pay', '[token]/payment-intents'],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = []
+            for base, ext in [('src', 'ts'), ('.medusa/server/src', 'js'), ('.medusa/server', 'js')]:
+                for scope, suffixes in routes.items():
+                    for suffix in suffixes:
+                        file = root/'apps/backend'/base/'api'/scope/'custom-orders/payment-cards'/suffix/('route.' + ext)
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.write_text('retired')
+                        old.append(file)
+            current = 'apps/backend/.medusa/server/src/api/admin/payment-cards/route.js'
+            with tarfile.open(root/'release.tar.gz', 'w:gz') as archive:
+                # Include an obsolete compiled artifact to exercise a stale local --build, too.
+                for name in [current, old[-1].relative_to(root).as_posix()]:
+                    entry = tarfile.TarInfo(name)
+                    entry.size = 3
+                    archive.addfile(entry, io.BytesIO(b'new'))
+            unpack = deploy['unpack_backend_release'](directory, 'release.tar.gz')
+            for _ in range(2):
+                subprocess.run(unpack, shell=True, check=True)
+                self.assertFalse(any(file.exists() for file in old))
+                self.assertEqual((root/current).read_text(), 'new')
+
+    def test_feishu_packages_middleware_dependencies_as_source_and_compiled_modules(self):
+        files = set(feishu['backend_release_files']())
+        root = Path('apps/backend')
+        sources = {p.relative_to(root) for p in files if p.suffix == '.ts'}
+        # Check the current entry point's runtime edges and several nested imports
+        # independently of the release builder's TypeScript graph traversal.
+        entry = Path('src/api/middlewares.ts')
+        imports = re.findall(r"from ['\"](\.[^'\"]+)['\"]", (SCRIPTS.parent/root/entry).read_text())
+        direct = {Path(os.path.normpath(entry.parent/module)).with_suffix('.ts') for module in imports}
+        self.assertTrue(direct <= sources)
+        for name in ['src/lib/crm-integration-auth.ts','src/lib/payment-return-limit.ts','src/lib/payment-url-redaction.ts',
+                     'src/workflows/customization/intents.ts','src/modules/customization/outbox.ts','src/shared/contracts/index.ts']:
+            self.assertIn(Path(name), sources)
+        for source in sources:
+            self.assertIn(root/'.medusa/server'/source.with_suffix('.js'), files)
+
+    def test_feishu_preflight_loads_candidate_and_rejects_missing_or_incompatible_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            live = root/'live'
+            (live/'apps/backend/node_modules').mkdir(parents=True)
+            baseline = live/'current-api'
+            baseline.write_bytes(b'current')
+            expected = hashlib.sha256(b'current').hexdigest() + '  current-api\n'
+            files = {'feishu-baseline.sha256': expected,
+                     'apps/backend/.medusa/server/instrumentation.js': 'exports.register = () => {}',
+                     'apps/backend/.medusa/server/src/scripts/initialize-staff-access.js': '',
+                     'apps/backend/.medusa/server/src/api/middlewares.js': "require('../lib/crm-integration-auth')"}
+            archive = root/'release.tar.gz'
+            def check(stage):
+                with tarfile.open(archive, 'w:gz') as tar:
+                    for path, contents in files.items():
+                        entry = tarfile.TarInfo(path)
+                        encoded = contents.encode()
+                        entry.size = len(encoded)
+                        tar.addfile(entry, io.BytesIO(encoded))
+                return subprocess.run(feishu['preflight_command'](str(root/stage), str(archive), str(live)),
+                                      shell=True, capture_output=True)
+            missing = check('incomplete')
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(b'MODULE_NOT_FOUND', missing.stderr)
+            files['apps/backend/.medusa/server/src/lib/crm-integration-auth.js'] = ''
+            self.assertEqual(check('complete').returncode, 0)
+            baseline.write_bytes(b'previous')
+            self.assertNotEqual(check('incompatible').returncode, 0)
+            self.assertFalse((live/'apps/backend/.medusa').exists())
 
     def test_remote_custom_settings_take_precedence_even_when_empty(self):
         merge = deploy['custom_environment']

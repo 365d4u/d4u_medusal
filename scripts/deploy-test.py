@@ -11,6 +11,12 @@ from storefront_release import add_storefront
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
+def unpack_backend_release(root, archive, exclude=()):
+    retired = [f'apps/backend/{base}/api/{scope}/custom-orders/payment-cards'
+               for base in ('src', '.medusa/server/src', '.medusa/server') for scope in ('admin', 'store')]
+    options = ''.join(' --exclude=' + shlex.quote(name) for name in exclude)
+    return f'cd {shlex.quote(root)} && tar{options} -xzf {shlex.quote(archive)} && rm -rf -- ' + ' '.join(retired)
+
 def connect():
     import paramiko
     c=paramiko.SSHClient();c.load_system_host_keys();c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -34,7 +40,7 @@ def upload(c,include_build=False):
         add_storefront(tar, ROOT)
         if '--history' in sys.argv and (ROOT/'.private/history').exists():tar.add(ROOT/'.private/history',arcname='shared/history')
     s=c.open_sftp();s.put(str(package),REMOTE+'/deploy.tar.gz');s.close()
-    run(c,f'cd {REMOTE} && tar -xzf deploy.tar.gz && chmod 700 shared/history')
+    run(c,unpack_backend_release(REMOTE, 'deploy.tar.gz') + ' && chmod 700 shared/history')
 
 def preserve_media_environment(local, remote, names, prefixes=()):
     def is_media(name):

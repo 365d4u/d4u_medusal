@@ -102,6 +102,32 @@ test('Single PayPal Intent pins revision, verifies payee and captured amount, al
   assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_order.refund_recorded'")).rows.length,1)
 })
 
+for (const scenario of ['order A and card B', 'workbench order and card B', 'order A without card']) {
+  test('Payment and refund CRM routing for ' + scenario, async t => {
+    const { rt, pg, draft, card, session, capture } = await setup(t)
+    const route = (id: string) => ({ crm_contact_id: 'contact-' + id, crm_conversation_id: id, crm_channel: 'chat-' + id })
+    const order = await draft(scenario.startsWith('workbench') ? {} : route('A'))
+    const cardRouting = scenario.startsWith('order A') ? { crm_conversation_id: 'B', crm_channel: 'chat-B' } : route('B')
+    const c = scenario.endsWith('card B') ? await card([{ custom_order_id: order.id, amount_cents: 300 }], cardRouting) : null
+    const actor = c ? holder : buyer
+    const intent = await session(c?.access_token ?? order.id, 'payment', {}, actor)
+    await capture(intent.id, actor, c?.access_token)
+    const tranche = (await pg.query<Row>('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [order.id])).rows[0]
+    const refund = await refundOrder(rt, { id: order.id, actor: finance, body: { idempotency_key: 'refund', reason: 'Adjustment',
+      tranche_id: tranche.id, amount_cents: 100 } })
+    assert.equal(refund.status, 'succeeded')
+    const events = (await pg.query<Row>(`SELECT delivery_channel, event_type, payload_json FROM d4u_custom_outbox_event
+      WHERE aggregate_id=$1 AND delivery_channel IN ('webhook','amqp') AND event_type IN ('custom_order.payment_recorded','custom_order.refund_recorded')
+      ORDER BY delivery_channel, event_type`, [order.id])).rows
+    assert.deepEqual(events.map(e => [e.delivery_channel, e.event_type]), ['amqp','webhook'].flatMap(channel =>
+      ['custom_order.payment_recorded','custom_order.refund_recorded'].map(type => [channel, type])))
+    for (const e of events) {
+      const routing = Object.fromEntries(Object.entries(e.payload_json.payload).filter(([field]) => field.startsWith('crm_')))
+      assert.deepEqual(routing, c ? cardRouting : route('A'))
+    }
+  })
+}
+
 test('PayPal card allocations use token ownership, survive session timeout, and a second real capture goes through exception refund', async t => {
   const { rt, pg, draft, card, session, capture, psp } = await setup(t)
   const a = await draft(), b = await draft()
@@ -596,9 +622,11 @@ test('Custom checkout uses its own origin and rejects unusable Ocean notice URLs
   const path = '/pay/return'
   const ocean = { payment_provider: 'ocean_card', billing_address: billing, return_path: path }
   delete process.env.PUBLIC_BACKEND_URL
-  const paypal = await session(order.id, 'paypal', { return_path: path })
+  const paypal = await session(order.id, 'paypal', { return_path: path + '?target=order&cancelled=1' })
   const context = psp.orders.get(paypal.session!.order_id)!.payment_source.paypal.experience_context
-  assert.deepEqual([context.return_url, context.cancel_url], [custom + path + '?ref=' + paypal.return_ref, custom + path + '?ref=' + paypal.return_ref])
+  const approved = custom + path + '?target=order&ref=' + paypal.return_ref
+  assert.equal(context.return_url, approved)
+  assert.equal(context.cancel_url, approved + '&cancelled=1')
   const invalidConfig = { httpStatus: 503, code: 'PAYMENT_CONFIG_UNAVAILABLE' }
   await assert.rejects(session(order.id, 'ocean', ocean), invalidConfig)
   for (const invalid of ['   ', 'relative/path', 'https://', 'ftp://api.example.test']) {

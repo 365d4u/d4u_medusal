@@ -4,6 +4,10 @@ import { once } from 'node:events'
 import { resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
+import sessionMiddleware from 'express-session'
+import { feishuIdentity } from '../src/lib/feishu-access'
+import { authenticate } from '@medusajs/framework/http'
+import { register } from '../instrumentation'
 import { sign } from 'jsonwebtoken'
 import { configManager } from '@medusajs/framework/config'
 import loadApi from '@medusajs/medusa/loaders/api'
@@ -44,11 +48,17 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     async remoteQuery() { return [{ id: 'test-cart', customer: { email: 'a@example.test' } }] },
     query: { async graph() { return { data: [{ token: 'pk_test', sales_channels_link: [] }] } } } }
   const scope = { resolve(key: string) { return services[key] } }
+  app.use(sessionMiddleware({ secret, resave: false, saveUninitialized: false }))
   app.use((req: any, _res, next) => {
     req.scope = scope
-    if (req.headers.cookie) req.session = { auth_context: { actor_type: 'customer', actor_id: 'cus_a' } }
+    if (req.headers.cookie === 'fixture=session') req.session.auth_context = { actor_type: 'customer', actor_id: 'cus_a' }
     next()
   })
+  app.post('/fixture/staff-login', authenticate('user', ['bearer']), (req: any, res) => {
+    req.session.auth_context = req.auth_context
+    res.sendStatus(200)
+  })
+  register()
   await loadApi({
     app,
     container: scope as any,
@@ -72,6 +82,17 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     return data
   }
   const admin = '/admin/custom-orders', store = '/store/custom-orders'
+  await t.test('Retired card API handlers return 404 with valid credentials', async () => {
+    for (const [method, path] of [['GET', admin + '/payment-cards'], ['GET', admin + '/payment-cards/old'],
+      ['POST', admin + '/payment-cards/old/cancel'], ['GET', store + '/payment-cards/old'],
+      ['POST', store + '/payment-cards/old/payment-intents'], ['POST', store + '/payment-cards/old/pay']]) {
+      const response = await fetch(base + path, { method, headers: { 'x-publishable-api-key': 'pk_test',
+        authorization: 'Bearer ' + sign(path.startsWith('/admin/') ? { actor_type: 'user', actor_id: 'admin' }
+          : { actor_type: 'customer', actor_id: 'cus_a' }, secret) } })
+      assert.equal(response.status, 404, method + ' ' + path)
+      await response.body?.cancel()
+    }
+  })
   const invalidFields = { code: 'INVALID_FIELDS', message: 'Unsupported Store fields' }
   for (const path of ['/store/orders', '/store/orders/test-order', '/store/customers/me']) {
     for (const fields of ['*d4u_custom_order', '*custom_orders', 'customer.custom_order.spec_json']) {
@@ -623,6 +644,33 @@ test('Medusa file router serves all custom order endpoints with live staff grant
 
   await t.test('CRM Inbox scope, atomic identity binding, channel privacy and stateless PSP returns', async () => {
     await verifyCheckoutRoutes(request, pg, psp, rt, base)
+  })
+
+  await t.test('CRM key restricts signed invoice-staff JWTs and authenticated admin sessions', async () => {
+    const key = { 'x-d4u-integration-key': 'mixed-credential-fixture' }
+    process.env.CRM_INTEGRATION_SECRET = key['x-d4u-integration-key']
+    const feishu = { tenant_key: 'test-tenant', open_id: 'test-staff', name: 'Invoice operator' }
+    Object.assign(process.env, { FEISHU_ENABLED: 'true', FEISHU_TENANT_KEY: feishu.tenant_key, FEISHU_INVOICE_ACCESS: 'app' })
+    const staff = { authorization: 'Bearer ' + sign({ actor_type: 'invoice_staff', actor_id: feishuIdentity(feishu),
+      auth_provider: 'feishu', user_metadata: { feishu } }, secret) }
+    const login = await fetch(base + '/fixture/staff-login', { method: 'POST',
+      headers: { authorization: 'Bearer ' + sign({ actor_type: 'user', actor_id: 'admin' }, secret) } })
+    assert.equal(login.status, 200)
+    const session = { cookie: login.headers.get('set-cookie')!.split(';')[0] }
+    const get = (path: string, status: number, headers: Record<string,string>) => request(path, status, undefined, undefined, 'GET', false, headers)
+    assert.equal((await get('/store/staff/session', 200, staff)).user.name, feishu.name)
+    assert.equal((await get('/admin/staff-access/me', 200, session)).grant.super_admin, true)
+    for (const headers of [{ ...staff, ...key }, { ...session, ...key }])
+      assert.equal((await get('/store/staff/invoices', 403, headers)).code, 'CRM_SCOPE_FORBIDDEN')
+    for (const path of ['/admin/invoices', '/admin/custom-orders/refunds']) {
+      assert.equal((await get(path, 403, { ...session, ...key })).code, 'CRM_SCOPE_FORBIDDEN')
+      assert.equal((await request(path, 403, 'admin', undefined, 'GET', false, key)).code, 'CRM_SCOPE_FORBIDDEN')
+    }
+    for (const path of ['/admin/orders', '/admin/invoices', '/store/staff/invoices']) {
+      const response = await fetch(base + path, { headers: key })
+      assert.equal(response.status, 403)
+      assert.equal((await response.json() as Row).code, 'CRM_SCOPE_FORBIDDEN')
+    }
   })
 
 })

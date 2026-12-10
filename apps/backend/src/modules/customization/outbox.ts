@@ -3,6 +3,7 @@ import type { CustomDomainEventSink } from '../../adapters/medusa-customization-
 import { customAmqpSender, amqpEvent } from '../../adapters/custom-outbox-amqp'
 import { customEmailSender, type ReceiptEmail } from '../../adapters/custom-outbox-email'
 import { validInvoiceEmail } from '../../lib/invoice-note'
+import { redactPaymentUrlSecrets } from '../../lib/payment-url-redaction'
 import type { CustomDeliveryChannel, CustomOutboxEvent, CustomPaymentEvent } from '../../shared/contracts'
 import { allPaymentRows } from './index-scopes'
 import { conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type Connection, type CustomizationRuntime } from './store'
@@ -14,8 +15,7 @@ export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'
 }
 
 function outboundBody(event: unknown) {
-  return JSON.stringify(event, (_key, value) => typeof value === 'string'
-    ? value.replace(/([?&]ref=)[^&#\s]+/gi, '$1[REDACTED]').replace(/(\/(?:store\/payment-cards|pay)\/)[^/?#\s]+/gi, '$1[REDACTED]') : value)
+  return JSON.stringify(event, (_key, value) => typeof value === 'string' ? redactPaymentUrlSecrets(value) : value)
 }
 
 type EventIdentity = Pick<CustomOutboxEvent, 'event_id' | 'idempotency_key' | 'event_type'>
@@ -33,7 +33,8 @@ async function routingMetadata(db: Connection, type: string, id: string, payment
   const columns = ['crm_contact_id', 'crm_channel', 'crm_conversation_id']
   // A card issued for a different DM must never inherit that order's conversation.
   const joined = columns.map(col =>
-    'CASE WHEN c.crm_contact_id IS NOT NULL THEN c.' + col + ' ELSE coalesce(o.' + col + ',c.' + col + ') END AS ' + col).join(',')
+    'CASE WHEN c.crm_contact_id IS NOT NULL OR c.crm_conversation_id IS NOT NULL THEN c.' + col +
+    ' ELSE coalesce(o.' + col + ',c.' + col + ') END AS ' + col).join(',')
   if (type === 'custom_order' && paymentCardId) {
     const { rows } = await db.query('SELECT ' + joined +
       ' FROM d4u_custom_order o LEFT JOIN d4u_custom_payment_card c ON c.id=$2 WHERE o.id=$1', [id, paymentCardId])

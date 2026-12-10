@@ -14,28 +14,31 @@ export function crmScope(method: string, path: string) {
   if (method === 'GET') return path === '/admin/custom-orders' || path === '/admin/payment-cards' ||
     /^\/admin\/custom-orders\/(?:CO|co)_[A-Za-z0-9_-]+$/.test(path)
   return method === 'POST' && (path === '/admin/custom-orders/drafts' || path === '/admin/payment-cards' ||
-    /^\/admin\/payment-cards\/[^/%]+\/cancel$/.test(path))
+    /^\/admin\/payment-cards\/[A-Za-z0-9_-]+\/cancel$/.test(path))
 }
 
-// Only these project routes opt out of Medusa's early admin auth. Restore the same
-// authenticate middleware for humans, then run current Feishu and staff grants.
+export function crmIntegrationAccess(req, res, next) {
+  const key = req.get('x-d4u-integration-key')
+  if (key === undefined || principals.has(req)) return next()
+  const path = req.originalUrl.split('?')[0]
+  if (!crmScope(req.method, path))
+    return res.status(403).json({ code: 'CRM_SCOPE_FORBIDDEN', message: 'Integration cannot perform this action' })
+  const secret = process.env.CRM_INTEGRATION_SECRET
+  if (!secret?.trim() || (process.env.CRM_INTEGRATION_ENABLED !== undefined && process.env.CRM_INTEGRATION_ENABLED !== 'true')
+      || !timingSafeEqual(digest(key), digest(secret)))
+    return res.status(401).json({ code: 'CRM_UNAUTHORIZED', message: 'Invalid integration credential' })
+  const agent = req.get('x-d4u-crm-agent-id')
+  if (agent !== undefined && (agent.length > 200 || !agent.trim()))
+    return res.status(400).json({ code: 'INVALID_CRM_FIELD', message: 'Invalid CRM agent identifier' })
+  principals.set(req, { type: 'staff', id: 'crm_integration', role: 'staff', is_superadmin: false, crm: { agent_id: agent?.trim() } })
+  return next()
+}
+
+// Restore human authentication for the project routes that opt out of Medusa admin auth.
 const humanAuth = authenticate('user', ['bearer', 'session', 'api-key'])
 export async function adminIntegrationAccess(req, res, next) {
-  const path = req.originalUrl.split('?')[0].replace(/\/+$/, '')
-  const key = req.get('x-d4u-integration-key')
-  if (key !== undefined) {
-    const secret = process.env.CRM_INTEGRATION_SECRET
-    if (!secret?.trim() || (process.env.CRM_INTEGRATION_ENABLED !== undefined && process.env.CRM_INTEGRATION_ENABLED !== 'true')
-        || !timingSafeEqual(digest(key), digest(secret)))
-      return res.status(401).json({ code: 'CRM_UNAUTHORIZED', message: 'Invalid integration credential' })
-    if (!crmScope(req.method, path))
-      return res.status(403).json({ code: 'CRM_SCOPE_FORBIDDEN', message: 'Integration cannot perform this action' })
-    const agent = req.get('x-d4u-crm-agent-id')
-    if (agent !== undefined && (agent.length > 200 || !agent.trim()))
-      return res.status(400).json({ code: 'INVALID_CRM_FIELD', message: 'Invalid CRM agent identifier' })
-    principals.set(req, { type: 'staff', id: 'crm_integration', role: 'staff', is_superadmin: false, crm: { agent_id: agent?.trim() } })
-    return next()
-  }
+  if (crmPrincipal(req)) return next()
+  const path = req.originalUrl.split('?')[0]
   const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|staff-access)(?:\/|$)/i.test(path)
   const grants = () => requireFeishuAccess(req, res, () =>
     requireStaffAccess(req, res, () => recordStaffInvoiceAction(req, res, next).catch(next)).catch(next)).catch(next)

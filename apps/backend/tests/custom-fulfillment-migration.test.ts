@@ -8,7 +8,7 @@ import { Migration20261210153000 } from '../src/modules/customization/migrations
 import { customizationCatalog, verifyCheckoutCatalog } from './checkout-catalog'
 import { PGlite } from '@electric-sql/pglite'
 import { Client } from 'pg'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import type { Connection } from '../src/modules/customization/store'
 
@@ -61,11 +61,30 @@ async function verifyMigrations(db: Connection) {
   await assert.rejects(db.query("INSERT INTO d4u_crm_contact_link(id,crm_contact_id,customer_id) VALUES ('another','crm','other')"), { code: '23505' })
   await db.query("UPDATE d4u_crm_contact_link SET deleted_at=now() WHERE id='link'")
   await db.query("INSERT INTO d4u_crm_contact_link(id,crm_contact_id,customer_id) VALUES ('replacement','crm','other')")
+  await db.query("UPDATE d4u_crm_contact_link SET crm_channel='chat',last_conversation_id='B' WHERE id='replacement'")
+  await db.query(`UPDATE d4u_custom_order SET crm_contact_id='order-contact',crm_channel='chat',
+    crm_conversation_id='A',source='crm_inbox',crm_agent_id='order-agent'`)
+  await db.query(`INSERT INTO d4u_custom_payment_card (id,card_no,access_token,customer_id,customer_email,currency_code,
+    total_amount_cents,ocean_over_limit,items_json,created_by_staff_id,raw_total_amount_cents,
+    crm_contact_id,crm_channel,crm_conversation_id,source,crm_agent_id)
+    VALUES ('card','CARD','fixture','customer','c@example.test','usd',100,false,'[]','s','{}','crm','chat','B','crm_inbox','card-agent')`)
+  const hash = createHash('sha256').update('issued-before-rollback').digest('hex')
+  await db.query(`INSERT INTO d4u_custom_payment_intent (id,intent_no,target_type,payment_card_id,customer_id,customer_email,
+    currency_code,amount_cents,payment_provider,payment_mode,payment_method,selected_order_ids_json,amount_overrides_json,
+    order_versions_json,return_path,request_fingerprint,idempotency_key,payment_config_version,expires_at,raw_amount_cents,return_token_hash)
+    VALUES ('intent','PI','payment_card','card','customer','c@example.test','usd',100,'paypal_ppcp','online','paypal',
+    '[]','{}','{}','/pay/return','fp','key',1,now(),'{}',$1)`, [hash])
+  const checkoutData = async () => Promise.all(['d4u_crm_contact_link','d4u_custom_order','d4u_custom_payment_card','d4u_custom_payment_intent']
+    .map(async table => (await db.query('SELECT * FROM ' + table + ' ORDER BY id')).rows))
+  const issued = await checkoutData()
   await apply(Migration20261210153000, 'down')
   assert.deepEqual(await customizationCatalog(db), v5)
   assert.deepEqual((await db.query('SELECT * FROM d4u_custom_order')).rows, shipped)
   await apply(Migration20261210153000, 'up')
   assert.deepEqual(await customizationCatalog(db), upgraded)
+  assert.deepEqual(await checkoutData(), issued)
+  assert.deepEqual((await db.query('SELECT id FROM d4u_custom_payment_intent WHERE return_token_hash=$1', [hash])).rows, [{ id: 'intent' }])
+  assert.equal((await db.query("SELECT to_regclass('d4u_checkout_v6_rollback') AS archive")).rows[0].archive, null)
   await verifyCheckoutCatalog(db)
 }
 

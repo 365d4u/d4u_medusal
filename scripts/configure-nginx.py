@@ -1,5 +1,5 @@
-"""Install the testmedusa virtual host. D4U_TEST_WEB_PORT defaults to 3001."""
-import importlib,sys
+"""Install the testmedusa virtual host with ngx_http_perl_module (Debian: libnginx-mod-http-perl)."""
+import importlib,shlex,sys
 sys.path.insert(0,str(__import__('pathlib').Path(__file__).parent))
 deploy=importlib.import_module('deploy-test')
 # Other scripts import this base template for production domains.
@@ -177,27 +177,64 @@ def render_test_config(port=None):
         return 301 https://$host$request_uri;
     }
 '''
-    # Medusa authenticates native admin endpoints before project middleware.
-    # Keep the CRM key in the three project namespaces with explicit scope handling.
-    namespace_guard = """map $http_x_d4u_integration_key $d4u_crm_key_present {
-    "" 0;
+    retired = ''.join(f'''    location ^~ {prefix} {{
+        access_log off;
+        error_log /dev/null crit;
+        return 404;
+    }}
+''' for prefix in ('/custom-payment-cards/', '/store/custom-orders/payment-cards/', '/custom-payment/'))
+    # Match the original path (including case) and method before any rewrite or proxy.
+    # $http_* expands absent and explicitly empty headers to the same string.
+    namespace_guard = """perl_set $d4u_crm_key_present 'sub { defined $_[0]->header_in("X-D4U-Integration-Key") ? 1 : 0 }';
+map "$d4u_crm_key_present:$request_method:$request_uri" $d4u_crm_outside_api {
     default 1;
-}
-map "$d4u_crm_key_present:$uri" $d4u_crm_outside_api {
-    default 0;
-    ~*^1:/admin/(custom-orders|payment-cards|staff-access)(/|$) 0;
-    ~*^1:/admin(/|$) 1;
+    ~^0: 0;
+    ~^1:GET:/admin/custom-orders(?:[?].*)?$ 0;
+    ~^1:GET:/admin/custom-orders/(?:CO|co)_[A-Za-z0-9_-]+(?:[?].*)?$ 0;
+    ~^1:POST:/admin/custom-orders/drafts(?:[?].*)?$ 0;
+    ~^1:GET:/admin/payment-cards(?:[?].*)?$ 0;
+    ~^1:POST:/admin/payment-cards(?:[?].*)?$ 0;
+    ~^1:POST:/admin/payment-cards/[A-Za-z0-9_-]+/cancel(?:[?].*)?$ 0;
 }
 """
-    tls_guard = """    if ($d4u_crm_outside_api) { return 403 '{"code":"CRM_SCOPE_FORBIDDEN"}'; }
+    # Server-level returns run before private location log settings. Finish
+    # refusals in a quiet named location even when the rejected URI has a token.
+    guard = """    error_page 418 = @d4u_crm_forbidden;
+    if ($d4u_crm_outside_api) { return 418; }
+    location @d4u_crm_forbidden {
+        access_log off;
+        error_log /dev/null crit;
+        default_type application/json;
+        return 403 '{"code":"CRM_SCOPE_FORBIDDEN"}';
+    }
 """
-    guarded = namespace_guard + conf.replace('    ssl_certificate ', tls_guard + '    ssl_certificate ', 1)
-    return guarded.replace(redirect, private_redirect + redirect, 1).replace(anchor, ''.join(blocks) + anchor, 1)
+    limited = '''    error_page 429 = @d4u_rate_limited;
+    location @d4u_rate_limited {
+        access_log off;
+        error_log /dev/null crit;
+        default_type application/json;
+        add_header Retry-After 10 always;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        return 429 '{"code":"RATE_LIMITED","message":"Too many requests"}';
+    }
+'''
+    name = '    server_name testmedusa.365d4u.com;\n'
+    guarded = namespace_guard + conf.replace(name, name + guard + retired)
+    return guarded.replace(redirect, private_redirect + redirect, 1).replace(anchor, limited + ''.join(blocks) + anchor, 1)
+
+def validate_test_config(c, config):
+    # Check the candidate with the host's installed modules, certificates and
+    # upstream configuration before replacing the live vhost or application.
+    probe = 'include /etc/nginx/modules-enabled/*.conf;\nevents {}\nhttp {\n' + config + '\n}'
+    deploy.run(c, "p=$(mktemp) && trap 'rm -f \"$p\"' EXIT && printf %s " +
+               shlex.quote(probe) + ' > "$p" && nginx -t -c "$p"')
 
 if __name__=='__main__':
     test_config=render_test_config()
     c=deploy.connect()
     try:
+        validate_test_config(c, test_config)
         s=c.open_sftp()
         with s.file('/etc/nginx/sites-available/testmedusa.365d4u.com.conf','w') as f:f.write(test_config)
         s.close()
