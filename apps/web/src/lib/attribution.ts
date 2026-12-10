@@ -1,0 +1,239 @@
+/**
+ * Controlled marketing attribution (`d4u_attribution_v1`) and cart metadata safety guards.
+ * Strictly mirrors `parseAttributionV1` in `packages/contracts/src/storefront.ts` byte-for-byte.
+ */
+
+export const ATTRIBUTION_TOUCH_KEYS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+  'fbclid',
+  'gclid',
+  'ttclid',
+  'landing_path',
+  'captured_at',
+] as const
+
+export const MARKETING_PARAM_KEYS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+  'fbclid',
+  'gclid',
+  'ttclid',
+] as const
+
+export type AttributionTouchKey = (typeof ATTRIBUTION_TOUCH_KEYS)[number]
+export type MarketingParamKey = (typeof MARKETING_PARAM_KEYS)[number]
+
+export type AttributionTouch = Partial<Record<AttributionTouchKey, string>>
+
+export interface AttributionV1 {
+  first_touch?: AttributionTouch
+  last_touch?: AttributionTouch
+}
+
+export class AttributionInputError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AttributionInputError'
+  }
+}
+
+/**
+ * Reserved internal cart/order metadata keys blocked from client injection.
+ * Mirrors backend `protectCartMetadata` in `apps/backend/src/lib/storefront-cart-access.ts`.
+ */
+export const RESERVED_CART_METADATA_KEY_PATTERN =
+  /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order)$|^(?:d4u_custom_|invoice_)/i
+
+export function isReservedCartMetadataKey(key: string): boolean {
+  return RESERVED_CART_METADATA_KEY_PATTERN.test(key)
+}
+
+export function assertSafeCartMetadata(
+  metadata: Record<string, unknown>
+): Record<string, unknown> {
+  if (
+    !metadata ||
+    typeof metadata !== 'object' ||
+    Array.isArray(metadata) ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(metadata))
+  ) {
+    throw new AttributionInputError('Invalid metadata')
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(metadata)) {
+    if (isReservedCartMetadataKey(key)) {
+      throw new AttributionInputError(`Reserved metadata key: ${key}`)
+    }
+    if (key !== 'd4u_attribution_v1') {
+      throw new AttributionInputError(`Unsupported metadata key: ${key}`)
+    }
+    out.d4u_attribution_v1 = parseAttributionV1(metadata.d4u_attribution_v1)
+  }
+  return out
+}
+
+function assertPlainRecord(
+  value: unknown,
+  allowedKeys: readonly string[]
+): Record<string, unknown> {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+    Object.keys(value).some((k) => !allowedKeys.includes(k))
+  ) {
+    throw new AttributionInputError('Invalid fields')
+  }
+  return value as Record<string, unknown>
+}
+
+/**
+ * Validates and sanitizes `d4u_attribution_v1` strictly matching
+ * `packages/contracts/src/storefront.ts#parseAttributionV1`.
+ */
+export function parseAttributionV1(value: unknown): AttributionV1 {
+  const r = assertPlainRecord(value, ['first_touch', 'last_touch'])
+  const result: AttributionV1 = {}
+  for (const k of ['first_touch', 'last_touch'] as const) {
+    if (r[k] === undefined) continue
+    const input = assertPlainRecord(r[k], ATTRIBUTION_TOUCH_KEYS)
+    const touch: AttributionTouch = {}
+    for (const field of ATTRIBUTION_TOUCH_KEYS) {
+      if (input[field] === undefined) continue
+      const raw = input[field]
+      if (
+        typeof raw !== 'string' ||
+        raw.length > (field === 'landing_path' ? 1024 : 256)
+      ) {
+        throw new AttributionInputError(`Invalid ${field}`)
+      }
+      const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()
+      if (
+        field === 'landing_path' &&
+        (!/^\/(?!\/)/.test(clean) || /[?#\\]/.test(clean))
+      ) {
+        throw new AttributionInputError(`Invalid ${field}`)
+      }
+      if (
+        field === 'captured_at' &&
+        (!/^\d{4}-\d\d-\d\dT/.test(clean) || !Number.isFinite(Date.parse(clean)))
+      ) {
+        throw new AttributionInputError(`Invalid ${field}`)
+      }
+      touch[field] = clean
+    }
+    result[k] = touch
+  }
+  return result
+}
+
+const ATTRIBUTION_STORAGE_KEY = 'd4u_attribution_v1'
+
+export function sanitizeLandingPath(pathname: string): string | null {
+  if (typeof pathname !== 'string') return null
+  const withoutQueryOrHash = pathname.split(/[?#]/, 1)[0] ?? ''
+  const clean = withoutQueryOrHash.replace(/[\x00-\x1f\x7f-\x9f\\]/g, '').trim()
+  if (!clean || !/^\/(?!\/)/.test(clean)) return null
+  return clean.slice(0, 1024)
+}
+
+/**
+ * Pure helper that updates an existing `AttributionV1` snapshot on navigation.
+ * - `first_touch` is preserved once set.
+ * - `last_touch` is updated ONLY when at least one non-empty allowlisted marketing param is present.
+ * - Direct visits (no marketing params) never wipe prior touches.
+ */
+export function mergeArrivalAttribution(
+  existing: AttributionV1 | null | undefined,
+  pathname: string,
+  searchParams: URLSearchParams,
+  nowIso: string = new Date().toISOString()
+): AttributionV1 | null {
+  const safePath = sanitizeLandingPath(pathname)
+  const marketingValues: Partial<Record<MarketingParamKey, string>> = {}
+  let hasMarketingParam = false
+
+  for (const key of MARKETING_PARAM_KEYS) {
+    const raw = searchParams.get(key)
+    if (typeof raw !== 'string') continue
+    const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 256)
+    if (clean) {
+      marketingValues[key] = clean
+      hasMarketingParam = true
+    }
+  }
+
+  let base: AttributionV1 = {}
+  if (existing) {
+    try {
+      base = parseAttributionV1(existing)
+    } catch {
+      base = {}
+    }
+  }
+
+  if (!hasMarketingParam) {
+    if (base.first_touch) {
+      return base
+    }
+    if (!safePath) return null
+    const initialTouch: AttributionTouch = {
+      landing_path: safePath,
+      captured_at: nowIso,
+    }
+    return {
+      first_touch: initialTouch,
+    }
+  }
+
+  const touch: AttributionTouch = {
+    ...marketingValues,
+    ...(safePath ? { landing_path: safePath } : {}),
+    captured_at: nowIso,
+  }
+
+  return {
+    first_touch: base.first_touch ?? touch,
+    last_touch: touch,
+  }
+}
+
+export function readBrowserAttribution(): AttributionV1 | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(ATTRIBUTION_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    const validated = parseAttributionV1(parsed)
+    return validated.first_touch || validated.last_touch ? validated : null
+  } catch {
+    return null
+  }
+}
+
+export function captureBrowserAttribution(
+  pathname: string,
+  search: string
+): AttributionV1 | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const current = readBrowserAttribution()
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+    const merged = mergeArrivalAttribution(current, pathname, params)
+    if (!merged) return null
+    window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(merged))
+    return merged
+  } catch {
+    return null
+  }
+}

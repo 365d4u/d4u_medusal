@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
-  Check,
   Heart,
+  Loader2,
   Mail,
   MessageCircle,
   Minus,
@@ -17,6 +17,7 @@ import {
   Truck,
   ZoomIn,
 } from 'lucide-react'
+import { useCart } from '@/components/cart/CartProvider'
 import { Drawer } from '@/components/ui/Drawer'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
@@ -37,14 +38,6 @@ export interface ProductDetailClientProps {
   product: ProductDetailView
 }
 
-interface CartIntentSummary {
-  variantId: string
-  variantTitle: string
-  sku: string | null
-  quantity: number
-  unitPriceFormatted: string
-}
-
 function findMatchingVariant(
   variants: ProductVariantView[],
   selection: Record<string, string>
@@ -61,6 +54,7 @@ function findMatchingVariant(
 export function ProductDetailClient({ product }: ProductDetailClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const { addItem } = useCart()
 
   // Gallery state
   const [activeMediaIndex, setActiveMediaIndex] = useState(0)
@@ -72,9 +66,10 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
     () => product.defaultSelection
   )
   const [quantity, setQuantity] = useState(1)
-  const [cartIntent, setCartIntent] = useState<CartIntentSummary | null>(null)
+  const [addingToBag, setAddingToBag] = useState(false)
+  const [bagError, setBagError] = useState<string | null>(null)
 
-  // Wishlist state (strictly NO /account/api/auth/session probe on public PDP mount)
+  // Wishlist state (strictly no customer auth session probe on public PDP mount)
   const [savedInWishlist, setSavedInWishlist] = useState(false)
   const [wishlistBusy, setWishlistBusy] = useState(false)
   const [wishlistMessage, setWishlistMessage] = useState<string | null>(null)
@@ -145,7 +140,7 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
         setSelection(candidateSelection)
       }
     }
-    setCartIntent(null)
+    setBagError(null)
   }
 
   const isOptionValueAvailable = (optionId: string, value: string): boolean => {
@@ -179,18 +174,25 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
     }
   }
 
-  const handleAddToBag = () => {
-    if (product.isCustomQuote || !selectedVariant || !selectedVariant.inStock) return
-    setCartIntent({
-      variantId: selectedVariant.id,
-      variantTitle: selectedVariant.title,
-      sku: selectedVariant.sku,
-      quantity,
-      unitPriceFormatted: formatMajorDecimalCurrency(
-        selectedVariant.price,
-        selectedVariant.currencyCode
-      ),
-    })
+  const handleAddToBag = async () => {
+    if (
+      addingToBag ||
+      product.isCustomQuote ||
+      !selectedVariant ||
+      !selectedVariant.inStock
+    ) {
+      return
+    }
+    setAddingToBag(true)
+    setBagError(null)
+    try {
+      const res = await addItem(selectedVariant.id, quantity)
+      if (!res.ok) {
+        setBagError(res.error)
+      }
+    } finally {
+      setAddingToBag(false)
+    }
   }
 
   const activeMedia: ProductMediaItem | null = overrideVariantImage
@@ -571,51 +573,32 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
               <button
                 type="button"
                 data-testid="pdp-add-to-bag"
-                disabled={!selectedVariant || !selectedVariant.inStock}
-                onClick={handleAddToBag}
+                disabled={addingToBag || !selectedVariant || !selectedVariant.inStock}
+                onClick={() => void handleAddToBag()}
                 className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-[#111111] px-6 py-3.5 text-[15px] font-semibold text-white hover:bg-[#2a2a2a] disabled:bg-[#a3a3a3] disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
-                <ShoppingBag className="h-4 w-4" strokeWidth={1.8} />
+                {addingToBag ? (
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                ) : (
+                  <ShoppingBag className="h-4 w-4" strokeWidth={1.8} />
+                )}
                 <span>
-                  {selectedVariant?.inStock ? 'Add to Bag' : 'Out of Stock'}
+                  {addingToBag
+                    ? 'Adding to Bag…'
+                    : selectedVariant?.inStock
+                      ? 'Add to Bag'
+                      : 'Out of Stock'}
                 </span>
               </button>
             </div>
 
-            {/* Honest CartIntentBridge Status (Ready for Step 2C Cart/Checkout BFF) */}
-            {cartIntent ? (
+            {bagError ? (
               <div
-                role="status"
-                data-testid="cart-intent-notice"
-                className="rounded-[12px] border border-[#111111]/15 bg-[#f8f9fa] p-4 space-y-2 text-[13px]"
+                role="alert"
+                data-testid="pdp-bag-error"
+                className="rounded-[12px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[13px] text-[#991b1b]"
               >
-                <div className="flex items-center gap-2 font-semibold text-[#111111]">
-                  <Check className="h-4 w-4 text-[#15803d]" strokeWidth={2.2} />
-                  <span>Selection Confirmed ({cartIntent.quantity}× {cartIntent.unitPriceFormatted})</span>
-                </div>
-                <p className="m-0 text-[#555555] leading-[1.55]">
-                  Online bag checkout is finishing rollout shortly. No order or charge has
-                  been created yet. You can save this piece to your wishlist or message our
-                  concierge with SKU{' '}
-                  <span className="font-mono font-medium text-[#111111]">
-                    {cartIntent.sku ?? cartIntent.variantId}
-                  </span>{' '}
-                  to complete your order immediately.
-                </p>
-                <div className="flex flex-wrap gap-3 pt-1">
-                  <Link
-                    href="/contact"
-                    className="font-semibold text-[#111111] underline underline-offset-2"
-                  >
-                    Order via Concierge →
-                  </Link>
-                  <Link
-                    href="/pay"
-                    className="font-medium text-[#555555] hover:text-[#111111] underline underline-offset-2"
-                  >
-                    Have a Payment Card?
-                  </Link>
-                </div>
+                {bagError}
               </div>
             ) : null}
           </div>

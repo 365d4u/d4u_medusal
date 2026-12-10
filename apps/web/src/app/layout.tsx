@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { CartProvider } from '@/components/cart/CartProvider'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
 import {
@@ -33,13 +34,15 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen flex flex-col bg-white text-[#111111] antialiased">
-        <SiteHeader
-          announcement={announcements[0]}
-          announcements={announcements}
-          navItems={navItems}
-        />
-        <div className="flex-1 flex flex-col">{children}</div>
-        <SiteFooter />
+        <CartProvider>
+          <SiteHeader
+            announcement={announcements[0]}
+            announcements={announcements}
+            navItems={navItems}
+          />
+          <div className="flex-1 flex flex-col">{children}</div>
+          <SiteFooter />
+        </CartProvider>
       </body>
     </html>
   )

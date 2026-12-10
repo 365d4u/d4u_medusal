@@ -3,9 +3,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Search, ShoppingBag, X } from 'lucide-react'
+import { Search, X } from 'lucide-react'
+import { useCart } from '@/components/cart/CartProvider'
 import { Drawer } from '@/components/ui/Drawer'
-import { ButtonLink } from '@/components/ui/Button'
 import {
   DEFAULT_NAV_MENU,
   DEFAULT_TOP_ANNOUNCEMENT,
@@ -42,10 +42,10 @@ export function SiteHeader({
   navItems,
 }: SiteHeaderProps) {
   const router = useRouter()
+  const { itemCount, openDrawer } = useCart()
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [bagOpen, setBagOpen] = useState(false)
   const [contactOpen, setContactOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [adIndex, setAdIndex] = useState(0)
@@ -335,13 +335,18 @@ export function SiteHeader({
                 </svg>
               </Link>
 
-              {/* Shopping Cart Icon (Opens Radix Bag Drawer ready for Step 2C) */}
+              {/* Shopping Cart Icon (Opens Global Live CartDrawer) */}
               <button
                 type="button"
-                onClick={() => setBagOpen(true)}
-                aria-label="Shopping cart"
+                onClick={openDrawer}
+                data-testid="header-cart-button"
+                aria-label={
+                  itemCount > 0
+                    ? `Shopping cart (${itemCount} item${itemCount === 1 ? '' : 's'})`
+                    : 'Shopping cart'
+                }
                 title="Shopping cart"
-                className="inline-flex items-center justify-center p-[6px] md:p-[8px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
+                className="relative inline-flex items-center justify-center p-[6px] md:p-[8px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
               >
                 <svg
                   aria-hidden="true"
@@ -364,6 +369,14 @@ export function SiteHeader({
                     d="M5.667 6.667a1 1 0 0 1 1-1h2.666a1 1 0 0 1 .984.82l.727 4a1 1 0 1 1-1.967.359l-.578-3.18H6.667a1 1 0 0 1-1-1"
                   />
                 </svg>
+                {itemCount > 0 ? (
+                  <span
+                    data-testid="header-cart-badge"
+                    className="absolute top-0 right-0 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#111111] px-1 text-[10px] font-semibold leading-none text-white tabular-nums"
+                  >
+                    {itemCount > 99 ? '99+' : itemCount}
+                  </span>
+                ) : null}
               </button>
             </div>
           </div>
@@ -575,60 +588,6 @@ export function SiteHeader({
                 {term}
               </button>
             ))}
-          </div>
-        </div>
-      </Drawer>
-
-      {/* Slide-out Shopping Bag Drawer (Radix Dialog, ready for Step 2C Cart) */}
-      <Drawer
-        open={bagOpen}
-        onOpenChange={setBagOpen}
-        side="right"
-        title="Your shopping bag"
-        description="Shipping calculated at checkout."
-      >
-        <div className="flex flex-1 flex-col justify-between p-6">
-          <div className="flex flex-1 flex-col items-center justify-center text-center py-10 space-y-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#f5f5f5] text-[#111]">
-              <ShoppingBag className="h-6 w-6" strokeWidth={1.6} />
-            </div>
-            <div className="space-y-1.5 max-w-xs">
-              <p className="text-base font-semibold text-[#111]">
-                Your bag is empty.
-              </p>
-              <p className="text-xs text-[#666] leading-relaxed">
-                Explore custom fine jewelry, signature designs, or open your payment card link.
-              </p>
-            </div>
-            <div className="flex flex-col w-full max-w-[260px] gap-2.5 pt-2">
-              <ButtonLink
-                href="/shop"
-                variant="primary"
-                size="md"
-                fullWidth
-                onClick={() => setBagOpen(false)}
-              >
-                Continue shopping
-              </ButtonLink>
-              <ButtonLink
-                href="/pay"
-                variant="secondary"
-                size="md"
-                fullWidth
-                onClick={() => setBagOpen(false)}
-              >
-                Open Payment Card
-              </ButtonLink>
-            </div>
-          </div>
-
-          <div className="border-t border-[#e8e8e8] pt-4 text-[12px] text-[#666]">
-            <p className="font-medium text-[#111]">
-              24/7 Support · 1.5 Years Free Warranty
-            </p>
-            <p className="mt-0.5">
-              Questions? Email support@custom365d.com
-            </p>
           </div>
         </div>
       </Drawer>
