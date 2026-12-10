@@ -9,16 +9,15 @@ import {
   buildClearAuthSetCookieHeaders,
   computeRefreshMaxAgeFromAuthoritative,
   DEVICE_ID_COOKIE_NAME,
-  evictRefreshCacheByToken,
   generateDeviceId,
   getBffRefreshInFlightCountForTests,
-  getBffRefreshRecentCountForTests,
   handleAccountLogout,
   handleAccountSession,
   handleOrderPaymentIntentCapture,
   handlePasswordUpdate,
   handlePublicAuthIssue,
   isExactJsonContentType,
+  isLocalDirectHttpRequest,
   isSecureCookieRequest,
   isSessionAuth401,
   MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
@@ -28,7 +27,6 @@ import {
   proxyAuthenticatedMedusa,
   readAllowedJsonBody,
   readAuthCookies,
-  RECENT_REFRESH_TTL_MS,
   REFRESH_COOKIE_NAME,
   refreshWithSingleFlight,
   resetBffRefreshStateForTests,
@@ -348,7 +346,7 @@ describe('Phase 4B BFF Strict Origin Whitelist, Exact JSON MIME, and Streaming 3
       null
     )
 
-    // 4. Local loopback smoke override ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 permits local HTTP
+    // 4. Local loopback smoke override ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 permits ONLY genuine loopback HTTP requests
     const smokeReq = new Request('http://127.0.0.1:3001/account/api/profile', {
       method: 'PATCH',
       headers: {
@@ -357,10 +355,126 @@ describe('Phase 4B BFF Strict Origin Whitelist, Exact JSON MIME, and Streaming 3
         'Content-Type': 'application/json',
       },
     })
+    assert.equal(isLocalDirectHttpRequest(smokeReq), true)
     assert.equal(
       validateMutationRequest(smokeReq, {
         env: { NODE_ENV: 'production', ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1' },
       }),
+      null
+    )
+
+    // 5. P2-b: Even with ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 in production, non-loopback or x-forwarded-proto: https
+    //    requests MUST remain in strict production HTTPS Origin mode (fail-closed 403 if no https: origin configured).
+    const prodOverrideNoOriginEnv = {
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+    }
+    const prodOverrideHttpOriginEnv = {
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+      APP_ORIGIN: 'http://www.365d4u.com',
+    }
+    const prodOverrideHttpsOriginEnv = {
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+      APP_ORIGIN: 'https://www.365d4u.com',
+    }
+
+    // 5a. Public HTTPS request without configured https: APP_ORIGIN -> 403 FORBIDDEN_ORIGIN
+    const publicHttpsReq = new Request('https://www.365d4u.com/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: 'www.365d4u.com',
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(isLocalDirectHttpRequest(publicHttpsReq), false)
+    assert.equal(
+      validateMutationRequest(publicHttpsReq, { env: prodOverrideNoOriginEnv })?.status,
+      403
+    )
+
+    // 5b. Public HTTP request with http: APP_ORIGIN -> 403 FORBIDDEN_ORIGIN (strict mode ignores http: APP_ORIGIN)
+    const publicHttpReq = new Request('http://www.365d4u.com/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: 'www.365d4u.com',
+        Origin: 'http://www.365d4u.com',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(isLocalDirectHttpRequest(publicHttpReq), false)
+    assert.equal(
+      validateMutationRequest(publicHttpReq, { env: prodOverrideHttpOriginEnv })?.status,
+      403
+    )
+
+    // 5c. Loopback URL carrying x-forwarded-proto: https (behind reverse proxy) -> strict mode (403 without https: APP_ORIGIN)
+    const proxiedHttpsReq = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: '127.0.0.1:3001',
+        'x-forwarded-proto': 'https',
+        Origin: 'https://127.0.0.1:3001',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(isLocalDirectHttpRequest(proxiedHttpsReq), false)
+    assert.equal(
+      validateMutationRequest(proxiedHttpsReq, { env: prodOverrideNoOriginEnv })?.status,
+      403
+    )
+
+    // 5d. Loopback URL with non-loopback Host or X-Forwarded-Host -> strict mode (403 without https: APP_ORIGIN)
+    const proxiedPublicHostReq = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: 'www.365d4u.com',
+        Origin: 'http://www.365d4u.com',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(isLocalDirectHttpRequest(proxiedPublicHostReq), false)
+    assert.equal(
+      validateMutationRequest(proxiedPublicHostReq, { env: prodOverrideHttpOriginEnv })?.status,
+      403
+    )
+
+    const proxiedXfhReq = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: '127.0.0.1:3001',
+        'x-forwarded-host': 'www.365d4u.com',
+        Origin: 'http://127.0.0.1:3001',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(isLocalDirectHttpRequest(proxiedXfhReq), false)
+    assert.equal(
+      validateMutationRequest(proxiedXfhReq, { env: prodOverrideNoOriginEnv })?.status,
+      403
+    )
+
+    // 5e. Multi-value x-forwarded-proto smuggling ('http, https') -> NOT local direct HTTP -> 403
+    const multiXfpReq = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: '127.0.0.1:3001',
+        'x-forwarded-proto': 'http, https',
+        Origin: 'http://127.0.0.1:3001',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(isLocalDirectHttpRequest(multiXfpReq), false)
+    assert.equal(
+      validateMutationRequest(multiXfpReq, { env: prodOverrideNoOriginEnv })?.status,
+      403
+    )
+
+    // 5f. Public HTTPS request WITH configured https: APP_ORIGIN still passes strict mode
+    assert.equal(
+      validateMutationRequest(publicHttpsReq, { env: prodOverrideHttpsOriginEnv }),
       null
     )
   })
@@ -591,56 +705,75 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
     )
   })
 
-  it('aligns timeout/cache windows, skips recent cache for unbound V7 refreshes, and fails closed (502) on missing/invalid refresh_expires_at', async () => {
+  it('validates real Gregorian calendar dates in parseAuthoritativeRefreshExpiresAt and fails closed (502, 0 cookies) on invalid/missing timestamps', async () => {
     assert.equal(UPSTREAM_FETCH_TIMEOUT_MS, 8_000)
     assert.equal(SYNC_OTP_UPSTREAM_TIMEOUT_MS, 12_000)
-    assert.equal(RECENT_REFRESH_TTL_MS, 5_000)
     assert.equal(MAX_UPSTREAM_AUTH_RESPONSE_BYTES, 256 * 1024)
 
-    // computeRefreshMaxAgeFromAuthoritative must NEVER fabricate 30-day fallback on missing/invalid timestamps
-    assert.equal(parseAuthoritativeRefreshExpiresAt(undefined), null)
-    assert.equal(parseAuthoritativeRefreshExpiresAt(''), null)
-    assert.equal(parseAuthoritativeRefreshExpiresAt('not-a-date'), null)
-    assert.equal(parseAuthoritativeRefreshExpiresAt('2026-12-30'), null)
+    // Reject missing, non-ISO, impossible Gregorian calendar dates, and out-of-range times/offsets
+    const rejectedTimestamps: unknown[] = [
+      undefined,
+      null,
+      '',
+      'not-a-date',
+      '2026-12-30',
+      '2026/12/30',
+      '2027-02-30T12:00:00Z',
+      '2025-02-29T00:00:00Z',
+      '2100-02-29T00:00:00Z',
+      '2026-04-31T00:00:00Z',
+      '2026-06-31T23:59:59Z',
+      '2026-02-29T12:00:00+08:00',
+      '2026-13-01T00:00:00Z',
+      '2026-00-10T00:00:00Z',
+      '2026-01-32T00:00:00Z',
+      '2026-05-10T24:00:00Z',
+      '2026-05-10T12:60:00Z',
+      '2026-05-10T12:00:60Z',
+      '2026-05-10T12:00:00+25:00',
+    ]
+    for (const badTs of rejectedTimestamps) {
+      assert.equal(
+        parseAuthoritativeRefreshExpiresAt(badTs),
+        null,
+        `Expected ${String(badTs)} to be rejected`
+      )
+    }
     assert.throws(() => computeRefreshMaxAgeFromAuthoritative(undefined))
     assert.throws(() => computeRefreshMaxAgeFromAuthoritative('invalid-ts'))
+    assert.throws(() => computeRefreshMaxAgeFromAuthoritative('2027-02-30T12:00:00Z'))
+
+    // Accept valid leap days, normal month-ends, fractional seconds, and timezone offsets
+    const acceptedTimestamps = [
+      '2028-02-29T12:00:00Z',
+      '2028-02-29T01:30:00+08:00',
+      '2028-02-29T23:30:00-05:00',
+      '2000-02-29T00:00:00Z',
+      '2026-01-31T23:59:59Z',
+      '2026-04-30T23:59:59.123456Z',
+      '2026-12-31T23:59:59.999999Z',
+    ]
+    for (const goodTs of acceptedTimestamps) {
+      const parsed = parseAuthoritativeRefreshExpiresAt(goodTs)
+      assert.ok(parsed, `Expected ${goodTs} to be accepted`)
+      assert.equal(parsed.iso, goodTs)
+      assert.equal(parsed.expiresAtMs, Date.parse(goodTs))
+    }
 
     const req = new Request('https://www.365d4u.com/account/api/profile')
     const nowMs = Date.parse('2026-12-10T12:00:00.000Z')
 
-    // 1. Unbound V7 refresh (no valid d4u_cust_did) MUST NOT write to local recent cache
-    let unboundRefreshCalls = 0
-    const unboundFetch: typeof fetch = async () => {
-      unboundRefreshCalls += 1
-      return new Response(
-        JSON.stringify({
-          access_token: `at_unbound_${unboundRefreshCalls}`,
-          refresh_token: `rt_unbound_${unboundRefreshCalls}`,
-          expires_in: 900,
-          refresh_expires_at: '2026-12-25T12:00:00.000Z',
-          customer: { id: 'cus_v7' },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    }
-    const u1 = await refreshWithSingleFlight('rt_v7_unbound_only', null, req, {
-      fetchImpl: unboundFetch,
-      env: TEST_ENV,
-      nowMs: () => nowMs,
-    })
-    assert.equal(u1.ok, true)
-    assert.equal(getBffRefreshRecentCountForTests(), 0, 'Unbound V7 refresh must NOT populate recent cache')
-
-    const u2 = await refreshWithSingleFlight('rt_v7_unbound_only', null, req, {
-      fetchImpl: unboundFetch,
-      env: TEST_ENV,
-      nowMs: () => nowMs + 500,
-    })
-    assert.equal(u2.ok, true)
-    assert.equal(unboundRefreshCalls, 2, 'Unbound refresh retry must hit upstream, not local cache')
-
-    // 2. Missing or invalid refresh_expires_at on refresh returns 502 INVALID_UPSTREAM_RESPONSE
-    for (const badExpiry of [undefined, null, '', 'not-iso', '2026/12/30']) {
+    // 1. Missing or invalid calendar refresh_expires_at on refresh returns 502 INVALID_UPSTREAM_RESPONSE
+    for (const badExpiry of [
+      undefined,
+      null,
+      '',
+      'not-iso',
+      '2026/12/30',
+      '2027-02-30T12:00:00Z',
+      '2025-02-29T00:00:00Z',
+      '2026-04-31T10:00:00Z',
+    ]) {
       const badRefreshRes = await refreshWithSingleFlight(
         `rt_bad_exp_${String(badExpiry)}`,
         'did_valid_device_1234567890',
@@ -668,8 +801,47 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
       }
     }
 
-    // 3. Missing refresh_expires_at on public auth issue returns 502 INVALID_UPSTREAM_RESPONSE with zero cookies
-    const issueReq = new Request('https://www.365d4u.com/account/api/auth/password/login', {
+    // 2. Missing or impossible calendar date on public auth issue returns 502 INVALID_UPSTREAM_RESPONSE with 0 cookies
+    for (const badIssueExpiry of [undefined, '2027-02-30T12:00:00Z', '2025-02-29T00:00:00Z']) {
+      const issueReq = new Request('https://www.365d4u.com/account/api/auth/password/login', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: 'vip@365d4u.com', password: 'Password123' }),
+      })
+      const badIssueRes = await handlePublicAuthIssue(
+        issueReq,
+        '/store/account/auth/password/login',
+        ['email', 'password'],
+        {
+          env: TEST_ENV,
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({
+                access_token: 'at_bad_cal',
+                refresh_token: 'rt_bad_cal',
+                expires_in: 900,
+                ...(badIssueExpiry !== undefined
+                  ? { refresh_expires_at: badIssueExpiry }
+                  : {}),
+                customer: { id: 'cus_1' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            ),
+        }
+      )
+      assert.equal(badIssueRes.status, 502)
+      assert.equal(badIssueRes.headers.getSetCookie().length, 0)
+      assert.deepEqual(await badIssueRes.json(), {
+        code: 'INVALID_UPSTREAM_RESPONSE',
+        message: 'Upstream authentication response is incomplete.',
+      })
+    }
+
+    // 3. Valid leap day 2028-02-29T12:00:00Z succeeds and issues 3 cookies
+    const leapReq = new Request('https://www.365d4u.com/account/api/auth/password/login', {
       method: 'POST',
       headers: {
         Origin: 'https://www.365d4u.com',
@@ -677,33 +849,31 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
       },
       body: JSON.stringify({ email: 'vip@365d4u.com', password: 'Password123' }),
     })
-    const badIssueRes = await handlePublicAuthIssue(
-      issueReq,
+    const leapRes = await handlePublicAuthIssue(
+      leapReq,
       '/store/account/auth/password/login',
       ['email', 'password'],
       {
         env: TEST_ENV,
+        nowMs: () => Date.parse('2028-02-01T12:00:00Z'),
         fetchImpl: async () =>
           new Response(
             JSON.stringify({
-              access_token: 'at_missing_exp',
-              refresh_token: 'rt_missing_exp',
+              access_token: 'at_leap_ok',
+              refresh_token: 'rt_leap_ok',
               expires_in: 900,
-              customer: { id: 'cus_1' },
+              refresh_expires_at: '2028-02-29T12:00:00Z',
+              customer: { id: 'cus_leap' },
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           ),
       }
     )
-    assert.equal(badIssueRes.status, 502)
-    assert.equal(badIssueRes.headers.getSetCookie().length, 0)
-    assert.deepEqual(await badIssueRes.json(), {
-      code: 'INVALID_UPSTREAM_RESPONSE',
-      message: 'Upstream authentication response is incomplete.',
-    })
+    assert.equal(leapRes.status, 200)
+    assert.equal(leapRes.headers.getSetCookie().length, 3)
   })
 
-  it('deduplicates concurrent refreshes, passes device_id, obeys authoritative refresh_expires_at, and supports keep_current_device', async () => {
+  it('P1-C: deduplicates only genuinely in-flight concurrent refreshes and delegates all post-completion retries directly to backend DB', async () => {
     let refreshCalls = 0
     let sentRefreshBody: Record<string, unknown> | null = null
     let resolveUpstream!: (res: Response) => void
@@ -718,22 +888,21 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
     }
 
     const req = new Request('https://www.365d4u.com/account/api/profile')
-    const nowMs = Date.parse('2026-12-10T12:00:00.000Z')
     const deviceId = 'did_stable_device_1234567890'
     const authExpIso = '2026-12-25T12:00:00.000Z'
 
+    // 1. Two genuinely concurrent requests in the same BFF process coalesce into 1 upstream /refresh call
     const p1 = refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
       fetchImpl: deferredFetch,
       env: TEST_ENV,
-      nowMs: () => nowMs,
     })
     const p2 = refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
       fetchImpl: deferredFetch,
       env: TEST_ENV,
-      nowMs: () => nowMs,
     })
 
     assert.equal(refreshCalls, 1)
+    assert.equal(getBffRefreshInFlightCountForTests(), 1)
     assert.deepEqual(sentRefreshBody, {
       refresh_token: 'rt_concurrent_1',
       device_id: deviceId,
@@ -756,6 +925,7 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
     const [r1, r2] = await Promise.all([p1, p2])
     assert.equal(r1.ok, true)
     assert.equal(r2.ok, true)
+    assert.equal(getBffRefreshInFlightCountForTests(), 0, 'inFlight slot must clear immediately after completion')
     if (r1.ok && r2.ok) {
       assert.equal(r1.access_token, 'at_rotated_1')
       assert.equal(r1.refresh_token, 'rt_rotated_1')
@@ -763,24 +933,51 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
       assert.equal(r1.refresh_expires_at, authExpIso)
     }
 
-    // Eviction by either input or output refresh token immediately invalidates the 8s cache
-    evictRefreshCacheByToken('rt_rotated_1')
-
-    let secondCallCount = 0
-    const nextFetch: typeof fetch = async () => {
-      secondCallCount += 1
+    // 2. Immediately after the first refresh finishes (even 1ms later), a late retry MUST hit backend DB
+    //    (ZERO local recent cache — backend DB is the single authority for parent-row binding & 15s grace).
+    let lateCallCount = 0
+    const backendAuthorityFetch: typeof fetch = async () => {
+      lateCallCount += 1
+      if (lateCallCount === 1) {
+        // Backend DB grants replay within original 15s bound grace window
+        return new Response(
+          JSON.stringify({
+            access_token: 'at_rotated_1',
+            refresh_token: 'rt_rotated_1',
+            expires_in: 900,
+            refresh_expires_at: authExpIso,
+            customer: { id: 'cus_1', email: 'vip@365d4u.com' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      // Backend DB revokes after original 15s grace deadline or on logout / unbound parent row
       return new Response(
         JSON.stringify({ code: 'SESSION_REVOKED', message: 'Revoked' }),
         { status: 401, headers: { 'Content-Type': 'application/json' } }
       )
     }
-    const rAfterEvict = await refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
-      fetchImpl: nextFetch,
+
+    const rLateWithinGrace = await refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
+      fetchImpl: backendAuthorityFetch,
       env: TEST_ENV,
-      nowMs: () => nowMs + 1_000,
     })
-    assert.equal(secondCallCount, 1, 'Evicted token MUST NOT serve stale 8s cached refresh')
-    assert.equal(rAfterEvict.ok, false)
+    assert.equal(lateCallCount, 1, 'Post-completion retry MUST bypass local cache and call backend DB')
+    assert.equal(rLateWithinGrace.ok, true)
+    assert.equal(getBffRefreshInFlightCountForTests(), 0)
+
+    const rLateAfterGrace = await refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
+      fetchImpl: backendAuthorityFetch,
+      env: TEST_ENV,
+    })
+    assert.equal(lateCallCount, 2, 'Every post-completion retry MUST reach backend DB authority')
+    assert.equal(rLateAfterGrace.ok, false)
+    if (!rLateAfterGrace.ok) {
+      assert.equal(rLateAfterGrace.status, 401)
+      assert.equal(rLateAfterGrace.code, 'SESSION_REVOKED')
+      assert.equal(rLateAfterGrace.clearCookies, true)
+    }
+    assert.equal(getBffRefreshInFlightCountForTests(), 0)
   })
 
   it('bounds inFlight refresh concurrency (503 SERVICE_BUSY) and enforces upstream fetch timeout (504 UPSTREAM_TIMEOUT)', async () => {
@@ -955,6 +1152,114 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
     assert.equal(getBffRefreshInFlightCountForTests(), 0)
   })
 
+  it('P2-d: immediately returns 502 INVALID_UPSTREAM_RESPONSE and releases inFlight slot even when oversized stream cancel() never resolves', async () => {
+    const req = new Request('https://www.365d4u.com/account/api/profile')
+
+    // 1. Streaming oversized body whose cancel() returns a Promise that NEVER resolves
+    let streamingCancelCalled = false
+    let streamingChunks = 0
+    const hungStreamingCancelFetch: typeof fetch = async () => {
+      const hungStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          streamingChunks += 1
+          controller.enqueue(new Uint8Array(128 * 1024).fill(66))
+        },
+        cancel() {
+          streamingCancelCalled = true
+          return new Promise<void>(() => {
+            // Deliberately never resolves!
+          })
+        },
+      })
+      return new Response(hungStream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    const t0 = Date.now()
+    const streamRes = await refreshWithSingleFlight(
+      'rt_hung_cancel_stream',
+      'did_hung_cancel_123456789012',
+      req,
+      {
+        fetchImpl: hungStreamingCancelFetch,
+        env: TEST_ENV,
+        timeoutMs: 2_000,
+        maxInFlightRefreshes: 1,
+      }
+    )
+    const streamElapsed = Date.now() - t0
+    assert.equal(streamRes.ok, false)
+    if (!streamRes.ok) {
+      assert.equal(streamRes.status, 502)
+      assert.equal(streamRes.code, 'INVALID_UPSTREAM_RESPONSE')
+    }
+    assert.equal(streamingCancelCalled, true, 'Hung cancel() must still be invoked')
+    assert.ok(streamingChunks <= 4, `Expected early cancel, pulled ${streamingChunks} chunks`)
+    assert.ok(
+      streamElapsed < 500,
+      `Hung stream cancel() must NOT delay 502 error return (took ${streamElapsed}ms)`
+    )
+    assert.equal(
+      getBffRefreshInFlightCountForTests(),
+      0,
+      'inFlight slot MUST be released immediately when stream cancel() hangs'
+    )
+
+    // 2. Declared Content-Length > maxBytes whose response.body.cancel() NEVER resolves
+    let clCancelCalled = false
+    const hungClCancelFetch: typeof fetch = async () => {
+      const hungStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(1024).fill(67))
+        },
+        cancel() {
+          clCancelCalled = true
+          return new Promise<void>(() => {
+            // Deliberately never resolves!
+          })
+        },
+      })
+      return new Response(hungStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(MAX_UPSTREAM_AUTH_RESPONSE_BYTES + 1024),
+        },
+      })
+    }
+
+    const t1 = Date.now()
+    const clRes = await refreshWithSingleFlight(
+      'rt_hung_cancel_cl',
+      'did_hung_cancel_123456789012',
+      req,
+      {
+        fetchImpl: hungClCancelFetch,
+        env: TEST_ENV,
+        timeoutMs: 2_000,
+        maxInFlightRefreshes: 1,
+      }
+    )
+    const clElapsed = Date.now() - t1
+    assert.equal(clRes.ok, false)
+    if (!clRes.ok) {
+      assert.equal(clRes.status, 502)
+      assert.equal(clRes.code, 'INVALID_UPSTREAM_RESPONSE')
+    }
+    assert.equal(clCancelCalled, true, 'Hung Content-Length cancel() must still be invoked')
+    assert.ok(
+      clElapsed < 500,
+      `Hung Content-Length cancel() must NOT delay 502 error return (took ${clElapsed}ms)`
+    )
+    assert.equal(
+      getBffRefreshInFlightCountForTests(),
+      0,
+      'inFlight slot MUST be released immediately on Content-Length oversized hung cancel()'
+    )
+  })
+
   it('handlePublicAuthIssue sends device_id, reuses existing d4u_cust_did, forwards Google OTP code, and strips tokens', async () => {
     const existingDid = 'did_existing_browser_1234567890'
     let capturedBody: Record<string, unknown> | null = null
@@ -1064,6 +1369,79 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAll401.remote_revoked, false)
     assert.equal(bodyAll401.code, 'SESSION_REVOKED')
     assert.equal(resAll401.headers.getSetCookie().length, 3)
+
+    // 1b. P2-c: all_devices: true uses strict isSessionAuth401() — MFA 401, unknown 401, and empty-body 401
+    //     MUST preserve local cookies (0 Set-Cookie headers, local_cleared: false) and original status/error code!
+    const nonSession401Cases: Array<{
+      label: string
+      responseFactory: () => Response
+      expectedCode: string
+      expectedMessage?: string
+    }> = [
+      {
+        label: 'MFA 401 with code',
+        responseFactory: () =>
+          new Response(
+            JSON.stringify({ code: 'MFA_REQUIRED', message: 'MFA verification required.' }),
+            { status: 401, headers: { 'Content-Type': 'application/json' } }
+          ),
+        expectedCode: 'MFA_REQUIRED',
+        expectedMessage: 'MFA verification required.',
+      },
+      {
+        label: 'Unknown 401 with custom code',
+        responseFactory: () =>
+          new Response(
+            JSON.stringify({ code: 'STEP_UP_REQUIRED', message: 'Step-up auth needed.' }),
+            { status: 401, headers: { 'Content-Type': 'application/json' } }
+          ),
+        expectedCode: 'STEP_UP_REQUIRED',
+        expectedMessage: 'Step-up auth needed.',
+      },
+      {
+        label: 'Empty-body 401',
+        responseFactory: () => new Response('', { status: 401 }),
+        expectedCode: 'LOGOUT_REMOTE_FAILED',
+      },
+    ]
+
+    for (const tc of nonSession401Cases) {
+      let refreshCalled = false
+      const reqAllNonSession401 = new Request('https://www.365d4u.com/account/api/auth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: `${ACCESS_COOKIE_NAME}=at_active; ${REFRESH_COOKIE_NAME}=rt_active; ${DEVICE_ID_COOKIE_NAME}=did_active_1234567890`,
+        },
+        body: JSON.stringify({ all_devices: true }),
+      })
+      const resNonSession = await handleAccountLogout(reqAllNonSession401, {
+        env: TEST_ENV,
+        fetchImpl: async (input) => {
+          if (String(input).endsWith('/store/account/auth/refresh')) {
+            refreshCalled = true
+            throw new Error(`Must NOT refresh on ${tc.label}`)
+          }
+          return tc.responseFactory()
+        },
+      })
+      assert.equal(resNonSession.status, 401, `${tc.label}: status must remain 401`)
+      assert.equal(refreshCalled, false, `${tc.label}: must not trigger refresh`)
+      assert.equal(
+        resNonSession.headers.getSetCookie().length,
+        0,
+        `${tc.label}: must preserve local cookies`
+      )
+      const bodyNonSession = (await resNonSession.json()) as Record<string, unknown>
+      assert.equal(bodyNonSession.ok, false)
+      assert.equal(bodyNonSession.local_cleared, false, `${tc.label}: local_cleared must be false`)
+      assert.equal(bodyNonSession.remote_revoked, false)
+      assert.equal(bodyNonSession.code, tc.expectedCode, `${tc.label}: code mismatch`)
+      if (tc.expectedMessage) {
+        assert.equal(bodyNonSession.message, tc.expectedMessage)
+      }
+    }
 
     // 2. all_devices: true when upstream returns 503 -> 503 + local_cleared: false + does NOT clear cookies
     const reqAll503 = new Request('https://www.365d4u.com/account/api/auth/logout', {

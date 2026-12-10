@@ -7,8 +7,6 @@ export const AUTH_COOKIE_PATH = '/account'
 
 export const DEFAULT_ACCESS_MAX_AGE_SECONDS = 900
 export const REFRESH_FAMILY_TTL_SECONDS = 30 * 24 * 60 * 60 // 2,592,000s (30 days)
-export const RECENT_REFRESH_TTL_MS = 5_000
-export const MAX_REFRESH_CACHE_SIZE = 4_096
 export const MAX_IN_FLIGHT_REFRESHES = 1_024
 export const MAX_BFF_JSON_BODY_BYTES = 32 * 1024
 export const UPSTREAM_FETCH_TIMEOUT_MS = 8_000
@@ -17,7 +15,7 @@ export const MAX_UPSTREAM_AUTH_RESPONSE_BYTES = 256 * 1024
 export const MAX_UPSTREAM_PROXY_RESPONSE_BYTES = 1024 * 1024
 
 const ISO_8601_TIMESTAMP_PATTERN =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/
 
 export const SAFE_PATH_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 export const VALID_DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
@@ -93,17 +91,8 @@ export type SingleFlightRefreshResult =
       retryAfter?: string | null
     }
 
-interface CachedRefreshEntry {
-  sourceTokenHash: string
-  result: Extract<SingleFlightRefreshResult, { ok: true }>
-  expiresAtMs: number
-  timer: ReturnType<typeof setTimeout> | null
-}
-
 interface RefreshSingleFlightState {
   inFlight: Map<string, Promise<SingleFlightRefreshResult>>
-  recent: Map<string, CachedRefreshEntry>
-  evictedInFlightHashes: Set<string>
 }
 
 const REFRESH_STATE_SYMBOL = Symbol.for('d4u.bff.refresh.state')
@@ -113,18 +102,9 @@ function getRefreshState(): RefreshSingleFlightState {
   if (!g[REFRESH_STATE_SYMBOL]) {
     g[REFRESH_STATE_SYMBOL] = {
       inFlight: new Map(),
-      recent: new Map(),
-      evictedInFlightHashes: new Set(),
     }
   }
   return g[REFRESH_STATE_SYMBOL]!
-}
-
-function clearCachedEntryTimer(entry: CachedRefreshEntry | undefined): void {
-  if (entry?.timer) {
-    clearTimeout(entry.timer)
-    entry.timer = null
-  }
 }
 
 /**
@@ -132,20 +112,11 @@ function clearCachedEntryTimer(entry: CachedRefreshEntry | undefined): void {
  */
 export function resetBffRefreshStateForTests(): void {
   const state = getRefreshState()
-  for (const entry of state.recent.values()) {
-    clearCachedEntryTimer(entry)
-  }
   state.inFlight.clear()
-  state.recent.clear()
-  state.evictedInFlightHashes.clear()
 }
 
 export function getBffRefreshInFlightCountForTests(): number {
   return getRefreshState().inFlight.size
-}
-
-export function getBffRefreshRecentCountForTests(): number {
-  return getRefreshState().recent.size
 }
 
 export function sha256Hex(value: string): string {
@@ -158,39 +129,6 @@ export function generateDeviceId(): string {
 
 export function isValidDeviceId(value: string | null | undefined): value is string {
   return typeof value === 'string' && VALID_DEVICE_ID_PATTERN.test(value)
-}
-
-/**
- * Evicts any cached single-flight refresh result associated with `token`
- * (either as the input refresh token or as the rotated output refresh token).
- * Called on logout and on SESSION_REVOKED so stale tabs cannot revive a revoked session.
- */
-export function evictRefreshCacheByToken(token: string | null | undefined): void {
-  if (typeof token !== 'string' || !token.trim()) return
-  const cleanToken = token.trim()
-  const targetHash = sha256Hex(cleanToken)
-  const state = getRefreshState()
-
-  for (const [key, entry] of state.recent.entries()) {
-    if (
-      key === targetHash ||
-      entry.sourceTokenHash === targetHash ||
-      entry.result.refresh_token === cleanToken
-    ) {
-      clearCachedEntryTimer(entry)
-      state.recent.delete(key)
-    }
-  }
-
-  if (state.inFlight.size > 0) {
-    state.evictedInFlightHashes.add(targetHash)
-    if (state.evictedInFlightHashes.size > MAX_IN_FLIGHT_REFRESHES * 2) {
-      const oldest = state.evictedInFlightHashes.values().next().value
-      if (oldest !== undefined) {
-        state.evictedInFlightHashes.delete(oldest)
-      }
-    }
-  }
 }
 
 class UpstreamTimeoutError extends Error {
@@ -225,7 +163,7 @@ async function readUpstreamTextBounded(
     const parsedLength = Number(rawContentLength)
     if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
       try {
-        await response.body?.cancel()
+        void response.body?.cancel().catch(() => {})
       } catch {
         // Ignore cancel errors.
       }
@@ -235,7 +173,7 @@ async function readUpstreamTextBounded(
 
   if (controller.signal.aborted) {
     try {
-      await response.body?.cancel()
+      void response.body?.cancel().catch(() => {})
     } catch {
       // Ignore cancel errors.
     }
@@ -273,7 +211,7 @@ async function readUpstreamTextBounded(
         totalBytes += value.byteLength
         if (totalBytes > maxBytes) {
           try {
-            await reader.cancel()
+            void reader.cancel().catch(() => {})
           } catch {
             // Ignore cancel errors.
           }
@@ -481,14 +419,15 @@ function isLoopbackHost(hostValue: string): boolean {
 }
 
 export function isLocalDirectHttpRequest(request: Request): boolean {
-  const forwardedProto = request.headers
-    .get('x-forwarded-proto')
-    ?.split(',')[0]
-    ?.trim()
-    .toLowerCase()
-
-  if (forwardedProto && forwardedProto !== 'http') {
-    return false
+  const rawForwardedProto = request.headers.get('x-forwarded-proto')
+  if (rawForwardedProto) {
+    const protos = rawForwardedProto
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean)
+    if (protos.some((proto) => proto !== 'http')) {
+      return false
+    }
   }
 
   let urlProto = 'https:'
@@ -514,12 +453,15 @@ export function isLocalDirectHttpRequest(request: Request): boolean {
     return false
   }
 
-  const forwardedHost = request.headers
-    .get('x-forwarded-host')
-    ?.split(',')[0]
-    ?.trim()
-  if (forwardedHost && !isLoopbackHost(forwardedHost)) {
-    return false
+  const rawForwardedHost = request.headers.get('x-forwarded-host')
+  if (rawForwardedHost) {
+    const hosts = rawForwardedHost
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+    if (hosts.some((host) => !isLoopbackHost(host))) {
+      return false
+    }
   }
 
   return true
@@ -543,20 +485,79 @@ export function isSecureCookieRequest(
 
 /**
  * Validates and parses the backend's authoritative ISO-8601 `refresh_expires_at` timestamp.
- * Returns null if missing, empty, non-ISO, or unparseable (fail-closed — never fabricates a TTL).
+ * Strictly verifies real Gregorian calendar dates (rejecting overflow dates like 2027-02-30
+ * or non-leap 2025-02-29 while accepting valid leap days like 2028-02-29).
+ * Returns null if missing, empty, non-ISO, invalid calendar date, or unparseable (fail-closed).
  */
 export function parseAuthoritativeRefreshExpiresAt(
   value: unknown
 ): { iso: string; expiresAtMs: number } | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
-  if (!trimmed || !ISO_8601_TIMESTAMP_PATTERN.test(trimmed)) {
+  if (!trimmed) return null
+
+  const match = ISO_8601_TIMESTAMP_PATTERN.exec(trimmed)
+  if (!match) {
     return null
   }
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  const tzSign = match[9]
+  const tzHour = match[10] !== undefined ? Number(match[10]) : 0
+  const tzMinute = match[11] !== undefined ? Number(match[11]) : 0
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 23 ||
+    tzMinute > 59
+  ) {
+    return null
+  }
+
+  // Verify exact Gregorian calendar date without Date rollover (e.g. rejects 2027-02-30, 2025-02-29).
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day))
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() + 1 !== month ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return null
+  }
+
   const parsedMs = Date.parse(trimmed)
   if (!Number.isFinite(parsedMs)) {
     return null
   }
+
+  const offsetMinutes =
+    tzSign === '+'
+      ? tzHour * 60 + tzMinute
+      : tzSign === '-'
+        ? -(tzHour * 60 + tzMinute)
+        : 0
+  const localWallDate = new Date(parsedMs + offsetMinutes * 60_000)
+  if (
+    localWallDate.getUTCFullYear() !== year ||
+    localWallDate.getUTCMonth() + 1 !== month ||
+    localWallDate.getUTCDate() !== day ||
+    localWallDate.getUTCHours() !== hour ||
+    localWallDate.getUTCMinutes() !== minute ||
+    localWallDate.getUTCSeconds() !== second
+  ) {
+    return null
+  }
+
   return { iso: trimmed, expiresAtMs: parsedMs }
 }
 
@@ -718,9 +719,16 @@ function parseExactHttpOrigin(
 }
 
 function isStrictProductionOriginMode(
+  request: Request,
   env: Record<string, string | undefined> = process.env
 ): boolean {
-  return env.NODE_ENV === 'production' && env.ALLOW_LOCAL_HTTP_AUTH_COOKIES !== '1'
+  if (env.NODE_ENV !== 'production') {
+    return false
+  }
+  if (env.ALLOW_LOCAL_HTTP_AUTH_COOKIES === '1' && isLocalDirectHttpRequest(request)) {
+    return false
+  }
+  return true
 }
 
 function collectAllowedOrigins(
@@ -728,13 +736,14 @@ function collectAllowedOrigins(
   env: Record<string, string | undefined> = process.env
 ): Set<string> {
   const allowed = new Set<string>()
-  const strictProduction = isStrictProductionOriginMode(env)
+  const strictProduction = isStrictProductionOriginMode(request, env)
   const appOriginRaw = env.APP_ORIGIN?.trim() || ''
   const siteUrlRaw = env.NEXT_PUBLIC_SITE_URL?.trim() || ''
 
-  // In production (unless ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 for local smoke tests),
-  // ONLY configured `https:` origins in APP_ORIGIN / NEXT_PUBLIC_SITE_URL are allowed.
-  // Never accept `http:` origins and NEVER fall back to the request Host header (fail-closed).
+  // In production (unless ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 AND the request is a
+  // genuine local loopback HTTP request), ONLY configured `https:` origins in
+  // APP_ORIGIN / NEXT_PUBLIC_SITE_URL are allowed. Never accept `http:` origins
+  // and NEVER fall back to the request Host header (fail-closed).
   if (strictProduction) {
     for (const raw of [appOriginRaw, siteUrlRaw]) {
       if (!raw) continue
@@ -1085,32 +1094,14 @@ function resolveDefaultProxyResponseLimit(upstreamPath: string): number {
   return MAX_UPSTREAM_PROXY_RESPONSE_BYTES
 }
 
-function pruneRecentRefreshCache(
-  recent: Map<string, CachedRefreshEntry>,
-  nowMs: number
-): void {
-  for (const [k, entry] of recent.entries()) {
-    if (entry.expiresAtMs <= nowMs) {
-      clearCachedEntryTimer(entry)
-      recent.delete(k)
-    }
-  }
-  while (recent.size >= MAX_REFRESH_CACHE_SIZE) {
-    const oldestKey = recent.keys().next().value
-    if (oldestKey === undefined) break
-    clearCachedEntryTimer(recent.get(oldestKey))
-    recent.delete(oldestKey)
-  }
-}
-
 /**
- * Single-flight refresh deduplication keyed by sha256(refresh_token + device_id).
- * - Concurrent requests sharing the same refresh_token and device_id await a single
+ * Single-flight in-process refresh deduplication keyed by sha256(refresh_token + device_id).
+ * - Only genuinely concurrent in-flight requests within the same BFF process share one
  *   upstream POST /store/account/auth/refresh carrying `{ refresh_token, device_id }`.
- * - Successful rotations are cached for at most 5 seconds (strictly < backend 15s grace)
- *   ONLY when the parent request carried a valid bound `d4u_cust_did` cookie (unbound V7
- *   transition requests are NEVER written to `recent`), bounded to 4,096 entries with
- *   active unref'd expiry cleanup and evicted immediately on logout or SESSION_REVOKED.
+ * - No post-completion local success cache (`recent`) is retained; once the in-flight call
+ *   finishes its slot is removed immediately in `finally`, and any late or cross-replica
+ *   retry goes directly to the backend DB for authoritative parent-row binding & 15s grace
+ *   adjudication.
  * - Requires a valid authoritative ISO-8601 `refresh_expires_at` (fail-closed 502).
  * - In-flight requests are bounded by MAX_IN_FLIGHT_REFRESHES (returning 503 SERVICE_BUSY).
  * - Full upstream fetch + body consumption is bounded by an 8s AbortController timeout
@@ -1133,25 +1124,11 @@ export async function refreshWithSingleFlight(
     }
   }
 
-  const nowFn = runtime.nowMs ?? Date.now
-  const nowMs = nowFn()
   const state = getRefreshState()
-  const sourceTokenHash = sha256Hex(refreshToken)
   const hasBoundDeviceId = isValidDeviceId(deviceId)
   const key = hasBoundDeviceId
     ? sha256Hex(`${refreshToken}\0${deviceId}`)
-    : sourceTokenHash
-
-  if (hasBoundDeviceId) {
-    const cached = state.recent.get(key)
-    if (cached) {
-      if (cached.expiresAtMs > nowMs) {
-        return cached.result
-      }
-      clearCachedEntryTimer(cached)
-      state.recent.delete(key)
-    }
-  }
+    : sha256Hex(refreshToken)
 
   const inFlight = state.inFlight.get(key)
   if (inFlight) {
@@ -1177,8 +1154,6 @@ export async function refreshWithSingleFlight(
   const fetchImpl = runtime.fetchImpl ?? fetch
   const { backendUrl, publishableKey } = configResult.config
   const effectiveDeviceId = hasBoundDeviceId ? deviceId : generateDeviceId()
-
-  state.evictedInFlightHashes.delete(sourceTokenHash)
 
   const executeRefresh = async (): Promise<SingleFlightRefreshResult> => {
     try {
@@ -1228,7 +1203,6 @@ export async function refreshWithSingleFlight(
           }
         }
 
-        const completeNow = nowFn()
         const expiresIn =
           typeof parsed.expires_in === 'number' &&
           Number.isFinite(parsed.expires_in) &&
@@ -1236,7 +1210,7 @@ export async function refreshWithSingleFlight(
             ? Math.floor(parsed.expires_in)
             : DEFAULT_ACCESS_MAX_AGE_SECONDS
 
-        const successResult: Extract<SingleFlightRefreshResult, { ok: true }> = {
+        return {
           ok: true,
           access_token: accessToken,
           refresh_token: nextRefreshToken,
@@ -1245,46 +1219,9 @@ export async function refreshWithSingleFlight(
           refresh_expires_at: parsedRefreshExpiresAt.iso,
           customer: parsed.customer ?? null,
         }
-
-        // Only cache bound-device refreshes (never unbound V7 transition requests),
-        // and never exceed the authoritative refresh family deadline.
-        if (hasBoundDeviceId && !state.evictedInFlightHashes.has(sourceTokenHash)) {
-          const remainingFamilyMs = parsedRefreshExpiresAt.expiresAtMs - completeNow
-          const effectiveCacheTtlMs = Math.min(
-            RECENT_REFRESH_TTL_MS,
-            remainingFamilyMs
-          )
-          if (effectiveCacheTtlMs > 0) {
-            pruneRecentRefreshCache(state.recent, completeNow)
-            const existing = state.recent.get(key)
-            clearCachedEntryTimer(existing)
-
-            const expiresAtMs = completeNow + effectiveCacheTtlMs
-            const timer = setTimeout(() => {
-              const cur = state.recent.get(key)
-              if (cur && cur.expiresAtMs <= nowFn()) {
-                clearCachedEntryTimer(cur)
-                state.recent.delete(key)
-              }
-            }, effectiveCacheTtlMs)
-            if (typeof timer.unref === 'function') {
-              timer.unref()
-            }
-
-            state.recent.set(key, {
-              sourceTokenHash,
-              result: successResult,
-              expiresAtMs,
-              timer,
-            })
-          }
-        }
-
-        return successResult
       }
 
       if (isSessionAuth401(upstreamRes.status, parsed)) {
-        evictRefreshCacheByToken(refreshToken)
         return {
           ok: false,
           status: 401,
@@ -1349,7 +1286,6 @@ export async function refreshWithSingleFlight(
     if (state.inFlight.get(key) === promise) {
       state.inFlight.delete(key)
     }
-    state.evictedInFlightHashes.delete(sourceTokenHash)
   })
 
   state.inFlight.set(key, promise)
@@ -1533,18 +1469,12 @@ export async function executeAuthenticatedMedusa(
       !didRefresh &&
       currentRefreshToken
     ) {
-      if (result.body.code === 'SESSION_REVOKED') {
-        evictRefreshCacheByToken(currentRefreshToken)
-      }
       const failure = await performRefresh()
       if (failure) return failure
       result = await callUpstream()
     }
 
     if (isSessionAuth401(result.status, result.body)) {
-      if (result.body.code === 'SESSION_REVOKED') {
-        evictRefreshCacheByToken(currentRefreshToken)
-      }
       if (!currentRefreshToken || didRefresh) {
         setCookies = buildClearAuthSetCookieHeaders({ secure })
       }
@@ -1641,7 +1571,6 @@ export async function handleAccountSession(
   }
 
   if (isSessionAuth401(result.status, result.body)) {
-    evictRefreshCacheByToken(refreshToken)
     const secure = isSecureCookieRequest(request, runtime.env)
     const clearCookies =
       result.setCookies.length > 0
@@ -1875,12 +1804,12 @@ export async function handlePublicAuthForward(
 
 /**
  * Honest logout handler supporting single-device and all-devices revocation:
- * - Immediately evicts the local single-flight refresh cache for the refresh token.
  * - Never fabricates HTTP 200 `{ ok: true, remote_revoked: true }` unless backend
  *   explicitly confirms `200 { ok: true, revoked_count: number }`.
- * - `all_devices: true`: on 401 clears local cookies and returns 401; on 5xx/network
- *   keeps local cookies intact (`local_cleared: false`) and returns 502/503/504 so
- *   the user can retry revoking other devices.
+ * - `all_devices: true`: only confirmed session-auth 401s (via `isSessionAuth401`)
+ *   clear local cookies and return `401 SESSION_REVOKED`; empty/unknown/MFA 401s and
+ *   5xx/network errors preserve local cookies (`local_cleared: false`) so the user
+ *   keeps credentials to retry revoking other devices.
  * - `all_devices !== true`: strictly distinguishes 3 cases:
  *   1. `d4u_cust_rt` present -> calls backend `{ refresh_token }`
  *   2. `d4u_cust_rt` absent, `d4u_cust_at` present -> calls backend with
@@ -1913,10 +1842,6 @@ export async function handleAccountLogout(
   const clearCookies = buildClearAuthSetCookieHeaders({ secure })
   const { accessToken, refreshToken } = readAuthCookies(request)
 
-  // Evict local single-flight refresh cache immediately so concurrent tabs cannot
-  // replay cached tokens after logout starts.
-  evictRefreshCacheByToken(refreshToken)
-
   if (allDevices === true) {
     const result = await executeAuthenticatedMedusa(request, {
       method: 'POST',
@@ -1925,8 +1850,6 @@ export async function handleAccountLogout(
       maxResponseBytes: MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
       ...runtime,
     })
-
-    evictRefreshCacheByToken(refreshToken)
 
     if (
       result.status === 200 &&
@@ -1944,7 +1867,7 @@ export async function handleAccountLogout(
       )
     }
 
-    if (result.status === 401) {
+    if (isSessionAuth401(result.status, result.body)) {
       return jsonBffResponse(
         {
           ok: false,
@@ -1978,7 +1901,7 @@ export async function handleAccountLogout(
           result.status === 200 || result.status >= 500
             ? 'LOGOUT_REMOTE_FAILED'
             : typeof result.body.code === 'string' && result.body.code.trim()
-              ? result.body.code
+              ? result.body.code.trim()
               : 'LOGOUT_REMOTE_FAILED',
         message:
           typeof result.body.message === 'string' && result.body.message.trim()

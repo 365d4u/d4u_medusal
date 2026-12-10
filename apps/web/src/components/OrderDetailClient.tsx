@@ -1054,17 +1054,17 @@ function OrderDetailContent({
                                               />
                                             </a>
                                           ) : null}
-                                          <div className="px-3 py-2 flex items-center justify-between text-xs">
-                                            <span className="text-[#737373]">
+                                          <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                                            <span className="text-[#737373] whitespace-nowrap shrink-0 tabular-nums">
                                               Preview {idx + 1}
                                             </span>
                                             <a
                                               href={safeUrl}
                                               target="_blank"
                                               rel="noopener noreferrer"
-                                              className="font-semibold text-[#0B0B0B] hover:underline"
+                                              className="font-semibold text-[#0B0B0B] hover:underline whitespace-nowrap shrink-0"
                                             >
-                                              Open Full View ↗
+                                              Full View ↗
                                             </a>
                                           </div>
                                         </div>

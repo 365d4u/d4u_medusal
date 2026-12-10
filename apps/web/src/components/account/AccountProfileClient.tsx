@@ -326,7 +326,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         redirectToLogin('signed_out')
         return
       }
-      if (res.status === 401 || res.code === 'SESSION_REVOKED' || res.local_cleared) {
+      if (res.local_cleared || res.code === 'SESSION_REVOKED') {
         setSessionLocalClearedAction('reauth_all_devices')
         setSessionError(
           'Your local session expired before other devices could be signed out. Please sign in again and retry "Sign out of all devices".'
