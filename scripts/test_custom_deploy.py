@@ -1,11 +1,16 @@
 import hashlib
+import http.client
+import http.server
 import io
 import os
 import re
 import runpy
+import ssl
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -20,6 +25,11 @@ deploy = runpy.run_path(str(SCRIPTS / 'deploy-test.py'))
 
 
 class TestCustomDeployment(unittest.TestCase):
+    def test_crm_scope_uses_builtin_map_and_preserves_client_headers(self):
+        config = nginx['render_test_config']()
+        self.assertIn('map $http_x_d4u_integration_key $d4u_crm_key_nonempty {\n    "" 0;\n    default 1;', config)
+        self.assertNotRegex(config, r'(?im)^\s*(?:perl_\w+|proxy_pass_request_headers\s+off|proxy_set_header\s+x-d4u-integration-key)\b')
+
     def test_both_entry_points_preserve_legacy_routes_and_protect_bearer_paths(self):
         routes = {'/_next/', '/pay', '/pay/', '/account'}
         api_route = '/store/payment-cards/'
@@ -187,5 +197,72 @@ class TestCustomDeployment(unittest.TestCase):
             self.assertEqual(saved['R2_BUCKET'], 'test')
 
 
+def probe_crm_headers(binary):
+    """Exercise the rendered vhost on loopback and observe the header received by its upstream."""
+    free_port = runpy.run_path(str(SCRIPTS/'probe-custom-nginx.py'))['free_port']
+    header = 'X-D4U-Integration-Key'
+
+    class Echo(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(204)
+            self.send_header('X-Probe-Key', 'absent' if header not in self.headers else 'present:' + self.headers[header])
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    with tempfile.TemporaryDirectory() as directory, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Echo) as upstream:
+        root = Path(directory)
+        plain, tls = free_port(), free_port()
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
+                        '-keyout',root/'privkey.pem','-out',root/'fullchain.pem'], check=True, capture_output=True)
+        cmd = [binary,'-p',directory,'-c',str(root/'nginx.conf'),'-e','stderr']
+        prefix = 'pid nginx.pid; error_log error.log; events {} http { access_log access.log;\n'
+        for name in ('client_body','proxy','fastcgi','uwsgi','scgi'):
+            prefix += f'{name}_temp_path {root}/{name};\n'
+        for site in (nginx['render_test_config'](), feishu['test_nginx_config']()):
+            site = site.replace('listen 80;', f'listen 127.0.0.1:{plain};').replace('listen 443 ssl', f'listen 127.0.0.1:{tls} ssl')
+            site = site.replace('/etc/letsencrypt/live/testmedusa.365d4u.com/', directory + '/')
+            site = re.sub(r'proxy_pass http://127\.0\.0\.1:\d+;', f'proxy_pass http://127.0.0.1:{upstream.server_port};', site)
+            (root/'nginx.conf').write_text(prefix + site + '}')
+            subprocess.run(cmd + ['-t'], check=True)
+
+        def request(method, path, key, secure=True):
+            conn = (http.client.HTTPSConnection('127.0.0.1', tls, context=ssl._create_unverified_context(), timeout=5)
+                    if secure else http.client.HTTPConnection('127.0.0.1', plain, timeout=5))
+            try:
+                conn.request(method, path, headers={} if key is None else {header: key})
+                response = conn.getresponse()
+                return response.status, response.getheader('X-Probe-Key'), response.read()
+            finally:
+                conn.close()
+
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        subprocess.run(cmd, check=True)
+        try:
+            for method, path in [('GET','/admin/custom-orders?limit=1'), ('GET','/admin/custom-orders/CO_test'),
+                                 ('POST','/admin/custom-orders/drafts'), ('GET','/admin/payment-cards'),
+                                 ('POST','/admin/payment-cards'), ('POST','/admin/payment-cards/cc_test/cancel')]:
+                assert request(method, path, 'fixture')[:2] == (204, 'present:fixture')
+            for path in ('/store/staff/invoices','/admin/invoices','/api/invoices','/','/admin/orders'):
+                for secure in (False, True):
+                    status, marker, body = request('GET', path, '0', secure)
+                    assert (status, marker, body) == (403, None, b'{"code":"CRM_SCOPE_FORBIDDEN"}')
+                assert request('GET', path, '')[:2] == (204, 'present:')
+                assert request('GET', path, None)[:2] == (204, 'absent')
+            for method, path in [('POST', '/admin/custom-orders'), ('GET', '/admin/custom-orders/drafts'),
+                                 ('DELETE', '/admin/payment-cards'), ('GET', '/ADMIN/payment-cards')]:
+                assert request(method, path, 'fixture') == (403, None, b'{"code":"CRM_SCOPE_FORBIDDEN"}')
+        finally:
+            subprocess.run(cmd + ['-s','quit'], check=True)
+            upstream.shutdown()
+        print('CRM probe passed: six allowed methods/paths, HTTP/TLS edge rejection, and distinct empty/absent upstream headers.')
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--probe-nginx':
+        probe_crm_headers(sys.argv[2])
+    else:
+        unittest.main()

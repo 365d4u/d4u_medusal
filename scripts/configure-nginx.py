@@ -1,4 +1,4 @@
-"""Install the testmedusa virtual host with ngx_http_perl_module (Debian: libnginx-mod-http-perl)."""
+"""Install the testmedusa virtual host."""
 import importlib,shlex,sys
 sys.path.insert(0,str(__import__('pathlib').Path(__file__).parent))
 deploy=importlib.import_module('deploy-test')
@@ -184,9 +184,13 @@ def render_test_config(port=None):
     }}
 ''' for prefix in ('/custom-payment-cards/', '/store/custom-orders/payment-cards/', '/custom-payment/'))
     # Match the original path (including case) and method before any rewrite or proxy.
-    # $http_* expands absent and explicitly empty headers to the same string.
-    namespace_guard = """perl_set $d4u_crm_key_present 'sub { defined $_[0]->header_in("X-D4U-Integration-Key") ? 1 : 0 }';
-map "$d4u_crm_key_present:$request_method:$request_uri" $d4u_crm_outside_api {
+    # Let the proxy forward the original header, including an explicitly empty
+    # value. Medusa distinguishes that value from an absent credential.
+    namespace_guard = """map $http_x_d4u_integration_key $d4u_crm_key_nonempty {
+    "" 0;
+    default 1;
+}
+map "$d4u_crm_key_nonempty:$request_method:$request_uri" $d4u_crm_outside_api {
     default 1;
     ~^0: 0;
     ~^1:GET:/admin/custom-orders(?:[?].*)?$ 0;
