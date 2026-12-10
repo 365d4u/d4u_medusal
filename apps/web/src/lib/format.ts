@@ -45,14 +45,104 @@ export function formatCentsToInput(cents: number): string {
   return `${whole}.${frac}`
 }
 
+let cachedSupportsExactIntlDecimal: boolean | null = null
+
+/**
+ * Runtime capability check verifying that `Intl.NumberFormat#format(string)` truly
+ * formats arbitrary-precision decimal strings (ECMA-402 v3) rather than implicitly
+ * coercing to IEEE-754 `Number` (which loses precision on `'9007199254740993.25'`,
+ * rounding it to `9007199254740992`).
+ */
+export function supportsExactIntlDecimalString(): boolean {
+  if (cachedSupportsExactIntlDecimal !== null) {
+    return cachedSupportsExactIntlDecimal
+  }
+  try {
+    const probeFormatter = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+    })
+    const formatted = (
+      probeFormatter.format as (value: number | bigint | string) => string
+    )('9007199254740993.25')
+    cachedSupportsExactIntlDecimal =
+      typeof formatted === 'string' &&
+      formatted.includes('9,007,199,254,740,993.25')
+  } catch {
+    cachedSupportsExactIntlDecimal = false
+  }
+  return cachedSupportsExactIntlDecimal
+}
+
+/**
+ * Pure-string half-up decimal rounding for unsigned decimal components.
+ * Zero floating-point math; handles arbitrary-length integer and fractional strings.
+ */
+export function roundUnsignedDecimalHalfUp(
+  intDigits: string,
+  fracDigits: string,
+  minFractionDigits: number,
+  maxFractionDigits: number
+): { intPart: string; fracPart: string; isZero: boolean } {
+  const cleanInt = intDigits.replace(/^0+(?=\d)/, '') || '0'
+  const safeMax = Math.max(0, Math.floor(maxFractionDigits))
+  const safeMin = Math.max(0, Math.min(safeMax, Math.floor(minFractionDigits)))
+
+  let outInt = cleanInt
+  let outFrac = fracDigits
+
+  if (fracDigits.length > safeMax) {
+    const keptFrac = fracDigits.slice(0, safeMax)
+    const roundDigit = fracDigits.charCodeAt(safeMax) - 48
+    if (roundDigit >= 5) {
+      const combined = (cleanInt + keptFrac).split('')
+      let carry = 1
+      for (let i = combined.length - 1; i >= 0 && carry > 0; i -= 1) {
+        const sum = combined[i].charCodeAt(0) - 48 + carry
+        if (sum >= 10) {
+          combined[i] = String(sum - 10)
+          carry = 1
+        } else {
+          combined[i] = String(sum)
+          carry = 0
+        }
+      }
+      if (carry > 0) {
+        combined.unshift('1')
+      }
+      const incremented = combined.join('')
+      if (safeMax === 0) {
+        outInt = incremented
+        outFrac = ''
+      } else {
+        outInt = incremented.slice(0, incremented.length - safeMax) || '0'
+        outFrac = incremented.slice(incremented.length - safeMax)
+      }
+    } else {
+      outFrac = keptFrac
+    }
+  }
+
+  outInt = outInt.replace(/^0+(?=\d)/, '') || '0'
+  if (outFrac.length < safeMin) {
+    outFrac = outFrac.padEnd(safeMin, '0')
+  }
+  const isZero = /^0+$/.test(outInt) && (outFrac.length === 0 || /^0+$/.test(outFrac))
+  return { intPart: outInt, fracPart: outFrac, isZero }
+}
+
 /**
  * Formats an exact major-unit decimal string (e.g. Medusa Order.total: "19.95", "1.234", "835",
  * or arbitrary-precision large decimals like "9999999999999999.99") using the currency's native
  * ISO-4217 minor-unit precision without lossy Number() conversion.
+ *
+ * Uses native ECMA-402 v3 string formatting only after verifying runtime exact-decimal support,
+ * otherwise falls back to pure-string currency formatting with half-up rounding.
  */
 export function formatMajorDecimalCurrency(
   amount: string | null | undefined,
-  currencyCode: string
+  currencyCode: string,
+  options?: { forceStringFallback?: boolean }
 ): string {
   if (amount === null || amount === undefined) return '—'
   const trimmed = amount.trim()
@@ -75,28 +165,34 @@ export function formatMajorDecimalCurrency(
       currency,
     })
 
-    // ECMA-402 Intl.NumberFormat v3 supports exact string decimal inputs without Number() precision loss.
-    try {
-      const formatted = (
-        formatter.format as (value: number | bigint | string) => string
-      )(canonicalDecimal)
-      if (typeof formatted === 'string' && formatted.length > 0 && !formatted.includes('NaN')) {
-        return formatted
+    if (!options?.forceStringFallback && supportsExactIntlDecimalString()) {
+      try {
+        const formatted = (
+          formatter.format as (value: number | bigint | string) => string
+        )(canonicalDecimal)
+        if (
+          typeof formatted === 'string' &&
+          formatted.length > 0 &&
+          !formatted.includes('NaN')
+        ) {
+          return formatted
+        }
+      } catch {
+        // Fall through to lossless pure-string fallback with half-up rounding.
       }
-    } catch {
-      // Fall through to lossless string-splitting fallback for older engines.
     }
 
     const resolved = formatter.resolvedOptions()
     const minFrac = resolved.minimumFractionDigits ?? 2
     const maxFrac = resolved.maximumFractionDigits ?? minFrac
-    const groupedInt = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-    const clippedFrac = fracDigits.slice(0, maxFrac).padEnd(minFrac, '0')
-    const decimalPart = clippedFrac ? `.${clippedFrac}` : ''
+    const rounded = roundUnsignedDecimalHalfUp(intDigits, fracDigits, minFrac, maxFrac)
+    const groupedInt = rounded.intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    const decimalPart = rounded.fracPart ? `.${rounded.fracPart}` : ''
     const parts = formatter.formatToParts(0)
     const symbolPart = parts.find((p) => p.type === 'currency')?.value || currency
     const sep = /^[A-Z]{2,}$/.test(symbolPart) ? ' ' : ''
-    return `${sign}${symbolPart}${sep}${groupedInt}${decimalPart}`
+    const effectiveSign = rounded.isZero ? '' : sign
+    return `${effectiveSign}${symbolPart}${sep}${groupedInt}${decimalPart}`
   } catch {
     const groupedInt = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
     return `${sign}${currency} ${groupedInt}${fracDigits ? `.${fracDigits}` : ''}`

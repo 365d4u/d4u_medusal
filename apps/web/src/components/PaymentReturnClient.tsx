@@ -7,8 +7,9 @@ import { captureBffOrderPaymentIntent } from '@/lib/account-api'
 import {
   clearOrderReturnResume,
   ORDER_RETURN_LOGIN_PATH,
+  prepareOrderReturnAuthAction,
   readOrderReturnResume,
-  saveOrderReturnResume,
+  type OrderReturnResumeMatch,
 } from '@/lib/storage'
 import {
   CANCELLED_NO_REF_RETURN_MESSAGE,
@@ -46,8 +47,21 @@ type ReturnPhase =
   | 'missing_session'
   | 'error'
 
-function cleanupMatchedPayment(ctx: PendingPaymentContext | null): void {
-  clearOrderReturnResume()
+function cleanupMatchedPayment(
+  ctx: PendingPaymentContext | null,
+  fallbackMatch?: OrderReturnResumeMatch | null
+): void {
+  const match: OrderReturnResumeMatch | null = ctx
+    ? {
+        intentId: ctx.intent_id,
+        ref: ctx.ref ?? ctx.attempt_ref ?? fallbackMatch?.ref ?? null,
+        orderId: ctx.order_id ?? fallbackMatch?.orderId ?? null,
+      }
+    : fallbackMatch ?? null
+
+  if (match && (match.intentId || match.ref || match.orderId)) {
+    clearOrderReturnResume(match)
+  }
   if (!ctx) return
   clearPaymentContext(ctx)
   const attemptRef = ctx.attempt_ref ?? ctx.ref
@@ -82,6 +96,10 @@ export function PaymentReturnClient() {
   const [canRetryError, setCanRetryError] = useState<boolean>(true)
   const [savedCardToken, setSavedCardToken] = useState<string | null>(null)
   const [savedOrderId, setSavedOrderId] = useState<string | null>(null)
+  const [authLoginHref, setAuthLoginHref] = useState<string>(ORDER_RETURN_LOGIN_PATH)
+  const [authButtonLabel, setAuthButtonLabel] = useState<string>(
+    'Sign In & Continue Confirmation'
+  )
   const [retrying, setRetrying] = useState(false)
 
   const mountedRef = useRef(true)
@@ -162,7 +180,11 @@ export function PaymentReturnClient() {
           setStatelessReceipt(outcome.receipt)
           setReceipt(null)
           setPhase('settled')
-          cleanupMatchedPayment(localCtx)
+          cleanupMatchedPayment(localCtx, {
+            intentId: queryIntentId,
+            ref: queryRef,
+            orderId: queryOrderId,
+          })
           return
         }
 
@@ -176,7 +198,11 @@ export function PaymentReturnClient() {
           setPhase('cancelled')
           setMessage(outcome.message)
           if (outcome.cleanupLocal) {
-            cleanupMatchedPayment(localCtx)
+            cleanupMatchedPayment(localCtx, {
+              intentId: queryIntentId,
+              ref: queryRef,
+              orderId: queryOrderId,
+            })
           }
           return
         }
@@ -184,7 +210,11 @@ export function PaymentReturnClient() {
         if (outcome.kind === 'failed') {
           setPhase('failed')
           setMessage(outcome.message)
-          cleanupMatchedPayment(localCtx)
+          cleanupMatchedPayment(localCtx, {
+            intentId: queryIntentId,
+            ref: queryRef,
+            orderId: queryOrderId,
+          })
           return
         }
 
@@ -230,8 +260,12 @@ export function PaymentReturnClient() {
 
       // 2. Signed-in single-order return (via HttpOnly Cookie BFF) or same-tab anonymous card fallback.
       if (!localCtx) {
-        if (isResumeReturn) {
-          clearOrderReturnResume()
+        if (isResumeReturn && resumeState) {
+          clearOrderReturnResume({
+            intentId: resumeState.intent_id,
+            ref: resumeState.ref,
+            orderId: resumeState.order_id,
+          })
         }
         isCardFlowRef.current = queryTarget === 'card'
         setPhase('missing_session')
@@ -278,15 +312,15 @@ export function PaymentReturnClient() {
 
         if (err instanceof StoreApiError) {
           if (err.status === 401 && !isCardFlow) {
-            saveOrderReturnResume({
+            const authAction = prepareOrderReturnAuthAction({
               intent_id: effectiveIntentId,
               ref: localCtx.ref ?? effectiveLookupRef,
               order_id: localCtx.order_id ?? effectiveLookupOrderId,
             })
+            setAuthLoginHref(authAction.loginHref)
+            setAuthButtonLabel(authAction.buttonLabel)
             setPhase('auth_required')
-            setMessage(
-              'Please sign in with the order owner account to finish confirming this payment—your checkout reference is preserved.'
-            )
+            setMessage(authAction.message)
             return
           }
           if (
@@ -341,6 +375,8 @@ export function PaymentReturnClient() {
     setContext(null)
     setSavedCardToken(null)
     setSavedOrderId(null)
+    setAuthLoginHref(ORDER_RETURN_LOGIN_PATH)
+    setAuthButtonLabel('Sign In & Continue Confirmation')
     void verifyCapture()
   }, [verifyCapture, queryTarget, isResumeReturn])
 
@@ -829,11 +865,11 @@ export function PaymentReturnClient() {
           ) : null}
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
             <ButtonLink
-              href={ORDER_RETURN_LOGIN_PATH}
+              href={authLoginHref}
               variant="primary"
               className="w-full sm:w-auto bg-[#0D0D0D] hover:bg-[#262626]"
             >
-              Sign In &amp; Continue Confirmation
+              {authButtonLabel}
             </ButtonLink>
             <Button
               variant="secondary"

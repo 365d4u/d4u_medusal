@@ -12,6 +12,8 @@ import {
   isImageMediaUrl,
   isVideoMediaUrl,
   parseMajorToCents,
+  roundUnsignedDecimalHalfUp,
+  supportsExactIntlDecimalString,
   toSafeHttpUrl,
 } from '../src/lib/format.ts'
 
@@ -151,6 +153,49 @@ describe('card expiration, countdown, money formatting, stage labels, and token 
     )
     assert.equal(formatMajorDecimalCurrency(null, 'USD'), '—')
     assert.equal(formatMajorDecimalCurrency('', 'USD'), '—')
+
+    // Runtime exact-decimal capability probe and pure-string half-up fallback rounding
+    assert.equal(supportsExactIntlDecimalString(), true)
+    assert.equal(
+      formatMajorDecimalCurrency('9007199254740993.25', 'USD'),
+      '$9,007,199,254,740,993.25'
+    )
+    assert.equal(
+      formatMajorDecimalCurrency('9007199254740993.255', 'USD', {
+        forceStringFallback: true,
+      }),
+      '$9,007,199,254,740,993.26'
+    )
+    assert.equal(
+      formatMajorDecimalCurrency('999.995', 'USD', { forceStringFallback: true }),
+      '$1,000.00'
+    )
+    assert.equal(
+      formatMajorDecimalCurrency('19.994', 'USD', { forceStringFallback: true }),
+      '$19.99'
+    )
+    assert.equal(
+      formatMajorDecimalCurrency('835.5', 'JPY', { forceStringFallback: true }),
+      '¥836'
+    )
+    assert.equal(
+      formatMajorDecimalCurrency('835.4', 'JPY', { forceStringFallback: true }),
+      '¥835'
+    )
+    const kwdFallback = formatMajorDecimalCurrency('1.2345', 'KWD', {
+      forceStringFallback: true,
+    })
+    assert.match(kwdFallback, /KWD/)
+    assert.match(kwdFallback, /1\.235/)
+    assert.equal(
+      formatMajorDecimalCurrency('-0.001', 'USD', { forceStringFallback: true }),
+      '$0.00'
+    )
+    assert.deepEqual(roundUnsignedDecimalHalfUp('999', '5', 0, 0), {
+      intPart: '1000',
+      fracPart: '',
+      isZero: false,
+    })
   })
 
   it('truthfully displays stage 0 partial deposits without misreporting Stage 1 Funded', () => {

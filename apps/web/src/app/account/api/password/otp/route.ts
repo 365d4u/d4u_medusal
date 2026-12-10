@@ -1,6 +1,7 @@
 import {
   proxyAuthenticatedMedusa,
   readAllowedJsonBody,
+  SYNC_OTP_UPSTREAM_TIMEOUT_MS,
   validateMutationRequest,
 } from '@/lib/bff-auth'
 
@@ -17,5 +18,6 @@ export async function POST(request: Request): Promise<Response> {
     method: 'POST',
     upstreamPath: '/store/account/password/otp',
     body: {},
+    timeoutMs: SYNC_OTP_UPSTREAM_TIMEOUT_MS,
   })
 }

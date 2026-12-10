@@ -115,6 +115,9 @@ function loadGoogleIdentityServices(): Promise<GoogleAccountsId> {
         resolve(gsi)
       } else {
         gisLoadPromise = null
+        if (script.parentNode) {
+          script.parentNode.removeChild(script)
+        }
         reject(new Error('Google Identity Services did not initialize.'))
       }
     }
@@ -190,6 +193,10 @@ export function EmailFirstAuthCard({
   // Per-(email, purpose) cooldown deadlines in epoch ms.
   const [cooldownDeadlines, setCooldownDeadlines] = useState<Map<string, number>>(
     () => new Map()
+  )
+  // Tracks which normalized emails have requested a password reset code in this mount.
+  const [sentResetEmails, setSentResetEmails] = useState<Set<string>>(
+    () => new Set()
   )
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now())
 
@@ -278,6 +285,9 @@ export function EmailFirstAuthCard({
   const normalizedEmail = normalizeAccountEmail(email)
   const loginCooldownSeconds = getCooldownSeconds(normalizedEmail, 'login')
   const resetCooldownSeconds = getCooldownSeconds(normalizedEmail, 'password_reset')
+  const hasSentResetCode = Boolean(
+    normalizedEmail && sentResetEmails.has(normalizedEmail)
+  )
 
   const handleGoogleCredential = useCallback(async (credential: string) => {
     if (!credential.trim() || !mountedRef.current) return
@@ -395,6 +405,12 @@ export function EmailFirstAuthCard({
       const cooldown = receipt.cooldown_seconds || 60
       setCooldownFor(targetEmail, purpose, cooldown)
       if (purpose === 'password_reset') {
+        setSentResetEmails((prev) => {
+          if (prev.has(targetEmail)) return prev
+          const next = new Set(prev)
+          next.add(targetEmail)
+          return next
+        })
         setInfoBanner(
           'If an account exists for this email, we sent a 6-digit reset code.'
         )
@@ -413,6 +429,14 @@ export function EmailFirstAuthCard({
             ? err.retryAfterSeconds
             : 60
         setCooldownFor(targetEmail, purpose, retryAfter)
+        if (purpose === 'password_reset') {
+          setSentResetEmails((prev) => {
+            if (prev.has(targetEmail)) return prev
+            const next = new Set(prev)
+            next.add(targetEmail)
+            return next
+          })
+        }
         setError(errMsg)
         return {
           ok: false,
@@ -609,34 +633,20 @@ export function EmailFirstAuthCard({
     }
   }
 
-  const handleSwitchToReset = async () => {
-    if (submitting || resending) return
+  const handleSwitchToReset = () => {
+    if (submitting || resending || googleSubmitting) return
     if (!requireValidEmailForStepSwitch()) return
 
     setOtpCode('')
     setNewPassword('')
     setConfirmPassword('')
     setError(null)
-    setInfoBanner(null)
-
-    if (resetCooldownSeconds > 0) {
-      setInfoBanner(
-        'If an account exists for this email, a 6-digit reset code was recently sent. Enter it below or wait to resend.'
-      )
-      setStep('reset')
-      return
-    }
-
-    const res = await sendOtp('password_reset')
-    if (!mountedRef.current) return
-    if (res.ok || res.rateLimited) {
-      if (res.rateLimited) {
-        setInfoBanner(
-          'If an account exists for this email, a 6-digit reset code was recently sent. Enter it below while waiting to resend.'
-        )
-      }
-      setStep('reset')
-    }
+    setInfoBanner(
+      resetCooldownSeconds > 0
+        ? `If an account exists for this email, a 6-digit reset code was recently sent. Enter it below, or resend in ${resetCooldownSeconds}s.`
+        : 'Already have a 6-digit reset code? Enter it below, or click "Send reset code" to email a new one.'
+    )
+    setStep('reset')
   }
 
   const handleSwitchToOtp = async () => {
@@ -823,7 +833,7 @@ export function EmailFirstAuthCard({
               <button
                 type="button"
                 disabled={submitting || googleSubmitting}
-                onClick={() => void handleSwitchToReset()}
+                onClick={handleSwitchToReset}
                 className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
               >
                 Forgot password?
@@ -898,7 +908,7 @@ export function EmailFirstAuthCard({
               </button>
               <button
                 type="button"
-                onClick={() => void handleSwitchToReset()}
+                onClick={handleSwitchToReset}
                 className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
               >
                 Forgot password?
@@ -960,7 +970,7 @@ export function EmailFirstAuthCard({
               </button>
               <button
                 type="button"
-                onClick={() => void handleSwitchToReset()}
+                onClick={handleSwitchToReset}
                 className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
               >
                 Forgot password?
@@ -972,6 +982,33 @@ export function EmailFirstAuthCard({
         {/* STEP 2C: Password Reset with 6-Digit Code */}
         {step === 'reset' ? (
           <form onSubmit={handlePasswordReset} className="space-y-4">
+            <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-[#595959] leading-relaxed">
+                {hasSentResetCode || resetCooldownSeconds > 0
+                  ? 'Need another 6-digit reset code?'
+                  : 'Need a 6-digit reset code emailed to you?'}
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={resending}
+                disabled={resetCooldownSeconds > 0 || submitting}
+                onClick={() =>
+                  void sendOtp('password_reset', { isResend: true })
+                }
+                className="shrink-0"
+              >
+                {resetCooldownSeconds > 0
+                  ? `Resend in ${resetCooldownSeconds}s`
+                  : resending
+                    ? 'Sending…'
+                    : hasSentResetCode
+                      ? 'Resend reset code'
+                      : 'Send reset code'}
+              </Button>
+            </div>
+
             <Input
               id="reset-otp"
               label="6-digit reset code"
@@ -989,26 +1026,6 @@ export function EmailFirstAuthCard({
               disabled={submitting}
               className="text-center font-mono text-lg tracking-[0.34em] py-2.5"
             />
-
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#737373]">Need another reset code?</span>
-              {resetCooldownSeconds > 0 ? (
-                <span className="text-[#595959] tabular-nums">
-                  Resend in {resetCooldownSeconds}s
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={resending || submitting}
-                  onClick={() =>
-                    void sendOtp('password_reset', { isResend: true })
-                  }
-                  className="font-medium text-[#0D0D0D] underline underline-offset-4 hover:opacity-75 disabled:opacity-45 cursor-pointer"
-                >
-                  {resending ? 'Sending…' : 'Resend code'}
-                </button>
-              )}
-            </div>
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">

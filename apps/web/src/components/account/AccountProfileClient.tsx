@@ -51,7 +51,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
   const [loggingOutAll, setLoggingOutAll] = useState(false)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [sessionLocalClearedAction, setSessionLocalClearedAction] = useState<
-    null | 'reauth_all_devices' | 'continue_login'
+    null | 'reauth_all_devices' | 'continue_login' | 'already_signed_out'
   >(null)
 
   const mountedRef = useRef(true)
@@ -284,6 +284,14 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       if (!mountedRef.current) return
       if (res.ok && res.remote_revoked) {
         redirectToLogin('signed_out')
+        return
+      }
+      if (res.ok && res.already_signed_out) {
+        setSessionLocalClearedAction('already_signed_out')
+        setSessionError(
+          'No active session was found on this browser. Local session data is cleared, though remote revocation could not be confirmed.'
+        )
+        setLoggingOutThis(false)
         return
       }
       if (res.local_cleared) {
@@ -613,7 +621,8 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         {sessionError ? (
           <Alert
             variant={
-              sessionLocalClearedAction === 'continue_login'
+              sessionLocalClearedAction === 'continue_login' ||
+              sessionLocalClearedAction === 'already_signed_out'
                 ? 'warning'
                 : 'danger'
             }
@@ -627,7 +636,9 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
                     redirectToLogin(
                       sessionLocalClearedAction === 'continue_login'
                         ? 'local_only'
-                        : 'expired'
+                        : sessionLocalClearedAction === 'already_signed_out'
+                          ? 'already_signed_out'
+                          : 'expired'
                     )
                   }
                 >

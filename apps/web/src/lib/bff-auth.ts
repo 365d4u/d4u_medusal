@@ -7,11 +7,17 @@ export const AUTH_COOKIE_PATH = '/account'
 
 export const DEFAULT_ACCESS_MAX_AGE_SECONDS = 900
 export const REFRESH_FAMILY_TTL_SECONDS = 30 * 24 * 60 * 60 // 2,592,000s (30 days)
-export const RECENT_REFRESH_TTL_MS = 8_000
+export const RECENT_REFRESH_TTL_MS = 5_000
 export const MAX_REFRESH_CACHE_SIZE = 4_096
 export const MAX_IN_FLIGHT_REFRESHES = 1_024
 export const MAX_BFF_JSON_BODY_BYTES = 32 * 1024
-export const UPSTREAM_FETCH_TIMEOUT_MS = 10_000
+export const UPSTREAM_FETCH_TIMEOUT_MS = 8_000
+export const SYNC_OTP_UPSTREAM_TIMEOUT_MS = 12_000
+export const MAX_UPSTREAM_AUTH_RESPONSE_BYTES = 256 * 1024
+export const MAX_UPSTREAM_PROXY_RESPONSE_BYTES = 1024 * 1024
+
+const ISO_8601_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 
 export const SAFE_PATH_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 export const VALID_DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
@@ -44,6 +50,7 @@ export interface BffRuntimeOptions {
   nowMs?: () => number
   timeoutMs?: number
   maxInFlightRefreshes?: number
+  maxResponseBytes?: number
 }
 
 export interface BffUpstreamConfig {
@@ -56,7 +63,7 @@ export interface AuthTokenBundle {
   refresh_token: string
   device_id: string
   expires_in?: number
-  refresh_expires_at?: string | null
+  refresh_expires_at: string
   customer?: unknown
   migrated_legacy_password?: boolean
 }
@@ -74,7 +81,7 @@ export type SingleFlightRefreshResult =
       refresh_token: string
       device_id: string
       expires_in: number
-      refresh_expires_at: string | null
+      refresh_expires_at: string
       customer: unknown
     }
   | {
@@ -133,6 +140,14 @@ export function resetBffRefreshStateForTests(): void {
   state.evictedInFlightHashes.clear()
 }
 
+export function getBffRefreshInFlightCountForTests(): number {
+  return getRefreshState().inFlight.size
+}
+
+export function getBffRefreshRecentCountForTests(): number {
+  return getRefreshState().recent.size
+}
+
 export function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
@@ -185,16 +200,172 @@ class UpstreamTimeoutError extends Error {
   }
 }
 
-async function fetchWithTimeout(
+class UpstreamResponseTooLargeError extends Error {
+  constructor() {
+    super('Upstream response exceeded byte limit.')
+    this.name = 'UpstreamResponseTooLargeError'
+  }
+}
+
+interface UpstreamJsonResponse {
+  status: number
+  ok: boolean
+  headers: Headers
+  body: Record<string, unknown>
+}
+
+async function readUpstreamTextBounded(
+  response: Response,
+  controller: AbortController,
+  isTimedOut: () => boolean,
+  maxBytes: number
+): Promise<string> {
+  const rawContentLength = response.headers?.get?.('content-length')?.trim()
+  if (rawContentLength) {
+    const parsedLength = Number(rawContentLength)
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      try {
+        await response.body?.cancel()
+      } catch {
+        // Ignore cancel errors.
+      }
+      throw new UpstreamResponseTooLargeError()
+    }
+  }
+
+  if (controller.signal.aborted) {
+    try {
+      await response.body?.cancel()
+    } catch {
+      // Ignore cancel errors.
+    }
+    throw new UpstreamTimeoutError()
+  }
+
+  let rejectAbort: ((err: unknown) => void) | null = null
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject
+  })
+  // Prevent unhandled rejection if reader/text rejects concurrently with abort.
+  abortPromise.catch(() => {})
+
+  if (response.body) {
+    const reader = response.body.getReader()
+    const onAbort = () => {
+      rejectAbort?.(new UpstreamTimeoutError())
+      void reader.cancel().catch(() => {})
+    }
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+
+    const chunks: Uint8Array[] = []
+    let totalBytes = 0
+    try {
+      while (true) {
+        if (isTimedOut() || controller.signal.aborted) {
+          throw new UpstreamTimeoutError()
+        }
+        const { done, value } = await Promise.race([reader.read(), abortPromise])
+        if (isTimedOut() || controller.signal.aborted) {
+          throw new UpstreamTimeoutError()
+        }
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel()
+          } catch {
+            // Ignore cancel errors.
+          }
+          throw new UpstreamResponseTooLargeError()
+        }
+        chunks.push(value)
+      }
+      if (isTimedOut() || controller.signal.aborted) {
+        throw new UpstreamTimeoutError()
+      }
+    } catch (err) {
+      if (isTimedOut() || err instanceof UpstreamTimeoutError) {
+        throw new UpstreamTimeoutError()
+      }
+      throw err
+    } finally {
+      controller.signal.removeEventListener('abort', onAbort)
+      try {
+        reader.releaseLock()
+      } catch {
+        // Ignore if reader already released.
+      }
+    }
+
+    if (totalBytes === 0) {
+      return ''
+    }
+    const combined = new Uint8Array(totalBytes)
+    let offset = 0
+    for (const chunk of chunks) {
+      combined.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return new TextDecoder('utf-8').decode(combined)
+  }
+
+  const onAbort = () => {
+    rejectAbort?.(new UpstreamTimeoutError())
+  }
+  controller.signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    const text = await Promise.race([response.text(), abortPromise])
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new UpstreamResponseTooLargeError()
+    }
+    return text
+  } catch (err) {
+    if (isTimedOut() || err instanceof UpstreamTimeoutError) {
+      throw new UpstreamTimeoutError()
+    }
+    throw err
+  } finally {
+    controller.signal.removeEventListener('abort', onAbort)
+  }
+}
+
+function parseJsonObjectSafe(rawText: string): Record<string, unknown> {
+  if (!rawText) return {}
+  try {
+    const parsed = JSON.parse(rawText)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Performs an upstream fetch AND consumes the full response body under a single
+ * AbortController deadline and streaming response byte limit. The timer is cleared
+ * ONLY after the entire response body finishes reading or aborts.
+ */
+async function fetchUpstreamJsonWithTimeout(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
-  timeoutMs = UPSTREAM_FETCH_TIMEOUT_MS
-): Promise<Response> {
+  options: { timeoutMs?: number; maxResponseBytes?: number } = {}
+): Promise<UpstreamJsonResponse> {
   const effectiveTimeout =
-    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? Math.floor(timeoutMs)
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.floor(options.timeoutMs)
       : UPSTREAM_FETCH_TIMEOUT_MS
+
+  const effectiveMaxBytes =
+    typeof options.maxResponseBytes === 'number' &&
+    Number.isFinite(options.maxResponseBytes) &&
+    options.maxResponseBytes > 0
+      ? Math.floor(options.maxResponseBytes)
+      : MAX_UPSTREAM_AUTH_RESPONSE_BYTES
 
   const controller = new AbortController()
   let timedOut = false
@@ -207,12 +378,24 @@ async function fetchWithTimeout(
   }
 
   try {
-    return await fetchImpl(url, {
+    const response = await fetchImpl(url, {
       ...init,
       signal: controller.signal,
     })
+    const rawText = await readUpstreamTextBounded(
+      response,
+      controller,
+      () => timedOut,
+      effectiveMaxBytes
+    )
+    return {
+      status: response.status,
+      ok: response.ok,
+      headers: response.headers,
+      body: parseJsonObjectSafe(rawText),
+    }
   } catch (err) {
-    if (timedOut) {
+    if (timedOut || err instanceof UpstreamTimeoutError) {
       throw new UpstreamTimeoutError()
     }
     throw err
@@ -359,26 +542,46 @@ export function isSecureCookieRequest(
 }
 
 /**
+ * Validates and parses the backend's authoritative ISO-8601 `refresh_expires_at` timestamp.
+ * Returns null if missing, empty, non-ISO, or unparseable (fail-closed — never fabricates a TTL).
+ */
+export function parseAuthoritativeRefreshExpiresAt(
+  value: unknown
+): { iso: string; expiresAtMs: number } | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || !ISO_8601_TIMESTAMP_PATTERN.test(trimmed)) {
+    return null
+  }
+  const parsedMs = Date.parse(trimmed)
+  if (!Number.isFinite(parsedMs)) {
+    return null
+  }
+  return { iso: trimmed, expiresAtMs: parsedMs }
+}
+
+/**
  * Computes refresh & device cookie `Max-Age` from backend's authoritative
- * ISO-8601 `refresh_expires_at` timestamp.
+ * ISO-8601 `refresh_expires_at` timestamp. Throws if missing or invalid
+ * (never fabricates a 30-day fallback lifetime).
  */
 export function computeRefreshMaxAgeFromAuthoritative(
   refreshExpiresAt: string | null | undefined,
   nowMs = Date.now()
 ): { maxAgeSeconds: number; expiresAtMs: number } {
-  if (typeof refreshExpiresAt === 'string' && refreshExpiresAt.trim()) {
-    const parsedMs = Date.parse(refreshExpiresAt)
-    if (Number.isFinite(parsedMs)) {
-      const remainingSeconds = Math.max(0, Math.floor((parsedMs - nowMs) / 1000))
-      return {
-        maxAgeSeconds: remainingSeconds,
-        expiresAtMs: parsedMs,
-      }
-    }
+  const parsed = parseAuthoritativeRefreshExpiresAt(refreshExpiresAt)
+  if (!parsed) {
+    throw new Error(
+      'Upstream authentication response is missing a valid authoritative refresh_expires_at timestamp.'
+    )
   }
+  const remainingSeconds = Math.max(
+    0,
+    Math.floor((parsed.expiresAtMs - nowMs) / 1000)
+  )
   return {
-    maxAgeSeconds: REFRESH_FAMILY_TTL_SECONDS,
-    expiresAtMs: nowMs + REFRESH_FAMILY_TTL_SECONDS * 1000,
+    maxAgeSeconds: remainingSeconds,
+    expiresAtMs: parsed.expiresAtMs,
   }
 }
 
@@ -407,7 +610,7 @@ export function buildAuthSetCookieHeaders(
     refresh_token: string
     device_id: string
     expires_in?: number
-    refresh_expires_at?: string | null
+    refresh_expires_at: string
   },
   options: {
     secure: boolean
@@ -495,10 +698,17 @@ export function readAuthCookies(request: Request): ParsedAuthCookies {
   return { accessToken, refreshToken, deviceId }
 }
 
-function parseExactHttpOrigin(rawUrl: string): string | null {
+function parseExactHttpOrigin(
+  rawUrl: string,
+  options: { requireHttps?: boolean } = {}
+): string | null {
   try {
     const parsed = new URL(rawUrl)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (options.requireHttps) {
+      if (parsed.protocol !== 'https:') {
+        return null
+      }
+    } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null
     }
     return parsed.origin.toLowerCase()
@@ -507,14 +717,36 @@ function parseExactHttpOrigin(rawUrl: string): string | null {
   }
 }
 
+function isStrictProductionOriginMode(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.NODE_ENV === 'production' && env.ALLOW_LOCAL_HTTP_AUTH_COOKIES !== '1'
+}
+
 function collectAllowedOrigins(
   request: Request,
   env: Record<string, string | undefined> = process.env
 ): Set<string> {
   const allowed = new Set<string>()
+  const strictProduction = isStrictProductionOriginMode(env)
   const appOriginRaw = env.APP_ORIGIN?.trim() || ''
   const siteUrlRaw = env.NEXT_PUBLIC_SITE_URL?.trim() || ''
 
+  // In production (unless ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 for local smoke tests),
+  // ONLY configured `https:` origins in APP_ORIGIN / NEXT_PUBLIC_SITE_URL are allowed.
+  // Never accept `http:` origins and NEVER fall back to the request Host header (fail-closed).
+  if (strictProduction) {
+    for (const raw of [appOriginRaw, siteUrlRaw]) {
+      if (!raw) continue
+      const parsedOrigin = parseExactHttpOrigin(raw, { requireHttps: true })
+      if (parsedOrigin) {
+        allowed.add(parsedOrigin)
+      }
+    }
+    return allowed
+  }
+
+  // Non-production or explicit local HTTP smoke mode:
   // When a controlled site origin is configured, ONLY configured origin(s) are accepted.
   // Never widen the allowlist with Host or X-Forwarded-Host headers.
   if (appOriginRaw || siteUrlRaw) {
@@ -796,16 +1028,27 @@ export function sanitizeAuthSuccessPayload(upstreamBody: Record<string, unknown>
   }
 }
 
+/**
+ * Classifies whether an upstream 401 strictly represents a session-authentication
+ * failure (expired/revoked access token or missing session).
+ * Only returns true when:
+ * - `body.code` is one of the explicit known session-auth codes
+ *   (`UNAUTHORIZED`, `AUTH_REQUIRED`, `SESSION_REVOKED`, `TOKEN_EXPIRED`), OR
+ * - `body.code` is absent AND `body.message === 'Unauthorized'` (exact Medusa framework 401).
+ * Empty bodies, malformed JSON, unknown codes, business 401s, or non-standard messages
+ * (e.g. MFA prompts) return false so they pass through untouched without refreshing or clearing cookies.
+ */
 export function isSessionAuth401(
   status: number,
   body: Record<string, unknown>
 ): boolean {
   if (status !== 401) return false
   const code = typeof body.code === 'string' ? body.code.trim() : ''
-  if (code && NON_SESSION_401_CODES.has(code)) {
-    return false
+  if (code) {
+    return SESSION_401_CODES.has(code)
   }
-  return !code || SESSION_401_CODES.has(code)
+  const message = typeof body.message === 'string' ? body.message.trim() : ''
+  return message === 'Unauthorized'
 }
 
 function buildForwardedClientHeaders(
@@ -831,17 +1074,15 @@ function buildForwardedClientHeaders(
   return headers
 }
 
-async function parseJsonSafe(response: Response): Promise<Record<string, unknown>> {
-  const text = await response.text()
-  if (!text) return {}
-  try {
-    const parsed = JSON.parse(text)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {}
-  } catch {
-    return {}
+function resolveDefaultProxyResponseLimit(upstreamPath: string): number {
+  if (
+    upstreamPath.startsWith('/store/account/auth/') ||
+    upstreamPath.startsWith('/store/account/password') ||
+    upstreamPath === '/store/account/profile'
+  ) {
+    return MAX_UPSTREAM_AUTH_RESPONSE_BYTES
   }
+  return MAX_UPSTREAM_PROXY_RESPONSE_BYTES
 }
 
 function pruneRecentRefreshCache(
@@ -866,10 +1107,14 @@ function pruneRecentRefreshCache(
  * Single-flight refresh deduplication keyed by sha256(refresh_token + device_id).
  * - Concurrent requests sharing the same refresh_token and device_id await a single
  *   upstream POST /store/account/auth/refresh carrying `{ refresh_token, device_id }`.
- * - Successful rotations are cached for 8 seconds (bounded to 4,096 entries with
- *   active unref'd expiry cleanup) and evicted immediately on logout or SESSION_REVOKED.
+ * - Successful rotations are cached for at most 5 seconds (strictly < backend 15s grace)
+ *   ONLY when the parent request carried a valid bound `d4u_cust_did` cookie (unbound V7
+ *   transition requests are NEVER written to `recent`), bounded to 4,096 entries with
+ *   active unref'd expiry cleanup and evicted immediately on logout or SESSION_REVOKED.
+ * - Requires a valid authoritative ISO-8601 `refresh_expires_at` (fail-closed 502).
  * - In-flight requests are bounded by MAX_IN_FLIGHT_REFRESHES (returning 503 SERVICE_BUSY).
- * - Upstream fetch is bounded by an AbortController timeout (504 UPSTREAM_TIMEOUT).
+ * - Full upstream fetch + body consumption is bounded by an 8s AbortController timeout
+ *   (504 UPSTREAM_TIMEOUT) and 256 KiB response body cap (502 INVALID_UPSTREAM_RESPONSE).
  */
 export async function refreshWithSingleFlight(
   refreshToken: string,
@@ -892,17 +1137,20 @@ export async function refreshWithSingleFlight(
   const nowMs = nowFn()
   const state = getRefreshState()
   const sourceTokenHash = sha256Hex(refreshToken)
-  const key = deviceId
+  const hasBoundDeviceId = isValidDeviceId(deviceId)
+  const key = hasBoundDeviceId
     ? sha256Hex(`${refreshToken}\0${deviceId}`)
     : sourceTokenHash
 
-  const cached = state.recent.get(key)
-  if (cached) {
-    if (cached.expiresAtMs > nowMs) {
-      return cached.result
+  if (hasBoundDeviceId) {
+    const cached = state.recent.get(key)
+    if (cached) {
+      if (cached.expiresAtMs > nowMs) {
+        return cached.result
+      }
+      clearCachedEntryTimer(cached)
+      state.recent.delete(key)
     }
-    clearCachedEntryTimer(cached)
-    state.recent.delete(key)
   }
 
   const inFlight = state.inFlight.get(key)
@@ -928,13 +1176,13 @@ export async function refreshWithSingleFlight(
 
   const fetchImpl = runtime.fetchImpl ?? fetch
   const { backendUrl, publishableKey } = configResult.config
-  const effectiveDeviceId = isValidDeviceId(deviceId) ? deviceId : generateDeviceId()
+  const effectiveDeviceId = hasBoundDeviceId ? deviceId : generateDeviceId()
 
   state.evictedInFlightHashes.delete(sourceTokenHash)
 
   const executeRefresh = async (): Promise<SingleFlightRefreshResult> => {
     try {
-      const upstreamRes = await fetchWithTimeout(
+      const upstreamRes = await fetchUpstreamJsonWithTimeout(
         fetchImpl,
         `${backendUrl}/store/account/auth/refresh`,
         {
@@ -949,10 +1197,14 @@ export async function refreshWithSingleFlight(
           }),
           cache: 'no-store',
         },
-        runtime.timeoutMs
+        {
+          timeoutMs: runtime.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS,
+          maxResponseBytes:
+            runtime.maxResponseBytes ?? MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+        }
       )
 
-      const parsed = await parseJsonSafe(upstreamRes)
+      const parsed = upstreamRes.body
       const retryAfter = upstreamRes.headers.get('retry-after')
 
       if (upstreamRes.ok) {
@@ -962,13 +1214,16 @@ export async function refreshWithSingleFlight(
           typeof parsed.refresh_token === 'string'
             ? parsed.refresh_token.trim()
             : ''
+        const parsedRefreshExpiresAt = parseAuthoritativeRefreshExpiresAt(
+          parsed.refresh_expires_at
+        )
 
-        if (!accessToken || !nextRefreshToken) {
+        if (!accessToken || !nextRefreshToken || !parsedRefreshExpiresAt) {
           return {
             ok: false,
             status: 502,
-            code: 'INVALID_AUTH_RESPONSE',
-            message: 'Upstream refresh response was incomplete.',
+            code: 'INVALID_UPSTREAM_RESPONSE',
+            message: 'Upstream authentication response is incomplete.',
             clearCookies: false,
           }
         }
@@ -981,51 +1236,54 @@ export async function refreshWithSingleFlight(
             ? Math.floor(parsed.expires_in)
             : DEFAULT_ACCESS_MAX_AGE_SECONDS
 
-        const refreshExpiresAt =
-          typeof parsed.refresh_expires_at === 'string' &&
-          parsed.refresh_expires_at.trim()
-            ? parsed.refresh_expires_at.trim()
-            : null
-
         const successResult: Extract<SingleFlightRefreshResult, { ok: true }> = {
           ok: true,
           access_token: accessToken,
           refresh_token: nextRefreshToken,
           device_id: effectiveDeviceId,
           expires_in: expiresIn,
-          refresh_expires_at: refreshExpiresAt,
+          refresh_expires_at: parsedRefreshExpiresAt.iso,
           customer: parsed.customer ?? null,
         }
 
-        if (!state.evictedInFlightHashes.has(sourceTokenHash)) {
-          pruneRecentRefreshCache(state.recent, completeNow)
-          const existing = state.recent.get(key)
-          clearCachedEntryTimer(existing)
+        // Only cache bound-device refreshes (never unbound V7 transition requests),
+        // and never exceed the authoritative refresh family deadline.
+        if (hasBoundDeviceId && !state.evictedInFlightHashes.has(sourceTokenHash)) {
+          const remainingFamilyMs = parsedRefreshExpiresAt.expiresAtMs - completeNow
+          const effectiveCacheTtlMs = Math.min(
+            RECENT_REFRESH_TTL_MS,
+            remainingFamilyMs
+          )
+          if (effectiveCacheTtlMs > 0) {
+            pruneRecentRefreshCache(state.recent, completeNow)
+            const existing = state.recent.get(key)
+            clearCachedEntryTimer(existing)
 
-          const expiresAtMs = completeNow + RECENT_REFRESH_TTL_MS
-          const timer = setTimeout(() => {
-            const cur = state.recent.get(key)
-            if (cur && cur.expiresAtMs <= nowFn()) {
-              clearCachedEntryTimer(cur)
-              state.recent.delete(key)
+            const expiresAtMs = completeNow + effectiveCacheTtlMs
+            const timer = setTimeout(() => {
+              const cur = state.recent.get(key)
+              if (cur && cur.expiresAtMs <= nowFn()) {
+                clearCachedEntryTimer(cur)
+                state.recent.delete(key)
+              }
+            }, effectiveCacheTtlMs)
+            if (typeof timer.unref === 'function') {
+              timer.unref()
             }
-          }, RECENT_REFRESH_TTL_MS)
-          if (typeof timer.unref === 'function') {
-            timer.unref()
-          }
 
-          state.recent.set(key, {
-            sourceTokenHash,
-            result: successResult,
-            expiresAtMs,
-            timer,
-          })
+            state.recent.set(key, {
+              sourceTokenHash,
+              result: successResult,
+              expiresAtMs,
+              timer,
+            })
+          }
         }
 
         return successResult
       }
 
-      if (upstreamRes.status === 401) {
+      if (isSessionAuth401(upstreamRes.status, parsed)) {
         evictRefreshCacheByToken(refreshToken)
         return {
           ok: false,
@@ -1064,6 +1322,15 @@ export async function refreshWithSingleFlight(
           status: 504,
           code: 'UPSTREAM_TIMEOUT',
           message: 'Authentication service timed out. Please try again.',
+          clearCookies: false,
+        }
+      }
+      if (err instanceof UpstreamResponseTooLargeError) {
+        return {
+          ok: false,
+          status: 502,
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream authentication response exceeded size limit.',
           clearCookies: false,
         }
       }
@@ -1166,11 +1433,22 @@ export async function executeAuthenticatedMedusa(
     }
 
     didRefresh = true
+    const refreshTimeoutMs =
+      typeof options.timeoutMs === 'number' &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? Math.min(Math.floor(options.timeoutMs), UPSTREAM_FETCH_TIMEOUT_MS)
+        : UPSTREAM_FETCH_TIMEOUT_MS
+
     const refreshed = await refreshWithSingleFlight(
       currentRefreshToken,
       currentDeviceId,
       request,
-      options
+      {
+        ...options,
+        timeoutMs: refreshTimeoutMs,
+        maxResponseBytes: MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+      }
     )
 
     if (!refreshed.ok) {
@@ -1219,7 +1497,7 @@ export async function executeAuthenticatedMedusa(
       ...(options.extraUpstreamHeaders ?? {}),
     })
 
-    const upstreamRes = await fetchWithTimeout(
+    const upstreamRes = await fetchUpstreamJsonWithTimeout(
       fetchImpl,
       `${backendUrl}${options.upstreamPath}`,
       {
@@ -1230,13 +1508,17 @@ export async function executeAuthenticatedMedusa(
           ? { body: JSON.stringify(resolvedBody ?? {}) }
           : {}),
       },
-      options.timeoutMs
+      {
+        timeoutMs: options.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS,
+        maxResponseBytes:
+          options.maxResponseBytes ??
+          resolveDefaultProxyResponseLimit(options.upstreamPath),
+      }
     )
 
-    const parsed = await parseJsonSafe(upstreamRes)
     return {
       status: upstreamRes.status,
-      body: stripTokenFields(parsed),
+      body: stripTokenFields(upstreamRes.body),
       retryAfter: upstreamRes.headers.get('retry-after'),
     }
   }
@@ -1244,8 +1526,8 @@ export async function executeAuthenticatedMedusa(
   try {
     let result = await callUpstream()
 
-    // Only treat genuine session-authentication 401s (never business 401s like
-    // INVALID_CREDENTIALS or INVALID_OR_EXPIRED_CODE) as expired access tokens.
+    // Only treat genuine session-authentication 401s (never business 401s, empty
+    // bodies, or unknown/MFA 401s) as expired access tokens.
     if (
       isSessionAuth401(result.status, result.body) &&
       !didRefresh &&
@@ -1286,6 +1568,17 @@ export async function executeAuthenticatedMedusa(
         retryAfter: null,
       }
     }
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return {
+        status: 502,
+        body: {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream response exceeded size limit.',
+        },
+        setCookies,
+        retryAfter: null,
+      }
+    }
     return {
       status: 503,
       body: {
@@ -1303,6 +1596,63 @@ export async function proxyAuthenticatedMedusa(
   options: ProxyAuthenticatedOptions
 ): Promise<Response> {
   const result = await executeAuthenticatedMedusa(request, options)
+  return jsonBffResponse(result.body, {
+    status: result.status,
+    setCookies: result.setCookies,
+    extraHeaders: result.retryAfter
+      ? { 'Retry-After': result.retryAfter }
+      : undefined,
+  })
+}
+
+/**
+ * Shared handler for GET /account/api/auth/session.
+ * Only converts confirmed session-authentication 401s (via `isSessionAuth401`) into
+ * `{ authenticated: false, customer: null }` with cookie clearing; unknown, empty,
+ * malformed, or non-session 401s pass through untouched without clearing cookies.
+ */
+export async function handleAccountSession(
+  request: Request,
+  runtime: BffRuntimeOptions = {}
+): Promise<Response> {
+  const { accessToken, refreshToken } = readAuthCookies(request)
+  if (!accessToken && !refreshToken) {
+    return jsonBffResponse({ authenticated: false, customer: null }, { status: 200 })
+  }
+
+  const result = await executeAuthenticatedMedusa(request, {
+    method: 'GET',
+    upstreamPath: '/store/account/profile',
+    maxResponseBytes: MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+    ...runtime,
+  })
+
+  if (result.status === 200) {
+    return jsonBffResponse(
+      {
+        authenticated: true,
+        customer: result.body,
+      },
+      {
+        status: 200,
+        setCookies: result.setCookies,
+      }
+    )
+  }
+
+  if (isSessionAuth401(result.status, result.body)) {
+    evictRefreshCacheByToken(refreshToken)
+    const secure = isSecureCookieRequest(request, runtime.env)
+    const clearCookies =
+      result.setCookies.length > 0
+        ? result.setCookies
+        : buildClearAuthSetCookieHeaders({ secure })
+    return jsonBffResponse(
+      { authenticated: false, customer: null },
+      { status: 200, setCookies: clearCookies }
+    )
+  }
+
   return jsonBffResponse(result.body, {
     status: result.status,
     setCookies: result.setCookies,
@@ -1344,7 +1694,7 @@ export async function handlePublicAuthIssue(
   const deviceId = existingCookies.deviceId ?? generateDeviceId()
 
   try {
-    const upstreamRes = await fetchWithTimeout(
+    const upstreamRes = await fetchUpstreamJsonWithTimeout(
       fetchImpl,
       `${backendUrl}${upstreamPath}`,
       {
@@ -1359,10 +1709,14 @@ export async function handlePublicAuthIssue(
         }),
         cache: 'no-store',
       },
-      runtime.timeoutMs
+      {
+        timeoutMs: runtime.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS,
+        maxResponseBytes:
+          runtime.maxResponseBytes ?? MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+      }
     )
 
-    const parsed = await parseJsonSafe(upstreamRes)
+    const parsed = upstreamRes.body
     const retryAfter = upstreamRes.headers.get('retry-after')
 
     if (!upstreamRes.ok) {
@@ -1376,22 +1730,19 @@ export async function handlePublicAuthIssue(
       typeof parsed.access_token === 'string' ? parsed.access_token.trim() : ''
     const refreshToken =
       typeof parsed.refresh_token === 'string' ? parsed.refresh_token.trim() : ''
+    const parsedRefreshExpiresAt = parseAuthoritativeRefreshExpiresAt(
+      parsed.refresh_expires_at
+    )
 
-    if (!accessToken || !refreshToken) {
+    if (!accessToken || !refreshToken || !parsedRefreshExpiresAt) {
       return jsonBffResponse(
         {
-          code: 'INVALID_AUTH_RESPONSE',
-          message: 'Authentication response was incomplete.',
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream authentication response is incomplete.',
         },
         { status: 502 }
       )
     }
-
-    const refreshExpiresAt =
-      typeof parsed.refresh_expires_at === 'string' &&
-      parsed.refresh_expires_at.trim()
-        ? parsed.refresh_expires_at.trim()
-        : null
 
     const setCookies = buildAuthSetCookieHeaders(
       {
@@ -1400,7 +1751,7 @@ export async function handlePublicAuthIssue(
         device_id: deviceId,
         expires_in:
           typeof parsed.expires_in === 'number' ? parsed.expires_in : undefined,
-        refresh_expires_at: refreshExpiresAt,
+        refresh_expires_at: parsedRefreshExpiresAt.iso,
       },
       {
         secure,
@@ -1420,6 +1771,15 @@ export async function handlePublicAuthIssue(
           message: 'Authentication service timed out. Please try again.',
         },
         { status: 504 }
+      )
+    }
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream authentication response exceeded size limit.',
+        },
+        { status: 502 }
       )
     }
     return jsonBffResponse(
@@ -1458,7 +1818,7 @@ export async function handlePublicAuthForward(
   const { backendUrl, publishableKey } = configResult.config
 
   try {
-    const upstreamRes = await fetchWithTimeout(
+    const upstreamRes = await fetchUpstreamJsonWithTimeout(
       fetchImpl,
       `${backendUrl}${upstreamPath}`,
       {
@@ -1470,10 +1830,14 @@ export async function handlePublicAuthForward(
         body: JSON.stringify(parsedBody.body),
         cache: 'no-store',
       },
-      runtime.timeoutMs
+      {
+        timeoutMs: runtime.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS,
+        maxResponseBytes:
+          runtime.maxResponseBytes ?? MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+      }
     )
 
-    const parsed = await parseJsonSafe(upstreamRes)
+    const parsed = upstreamRes.body
     const retryAfter = upstreamRes.headers.get('retry-after')
 
     return jsonBffResponse(stripTokenFields(parsed), {
@@ -1490,6 +1854,15 @@ export async function handlePublicAuthForward(
         { status: 504 }
       )
     }
+    if (err instanceof UpstreamResponseTooLargeError) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream authentication response exceeded size limit.',
+        },
+        { status: 502 }
+      )
+    }
     return jsonBffResponse(
       {
         code: 'ACCOUNT_UNAVAILABLE',
@@ -1503,13 +1876,17 @@ export async function handlePublicAuthForward(
 /**
  * Honest logout handler supporting single-device and all-devices revocation:
  * - Immediately evicts the local single-flight refresh cache for the refresh token.
- * - Never fabricates HTTP 200 `{ ok: true }` when upstream revocation fails.
+ * - Never fabricates HTTP 200 `{ ok: true, remote_revoked: true }` unless backend
+ *   explicitly confirms `200 { ok: true, revoked_count: number }`.
  * - `all_devices: true`: on 401 clears local cookies and returns 401; on 5xx/network
  *   keeps local cookies intact (`local_cleared: false`) and returns 502/503/504 so
  *   the user can retry revoking other devices.
- * - `all_devices: false`: always clears local 3 cookies, returning 200 only when
- *   remote revocation succeeds (or no refresh cookie existed); otherwise returns
- *   502/503/504 with `local_cleared: true, remote_revoked: false`.
+ * - `all_devices !== true`: strictly distinguishes 3 cases:
+ *   1. `d4u_cust_rt` present -> calls backend `{ refresh_token }`
+ *   2. `d4u_cust_rt` absent, `d4u_cust_at` present -> calls backend with
+ *      `Authorization: Bearer <d4u_cust_at>` and `{ current_device: true }`
+ *   3. Neither `d4u_cust_rt` nor `d4u_cust_at` present -> clears local cookies and
+ *      returns `200 { ok: true, already_signed_out: true, local_cleared: true, remote_revoked: false, revoked_count: 0 }`.
  */
 export async function handleAccountLogout(
   request: Request,
@@ -1534,7 +1911,7 @@ export async function handleAccountLogout(
 
   const secure = isSecureCookieRequest(request, runtime.env)
   const clearCookies = buildClearAuthSetCookieHeaders({ secure })
-  const { refreshToken } = readAuthCookies(request)
+  const { accessToken, refreshToken } = readAuthCookies(request)
 
   // Evict local single-flight refresh cache immediately so concurrent tabs cannot
   // replay cached tokens after logout starts.
@@ -1545,21 +1922,23 @@ export async function handleAccountLogout(
       method: 'POST',
       upstreamPath: '/store/account/auth/logout',
       body: { all_devices: true },
+      maxResponseBytes: MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
       ...runtime,
     })
 
     evictRefreshCacheByToken(refreshToken)
 
-    if (result.status === 200) {
+    if (
+      result.status === 200 &&
+      result.body.ok === true &&
+      typeof result.body.revoked_count === 'number'
+    ) {
       return jsonBffResponse(
         {
           ok: true,
           local_cleared: true,
           remote_revoked: true,
-          revoked_count:
-            typeof result.body.revoked_count === 'number'
-              ? result.body.revoked_count
-              : 0,
+          revoked_count: result.body.revoked_count,
         },
         { status: 200, setCookies: clearCookies }
       )
@@ -1582,11 +1961,13 @@ export async function handleAccountLogout(
     }
 
     const errorStatus =
-      result.status === 502 || result.status === 503 || result.status === 504
-        ? result.status
-        : result.status >= 500
-          ? 502
-          : result.status
+      result.status === 200
+        ? 502
+        : result.status === 502 || result.status === 503 || result.status === 504
+          ? result.status
+          : result.status >= 500
+            ? 502
+            : result.status
 
     return jsonBffResponse(
       {
@@ -1594,7 +1975,7 @@ export async function handleAccountLogout(
         local_cleared: false,
         remote_revoked: false,
         code:
-          result.status >= 500
+          result.status === 200 || result.status >= 500
             ? 'LOGOUT_REMOTE_FAILED'
             : typeof result.body.code === 'string' && result.body.code.trim()
               ? result.body.code
@@ -1614,13 +1995,14 @@ export async function handleAccountLogout(
     )
   }
 
-  // Single-device logout: ALWAYS clear local 3 cookies, and honestly report remote revocation.
-  if (!refreshToken) {
+  // Single-device logout Case 3: Neither RT nor AT present -> clear local cookies and honestly report already_signed_out.
+  if (!refreshToken && !accessToken) {
     return jsonBffResponse(
       {
         ok: true,
+        already_signed_out: true,
         local_cleared: true,
-        remote_revoked: true,
+        remote_revoked: false,
         revoked_count: 0,
       },
       { status: 200, setCookies: clearCookies }
@@ -1643,33 +2025,66 @@ export async function handleAccountLogout(
   }
 
   const fetchImpl = runtime.fetchImpl ?? fetch
+  const isAtOnlyLogout = !refreshToken && Boolean(accessToken)
+  const upstreamHeaders = buildForwardedClientHeaders(request, {
+    'Content-Type': 'application/json',
+    'x-publishable-api-key': configResult.config.publishableKey,
+    ...(isAtOnlyLogout ? { Authorization: `Bearer ${accessToken}` } : {}),
+  })
+  const upstreamPayload = isAtOnlyLogout
+    ? { current_device: true }
+    : { refresh_token: refreshToken }
+
   try {
-    const upstreamRes = await fetchWithTimeout(
+    const upstreamRes = await fetchUpstreamJsonWithTimeout(
       fetchImpl,
       `${configResult.config.backendUrl}/store/account/auth/logout`,
       {
         method: 'POST',
-        headers: buildForwardedClientHeaders(request, {
-          'Content-Type': 'application/json',
-          'x-publishable-api-key': configResult.config.publishableKey,
-        }),
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        headers: upstreamHeaders,
+        body: JSON.stringify(upstreamPayload),
         cache: 'no-store',
       },
-      runtime.timeoutMs
+      {
+        timeoutMs: runtime.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS,
+        maxResponseBytes:
+          runtime.maxResponseBytes ?? MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+      }
     )
 
-    const parsed = await parseJsonSafe(upstreamRes)
-    if (upstreamRes.ok) {
+    const parsed = upstreamRes.body
+    if (
+      upstreamRes.status === 200 &&
+      parsed.ok === true &&
+      typeof parsed.revoked_count === 'number'
+    ) {
       return jsonBffResponse(
         {
           ok: true,
           local_cleared: true,
           remote_revoked: true,
-          revoked_count:
-            typeof parsed.revoked_count === 'number' ? parsed.revoked_count : 0,
+          revoked_count: parsed.revoked_count,
         },
         { status: 200, setCookies: clearCookies }
+      )
+    }
+
+    if (upstreamRes.status === 401) {
+      return jsonBffResponse(
+        {
+          ok: false,
+          local_cleared: true,
+          remote_revoked: false,
+          code:
+            typeof parsed.code === 'string' && parsed.code.trim()
+              ? parsed.code.trim()
+              : 'SESSION_REVOKED',
+          message:
+            typeof parsed.message === 'string' && parsed.message.trim()
+              ? parsed.message.trim()
+              : 'Signed out on this browser, but remote session revocation could not be confirmed.',
+        },
+        { status: 401, setCookies: clearCookies }
       )
     }
 
@@ -1683,7 +2098,12 @@ export async function handleAccountLogout(
           'Signed out on this browser, but remote session revocation could not be confirmed.',
       },
       {
-        status: upstreamRes.status === 503 ? 503 : 502,
+        status:
+          upstreamRes.status === 503
+            ? 503
+            : upstreamRes.status === 504
+              ? 504
+              : 502,
         setCookies: clearCookies,
       }
     )
@@ -1698,7 +2118,12 @@ export async function handleAccountLogout(
           'Signed out on this browser, but remote session revocation could not be confirmed.',
       },
       {
-        status: err instanceof UpstreamTimeoutError ? 504 : 503,
+        status:
+          err instanceof UpstreamTimeoutError
+            ? 504
+            : err instanceof UpstreamResponseTooLargeError
+              ? 502
+              : 503,
         setCookies: clearCookies,
       }
     )

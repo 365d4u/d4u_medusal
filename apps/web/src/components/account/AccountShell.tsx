@@ -29,11 +29,17 @@ export type AccountTabKey =
   | 'addresses'
   | 'profile'
 
+export type AccountLoginRedirectReason =
+  | 'expired'
+  | 'signed_out'
+  | 'local_only'
+  | 'already_signed_out'
+
 export interface AccountShellContext {
   customer: AccountCustomerProfile
   setCustomer: (next: AccountCustomerProfile) => void
   refreshSession: () => Promise<AccountCustomerProfile | null>
-  redirectToLogin: (reason?: 'expired' | 'signed_out' | 'local_only') => void
+  redirectToLogin: (reason?: AccountLoginRedirectReason) => void
 }
 
 interface AccountShellProps {
@@ -156,7 +162,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   }, [])
 
   const redirectToLogin = useCallback(
-    (reason?: 'expired' | 'signed_out' | 'local_only') => {
+    (reason?: AccountLoginRedirectReason) => {
       if (redirectingRef.current) return
       redirectingRef.current = true
       const params = new URLSearchParams()
@@ -208,6 +214,10 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       if (!mountedRef.current) return
       if (res.ok && res.remote_revoked) {
         redirectToLogin('signed_out')
+        return
+      }
+      if (res.ok && res.already_signed_out) {
+        redirectToLogin('already_signed_out')
         return
       }
       if (res.local_cleared) {

@@ -140,6 +140,7 @@ export interface AccountPasswordUpdateResponse {
 export interface AccountLogoutResponse {
   ok: boolean
   status: number
+  already_signed_out?: boolean
   local_cleared: boolean
   remote_revoked: boolean
   revoked_count: number
@@ -371,6 +372,8 @@ export function describeAccountError(error: unknown): string {
         return 'We could not confirm remote session revocation right now. Please try again.'
       case 'UPSTREAM_TIMEOUT':
         return 'The request timed out. Please try again in a moment.'
+      case 'INVALID_UPSTREAM_RESPONSE':
+        return 'We received an incomplete response from the authentication service. Please try again.'
       case 'SERVICE_BUSY':
         return 'Authentication services are briefly busy. Please try again in a moment.'
       case 'PAYLOAD_TOO_LARGE':
@@ -642,6 +645,7 @@ export async function logoutAccount(
 
   const localCleared = parsed.local_cleared === true
   const remoteRevoked = parsed.remote_revoked === true
+  const alreadySignedOut = parsed.already_signed_out === true
   const ok = response.ok && parsed.ok === true
   const revokedCount =
     typeof parsed.revoked_count === 'number' ? parsed.revoked_count : 0
@@ -654,8 +658,9 @@ export async function logoutAccount(
   return {
     ok,
     status: response.status,
-    local_cleared: localCleared || ok,
-    remote_revoked: remoteRevoked || ok,
+    ...(alreadySignedOut ? { already_signed_out: true } : {}),
+    local_cleared: localCleared,
+    remote_revoked: remoteRevoked,
     revoked_count: revokedCount,
     ...(typeof parsed.code === 'string' && parsed.code.trim()
       ? { code: parsed.code.trim() }
