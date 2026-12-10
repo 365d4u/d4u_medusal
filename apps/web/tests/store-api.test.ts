@@ -27,10 +27,12 @@ import {
   resolveOceanCheckoutUrl,
   resolvePaymentCardItemTitle,
   resolvePaymentContext,
+  resolveTimelineStageState,
   reviewStoreOrderArtifact,
   sanitizeBillingAddress,
   saveCustomerSession,
   savePaymentContext,
+  shouldApplyOrderSnapshot,
   StoreApiError,
   submitOceanCheckoutForm,
   toSafeHttpUrl,
@@ -1220,6 +1222,121 @@ describe('Store API request contracts and honest error mapping', () => {
     assert.equal(detailRes.artifacts[0].review_status, 'approved')
     assert.equal(detailRes.artifacts[0].review_channel, 'staff_proxy')
     assert.equal(detailRes.artifacts[0].review_note, undefined)
+  })
+
+  it('maps ORDER_SHIPPED conflict reason, parses can_ship fields, guards monotonic snapshots, and renders cancelled timeline stages accurately', async () => {
+    assert.equal(
+      describeConflictReason('ORDER_SHIPPED'),
+      'This custom order has already shipped and is no longer payable. Please deselect it to continue.'
+    )
+
+    // Monotonic order snapshot check rejects stale GET responses for the same order
+    assert.equal(shouldApplyOrderSnapshot(null, { id: 'co_1', version: 2 }), true)
+    assert.equal(
+      shouldApplyOrderSnapshot({ id: 'co_1', version: 4 }, { id: 'co_1', version: 3 }),
+      false
+    )
+    assert.equal(
+      shouldApplyOrderSnapshot({ id: 'co_1', version: 4 }, { id: 'co_1', version: 4 }),
+      true
+    )
+    assert.equal(
+      shouldApplyOrderSnapshot({ id: 'co_1', version: 4 }, { id: 'co_1', version: 5 }),
+      true
+    )
+    assert.equal(
+      shouldApplyOrderSnapshot({ id: 'co_1', version: 4 }, { id: 'co_2', version: 1 }),
+      true
+    )
+
+    // Timeline stage state marks In Progress ONLY when orderStatus === 'active'
+    const stage1 = { stage_no: 1 as const, is_already_unlocked: true, is_threshold_met: true }
+    const stage2 = { stage_no: 2 as const, is_already_unlocked: true, is_threshold_met: true }
+    const stage3 = { stage_no: 3 as const, is_already_unlocked: false, is_threshold_met: false }
+    const stage4 = { stage_no: 4 as const, is_already_unlocked: true, is_threshold_met: true }
+
+    const activeStage2 = resolveTimelineStageState(stage2, {
+      currentStage: 2,
+      stageStarted: true,
+      orderStatus: 'active',
+    })
+    assert.equal(activeStage2.isCurrentActive, true)
+    assert.equal(activeStage2.label, 'In Progress')
+
+    const cancelledStage1 = resolveTimelineStageState(stage1, {
+      currentStage: 2,
+      stageStarted: true,
+      orderStatus: 'cancelled',
+    })
+    assert.equal(cancelledStage1.isCurrentActive, false)
+    assert.equal(cancelledStage1.isCancelledOrder, true)
+    assert.equal(cancelledStage1.label, 'Unlocked')
+
+    const cancelledStage2 = resolveTimelineStageState(stage2, {
+      currentStage: 2,
+      stageStarted: true,
+      orderStatus: 'cancelled',
+    })
+    assert.equal(cancelledStage2.isCurrentActive, false)
+    assert.equal(cancelledStage2.isCancelledOrder, true)
+    assert.equal(cancelledStage2.label, 'Cancelled')
+    assert.equal(cancelledStage2.variant, 'danger')
+
+    const cancelledStage3 = resolveTimelineStageState(stage3, {
+      currentStage: 2,
+      stageStarted: true,
+      orderStatus: 'cancelled',
+    })
+    assert.equal(cancelledStage3.isCurrentActive, false)
+    assert.equal(cancelledStage3.label, 'Cancelled')
+
+    const shippedStage4 = resolveTimelineStageState(stage4, {
+      currentStage: 4,
+      stageStarted: true,
+      orderStatus: 'shipped',
+    })
+    assert.equal(shippedStage4.isCurrentActive, false)
+    assert.equal(shippedStage4.label, 'Shipped')
+
+    const completedStage4 = resolveTimelineStageState(stage4, {
+      currentStage: 4,
+      stageStarted: true,
+      orderStatus: 'completed',
+    })
+    assert.equal(completedStage4.isCurrentActive, false)
+    assert.equal(completedStage4.label, 'Delivered')
+
+    // fetchCustomerOrderDetail preserves top-level can_ship and ship_blocked_reason
+    const mockDetailFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          can_ship: false,
+          ship_blocked_reason: 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP',
+          order: {
+            id: 'co_gate_1',
+            order_no: 'CO_2026_0401',
+            bundle_group_no: null,
+            title: '2.0ct Cushion Ring',
+            status: 'active',
+            current_stage: 4,
+            stage_started: true,
+            sku: 'D4U-CUSTOM-RING',
+            currency_code: 'usd',
+            product_total_cents: 200000,
+            shipping_fee_cents: 3500,
+            paid_total_cents: 203500,
+            refunded_total_cents: 10000,
+            version: 7,
+          },
+          stages: [],
+          remaining_balance_cents: 10000,
+          artifacts: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    const detail = await fetchCustomerOrderDetail('jwt_client_1', 'co_gate_1', mockDetailFetch)
+    assert.equal(detail.can_ship, false)
+    assert.equal(detail.ship_blocked_reason, 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
   })
 })
 

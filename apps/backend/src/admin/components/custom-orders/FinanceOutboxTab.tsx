@@ -31,7 +31,10 @@ import {
   formatDateTime,
   formatMoney,
   generateIdempotencyKey,
+  getEffectiveTrancheRefundableCents,
   getEventTypeLabel,
+  getOrderRefundableCents,
+  getOrderStatusMeta,
   getOutboxChannelMeta,
   getOutboxStatusMeta,
   getPaymentIntentStatusMeta,
@@ -235,6 +238,8 @@ export function FinanceOutboxTab({
       setRefundsCount(res.count)
     } catch (err) {
       if (seq !== refundsReqSeqRef.current) return
+      setRefunds([])
+      setRefundsCount(0)
       setRefundsError(err instanceof Error ? err.message : '加载退款流水失败')
     } finally {
       if (seq === refundsReqSeqRef.current) {
@@ -527,12 +532,18 @@ export function FinanceOutboxTab({
           setOrderRefundOfflineRef('')
           setOrderRefundProviderRefundId('')
           if (captured.length > 0) {
+            const orderRefundableCap = getOrderRefundableCents(detail)
             const preferredTranche =
-              captured.find(p => getTrancheRefundSummary(p).refundable_cents > 0) ?? captured[0]
-            const summary = getTrancheRefundSummary(preferredTranche)
+              captured.find(
+                p => getEffectiveTrancheRefundableCents(p, orderRefundableCap) > 0
+              ) ?? captured[0]
+            const effectiveRefundable = getEffectiveTrancheRefundableCents(
+              preferredTranche,
+              orderRefundableCap
+            )
             setOrderRefundTrancheId(preferredTranche.id)
             setOrderRefundAmount(
-              summary.refundable_cents > 0 ? formatCentsToMajor(summary.refundable_cents) : ''
+              effectiveRefundable > 0 ? formatCentsToMajor(effectiveRefundable) : ''
             )
           } else {
             setOrderRefundTrancheId('')
@@ -555,11 +566,17 @@ export function FinanceOutboxTab({
   const capturedOrderRefundTranches = orderRefundDetail
     ? orderRefundDetail.payments.filter(p => p.status === 'captured')
     : []
+  const orderRefundableCeiling = orderRefundDetail
+    ? getOrderRefundableCents(orderRefundDetail)
+    : 0
   const selectedOrderRefundTranche =
     capturedOrderRefundTranches.find(p => p.id === orderRefundTrancheId) ?? null
   const selectedOrderRefundSummary = selectedOrderRefundTranche
     ? getTrancheRefundSummary(selectedOrderRefundTranche)
     : null
+  const selectedEffectiveRefundableCents = selectedOrderRefundTranche
+    ? getEffectiveTrancheRefundableCents(selectedOrderRefundTranche, orderRefundableCeiling)
+    : 0
   const orderRefundDetailMatched = Boolean(
     orderRefundDetail && matchesOrderLookup(orderRefundDetail.order, orderRefundLookupId)
   )
@@ -568,15 +585,14 @@ export function FinanceOutboxTab({
     : null
   const orderRefundExceedsRefundable = Boolean(
     !orderRefundRecovered &&
-      selectedOrderRefundSummary &&
+      selectedOrderRefundTranche &&
       parsedOrderRefundInputCents !== null &&
-      parsedOrderRefundInputCents > selectedOrderRefundSummary.refundable_cents
+      parsedOrderRefundInputCents > selectedEffectiveRefundableCents
   )
   const orderRefundCanSubmit = Boolean(
     orderRefundDetailMatched &&
       selectedOrderRefundTranche &&
-      (Boolean(orderRefundRecovered) ||
-        (selectedOrderRefundSummary && selectedOrderRefundSummary.refundable_cents > 0))
+      (Boolean(orderRefundRecovered) || selectedEffectiveRefundableCents > 0)
   )
 
   const handleSelectOrderRefundTranche = (trancheId: string) => {
@@ -584,9 +600,12 @@ export function FinanceOutboxTab({
     setOrderRefundTrancheId(trancheId)
     const tranche = capturedOrderRefundTranches.find(p => p.id === trancheId)
     if (tranche) {
-      const summary = getTrancheRefundSummary(tranche)
+      const effectiveRefundable = getEffectiveTrancheRefundableCents(
+        tranche,
+        orderRefundableCeiling
+      )
       setOrderRefundAmount(
-        summary.refundable_cents > 0 ? formatCentsToMajor(summary.refundable_cents) : ''
+        effectiveRefundable > 0 ? formatCentsToMajor(effectiveRefundable) : ''
       )
     }
   }
@@ -628,17 +647,21 @@ export function FinanceOutboxTab({
     ).trim()
 
     const trancheSummary = getTrancheRefundSummary(effectiveTranche)
+    const effectiveRefundableCents = getEffectiveTrancheRefundableCents(
+      effectiveTranche,
+      getOrderRefundableCents(orderRefundDetail)
+    )
     const maxAllowedCents = isRestored
       ? trancheSummary.amount_cents
-      : trancheSummary.refundable_cents
+      : effectiveRefundableCents
     if (!isRestored && maxAllowedCents <= 0) {
-      toast.error('该笔实收流水剩余可退金额为 $0.00，请切换其他流水或先处理在途退款')
+      toast.error('该笔实收流水本次实际可退上限为 $0.00，请核对订单级可退上限或在途退款后再操作')
       return
     }
     const amountCents = parseMajorToCents(effectiveAmountMajor, { maxCents: maxAllowedCents })
     if (amountCents === null || amountCents > maxAllowedCents) {
       toast.error(
-        `退款金额必须为正数、不使用逗号作为小数点，且不超过${isRestored ? '实收流水金额' : '剩余可退上限'} ${formatMoney(maxAllowedCents, effectiveTranche.currency_code)}`
+        `退款金额必须为正数、不使用逗号作为小数点，且不超过${isRestored ? '实收流水金额' : '本次实际可退上限'} ${formatMoney(maxAllowedCents, effectiveTranche.currency_code)}`
       )
       return
     }
@@ -810,7 +833,11 @@ export function FinanceOutboxTab({
           setRecordPayInstallmentCount('')
           setRecordPayPlanRef('')
           setRecordPaySettledUpfront(true)
-          if (detail.progress.remaining_balance_cents > 0) {
+          const isClosedOrder =
+            detail.order.status === 'shipped' ||
+            detail.order.status === 'completed' ||
+            detail.order.status === 'cancelled'
+          if (!isClosedOrder && detail.progress.remaining_balance_cents > 0) {
             setRecordPayAmount(formatCentsToMajor(detail.progress.remaining_balance_cents))
           } else {
             setRecordPayAmount('')
@@ -871,6 +898,23 @@ export function FinanceOutboxTab({
   const isIntentRefundRestored = Boolean(intentRefundRecovered)
   const isOrderRefundRestored = Boolean(orderRefundRecovered)
   const isRecordPayRestored = Boolean(recordPayRecovered)
+  const recordPayIsClosedOrder = Boolean(
+    recordPayDetail &&
+      (recordPayDetail.order.status === 'shipped' ||
+        recordPayDetail.order.status === 'completed' ||
+        recordPayDetail.order.status === 'cancelled')
+  )
+  const recordPayHasBalance = Boolean(
+    recordPayDetail && recordPayDetail.progress.remaining_balance_cents > 0
+  )
+  const recordPayBlockedForNewPayment = Boolean(
+    recordPayDetailMatched &&
+      !isRecordPayRestored &&
+      (recordPayIsClosedOrder || !recordPayHasBalance)
+  )
+  const recordPayCanSubmit = Boolean(
+    recordPayDetailMatched && !recordPayBlockedForNewPayment
+  )
 
   const handleDiscardRecoveredRecordPay = () => {
     if (!recordPayDetail) return
@@ -888,6 +932,22 @@ export function FinanceOutboxTab({
     }
     const targetOrder = recordPayDetail.order
     const isRestored = Boolean(recordPayRecovered)
+    if (!isRestored) {
+      if (
+        targetOrder.status === 'shipped' ||
+        targetOrder.status === 'completed' ||
+        targetOrder.status === 'cancelled'
+      ) {
+        toast.error(
+          `当前定制单状态为「${getOrderStatusMeta(targetOrder).label}」，已处于关闭态，不可再新建财务录款`
+        )
+        return
+      }
+      if (recordPayDetail.progress.remaining_balance_cents <= 0) {
+        toast.error('当前定制单已无剩余应付余额，不可再新建财务录款')
+        return
+      }
+    }
     const effectiveProvider: PaymentProviderCode =
       recordPayRecovered?.provider &&
       FINANCE_PAYMENT_PROVIDERS.some(p => p.value === recordPayRecovered.provider)
@@ -1985,7 +2045,7 @@ export function FinanceOutboxTab({
                   </Alert>
                 )}
 
-                <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 text-xs space-y-1">
+                <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 text-xs space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-semibold text-ui-fg-base">
                       {orderRefundDetail.order.order_no}
@@ -1996,8 +2056,22 @@ export function FinanceOutboxTab({
                     累计实收 {formatMoney(orderRefundDetail.order.paid_total_cents, orderRefundDetail.order.currency_code)}{' '}
                     · 已退 {formatMoney(orderRefundDetail.order.refunded_total_cents, orderRefundDetail.order.currency_code)}
                     {orderRefundDetail.order.status === 'cancelled'
-                      ? ` · 取消核准可退上限 ${formatMoney(orderRefundDetail.cancellation_preview.approved_refund_cents, orderRefundDetail.order.currency_code)}`
+                      ? ` · 取消核准可退额 ${formatMoney(orderRefundDetail.cancellation_preview.approved_refund_cents, orderRefundDetail.order.currency_code)}`
                       : ''}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ui-border-base pt-1.5 tabular-nums">
+                    <span className="font-medium text-ui-fg-base">
+                      订单级剩余可退上限（已综合取消核准额与全部预留）
+                    </span>
+                    <strong
+                      className={
+                        orderRefundableCeiling > 0
+                          ? 'font-semibold text-emerald-700'
+                          : 'font-semibold text-red-700'
+                      }
+                    >
+                      {formatMoney(orderRefundableCeiling, orderRefundDetail.order.currency_code)}
+                    </strong>
                   </div>
                 </div>
 
@@ -2021,10 +2095,15 @@ export function FinanceOutboxTab({
                       <Select.Content>
                         {capturedOrderRefundTranches.map(tranche => {
                           const summary = getTrancheRefundSummary(tranche)
+                          const effectiveRefundable = getEffectiveTrancheRefundableCents(
+                            tranche,
+                            orderRefundableCeiling
+                          )
                           return (
                             <Select.Item key={tranche.id} value={tranche.id}>
-                              实收 {formatMoney(summary.amount_cents, tranche.currency_code)} · 剩余可退{' '}
-                              {formatMoney(summary.refundable_cents, tranche.currency_code)} ·{' '}
+                              实收 {formatMoney(summary.amount_cents, tranche.currency_code)} · 单笔剩余{' '}
+                              {formatMoney(summary.refundable_cents, tranche.currency_code)} · 本次可退{' '}
+                              {formatMoney(effectiveRefundable, tranche.currency_code)} ·{' '}
                               {getProviderLabel(tranche.provider)} · {formatDateTime(tranche.paid_at)}
                             </Select.Item>
                           )
@@ -2036,7 +2115,7 @@ export function FinanceOutboxTab({
 
                 {selectedOrderRefundTranche && selectedOrderRefundSummary && (
                   <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 text-xs space-y-2">
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 tabular-nums">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 tabular-nums">
                       <div>
                         <div className="text-[11px] text-ui-fg-muted">实收金额</div>
                         <div className="mt-0.5 font-semibold text-ui-fg-base">
@@ -2071,12 +2150,12 @@ export function FinanceOutboxTab({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-ui-fg-muted">剩余可退</div>
+                        <div className="text-[11px] text-ui-fg-muted">单笔剩余</div>
                         <div
                           className={
                             selectedOrderRefundSummary.refundable_cents > 0
-                              ? 'mt-0.5 font-semibold text-emerald-700'
-                              : 'mt-0.5 font-semibold text-red-700'
+                              ? 'mt-0.5 font-semibold text-ui-fg-base'
+                              : 'mt-0.5 font-semibold text-ui-fg-muted'
                           }
                         >
                           {formatMoney(
@@ -2085,10 +2164,33 @@ export function FinanceOutboxTab({
                           )}
                         </div>
                       </div>
+                      <div>
+                        <div className="text-[11px] text-ui-fg-muted">本次实际可退上限</div>
+                        <div
+                          className={
+                            selectedEffectiveRefundableCents > 0
+                              ? 'mt-0.5 font-semibold text-emerald-700'
+                              : 'mt-0.5 font-semibold text-red-700'
+                          }
+                        >
+                          {formatMoney(
+                            selectedEffectiveRefundableCents,
+                            selectedOrderRefundTranche.currency_code
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    {!isOrderRefundRestored && selectedOrderRefundSummary.refundable_cents === 0 && (
+                    {!isOrderRefundRestored &&
+                      selectedEffectiveRefundableCents < selectedOrderRefundSummary.refundable_cents && (
+                        <div className="text-amber-800 tabular-nums">
+                          注：该笔流水单笔剩余 {formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}，但受订单级剩余可退上限（{formatMoney(orderRefundableCeiling, orderRefundDetail.order.currency_code)}）约束，本次实际最多可退 {formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}。
+                        </div>
+                      )}
+                    {!isOrderRefundRestored && selectedEffectiveRefundableCents === 0 && (
                       <div className="text-red-700">
-                        该笔流水剩余可退金额为 0（已全额退回或存在在途退款占用），请切换其他流水或核对在途退款。
+                        {orderRefundableCeiling === 0
+                          ? '订单级剩余可退上限为 0（已达取消核准上限、已全额退清或被在途退款全额预留），当前不可发起新退款。'
+                          : '该笔流水剩余可退金额为 0（已全额退回或存在在途退款占用），请切换其他流水或核对在途退款。'}
                       </div>
                     )}
                   </div>
@@ -2101,14 +2203,14 @@ export function FinanceOutboxTab({
                         本次退款金额（{formatCurrencyCode(orderRefundDetail.order.currency_code)}）*
                       </Label>
                       {!isOrderRefundRestored &&
-                        selectedOrderRefundSummary &&
-                        selectedOrderRefundSummary.refundable_cents > 0 && (
+                        selectedOrderRefundTranche &&
+                        selectedEffectiveRefundableCents > 0 && (
                           <button
                             type="button"
                             className="text-[11px] font-medium text-ui-fg-interactive hover:underline"
                             onClick={() =>
                               setOrderRefundAmount(
-                                formatCentsToMajor(selectedOrderRefundSummary.refundable_cents)
+                                formatCentsToMajor(selectedEffectiveRefundableCents)
                               )
                             }
                           >
@@ -2135,10 +2237,10 @@ export function FinanceOutboxTab({
                         }
                       >
                         {orderRefundExceedsRefundable
-                          ? `超出该笔流水剩余可退上限 ${formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}`
-                          : !orderRefundAmount.trim() && selectedOrderRefundSummary.refundable_cents > 0
-                            ? `可退上限 ${formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}，可点击右上角快速填入`
-                            : `当前流水剩余可退 ${formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}`}
+                          ? `超出本次实际可退上限 ${formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}`
+                          : !orderRefundAmount.trim() && selectedEffectiveRefundableCents > 0
+                            ? `本次实际可退上限 ${formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}，可点击右上角快速填入`
+                            : `本次实际可退上限 ${formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}`}
                       </Text>
                     )}
                   </div>
@@ -2319,13 +2421,23 @@ export function FinanceOutboxTab({
                     {formatMoney(
                       recordPayDetail.progress.total_paid_cents,
                       recordPayDetail.order.currency_code
-                    )}
+                    )}{' '}
+                    · 状态：{getOrderStatusMeta(recordPayDetail.order).label}
                   </div>
                 </div>
+
+                {recordPayBlockedForNewPayment && (
+                  <Alert variant="warning">
+                    {recordPayIsClosedOrder
+                      ? `该定制单当前处于「${getOrderStatusMeta(recordPayDetail.order).label}」关闭态，不可再新建财务录款。`
+                      : '该定制单剩余待付余额为 $0.00，已无应付余额，不可再新建财务录款。'}
+                  </Alert>
+                )}
               </>
             )}
 
             <form id="record-pay-form" onSubmit={handleSubmitRecordPayment} className="space-y-4">
+              <fieldset disabled={recordPayBlockedForNewPayment} className="space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
@@ -2496,6 +2608,7 @@ export function FinanceOutboxTab({
                   onChange={e => setRecordPayNote(e.target.value)}
                 />
               </div>
+              </fieldset>
             </form>
           </FocusModal.Body>
           <FocusModal.Footer>
@@ -2511,7 +2624,7 @@ export function FinanceOutboxTab({
               type="submit"
               form="record-pay-form"
               variant="primary"
-              disabled={!recordPayDetailMatched}
+              disabled={!recordPayCanSubmit}
               isLoading={recordPayBusy}
             >
               确认财务入账

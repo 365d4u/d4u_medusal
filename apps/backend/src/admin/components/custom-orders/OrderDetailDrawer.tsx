@@ -42,13 +42,19 @@ import {
   getArtifactReviewChannelLabel,
   getArtifactReviewStatusMeta,
   getBlockingReasonLabel,
+  getEffectiveTrancheRefundableCents,
+  getOrderRefundableCents,
   getOrderStatusMeta,
   getOverrideTypeLabel,
   getProviderLabel,
   getStageLabel,
   getTrancheRefundSummary,
+  mapApiErrorMessage,
+  matchesOrderLookup,
   parseMajorToCents,
   resolveArtifactReviewStatus,
+  resolveOrderShipmentGate,
+  shouldApplyOrderDetailSnapshot,
   toSafeHttpUrl,
   type ArtifactKind,
   type ArtifactReviewDecision,
@@ -179,19 +185,24 @@ export function OrderDetailDrawer({
   const [submittingCancel, setSubmittingCancel] = useState(false)
 
   const reqSeqRef = useRef(0)
+  const actionSeqRef = useRef(0)
   const currentOrderIdRef = useRef<string | null>(orderId)
+  const detailVersionRef = useRef<{ id: string; version: number } | null>(null)
 
   const resetAllFormState = useCallback(() => {
     setInnerTab('specs')
     setUseOverride(false)
     setOverrideReason('')
     setOverrideApprovalRef('')
+    setAdvancingStage(false)
 
     setShipCarrier('')
     setShipTrackingNumber('')
     setShipTrackingUrl('')
     setShipNote('')
+    setSubmittingShip(false)
     setCompletionNote('')
+    setSubmittingComplete(false)
     setArtifactReviewNotes({})
     setReviewingArtifactId(null)
 
@@ -204,6 +215,7 @@ export function OrderDetailDrawer({
     setSpecNote('')
     setSpecBundleGroup('')
     setSpecReplacementSku('')
+    setSavingSpecs(false)
 
     setArtStage(1)
     setArtKind('concept_sketch')
@@ -214,12 +226,14 @@ export function OrderDetailDrawer({
     setArtProxyDecision('approved')
     setArtProxyCrmRef('')
     setArtProxyEvidence('')
+    setSubmittingArtifact(false)
 
     setRevProductTotal('')
     setRevShippingFee('')
     setRevReason('')
     setRevCrmRef('')
     setRevAgreed(true)
+    setSubmittingQuote(false)
 
     setCancelReason('')
     setCancelOverrideRefund(false)
@@ -227,6 +241,7 @@ export function OrderDetailDrawer({
     setCancelDecisionNote('')
     setCancelApprovalRef('')
     setCancelPromptOpen(false)
+    setSubmittingCancel(false)
   }, [])
 
   const syncFormsFromDetail = useCallback((d: CustomOrderDetailResponse) => {
@@ -255,6 +270,37 @@ export function OrderDetailDrawer({
     setOverrideApprovalRef('')
   }, [])
 
+  const applyDetailIfFresh = useCallback(
+    (
+      nextDetail: CustomOrderDetailResponse,
+      expectedSeq?: number
+    ): boolean => {
+      const activeLookup = currentOrderIdRef.current
+      if (!activeLookup || !matchesOrderLookup(nextDetail.order, activeLookup)) {
+        return false
+      }
+      if (expectedSeq !== undefined && expectedSeq !== reqSeqRef.current) {
+        return false
+      }
+      if (!shouldApplyOrderDetailSnapshot(detailVersionRef.current, nextDetail.order)) {
+        return false
+      }
+      if (expectedSeq === undefined) {
+        // Mutation returned authoritative detail snapshot: invalidate any older in-flight GET.
+        reqSeqRef.current += 1
+        setLoading(false)
+      }
+      detailVersionRef.current = {
+        id: nextDetail.order.id,
+        version: nextDetail.order.version,
+      }
+      setDetail(nextDetail)
+      syncFormsFromDetail(nextDetail)
+      return true
+    },
+    [syncFormsFromDetail]
+  )
+
   const loadDetail = useCallback(
     async (id: string) => {
       const seq = ++reqSeqRef.current
@@ -263,8 +309,7 @@ export function OrderDetailDrawer({
       try {
         const res = await customOrdersApi.getOrderDetail(id)
         if (seq !== reqSeqRef.current || currentOrderIdRef.current !== id) return
-        setDetail(res)
-        syncFormsFromDetail(res)
+        applyDetailIfFresh(res, seq)
       } catch (err) {
         if (seq !== reqSeqRef.current || currentOrderIdRef.current !== id) return
         const msg = err instanceof Error ? err.message : '加载定制单详情失败'
@@ -275,12 +320,14 @@ export function OrderDetailDrawer({
         }
       }
     },
-    [syncFormsFromDetail]
+    [applyDetailIfFresh]
   )
 
   useEffect(() => {
     currentOrderIdRef.current = orderId
     reqSeqRef.current += 1
+    actionSeqRef.current += 1
+    detailVersionRef.current = null
     resetAllFormState()
     setCopiedOrderId(false)
     setCopiedTrackingNo(false)
@@ -356,6 +403,7 @@ export function OrderDetailDrawer({
   const order = detail?.order ?? null
   const progress = detail?.progress ?? null
   const isMutable = order ? order.status === 'draft' || order.status === 'active' : false
+  const orderRefundableCents = detail ? getOrderRefundableCents(detail) : 0
   const canUseFinanceShortcuts = Boolean(
     onOpenFinanceAction && (context.actor.can_finance || context.actor.can_admin)
   )
@@ -365,18 +413,29 @@ export function OrderDetailDrawer({
       order &&
       detail &&
       order.status !== 'draft' &&
+      orderRefundableCents > 0 &&
       detail.payments.some(
-        p => p.status === 'captured' && getTrancheRefundSummary(p).refundable_cents > 0
+        p =>
+          p.status === 'captured' &&
+          getEffectiveTrancheRefundableCents(p, orderRefundableCents) > 0
       )
   )
   const nextStage =
     progress && progress.next_stage_no
       ? progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null
       : null
-  const isReadyToShipStage = Boolean(
-    order && order.status === 'active' && order.stage_started && order.current_stage === 4
-  )
-  const canShipOrder = isReadyToShipStage
+  const shipmentGate = detail
+    ? resolveOrderShipmentGate(detail)
+    : {
+        isReadyToShipStage: false,
+        canShip: false,
+        blockedReason: null,
+        isBlockedByFinalPayment: false,
+      }
+  const isReadyToShipStage = shipmentGate.isReadyToShipStage
+  const canShipOrder = shipmentGate.canShip
+  const shipBlockedReason = shipmentGate.blockedReason
+  const isShipBlockedByFinalPayment = shipmentGate.isBlockedByFinalPayment
   const canCompleteOrder = Boolean(order && order.status === 'shipped')
   const orderCurrencyLabel = formatCurrencyCode(order?.currency_code)
   const policyAllowsSupervisorOverrideForNextStage = Boolean(
@@ -407,6 +466,7 @@ export function OrderDetailDrawer({
     }
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setAdvancingStage(true)
     try {
       await customOrdersApi.advanceStage(targetOrderId, {
@@ -426,13 +486,57 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '推进阶段失败')
     } finally {
-      setAdvancingStage(false)
+      if (actionSeq === actionSeqRef.current) {
+        setAdvancingStage(false)
+      }
+    }
+  }
+
+  const handleRenewStage4Override = async () => {
+    if (!detail || !order || !orderId || !matchesOrderLookup(detail.order, orderId)) return
+    if (!context.actor.can_override_stage_4) {
+      toast.error('仅超级管理员可续签第 4 阶发货特批')
+      return
+    }
+    if (!overrideApprovalRef.trim()) {
+      toast.error('第 4 阶超级管理员尾款特批续签必须填写审批单号')
+      return
+    }
+    if (!overrideReason.trim()) {
+      toast.error('第 4 阶超级管理员尾款特批续签必须填写明确的特批理由')
+      return
+    }
+
+    const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
+    setAdvancingStage(true)
+    try {
+      await customOrdersApi.advanceStage(targetOrderId, {
+        expected_version: order.version,
+        target_stage_no: 4,
+        approval_ref: overrideApprovalRef.trim(),
+        override_reason: overrideReason.trim(),
+      })
+      toast.success('已成功续签第 4 阶超管发货特批，正在刷新最新发货门禁状态')
+      await refreshAfterMutation(targetOrderId)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '续签第 4 阶超管发货特批失败')
+    } finally {
+      if (actionSeq === actionSeqRef.current) {
+        setAdvancingStage(false)
+      }
     }
   }
 
   const handleShipOrder = async (e: FormEvent) => {
     e.preventDefault()
     if (!detail || !order || !orderId || detail.order.id !== orderId || submittingShip) return
+    if (!canShipOrder) {
+      toast.error(
+        mapApiErrorMessage(shipBlockedReason ?? 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
+      )
+      return
+    }
     const carrier = shipCarrier.trim()
     const trackingNo = shipTrackingNumber.trim()
     const rawTrackingUrl = shipTrackingUrl.trim()
@@ -465,15 +569,24 @@ export function OrderDetailDrawer({
     }
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setSubmittingShip(true)
     try {
-      await customOrdersApi.shipCustomOrder(targetOrderId, {
+      const res = await customOrdersApi.shipCustomOrder(targetOrderId, {
         expected_version: order.version,
         shipping_carrier: carrier,
         tracking_number: trackingNo,
         ...(safeTrackingUrl ? { tracking_url: safeTrackingUrl } : {}),
         ...(note ? { shipping_note: note } : {}),
       })
+      if (
+        res?.order &&
+        currentOrderIdRef.current &&
+        matchesOrderLookup(res.order, currentOrderIdRef.current)
+      ) {
+        reqSeqRef.current += 1
+        detailVersionRef.current = { id: res.order.id, version: res.order.version }
+      }
       toast.success(`定制单 ${order.order_no} 已登记发货（${carrier} · ${trackingNo}）`)
       if (currentOrderIdRef.current === targetOrderId) {
         setShipCarrier('')
@@ -485,7 +598,9 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '登记发货失败')
     } finally {
-      setSubmittingShip(false)
+      if (actionSeq === actionSeqRef.current) {
+        setSubmittingShip(false)
+      }
     }
   }
 
@@ -499,12 +614,21 @@ export function OrderDetailDrawer({
     }
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setSubmittingComplete(true)
     try {
-      await customOrdersApi.completeCustomOrder(targetOrderId, {
+      const res = await customOrdersApi.completeCustomOrder(targetOrderId, {
         expected_version: order.version,
         ...(note ? { completion_note: note } : {}),
       })
+      if (
+        res?.order &&
+        currentOrderIdRef.current &&
+        matchesOrderLookup(res.order, currentOrderIdRef.current)
+      ) {
+        reqSeqRef.current += 1
+        detailVersionRef.current = { id: res.order.id, version: res.order.version }
+      }
       toast.success(`定制单 ${order.order_no} 已确认签收并完结`)
       if (currentOrderIdRef.current === targetOrderId) {
         setCompletionNote('')
@@ -513,7 +637,9 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '确认签收完结失败')
     } finally {
-      setSubmittingComplete(false)
+      if (actionSeq === actionSeqRef.current) {
+        setSubmittingComplete(false)
+      }
     }
   }
 
@@ -544,9 +670,7 @@ export function OrderDetailDrawer({
         decision,
         review_note: note,
       })
-      if (currentOrderIdRef.current === targetOrderId) {
-        setDetail(updated)
-        syncFormsFromDetail(updated)
+      if (applyDetailIfFresh(updated)) {
         setArtifactReviewNotes(prev => {
           const next = { ...prev }
           delete next[artifactId]
@@ -566,7 +690,7 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '提交交付物审阅失败')
     } finally {
-      setReviewingArtifactId(null)
+      setReviewingArtifactId(prev => (prev === artifactId ? null : prev))
     }
   }
 
@@ -607,6 +731,7 @@ export function OrderDetailDrawer({
         : {}
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setSavingSpecs(true)
     try {
       await customOrdersApi.updateOrderSpec(targetOrderId, {
@@ -621,7 +746,9 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存规格失败')
     } finally {
-      setSavingSpecs(false)
+      if (actionSeq === actionSeqRef.current) {
+        setSavingSpecs(false)
+      }
     }
   }
 
@@ -662,6 +789,7 @@ export function OrderDetailDrawer({
     }
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setSubmittingArtifact(true)
     try {
       await customOrdersApi.addArtifact(targetOrderId, {
@@ -694,7 +822,9 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '上传交付物失败')
     } finally {
-      setSubmittingArtifact(false)
+      if (actionSeq === actionSeqRef.current) {
+        setSubmittingArtifact(false)
+      }
     }
   }
 
@@ -723,6 +853,7 @@ export function OrderDetailDrawer({
     }
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setSubmittingQuote(true)
     try {
       await customOrdersApi.reviseQuote(targetOrderId, {
@@ -742,7 +873,9 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '改价修订失败')
     } finally {
-      setSubmittingQuote(false)
+      if (actionSeq === actionSeqRef.current) {
+        setSubmittingQuote(false)
+      }
     }
   }
 
@@ -791,6 +924,7 @@ export function OrderDetailDrawer({
     }
 
     const targetOrderId = order.id
+    const actionSeq = actionSeqRef.current
     setSubmittingCancel(true)
     try {
       await customOrdersApi.cancelOrder(targetOrderId, {
@@ -816,7 +950,9 @@ export function OrderDetailDrawer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '取消定制单失败')
     } finally {
-      setSubmittingCancel(false)
+      if (actionSeq === actionSeqRef.current) {
+        setSubmittingCancel(false)
+      }
     }
   }
 
@@ -1272,10 +1408,14 @@ export function OrderDetailDrawer({
                   )}
 
                   {/* Stage 4 Shipment Registration Card */}
-                  {canShipOrder && (
-                    <form
-                      onSubmit={handleShipOrder}
-                      className="mt-4 rounded-md border border-emerald-300 bg-emerald-50/40 p-4 space-y-3.5"
+                  {isReadyToShipStage && (
+                    <div
+                      className={clx(
+                        'mt-4 rounded-md border p-4 space-y-3.5',
+                        canShipOrder
+                          ? 'border-emerald-300 bg-emerald-50/40'
+                          : 'border-red-300 bg-red-50/40'
+                      )}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -1283,78 +1423,182 @@ export function OrderDetailDrawer({
                             第 4 阶发货登记
                           </Text>
                           <Text size="xsmall" className="mt-0.5 text-ui-fg-subtle">
-                            订单已正式放行至第 4 阶待发货；提交物流信息后订单将流转至「已发货（shipped）」，并携带乐观锁 v{order.version} 校验。
+                            {canShipOrder
+                              ? `订单已正式放行至第 4 阶待发货且满足发货资金门禁；提交物流信息后订单将流转至「已发货（shipped）」，并携带乐观锁 v${order.version} 校验。`
+                              : '订单虽已处于第 4 阶，但服务端实时发货门禁当前未放行，已暂停提交发货。'}
                           </Text>
                         </div>
-                        <Badge color="green" size="2xsmall">
-                          待发货
+                        <Badge color={canShipOrder ? 'green' : 'red'} size="2xsmall">
+                          {canShipOrder ? '待发货' : '发货受阻'}
                         </Badge>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div>
-                          <Label size="small" weight="plus" className="mb-1 block">
-                            物流承运商 *
-                          </Label>
-                          <Input
-                            size="small"
-                            required
-                            maxLength={80}
-                            disabled={submittingShip}
-                            placeholder="如 DHL Express / FedEx / UPS"
-                            value={shipCarrier}
-                            onChange={e => setShipCarrier(e.target.value)}
-                          />
-                        </div>
-                        <div>
-                          <Label size="small" weight="plus" className="mb-1 block">
-                            运单号 *
-                          </Label>
-                          <Input
-                            size="small"
-                            required
-                            maxLength={120}
-                            disabled={submittingShip}
-                            className="font-mono"
-                            placeholder="输入快递追踪单号"
-                            value={shipTrackingNumber}
-                            onChange={e => setShipTrackingNumber(e.target.value)}
-                          />
-                        </div>
-                        <div>
-                          <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                            物流追踪外链（可选，仅支持 http(s)://）
-                          </Label>
-                          <Input
-                            size="small"
-                            maxLength={500}
-                            disabled={submittingShip}
-                            placeholder="https://www.dhl.com/global-en/home/tracking.html?tracking-id=..."
-                            value={shipTrackingUrl}
-                            onChange={e => setShipTrackingUrl(e.target.value)}
-                          />
-                        </div>
-                        <div>
-                          <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                            内部发货备注（可选，不向客户公开）
-                          </Label>
-                          <Input
-                            size="small"
-                            maxLength={1000}
-                            disabled={submittingShip}
-                            placeholder="如 保价单号、礼盒随附证书说明"
-                            value={shipNote}
-                            onChange={e => setShipNote(e.target.value)}
-                          />
-                        </div>
-                      </div>
+                      {!canShipOrder && (
+                        <div className="space-y-3">
+                          <Alert variant="error">
+                            <div className="space-y-1.5 text-xs">
+                              <div className="font-semibold">
+                                {isShipBlockedByFinalPayment
+                                  ? `尾款欠款阻断发货（当前尚差 ${formatMoney(progress.remaining_balance_cents, order.currency_code)}）`
+                                  : mapApiErrorMessage(shipBlockedReason ?? undefined)}
+                              </div>
+                              {isShipBlockedByFinalPayment && (
+                                <div>
+                                  因事后退款或报价变更产生了新的未结清尾款缺口，原有放行或历史超管特批已不再覆盖当前差额。请先引导客户补齐尾款，或由超级管理员续签第 4 阶发货特批后再登记发货。
+                                </div>
+                              )}
+                            </div>
+                          </Alert>
 
-                      <div className="flex justify-end">
-                        <Button type="submit" variant="primary" size="small" isLoading={submittingShip}>
-                          确认登记发货
-                        </Button>
-                      </div>
-                    </form>
+                          {isShipBlockedByFinalPayment &&
+                            (context.actor.can_override_stage_4 ? (
+                              <div className="rounded-md border border-amber-300 bg-amber-50/70 p-3.5 space-y-3">
+                                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-amber-950">
+                                  <Checkbox
+                                    checked={useOverride}
+                                    onCheckedChange={c => setUseOverride(c === true)}
+                                  />
+                                  超级管理员续签第 4 阶尾款发货特批（覆盖当前差额{' '}
+                                  <span className="tabular-nums font-semibold">
+                                    {formatMoney(progress.remaining_balance_cents, order.currency_code)}
+                                  </span>
+                                  ）
+                                </label>
+                                {useOverride && (
+                                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <div>
+                                      <Label size="small" weight="plus" className="mb-1 block">
+                                        超管审批单号 *
+                                      </Label>
+                                      <Input
+                                        size="small"
+                                        placeholder="如 FIN-2026-8802"
+                                        disabled={advancingStage}
+                                        value={overrideApprovalRef}
+                                        onChange={e => setOverrideApprovalRef(e.target.value)}
+                                      />
+                                    </div>
+                                    <div>
+                                      <Label size="small" weight="plus" className="mb-1 block">
+                                        特批续签理由 *
+                                      </Label>
+                                      <Input
+                                        size="small"
+                                        placeholder="填写覆盖最新欠款差额的发货审批理由"
+                                        disabled={advancingStage}
+                                        value={overrideReason}
+                                        onChange={e => setOverrideReason(e.target.value)}
+                                      />
+                                    </div>
+                                    <div className="sm:col-span-2 flex justify-end">
+                                      <Button
+                                        type="button"
+                                        variant="primary"
+                                        size="small"
+                                        isLoading={advancingStage}
+                                        onClick={() => void handleRenewStage4Override()}
+                                      >
+                                        提交超管续签第 4 阶发货特批
+                                      </Button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                                <div className="flex items-center gap-2">
+                                  <LockClosedSolid className="h-4 w-4 shrink-0 text-amber-600" />
+                                  <span>
+                                    当前账号非超级管理员，无法续签第 4 阶发货特批；请先补齐尾款或联系超级管理员续签特批。
+                                  </span>
+                                </div>
+                                {canQuickRecordPayment && onOpenFinanceAction && (
+                                  <Button
+                                    type="button"
+                                    size="small"
+                                    variant="secondary"
+                                    onClick={() => onOpenFinanceAction('record_payment', order.order_no)}
+                                  >
+                                    去财务补录尾款
+                                  </Button>
+                                )}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+
+                      <form onSubmit={handleShipOrder} className="space-y-3.5">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              物流承运商 *
+                            </Label>
+                            <Input
+                              size="small"
+                              required
+                              maxLength={80}
+                              disabled={!canShipOrder || submittingShip}
+                              placeholder="如 DHL Express / FedEx / UPS"
+                              value={shipCarrier}
+                              onChange={e => setShipCarrier(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" weight="plus" className="mb-1 block">
+                              运单号 *
+                            </Label>
+                            <Input
+                              size="small"
+                              required
+                              maxLength={120}
+                              disabled={!canShipOrder || submittingShip}
+                              className="font-mono"
+                              placeholder="输入快递追踪单号"
+                              value={shipTrackingNumber}
+                              onChange={e => setShipTrackingNumber(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                              物流追踪外链（可选，仅支持 http(s)://）
+                            </Label>
+                            <Input
+                              size="small"
+                              maxLength={500}
+                              disabled={!canShipOrder || submittingShip}
+                              placeholder="https://www.dhl.com/global-en/home/tracking.html?tracking-id=..."
+                              value={shipTrackingUrl}
+                              onChange={e => setShipTrackingUrl(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                              内部发货备注（可选，不向客户公开）
+                            </Label>
+                            <Input
+                              size="small"
+                              maxLength={1000}
+                              disabled={!canShipOrder || submittingShip}
+                              placeholder="如 保价单号、礼盒随附证书说明"
+                              value={shipNote}
+                              onChange={e => setShipNote(e.target.value)}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex justify-end">
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="small"
+                            disabled={!canShipOrder}
+                            isLoading={submittingShip}
+                          >
+                            确认登记发货
+                          </Button>
+                        </div>
+                      </form>
+                    </div>
                   )}
 
                   {/* Shipped / Completed Logistics Card + Complete Order Action */}
@@ -2187,9 +2431,20 @@ export function OrderDetailDrawer({
                   <Tabs.Content value="audit" className="pt-4 space-y-5">
                     {/* Payment Tranches */}
                     <section className="space-y-2">
-                      <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                        收款流水（{detail.payments.length}）
-                      </Heading>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
+                          收款流水（{detail.payments.length}）
+                        </Heading>
+                        {detail.payments.length > 0 && (
+                          <Badge
+                            color={orderRefundableCents > 0 ? 'green' : 'grey'}
+                            size="2xsmall"
+                            className="tabular-nums"
+                          >
+                            订单级剩余可退上限：{formatMoney(orderRefundableCents, order.currency_code)}
+                          </Badge>
+                        )}
+                      </div>
                       {detail.payments.length === 0 ? (
                         <Text size="small" className="text-ui-fg-subtle">
                           暂无实收流水。
@@ -2198,6 +2453,10 @@ export function OrderDetailDrawer({
                         <div className="space-y-2">
                           {detail.payments.map(tranche => {
                             const refundSummary = getTrancheRefundSummary(tranche)
+                            const effectiveRefundableCents = getEffectiveTrancheRefundableCents(
+                              tranche,
+                              orderRefundableCents
+                            )
                             return (
                               <div
                                 key={tranche.id}
@@ -2274,17 +2533,33 @@ export function OrderDetailDrawer({
                                     </strong>
                                   </span>
                                   <span>
-                                    剩余可退：
+                                    单笔剩余可退：
                                     <strong
                                       className={clx(
                                         'font-semibold',
                                         refundSummary.refundable_cents > 0
-                                          ? 'text-emerald-700'
+                                          ? 'text-ui-fg-base'
                                           : 'text-ui-fg-muted'
                                       )}
                                     >
                                       {formatMoney(
                                         refundSummary.refundable_cents,
+                                        tranche.currency_code
+                                      )}
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    本次实际可退上限：
+                                    <strong
+                                      className={clx(
+                                        'font-semibold',
+                                        effectiveRefundableCents > 0
+                                          ? 'text-emerald-700'
+                                          : 'text-ui-fg-muted'
+                                      )}
+                                    >
+                                      {formatMoney(
+                                        effectiveRefundableCents,
                                         tranche.currency_code
                                       )}
                                     </strong>

@@ -12,7 +12,9 @@ import {
   getArtifactReviewChannelLabel,
   getArtifactReviewStatusMeta,
   getCardShareTarget,
+  getEffectiveTrancheRefundableCents,
   getEventTypeLabel,
+  getOrderRefundableCents,
   getOrderStatusMeta,
   getOutboxChannelLabel,
   getOutboxChannelMeta,
@@ -31,7 +33,9 @@ import {
   matchesOrderLookup,
   parseMajorToCents,
   resolveArtifactReviewStatus,
+  resolveOrderShipmentGate,
   savePendingFinanceOp,
+  shouldApplyOrderDetailSnapshot,
   shouldKeepPendingIdempotencyKey,
   summarizeSpecs,
   toSafeHttpUrl,
@@ -535,5 +539,145 @@ test('Closure Pack B: shipped status, 3-channel outbox helpers, artifact review 
   assert.equal(
     toSafeHttpUrl('https://www.dhl.com/global-en/home/tracking.html?tracking-id=12345'),
     'https://www.dhl.com/global-en/home/tracking.html?tracking-id=12345'
+  )
+})
+
+test('Closure Pack A+B sync: FINAL_PAYMENT_REQUIRED_BEFORE_SHIP, ORDER_SHIPPED, refund caps, shipment gate, and monotonic detail snapshots', () => {
+  assert.match(
+    mapApiErrorMessage('FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'),
+    /未结清尾款.*续签第 4 阶发货特批/
+  )
+  assert.match(
+    mapApiErrorMessage('COMBINED_PAYMENT_CONFLICT', undefined, 409, [
+      { custom_order_id: 'co_shipped', reason: 'ORDER_SHIPPED' },
+    ]),
+    /该定制单已发货，不可再收款/
+  )
+
+  // Order-level refundable cap prefers authoritative server value and computes consistent fallbacks
+  const baseOrder = {
+    id: 'co_ref_1',
+    order_no: 'CO_2026_0901',
+    status: 'cancelled' as const,
+    paid_total_cents: 100000,
+    refunded_total_cents: 20000,
+    current_stage: 2 as const,
+    stage_started: true,
+  }
+  const baseCancellation = {
+    custom_order_id: 'co_ref_1',
+    total_paid_cents: 80000,
+    highest_started_stage_no: 2 as const,
+    highest_started_stage_code: '3d_design',
+    highest_started_stage_threshold_cents: 40000,
+    reference_consumed_cents: 40000,
+    reference_refundable_cents: 40000,
+    approved_refund_cents: 50000,
+    final_retained_cents: 30000,
+    is_finance_override: false,
+    refunded_at_cancellation_cents: 20000,
+  }
+  const capturedTranche = {
+    id: 'tr_1',
+    status: 'captured',
+    amount_cents: 100000,
+    refunded_cents: 20000,
+    pending_refund_cents: 10000,
+    refundable_cents: 70000,
+  }
+
+  assert.equal(
+    getOrderRefundableCents({
+      order_refundable_cents: 35000,
+      order: baseOrder as never,
+      payments: [capturedTranche as never],
+      cancellation_preview: baseCancellation,
+    }),
+    35000
+  )
+  // Fallback: lifetime approved cap = min(100000, 20000 + 50000) = 70000; minus refunded(20000) & pending(10000) = 40000
+  assert.equal(
+    getOrderRefundableCents({
+      order: baseOrder as never,
+      payments: [capturedTranche as never],
+      cancellation_preview: baseCancellation,
+    }),
+    40000
+  )
+
+  // Effective tranche refundable prefers authoritative effective_refundable_cents, else min(tranche, order)
+  assert.equal(
+    getEffectiveTrancheRefundableCents(
+      { ...capturedTranche, effective_refundable_cents: 35000 },
+      70000
+    ),
+    35000
+  )
+  assert.equal(getEffectiveTrancheRefundableCents(capturedTranche, 40000), 40000)
+  assert.equal(getEffectiveTrancheRefundableCents(capturedTranche, 90000), 70000)
+  assert.equal(getEffectiveTrancheRefundableCents(capturedTranche), 70000)
+  assert.equal(getEffectiveTrancheRefundableCents(capturedTranche, 0), 0)
+
+  // Authoritative shipment gate respects backend can_ship and ship_blocked_reason
+  assert.deepEqual(
+    resolveOrderShipmentGate({
+      can_ship: false,
+      ship_blocked_reason: 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP',
+      order: { status: 'active', stage_started: true, current_stage: 4 } as never,
+      progress: { can_ship: false, ship_blocked_reason: 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP' } as never,
+    }),
+    {
+      isReadyToShipStage: true,
+      canShip: false,
+      blockedReason: 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP',
+      isBlockedByFinalPayment: true,
+    }
+  )
+  assert.deepEqual(
+    resolveOrderShipmentGate({
+      can_ship: true,
+      ship_blocked_reason: null,
+      order: { status: 'active', stage_started: true, current_stage: 4 } as never,
+      progress: { can_ship: true, ship_blocked_reason: null } as never,
+    }),
+    {
+      isReadyToShipStage: true,
+      canShip: true,
+      blockedReason: null,
+      isBlockedByFinalPayment: false,
+    }
+  )
+  assert.deepEqual(
+    resolveOrderShipmentGate({
+      can_ship: false,
+      ship_blocked_reason: 'ORDER_NOT_READY_TO_SHIP',
+      order: { status: 'active', stage_started: true, current_stage: 3 } as never,
+      progress: { can_ship: false, ship_blocked_reason: 'ORDER_NOT_READY_TO_SHIP' } as never,
+    }),
+    {
+      isReadyToShipStage: false,
+      canShip: false,
+      blockedReason: 'ORDER_NOT_READY_TO_SHIP',
+      isBlockedByFinalPayment: false,
+    }
+  )
+
+  // Monotonic detail snapshot guard rejects older versions for the same order
+  assert.equal(shouldApplyOrderDetailSnapshot(null, { id: 'co_1', version: 1 }), true)
+  assert.equal(
+    shouldApplyOrderDetailSnapshot({ id: 'co_1', version: 4 }, { id: 'co_1', version: 3 }),
+    false
+  )
+  assert.equal(
+    shouldApplyOrderDetailSnapshot({ id: 'co_1', version: 4 }, { id: 'co_1', version: 4 }),
+    true
+  )
+  assert.equal(
+    shouldApplyOrderDetailSnapshot({ id: 'co_1', version: 4 }, { id: 'co_1', version: 5 }),
+    true
+  )
+  assert.equal(
+    shouldApplyOrderDetailSnapshot({ id: 'co_1', version: 4 }, { id: 'co_2', version: 1 }),
+    true
   )
 })

@@ -304,7 +304,7 @@ export function PaymentReturnClient() {
               </p>
             )}
             <p className="text-xs text-[#737373]">
-              A payment confirmation email will be sent to the email address on your custom order.
+              When email notifications are enabled, a payment receipt is sent to the order&apos;s contact email.
             </p>
           </div>
 
@@ -581,7 +581,11 @@ export function PaymentReturnClient() {
             >
               Sign In to My Custom Orders
             </ButtonLink>
-            <ButtonLink href="/" variant="secondary" className="w-full sm:w-auto">
+            <ButtonLink
+              href="/custom-payment-cards/lookup"
+              variant="secondary"
+              className="w-full sm:w-auto"
+            >
               Open a Payment Card Link
             </ButtonLink>
           </div>

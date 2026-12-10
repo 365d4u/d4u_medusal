@@ -187,6 +187,8 @@ export interface OrderProgressEvaluation {
   next_stage_shortfall_cents: number
   can_auto_unlock_next_stage: boolean
   highest_threshold_met_stage_no: 0 | FulfillmentStageNo
+  can_ship?: boolean
+  ship_blocked_reason?: string | null
   stages: StageGateStatus[]
 }
 
@@ -278,6 +280,7 @@ export interface CustomOrderPaymentTrancheRecord {
   refunded_cents?: number
   pending_refund_cents?: number
   refundable_cents?: number
+  effective_refundable_cents?: number
   currency_code: string
   provider: PaymentProviderCode | string
   payment_method: string
@@ -315,6 +318,9 @@ export interface FinanceShortcutRequest {
 }
 
 export interface CustomOrderDetailResponse {
+  can_ship?: boolean
+  ship_blocked_reason?: string | null
+  order_refundable_cents?: number
   order: CustomOrderRecord
   progress: OrderProgressEvaluation
   cancellation_preview: CancellationSummary
@@ -959,6 +965,99 @@ export function getTrancheRefundSummary(
   }
 }
 
+export function getOrderRefundableCents(
+  detail: Pick<
+    CustomOrderDetailResponse,
+    'order_refundable_cents' | 'order' | 'payments' | 'cancellation_preview'
+  >
+): number {
+  if (
+    typeof detail.order_refundable_cents === 'number' &&
+    Number.isFinite(detail.order_refundable_cents)
+  ) {
+    return Math.max(0, Math.trunc(detail.order_refundable_cents))
+  }
+  const pendingTotal = detail.payments
+    .filter(p => p.status === 'captured')
+    .reduce((sum, p) => sum + getTrancheRefundSummary(p).pending_refund_cents, 0)
+  const approvedCap =
+    detail.order.status === 'cancelled'
+      ? Math.min(
+          detail.order.paid_total_cents,
+          (detail.cancellation_preview.refunded_at_cancellation_cents ?? 0) +
+            detail.cancellation_preview.approved_refund_cents
+        )
+      : detail.order.paid_total_cents
+  return Math.max(0, approvedCap - detail.order.refunded_total_cents - pendingTotal)
+}
+
+export function getEffectiveTrancheRefundableCents(
+  tranche: Pick<
+    CustomOrderPaymentTrancheRecord,
+    | 'amount_cents'
+    | 'refunded_cents'
+    | 'pending_refund_cents'
+    | 'refundable_cents'
+    | 'effective_refundable_cents'
+  >,
+  orderRefundableCents?: number | null
+): number {
+  if (
+    typeof tranche.effective_refundable_cents === 'number' &&
+    Number.isFinite(tranche.effective_refundable_cents)
+  ) {
+    return Math.max(0, Math.trunc(tranche.effective_refundable_cents))
+  }
+  const trancheRefundable = getTrancheRefundSummary(tranche).refundable_cents
+  if (typeof orderRefundableCents === 'number' && Number.isFinite(orderRefundableCents)) {
+    return Math.min(trancheRefundable, Math.max(0, Math.trunc(orderRefundableCents)))
+  }
+  return trancheRefundable
+}
+
+export function resolveOrderShipmentGate(
+  detail: Pick<CustomOrderDetailResponse, 'can_ship' | 'ship_blocked_reason' | 'order' | 'progress'>
+): {
+  isReadyToShipStage: boolean
+  canShip: boolean
+  blockedReason: string | null
+  isBlockedByFinalPayment: boolean
+} {
+  const isReadyToShipStage = Boolean(
+    detail.order.status === 'active' &&
+      detail.order.stage_started &&
+      detail.order.current_stage === 4
+  )
+  const canShip =
+    typeof detail.can_ship === 'boolean'
+      ? detail.can_ship
+      : typeof detail.progress?.can_ship === 'boolean'
+        ? detail.progress.can_ship
+        : isReadyToShipStage
+  const blockedReason =
+    detail.ship_blocked_reason !== undefined
+      ? detail.ship_blocked_reason
+      : detail.progress?.ship_blocked_reason !== undefined
+        ? detail.progress.ship_blocked_reason
+        : null
+  return {
+    isReadyToShipStage,
+    canShip: isReadyToShipStage && canShip,
+    blockedReason,
+    isBlockedByFinalPayment:
+      isReadyToShipStage && !canShip && blockedReason === 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP',
+  }
+}
+
+export function shouldApplyOrderDetailSnapshot(
+  current: { id: string; version: number } | null,
+  incoming: { id: string; version: number }
+): boolean {
+  if (!current) return true
+  if (current.id !== incoming.id) return true
+  return incoming.version >= current.version
+}
+
 export function getBlockingReasonLabel(reason: string): string {
   switch (reason) {
     case 'PREVIOUS_STAGE_ARTIFACT_UNAPPROVED':
@@ -1025,6 +1124,7 @@ const CONFLICT_REASON_ZH: Record<string, string> = {
   ORDER_NOT_FOUND: '定制单不存在',
   ORDER_ALREADY_PAID_IN_FULL: '定制单已 100% 结清',
   ORDER_ALREADY_PROMOTED: '草稿已转正为在制单',
+  ORDER_SHIPPED: '该定制单已发货，不可再收款',
   ORDER_CANCELLED: '定制单已取消',
   AMOUNT_EXCEEDS_REMAINING_BALANCE: '收款金额超过当前剩余欠款',
   CURRENCY_MISMATCH: '币种不一致',
@@ -1075,6 +1175,8 @@ export function mapApiErrorMessage(
     PREVIOUS_STAGE_NOT_APPROVED: '上一阶段交付物尚未确认通过，无法推进至下一阶段',
     OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写明确的特批原因（第 4 阶还须提供超管审批单号）',
     FINAL_SHIPMENT_OVERRIDE_LOCKED: '第 4 阶发货前须 100% 结清含运费全款，常规主管特批已锁定',
+    FINAL_PAYMENT_REQUIRED_BEFORE_SHIP:
+      '尚有未结清尾款且缺少覆盖当前差额的超管特批，请先补齐尾款或由超管续签第 4 阶发货特批',
     INVALID_REFUND_AMOUNT: '退款金额无效或超出可退额度上限',
     INVALID_CANCELLATION_REQUEST: '取消订单必须填写明确的取消原因（覆盖退款额时须填写审批说明）',
     COMBINED_PAYMENT_CONFLICT: '聚合支付卡片状态冲突，请刷新客户订单与卡片列表后重试',

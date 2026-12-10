@@ -28,6 +28,7 @@ import {
   reviewStoreOrderArtifact,
   savePaymentContext,
   SESSION_CHANGE_EVENT,
+  shouldApplyOrderSnapshot,
   StoreApiError,
   submitOceanCheckoutForm,
   validateBillingAddressFields,
@@ -188,6 +189,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   const reviewSeqRef = useRef(0)
   const activeTokenRef = useRef<string | null>(null)
   const activeOrderIdRef = useRef(orderId)
+  const detailVersionRef = useRef<{ id: string; version: number } | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -213,6 +215,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   const resetForSignOut = useCallback((notice: string | null) => {
     loadSeqRef.current += 1
     submitSeqRef.current += 1
+    detailVersionRef.current = null
     resetReviewUiState()
     activeTokenRef.current = null
     setToken(null)
@@ -247,9 +250,14 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
           !mountedRef.current ||
           loadSeqRef.current !== seq ||
           activeTokenRef.current !== jwt ||
-          activeOrderIdRef.current !== targetOrderId
+          activeOrderIdRef.current !== targetOrderId ||
+          !shouldApplyOrderSnapshot(detailVersionRef.current, res.order)
         ) {
           return
+        }
+        detailVersionRef.current = {
+          id: res.order.id,
+          version: res.order.version,
         }
         setDetail(res)
         const nextStage = res.stages.find((s) => s.shortfall_cents > 0)
@@ -291,6 +299,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     (newToken: string) => {
       loadSeqRef.current += 1
       submitSeqRef.current += 1
+      detailVersionRef.current = null
       resetReviewUiState()
       activeTokenRef.current = newToken
       setToken(newToken)
@@ -311,6 +320,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
 
   useEffect(() => {
     submitSeqRef.current += 1
+    detailVersionRef.current = null
     resetReviewUiState()
     activeOrderIdRef.current = orderId
     setDetail(null)
@@ -446,6 +456,9 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
     }
 
     const seq = ++reviewSeqRef.current
+    // Invalidate any earlier in-flight GET detail refresh so it cannot overwrite the review outcome.
+    loadSeqRef.current += 1
+    setLoading(false)
     setReviewingArtifactId(artifactId)
     setReviewFeedback((prev) => {
       const next = { ...prev }
@@ -473,12 +486,22 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
         return
       }
 
-      setDetail({
-        order: updated.order,
-        stages: updated.stages,
-        remaining_balance_cents: updated.remaining_balance_cents,
-        artifacts: updated.artifacts,
-      })
+      if (shouldApplyOrderSnapshot(detailVersionRef.current, updated.order)) {
+        loadSeqRef.current += 1
+        setLoading(false)
+        detailVersionRef.current = {
+          id: updated.order.id,
+          version: updated.order.version,
+        }
+        setDetail({
+          can_ship: updated.can_ship,
+          ship_blocked_reason: updated.ship_blocked_reason,
+          order: updated.order,
+          stages: updated.stages,
+          remaining_balance_cents: updated.remaining_balance_cents,
+          artifacts: updated.artifacts,
+        })
+      }
       setExpandedRevisionId((prev) => (prev === artifactId ? null : prev))
       setExpandedApproveNoteId((prev) => (prev === artifactId ? null : prev))
       setReviewDraftNotes((prev) => {
@@ -523,7 +546,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       }))
     } finally {
       if (mountedRef.current && reviewSeqRef.current === seq) {
-        setReviewingArtifactId(null)
+        setReviewingArtifactId((prev) => (prev === artifactId ? null : prev))
       }
     }
   }
@@ -803,7 +826,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
             <button
               type="button"
               onClick={() => void loadDetail(token)}
-              disabled={loading || submitting}
+              disabled={loading || submitting || Boolean(reviewingArtifactId)}
               className="text-xs font-medium text-[#0B0B0B] underline underline-offset-4 hover:opacity-75 disabled:opacity-45 cursor-pointer"
             >
               {loading ? 'Refreshing…' : 'Refresh Latest Progress'}
@@ -1189,6 +1212,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
                                             variant="secondary"
                                             size="sm"
                                             loading={loading}
+                                            disabled={Boolean(reviewingArtifactId)}
                                             onClick={() => void loadDetail(token)}
                                           >
                                             Refresh Order

@@ -1,7 +1,11 @@
 'use client'
 
-import type { CustomOrderDbStatus, PublicOrderStage } from '@/lib/store-api'
-import { Badge, type BadgeVariant } from '@/components/ui/Badge'
+import {
+  resolveTimelineStageState,
+  type CustomOrderDbStatus,
+  type PublicOrderStage,
+} from '@/lib/store-api'
+import { Badge } from '@/components/ui/Badge'
 import { MoneyText } from '@/components/ui/MoneyText'
 
 const STAGE_COPY: Record<
@@ -45,36 +49,12 @@ export function StageTimeline({
     <div className="space-y-3.5">
       {stages.map((stage) => {
         const meta = STAGE_COPY[stage.stage_no]
-        const isFinalDelivered =
-          stage.stage_no === 4 && orderStatus === 'completed'
-        const isFinalShipped =
-          stage.stage_no === 4 && orderStatus === 'shipped'
-        const isCurrentActive =
-          orderStatus !== 'completed' &&
-          orderStatus !== 'shipped' &&
-          stageStarted &&
-          stage.stage_no === currentStage &&
-          stage.is_already_unlocked
-
-        const badge: { label: string; variant: BadgeVariant } =
-          isFinalDelivered
-            ? { label: 'Delivered', variant: 'success' }
-            : isFinalShipped
-              ? { label: 'Shipped', variant: 'dark' }
-              : stage.is_already_unlocked
-                ? {
-                    label: isCurrentActive ? 'In Progress' : 'Unlocked',
-                    variant: 'success',
-                  }
-                : stage.is_threshold_met
-                  ? {
-                      label: 'Milestone Funded',
-                      variant: 'dark',
-                    }
-                  : {
-                      label: 'Awaiting Milestone',
-                      variant: 'neutral',
-                    }
+        const stageState = resolveTimelineStageState(stage, {
+          currentStage,
+          stageStarted,
+          orderStatus,
+        })
+        const { isCurrentActive, isCancelledOrder } = stageState
 
         return (
           <div
@@ -82,20 +62,24 @@ export function StageTimeline({
             className={`rounded-xl border p-4 sm:p-5 transition-colors ${
               isCurrentActive
                 ? 'border-[#0B0B0B] bg-white'
-                : stage.is_already_unlocked
-                  ? 'border-[#15803D]/30 bg-white'
-                  : 'border-[#E5E5E5] bg-[#F6F6F6]/75'
+                : isCancelledOrder
+                  ? 'border-[#E5E5E5] bg-[#F6F6F6]/75'
+                  : stage.is_already_unlocked
+                    ? 'border-[#15803D]/30 bg-white'
+                    : 'border-[#E5E5E5] bg-[#F6F6F6]/75'
             }`}
           >
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div className="flex items-start gap-3.5">
                 <div
                   className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
-                    stage.is_already_unlocked
-                      ? 'bg-[#15803D] text-white'
-                      : stage.is_threshold_met
-                        ? 'bg-[#0B0B0B] text-white'
-                        : 'border border-[#D4D4D4] bg-white text-[#595959]'
+                    isCancelledOrder && stage.is_already_unlocked
+                      ? 'bg-[#595959] text-white'
+                      : stage.is_already_unlocked
+                        ? 'bg-[#15803D] text-white'
+                        : !isCancelledOrder && stage.is_threshold_met
+                          ? 'bg-[#0B0B0B] text-white'
+                          : 'border border-[#D4D4D4] bg-white text-[#595959]'
                   }`}
                 >
                   {stage.is_already_unlocked ? '✓' : stage.stage_no}
@@ -105,7 +89,7 @@ export function StageTimeline({
                     <h3 className="text-sm sm:text-base font-semibold text-[#0B0B0B]">
                       Stage {stage.stage_no} · {meta.title}
                     </h3>
-                    <Badge variant={badge.variant}>{badge.label}</Badge>
+                    <Badge variant={stageState.variant}>{stageState.label}</Badge>
                   </div>
                   <p className="mt-1 text-xs sm:text-sm text-[#595959]">
                     {meta.subtitle}
@@ -123,7 +107,13 @@ export function StageTimeline({
                     currencyCode={currencyCode}
                   />
                 </p>
-                {stage.shortfall_cents > 0 ? (
+                {isCancelledOrder ? (
+                  <p className="mt-1 text-xs font-medium text-[#737373]">
+                    {stage.is_already_unlocked
+                      ? 'Reached before cancellation'
+                      : 'Order cancelled'}
+                  </p>
+                ) : stage.shortfall_cents > 0 ? (
                   <p className="mt-1 text-xs font-medium text-[#B45309]">
                     <MoneyText
                       cents={stage.shortfall_cents}

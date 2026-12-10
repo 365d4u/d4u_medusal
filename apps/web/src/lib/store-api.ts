@@ -32,6 +32,7 @@ export type CombinedCardConflictReason =
   | 'ORDER_NOT_FOUND'
   | 'ORDER_ALREADY_PAID_IN_FULL'
   | 'ORDER_ALREADY_PROMOTED'
+  | 'ORDER_SHIPPED'
   | 'ORDER_CANCELLED'
   | 'AMOUNT_EXCEEDS_REMAINING_BALANCE'
   | 'CURRENCY_MISMATCH'
@@ -82,6 +83,8 @@ export interface PublicCustomOrder {
   tracking_url?: string | null
   shipped_at?: string | null
   completed_at?: string | null
+  can_ship?: boolean
+  ship_blocked_reason?: string | null
 }
 
 export interface PublicOrderStage {
@@ -126,10 +129,115 @@ export interface CustomerOrderListResponse {
  * Strictly matches backend public Store projection (`queries.ts:publicOrderDetail`).
  */
 export interface CustomerOrderDetailResponse {
+  can_ship?: boolean
+  ship_blocked_reason?: string | null
   order: PublicCustomOrder
   stages: PublicOrderStage[]
   remaining_balance_cents: number
   artifacts: PublicArtifact[]
+}
+
+export function shouldApplyOrderSnapshot(
+  current: { id: string; version: number } | null,
+  incoming: { id: string; version: number }
+): boolean {
+  if (!current) return true
+  if (current.id !== incoming.id) return true
+  return incoming.version >= current.version
+}
+
+export type StageTimelineBadgeVariant =
+  | 'neutral'
+  | 'dark'
+  | 'success'
+  | 'warning'
+  | 'danger'
+
+export function resolveTimelineStageState(
+  stage: Pick<PublicOrderStage, 'stage_no' | 'is_already_unlocked' | 'is_threshold_met'>,
+  options: {
+    currentStage: number
+    stageStarted: boolean
+    orderStatus?: CustomOrderDbStatus
+  }
+): {
+  isCurrentActive: boolean
+  isCancelledOrder: boolean
+  label: string
+  variant: StageTimelineBadgeVariant
+} {
+  const { currentStage, stageStarted, orderStatus } = options
+  const isCancelledOrder = orderStatus === 'cancelled'
+  const isFinalDelivered = stage.stage_no === 4 && orderStatus === 'completed'
+  const isFinalShipped = stage.stage_no === 4 && orderStatus === 'shipped'
+  const isCurrentActive =
+    orderStatus === 'active' &&
+    stageStarted &&
+    stage.stage_no === currentStage &&
+    stage.is_already_unlocked
+
+  if (isFinalDelivered) {
+    return {
+      isCurrentActive: false,
+      isCancelledOrder: false,
+      label: 'Delivered',
+      variant: 'success',
+    }
+  }
+  if (isFinalShipped) {
+    return {
+      isCurrentActive: false,
+      isCancelledOrder: false,
+      label: 'Shipped',
+      variant: 'dark',
+    }
+  }
+  if (isCancelledOrder) {
+    if (stage.is_already_unlocked) {
+      if (stageStarted && stage.stage_no === currentStage) {
+        return {
+          isCurrentActive: false,
+          isCancelledOrder: true,
+          label: 'Cancelled',
+          variant: 'danger',
+        }
+      }
+      return {
+        isCurrentActive: false,
+        isCancelledOrder: true,
+        label: 'Unlocked',
+        variant: 'neutral',
+      }
+    }
+    return {
+      isCurrentActive: false,
+      isCancelledOrder: true,
+      label: 'Cancelled',
+      variant: 'neutral',
+    }
+  }
+  if (stage.is_already_unlocked) {
+    return {
+      isCurrentActive,
+      isCancelledOrder: false,
+      label: isCurrentActive ? 'In Progress' : 'Unlocked',
+      variant: 'success',
+    }
+  }
+  if (stage.is_threshold_met) {
+    return {
+      isCurrentActive: false,
+      isCancelledOrder: false,
+      label: 'Milestone Funded',
+      variant: 'dark',
+    }
+  }
+  return {
+    isCurrentActive: false,
+    isCancelledOrder: false,
+    label: 'Awaiting Milestone',
+    variant: 'neutral',
+  }
 }
 
 export interface PublicPaymentCardItem {
@@ -965,6 +1073,8 @@ export function describeConflictReason(reason: string): string {
       return 'This bespoke piece has already been paid in full.'
     case 'ORDER_ALREADY_PROMOTED':
       return 'This custom design has already received its initial payment and moved into studio tracking.'
+    case 'ORDER_SHIPPED':
+      return 'This custom order has already shipped and is no longer payable. Please deselect it to continue.'
     case 'ORDER_CANCELLED':
       return 'This custom order has been cancelled and is no longer payable.'
     case 'AMOUNT_EXCEEDS_REMAINING_BALANCE':

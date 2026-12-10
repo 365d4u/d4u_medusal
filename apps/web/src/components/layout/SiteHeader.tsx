@@ -73,7 +73,7 @@ export function SiteHeader() {
             Custom Orders
           </Link>
           <Link
-            href="/#concierge-card-entry"
+            href="/custom-payment-cards/lookup"
             className={`transition-colors whitespace-nowrap ${
               isCard
                 ? 'text-[#0B0B0B] font-semibold underline underline-offset-8 decoration-[#0B0B0B] decoration-2'
