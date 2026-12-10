@@ -425,6 +425,35 @@ test('Ocean creation validates billing and IP before reserving a key; lookup che
   assert.equal((await capture(i.id)).order.paid_total_cents,100)
 })
 
+test('Custom checkout uses its own origin and rejects unusable Ocean notice URLs with 503', async t => {
+  const { rt, draft, session } = await setup(t)
+  const original = process.env
+  const legacy = 'https://legacy.example.test', custom = 'https://custom.example.test'
+  process.env = { ...original, STOREFRONT_URL: legacy, CUSTOM_STOREFRONT_URL: '  ' + custom + '/// ' }
+  t.after(() => { process.env = original })
+  const psp = protocolFixture(undefined, 1, {})
+  rt.intentGateway = psp.gateway
+  const order = await draft()
+  const path = '/custom-payment/return?ref=opaque'
+  const ocean = { payment_provider: 'ocean_card', billing_address: billing, return_path: path }
+  delete process.env.PUBLIC_BACKEND_URL
+  const paypal = await session(order.id, 'paypal', { return_path: path })
+  const context = psp.orders.get(paypal.session!.order_id)!.payment_source.paypal.experience_context
+  assert.deepEqual([context.return_url, context.cancel_url], [custom + path, custom + path])
+  const invalidConfig = { httpStatus: 503, code: 'PAYMENT_CONFIG_UNAVAILABLE' }
+  await assert.rejects(session(order.id, 'ocean', ocean), invalidConfig)
+  for (const invalid of ['   ', 'relative/path', 'https://', 'ftp://api.example.test']) {
+    process.env.PUBLIC_BACKEND_URL = invalid
+    await assert.rejects(session(order.id, 'ocean', ocean), invalidConfig)
+  }
+  process.env.PUBLIC_BACKEND_URL = ' https://api.example.test/ '
+  const fields = (await session(order.id, 'ocean', ocean)).session!.fields
+  assert.equal(fields.backUrl, custom + path)
+  assert.equal(fields.noticeUrl, 'https://api.example.test/webhooks/oceanpayment')
+  process.env.CUSTOM_STOREFRONT_URL = ' '
+  assert.equal((await session(order.id, 'fallback', ocean)).session!.fields.backUrl, legacy + path)
+})
+
 test('Ocean card and Apple Pay reject missing credentials at lock and on every use of a pinned snapshot', async t => {
   const {rt,pg,draft,session,psp} = await setup(t)
   const order = await draft()

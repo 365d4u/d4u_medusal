@@ -1,7 +1,7 @@
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
 import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
-import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, getOrder, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
+import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
@@ -136,7 +136,7 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
 export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, body }: Command) {
   const employee = staff(actor)
   const result = await rt.transaction(async tx => {
-    const o = await getOrder(tx, id!, true)
+    const o = await orderForChange(tx, id!)
     const readyToShip = o.stage_started && o.current_stage >= 4
     if (readyToShip || body.approved_refund_cents !== undefined) requireFinance(employee)
     const cancellation = assertCancelCustomOrderRequest({ actor_id: employee.id, cancelled_by_actor: 'staff', custom_order_id: o.id,

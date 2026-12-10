@@ -309,6 +309,10 @@ export interface PaymentTrancheDTO {
   status: PaymentTrancheStatus
   /** Cumulative partial refund. A fully refunded tranche contributes zero net payment. */
   refunded_cents?: Cents
+  /** Principal reserved by in-flight refunds for this tranche. */
+  pending_refund_cents?: Cents
+  /** Remaining principal after successful and in-flight refunds. */
+  refundable_cents?: Cents
   provider_transaction_id?: string
   installment_metadata?: InstallmentMetadata
   idempotency_key: string

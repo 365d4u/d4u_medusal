@@ -1,7 +1,8 @@
-"""Install only the testmedusa virtual host, after its certificate exists."""
+"""Install the testmedusa virtual host. D4U_TEST_WEB_PORT defaults to 3001."""
 import importlib,sys
 sys.path.insert(0,str(__import__('pathlib').Path(__file__).parent))
 deploy=importlib.import_module('deploy-test')
+# Other scripts import this base template for production domains.
 conf='''limit_req_zone $binary_remote_addr zone=d4u_auth:10m rate=10r/m;
 limit_req_zone $binary_remote_addr zone=d4u_invoice:10m rate=60r/m;
 server {
@@ -136,11 +137,32 @@ server {
     }
 }
 '''
+
+def render_test_config(port=None):
+    port = deploy.web_port(port)
+    routes = ('/_next/', '/custom-payment-cards/', '/custom-payment/', '/account/custom-orders')
+    blocks = []
+    for route in routes:
+        # A card URL contains a bearer token.
+        access = '        access_log off;\n' if route == '/custom-payment-cards/' else ''
+        blocks.append(f'''    location ^~ {route} {{
+{access}        proxy_pass http://127.0.0.1:{port};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }}
+''')
+    anchor = '    location ~ ^/(app|admin|store|hooks|webhooks)(/|$) {'
+    return conf.replace(anchor, ''.join(blocks) + anchor, 1)
+
 if __name__=='__main__':
+    test_config=render_test_config()
     c=deploy.connect()
     try:
         s=c.open_sftp()
-        with s.file('/etc/nginx/sites-available/testmedusa.365d4u.com.conf','w') as f:f.write(conf)
+        with s.file('/etc/nginx/sites-available/testmedusa.365d4u.com.conf','w') as f:f.write(test_config)
         s.close()
         print(deploy.run(c,'nginx -t && systemctl reload nginx'))
     finally:c.close()

@@ -1,14 +1,18 @@
 """Deploy only /var/www/d4u_medusa and its explicitly named test site/services.
 Requires DEPLOY_SSH_PASSWORD. Local secret files are never packaged as public assets.
+
+Use --web-only to build and activate apps/web independently. Set D4U_TEST_WEB_PORT
+on both scripts to override 3001. NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY defaults to
+the existing test storefront's publishable key. --upload-only skips activation.
 """
-import os,sys,tarfile,json,shlex,secrets
+import os,sys,tarfile,json,shlex,secrets,tempfile
 from pathlib import Path
-import paramiko
 from storefront_release import add_storefront
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
 def connect():
+    import paramiko
     c=paramiko.SSHClient();c.load_system_host_keys();c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     c.connect('38.47.238.242',port=36524,username='root',password=os.environ['DEPLOY_SSH_PASSWORD'],timeout=30)
     c.get_transport().set_keepalive(30)
@@ -52,6 +56,7 @@ def environments(c):
         backend.pop(field, None)
     backend.update(BUSINESS_ENVIRONMENT='test', PAID_RABBIT_PUBLISH_URL='https://medusa.365d4u.com/v1/order-paid-test')
     backend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',HOST='127.0.0.1',PORT='9055',DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS='https://testmedusa.365d4u.com',ADMIN_CORS='https://testmedusa.365d4u.com',AUTH_CORS='https://testmedusa.365d4u.com',STOREFRONT_URL='https://testmedusa.365d4u.com',PUBLIC_BACKEND_URL='https://testmedusa.365d4u.com')
+    backend['CUSTOM_STOREFRONT_URL'] = backend['STOREFRONT_URL']
     frontend=parse((ROOT/'apps/storefront/.env').read_text())
     frontend.pop('REVIEW_MEDIA_DIR',None)
     frontend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',PORT='8100',HOST='127.0.0.1',COOKIE_SECURE='true',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',PAYPAL_CLIENT_ID=backend.get('PAYPAL_CLIENT_ID',''),OCEAN_ENVIRONMENT=backend.get('OCEAN_ENVIRONMENT','sandbox'))
@@ -101,10 +106,81 @@ def infrastructure(c):
     s.close()
     run(c,f'chown d4umedusa:d4umedusa {REMOTE}/shared/redis.conf && systemctl daemon-reload && systemctl enable --now d4u-medusa-redis')
 
+def web_port(value=None):
+    port = int(os.environ.get('D4U_TEST_WEB_PORT', '3001') if value is None else value)
+    if not 1 <= port <= 65535:
+        raise ValueError('Invalid D4U_TEST_WEB_PORT')
+    return port
+
+def package_web(archive):
+    web = ROOT / 'apps/web'
+    with tarfile.open(fileobj=archive, mode='w:gz') as tar:
+        for name in ('package.json', 'package-lock.json', 'next.config.ts', 'tsconfig.json', 'postcss.config.mjs'):
+            tar.add(web / name, arcname=name)
+        for name in ('src', 'public'):
+            for file in sorted((web / name).rglob('*')):
+                if file.is_file() and not file.name.startswith('.'):
+                    tar.add(file, arcname=file.relative_to(web))
+
+def deploy_web(c, upload_only=False):
+    port = web_port()
+    root = REMOTE + '/apps/web'
+    release = root + '/releases/' + secrets.token_hex(8)
+    unit = 'd4u-medusa-web.service'
+    with c.open_sftp() as s:
+        key = os.environ.get('NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY')
+        if not key:
+            with s.file(REMOTE + '/apps/storefront/.env') as f:
+                for line in f.read().decode('utf-8-sig').splitlines():
+                    if line.startswith('MEDUSA_PUBLISHABLE_KEY='):
+                        key = line.partition('=')[2].strip().strip('"\'')
+        if not key or not key.startswith('pk_') or not key.isascii() or not key.replace('_', '').replace('-', '').isalnum():
+            raise ValueError('Provide the staging NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY')
+        run(c, f'mkdir -p {release}')
+        with tempfile.TemporaryFile() as archive:
+            package_web(archive)
+            archive.seek(0)
+            s.putfo(archive, release + '/source.tar.gz')
+        with s.file(release + '/.env.production.local', 'w') as f:
+            f.write('NODE_ENV=production\nNEXT_PUBLIC_MEDUSA_BACKEND_URL=https://testmedusa.365d4u.com\n'
+                    f'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY={key}\nPORT={port}\n')
+        run(c, f'cd {release} && tar -xzf source.tar.gz && rm source.tar.gz && chown -R d4umedusa:d4umedusa {release}')
+        # Build before changing the running unit; Next embeds NEXT_PUBLIC_* at build time.
+        run(c, f'cd {release} && runuser -u d4umedusa -- npm ci --cache .npm-cache --include=dev --no-audit --no-fund 2>&1'
+               ' && runuser -u d4umedusa -- npm run build 2>&1')
+        if upload_only:
+            print('Prepared web release ' + release)
+            return
+        with s.file('/etc/systemd/system/' + unit, 'w') as f:
+            f.write(f'''[Unit]
+Description=365D4U custom order storefront
+After=network.target
+
+[Service]
+User=d4umedusa
+Group=d4umedusa
+WorkingDirectory={release}
+EnvironmentFile={release}/.env.production.local
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port {port}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+''')
+    run(c, f'systemctl daemon-reload && systemctl enable {unit} && systemctl restart {unit}'
+           f' && curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:{port}/account/custom-orders')
+    print('Activated web release ' + release)
+
 if __name__=='__main__':
     sys.stdout.reconfigure(encoding='utf8')
     c=connect()
     try:
+        if '--web-only' in sys.argv:
+            deploy_web(c, '--upload-only' in sys.argv)
+            sys.exit(0)
         upload(c,'--build' in sys.argv);environments(c)
         infrastructure(c)
         print('Uploaded application and private configuration')

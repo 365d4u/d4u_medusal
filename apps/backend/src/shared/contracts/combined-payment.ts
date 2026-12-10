@@ -99,6 +99,10 @@ export interface CombinedPaymentCardItemDTO {
   physical_anchor: PhysicalJewelryAnchor
 }
 
+export type PublicPaymentCardItemDTO = Pick<CombinedPaymentCardItemDTO,
+  'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' | 'suggested_amount_cents' |
+  'allow_customer_deselect' | 'allow_amount_edit'> & { amount_cents: Cents }
+
 export interface CombinedPaymentCardDTO {
   card_id: string
   customer_id?: string

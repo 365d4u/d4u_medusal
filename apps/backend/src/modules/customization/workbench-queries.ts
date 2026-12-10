@@ -1,14 +1,9 @@
 import type { Command } from '../../workflows/customization/orders'
 import { publicCard } from './queries'
+import { resolveCustomStorefrontUrl } from './payment-urls'
+import { readRecordPage } from './pagination'
 import { eligibleForRefundClosure } from './refund-eligibility'
 import { CustomizationError, requireFinance, staff, type CustomizationRuntime, type PaymentCard, type Row } from './store'
-
-export function storefrontOrigin() {
-  const value = process.env.STOREFRONT_URL
-  if (!value || !URL.canParse(value)) return null
-  const url = new URL(value)
-  return ['http:', 'https:'].includes(url.protocol) ? url.origin : null
-}
 
 export function adminCard(card: PaymentCard, origin: string | null, snapshotStatus?: PaymentCard['status']) {
   const view = publicCard(card, snapshotStatus)
@@ -37,24 +32,16 @@ async function readPage<T extends Row>(rt: CustomizationRuntime, query: Row, sou
   filters: string[], statuses: string[], statusColumn = 'status') {
   const limit = pageInteger(query.limit, 20), offset = pageInteger(query.offset, 0)
   if (limit < 1 || limit > 100) throw new CustomizationError(400, 'INVALID_PAGE', 'Expected limit between 1 and 100')
-  const params: string[] = []
-  const where = ['deleted_at IS NULL']
+  const values: Record<string, string> = {}
   for (const key of filters) {
     const value = query[key]
     if (value === undefined) continue
     if (typeof value !== 'string' || (key === 'status' && !statuses.includes(value))) {
       throw new CustomizationError(400, 'INVALID_FILTER', 'Invalid ' + key)
     }
-    params.push(key === 'customer_email' ? value.trim().toLowerCase() : value)
-    where.push((key === 'status' ? statusColumn : key) + '=$' + params.length)
+    values[key === 'status' ? statusColumn : key] = key === 'customer_email' ? value.trim().toLowerCase() : value
   }
-  const from = ' FROM ' + source + ' WHERE ' + where.join(' AND ')
-  return rt.reader.snapshot(async db => {
-    const count = Number((await db.query('SELECT count(*) AS count' + from, params)).rows[0].count)
-    const { rows } = await db.query<T>('SELECT ' + columns + from + ` ORDER BY created_at DESC,id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      [...params, limit, offset])
-    return { rows, count, limit, offset }
-  })
+  return readRecordPage<T>(rt, source, columns, values, limit, offset)
 }
 
 export async function listPaymentCards(rt: CustomizationRuntime, { actor, body }: Command) {
@@ -67,7 +54,7 @@ export async function listPaymentCards(rt: CustomizationRuntime, { actor, body }
     ocean_exempt_by_staff_id,items_json,receipt_json,expires_at,paid_at,created_at,
     CASE WHEN effective_status='open' THEN access_token END AS access_token`,
     ['customer_id', 'customer_email', 'status'], ['open', 'paid', 'cancelled', 'expired'], 'effective_status')
-  const origin = storefrontOrigin()
+  const origin = resolveCustomStorefrontUrl()
   return { payment_cards: rows.map(card => adminCard(card, origin, card.effective_status)), ...page }
 }
 

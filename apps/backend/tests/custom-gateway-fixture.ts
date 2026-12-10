@@ -10,7 +10,8 @@ const json = (value: unknown) => Response.json(value)
 const tags = (data: Row) => Object.entries(data).map(([key,value]) => '<' + key + '>' + value + '</' + key + '>').join('')
 const xml = (data: Row | Row[]) => new Response('<response>' + (Array.isArray(data)
   ? data.map(row => '<paymentInfo>' + tags(row) + '</paymentInfo>').join('') : tags(data)) + '</response>')
-export function protocolFixture(probe: (path: string) => Promise<void> = async () => {}, startingRevision = 1) {
+export function protocolFixture(probe: (path: string) => Promise<void> = async () => {}, startingRevision = 1,
+  origins: { storefront?: string; backend?: string } = { storefront: 'https://store.example.test', backend: 'https://api.example.test' }) {
   let revision = startingRevision
   const encryption = 'fixture-only-encryption'
   const config = (rev: number) => ({ ...environmentConnections({}), revision: rev,
@@ -95,7 +96,8 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
       const key = headers.get('PayPal-Request-Id')!
       assert.ok(key.length <= 38)
       const id = 'PP-' + key
-      const order = orders.get(id) ?? { id, revision: rev, status: 'APPROVED', purchase_units: [{ ...data.purchase_units[0], payee: { merchant_id: 'merchant-' + rev } }],
+      const order = orders.get(id) ?? { id, revision: rev, status: 'APPROVED', payment_source: data.payment_source,
+        purchase_units: [{ ...data.purchase_units[0], payee: { merchant_id: 'merchant-' + rev } }],
         links: [{ rel: 'payer-action', href: 'https://www.sandbox.paypal.com/checkoutnow?token=' + id }] }
       orders.set(id, order)
       if (calls.failSession) throw new Error('sensitive fixture gateway error')
@@ -121,6 +123,6 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
     throw new Error('Unexpected PayPal route')
   }
   const gateway = createCustomPaymentGateway({ transport, async assertEnabled() {}, connections: async v => decryptConnections(versions[v ?? revision], encryption),
-    storefront: 'https://store.example.test', backend: 'https://api.example.test' })
+    ...origins })
   return { gateway, orders, oceanOrders, refunds, operations, calls, paypalNotice, oceanNotice, rotate: () => { revision = 2 } }
 }

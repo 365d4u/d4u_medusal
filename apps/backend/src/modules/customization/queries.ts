@@ -1,6 +1,6 @@
-import type { CustomOrderStatus, FulfillmentStageNo } from '../../shared/contracts'
+import type { CustomOrderStatus, FulfillmentStageNo, PublicPaymentCardItemDTO } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
-import { CustomizationError, getOrder, owned, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
+import { CustomizationError, getOrder, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
 
 export function domainStatus(o: CustomOrder): CustomOrderStatus {
   if (o.status !== 'active') return o.status
@@ -55,12 +55,14 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status) {
   const effective = expired ? 'expired' : snapshotStatus
   return { card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
-    ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map(i => ({
+    ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => ({
+      label: i.label, item_kind: i.item_kind,
       custom_order_no: i.custom_order_no, custom_order_id: i.custom_order_id, amount_cents: i.suggested_amount_cents,
       suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
     })), ...settledCard(c) }
 }
-export async function orderDetail(db: Connection, id: string, actor: Actor) {
+export async function orderDetail(db: Connection, identifier: string, actor: Actor) {
+  const id = actor.type === 'staff' ? await resolveCustomOrderId(db, identifier) : identifier
   const o = await getOrder(db, id)
   owned(o, actor)
   const p = await progress(db, o)
@@ -73,10 +75,22 @@ export async function orderDetail(db: Connection, id: string, actor: Actor) {
   })), remaining_balance_cents: p.remaining_balance_cents, artifacts: artifacts.map(a => ({
     id: a.id, stage: a.stage, kind: a.kind, title: a.title, media_urls: a.media_urls, customer_confirmed_at: a.customer_confirmed_at,
   })) }
+  const { rows: payments } = await db.query(`SELECT t.*, COALESCE(r.refunded, 0) AS refunded_cents,
+    COALESCE(r.pending, 0) AS pending_refund_cents FROM d4u_custom_payment_tranche t
+    LEFT JOIN (
+      SELECT tranche_id, SUM(amount_cents) FILTER (WHERE status='succeeded') AS refunded,
+        SUM(amount_cents) FILTER (WHERE status='pending') AS pending
+      FROM d4u_custom_refund WHERE custom_order_id=$1 AND deleted_at IS NULL AND status IN ('pending','succeeded')
+      GROUP BY tranche_id
+    ) r ON r.tranche_id=t.id
+    WHERE t.custom_order_id=$1 AND t.deleted_at IS NULL ORDER BY t.created_at,t.id`, [id])
   return { order: o, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
     custom_order_id: id, highest_started_stage_no: p.current_unlocked_stage, total_paid_cents: p.total_paid_cents, thresholds: p.thresholds }),
     artifacts, quote_revisions: await history('quote_revision'), stage_overrides: await history('stage_override'),
-    payments: (await history('payment_tranche')).map(({metadata_json, ...t}) => ({...t, metadata_json: metadata_json.details})) }
+    payments: payments.map(({ metadata_json, refunded_cents, pending_refund_cents, ...t }) => ({
+      ...t, metadata_json: metadata_json.details, refunded_cents: Number(refunded_cents), pending_refund_cents: Number(pending_refund_cents),
+      refundable_cents: Math.max(0, Number(t.amount_cents) - Number(refunded_cents) - Number(pending_refund_cents)),
+    })) }
 }
 export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const args: any[] = []

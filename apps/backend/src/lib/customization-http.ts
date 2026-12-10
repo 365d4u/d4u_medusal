@@ -4,7 +4,8 @@ import { oceanPolicy } from './payment-policy'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { CardConflict, CustomizationError, forbidden, getCard, staff, staffCapabilities, type Actor, type CustomizationRuntime, type PaymentCard, type Row } from '../modules/customization/store'
 import { listOrders, orderDetail, publicCard } from '../modules/customization/queries'
-import { adminCard, storefrontOrigin } from '../modules/customization/workbench-queries'
+import { adminCard } from '../modules/customization/workbench-queries'
+import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
 import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU } from '../shared/contracts'
 import { capturePaymentIntent } from '../workflows/customization/intents'
 import { recordCustomPayment } from '../workflows/customization/payments'
@@ -68,11 +69,11 @@ export const workbenchContext: Execute = async (rt, c) => {
   return {
     actor: { staff_id: employee.id, role: employee.role, is_superadmin: employee.is_superadmin, ...staffCapabilities(employee) },
     ocean_policy: { enabled: policy.enabled, limit_cents: cents / 100 < policy.threshold ? cents + 1 : cents, currency_code: policy.currency },
-    ...templates, default_sku: DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, storefront_origin: storefrontOrigin(),
+    ...templates, default_sku: DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, storefront_origin: resolveCustomStorefrontUrl(),
   }
 }
 function adminCardDetail(card: PaymentCard) {
-  const view = adminCard(card, storefrontOrigin())
+  const view = adminCard(card, resolveCustomStorefrontUrl())
   return { ...view, created_by_staff_id: card.created_by_staff_id, items_json: card.items_json, version: card.version,
     updated_at: card.updated_at, deleted_at: card.deleted_at, raw_total_amount_cents: card.raw_total_amount_cents,
     idempotency_key: card.idempotency_key, provider: card.provider, provider_payment_id: card.provider_payment_id,

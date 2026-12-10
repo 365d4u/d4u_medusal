@@ -5,7 +5,7 @@ import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { ContractErrorCode, assertNonEmptyString, type PaymentProviderCode } from '../../shared/contracts'
 import { evaluateOrderProgress } from '../../shared/customization-core'
 import { claimCapture, enforceOcean, isOcean, oceanOverLimit, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
-import { assertMutable, conflict, CustomizationError, getOrder, owned, requireFinance,
+import { assertMutable, conflict, CustomizationError, getOrder, owned, requireFinance, resolveCustomOrderId,
   type Actor, type Connection, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { progressInput } from '../../modules/customization/queries'
 import type { Command } from './orders'
@@ -71,7 +71,8 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
     'ocean_exempt_by_staff_id', 'no_ocean_limit_waiver_granted'].some(key => key in body))
     throw new CustomizationError(400, 'INVALID_PAYMENT_FIELD', 'Approval fields are not accepted on payments')
   // Observe the version before queuing for a write lock. Racing partial payments cannot both post.
-  const snapshot = await getOrder(rt.reader, id!)
+  const orderId = actor.type === 'staff' ? await resolveCustomOrderId(rt.reader, id!) : id!
+  const snapshot = await getOrder(rt.reader, orderId)
   owned(snapshot, actor)
   const p = paymentInput(snapshot, { ...body, payment_provider: requestedProvider(body, actor) })
   const details = paymentDetails(actor, p.payment_provider, body)
@@ -93,7 +94,7 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
     reference = await captureReference(rt, actor, snapshot.id, p.idempotency_key, p.amount_cents, snapshot.currency_code, p.payment_provider, details)
   }
   return rt.transaction(async tx => {
-    const o = await getOrder(tx, id!, true)
+    const o = await getOrder(tx, snapshot.id, true)
     owned(o, actor)
     const prior = (await priorPayment(tx)).rows[0]
     if (prior) {

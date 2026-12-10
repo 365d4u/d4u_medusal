@@ -4,7 +4,7 @@ import { domainEvent } from '../../modules/customization/events'
 import { paymentEvent } from '../../modules/customization/outbox'
 import { refundProviderFamily } from '../../modules/customization/refund-provider'
 import { eligibleForRefundClosure } from '../../modules/customization/refund-eligibility'
-import { conflict, CustomizationError, forbidden, staff, staffCapabilities, getOrder, insert, newId, notFound, requireFinance, update,
+import { conflict, CustomizationError, forbidden, staff, staffCapabilities, getOrder, insert, newId, notFound, requireFinance, resolveCustomOrderId, update,
   type CustomOrder, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { assertNonEmptyString } from '../../shared/contracts'
 import { getIntent, intentGateway } from './intents'
@@ -36,7 +36,7 @@ async function leaseRefund(tx: Transaction, r: Refund, token: string) {
   return update<Refund>(tx, 'refund', r.id, { metadata_json: { ...r.metadata_json,
     lease_token: token, lease_until: new Date(Date.now() + 60000).toISOString() } })
 }
-async function executeRefund(rt: CustomizationRuntime, { actor, id, body }: Command, target: Target) {
+async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, body }: Command, target: Target) {
   requireFinance(actor)
   const key = assertNonEmptyString(body.idempotency_key, 'idempotency_key')
   const reason = assertNonEmptyString(body.reason, 'reason')
@@ -47,7 +47,8 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id, body }: Comm
   const trancheId = target === 'order' ? assertNonEmptyString(body.tranche_id, 'tranche_id') : null
   const token = randomUUID()
   const reserved = await rt.transaction(async tx => {
-    const { order, intent } = await lockTarget(tx, target, id!)
+    const id = target === 'order' ? await resolveCustomOrderId(tx, identifier!) : identifier!
+    const { order, intent } = await lockTarget(tx, target, id)
     const selector = order ? 'custom_order_id=$1' : 'payment_intent_id=$1 AND custom_order_id IS NULL'
     let refund = (await tx.query<Refund>('SELECT * FROM d4u_custom_refund WHERE ' + selector + ' AND idempotency_key=$2 FOR UPDATE', [id, key])).rows[0]
     const retry = !!refund

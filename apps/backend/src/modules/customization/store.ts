@@ -102,8 +102,18 @@ export async function ordersById(db: Connection, ids: string[], lock = false) {
 export async function getOrder(db: Connection, id: string, lock = false) {
   return (await ordersById(db, [id], lock))[0] ?? notFound()
 }
-export async function orderForChange(db: Connection, id: string, expectedVersion?: number) {
-  const order = await getOrder(db, id, true)
+// Admin input only. A real primary key takes precedence over a lowercased business number.
+export async function resolveCustomOrderId(db: Connection, idOrOrderNo: string): Promise<string> {
+  const primaryKey = idOrOrderNo.startsWith('CO_') ? null : idOrOrderNo
+  const orderNo = idOrOrderNo.replace(/^co_/, 'CO_')
+  const { rows } = await db.query<{ id: string }>(`SELECT id FROM d4u_custom_order
+    WHERE deleted_at IS NULL AND (id=$1 OR order_no=$2)
+    ORDER BY (id=$1) DESC LIMIT 1`, [primaryKey, orderNo])
+  if (!rows.length) throw new CustomizationError(404, 'ORDER_NOT_FOUND', 'Custom order not found')
+  return rows[0].id
+}
+export async function orderForChange(db: Connection, idOrOrderNo: string, expectedVersion?: number) {
+  const order = await getOrder(db, await resolveCustomOrderId(db, idOrOrderNo), true)
   if (expectedVersion !== undefined && expectedVersion !== order.version) conflict('Order version changed')
   return order
 }

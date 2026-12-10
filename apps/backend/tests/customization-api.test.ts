@@ -21,6 +21,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const original = { ...process.env }
   const origin = 'https://store.example.test'
   Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
+  delete process.env.CUSTOM_STOREFRONT_URL
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
   const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance' }
   const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: id === 'limit-manager',
@@ -143,6 +144,23 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     customer_id:'cus_a',customer_email:'a@example.test', specs:{engraving_text:'For you', main_stone:'Ruby'}, note:'private-workshop-note', ...forged })
   assert.equal(draft.staff_id,'employee')
   const a = admin + '/' + draft.id, s = store + '/' + draft.id
+  const byNumber = admin + '/' + draft.order_no
+  await t.test('Only staff can use a business number to address an order', async () => {
+    const expected = await request(a, 200, 'employee')
+    assert.equal(expected.order.order_no, draft.order_no)
+    assert.equal(expected.order.id, draft.id)
+    for (const value of [draft.order_no, draft.order_no.toLowerCase()]) {
+      assert.deepEqual(await request(admin + '/' + value, 200, 'employee'), expected)
+      await request(store + '/' + value, 404, 'cus_a')
+      await request(store + '/' + value + '/payments', 404, 'cus_a',
+        { amount_cents: 100, idempotency_key: 'business-number', payment_provider: 'paypal_ppcp', receipt_reference: 'capture' })
+    }
+    const absent = 'CO_00000000-0000-0000-0000-000000000000'
+    assert.equal((await request(admin + '/' + absent, 404, 'finance')).code, 'ORDER_NOT_FOUND')
+    assert.equal((await request(admin + '/refunds?custom_order_id=' + absent, 404, 'finance')).code, 'ORDER_NOT_FOUND')
+    const listed = (await request(admin, 200, 'employee')).orders[0]
+    assert.deepEqual([listed.id, listed.order_no], [draft.id, draft.order_no])
+  })
   await t.test('PATCH removes only explicitly cleared specs and notes', async () => {
     assert.equal(draft.spec_json.engraving_text, 'For you')
     const revised = await request(a, 200, 'employee', { expected_version: draft.version, bundle_group_no: 'BUNDLE',
@@ -180,16 +198,20 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await stage(4,'admin',{override_reason:'Final release',approval_ref:'private-approval'})
   await request(a + '/quote-revisions',200,'employee',{ new_product_total_cents:160000, revision_reason:'New stone' })
   await request(a + '/payments',403,'employee',{ amount_cents:100,idempotency_key:'manual',note:'Cash',actor:forged })
-  await request(a + '/payments',200,'admin',{ amount_cents:100,idempotency_key:'manual',note:'Cash' })
+  const payment = { amount_cents: 100, idempotency_key: 'manual', note: 'Cash' }
+  const manual = await request(byNumber + '/payments', 200, 'finance', payment)
+  assert.deepEqual(await request(a + '/payments', 200, 'finance', payment), manual)
   const detail = await request(a,200,'employee')
   assert.equal(detail.stage_overrides[1].actor_staff_id,'admin')
   assert.equal(detail.quote_revisions.length,1)
-  assert.equal(detail.payments[1].actor_id,'admin')
+  assert.equal(detail.payments.length, 2)
+  assert.equal(detail.payments[1].actor_id,'finance')
+  assert.equal(detail.payments[1].refundable_cents, 100)
   const safe = await request(s + '?fields=*customer.custom_order',200,'cus_a')
   assert.equal(safe.artifacts.length,3)
   assert.doesNotMatch(JSON.stringify(safe), /private-|staff_id|stage_overrides|spec_json|metadata_json|customer_email|approval_ref/)
 
-  const newCard = () => request(admin + '/payment-cards',201,'employee',{items:[{custom_order_id:draft.id,amount_cents:500}]})
+  const newCard = () => request(admin + '/payment-cards',201,'employee',{items:[{custom_order_id:draft.id,amount_cents:500,label:'Ruby ring installment'}]})
   const waived = { request_ocean_limit_exemption: true, ocean_exempt_by_staff_id: 'forged', items: [{ custom_order_id: draft.id, amount_cents: 100000 }] }
   await request(admin + '/payment-cards',403,'employee',waived)
   const approved = await request(admin + '/payment-cards',201,'admin',waived)
@@ -197,12 +219,15 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const publicApproved = await request(store + '/payment-cards/' + approved.access_token,200)
   assert.equal(publicApproved.ocean_exempt,true)
   assert.doesNotMatch(JSON.stringify(publicApproved), /staff_id|"admin"/)
+  const customOrigin = 'https://custom.example.test'
+  process.env.CUSTOM_STOREFRONT_URL = '  ' + customOrigin + '///  '
   const card = await newCard()
   assert.equal(card.share_path, '/custom-payment-cards/' + card.access_token)
-  assert.equal(card.payment_url, origin + card.share_path)
+  assert.equal(card.payment_url, customOrigin + card.share_path)
   const issued = await request(admin + '/payment-cards/' + card.id,200,'employee')
   assert.equal(issued.card_no,card.card_no)
   assert.equal(issued.payment_url,card.payment_url)
+  delete process.env.CUSTOM_STOREFRONT_URL
   const cancelledCard = await request(admin + '/payment-cards/' + card.id + '/cancel',200,'employee',{})
   assert.doesNotMatch(JSON.stringify(cancelledCard), /access_token|share_path|payment_url/)
   const closed = await request(store + '/payment-cards/' + card.access_token + '/pay',409,undefined,
@@ -227,7 +252,10 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(store + '/payment-cards/missing',404)
   const preview = await request(tokenPath,200)
   assert.equal(preview.ocean_exempt,false)
-  assert.doesNotMatch(JSON.stringify(preview), /customer_email|actor|access_token|staff_id/)
+  assert.deepEqual(preview.items, [{ label: 'Ruby ring installment', item_kind: 'active_order_installment',
+    custom_order_no: draft.order_no, custom_order_id: draft.id, amount_cents: 500, suggested_amount_cents: 500,
+    allow_amount_edit: false, allow_customer_deselect: true }])
+  assert.doesNotMatch(JSON.stringify(preview), /customer_email|actor|access_token|staff_id|spec_json|cancellation_summary_json|notes?|physical_anchor|private-/)
   await request(tokenPath + '/pay',400,undefined,{approved_refund_cents:10})
   const settle = await request(tokenPath + '/pay',200,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp',receipt_reference:'card-capture-1'})
   assert.equal(settle.receipts[0].order.paid_total_cents,40600)
@@ -317,7 +345,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     })
   })
   await request(a + '/cancel',403,'employee',{reason:'Cancellation',approved_refund_cents:1,...forged})
-  await request(a + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})
+  await request(byNumber + '/cancel',200,'admin',{reason:'Cancellation',approved_refund_cents:1,refund_decision_note:'Expense review'})
   await request(a + '/payments',409,'admin',{amount_cents:100,idempotency_key:'cancelled',note:'Cash'})
   const psp = protocolFixture()
   rt.intentGateway = psp.gateway
@@ -352,21 +380,42 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const intents = admin+'/payment-intents'
   await request(intents,403,'viewer')
   await request(intents,403,'employee')
-  assert.deepEqual((await request(intents+'?custom_order_id='+draft2.id+'&status=settled',200,'finance')).payment_intents.map(i=>i.id),[session.id])
+  for (const identifier of [draft2.id, draft2.order_no]) {
+    const page = await request(intents+'?custom_order_id='+identifier+'&status=settled&limit=1',200,'finance')
+    assert.deepEqual(page.payment_intents.map(i=>i.id),[session.id])
+    assert.deepEqual([page.count, page.limit, page.offset], [1, 1, 0])
+  }
   const rf = {idempotency_key:'refund',amount_cents:50,reason:'Adjustment',tranche_id:receipt.tranche_id}
   await request(admin+'/'+draft2.id+'/refunds',403,'employee',{...rf,...forged})
-  const succeeded = await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf)
+  const succeeded = await request(admin+'/'+draft2.order_no+'/refunds',200,'finance',rf)
+  assert.deepEqual(await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf), succeeded)
   assert.equal(succeeded.status,'succeeded')
+  const otherPayment = await request(admin+'/'+draft2.id+'/payments', 200, 'finance',
+    { amount_cents: 75, idempotency_key: 'separate-tranche', note: 'Cash' })
 
   psp.calls.refundHttpStatus = 503
-  const held = await request(admin+'/'+draft2.id+'/refunds',200,'finance',{...rf,idempotency_key:'uncertain'})
+  const held = await request(admin+'/'+draft2.id+'/refunds',200,'finance',{...rf,amount_cents:20,idempotency_key:'uncertain'})
   assert.equal(held.status,'pending')
+  const trancheAmounts = async () => {
+    const rows = (await request(admin+'/'+draft2.order_no,200,'finance')).payments
+    assert.equal(rows.length, 2)
+    const other = rows.find(t => t.id === otherPayment.tranche_id)
+    assert.deepEqual([other.refunded_cents, other.pending_refund_cents, other.refundable_cents], [0, 0, 75])
+    const tranche = rows.find(t => t.id === receipt.tranche_id)
+    return [tranche.refunded_cents, tranche.pending_refund_cents, tranche.refundable_cents]
+  }
+  assert.deepEqual(await trancheAmounts(), [50, 20, 30])
+  await pg.query('UPDATE d4u_custom_refund SET deleted_at=now() WHERE id=$1', [held.id])
+  assert.deepEqual(await trancheAmounts(), [50, 0, 50])
+  await pg.query('UPDATE d4u_custom_refund SET deleted_at=NULL WHERE id=$1', [held.id])
   const close = admin+'/refunds/'+held.id+'/close'
   await t.test('Finance refund pages expose audit fields and the same closure eligibility as the command', async () => {
     const refunds = admin + '/refunds'
     for (const who of ['viewer', 'employee', 'manager']) await request(refunds + '?role=admin', 403, who)
     await request(refunds, 401)
     const pending = refunds + '?status=pending&custom_order_id=' + draft2.id + '&payment_intent_id=' + session.id
+    assert.deepEqual(await request(pending.replace(draft2.id, draft2.order_no), 200, 'finance'),
+      await request(pending, 200, 'finance'))
     for (const who of ['finance','order-admin','admin']) {
       const { refunds: rows, count, limit, offset } = await request(pending, 200, who)
       assert.deepEqual([count, limit, offset], [1, 20, 0])
@@ -395,6 +444,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await request(close,400,'admin',{reason:' '})
     const reason = 'Merchant confirmed refund was never executed'
     assert.equal((await request(close,200,'order-admin',{reason})).status,'failed')
+    assert.deepEqual(await trancheAmounts(), [50, 0, 50])
     const closed = await request(refunds + '?status=failed', 200, 'finance')
     assert.equal(closed.count, 1)
     const [row] = closed.refunds
@@ -456,6 +506,18 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const outbox = admin+'/outbox'
   const events = await request(outbox+'?aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
   assert.equal(events.events.length,1)
+  await t.test('Finance pagination retains filtered snapshot counts past the last row', async t => {
+    const snapshot = t.mock.method(rt.reader, 'snapshot')
+    t.mock.method(rt.reader, 'query', () => assert.fail('Unscoped read outside the page snapshot'))
+    for (const [path, field, count] of [[intents, 'payment_intents', 2], [outbox + '?aggregate_id=' + cardIntent.id +
+      '&event_type=custom_payment_intent.unallocated_needs_refund', 'events', 1]] as const) {
+      const query = path + (path.includes('?') ? '&' : '?') + 'limit=1&offset='
+      const first = await request(query + '0', 200, 'finance')
+      assert.deepEqual([first[field].length, first.count, first.limit, first.offset], [1, count, 1, 0])
+      assert.deepEqual(await request(query + count, 200, 'finance'), { [field]: [], count, limit: 1, offset: count })
+    }
+    assert.equal(snapshot.mock.callCount(), 4)
+  })
   const event = events.events[0].id
   await pg.query("UPDATE d4u_custom_outbox_event SET status='dead_letter' WHERE id=$1",[event])
   await request(outbox+'/'+event+'/retry',403,'finance',{})

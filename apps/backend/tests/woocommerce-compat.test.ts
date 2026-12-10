@@ -2,7 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateWoo,createInput,listOptions,statusIds,legacyOrder,nativeOrder,orderSource } from '../src/lib/woocommerce-contract'
-import { wooHandler,createRequestId } from '../src/lib/woocommerce-http'
+import { wooHandler,wooDependencies,createRequestId } from '../src/lib/woocommerce-http'
+import { GET as wooOrders } from '../src/api/wp-json/wc/v3/orders/route'
+import { GET as wooOrder } from '../src/api/wp-json/wc/v3/orders/[id]/route'
+import { GET as wooStatus } from '../src/api/wp-json/cus365d/v1/get_order_status/route'
 import { WooRepository } from '../src/lib/woocommerce-repository'
 import { importWooSnapshots,validateWooSnapshots } from '../src/lib/woocommerce-snapshot'
 import { invoiceCompatKey,invoiceShortKey,validInvoiceKey } from '../src/lib/invoices'
@@ -122,6 +125,35 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
     await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',['legacy','order:123',JSON.stringify({id:123,type:'shop_order',status:'wc-pending',total_amount:9,date_created_gmt:'2026-09-01 00:00:00',date_updated_gmt:'2026-09-01 00:00:00',origin:'Respond'})])
     const scope={resolve:()=>({graph:async()=>({data:[{id:'native',display_id:200000,currency_code:'usd',total:12,created_at:'2026-09-01',updated_at:'2026-09-02',metadata:{is_crm_order:1,_crm:'fixture'},items:[]}]})})}
     const repo=new WooRepository(scope,pool,'UTC')
+    await t.test('Woo routes hide promoted custom orders from reads, counts and display number collisions', async t => {
+      t.mock.method(wooDependencies, 'repository', () => repo)
+      const original = process.env.WOO_COMPAT_API_KEYS
+      process.env.WOO_COMPAT_API_KEYS = JSON.stringify([credentials])
+      t.after(() => {
+        if (original === undefined) delete process.env.WOO_COMPAT_API_KEYS
+        else process.env.WOO_COMPAT_API_KEYS = original
+      })
+      await db.exec(`INSERT INTO "order"(id,display_id,status,metadata) VALUES
+        ('custom-both',200001,'pending','{"d4u_ledger_authority":"customization_module","order_kind":"custom_bespoke"}'),
+        ('custom-authority',123,'pending','{"d4u_ledger_authority":"customization_module"}'),
+        ('custom-kind',200002,'pending','{"order_kind":"custom_bespoke"}')`)
+      const list = response()
+      await wooOrders({ query: credentials }, list)
+      assert.equal(list.code, 200)
+      assert.equal(list.headers['X-WP-Total'], '2')
+      assert.deepEqual(list.body.map(order => order.id), [200000, 123])
+      const status = response()
+      await wooStatus({ query: { order_ids: '200000,200001,200002,123' } }, status)
+      assert.equal(status.code, 200)
+      assert.deepEqual(status.body.data['200000'], { status: 'processing', source_type: 'CRM', exists: true })
+      assert.deepEqual(status.body.data['123'], { status: 'pending', source_type: 'Respond', exists: true })
+      for (const id of ['200001', '200002']) {
+        assert.deepEqual(status.body.data[id], { status: null, source_type: '', exists: false })
+        const detail = response()
+        await wooOrder({ params: { id }, query: credentials }, detail)
+        assert.equal(detail.code, 404)
+      }
+    })
     await t.test('Pagination combines namespaces before sorting and filters; empty pages retain totals',async()=>{
       const one=await repo.list(listOptions({per_page:1})),two=await repo.list(listOptions({per_page:1,page:2})),empty=await repo.list(listOptions({page:3,per_page:1}))
       assert.equal(one.total,2);assert.equal(one.pages,2);assert.equal(one.orders[0].id,200000);assert.equal(two.orders[0].id,123);assert.equal(two.partial,true);assert.deepEqual(empty.orders,[]);assert.equal(empty.total,2)
