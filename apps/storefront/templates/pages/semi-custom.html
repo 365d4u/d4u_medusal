@@ -1,0 +1,94 @@
+<main class="content-group" id="main-content" style="min-height: calc(90vh);">
+<div class="containerHead content-group is-nowrap is-layout-flex">
+<h2 class="content-heading">Signature Designs</h2>
+</div>
+<div class="carousel-container" id="page-carousel" style="display:none;">
+<div class="carousel-wrapper"></div>
+<button class="carousel-btn carousel-prev" onclick="changeSlide(-1)">
+<svg fill="none" height="24" viewBox="0 0 24 24" width="24">
+<path d="M15 18L9 12L15 6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<button class="carousel-btn carousel-next" onclick="changeSlide(1)">
+<svg fill="none" height="24" viewBox="0 0 24 24" width="24">
+<path d="M9 18L15 12L9 6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<div class="carousel-indicators"></div>
+</div>
+
+<div class="category-filter">
+
+<div class="category-buttons" id="category-buttons">
+<div class="category-button active" data-category="">All</div>
+</div>
+
+<div class="subcategory-buttons" id="subcategory-buttons" style="display: none;">
+</div>
+
+<div class="custom-dropdown" id="custom-dropdown">
+<div class="dropdown-selected" id="dropdown-selected">
+<span>All</span>
+<div class="dropdown-arrow"></div>
+</div>
+<div class="dropdown-options" id="dropdown-options">
+<div class="dropdown-option selected" data-category="">All</div>
+</div>
+</div>
+</div>
+<div aria-hidden="true" class="content-spacer" style="height:30px"></div>
+<div class="products-grid" id="product-list">
+<div class="grid-sizer"></div>
+
+</div>
+<div id="load-trigger"></div>
+<div class="loading-container" id="loading">
+<div class="loading-spinner"></div>
+<p>loading...</p>
+</div>
+<div class="faq-modal" id="faqModal">
+<div class="modal-close-area"></div>
+<div class="faqs-container faq-panel" id="page-faqs" style="display:none;"></div>
+</div>
+<div class="filter-controls">
+<img alt="" class="faq-jump" id="faqJump" src="https://img.3654u.top/c365/2025/12/20251215-140640-1-1.png"/>
+<button class="filter-sort-btn" id="filterSortBtn">
+<svg fill="none" height="20" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" width="20">
+<path d="M3 6h18M6 12h12M10 18h4"></path>
+</svg>
+
+
+
+      Filter and sort
+
+
+
+      <span id="filterCountBadge" style="width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 50%; background: #fff; color: #111; font-size: 12px; font-weight: 400; display: none;">0</span>
+</button>
+</div>
+<div class="filter-sort-modal" id="filterSortModal">
+<div class="modal-close-area"></div>
+<div class="filter-sort-panel">
+<div class="filter-group">
+<h3 style="margin:0 0 18px 0;">Category</h3>
+<div class="filter-list" id="fsCategoryList"></div>
+</div>
+<div class="filter-group" id="fsTagsGroup">
+<h3 style="margin:0 0 18px 0;">Tags</h3>
+<div class="filter-list" id="fsTagList"></div>
+</div>
+<div class="filter-group">
+<h3 style="margin:0 0 18px 0;">Sort</h3>
+<div class="filter-list">
+<label class="filter-item"><span>Favorites: ↓</span><input name="fsSort" type="radio" value="favorites_desc"/></label>
+<label class="filter-item"><span>Favorites: ↑</span><input name="fsSort" type="radio" value="favorites_asc"/></label>
+<label class="filter-item"><span>Comments: ↓</span><input name="fsSort" type="radio" value="comments_desc"/></label>
+<label class="filter-item"><span>Comments: ↑</span><input name="fsSort" type="radio" value="comments_asc"/></label>
+</div>
+</div>
+<button class="reset-btn" id="fsResetBtn">Reset</button>
+<button class="apply-btn" id="fsApplyBtn">Apply</button>
+</div>
+</div>
+
+</main>

@@ -1,0 +1,153 @@
+<main class="content-group has-global-padding is-layout-constrained" id="main-content" style="margin-top:var(--spacing--60)">
+<div class="content-group alignfull has-global-padding is-layout-constrained" style="padding-top:var(--spacing--60);padding-bottom:var(--spacing--60)">
+<h1 class="content-post-title">Customer says</h1>
+<div class="entry-content alignfull content-post-content has-global-padding is-layout-constrained"> <div class="custom365d-reviews-page" data-theme="1">
+<div class="stats-section">
+<div class="rating-overview">
+<div class="overall-rating">
+<div class="stars">
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">☆</span>
+</div>
+<div class="rating-number">4.98 out of 5</div>
+<div class="rating-subtitle">Based on 882 reviews</div>
+</div>
+<div class="rating-breakdown">
+<div class="rating-bar">
+<div class="rating-stars">
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+</div>
+<div class="rating-progress">
+<div class="rating-fill" style="width: 98.185941043084%"></div>
+</div>
+<span class="rating-count">866</span>
+</div>
+<div class="rating-bar">
+<div class="rating-stars">
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">☆</span>
+</div>
+<div class="rating-progress">
+<div class="rating-fill" style="width: 1.7006802721088%"></div>
+</div>
+<span class="rating-count">15</span>
+</div>
+<div class="rating-bar">
+<div class="rating-stars">
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">☆</span>
+<span class="star">☆</span>
+</div>
+<div class="rating-progress">
+<div class="rating-fill" style="width: 0%"></div>
+</div>
+<span class="rating-count">0</span>
+</div>
+<div class="rating-bar">
+<div class="rating-stars">
+<span class="star">★</span>
+<span class="star">★</span>
+<span class="star">☆</span>
+<span class="star">☆</span>
+<span class="star">☆</span>
+</div>
+<div class="rating-progress">
+<div class="rating-fill" style="width: 0.11337868480726%"></div>
+</div>
+<span class="rating-count">1</span>
+</div>
+<div class="rating-bar">
+<div class="rating-stars">
+<span class="star">★</span>
+<span class="star">☆</span>
+<span class="star">☆</span>
+<span class="star">☆</span>
+<span class="star">☆</span>
+</div>
+<div class="rating-progress">
+<div class="rating-fill" style="width: 0%"></div>
+</div>
+<span class="rating-count">0</span>
+</div>
+</div>
+<div class="write-review-section">
+<button class="write-review-btn">Write a Review</button>
+</div>
+</div>
+</div>
+
+<div class="custom365d-review-form-container" style="display: none;">
+<h3>Write a review</h3>
+<form class="custom365d-review-form" id="custom365d-review-form">
+<div class="review-form-message" style="display: none;"></div>
+<div class="form-group">
+<label class="required" for="review_rating">Rating</label>
+<div class="star-rating" id="star-rating">
+<span class="star" data-rating="1">★</span>
+<span class="star" data-rating="2">★</span>
+<span class="star" data-rating="3">★</span>
+<span class="star" data-rating="4">★</span>
+<span class="star" data-rating="5">★</span>
+</div>
+<input id="review_rating" name="rating" required="" type="hidden" value=""/>
+</div>
+<div class="form-group">
+<label class="required" for="review_body">Review content</label>
+<textarea id="review_body" name="body" placeholder="Start writing here..." required="" rows="6"></textarea>
+</div>
+<div class="form-group">
+<label for="review_media">Picture/Video (optional)</label>
+<div class="media-upload" onclick="document.getElementById('review_media').click()">
+<div class="upload-icon">📁</div>
+<div class="upload-text">Click to upload images or videos</div>
+<div class="upload-hint">You can upload multiple files</div>
+<input accept="image/*,video/*" id="review_media" multiple="" name="media[]" style="display: none;" type="file"/>
+</div>
+<div class="media-preview" id="media-preview" style="display: none;">
+<div class="preview-header">
+<span class="preview-title">Selected Files:</span>
+<button class="clear-files-btn" onclick="clearAllFiles()" type="button">Clear All</button>
+</div>
+<div class="preview-items" id="preview-items"></div>
+</div>
+</div>
+<div class="form-group">
+<label for="reviewer_name">Display name (displayed publicly like John Smith)</label>
+<input id="reviewer_name" name="reviewer_name" placeholder="Display name" type="text"/>
+</div>
+<div class="form-group">
+<label class="required" for="reviewer_email">Email address</label>
+<input id="reviewer_email" name="reviewer_email" placeholder="Your email address" required="" type="email"/>
+</div>
+<div class="data-usage">
+<p>How we use your data: We'll only contact you about the review you left, and only if necessary. By submitting your review, you agree to Judge.me's <a href="#" target="_blank">terms</a>, <a href="#" target="_blank">privacy</a> and <a href="#" target="_blank">content policies</a>.</p>
+</div>
+<div class="form-actions">
+<button class="btn-cancel" type="button">Cancel review</button>
+<button class="btn-submit" type="submit">Submit Review</button>
+</div>
+</form>
+</div>
+
+<div class="reviews-section">
+<div class="reviews-list">__D4U_REVIEW_LIST__</div>
+<div class="pagination">__D4U_REVIEW_PAGINATION__</div>
+<div class="pagination-info">__D4U_REVIEW_INFO__</div>
+</div>
+</div>
+
+</div>
+</div>
+</main>

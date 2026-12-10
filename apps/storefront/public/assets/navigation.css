@@ -1,0 +1,441 @@
+:root {
+        --nav-text: #111;
+        --nav-bg: #fff;
+        --dropdown-bg: #fff;
+        --overlay: rgba(0, 0, 0, .5);
+        margin-top: 0 !important;
+    }
+    header.site-chrome {
+        position: sticky;
+        top: 0;
+        z-index: 99999;
+        background: #fff;
+    }
+
+.navRoot {
+        position: relative;
+        width: 100%
+    }
+    .navBar {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 24px;
+        padding: 16px 0;
+        list-style: none;
+        margin: 0;
+        flex-wrap: wrap
+    }
+    .navItem {
+        position: relative;
+        /* padding-bottom: 12px */
+    }
+    .navLink {
+        font-size: 18px;
+        font-weight: 400;
+        color: var(--nav-text);
+        text-decoration: none;
+        padding: 8px 14px;
+        border-radius: 9999px;
+        display: inline-block;
+        transition: background-color .2s ease, color .2s ease
+    }
+    .navItem:hover .navLink {
+        background-color: #00000010
+    }
+    .submenu {
+        position: absolute;
+        top: calc(100% + 8px);
+        left: 50%;
+        transform: translateX(-50%) translateY(6px);
+        background: var(--dropdown-bg);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+        border-radius: 22px;
+        padding: 12px 16px;
+        min-width: 220px;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity .2s ease, transform .2s ease, visibility .2s ease;
+        z-index: 1000
+    }
+    .navItem:hover .submenu,
+    .navItem:focus-within .submenu,
+    .submenu:hover,
+    .navItem.open .submenu {
+        opacity: 1;
+        visibility: visible;
+        transform: translateX(-50%) translateY(0);
+    }
+    .submenu a {
+        display: block;
+        color: #333;
+        text-decoration: none;
+        padding: 8px 0;
+        font-size: 18px;
+        font-weight: 400;
+    }
+    .drawerList a.cat2Link {
+        color: #4d4d4d;
+    }
+    .submenuItem {
+        position: relative;
+    }
+    .submenuLv2 {
+        position: absolute;
+        top: 0;
+        left: calc(100% + 14px);
+        background: var(--dropdown-bg);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+        border-radius: 22px;
+        padding: 12px 16px;
+        min-width: 220px;
+        opacity: 0;
+        visibility: hidden;
+        transform: translateX(6px);
+        transition: opacity .2s ease, transform .2s ease, visibility .2s ease;
+        z-index: 1001;
+    }
+    .submenuItem:hover .submenuLv2 {
+        opacity: 1;
+        visibility: visible;
+        transform: translateX(0);
+    }
+    .submenu a:hover {
+        color: #000
+    }
+    .hamburger {
+        display: none;
+        position: relative;
+        width: 14px;
+        height: 7px;
+        background: none;
+        border: 0;
+        padding: 0;
+        cursor: pointer
+    }
+    .hamburger span {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 2px;
+        background: #000;
+        transition: transform .3s ease, opacity .3s ease
+    }
+    .hamburger span:nth-child(1) {
+        top: 0
+    }
+    .hamburger span:nth-child(2) {
+        top: 10px
+    }
+    .hamburger span:nth-child(3) {
+        bottom: 0
+    }
+    .catOverlay {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        background: linear-gradient(to left, rgba(0, 0, 0, .6) 0%, rgba(0, 0, 0, .45) 40%, rgba(0, 0, 0, .15) 70%, rgba(0, 0, 0, 0) 100%);
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity .3s ease, visibility .3s ease;
+        z-index: 999;
+        pointer-events: none
+    }
+    .catMobileDrawer {
+        position: fixed;
+        top: 0;
+        left: 0;
+        height: 100vh;
+        height: 100dvh;
+        box-sizing: border-box;
+        overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior-y: contain;
+        -webkit-overflow-scrolling: touch;
+        width: 50vw;
+        max-width: 360px;
+        background: #fff;
+        transform: translateX(-100%);
+        transition: transform .3s ease;
+        z-index: 1000;
+        box-shadow: 8px 0 24px rgba(0, 0, 0, .12);
+        display: flex;
+        flex-direction: column;
+        padding: 20px 0 max(120px, calc(env(safe-area-inset-bottom, 0px) + 24px));
+    }
+    .catMobileDrawer > * { flex-shrink: 0; }
+    .drawerTitle {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 0 0 12px
+    }
+    .drawerList {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px
+    }
+    .drawerList a {
+        display: block;
+        padding: 10px 25px;
+        color: #111;
+        font-size: 14px;
+        font-weight: 400;
+        text-decoration: none;
+        border-radius: 8px
+    }
+    .drawerList a:hover {
+        background: #f5f5f5
+    }
+    body.cat-drawer-open .catOverlay {
+        opacity: 1;
+        visibility: visible
+    }
+    body.cat-drawer-open .catMobileDrawer {
+        transform: translateX(0)
+    }
+    body.cat-drawer-open {
+        overflow: hidden
+    }
+    body.cat-drawer-open .catOverlay {
+        pointer-events: auto
+    }
+    @media (max-width: 768px) {
+        .navBar {
+            display: none
+        }
+        .hamburger {
+            display: inline-block
+        }
+        .rowNav {
+            justify-content: space-between;
+            /* padding: 12px 16px 12px 0px; */
+        }
+        .catOverlay {
+            left: 50vw;
+            width: 50vw !important;
+        }
+    }
+    .rowNav {
+        display: flex;
+        align-items: center;
+        gap: 16px
+    }
+    .brandSpacer {
+        flex: 1
+    }
+    .mobileContactBar{display:none;gap:8px;align-items:center;padding:10px 25px;}
+    .mobileContactBar .contact-option{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid #ddd;background:#fafafa;color:#111;text-decoration:none}
+    .mobileContactBar .contact-option:hover{background:#f0f0f0}
+    .mobileContactBar .contact-option svg{width:24px;height:24px}
+    @media (max-width: 768px) {
+        .drawerLogo{
+            padding-left: 25px;
+            padding-bottom: 10px;
+            width: 40px;
+            height: 40px;
+        }
+        .mobileContactBar{display:flex;padding: 10px;}
+        .mobileContactBar .contact-option{
+            background: none!important;
+            border:none!important;
+            box-shadow: none!important;
+        }
+        .mobileContactBar .contact-option svg{
+            width: 18px;
+            height: 18px;
+        }
+    }
+    @media (min-width: 768px) {
+        .logo-div{width:197px;}
+    }
+#header-ad {
+        text-align: center;
+        font-size: 16px;
+        font-weight: bold;
+        background: #111;
+        color: #fff;
+        font-family: 'DM sans', sans-serif;
+    }
+    @media (max-width: 768px) {
+        #header-ad {
+            font-size: 14px;
+            padding: 0px 10px;
+        }
+        .icon-group {
+            padding-right: 10px;
+        }
+        .navDiv {
+            margin: 0 20px!important;
+            padding:10px 0!important;
+        }
+    }
+    .header-inner {
+        padding: 0;
+    }
+    .navDiv {
+        margin: 0 20px;
+    }
+
+.site-layout header {
+        margin-block-start: 0 !important;
+    }
+#header-ad .header-ad-rotator {
+        position: relative;
+        display: inline-block;
+        overflow: hidden;
+        vertical-align: middle;
+        width: 100%;
+        height: 50px;
+    }
+    #header-ad .header-ad-item {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        opacity: 0;
+        white-space: nowrap;
+        line-height: 50px;
+        height: 50px;
+        font-family: 'DM sans', sans-serif;
+        font-weight: lighter;
+    }
+    #header-ad .header-ad-item.active {
+        z-index: 1;
+        opacity: 1;
+        transform: translateY(0)
+    }
+    #header-ad .header-ad-item {
+        color: #fff;
+        text-decoration: none
+    }
+    @keyframes headerAdEnterUp {
+        0% {
+            transform: translateY(100%)
+        }
+        60% {
+            transform: translateY(-8%)
+        }
+        80% {
+            transform: translateY(4%)
+        }
+        100% {
+            transform: translateY(0)
+        }
+    }
+    @keyframes headerAdLeaveDown {
+        0% {
+            transform: translateY(0)
+        }
+        20% {
+            transform: translateY(-4%)
+        }
+        100% {
+            transform: translateY(100%)
+        }
+    }
+    #header-ad .enter-up {
+        animation: headerAdEnterUp .3s ease-in both;
+        opacity: 1
+    }
+    #header-ad .leave-down {
+        animation: headerAdLeaveDown .3s ease-in both;
+        opacity: 1
+    }
+header.site-chrome .navDiv>div.icons-group{
+      justify-content: flex-end!important;
+  }
+  .icons-group .content-outermost-icon-block {
+    flex: none;
+    line-height: 0;
+  }
+  .icons-group .icon-container,
+  .icons-group .icon-container svg {
+    display: block;
+  }
+  .icons-group .icon-container svg {
+    width: 100%;
+    height: auto;
+  }
+  .floatConat {
+    display: none;
+    padding-right: 14px;
+    cursor: pointer;
+  }
+  .userIcon{
+    margin-left: 5px!important;
+  }
+  /* 防止移动端元素调整时的闪烁 */
+  .head-logo {
+    width: 80px;
+    height: 80px;
+  }
+  .navDiv figure.content-image {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  @media (max-width: 768px) {
+    .head-logo {
+      width: 50px;
+      height: 50px;
+    }
+    .navDiv {
+      opacity: 0;
+      transition: opacity 0.1s ease-in-out;
+    }
+    .navDiv.mobile-adjusted {
+      opacity: 1;
+    }
+    .navDiv nav {
+      width: 33%;
+      justify-content: flex-start !important;
+    }
+    .navDiv>div.is-nowrap {
+      justify-content: center !important;
+    }
+    .navDiv>div {
+      width: 33%;
+    }
+  }
+  @media (min-width: 768px) {
+    .floatConat {
+      display: unset;
+    }
+  }
+  .contact-popup {
+    position: fixed;
+    z-index: 100001;
+    background: #fff;
+    color: #111;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    box-shadow: 0 10px 20px rgba(0, 0, 0, .15);
+    padding: 10px;
+    display: flex;
+    gap: 8px;
+    align-items: center
+  }
+  .contact-option {
+    width: 40px;
+    height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    border: 1px solid #ddd;
+    background: #fafafa;
+    color: #111;
+    text-decoration: none
+  }
+  .contact-option:hover {
+    background: #333
+  }
+  .contact-option svg {
+    width: 24px;
+    height: 24px
+  }

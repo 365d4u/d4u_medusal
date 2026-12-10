@@ -1,0 +1,1493 @@
+.containerHead {
+		margin: 0 auto;
+		max-width: var(--wide-width);
+	}
+	footer.site-chrome {
+		margin-top: 0 !important;
+	}
+	/* 适配标题不对齐 */
+	@media (max-width:1430px) {
+		.containerHead {
+			padding: 0 var(--page-gutter);
+		}
+	}
+	/* 手机端适配 */
+	@media (max-width: 767px) {
+		.containerHead {
+			padding: 0;
+		}
+		.containerHead .content-heading {
+			margin: 0 var(--page-gutter);
+		}
+	}
+	:where(.site-layout *:focus) {
+		outline: none !important;
+	}
+	/* 轮播组件样式 */
+	.carousel-container {
+		position: relative;
+		width: 100%;
+		overflow: hidden;
+	}
+	.carousel-wrapper {
+		position: relative;
+		width: 100%;
+		height: 0;
+		/* PC端默认比例 1200:533 */
+		padding-bottom: 44.42%;
+		/* 533/1200 * 100% */
+		display: flex;
+		transition: transform 0.6s ease-in-out;
+		overflow: hidden;
+	}
+	.carousel-slide {
+		position: absolute;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		opacity: 0;
+		transition: opacity 0.6s ease-in-out;
+	}
+	.carousel-slide.active {
+		opacity: 1;
+		z-index: 2;
+	}
+	.carousel-slide.zoom-animation {
+		animation: slideIn 0.6s ease-in-out;
+	}
+	@keyframes slideIn {
+		0% {
+			opacity: 0.8;
+			transform: scale(0.95);
+		}
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+	}
+	@keyframes zoomInOut {
+		0% {
+			transform: scale(1.1);
+		}
+		100% {
+			transform: scale(1);
+		}
+	}
+    .carousel-slide picture,
+    .carousel-slide img,
+    .carousel-slide video {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+        transition: transform 0.3s ease;
+    }
+	/* 导航按钮 */
+	.carousel-btn {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+		background: rgba(255, 255, 255, 0.9);
+		border: none;
+		border-radius: 50%;
+		width: 48px;
+		height: 48px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		transition: all 0.3s ease;
+		z-index: 10;
+		color: #333;
+	}
+	.carousel-btn:hover {
+		background: rgba(255, 255, 255, 1);
+		transform: translateY(-50%) scale(1.1);
+	}
+	.carousel-prev {
+		left: 20px;
+	}
+	.carousel-next {
+		right: 20px;
+	}
+	/* 指示器 */
+	.carousel-indicators {
+		position: absolute;
+		bottom: 20px;
+		left: 50%;
+		transform: translateX(-50%);
+		display: flex;
+		gap: 8px;
+		z-index: 10;
+	}
+	.indicator {
+		width: 24px;
+		height: 6px;
+		border: none;
+		background: rgba(255, 255, 255, 0.5);
+		cursor: pointer;
+		transition: all 0.3s ease;
+	}
+	.indicator.active {
+		background: rgba(255, 255, 255, 1);
+		transform: scale(1.2);
+	}
+	/* Category 区域样式 */
+	.category {
+		width: 100%;
+		margin: 40px 0;
+	}
+	.category-item {
+		width: calc(100vw - 40px);
+		max-width: 1200px;
+		margin: 20px auto;
+	}
+	.live-ad .category-item { position: relative; }
+	.live-ad .category-item .live-ad-badge { position: absolute; top: 8px; left: 24px; z-index: 3; width: 48px; height: auto; pointer-events: none; object-fit: contain;background: none; }
+	.live-sale-entry {
+		display: none;
+		max-width: 1200px;
+		margin: 34px auto 28px;
+		padding: 0 20px;
+	}
+	.live-sale-panel {
+		padding: 42px 26px;
+		border: 0;
+		border-radius: 16px;
+		background: #f1f1f1;
+		color: #111;
+	}
+	.live-sale-top {
+		display: block;
+		color: #111;
+		text-decoration: none;
+		transition: none;
+	}
+	.live-sale-banner-picture,
+	.live-sale-banner-image {
+		width: 100%;
+		height: auto;
+		display: block;
+		border-radius: 12px;
+	}
+	.live-sale-copy {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		min-width: 0;
+	}
+	.live-sale-icon {
+		flex: 0 0 auto;
+		width: 46px;
+		height: 46px;
+		border-radius: 50%;
+		background: #ffedf0;
+		color: #d71920;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.live-sale-text {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		min-width: 0;
+	}
+	.live-sale-label {
+		font-size: 22px;
+		font-weight: 700;
+		line-height: 1.15;
+	}
+	.live-sale-desc {
+		font-size: 14px;
+		line-height: 1.35;
+		color: #5f5f5f;
+	}
+	.live-sale-cta {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		flex: 0 0 auto;
+		font-size: 14px;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+	.home-live-sale-products {
+		display: none;
+		margin-top: 24px;
+		position: relative;
+	}
+	.home-live-sale-head {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 16px;
+		margin-bottom: 18px;
+	}
+	.home-live-sale-title {
+		font-size: 20px;
+		font-weight: 700;
+		line-height: 1.2;
+		color: #111;
+		margin-right: auto;
+	}
+	.home-live-sale-arrows {
+		display: flex;
+		gap: 10px;
+		grid-column: 2;
+		justify-self: end;
+	}
+	.view-more-btn.home-live-sale-more {
+		display: inline-flex;
+		white-space: nowrap;
+		grid-column: 2;
+		justify-self: end;
+	}
+	.home-live-sale-arrow {
+		width: 40px;
+		height: 40px;
+		border: 1px solid #e0e0e0;
+		border-radius: 50%;
+		background: #fff;
+		color: #333;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		transition: opacity 0.2s ease, border-color 0.2s ease;
+	}
+	.home-live-sale-arrow:hover {
+		border-color: #111;
+	}
+	.home-live-sale-scroll {
+		overflow-x: auto;
+		overflow-y: hidden;
+		scroll-behavior: smooth;
+		scrollbar-width: none;
+		-ms-overflow-style: none;
+		-webkit-overflow-scrolling: touch;
+	}
+	.home-live-sale-scroll::-webkit-scrollbar {
+		display: none;
+	}
+	.home-live-sale-grid {
+		display: flex;
+		gap: 16px;
+		min-width: fit-content;
+	}
+	.home-live-sale-card {
+		border-radius: 12px;
+		border: 1px solid #eeeeee;
+		background: #f2f2f2;
+		display: block;
+		padding: 12px;
+		flex: 0 0 calc(25% - 12px);
+		width: calc(25% - 12px);
+		min-width: 260px;
+		text-decoration: none;
+		color: inherit;
+	}
+	.home-live-sale-card-media {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: #f7f7f7;
+		border-radius: 8px;
+		overflow: hidden;
+		width: 100%;
+		aspect-ratio: 1 / 1;
+		margin-bottom: 10px;
+	}
+	.home-live-sale-card-media img,
+	.home-live-sale-card-media video {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+	.home-live-sale-card-body {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		min-width: 0;
+	}
+	.home-live-sale-card-title {
+		font-size: 14px;
+		font-weight: 600;
+		color: #111111;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		min-height: 39px;
+	}
+	.home-live-sale-card-prices {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.home-live-sale-price-wrapper {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+	}
+	.home-live-sale-price {
+		font-size: 16px;
+		font-weight: 700;
+		color: #e60012;
+		white-space: nowrap;
+	}
+	.home-live-sale-regular-price {
+		font-size: 12px;
+		color: #999999;
+		text-decoration: line-through;
+		white-space: nowrap;
+	}
+	.home-live-sale-sold {
+		font-size: 12px;
+		color: #999999;
+		white-space: nowrap;
+	}
+	.home-live-sale-stock-row {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 4px;
+	}
+	.home-live-sale-stock-bar {
+		width: 100%;
+		height: 6px;
+		border-radius: 999px;
+		background: #efefef;
+		overflow: hidden;
+	}
+	.home-live-sale-stock-bar-inner {
+		height: 100%;
+		background: #ff3366;
+	}
+	.home-live-sale-stock-label {
+		font-size: 12px;
+		color: #ff3366;
+	}
+	.home-live-sale-footer {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-top: 2px;
+	}
+	.home-live-sale-progress {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 12px;
+		color: #666666;
+		flex-wrap: wrap;
+	}
+	.home-live-sale-countdown-box {
+		width: 26px;
+		height: 26px;
+		border-radius: 6px;
+		background: #ff3366;
+		color: #ffffff;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 12px;
+		font-weight: 600;
+	}
+	.home-live-sale-countdown-colon {
+		font-size: 12px;
+		color: #ff3366;
+	}
+	.home-live-sale-buy {
+		padding: 4px 12px;
+		border-radius: 999px;
+		background: #ff3366;
+		color: #ffffff;
+		font-size: 13px;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+    .category-item img,
+    .category-item video {
+        border-radius: 12px;
+        /* 手机端默认 */
+        cursor: pointer;
+        width: 100%;
+        height: auto;
+        display: block;
+        background-color: #000;
+    }
+	/* PC端响应式设计 */
+	@media (min-width: 768px) {
+		.category-item img {
+			border-radius: 16px;
+		}
+		.live-ad .category-item .live-ad-badge { width: 64px; }
+		div.customer-header{
+			margin-top: 40px!important;
+		}
+	}
+	/* 手机端响应式设计 */
+	@media (max-width: 768px) {
+		.category-item {
+			width: calc(100vw);
+			margin-left: 0;
+			margin-right: 0;
+		}
+		.category-item img,
+		.category-item video {
+			border-radius: 0;
+		}
+		.live-ad .category-item .live-ad-badge { width: 48px;left:15px; }
+		.live-sale-entry {
+			margin: 24px auto 18px;
+			padding: 0 16px;
+		}
+		.live-sale-panel {
+			padding: 16px;
+			border-radius: 12px;
+		}
+		.live-sale-top {
+			display: block;
+		}
+		.live-sale-banner-picture,
+		.live-sale-banner-image {
+			border-radius: 8px;
+		}
+		.live-sale-copy {
+			gap: 12px;
+		}
+		.live-sale-icon {
+			width: 40px;
+			height: 40px;
+		}
+		.live-sale-label {
+			font-size: 18px;
+		}
+		.live-sale-desc {
+			font-size: 13px;
+		}
+		.home-live-sale-head {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			margin-bottom: 12px;
+		}
+		.home-live-sale-title {
+			font-size: 18px;
+		}
+		.home-live-sale-arrows {
+			display: none;
+		}
+		.view-more-btn.home-live-sale-more {
+			display: inline-flex;
+			padding: 10px 22px;
+			font-size: 14px;
+			line-height: 1;
+			white-space: nowrap;
+		}
+		.home-live-sale-scroll {
+			scroll-snap-type: x mandatory;
+		}
+		.home-live-sale-grid {
+			gap: 15px;
+		}
+		.home-live-sale-card {
+			flex: 0 0 58vw;
+			width: 58vw;
+			min-width: 190px;
+			max-width: 230px;
+			padding: 10px;
+			scroll-snap-align: start;
+		}
+		.home-live-sale-card-media {
+			height: 58vw;
+			max-height: 230px;
+			margin-bottom: 8px;
+		}
+		.home-live-sale-card-title {
+			font-size: 13px;
+			min-height: 36px;
+		}
+		.home-live-sale-card-body {
+			gap: 5px;
+		}
+		.home-live-sale-price {
+			font-size: 14px;
+		}
+		.home-live-sale-regular-price,
+		.home-live-sale-sold,
+		.home-live-sale-stock-label,
+		.home-live-sale-progress {
+			font-size: 11px;
+		}
+		.home-live-sale-countdown-box {
+			width: 22px;
+			height: 22px;
+			font-size: 11px;
+		}
+		.home-live-sale-buy {
+			padding: 4px 10px;
+			font-size: 12px;
+		}
+	}
+	/* Video 区域样式 */
+	.video {
+		max-width: 1200px;
+		width: 100%;
+		margin: 40px auto;
+		position: relative;
+	}
+	.video-list {
+		display: flex;
+		gap: 16px;
+		overflow-x: auto;
+		scroll-snap-type: x mandatory;
+		-webkit-overflow-scrolling: touch;
+		padding-bottom: 4px;
+		scrollbar-width: none; /* Firefox 隐藏滚动条 */
+		-ms-overflow-style: none; /* IE/Edge 旧版隐藏滚动条 */
+	}
+	/* WebKit 隐藏滚动条 */
+	.video-list::-webkit-scrollbar {
+		display: none;
+		height: 0;
+	}
+	.video-item {
+		cursor: pointer;
+		flex: 0 0 85%;
+		scroll-snap-align: center;
+		position: relative;
+	}
+	.video-item video {
+		width: 100%;
+		aspect-ratio: 1 / 1;
+		object-fit: cover;
+		border-radius: 16px;
+		display: block;
+		background-color: #000;
+	}
+	/* 手机端：视频占满屏幕宽度、去除圆角、对齐起始 */
+	@media (max-width: 767px) {
+		.video {
+			width: 100vw;
+			max-width: 100vw;
+			margin: 0;
+		}
+		.video-list {
+			gap: 0;
+		}
+		.video-item {
+			flex: 0 0 100%;
+			scroll-snap-align: start;
+		}
+		.video-item video {
+			border-radius: 0;
+		}
+	}
+	/* 手机端底部长条指示器（视频区域外部，PC隐藏） */
+	.video-indicators {
+		display: none;
+		gap: 6px;
+		justify-content: center;
+		margin: 8px auto 0;
+	}
+	.video-indicators .indicator-bar {
+		width: 16px;
+		height: 4px;
+		background: #9e9e9e; /* 灰色 */
+		transition: background-color 0.2s ease;
+	}
+	.video-indicators .indicator-bar.active {
+		background: #000; /* 黑色 */
+	}
+	@media (max-width: 767px) {
+		.video-indicators { display: flex; }
+	}
+	/* PC端平铺 */
+	@media (min-width: 768px) {
+		.video-list {
+			display: grid;
+			grid-template-columns: repeat(3, 1fr);
+			gap: 16px;
+			overflow: visible;
+		}
+		.video-item {
+			flex: 0 0 auto;
+		}
+	}
+	/* 每个视频的播放状态按钮 */
+	.video-status-btn {
+		position: absolute;
+		bottom: 12px;
+		right: 12px;
+		width: 40px;
+		height: 40px;
+		background: rgba(0, 0, 0, 0.7);
+		border: none;
+		border-radius: 50%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		transition: all 0.3s ease;
+		z-index: 10;
+		color: white;
+	}
+	.video-status-btn:hover {
+		background: rgba(0, 0, 0, 0.9);
+		transform: scale(1.08);
+	}
+	.video-status-btn svg {
+		transition: all 0.3s ease;
+	}
+	/* 视频滑动箭头样式（默认PC隐藏，手机显示） */
+	.video-slider-arrow {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 40px;
+		height: 40px;
+		background: rgba(0, 0, 0, 0.5);
+		border: none;
+		border-radius: 50%;
+		display: none;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		transition: all 0.3s ease;
+		z-index: 11;
+		color: white;
+	}
+	.video-arrow-left { left: 10px; }
+	.video-arrow-right { right: 10px; }
+	.video-slider-arrow:hover {
+		background: rgba(0, 0, 0, 0.7);
+		transform: translateY(-50%) scale(1.06);
+	}
+	@media (max-width: 767px) {
+		.video-slider-arrow { display: flex; }
+	}
+	/* 手机端适配 - 1:1比例 */
+	@media (max-width: 767px) {
+		.carousel-wrapper {
+			padding-bottom: 100%;
+			/* 1:1比例 */
+		}
+		.carousel-btn {
+			width: 40px;
+			height: 40px;
+		}
+		.carousel-prev {
+			left: 10px;
+		}
+		.carousel-next {
+			right: 10px;
+		}
+		.carousel-indicators {
+			bottom: 15px;
+		}
+		.indicator {
+			width: 10px;
+			height: 4px;
+		}
+	}
+	/* 平板端适配 */
+	@media (min-width: 768px) and (max-width: 1024px) {
+		/* 平板端也不需要边距 */
+	}
+	/* 品牌滚动模块样式 */
+	.scroll-brand {
+		width: 100%;
+		max-width: 2800px;
+		overflow: hidden;
+		background-color: #f8f9fa;
+		padding: 24px 0;
+		/* PC端默认padding */
+		margin: 24px auto;
+	}
+	.scroll-container {
+		width: 100%;
+		overflow: hidden;
+	}
+.scroll-content {
+    display: flex;
+    align-items: center;
+    animation: scroll-left 15s linear infinite;
+    /* 加快滚动速度，从30s改为15s */
+    width: max-content; /* 以内容自然宽度计算，避免按容器 200% 导致接缝空白 */
+    gap: 60px; /* 使用容器间距替代子项 margin，保证接缝处一致 */
+}
+.brand-item {
+    flex-shrink: 0;
+    margin: 0; /* 闭合接缝，统一用父容器 gap 控制间距 */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+	.brand-item img {
+		height: 80px;
+		/* PC端高度 */
+		width: auto;
+		object-fit: contain;
+		opacity: 1;
+		transition: all 0.3s ease;
+	}
+	.brand-item:hover img {
+		opacity: 1;
+		transform: scale(1.05);
+	}
+	@keyframes scroll-left {
+		0% {
+			transform: translateX(0);
+		}
+		100% {
+			transform: translateX(-50%);
+		}
+	}
+	/* 手机端适配 */
+    @media (max-width: 767px) {
+        .brand-item img {
+            height: 60px;
+            /* 手机端高度 */
+        }
+        .scroll-content { gap: 40px; }
+		.scroll-brand {
+			padding: 18px 0;
+			/* 手机端padding */
+			margin-top: 18px;
+		}
+	}
+	/* 我们的服务模块样式 */
+	.our-service {
+		width: 100%;
+		padding: 60px 0;
+		background-color: #f8f9fa;
+	}
+	.service-container {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 0 20px;
+		display: flex;
+		justify-content: space-between;
+		align-items: stretch;
+		gap: 40px;
+	}
+	.service-item {
+		flex: 1;
+		text-align: center;
+		padding: 30px 20px;
+		background: white;
+		border-radius: 12px;
+		box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+		transition: transform 0.3s ease, box-shadow 0.3s ease;
+	}
+	/* .service-item:hover {
+		transform: translateY(-5px);
+		box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+	} */
+	.service-icon {
+		margin-bottom: 20px;
+		color: #2c3e50;
+	}
+	.service-icon svg {
+		width: 48px;
+		height: 48px;
+	}
+	.service-title {
+		font-size: 20px;
+		font-weight: 600;
+		color: #2c3e50;
+		margin-bottom: 15px;
+		line-height: 1.3;
+	}
+	.service-description {
+		font-size: 14px;
+		color: #666;
+		line-height: 1.6;
+		margin: 0;
+	}
+	/* 手机端适配 */
+	@media (max-width: 767px) {
+		.our-service {
+			padding: 15px 0;
+			/* 进一步减少上下padding */
+		}
+		.service-container {
+			flex-direction: column;
+			gap: 8px;
+			/* 大幅减少间距 */
+			padding: 0 15px;
+		}
+		.service-item {
+			width: calc(100vw - 50px);
+			padding: 12px 10px;
+			/* 大幅减少内边距 */
+		}
+		.service-icon {
+			margin-bottom: 6px;
+			/* 大幅减少图标下边距 */
+		}
+		.service-icon svg {
+			width: 24px;
+			/* 进一步缩小图标尺寸 */
+			height: 24px;
+		}
+		.service-title {
+			font-size: 14px;
+			/* 进一步缩小标题字体 */
+			margin-bottom: 4px;
+			/* 大幅减少标题下边距 */
+		}
+		.service-description {
+			font-size: 11px;
+			/* 进一步缩小描述字体 */
+			line-height: 1.3;
+			/* 进一步调整行高 */
+		}
+	}
+	/* 平板端适配 */
+	@media (min-width: 768px) and (max-width: 1024px) {
+		.service-container {
+			gap: 30px;
+			padding: 0 30px;
+		}
+		.service-item {
+			padding: 25px 15px;
+		}
+	}
+	/* Tags 标签选择器样式 */
+	.tags {
+		/* background-color: #f8f9fa; */
+		padding: 0px 0 0px 0;
+	}
+	.tag-selector {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 0 20px;
+	}
+	.tag-title {
+		font-size: 32px;
+		font-weight: 600;
+		color: #333;
+		margin-bottom: 40px;
+		text-align: left;
+	}
+	.tag-controls {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 50px;
+	}
+	.tag-buttons {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 15px;
+	}
+	.tag-btn {
+		background: white;
+		border: none;
+		color: #111;
+		padding: 12px 24px;
+		border-radius: 25px;
+		font-size: 14px;
+		font-weight: 500;
+		cursor: pointer;
+		transition: all 0.3s ease;
+		min-width: 120px;
+	}
+	.tag-btn:hover {
+		border-color: #333;
+		color: #333;
+		transform: translateY(-2px);
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+	}
+	.tag-btn.active {
+		background: #111;
+		border-color: #111;
+		color: white;
+	}
+	.scroll-arrows {
+		display: flex;
+		gap: 10px;
+	}
+	.scroll-arrow {
+		background: white;
+		border: 2px solid #e0e0e0;
+		color: #666;
+		width: 44px;
+		height: 44px;
+		border-radius: 50%;
+		cursor: pointer;
+		transition: all 0.3s ease;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.scroll-arrow:hover {
+		border-color: #333;
+		color: #333;
+		transform: translateY(-2px);
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+	}
+	.scroll-arrow:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+		transform: none;
+		box-shadow: none;
+	}
+	.tag-products {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 0 20px;
+	}
+	.products-scroll-container {
+		overflow-x: auto;
+		overflow-y: hidden;
+		scroll-behavior: smooth;
+		-webkit-overflow-scrolling: touch;
+		scrollbar-width: none;
+		-ms-overflow-style: none;
+	}
+	.products-scroll-container::-webkit-scrollbar {
+		display: none;
+	}
+	.products-grid {
+		display: flex;
+		gap: 30px;
+		margin-bottom: 0px;
+		min-width: fit-content;
+	}
+	.product-card {
+		background: white;
+		border-radius: 12px;
+		overflow: hidden;
+		/* box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08); */
+		transition: all 0.3s ease;
+		cursor: pointer;
+		flex: 0 0 280px;
+		width: 280px;
+		text-decoration: none;
+		color: inherit;
+		display: block;
+	}
+	/* .product-card:hover {
+		transform: translateY(-5px);
+		box-shadow: 0 8px 30px rgba(0, 0, 0, 0.15);
+	} */
+	.product-image {
+		width: 100%;
+		height: 250px;
+		object-fit: cover;
+		background: #f5f5f5;
+		transition: transform 0.3s ease;
+	}
+	.product-image:hover {
+		animation: zoomInOut 0.8s ease-in-out;
+	}
+	.product-info {
+		padding: 0 0px 20px 0px;
+	}
+	.product-title {
+		font-size: 16px;
+		font-weight: 600;
+		color: #333;
+		margin-bottom: 8px;
+		line-height: 1.4;
+	}
+	.product-price {
+		font-size: 18px;
+		font-weight: 700;
+		color: #333;
+	}
+	.loading {
+		width: 100%;
+		text-align: center;
+		padding: 60px 20px;
+		font-size: 16px;
+		color: #666;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 15px;
+	}
+	.loading::before {
+		content: '';
+		display: block;
+		width: 24px;
+		height: 24px;
+		border: 3px solid #f3f3f3;
+		border-top: 3px solid #111;
+		border-radius: 50%;
+		animation: spin 1s linear infinite;
+	}
+	@keyframes spin {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+	.pagination {
+		display: flex;
+		justify-content: center;
+		gap: 10px;
+		margin-top: 0px;
+	}
+	.page-btn {
+		background: white;
+		border: 1px solid #ddd;
+		color: #666;
+		padding: 8px 16px;
+		border-radius: 6px;
+		cursor: pointer;
+		transition: all 0.3s ease;
+	}
+	.page-btn:hover,
+	.page-btn.active {
+		background: #333;
+		border-color: #333;
+		color: white;
+	}
+	/* 手机端适配 */
+	@media (max-width: 767px) {
+		.tags {
+			padding: 20px 0 0px 0;
+		}
+		.tag-title {
+			font-size: 24px;
+			margin-bottom: 30px;
+		}
+		.tag-controls {
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 20px;
+			margin-bottom: 30px;
+		}
+		.tag-buttons {
+			width: calc(100vw - 40px);
+			gap: 10px;
+			overflow-x: auto;
+			flex-wrap: nowrap;
+			-webkit-overflow-scrolling: touch;
+			scrollbar-width: none;
+		}
+		.tag-btn {
+			white-space: nowrap;
+			flex: 0 0 auto;
+			padding: 10px 18px;
+			font-size: 13px;
+			min-width: 100px;
+		}
+		.tag-btn:hover {
+			transform: translateY(-0px);
+		}
+		/* 手机端隐藏箭头控制 */
+		.scroll-arrows {
+			display: none;
+		}
+		.products-scroll-container {
+			margin: 0;
+			padding: 0 20px;
+			scroll-snap-type: x mandatory;
+		}
+		.products-grid {
+			gap: 15px;
+			padding-left: 0;
+		}
+		.product-card {
+			flex: 0 0 70vw;
+			width: 70vw;
+			min-width: 250px;
+			max-width: 300px;
+			scroll-snap-align: start;
+			margin-left: 0;
+		}
+		.product-card:first-child {
+			margin-left: 0;
+		}
+		.product-image {
+			width: 100%;
+			height: 70vw;
+			max-height: 300px;
+			object-fit: cover;
+		}
+		.product-info {
+			padding: 0 0px 15px 0px;
+		}
+	}
+	/* 平板端适配 */
+	@media (min-width: 768px) and (max-width: 1024px) {
+		.product-card {
+			flex: 0 0 calc(33.33% - 20px);
+			width: calc(33.33% - 20px);
+		}
+	}
+	/* PC端适配 */
+	@media (min-width: 1025px) {
+		.products-scroll-container {
+			overflow-x: visible;
+		}
+		.products-grid {
+			justify-content: flex-start;
+		}
+		.product-card {
+			flex: 0 0 calc(25% - 22.5px);
+			width: calc(25% - 22.5px);
+			max-width: 280px;
+		}
+	}
+	/* 客户评价样式 */
+	.customer-says {
+		padding: 60px 0;
+		background: #f8f9fa;
+	}
+	.customer-header {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 0 0px;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 50px;
+	}
+	.customer-says .tag-title {
+		font-size: 32px;
+		font-weight: 600;
+		color: #333;
+		margin: 0;
+	}
+	.view-more-btn {
+		background: white;
+		border: 2px solid #333;
+		color: #333;
+		padding: 12px 24px;
+		border-radius: 25px;
+		text-decoration: none;
+		font-size: 14px;
+		font-weight: 500;
+		transition: all 0.3s ease;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.view-more-btn:hover {
+		background: #333;
+		color: white;
+		transform: translateY(-2px);
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+	}
+	.reviews-slider-container {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 0 20px;
+		overflow: hidden;
+		position: relative;
+	}
+	.slider-arrow {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+		background: rgba(255, 255, 255, 0.9);
+		border: 1px solid #ddd;
+		border-radius: 50%;
+		width: 48px;
+		height: 48px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		z-index: 10;
+		transition: all 0.3s ease;
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+	}
+	.slider-arrow:hover {
+		background: white;
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+		transform: translateY(-50%) scale(1.05);
+	}
+	.slider-arrow-left {
+		left: 10px;
+	}
+	.slider-arrow-right {
+		right: 10px;
+	}
+	.slider-arrow svg {
+		color: #333;
+	}
+	.says-list {
+		display: flex;
+		gap: 20px;
+		overflow-x: auto;
+		scroll-behavior: smooth;
+		padding-bottom: 10px;
+		scrollbar-width: none;
+		/* Firefox */
+		-ms-overflow-style: none;
+		/* IE and Edge */
+	}
+	.says-list::-webkit-scrollbar {
+		display: none;
+		/* Chrome, Safari and Opera */
+	}
+	.review-card {
+		background: white;
+		border-radius: 12px;
+		padding: 25px;
+		box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+		transition: transform 0.3s ease, box-shadow 0.3s ease;
+		position: relative;
+		flex: 0 0 auto;
+		width: 280px;
+		display: flex;
+		flex-direction: column;
+	}
+	/* PC端显示4个卡片 */
+	@media (min-width: 1200px) {
+		.review-card {
+			width: calc((100vw - 120px) / 4 - 15px);
+			max-width: 280px;
+		}
+	}
+	/* 平板端显示2.5个卡片 */
+	@media (min-width: 768px) and (max-width: 1199px) {
+		.review-card {
+			width: calc((100vw - 80px) / 2.5 - 16px);
+		}
+	}
+	/* 手机端显示1.5个卡片 */
+	@media (max-width: 767px) {
+		.review-card {
+			width: calc((100vw - 60px) / 1.5 - 13px);
+		}
+	}
+	.review-card:hover {
+		transform: translateY(-5px);
+		box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+	}
+	.review-media {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+		margin-bottom: 15px;
+		order: 1;
+	}
+	.review-media img,
+	.review-media video {
+		width: 100%;
+		height: 160px;
+		border-radius: 8px;
+		object-fit: cover;
+		cursor: pointer;
+		transition: transform 0.2s ease;
+	}
+	.review-media img:hover,
+	.review-media video:hover {
+		transform: scale(1.02);
+	}
+	.review-title {
+		font-size: 16px;
+		font-weight: 600;
+		color: #333;
+		margin-bottom: 12px;
+		line-height: 1.4;
+		order: 2;
+	}
+	.review-content {
+		font-size: 14px;
+		line-height: 1.6;
+		color: #666;
+		margin-bottom: 15px;
+		flex-grow: 1;
+		order: 3;
+		display: -webkit-box;
+		-webkit-line-clamp: 4;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+	}
+	.review-customer {
+		display: flex;
+		align-items: center;
+		margin-top: auto;
+		padding-top: 15px;
+		border-top: 1px solid #f0f0f0;
+		order: 4;
+	}
+	.reviewer-info {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		width: 100%;
+	}
+	.reviewer-info h4 {
+		margin: 0;
+		font-size: 14px;
+		font-weight: 600;
+		color: #333;
+	}
+	.review-date {
+		font-size: 11px;
+		color: #888;
+	}
+	.review-media {
+		width: 100%;
+		margin-bottom: 15px;
+		background-color: white;
+		border-radius: 8px;
+		overflow: hidden;
+	}
+	.review-media img,
+	.review-media video {
+		width: 100%;
+		aspect-ratio: 1 / 1;
+		/* 1:1宽高比 */
+		object-fit: cover;
+		cursor: pointer;
+		transition: transform 0.2s ease;
+		display: block;
+		background-color: white;
+		border-radius: 8px;
+	}
+	.review-media img:hover,
+	.review-media video:hover {
+		transform: scale(1.02);
+	}
+	.review-footer {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		padding-top: 15px;
+		border-top: 1px solid #f0f0f0;
+	}
+	.product-link {
+		font-size: 12px;
+		color: #007bff;
+		text-decoration: none;
+		font-weight: 500;
+	}
+	.product-link:hover {
+		text-decoration: underline;
+	}
+	.helpful-count {
+		font-size: 12px;
+		color: #888;
+		display: flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.helpful-count svg {
+		width: 14px;
+		height: 14px;
+	}
+	.loading-reviews {
+		text-align: center;
+		padding: 60px 20px;
+		font-size: 16px;
+		color: #666;
+	}
+	.error-message {
+		text-align: center;
+		padding: 60px 20px;
+		font-size: 16px;
+		border-radius: 8px;
+		margin: 20px;
+	}
+	/* 手机端适配 */
+	@media (max-width: 767px) {
+		.customer-says {
+			padding: 40px 0;
+		}
+		.customer-header {
+			flex-direction: row;
+			align-items: center;
+			gap: 20px;
+			margin-bottom: 20px!important;
+			padding:0;
+		}
+		.customer-says .tag-title {
+			font-size: 24px;
+			margin: 0;
+		}
+		/* .view-more-btn {
+			display: none;
+		} */
+		.says-list {
+			grid-template-columns: 1fr;
+			gap: 20px;
+			padding: 0px;
+		}
+		.slider-arrow {
+			display: none;
+			/* 手机端隐藏箭头 */
+		}
+		.review-card {
+			padding: 20px;
+		}
+		.reviewer-info {
+			display: flex;
+			flex-direction: row;
+			justify-content: space-between;
+			align-items: center;
+			width: 100%;
+			flex-wrap: nowrap;
+		}
+		.reviewer-info h4 {
+			font-size: 13px;
+			margin: 0;
+			flex-shrink: 0;
+		}
+		.review-date {
+			font-size: 10px;
+			flex-shrink: 0;
+		}
+		.review-title {
+			font-size: 16px;
+		}
+		.review-content {
+			font-size: 13px;
+		}
+	}
+.image-modal {
+        position: fixed;
+        inset: 0;
+        background: rgba(0,0,0,0.7);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        z-index: 9999;
+    }
+    .image-modal-inner {
+        position: relative;
+        max-width: 90vw;
+        max-height: 90vh;
+    }
+    .image-modal img {
+        max-width: 90vw;
+        max-height: 90vh;
+        object-fit: contain;
+        display: block;
+        background: #000;
+        border-radius: 8px;
+    }
+    .image-modal-close {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        width: 36px;
+        height: 36px;
+        border: none;
+        border-radius: 50%;
+        background: rgba(0,0,0,0.6);
+        color: #fff;
+        cursor: pointer;
+        font-size: 24px;
+        line-height: 36px;
+        text-align: center;
+    }
+    @media (max-width: 767px) {
+        .image-modal { display: none; }
+    }

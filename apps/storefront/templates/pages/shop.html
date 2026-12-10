@@ -1,0 +1,15 @@
+<main class="content-group has-global-padding is-layout-constrained" id="main-content">
+  <nav class="alignwide shop-breadcrumbs" aria-label="Breadcrumb"><a href="/">Home</a> / Shop</nav>
+  <h1 class="alignwide">Shop</h1>
+  <div class="alignwide shop-toolbar">
+    <p role="status">__D4U_SHOP_COUNT__</p>
+    <form action="/shop/" method="get">
+      __D4U_SHOP_SEARCH__
+      <label class="screen-reader-text" for="shop-order">Shop order</label>
+      <select id="shop-order" name="orderby">__D4U_SHOP_SORT__</select>
+      <button type="submit">Sort</button>
+    </form>
+  </div>
+  <ul class="alignwide shop-product-template">__D4U_SHOP_PRODUCTS__</ul>
+  __D4U_SHOP_PAGINATION__
+</main>

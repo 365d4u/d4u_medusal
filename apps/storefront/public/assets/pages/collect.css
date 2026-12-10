@@ -1,0 +1,258 @@
+.wishlist-item {
+        display: flex;
+        align-items: center;
+        padding: 15px;
+        margin-bottom: 15px;
+        border: 1px solid #ddd;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+    .wishlist-item img {
+        width: 100px;
+        height: 100px;
+        object-fit: cover;
+        margin-right: 15px;
+        border-radius: 4px;
+    }
+    .wishlist-item-info {
+        flex: 1;
+    }
+    .wishlist-item-title {
+        font-size: 18px;
+        font-weight: bold;
+        margin-bottom: 8px;
+        color: #333;
+    }
+    .wishlist-item-description {
+        color: #666;
+        font-size: 14px;
+        margin: 8px 0;
+    }
+    .wishlist-empty {
+        text-align: center;
+        padding: 40px;
+        color: #666;
+    }
+    .loading-container {
+        text-align: center;
+        padding: 40px;
+        color: #666;
+    }
+    .loading-spinner {
+        display: inline-block;
+        width: 40px;
+        height: 40px;
+        border: 4px solid #f3f3f3;
+        border-top: 4px solid #111;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+        margin-bottom: 15px;
+    }
+    @keyframes spin {
+        0% {
+            transform: rotate(0deg);
+        }
+        100% {
+            transform: rotate(360deg);
+        }
+    }
+    .remove-wishlist-btn {
+        background: #111;
+        color: white;
+        border: none;
+        padding: 8px 12px;
+        border-radius: 20px;
+        cursor: pointer;
+        font-size: 12px;
+        margin-left: 10px;
+        transition: background 0.3s;
+    }
+    .remove-wishlist-btn:hover {
+        background: #222;
+    }
+    .remove-wishlist-btn:disabled {
+        background: #bdc3c7;
+        cursor: not-allowed;
+    }
+    .share-container {
+        text-align: center;
+        margin: 30px 0 20px 0;
+        padding: 20px 0;
+    }
+    .share-wishlist-btn {
+        background: #111;
+        color: white;
+        border: none;
+        padding: 12px 20px;
+        border-radius: 25px;
+        cursor: pointer;
+        font-size: 16px;
+        transition: background 0.3s;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        box-shadow: 0 2px 4px rgba(0, 123, 186, 0.2);
+        min-height: 44px;
+        touch-action: manipulation;
+    }
+    .share-wishlist-btn:hover {
+        background: #222;
+        box-shadow: 0 4px 8px rgba(0, 123, 186, 0.3);
+    }
+    .share-wishlist-btn svg {
+        width: 18px;
+        height: 18px;
+    }
+    .share-modal {
+        display: none;
+        position: fixed;
+        z-index: 1000;
+        left: 0;
+        top: -1.2rem;
+        width: 100%;
+        height: 100%;
+        background-color: rgba(0, 0, 0, 0.5);
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        opacity: 0;
+        transition: opacity 0.3s ease;
+    }
+    .share-modal.show {
+        opacity: 1;
+    }
+    .share-modal-content {
+        background-color: #fefefe;
+        margin: 10% auto;
+        padding: 20px;
+        border: none;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 500px;
+        position: relative;
+        box-sizing: border-box;
+        max-height: 80vh;
+        overflow-y: auto;
+        transform: scale(0.7) translateY(-50px);
+        transition: transform 0.3s ease, opacity 0.3s ease;
+        opacity: 0;
+    }
+    .share-modal.show .share-modal-content {
+        transform: scale(1) translateY(0);
+        opacity: 1;
+    }
+    .share-modal-close {
+        color: #aaa;
+        float: right;
+        font-size: 28px;
+        font-weight: bold;
+        cursor: pointer;
+        position: absolute;
+        right: 15px;
+        top: 10px;
+        z-index: 1001;
+        width: 30px;
+        height: 30px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 50%;
+        transition: background-color 0.3s;
+    }
+    .share-modal-close:hover {
+        color: #000;
+        background-color: #f0f0f0;
+    }
+    .share-url-container {
+        margin: 20px 0;
+    }
+    .share-url-input {
+        width: 100%;
+        padding: 12px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        font-size: 16px;
+        margin-bottom: 15px;
+        box-sizing: border-box;
+        -webkit-appearance: none;
+        -moz-appearance: none;
+        appearance: none;
+    }
+    .copy-url-btn {
+        background: #111;
+        color: white;
+        border: none;
+        padding: 12px 20px;
+        border-radius: 25px;
+        cursor: pointer;
+        font-size: 16px;
+        margin-right: 10px;
+        min-height: 44px;
+        touch-action: manipulation;
+    }
+    .copy-url-btn:hover {
+        background: #222;
+    }
+    .copy-url-btn:active {
+        background: #222;
+    }
+    .copy-success {
+        color: #111;
+        font-size: 14px;
+        margin-left: 10px;
+        opacity: 0;
+        transition: all 0.3s ease;
+        transform: translateY(10px);
+    }
+    .copy-success.show {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    #wishlist-container {
+        min-height: calc(50vh);
+    }
+    /* 移动端优化 */
+    @media (max-width: 768px) {
+        #wishlist-container {
+            min-height: calc(10vh);
+        }
+        .share-modal-content {
+            margin: 100px auto;
+            width: 95%;
+            padding: 15px;
+            max-height: 90vh;
+        }
+        .share-modal-close {
+            right: 10px;
+            top: 5px;
+            font-size: 24px;
+        }
+        .share-url-input {
+            font-size: 16px;
+            padding: 15px;
+        }
+        .copy-url-btn {
+            width: 100%;
+            margin-right: 0;
+            margin-bottom: 10px;
+            padding: 12px;
+            font-size: 14px;
+            min-height: 40px;
+        }
+        .copy-success {
+            margin-left: 0;
+            text-align: center;
+            display: block;
+        }
+        .share-container {
+            margin: 20px 0 15px 0;
+            padding: 15px 0;
+        }
+        .share-wishlist-btn {
+            width: 60%;
+            max-width: 200px;
+            justify-content: center;
+            padding: 16px 36px;
+            font-size: 14px;
+        }
+    }

@@ -1,0 +1,243 @@
+:root {
+            --myshop-float-right-gap: 20px;
+        }
+        #myshop-recent-orders-container {
+            position: fixed;
+            bottom: 104px;
+            right: var(--myshop-float-right-gap);
+            left: auto;
+            z-index: 99999;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            align-items: flex-end;
+            box-shadow: 0px 0px 3px 0px rgba(0, 0, 0, 0.15);
+        }
+        .myshop-order-toast {
+            cursor: pointer;
+            background: #fff;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            padding: 16px;
+            margin-top: 0;
+            display: flex;
+            align-items: center;
+            justify-content: flex-start;
+            gap: 14px;
+            width: auto;
+            max-width: 420px;
+            animation: myshop-slide-up 0.5s ease-out forwards;
+            opacity: 0;
+            transform: translateY(100%);
+            pointer-events: auto;
+            border-left: 4px solid #111;
+        }
+        .myshop-order-toast.hide {
+            opacity: 0;
+            transform: translateY(-20px);
+            transition: opacity 0.5s, transform 0.5s;
+        }
+        .myshop-toast-img {
+            width: 100px!important;
+            height: 100px!important;
+            border-radius: 4px;
+            object-fit: cover;
+            background: #f0f0f0;
+            flex-shrink: 0;
+        }
+        .myshop-toast-content {
+            flex: 1;
+            font-size: 15px;
+            line-height: 1.4;
+            color: #333;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
+            height: 100px;
+        }
+        .myshop-toast-order-id {
+            font-weight: bold;
+            color: #000;
+            display: block;
+            margin-bottom: 2px;
+            font-size: 16px;
+        }
+        .myshop-toast-time {
+            font-size: 12px;
+            color: #888;
+            margin-top: 2px;
+        }
+        .myshop-toast-customer {
+            color: #555;
+            font-size: 14px;
+        }
+        @keyframes myshop-slide-up {
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        /**PC**/
+        @media (min-width: 768px){
+            .myshop-order-toast{
+                padding-right: 50px;
+            }
+        }
+        /* Mobile styles */
+        @media (max-width: 768px) {
+            :root {
+                --myshop-float-right-gap: 10px;
+            }
+            #myshop-recent-orders-container {
+                bottom: 104px;
+                right: var(--myshop-float-right-gap);
+                left: auto;
+            }
+            .myshop-order-toast {
+                padding: 10px;
+                max-width: 280px;
+                border-left-width: 3px;
+            }
+            .myshop-toast-img {
+                width: 48px!important;
+                height: 48px!important;
+            }
+            .myshop-toast-content {
+                font-size: 12px;
+                height: 60px;
+            }
+            .myshop-toast-time {
+                font-size: 10px;
+            }
+        }
+        #myshop-recent-orders-toggle {
+            position: fixed;
+            bottom: 104px;
+            right: var(--myshop-float-right-gap);
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            background: #fff;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+            border: 1px solid #ddd;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            z-index: 100000;
+            pointer-events: auto;
+        }
+        #myshop-recent-orders-container.collapsed { display: none; }
+        #myshop-recent-orders-toggle .myshop-toggle-icon {
+            width: 18px; height: 18px; fill: none; stroke: #333; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s ease;
+        }
+        #myshop-recent-orders-container.collapsed + #myshop-recent-orders-toggle .myshop-toggle-icon { transform: rotate(180deg); }
+        #myshop-chat-btn {
+            position: fixed;
+            bottom: 50px;
+            right: var(--myshop-float-right-gap);
+            min-width: 64px;
+            height: 34px;
+            padding: 0 14px;
+            box-sizing: border-box;
+            border-radius: 17px;
+            background: #1877f2;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.18);
+            border: 1px solid #166fe5;
+            display: inline-flex !important;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            z-index: 100000;
+            pointer-events: auto;
+            text-decoration: none;
+        }
+        #myshop-chat-btn .myshop-chat-icon {
+            width: 18px;
+            height: 18px;
+            fill: #fff;
+        }
+        #myshop-chat-bubble {
+            position: fixed;
+            right: calc(var(--myshop-float-right-gap) + 74px);
+            top: auto;
+            bottom: 48px;
+            min-width: 220px;
+            max-width: 280px;
+            background: #fff;
+            border-radius: 14px;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.2);
+            display: none;
+            align-items: center;
+            gap: 10px;
+            padding: 12px 14px;
+            z-index: 100000;
+            text-decoration: none;
+            color: #111;
+            padding-right: 34px;
+        }
+        #myshop-chat-bubble.show {
+            display: inline-flex;
+        }
+        #myshop-chat-bubble-close {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            width: 18px;
+            height: 18px;
+            line-height: 18px;
+            text-align: center;
+            font-size: 16px;
+            color: #777;
+            cursor: pointer;
+            user-select: none;
+        }
+        #myshop-chat-bubble::after {
+            content: "";
+            position: absolute;
+            right: -6px;
+            top: 37%;
+            transform: translateY(-50%);
+            border-width: 8px 0 8px 8px;
+            border-style: solid;
+            border-color: transparent transparent transparent #fff;
+        }
+        .myshop-chat-bubble-icon {
+            width: 34px;
+            height: 34px;
+            border-radius: 17px;
+            background: #111;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex: 0 0 34px;
+        }
+        .myshop-chat-bubble-icon svg {
+            width: 18px;
+            height: 18px;
+            fill: #fff;
+        }
+        .myshop-chat-bubble-text {
+            font-size: 14px;
+            line-height: 1.25;
+            font-weight: 600;
+            color: #111;
+        }
+        @media (max-width: 768px) {
+            #myshop-recent-orders-toggle { right: var(--myshop-float-right-gap); bottom: 104px; width: 28px; height: 28px; border-radius: 14px; }
+            #myshop-chat-btn { right: var(--myshop-float-right-gap); bottom: 62px; min-width: 56px; height: 32px; padding: 0 12px; border-radius: 16px; }
+            #myshop-chat-btn .myshop-chat-icon { width: 16px; height: 16px; }
+            #myshop-chat-bubble {
+                right: calc(var(--myshop-float-right-gap) + 66px);
+                top: auto;
+                bottom: 60px;
+                min-width: 180px;
+                max-width: 220px;
+                padding: 10px 12px;
+            }
+            .myshop-chat-bubble-text {
+                font-size: 13px;
+            }
+        }
