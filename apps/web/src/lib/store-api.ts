@@ -114,6 +114,28 @@ export interface PublicPaymentCardItem {
   label?: string
 }
 
+export function resolvePaymentCardItemTitle(
+  item: Pick<PublicPaymentCardItem, 'label' | 'custom_order_no'>
+): string {
+  const trimmedLabel = typeof item.label === 'string' ? item.label.trim() : ''
+  return trimmedLabel || item.custom_order_no
+}
+
+export function formatPaymentCardItemKind(
+  kind?: PublicPaymentCardItem['item_kind'] | string
+): string {
+  switch (kind) {
+    case 'new_draft_deposit':
+      return 'Draft Deposit'
+    case 'active_order_installment':
+      return 'Order Installment'
+    case 'active_order_balance':
+      return 'Final Balance'
+    default:
+      return 'Custom Commission'
+  }
+}
+
 export interface PublicSettledItem {
   custom_order_id: string
   custom_order_no: string

@@ -10,6 +10,7 @@ import {
   formatSignedDeltaMoney,
   getArtifactKindLabel,
   getCardShareTarget,
+  getEventTypeLabel,
   getOrderStatusMeta,
   getOutboxStatusMeta,
   getPaymentCardStatusMeta,
@@ -18,10 +19,12 @@ import {
   getRefundStatusMeta,
   getRoleLabel,
   getStageLabel,
+  getTrancheRefundSummary,
   isCardExpired,
   isOutboxRetryable,
   loadPendingFinanceOp,
   mapApiErrorMessage,
+  matchesOrderLookup,
   parseMajorToCents,
   savePendingFinanceOp,
   shouldKeepPendingIdempotencyKey,
@@ -401,4 +404,57 @@ test('pending finance operation storage and idempotency retention policy work cl
   assert.equal(shouldKeepPendingIdempotencyKey(null, { receiptStatus: 'pending' }), true)
   assert.equal(shouldKeepPendingIdempotencyKey(null, { receiptStatus: 'succeeded' }), false)
   assert.equal(shouldKeepPendingIdempotencyKey(null, { receiptStatus: 'failed' }), false)
+})
+
+test('matchesOrderLookup, getTrancheRefundSummary, and custom_payment_card.settled label match backend contract', () => {
+  const order = { id: 'co_01ABC123', order_no: 'CO_2026_0088' }
+  assert.equal(matchesOrderLookup(order, 'co_01ABC123'), true)
+  assert.equal(matchesOrderLookup(order, '  CO_2026_0088  '), true)
+  assert.equal(matchesOrderLookup(order, 'co_2026_0088'), true)
+  assert.equal(matchesOrderLookup(order, 'CO_01ABC123'), false)
+  assert.equal(matchesOrderLookup(order, 'co_OTHER'), false)
+  assert.equal(matchesOrderLookup(order, '   '), false)
+
+  // Tranche refund summary uses server-provided fields when available and computes fallback cleanly
+  assert.deepEqual(
+    getTrancheRefundSummary({
+      amount_cents: 100000,
+      refunded_cents: 25000,
+      pending_refund_cents: 15000,
+      refundable_cents: 60000,
+    }),
+    {
+      amount_cents: 100000,
+      refunded_cents: 25000,
+      pending_refund_cents: 15000,
+      refundable_cents: 60000,
+    }
+  )
+  assert.deepEqual(
+    getTrancheRefundSummary({
+      amount_cents: 50000,
+      refunded_cents: 30000,
+      pending_refund_cents: 25000,
+    }),
+    {
+      amount_cents: 50000,
+      refunded_cents: 30000,
+      pending_refund_cents: 25000,
+      refundable_cents: 0,
+    }
+  )
+  assert.deepEqual(
+    getTrancheRefundSummary({
+      amount_cents: 50000,
+    }),
+    {
+      amount_cents: 50000,
+      refunded_cents: 0,
+      pending_refund_cents: 0,
+      refundable_cents: 50000,
+    }
+  )
+
+  // Outbox event type label includes custom_payment_card.settled
+  assert.equal(getEventTypeLabel('custom_payment_card.settled'), '聚合支付卡片结清')
 })

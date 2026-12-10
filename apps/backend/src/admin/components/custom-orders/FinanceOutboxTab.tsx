@@ -36,8 +36,10 @@ import {
   getPaymentIntentStatusMeta,
   getProviderLabel,
   getRefundStatusMeta,
+  getTrancheRefundSummary,
   isOutboxRetryable,
   loadPendingFinanceOp,
+  matchesOrderLookup,
   parseMajorToCents,
   savePendingFinanceOp,
   shouldKeepPendingIdempotencyKey,
@@ -45,6 +47,7 @@ import {
   type CustomOutboxEventRecord,
   type CustomPaymentIntentRecord,
   type CustomRefundRecord,
+  type FinanceShortcutRequest,
   type OutboxStatus,
   type PaymentIntentStatus,
   type PaymentMode,
@@ -58,6 +61,8 @@ interface FinanceOutboxTabProps {
   context: WorkbenchContext
   onInspectOrder: (orderId: string) => void
   onDataMutated?: () => void
+  pendingShortcut?: FinanceShortcutRequest | null
+  onConsumeShortcut?: (nonce: number) => void
 }
 
 const INTENTS_LIMIT = 20
@@ -87,6 +92,7 @@ const OUTBOX_EVENT_TYPE_OPTIONS = [
   'custom_order.quote_revised',
   'custom_order.cancelled',
   'custom_order.refund_recorded',
+  'custom_payment_card.settled',
   'custom_payment_intent.unallocated_needs_refund',
   'custom_payment_intent.refund_recorded',
 ] as const
@@ -95,6 +101,8 @@ export function FinanceOutboxTab({
   context,
   onInspectOrder,
   onDataMutated,
+  pendingShortcut,
+  onConsumeShortcut,
 }: FinanceOutboxTabProps) {
   // --- Section 1: Payment Intents (Unallocated Exception Queue) ---
   const [intentStatus, setIntentStatus] = useState<'all' | PaymentIntentStatus>(
@@ -102,7 +110,7 @@ export function FinanceOutboxTab({
   )
   const [intentsOffset, setIntentsOffset] = useState(0)
   const [intents, setIntents] = useState<CustomPaymentIntentRecord[]>([])
-  const [intentsHasMore, setIntentsHasMore] = useState(false)
+  const [intentsCount, setIntentsCount] = useState(0)
   const [loadingIntents, setLoadingIntents] = useState(false)
   const [intentsError, setIntentsError] = useState<string | null>(null)
 
@@ -168,7 +176,7 @@ export function FinanceOutboxTab({
   const [appliedOutboxAggregate, setAppliedOutboxAggregate] = useState('')
   const [outboxOffset, setOutboxOffset] = useState(0)
   const [events, setEvents] = useState<CustomOutboxEventRecord[]>([])
-  const [outboxHasMore, setOutboxHasMore] = useState(false)
+  const [outboxCount, setOutboxCount] = useState(0)
   const [loadingOutbox, setLoadingOutbox] = useState(false)
   const [outboxError, setOutboxError] = useState<string | null>(null)
   const [retryingEventId, setRetryingEventId] = useState<string | null>(null)
@@ -179,6 +187,7 @@ export function FinanceOutboxTab({
   const outboxReqSeqRef = useRef(0)
   const orderRefundLookupSeqRef = useRef(0)
   const recordPayLookupSeqRef = useRef(0)
+  const lastConsumedShortcutNonceRef = useRef(0)
 
   const loadIntents = useCallback(async () => {
     const seq = ++intentsReqSeqRef.current
@@ -187,12 +196,12 @@ export function FinanceOutboxTab({
     try {
       const res = await customOrdersApi.listPaymentIntents({
         status: intentStatus === 'all' ? undefined : intentStatus,
-        limit: INTENTS_LIMIT + 1,
+        limit: INTENTS_LIMIT,
         offset: intentsOffset,
       })
       if (seq !== intentsReqSeqRef.current) return
-      setIntentsHasMore(res.payment_intents.length > INTENTS_LIMIT)
-      setIntents(res.payment_intents.slice(0, INTENTS_LIMIT))
+      setIntents(res.payment_intents)
+      setIntentsCount(typeof res.count === 'number' ? res.count : res.payment_intents.length)
     } catch (err) {
       if (seq !== intentsReqSeqRef.current) return
       setIntentsError(err instanceof Error ? err.message : '加载异常支付意图失败')
@@ -236,12 +245,12 @@ export function FinanceOutboxTab({
         status: outboxStatus === 'all' ? undefined : outboxStatus,
         event_type: outboxEventType === 'all' ? undefined : outboxEventType,
         aggregate_id: appliedOutboxAggregate || undefined,
-        limit: OUTBOX_LIMIT + 1,
+        limit: OUTBOX_LIMIT,
         offset: outboxOffset,
       })
       if (seq !== outboxReqSeqRef.current) return
-      setOutboxHasMore(res.events.length > OUTBOX_LIMIT)
-      setEvents(res.events.slice(0, OUTBOX_LIMIT))
+      setEvents(res.events)
+      setOutboxCount(typeof res.count === 'number' ? res.count : res.events.length)
     } catch (err) {
       if (seq !== outboxReqSeqRef.current) return
       setOutboxError(err instanceof Error ? err.message : '加载 Outbox 事件失败')
@@ -461,7 +470,7 @@ export function FinanceOutboxTab({
 
   const handleOrderRefundLookupIdChange = (nextVal: string) => {
     setOrderRefundLookupId(nextVal)
-    if (!orderRefundDetail || nextVal.trim() !== orderRefundDetail.order.id) {
+    if (!orderRefundDetail || !matchesOrderLookup(orderRefundDetail.order, nextVal)) {
       orderRefundLookupSeqRef.current += 1
       setOrderRefundLoading(false)
       setOrderRefundDetail(null)
@@ -469,80 +478,108 @@ export function FinanceOutboxTab({
     }
   }
 
-  const handleLoadOrderForRefund = async () => {
-    const id = orderRefundLookupId.trim()
-    if (!id) {
-      toast.error('请输入定制单 ID（如 co_...）')
-      return
-    }
-    const seq = ++orderRefundLookupSeqRef.current
-    setOrderRefundLoading(true)
-    setOrderRefundDetail(null)
-    resetOrderRefundForm()
-    try {
-      const detail = await customOrdersApi.getOrderDetail(id)
-      if (seq !== orderRefundLookupSeqRef.current) return
-      setOrderRefundDetail(detail)
-      const captured = detail.payments.filter(p => p.status === 'captured')
-      const saved = loadPendingFinanceOp('order_refund', detail.order.id)
-      if (saved) {
-        setOrderRefundRecovered(saved)
-        setOrderRefundKey(saved.idempotency_key)
-        const matchedTranche = saved.tranche_id
-          ? captured.find(p => p.id === saved.tranche_id)
-          : undefined
-        if (matchedTranche) {
-          setOrderRefundTrancheId(matchedTranche.id)
-        } else if (captured.length > 0) {
-          setOrderRefundTrancheId(captured[0].id)
-        } else {
-          setOrderRefundTrancheId('')
-        }
-        setOrderRefundAmount(saved.amount_major)
-        setOrderRefundReason(saved.reason ?? '')
-        setOrderRefundOfflineRef(saved.offline_reference ?? '')
-        setOrderRefundProviderRefundId(saved.provider_refund_id ?? '')
-      } else {
-        setOrderRefundRecovered(null)
-        setOrderRefundKey(generateIdempotencyKey('rf_ord'))
-        setOrderRefundReason('')
-        setOrderRefundOfflineRef('')
-        setOrderRefundProviderRefundId('')
-        if (captured.length > 0) {
-          setOrderRefundTrancheId(captured[0].id)
-          setOrderRefundAmount(formatCentsToMajor(captured[0].amount_cents))
-        } else {
-          setOrderRefundTrancheId('')
-          setOrderRefundAmount('')
-        }
+  const handleLoadOrderForRefund = useCallback(
+    async (overrideId?: string) => {
+      const id = (overrideId ?? orderRefundLookupId).trim()
+      if (!id) {
+        toast.error('请输入定制业务单号（CO_...）或内部主键（co_...）')
+        return
       }
-    } catch (err) {
-      if (seq !== orderRefundLookupSeqRef.current) return
+      const seq = ++orderRefundLookupSeqRef.current
+      setOrderRefundLoading(true)
       setOrderRefundDetail(null)
-      toast.error(err instanceof Error ? err.message : '查询定制单失败')
-    } finally {
-      if (seq === orderRefundLookupSeqRef.current) {
-        setOrderRefundLoading(false)
+      resetOrderRefundForm()
+      try {
+        const detail = await customOrdersApi.getOrderDetail(id)
+        if (seq !== orderRefundLookupSeqRef.current) return
+        setOrderRefundDetail(detail)
+        const captured = detail.payments.filter(p => p.status === 'captured')
+        const saved = loadPendingFinanceOp('order_refund', detail.order.id)
+        if (saved) {
+          setOrderRefundRecovered(saved)
+          setOrderRefundKey(saved.idempotency_key)
+          const matchedTranche = saved.tranche_id
+            ? captured.find(p => p.id === saved.tranche_id)
+            : undefined
+          if (matchedTranche) {
+            setOrderRefundTrancheId(matchedTranche.id)
+          } else if (captured.length > 0) {
+            setOrderRefundTrancheId(captured[0].id)
+          } else {
+            setOrderRefundTrancheId('')
+          }
+          setOrderRefundAmount(saved.amount_major)
+          setOrderRefundReason(saved.reason ?? '')
+          setOrderRefundOfflineRef(saved.offline_reference ?? '')
+          setOrderRefundProviderRefundId(saved.provider_refund_id ?? '')
+        } else {
+          setOrderRefundRecovered(null)
+          setOrderRefundKey(generateIdempotencyKey('rf_ord'))
+          setOrderRefundReason('')
+          setOrderRefundOfflineRef('')
+          setOrderRefundProviderRefundId('')
+          if (captured.length > 0) {
+            const preferredTranche =
+              captured.find(p => getTrancheRefundSummary(p).refundable_cents > 0) ?? captured[0]
+            const summary = getTrancheRefundSummary(preferredTranche)
+            setOrderRefundTrancheId(preferredTranche.id)
+            setOrderRefundAmount(
+              summary.refundable_cents > 0 ? formatCentsToMajor(summary.refundable_cents) : ''
+            )
+          } else {
+            setOrderRefundTrancheId('')
+            setOrderRefundAmount('')
+          }
+        }
+      } catch (err) {
+        if (seq !== orderRefundLookupSeqRef.current) return
+        setOrderRefundDetail(null)
+        toast.error(err instanceof Error ? err.message : '查询定制单失败')
+      } finally {
+        if (seq === orderRefundLookupSeqRef.current) {
+          setOrderRefundLoading(false)
+        }
       }
-    }
-  }
+    },
+    [orderRefundLookupId, resetOrderRefundForm]
+  )
 
   const capturedOrderRefundTranches = orderRefundDetail
     ? orderRefundDetail.payments.filter(p => p.status === 'captured')
     : []
   const selectedOrderRefundTranche =
     capturedOrderRefundTranches.find(p => p.id === orderRefundTrancheId) ?? null
+  const selectedOrderRefundSummary = selectedOrderRefundTranche
+    ? getTrancheRefundSummary(selectedOrderRefundTranche)
+    : null
   const orderRefundDetailMatched = Boolean(
-    orderRefundDetail && orderRefundDetail.order.id === orderRefundLookupId.trim()
+    orderRefundDetail && matchesOrderLookup(orderRefundDetail.order, orderRefundLookupId)
   )
-  const orderRefundCanSubmit = Boolean(orderRefundDetailMatched && selectedOrderRefundTranche)
+  const parsedOrderRefundInputCents = orderRefundAmount.trim()
+    ? parseMajorToCents(orderRefundAmount)
+    : null
+  const orderRefundExceedsRefundable = Boolean(
+    !orderRefundRecovered &&
+      selectedOrderRefundSummary &&
+      parsedOrderRefundInputCents !== null &&
+      parsedOrderRefundInputCents > selectedOrderRefundSummary.refundable_cents
+  )
+  const orderRefundCanSubmit = Boolean(
+    orderRefundDetailMatched &&
+      selectedOrderRefundTranche &&
+      (Boolean(orderRefundRecovered) ||
+        (selectedOrderRefundSummary && selectedOrderRefundSummary.refundable_cents > 0))
+  )
 
   const handleSelectOrderRefundTranche = (trancheId: string) => {
     if (orderRefundRecovered) return
     setOrderRefundTrancheId(trancheId)
     const tranche = capturedOrderRefundTranches.find(p => p.id === trancheId)
     if (tranche) {
-      setOrderRefundAmount(formatCentsToMajor(tranche.amount_cents))
+      const summary = getTrancheRefundSummary(tranche)
+      setOrderRefundAmount(
+        summary.refundable_cents > 0 ? formatCentsToMajor(summary.refundable_cents) : ''
+      )
     }
   }
 
@@ -556,7 +593,7 @@ export function FinanceOutboxTab({
 
   const handleSubmitOrderRefund = async (e: FormEvent) => {
     e.preventDefault()
-    if (!orderRefundDetail || orderRefundDetail.order.id !== orderRefundLookupId.trim()) {
+    if (!orderRefundDetail || !matchesOrderLookup(orderRefundDetail.order, orderRefundLookupId)) {
       toast.error('请先点击「查询实收流水」确认目标定制单信息一致后再提交')
       return
     }
@@ -582,11 +619,18 @@ export function FinanceOutboxTab({
       orderRefundRecovered ? orderRefundRecovered.idempotency_key : orderRefundKey
     ).trim()
 
-    const maxTrancheCents = effectiveTranche.amount_cents
-    const amountCents = parseMajorToCents(effectiveAmountMajor, { maxCents: maxTrancheCents })
-    if (amountCents === null || amountCents > maxTrancheCents) {
+    const trancheSummary = getTrancheRefundSummary(effectiveTranche)
+    const maxAllowedCents = isRestored
+      ? trancheSummary.amount_cents
+      : trancheSummary.refundable_cents
+    if (!isRestored && maxAllowedCents <= 0) {
+      toast.error('该笔实收流水剩余可退金额为 $0.00，请切换其他流水或先处理在途退款')
+      return
+    }
+    const amountCents = parseMajorToCents(effectiveAmountMajor, { maxCents: maxAllowedCents })
+    if (amountCents === null || amountCents > maxAllowedCents) {
       toast.error(
-        `退款金额必须为正数、不使用逗号作为小数点，且不超过所选实收流水金额 ${formatMoney(maxTrancheCents, effectiveTranche.currency_code)}`
+        `退款金额必须为正数、不使用逗号作为小数点，且不超过${isRestored ? '实收流水金额' : '剩余可退上限'} ${formatMoney(maxAllowedCents, effectiveTranche.currency_code)}`
       )
       return
     }
@@ -707,7 +751,7 @@ export function FinanceOutboxTab({
 
   const handleRecordPayLookupIdChange = (nextVal: string) => {
     setRecordPayLookupId(nextVal)
-    if (!recordPayDetail || nextVal.trim() !== recordPayDetail.order.id) {
+    if (!recordPayDetail || !matchesOrderLookup(recordPayDetail.order, nextVal)) {
       recordPayLookupSeqRef.current += 1
       setRecordPayLoading(false)
       setRecordPayDetail(null)
@@ -715,69 +759,106 @@ export function FinanceOutboxTab({
     }
   }
 
-  const handleLoadOrderForPayment = async () => {
-    const id = recordPayLookupId.trim()
-    if (!id) {
-      toast.error('请输入定制单 ID（如 co_...）')
-      return
-    }
-    const seq = ++recordPayLookupSeqRef.current
-    setRecordPayLoading(true)
-    setRecordPayDetail(null)
-    resetRecordPayForm()
-    try {
-      const detail = await customOrdersApi.getOrderDetail(id)
-      if (seq !== recordPayLookupSeqRef.current) return
-      setRecordPayDetail(detail)
-      const saved = loadPendingFinanceOp('record_payment', detail.order.id)
-      if (saved) {
-        setRecordPayRecovered(saved)
-        setRecordPayKey(saved.idempotency_key)
-        setRecordPayAmount(saved.amount_major)
-        setRecordPayProvider(
-          saved.provider && FINANCE_PAYMENT_PROVIDERS.some(p => p.value === saved.provider)
-            ? saved.provider
-            : 'manual_recorded'
-        )
-        setRecordPayMode(saved.payment_mode ?? 'partial')
-        setRecordPayTxId(saved.provider_transaction_id ?? '')
-        setRecordPayNote(saved.note ?? '')
-        setRecordPayInstallmentCount(saved.installment_count ?? '')
-        setRecordPayPlanRef(saved.plan_reference ?? '')
-        setRecordPaySettledUpfront(
-          typeof saved.settled_upfront === 'boolean' ? saved.settled_upfront : true
-        )
-      } else {
-        setRecordPayRecovered(null)
-        setRecordPayKey(generateIdempotencyKey('pay_fin'))
-        setRecordPayProvider('manual_recorded')
-        setRecordPayMode('partial')
-        setRecordPayTxId('')
-        setRecordPayNote('')
-        setRecordPayInstallmentCount('')
-        setRecordPayPlanRef('')
-        setRecordPaySettledUpfront(true)
-        if (detail.progress.remaining_balance_cents > 0) {
-          setRecordPayAmount(formatCentsToMajor(detail.progress.remaining_balance_cents))
+  const handleLoadOrderForPayment = useCallback(
+    async (overrideId?: string) => {
+      const id = (overrideId ?? recordPayLookupId).trim()
+      if (!id) {
+        toast.error('请输入定制业务单号（CO_...）或内部主键（co_...）')
+        return
+      }
+      const seq = ++recordPayLookupSeqRef.current
+      setRecordPayLoading(true)
+      setRecordPayDetail(null)
+      resetRecordPayForm()
+      try {
+        const detail = await customOrdersApi.getOrderDetail(id)
+        if (seq !== recordPayLookupSeqRef.current) return
+        setRecordPayDetail(detail)
+        const saved = loadPendingFinanceOp('record_payment', detail.order.id)
+        if (saved) {
+          setRecordPayRecovered(saved)
+          setRecordPayKey(saved.idempotency_key)
+          setRecordPayAmount(saved.amount_major)
+          setRecordPayProvider(
+            saved.provider && FINANCE_PAYMENT_PROVIDERS.some(p => p.value === saved.provider)
+              ? saved.provider
+              : 'manual_recorded'
+          )
+          setRecordPayMode(saved.payment_mode ?? 'partial')
+          setRecordPayTxId(saved.provider_transaction_id ?? '')
+          setRecordPayNote(saved.note ?? '')
+          setRecordPayInstallmentCount(saved.installment_count ?? '')
+          setRecordPayPlanRef(saved.plan_reference ?? '')
+          setRecordPaySettledUpfront(
+            typeof saved.settled_upfront === 'boolean' ? saved.settled_upfront : true
+          )
         } else {
-          setRecordPayAmount('')
+          setRecordPayRecovered(null)
+          setRecordPayKey(generateIdempotencyKey('pay_fin'))
+          setRecordPayProvider('manual_recorded')
+          setRecordPayMode('partial')
+          setRecordPayTxId('')
+          setRecordPayNote('')
+          setRecordPayInstallmentCount('')
+          setRecordPayPlanRef('')
+          setRecordPaySettledUpfront(true)
+          if (detail.progress.remaining_balance_cents > 0) {
+            setRecordPayAmount(formatCentsToMajor(detail.progress.remaining_balance_cents))
+          } else {
+            setRecordPayAmount('')
+          }
+        }
+      } catch (err) {
+        if (seq !== recordPayLookupSeqRef.current) return
+        setRecordPayDetail(null)
+        toast.error(err instanceof Error ? err.message : '查询定制单失败')
+      } finally {
+        if (seq === recordPayLookupSeqRef.current) {
+          setRecordPayLoading(false)
         }
       }
-    } catch (err) {
-      if (seq !== recordPayLookupSeqRef.current) return
+    },
+    [recordPayLookupId, resetRecordPayForm]
+  )
+
+  useEffect(() => {
+    if (!pendingShortcut) return
+    if (pendingShortcut.nonce === lastConsumedShortcutNonceRef.current) return
+    lastConsumedShortcutNonceRef.current = pendingShortcut.nonce
+    const targetOrderNo = pendingShortcut.orderNo.trim()
+    onConsumeShortcut?.(pendingShortcut.nonce)
+    if (!targetOrderNo) return
+
+    if (pendingShortcut.action === 'record_payment') {
+      setOrderRefundOpen(false)
+      recordPayLookupSeqRef.current += 1
+      setRecordPayOpen(true)
+      setRecordPayLookupId(targetOrderNo)
       setRecordPayDetail(null)
-      toast.error(err instanceof Error ? err.message : '查询定制单失败')
-    } finally {
-      if (seq === recordPayLookupSeqRef.current) {
-        setRecordPayLoading(false)
-      }
+      resetRecordPayForm()
+      void handleLoadOrderForPayment(targetOrderNo)
+    } else if (pendingShortcut.action === 'order_refund') {
+      setRecordPayOpen(false)
+      orderRefundLookupSeqRef.current += 1
+      setOrderRefundOpen(true)
+      setOrderRefundLookupId(targetOrderNo)
+      setOrderRefundDetail(null)
+      resetOrderRefundForm()
+      void handleLoadOrderForRefund(targetOrderNo)
     }
-  }
+  }, [
+    pendingShortcut,
+    onConsumeShortcut,
+    handleLoadOrderForPayment,
+    handleLoadOrderForRefund,
+    resetRecordPayForm,
+    resetOrderRefundForm,
+  ])
 
   const selectedProviderMeta = FINANCE_PAYMENT_PROVIDERS.find(p => p.value === recordPayProvider)
   const isBnplProvider = MANUAL_BNPL_PROVIDERS.includes(recordPayProvider)
   const recordPayDetailMatched = Boolean(
-    recordPayDetail && recordPayDetail.order.id === recordPayLookupId.trim()
+    recordPayDetail && matchesOrderLookup(recordPayDetail.order, recordPayLookupId)
   )
   const isIntentRefundRestored = Boolean(intentRefundRecovered)
   const isOrderRefundRestored = Boolean(orderRefundRecovered)
@@ -793,7 +874,7 @@ export function FinanceOutboxTab({
 
   const handleSubmitRecordPayment = async (e: FormEvent) => {
     e.preventDefault()
-    if (!recordPayDetail || recordPayDetail.order.id !== recordPayLookupId.trim()) {
+    if (!recordPayDetail || !matchesOrderLookup(recordPayDetail.order, recordPayLookupId)) {
       toast.error('请先点击「查询剩余欠款」核对目标定制单及币种后再提交')
       return
     }
@@ -957,9 +1038,13 @@ export function FinanceOutboxTab({
                 <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
                   高优先级 · 异常待退款队列（Payment Intents）
                 </Heading>
+                <Badge color="grey" size="2xsmall" className="tabular-nums">
+                  共 {intentsCount} 条
+                </Badge>
                 {unallocatedCount > 0 && (
                   <Badge color="red" size="2xsmall">
-                    {unallocatedCount} 笔异常扣款待原路退回
+                    {intentStatus === 'unallocated_needs_refund' ? intentsCount : unallocatedCount}{' '}
+                    笔异常扣款待原路退回
                   </Badge>
                 )}
               </div>
@@ -1108,12 +1193,12 @@ export function FinanceOutboxTab({
           </>
         )}
 
-        {(intentsOffset > 0 || intentsHasMore) && (
+        {(intentsCount > INTENTS_LIMIT || intentsOffset > 0) && (
           <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
-            <span>
+            <span className="tabular-nums">
               {intents.length > 0
-                ? `当前展示第 ${intentsOffset + 1}–${intentsOffset + intents.length} 条`
-                : '当前页暂无记录'}
+                ? `第 ${intentsOffset + 1}–${Math.min(intentsOffset + intents.length, intentsCount)} 条，共 ${intentsCount} 条`
+                : `当前页暂无记录，共 ${intentsCount} 条`}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -1129,7 +1214,7 @@ export function FinanceOutboxTab({
                 type="button"
                 size="small"
                 variant="secondary"
-                disabled={!intentsHasMore || loadingIntents}
+                disabled={intentsOffset + INTENTS_LIMIT >= intentsCount || loadingIntents}
                 onClick={() => setIntentsOffset(prev => prev + INTENTS_LIMIT)}
               >
                 下一页
@@ -1145,9 +1230,14 @@ export function FinanceOutboxTab({
       <Container className="p-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ui-border-base px-5 py-4">
           <div>
-            <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-              退款流水管理 · 订单退款与财务录款
-            </Heading>
+            <div className="flex flex-wrap items-center gap-2">
+              <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
+                退款流水管理 · 订单退款与财务录款
+              </Heading>
+              <Badge color="grey" size="2xsmall" className="tabular-nums">
+                共 {refundsCount} 条
+              </Badge>
+            </div>
             <Text size="small" className="mt-0.5 text-ui-fg-subtle">
               管理员仅对满足后端核对条件的滞留待处理退款执行人工结案。
             </Text>
@@ -1200,8 +1290,8 @@ export function FinanceOutboxTab({
           >
             <Input
               size="small"
-              placeholder="按定制单 ID 过滤（co_...）"
-              className="w-56"
+              placeholder="按定制单号或主键过滤（CO_... / co_...）"
+              className="w-64"
               value={refundOrderFilter}
               onChange={e => setRefundOrderFilter(e.target.value)}
             />
@@ -1365,9 +1455,14 @@ export function FinanceOutboxTab({
       <Container className="p-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ui-border-base px-5 py-4">
           <div>
-            <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-              独立 Outbox 领域事件投递监控
-            </Heading>
+            <div className="flex flex-wrap items-center gap-2">
+              <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
+                独立 Outbox 领域事件投递监控
+              </Heading>
+              <Badge color="grey" size="2xsmall" className="tabular-nums">
+                共 {outboxCount} 条
+              </Badge>
+            </div>
             <Text size="small" className="mt-0.5 text-ui-fg-subtle">
               监控定制账本及异常支付意图向外发出的 Webhook 投递状态；管理员可对失败/死信事件触发手动重推。
             </Text>
@@ -1557,12 +1652,12 @@ export function FinanceOutboxTab({
           </>
         )}
 
-        {(outboxOffset > 0 || outboxHasMore) && (
+        {(outboxCount > OUTBOX_LIMIT || outboxOffset > 0) && (
           <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
-            <span>
+            <span className="tabular-nums">
               {events.length > 0
-                ? `当前展示第 ${outboxOffset + 1}–${outboxOffset + events.length} 条`
-                : '当前页暂无记录'}
+                ? `第 ${outboxOffset + 1}–${Math.min(outboxOffset + events.length, outboxCount)} 条，共 ${outboxCount} 条`
+                : `当前页暂无记录，共 ${outboxCount} 条`}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -1578,7 +1673,7 @@ export function FinanceOutboxTab({
                 type="button"
                 size="small"
                 variant="secondary"
-                disabled={!outboxHasMore || loadingOutbox}
+                disabled={outboxOffset + OUTBOX_LIMIT >= outboxCount || loadingOutbox}
                 onClick={() => setOutboxOffset(prev => prev + OUTBOX_LIMIT)}
               >
                 下一页
@@ -1790,21 +1885,24 @@ export function FinanceOutboxTab({
       <FocusModal
         open={orderRefundOpen}
         onOpenChange={open => {
-          if (!open && !orderRefundBusy) setOrderRefundOpen(false)
+          if (!open && !orderRefundBusy) {
+            orderRefundLookupSeqRef.current += 1
+            setOrderRefundOpen(false)
+          }
         }}
       >
         <FocusModal.Content className="max-w-xl mx-auto my-auto h-fit">
           <FocusModal.Header>
             <FocusModal.Title>发起定制单退款</FocusModal.Title>
           </FocusModal.Header>
-          <FocusModal.Body className="p-6 space-y-4">
+          <FocusModal.Body className="p-6 space-y-4 overflow-y-auto max-h-[75vh]">
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <Label size="small" weight="plus" className="mb-1 block">
-                  定制单 ID *
+                  定制单号 / 内部主键 *
                 </Label>
                 <Input
-                  placeholder="输入定制单 ID（如 co_...）"
+                  placeholder="支持定制业务单号 CO_... 或内部主键 co_..."
                   value={orderRefundLookupId}
                   onChange={e => handleOrderRefundLookupIdChange(e.target.value)}
                 />
@@ -1821,7 +1919,7 @@ export function FinanceOutboxTab({
 
             {!orderRefundDetailMatched && (
               <Text size="xsmall" className="text-ui-fg-subtle">
-                请先输入目标定制单 ID 并点击「查询实收流水」，核对实收记录及币种后方可提交退款。
+                支持输入定制业务单号（CO_...）或内部主键（co_...），点击「查询实收流水」核对实收记录、剩余可退金额及币种后方可提交退款。
               </Text>
             )}
 
@@ -1884,22 +1982,103 @@ export function FinanceOutboxTab({
                         <Select.Value placeholder="选择已捕获的实收流水" />
                       </Select.Trigger>
                       <Select.Content>
-                        {capturedOrderRefundTranches.map(tranche => (
-                          <Select.Item key={tranche.id} value={tranche.id}>
-                            {formatMoney(tranche.amount_cents, tranche.currency_code)} ·{' '}
-                            {getProviderLabel(tranche.provider)} · {formatDateTime(tranche.paid_at)}
-                          </Select.Item>
-                        ))}
+                        {capturedOrderRefundTranches.map(tranche => {
+                          const summary = getTrancheRefundSummary(tranche)
+                          return (
+                            <Select.Item key={tranche.id} value={tranche.id}>
+                              实收 {formatMoney(summary.amount_cents, tranche.currency_code)} · 剩余可退{' '}
+                              {formatMoney(summary.refundable_cents, tranche.currency_code)} ·{' '}
+                              {getProviderLabel(tranche.provider)} · {formatDateTime(tranche.paid_at)}
+                            </Select.Item>
+                          )
+                        })}
                       </Select.Content>
                     </Select>
                   )}
                 </div>
 
+                {selectedOrderRefundTranche && selectedOrderRefundSummary && (
+                  <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 text-xs space-y-2">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 tabular-nums">
+                      <div>
+                        <div className="text-[11px] text-ui-fg-muted">实收金额</div>
+                        <div className="mt-0.5 font-semibold text-ui-fg-base">
+                          {formatMoney(
+                            selectedOrderRefundSummary.amount_cents,
+                            selectedOrderRefundTranche.currency_code
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-ui-fg-muted">已退</div>
+                        <div className="mt-0.5 font-semibold text-ui-fg-base">
+                          {formatMoney(
+                            selectedOrderRefundSummary.refunded_cents,
+                            selectedOrderRefundTranche.currency_code
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-ui-fg-muted">在途</div>
+                        <div
+                          className={
+                            selectedOrderRefundSummary.pending_refund_cents > 0
+                              ? 'mt-0.5 font-semibold text-amber-700'
+                              : 'mt-0.5 font-semibold text-ui-fg-muted'
+                          }
+                        >
+                          {formatMoney(
+                            selectedOrderRefundSummary.pending_refund_cents,
+                            selectedOrderRefundTranche.currency_code
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-ui-fg-muted">剩余可退</div>
+                        <div
+                          className={
+                            selectedOrderRefundSummary.refundable_cents > 0
+                              ? 'mt-0.5 font-semibold text-emerald-700'
+                              : 'mt-0.5 font-semibold text-red-700'
+                          }
+                        >
+                          {formatMoney(
+                            selectedOrderRefundSummary.refundable_cents,
+                            selectedOrderRefundTranche.currency_code
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    {!isOrderRefundRestored && selectedOrderRefundSummary.refundable_cents === 0 && (
+                      <div className="text-red-700">
+                        该笔流水剩余可退金额为 0（已全额退回或存在在途退款占用），请切换其他流水或核对在途退款。
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <Label size="small" weight="plus" className="mb-1 block">
-                      本次退款金额（{formatCurrencyCode(orderRefundDetail.order.currency_code)}）*
-                    </Label>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <Label size="small" weight="plus" className="block">
+                        本次退款金额（{formatCurrencyCode(orderRefundDetail.order.currency_code)}）*
+                      </Label>
+                      {!isOrderRefundRestored &&
+                        selectedOrderRefundSummary &&
+                        selectedOrderRefundSummary.refundable_cents > 0 && (
+                          <button
+                            type="button"
+                            className="text-[11px] font-medium text-ui-fg-interactive hover:underline"
+                            onClick={() =>
+                              setOrderRefundAmount(
+                                formatCentsToMajor(selectedOrderRefundSummary.refundable_cents)
+                              )
+                            }
+                          >
+                            填入剩余可退
+                          </button>
+                        )}
+                    </div>
                     <Input
                       type="text"
                       inputMode="decimal"
@@ -1909,6 +2088,22 @@ export function FinanceOutboxTab({
                       value={orderRefundAmount}
                       onChange={e => setOrderRefundAmount(e.target.value)}
                     />
+                    {!isOrderRefundRestored && selectedOrderRefundSummary && selectedOrderRefundTranche && (
+                      <Text
+                        size="xsmall"
+                        className={
+                          orderRefundExceedsRefundable
+                            ? 'mt-1 text-red-700 tabular-nums'
+                            : 'mt-1 text-ui-fg-muted tabular-nums'
+                        }
+                      >
+                        {orderRefundExceedsRefundable
+                          ? `超出该笔流水剩余可退上限 ${formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}`
+                          : !orderRefundAmount.trim() && selectedOrderRefundSummary.refundable_cents > 0
+                            ? `可退上限 ${formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}，可点击右上角快速填入`
+                            : `当前流水剩余可退 ${formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}`}
+                      </Text>
+                    )}
                   </div>
                   <div>
                     <Label size="small" className="mb-1 block text-ui-fg-subtle">
@@ -2003,7 +2198,10 @@ export function FinanceOutboxTab({
       <FocusModal
         open={recordPayOpen}
         onOpenChange={open => {
-          if (!open && !recordPayBusy) setRecordPayOpen(false)
+          if (!open && !recordPayBusy) {
+            recordPayLookupSeqRef.current += 1
+            setRecordPayOpen(false)
+          }
         }}
       >
         <FocusModal.Content className="max-w-xl mx-auto my-auto h-fit">
@@ -2014,10 +2212,10 @@ export function FinanceOutboxTab({
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <Label size="small" weight="plus" className="mb-1 block">
-                  定制单 ID *
+                  定制单号 / 内部主键 *
                 </Label>
                 <Input
-                  placeholder="输入定制单 ID（如 co_...）"
+                  placeholder="支持定制业务单号 CO_... 或内部主键 co_..."
                   value={recordPayLookupId}
                   onChange={e => handleRecordPayLookupIdChange(e.target.value)}
                 />
@@ -2034,7 +2232,7 @@ export function FinanceOutboxTab({
 
             {!recordPayDetailMatched && (
               <Text size="xsmall" className="text-ui-fg-subtle">
-                请先输入目标定制单 ID 并点击「查询剩余欠款」，核对订单号、版本与币种后方可入账。
+                支持输入定制业务单号（CO_...）或内部主键（co_...），点击「查询剩余欠款」核对订单号、版本与币种后方可入账。
               </Text>
             )}
 

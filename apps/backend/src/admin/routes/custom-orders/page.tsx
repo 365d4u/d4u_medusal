@@ -15,6 +15,8 @@ import {
   customOrdersApi,
   formatMoney,
   getRoleLabel,
+  type FinanceShortcutAction,
+  type FinanceShortcutRequest,
   type WorkbenchContext,
 } from '../../lib/custom-orders-api'
 import { CsBillingTab } from '../../components/custom-orders/CsBillingTab'
@@ -32,7 +34,28 @@ export default function CustomOrdersWorkbenchPage() {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('cs_billing')
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
   const [ordersRefreshToken, setOrdersRefreshToken] = useState(0)
+  const [financeShortcut, setFinanceShortcut] = useState<FinanceShortcutRequest | null>(null)
   const contextReqSeqRef = useRef(0)
+  const financeShortcutNonceRef = useRef(0)
+
+  const handleOpenFinanceAction = useCallback(
+    (action: FinanceShortcutAction, orderNo: string) => {
+      const cleaned = orderNo.trim()
+      if (!cleaned) return
+      setSelectedOrderId(null)
+      setActiveTab('finance')
+      setFinanceShortcut({
+        nonce: ++financeShortcutNonceRef.current,
+        action,
+        orderNo: cleaned,
+      })
+    },
+    []
+  )
+
+  const handleConsumeFinanceShortcut = useCallback((nonce: number) => {
+    setFinanceShortcut(prev => (prev && prev.nonce === nonce ? null : prev))
+  }, [])
 
   const loadContext = useCallback(async () => {
     const seq = ++contextReqSeqRef.current
@@ -44,6 +67,7 @@ export default function CustomOrdersWorkbenchPage() {
       setContext(ctx)
       if (!ctx.actor.can_finance && !ctx.actor.can_admin) {
         setActiveTab(prev => (prev === 'finance' ? 'cs_billing' : prev))
+        setFinanceShortcut(null)
       }
     } catch (err) {
       if (seq !== contextReqSeqRef.current) return
@@ -168,6 +192,8 @@ export default function CustomOrdersWorkbenchPage() {
                 context={context}
                 onInspectOrder={id => setSelectedOrderId(id)}
                 onDataMutated={() => setOrdersRefreshToken(prev => prev + 1)}
+                pendingShortcut={financeShortcut}
+                onConsumeShortcut={handleConsumeFinanceShortcut}
               />
             </Tabs.Content>
           )}
@@ -181,6 +207,7 @@ export default function CustomOrdersWorkbenchPage() {
           context={context}
           onClose={() => setSelectedOrderId(null)}
           onOrderChanged={() => setOrdersRefreshToken(prev => prev + 1)}
+          onOpenFinanceAction={canViewFinanceTab ? handleOpenFinanceAction : undefined}
         />
       )}
     </div>

@@ -18,10 +18,12 @@ import {
   describeConflictReason,
   describeStoreError,
   fetchPaymentCard,
+  formatPaymentCardItemKind,
   getOrCreatePaymentAttempt,
   hashBillingAddress,
   isAllowedPaypalEndpoint,
   isOceanProvider,
+  resolvePaymentCardItemTitle,
   savePaymentContext,
   SESSION_CHANGE_EVENT,
   StoreApiError,
@@ -58,19 +60,6 @@ const DEFAULT_BILLING: BillingAddressInput = {
   city: '',
   province: '',
   postal_code: '',
-}
-
-function itemKindLabel(kind?: PublicPaymentCardItem['item_kind']): string {
-  switch (kind) {
-    case 'new_draft_deposit':
-      return 'New Commission · Initial Deposit'
-    case 'active_order_balance':
-      return 'In-Studio Commission · Final Balance'
-    case 'active_order_installment':
-      return 'In-Studio Commission · Milestone Payment'
-    default:
-      return 'Custom Fine Jewelry Commission'
-  }
 }
 
 export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
@@ -577,27 +566,40 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               </h2>
               {(card.settled_items ?? []).length > 0 ? (
                 <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
-                  {(card.settled_items ?? []).map((item) => (
-                    <div
-                      key={item.custom_order_id}
-                      className="p-4 flex items-center justify-between gap-4"
-                    >
-                      <div>
-                        <p className="text-sm font-semibold text-[#0B0B0B]">
-                          {item.custom_order_no}
-                        </p>
-                        <p className="text-xs text-[#595959] mt-0.5">
-                          Custom Handcrafted Fine Jewelry · Insured Physical Delivery
+                  {(card.settled_items ?? []).map((item) => {
+                    const matchedItem = itemById.get(item.custom_order_id)
+                    const itemTitle = matchedItem
+                      ? resolvePaymentCardItemTitle(matchedItem)
+                      : item.custom_order_no
+                    return (
+                      <div
+                        key={item.custom_order_id}
+                        className="p-4 flex items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#0B0B0B]">
+                              {itemTitle}
+                            </p>
+                            {matchedItem?.item_kind ? (
+                              <Badge variant="neutral">
+                                {formatPaymentCardItemKind(matchedItem.item_kind)}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <p className="text-xs text-[#595959] tabular-nums">
+                            Order {item.custom_order_no} · Insured Physical Delivery
+                          </p>
+                        </div>
+                        <p className="text-sm font-semibold text-[#15803D] shrink-0">
+                          <MoneyText
+                            cents={item.allocated_amount_cents}
+                            currencyCode={card.currency_code}
+                          />
                         </p>
                       </div>
-                      <p className="text-sm font-semibold text-[#15803D]">
-                        <MoneyText
-                          cents={item.allocated_amount_cents}
-                          currencyCode={card.currency_code}
-                        />
-                      </p>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               ) : (
                 <p className="text-sm text-[#595959]">
@@ -791,7 +793,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <p className="text-sm sm:text-base font-semibold text-[#0B0B0B]">
-                                  {item.label || item.custom_order_no}
+                                  {resolvePaymentCardItemTitle(item)}
                                 </p>
                                 <p className="text-xs text-[#737373] tabular-nums">
                                   Order {item.custom_order_no}
@@ -809,7 +811,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                             <div className="flex flex-wrap items-center gap-2">
                               <Badge variant="neutral">
-                                {itemKindLabel(item.item_kind)}
+                                {formatPaymentCardItemKind(item.item_kind)}
                               </Badge>
                               <Badge variant="success">
                                 Insured Physical Delivery

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   isOceanProvider,
   type BillingAddressInput,
@@ -24,15 +25,6 @@ interface PaymentMethodSelectorProps {
   billingErrors?: BillingValidationErrors
   disabled?: boolean
 }
-
-const COUNTRY_OPTIONS = [
-  { code: 'US', label: 'United States' },
-  { code: 'CA', label: 'Canada' },
-  { code: 'GB', label: 'United Kingdom' },
-  { code: 'AU', label: 'Australia' },
-  { code: 'SG', label: 'Singapore' },
-  { code: 'JP', label: 'Japan' },
-]
 
 function detectApplePaySupport(): boolean {
   if (typeof window === 'undefined') return false
@@ -256,11 +248,20 @@ export function PaymentMethodSelector({
               disabled={disabled}
               error={billingErrors.country_code}
             >
-              {COUNTRY_OPTIONS.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.label} ({c.code})
-                </option>
-              ))}
+              <optgroup label="Popular Markets">
+                {PRIMARY_COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name} ({c.code})
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="All Countries &amp; Regions">
+                {OTHER_COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name} ({c.code})
+                  </option>
+                ))}
+              </optgroup>
             </Select>
           </div>
 
@@ -315,7 +316,13 @@ export function PaymentMethodSelector({
               value={billingAddress.province ?? ''}
               onChange={(e) => updateField('province', e.target.value)}
               disabled={disabled}
-              placeholder={countryCode === 'CA' ? 'ON' : 'NY'}
+              placeholder={
+                countryCode === 'CA'
+                  ? 'ON'
+                  : countryCode === 'US'
+                    ? 'NY'
+                    : 'Region / Province'
+              }
               error={billingErrors.province}
             />
             <Input
@@ -327,7 +334,7 @@ export function PaymentMethodSelector({
               value={billingAddress.postal_code ?? ''}
               onChange={(e) => updateField('postal_code', e.target.value)}
               disabled={disabled}
-              placeholder="10022"
+              placeholder={countryCode === 'US' ? '10022' : 'Postal Code'}
               error={billingErrors.postal_code}
             />
           </div>

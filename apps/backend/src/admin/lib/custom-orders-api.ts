@@ -257,6 +257,9 @@ export interface CustomOrderPaymentTrancheRecord {
   payment_card_id: string | null
   idempotency_key: string
   amount_cents: number
+  refunded_cents?: number
+  pending_refund_cents?: number
+  refundable_cents?: number
   currency_code: string
   provider: PaymentProviderCode | string
   payment_method: string
@@ -276,6 +279,21 @@ export interface CustomOrderPaymentTrancheRecord {
     }
   } | null
   created_at: string
+}
+
+export interface TrancheRefundSummary {
+  amount_cents: number
+  refunded_cents: number
+  pending_refund_cents: number
+  refundable_cents: number
+}
+
+export type FinanceShortcutAction = 'record_payment' | 'order_refund'
+
+export interface FinanceShortcutRequest {
+  nonce: number
+  action: FinanceShortcutAction
+  orderNo: string
 }
 
 export interface CustomOrderDetailResponse {
@@ -368,6 +386,7 @@ export interface CustomPaymentIntentRecord {
 
 export interface PaymentIntentListResponse {
   payment_intents: CustomPaymentIntentRecord[]
+  count: number
   limit: number
   offset: number
 }
@@ -436,6 +455,7 @@ export interface CustomOutboxEventRecord {
 
 export interface OutboxListResponse {
   events: CustomOutboxEventRecord[]
+  count: number
   limit: number
   offset: number
 }
@@ -788,12 +808,48 @@ export function getEventTypeLabel(eventType: string): string {
       return '订单取消'
     case 'custom_order.refund_recorded':
       return '订单实退入账'
+    case 'custom_payment_card.settled':
+      return '聚合支付卡片结清'
     case 'custom_payment_intent.unallocated_needs_refund':
       return '异常扣款待退款'
     case 'custom_payment_intent.refund_recorded':
       return '异常意图实退入账'
     default:
       return eventType
+  }
+}
+
+export function matchesOrderLookup(
+  order: Pick<CustomOrderRecord, 'id' | 'order_no'>,
+  rawInput: string
+): boolean {
+  const trimmed = rawInput.trim()
+  if (!trimmed) return false
+  if (trimmed === order.id || trimmed === order.order_no) return true
+  if (trimmed.startsWith('co_') && trimmed.replace(/^co_/, 'CO_') === order.order_no) {
+    return true
+  }
+  return false
+}
+
+export function getTrancheRefundSummary(
+  tranche: Pick<
+    CustomOrderPaymentTrancheRecord,
+    'amount_cents' | 'refunded_cents' | 'pending_refund_cents' | 'refundable_cents'
+  >
+): TrancheRefundSummary {
+  const amount = Math.max(0, Math.trunc(tranche.amount_cents))
+  const refunded = Math.max(0, Math.trunc(tranche.refunded_cents ?? 0))
+  const pending = Math.max(0, Math.trunc(tranche.pending_refund_cents ?? 0))
+  const refundable =
+    typeof tranche.refundable_cents === 'number' && Number.isFinite(tranche.refundable_cents)
+      ? Math.max(0, Math.trunc(tranche.refundable_cents))
+      : Math.max(0, amount - refunded - pending)
+  return {
+    amount_cents: amount,
+    refunded_cents: refunded,
+    pending_refund_cents: pending,
+    refundable_cents: refundable,
   }
 }
 

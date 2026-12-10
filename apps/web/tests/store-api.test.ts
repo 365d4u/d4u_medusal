@@ -13,6 +13,8 @@ import {
   createOrderPaymentIntent,
   describeConflictReason,
   describeStoreError,
+  fetchPaymentCard,
+  formatPaymentCardItemKind,
   getCustomerEmail,
   getCustomerToken,
   getOrCreatePaymentAttempt,
@@ -21,6 +23,7 @@ import {
   isAllowedPaypalEndpoint,
   loginCustomer,
   resolveOceanCheckoutUrl,
+  resolvePaymentCardItemTitle,
   resolvePaymentContext,
   sanitizeBillingAddress,
   saveCustomerSession,
@@ -840,6 +843,99 @@ describe('Store API request contracts and honest error mapping', () => {
       country_code: 'US',
       province: 'NY',
     })
+  })
+
+  it('preserves item label and item_kind from publicCard responses and provides safe title/badge helpers', async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      assert.ok(url.endsWith('/store/custom-orders/payment-cards/tok_card_label_1'))
+      assert.equal(headers['X-Custom-Payment-Card-Token'], 'tok_card_label_1')
+      return new Response(
+        JSON.stringify({
+          card_no: 'CPC_2026_001',
+          status: 'open',
+          effective_status: 'open',
+          currency_code: 'usd',
+          total_amount_cents: 185000,
+          suggested_total_cents: 185000,
+          expires_at: '2026-12-31T23:59:59.000Z',
+          ocean_over_limit: false,
+          ocean_exempt: false,
+          items: [
+            {
+              custom_order_id: 'co_1',
+              custom_order_no: 'CO_2026_0101',
+              label: '2.0ct Oval Halo Engagement Ring',
+              item_kind: 'new_draft_deposit',
+              amount_cents: 85000,
+              suggested_amount_cents: 85000,
+              allow_amount_edit: false,
+              allow_customer_deselect: false,
+            },
+            {
+              custom_order_id: 'co_2',
+              custom_order_no: 'CO_2026_0102',
+              label: '18K Rose Gold Pavé Eternity Band',
+              item_kind: 'active_order_installment',
+              amount_cents: 60000,
+              suggested_amount_cents: 60000,
+              allow_amount_edit: true,
+              allow_customer_deselect: true,
+            },
+            {
+              custom_order_id: 'co_3',
+              custom_order_no: 'CO_2026_0103',
+              item_kind: 'active_order_balance',
+              amount_cents: 40000,
+              suggested_amount_cents: 40000,
+              allow_amount_edit: false,
+              allow_customer_deselect: true,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const card = await fetchPaymentCard('tok_card_label_1', mockFetch)
+    assert.equal(card.items.length, 3)
+
+    assert.equal(card.items[0].label, '2.0ct Oval Halo Engagement Ring')
+    assert.equal(card.items[0].item_kind, 'new_draft_deposit')
+    assert.equal(
+      resolvePaymentCardItemTitle(card.items[0]),
+      '2.0ct Oval Halo Engagement Ring'
+    )
+    assert.equal(
+      formatPaymentCardItemKind(card.items[0].item_kind),
+      'Draft Deposit'
+    )
+
+    assert.equal(card.items[1].label, '18K Rose Gold Pavé Eternity Band')
+    assert.equal(card.items[1].item_kind, 'active_order_installment')
+    assert.equal(
+      resolvePaymentCardItemTitle(card.items[1]),
+      '18K Rose Gold Pavé Eternity Band'
+    )
+    assert.equal(
+      formatPaymentCardItemKind(card.items[1].item_kind),
+      'Order Installment'
+    )
+
+    // Missing or blank label falls back safely to custom_order_no
+    assert.equal(card.items[2].label, undefined)
+    assert.equal(card.items[2].item_kind, 'active_order_balance')
+    assert.equal(resolvePaymentCardItemTitle(card.items[2]), 'CO_2026_0103')
+    assert.equal(
+      resolvePaymentCardItemTitle({ label: '   ', custom_order_no: 'CO_2026_0103' }),
+      'CO_2026_0103'
+    )
+    assert.equal(
+      formatPaymentCardItemKind(card.items[2].item_kind),
+      'Final Balance'
+    )
+    assert.equal(formatPaymentCardItemKind(undefined), 'Custom Commission')
   })
 })
 

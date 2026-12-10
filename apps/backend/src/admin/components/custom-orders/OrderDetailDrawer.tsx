@@ -19,11 +19,15 @@ import {
 } from '@medusajs/ui'
 import {
   ArrowPath,
+  Check,
   CheckCircleSolid,
   Clock,
+  CurrencyDollar,
   ExclamationCircleSolid,
   LockClosedSolid,
+  Plus,
   ShieldCheck,
+  SquareTwoStack,
 } from '@medusajs/icons'
 import {
   MAX_CUSTOM_ORDER_AMOUNT_CENTS,
@@ -40,11 +44,13 @@ import {
   getOverrideTypeLabel,
   getProviderLabel,
   getStageLabel,
+  getTrancheRefundSummary,
   parseMajorToCents,
   toSafeHttpUrl,
   type ArtifactKind,
   type CustomOrderDetailResponse,
   type CustomOrderSpecsPatch,
+  type FinanceShortcutAction,
   type FulfillmentStageNo,
   type WorkbenchContext,
 } from '../../lib/custom-orders-api'
@@ -54,6 +60,32 @@ interface OrderDetailDrawerProps {
   context: WorkbenchContext
   onClose: () => void
   onOrderChanged?: () => void
+  onOpenFinanceAction?: (action: FinanceShortcutAction, orderNo: string) => void
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    textarea.select()
+    const copied = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return copied
+  } catch {
+    return false
+  }
 }
 
 const ARTIFACT_KIND_OPTIONS: Array<{ value: ArtifactKind; label: string }> = [
@@ -71,11 +103,14 @@ export function OrderDetailDrawer({
   context,
   onClose,
   onOrderChanged,
+  onOpenFinanceAction,
 }: OrderDetailDrawerProps) {
   const [detail, setDetail] = useState<CustomOrderDetailResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [innerTab, setInnerTab] = useState('specs')
+  const [copiedOrderId, setCopiedOrderId] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
 
   // Advance stage state
   const [useOverride, setUseOverride] = useState(false)
@@ -220,6 +255,11 @@ export function OrderDetailDrawer({
     currentOrderIdRef.current = orderId
     reqSeqRef.current += 1
     resetAllFormState()
+    setCopiedOrderId(false)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
     setDetail(null)
     setError(null)
     if (orderId) {
@@ -229,8 +269,29 @@ export function OrderDetailDrawer({
     }
     return () => {
       reqSeqRef.current += 1
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
     }
   }, [orderId, loadDetail, resetAllFormState])
+
+  const handleCopyOrderId = async (idToCopy: string) => {
+    const ok = await copyTextToClipboard(idToCopy)
+    if (ok) {
+      setCopiedOrderId(true)
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedOrderId(false)
+        copyTimerRef.current = null
+      }, 1600)
+      toast.success(`已复制内部主键 ${idToCopy}`)
+    } else {
+      toast.error('复制失败，请手动选中主键复制')
+    }
+  }
 
   const refreshAfterMutation = async (id: string) => {
     onOrderChanged?.()
@@ -242,6 +303,19 @@ export function OrderDetailDrawer({
   const order = detail?.order ?? null
   const progress = detail?.progress ?? null
   const isMutable = order ? order.status === 'draft' || order.status === 'active' : false
+  const canUseFinanceShortcuts = Boolean(
+    onOpenFinanceAction && (context.actor.can_finance || context.actor.can_admin)
+  )
+  const canQuickRecordPayment = Boolean(canUseFinanceShortcuts && order && isMutable)
+  const canQuickRefund = Boolean(
+    canUseFinanceShortcuts &&
+      order &&
+      detail &&
+      order.status !== 'draft' &&
+      detail.payments.some(
+        p => p.status === 'captured' && getTrancheRefundSummary(p).refundable_cents > 0
+      )
+  )
   const nextStage =
     progress && progress.next_stage_no
       ? progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null
@@ -559,9 +633,24 @@ export function OrderDetailDrawer({
                 <Drawer.Title className="flex flex-wrap items-center gap-2 text-base font-semibold">
                   <span>定制单履约详情</span>
                   {order && (
-                    <span className="font-mono text-sm font-medium text-ui-fg-subtle">
+                    <span className="font-mono text-sm font-medium text-ui-fg-base">
                       {order.order_no}
                     </span>
+                  )}
+                  {order && (
+                    <button
+                      type="button"
+                      title="点击复制内部主键"
+                      onClick={() => void handleCopyOrderId(order.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-ui-border-base bg-ui-bg-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ui-fg-subtle transition-colors hover:border-ui-border-strong hover:text-ui-fg-base"
+                    >
+                      <span>ID: {order.id}</span>
+                      {copiedOrderId ? (
+                        <Check className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <SquareTwoStack className="h-3 w-3" />
+                      )}
+                    </button>
                   )}
                 </Drawer.Title>
                 {order && (
@@ -571,18 +660,42 @@ export function OrderDetailDrawer({
                   </Drawer.Description>
                 )}
               </div>
-              {orderId && (
-                <Button
-                  type="button"
-                  size="small"
-                  variant="secondary"
-                  disabled={loading}
-                  onClick={() => void loadDetail(orderId)}
-                >
-                  <ArrowPath />
-                  刷新
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canQuickRecordPayment && order && onOpenFinanceAction && (
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    onClick={() => onOpenFinanceAction('record_payment', order.order_no)}
+                  >
+                    <Plus />
+                    去财务录款
+                  </Button>
+                )}
+                {canQuickRefund && order && onOpenFinanceAction && (
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    onClick={() => onOpenFinanceAction('order_refund', order.order_no)}
+                  >
+                    <CurrencyDollar />
+                    发起退款
+                  </Button>
+                )}
+                {orderId && (
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    disabled={loading}
+                    onClick={() => void loadDetail(orderId)}
+                  >
+                    <ArrowPath />
+                    刷新
+                  </Button>
+                )}
+              </div>
             </div>
           </Drawer.Header>
 
@@ -1603,44 +1716,103 @@ export function OrderDetailDrawer({
                         </Text>
                       ) : (
                         <div className="space-y-2">
-                          {detail.payments.map(tranche => (
-                            <div
-                              key={tranche.id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-ui-border-base bg-ui-bg-base px-3.5 py-2.5 text-xs"
-                            >
-                              <div className="space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-semibold tabular-nums text-emerald-700">
-                                    {formatMoney(tranche.amount_cents, tranche.currency_code)}
+                          {detail.payments.map(tranche => {
+                            const refundSummary = getTrancheRefundSummary(tranche)
+                            return (
+                              <div
+                                key={tranche.id}
+                                className="flex flex-col gap-2 rounded-md border border-ui-border-base bg-ui-bg-base px-3.5 py-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-semibold tabular-nums text-emerald-700">
+                                        实收 {formatMoney(refundSummary.amount_cents, tranche.currency_code)}
+                                      </span>
+                                      <Badge color="grey" size="2xsmall">
+                                        {getProviderLabel(tranche.provider)}
+                                      </Badge>
+                                      {tranche.payment_card_id && (
+                                        <Badge color="blue" size="2xsmall">
+                                          聚合卡片拆账
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    <div className="text-ui-fg-subtle">
+                                      流水号：<span className="font-mono">{tranche.id}</span>
+                                      {tranche.provider_payment_id
+                                        ? ` · 外部单号：${tranche.provider_payment_id}`
+                                        : ''}
+                                      {tranche.metadata_json?.note
+                                        ? ` · 备注：${tranche.metadata_json.note}`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                  <div className="text-right text-[11px] text-ui-fg-muted">
+                                    <div>{formatDateTime(tranche.paid_at)}</div>
+                                    <div>
+                                      操作方：{tranche.actor_type === 'staff' ? '员工录款' : '客户支付'}（
+                                      {tranche.actor_id}）
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-ui-border-base/70 pt-2 text-[11px] tabular-nums text-ui-fg-subtle">
+                                  <span>
+                                    实收：
+                                    <strong className="font-medium text-ui-fg-base">
+                                      {formatMoney(refundSummary.amount_cents, tranche.currency_code)}
+                                    </strong>
                                   </span>
-                                  <Badge color="grey" size="2xsmall">
-                                    {getProviderLabel(tranche.provider)}
-                                  </Badge>
-                                  {tranche.payment_card_id && (
-                                    <Badge color="blue" size="2xsmall">
-                                      聚合卡片拆账
-                                    </Badge>
-                                  )}
-                                </div>
-                                <div className="text-ui-fg-subtle">
-                                  流水号：<span className="font-mono">{tranche.id}</span>
-                                  {tranche.provider_payment_id
-                                    ? ` · 外部单号：${tranche.provider_payment_id}`
-                                    : ''}
-                                  {tranche.metadata_json?.note
-                                    ? ` · 备注：${tranche.metadata_json.note}`
-                                    : ''}
+                                  <span>
+                                    已退：
+                                    <strong
+                                      className={clx(
+                                        'font-medium',
+                                        refundSummary.refunded_cents > 0
+                                          ? 'text-ui-fg-base'
+                                          : 'text-ui-fg-muted'
+                                      )}
+                                    >
+                                      {formatMoney(refundSummary.refunded_cents, tranche.currency_code)}
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    在途：
+                                    <strong
+                                      className={clx(
+                                        'font-medium',
+                                        refundSummary.pending_refund_cents > 0
+                                          ? 'text-amber-700'
+                                          : 'text-ui-fg-muted'
+                                      )}
+                                    >
+                                      {formatMoney(
+                                        refundSummary.pending_refund_cents,
+                                        tranche.currency_code
+                                      )}
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    剩余可退：
+                                    <strong
+                                      className={clx(
+                                        'font-semibold',
+                                        refundSummary.refundable_cents > 0
+                                          ? 'text-emerald-700'
+                                          : 'text-ui-fg-muted'
+                                      )}
+                                    >
+                                      {formatMoney(
+                                        refundSummary.refundable_cents,
+                                        tranche.currency_code
+                                      )}
+                                    </strong>
+                                  </span>
                                 </div>
                               </div>
-                              <div className="text-right text-[11px] text-ui-fg-muted">
-                                <div>{formatDateTime(tranche.paid_at)}</div>
-                                <div>
-                                  操作方：{tranche.actor_type === 'staff' ? '员工录款' : '客户支付'}（
-                                  {tranche.actor_id}）
-                                </div>
-                              </div>
-                            </div>
-                          ))}
+                            )
+                          })}
                         </div>
                       )}
                     </section>
