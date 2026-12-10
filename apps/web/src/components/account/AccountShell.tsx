@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -32,7 +33,7 @@ export interface AccountShellContext {
   customer: AccountCustomerProfile
   setCustomer: (next: AccountCustomerProfile) => void
   refreshSession: () => Promise<AccountCustomerProfile | null>
-  redirectToLogin: (reason?: 'expired' | 'signed_out') => void
+  redirectToLogin: (reason?: 'expired' | 'signed_out' | 'local_only') => void
 }
 
 interface AccountShellProps {
@@ -141,6 +142,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   const [customer, setCustomer] = useState<AccountCustomerProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [sessionError, setSessionError] = useState<string | null>(null)
+  const [signOutError, setSignOutError] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
 
   const mountedRef = useRef(true)
@@ -154,7 +156,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   }, [])
 
   const redirectToLogin = useCallback(
-    (reason?: 'expired' | 'signed_out') => {
+    (reason?: 'expired' | 'signed_out' | 'local_only') => {
       if (redirectingRef.current) return
       redirectingRef.current = true
       const params = new URLSearchParams()
@@ -200,17 +202,40 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   const handleSignOut = async () => {
     if (signingOut) return
     setSigningOut(true)
+    setSignOutError(null)
     try {
-      await logoutAccount({ all_devices: false })
-    } catch {
-      // Proceed to login even on transient error.
+      const res = await logoutAccount({ all_devices: false })
+      if (!mountedRef.current) return
+      if (res.ok && res.remote_revoked) {
+        redirectToLogin('signed_out')
+        return
+      }
+      if (res.local_cleared) {
+        redirectToLogin('local_only')
+        return
+      }
+      setSignOutError(
+        res.message || 'Unable to complete sign-out right now. Please try again.'
+      )
+    } catch (err) {
+      if (!mountedRef.current) return
+      setSignOutError(describeAccountError(err))
     } finally {
       if (mountedRef.current) {
         setSigningOut(false)
-        redirectToLogin('signed_out')
       }
     }
   }
+
+  const shellContext = useMemo<AccountShellContext | null>(() => {
+    if (!customer) return null
+    return {
+      customer,
+      setCustomer,
+      refreshSession,
+      redirectToLogin,
+    }
+  }, [customer, refreshSession, redirectToLogin])
 
   if (loading) {
     return (
@@ -418,13 +443,9 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
           </div>
         </aside>
 
-        <section className="flex-1 min-w-0 w-full">
-          {children({
-            customer,
-            setCustomer,
-            refreshSession,
-            redirectToLogin,
-          })}
+        <section className="flex-1 min-w-0 w-full space-y-4">
+          {signOutError ? <Alert variant="danger">{signOutError}</Alert> : null}
+          {shellContext ? children(shellContext) : null}
         </section>
       </div>
     </PageContainer>

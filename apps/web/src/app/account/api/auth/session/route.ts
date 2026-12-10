@@ -1,5 +1,6 @@
 import {
   buildClearAuthSetCookieHeaders,
+  evictRefreshCacheByToken,
   executeAuthenticatedMedusa,
   isSecureCookieRequest,
   jsonBffResponse,
@@ -33,6 +34,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   if (result.status === 401) {
+    evictRefreshCacheByToken(refreshToken)
     const secure = isSecureCookieRequest(request)
     const clearCookies =
       result.setCookies.length > 0

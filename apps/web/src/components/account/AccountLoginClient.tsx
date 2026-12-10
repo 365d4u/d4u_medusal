@@ -27,7 +27,9 @@ export function AccountLoginClient() {
       ? 'Your session has expired. Please sign in again to continue.'
       : rawNotice === 'signed_out'
         ? 'You have signed out cleanly.'
-        : null
+        : rawNotice === 'local_only'
+          ? 'Signed out on this browser, though remote session revocation could not be confirmed.'
+          : null
 
   useEffect(() => {
     let active = true

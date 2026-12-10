@@ -6,7 +6,7 @@ import {
   fetchStandardOrders,
   type AccountStandardOrderSummary,
 } from '@/lib/account-api'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatMajorDecimalCurrency } from '@/lib/format'
 import { StoreApiError } from '@/lib/store-api'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { Alert } from '@/components/ui/Alert'
@@ -41,29 +41,8 @@ function formatStandardOrderStatus(status: string): {
   }
 }
 
-function formatDecimalTotal(
-  total: string | null,
-  currencyCode: string
-): string {
-  if (total === null || total === '') return '—'
-  const numeric = Number(total)
-  const currency = (currencyCode || 'USD').trim().toUpperCase() || 'USD'
-  if (Number.isFinite(numeric)) {
-    try {
-      return new Intl.NumberFormat('en-US', {
-        style: 'currency',
-        currency,
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }).format(numeric)
-    } catch {
-      return `${currency} ${total}`
-    }
-  }
-  return `${currency} ${total}`
-}
-
 function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
+  const { redirectToLogin } = ctx
   const [orders, setOrders] = useState<AccountStandardOrderSummary[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -97,7 +76,7 @@ function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return
         if (err instanceof StoreApiError && err.status === 401) {
-          ctx.redirectToLogin('expired')
+          redirectToLogin('expired')
           return
         }
         setError(describeAccountError(err))
@@ -107,7 +86,7 @@ function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         }
       }
     },
-    [ctx]
+    [redirectToLogin]
   )
 
   useEffect(() => {
@@ -200,7 +179,7 @@ function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 
                   <div className="sm:text-right shrink-0">
                     <p className="text-base font-semibold text-[#0D0D0D] tabular-nums">
-                      {formatDecimalTotal(order.total, order.currency_code)}
+                      {formatMajorDecimalCurrency(order.total, order.currency_code)}
                     </p>
                     <p className="text-[11px] uppercase tracking-[0.08em] text-[#737373]">
                       {(order.currency_code || 'USD').toUpperCase()}

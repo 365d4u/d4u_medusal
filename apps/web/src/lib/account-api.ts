@@ -20,6 +20,11 @@ import {
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
 
+export interface CurrencyBalanceSummary {
+  currency_code: string
+  amount_cents: number
+}
+
 export interface AccountCustomerProfile {
   id: string
   email: string
@@ -32,8 +37,48 @@ export interface AccountCustomerProfile {
   custom_orders_summary: {
     active_count: number
     pending_review_count: number
-    unpaid_balance_cents: number
+    unpaid_balance_cents?: number
+    unpaid_balances_by_currency?: CurrencyBalanceSummary[]
   }
+}
+
+/**
+ * Normalizes overview unpaid balances into a per-currency list without ever
+ * summing across different currencies or mislabeling non-USD balances as USD.
+ */
+export function resolveOverviewUnpaidBalances(
+  summary: AccountCustomerProfile['custom_orders_summary'] | null | undefined
+): CurrencyBalanceSummary[] {
+  if (!summary) return []
+  if (Array.isArray(summary.unpaid_balances_by_currency)) {
+    return summary.unpaid_balances_by_currency
+      .filter(
+        (entry) =>
+          entry &&
+          typeof entry.currency_code === 'string' &&
+          entry.currency_code.trim().length > 0 &&
+          typeof entry.amount_cents === 'number' &&
+          Number.isFinite(entry.amount_cents) &&
+          entry.amount_cents > 0
+      )
+      .map((entry) => ({
+        currency_code: entry.currency_code.trim().toUpperCase(),
+        amount_cents: Math.round(entry.amount_cents),
+      }))
+  }
+  if (
+    typeof summary.unpaid_balance_cents === 'number' &&
+    Number.isFinite(summary.unpaid_balance_cents) &&
+    summary.unpaid_balance_cents > 0
+  ) {
+    return [
+      {
+        currency_code: 'USD',
+        amount_cents: Math.round(summary.unpaid_balance_cents),
+      },
+    ]
+  }
+  return []
 }
 
 export interface AccountAddress {
@@ -93,8 +138,13 @@ export interface AccountPasswordUpdateResponse {
 }
 
 export interface AccountLogoutResponse {
-  ok: true
+  ok: boolean
+  status: number
+  local_cleared: boolean
+  remote_revoked: boolean
   revoked_count: number
+  code?: string
+  message?: string
 }
 
 export interface AccountAddressInput {
@@ -109,6 +159,32 @@ export interface AccountAddressInput {
   phone?: string
   company?: string
   address_name?: string
+  is_default_shipping?: boolean
+  is_default_billing?: boolean
+}
+
+export type ClearableAddressField =
+  | 'address_name'
+  | 'first_name'
+  | 'last_name'
+  | 'company'
+  | 'address_2'
+  | 'province'
+  | 'postal_code'
+  | 'phone'
+
+export interface AccountAddressUpdateInput {
+  address_1?: string
+  city?: string
+  country_code?: string
+  address_2?: string | null
+  province?: string | null
+  postal_code?: string | null
+  first_name?: string | null
+  last_name?: string | null
+  phone?: string | null
+  company?: string | null
+  address_name?: string | null
   is_default_shipping?: boolean
   is_default_billing?: boolean
 }
@@ -248,7 +324,9 @@ export function sanitizeAccountNextPath(
       pathname !== '/account/api' &&
       !pathname.startsWith('/account/api/'))
 
-  const isAllowedPayReturnPath = pathname === '/pay/return'
+  const isAllowedPayReturnPath =
+    pathname === '/pay/return' &&
+    (parsed.search === '' || parsed.search === '?resume=1')
 
   if (!isAllowedAccountPath && !isAllowedPayReturnPath) {
     return fallback
@@ -285,6 +363,18 @@ export function describeAccountError(error: unknown): string {
         return 'Please sign in to continue.'
       case 'PASSWORD_ALREADY_SET':
         return 'A password is already configured on your account. Use the change password form instead.'
+      case 'PASSWORD_EMAIL_VERIFICATION_REQUIRED':
+        return 'Your current password was created before email verification. Please use "Forgot password?" or sign in with an email verification code to establish a verified password.'
+      case 'GOOGLE_EMAIL_VERIFICATION_REQUIRED':
+        return 'Please verify your email address with a 6-digit code to finish linking your Google account.'
+      case 'LOGOUT_REMOTE_FAILED':
+        return 'We could not confirm remote session revocation right now. Please try again.'
+      case 'UPSTREAM_TIMEOUT':
+        return 'The request timed out. Please try again in a moment.'
+      case 'SERVICE_BUSY':
+        return 'Authentication services are briefly busy. Please try again in a moment.'
+      case 'PAYLOAD_TOO_LARGE':
+        return 'The submitted request was too large.'
       case 'ADDRESS_NOT_FOUND':
         return 'That saved address could not be found. Please refresh your address book.'
       case 'IDENTITY_CONFLICT':
@@ -498,12 +588,14 @@ export async function resetAccountPassword(
 }
 
 export async function loginWithGoogleIdToken(
-  payload: { id_token: string; device_label?: string },
+  payload: { id_token: string; code?: string; device_label?: string },
   fetchImpl?: typeof fetch
 ): Promise<AccountAuthSuccessResponse> {
   const deviceLabel = payload.device_label ?? getClientDeviceLabel()
+  const cleanCode = payload.code ? normalizeOtpCode(payload.code) : ''
   const body: Record<string, unknown> = {
     id_token: payload.id_token,
+    ...(cleanCode ? { code: cleanCode } : {}),
     ...(deviceLabel ? { device_label: deviceLabel } : {}),
   }
   const result = await bffRequest<AccountAuthSuccessResponse>(
@@ -517,19 +609,61 @@ export async function loginWithGoogleIdToken(
 
 export async function logoutAccount(
   options: { all_devices?: boolean } = {},
-  fetchImpl?: typeof fetch
+  fetchImpl: typeof fetch = fetch
 ): Promise<AccountLogoutResponse> {
   const body: Record<string, unknown> =
     options.all_devices !== undefined
       ? { all_devices: options.all_devices }
       : {}
-  const result = await bffRequest<AccountLogoutResponse>(
-    '/account/api/auth/logout',
-    { method: 'POST', body, fetchImpl }
-  )
-  clearLegacyCustomerSessionStorage()
-  notifySessionChanged()
-  return result
+
+  const response = await fetchImpl('/account/api/auth/logout', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: JSON.stringify(body),
+  })
+
+  const rawText = await response.text()
+  let parsed: Record<string, unknown> = {}
+  if (rawText) {
+    try {
+      const json = JSON.parse(rawText)
+      if (json && typeof json === 'object' && !Array.isArray(json)) {
+        parsed = json as Record<string, unknown>
+      }
+    } catch {
+      parsed = {}
+    }
+  }
+
+  const localCleared = parsed.local_cleared === true
+  const remoteRevoked = parsed.remote_revoked === true
+  const ok = response.ok && parsed.ok === true
+  const revokedCount =
+    typeof parsed.revoked_count === 'number' ? parsed.revoked_count : 0
+
+  if (localCleared || ok) {
+    clearLegacyCustomerSessionStorage()
+    notifySessionChanged()
+  }
+
+  return {
+    ok,
+    status: response.status,
+    local_cleared: localCleared || ok,
+    remote_revoked: remoteRevoked || ok,
+    revoked_count: revokedCount,
+    ...(typeof parsed.code === 'string' && parsed.code.trim()
+      ? { code: parsed.code.trim() }
+      : {}),
+    ...(typeof parsed.message === 'string' && parsed.message.trim()
+      ? { message: parsed.message.trim() }
+      : {}),
+  }
 }
 
 // --- BFF Profile, Password, Addresses, Standard Orders ---
@@ -596,8 +730,19 @@ export async function fetchAccountAddresses(
   })
 }
 
-function cleanAddressPayload(
-  input: Partial<AccountAddressInput>
+const CLEARABLE_ADDRESS_KEYS: readonly ClearableAddressField[] = [
+  'address_name',
+  'first_name',
+  'last_name',
+  'company',
+  'address_2',
+  'province',
+  'postal_code',
+  'phone',
+]
+
+function cleanAddressCreatePayload(
+  input: AccountAddressInput
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   const textKeys: (keyof AccountAddressInput)[] = [
@@ -631,27 +776,106 @@ function cleanAddressPayload(
   return out
 }
 
+export function cleanAddressUpdatePayload(
+  input: AccountAddressUpdateInput
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  const requiredTextKeys = ['address_1', 'city', 'country_code'] as const
+  for (const key of requiredTextKeys) {
+    const val = input[key]
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed) {
+        out[key] = key === 'country_code' ? trimmed.toUpperCase() : trimmed
+      }
+    }
+  }
+  for (const key of CLEARABLE_ADDRESS_KEYS) {
+    const val = input[key]
+    if (val === null) {
+      out[key] = null
+    } else if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed) {
+        out[key] = trimmed
+      }
+    }
+  }
+  if (typeof input.is_default_shipping === 'boolean') {
+    out.is_default_shipping = input.is_default_shipping
+  }
+  if (typeof input.is_default_billing === 'boolean') {
+    out.is_default_billing = input.is_default_billing
+  }
+  return out
+}
+
+/**
+ * Builds a PATCH payload for editing an existing address:
+ * - Non-empty optional strings are sent trimmed.
+ * - Previously populated optional fields that the user cleared to blank are sent as explicit `null`.
+ * - Previously empty optional fields left blank are omitted.
+ */
+export function buildAddressEditPayload(
+  original: AccountAddress,
+  form: {
+    address_1: string
+    city: string
+    country_code: string
+    address_2: string
+    province: string
+    postal_code: string
+    first_name: string
+    last_name: string
+    phone: string
+    company: string
+    address_name: string
+    is_default_shipping: boolean
+    is_default_billing: boolean
+  }
+): AccountAddressUpdateInput {
+  const payload: AccountAddressUpdateInput = {
+    address_1: form.address_1.trim(),
+    city: form.city.trim(),
+    country_code: form.country_code.trim().toUpperCase(),
+    is_default_shipping: form.is_default_shipping,
+    is_default_billing: form.is_default_billing,
+  }
+
+  for (const key of CLEARABLE_ADDRESS_KEYS) {
+    const nextVal = form[key].trim()
+    const prevVal = (original[key] ?? '').trim()
+    if (nextVal) {
+      payload[key] = nextVal
+    } else if (prevVal) {
+      payload[key] = null
+    }
+  }
+
+  return payload
+}
+
 export async function createAccountAddress(
   payload: AccountAddressInput,
   fetchImpl?: typeof fetch
 ): Promise<{ address: AccountAddress }> {
   return bffRequest<{ address: AccountAddress }>('/account/api/addresses', {
     method: 'POST',
-    body: cleanAddressPayload(payload),
+    body: cleanAddressCreatePayload(payload),
     fetchImpl,
   })
 }
 
 export async function updateAccountAddress(
   addressId: string,
-  payload: Partial<AccountAddressInput>,
+  payload: AccountAddressUpdateInput,
   fetchImpl?: typeof fetch
 ): Promise<{ address: AccountAddress }> {
   return bffRequest<{ address: AccountAddress }>(
     `/account/api/addresses/${encodeURIComponent(addressId)}`,
     {
       method: 'PATCH',
-      body: cleanAddressPayload(payload),
+      body: cleanAddressUpdatePayload(payload),
       fetchImpl,
     }
   )

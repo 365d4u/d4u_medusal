@@ -162,6 +162,7 @@ function OrderDetailContent({
   orderId: string
   ctx: AccountShellContext
 }) {
+  const { redirectToLogin, refreshSession } = ctx
   const [detail, setDetail] = useState<CustomerOrderDetailResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -258,7 +259,7 @@ function OrderDetailContent({
         return
       }
       if (err instanceof StoreApiError && err.status === 401) {
-        ctx.redirectToLogin('expired')
+        redirectToLogin('expired')
         return
       }
       setLoadError(describeAccountError(err))
@@ -267,7 +268,7 @@ function OrderDetailContent({
         setLoading(false)
       }
     }
-  }, [orderId, ctx])
+  }, [orderId, redirectToLogin])
 
   useEffect(() => {
     submitSeqRef.current += 1
@@ -436,7 +437,7 @@ function OrderDetailContent({
               : 'Your revision notes have been shared with your studio designer.',
         },
       }))
-      void ctx.refreshSession()
+      void refreshSession()
     } catch (err) {
       if (
         !mountedRef.current ||
@@ -446,7 +447,7 @@ function OrderDetailContent({
         return
       }
       if (err instanceof StoreApiError && err.status === 401) {
-        ctx.redirectToLogin('expired')
+        redirectToLogin('expired')
         return
       }
       setReviewFeedback((prev) => ({
@@ -640,7 +641,7 @@ function OrderDetailContent({
       }
       if (err instanceof StoreApiError) {
         if (err.status === 401) {
-          ctx.redirectToLogin('expired')
+          redirectToLogin('expired')
           return
         }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {

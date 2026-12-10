@@ -5,6 +5,12 @@ import { useSearchParams } from 'next/navigation'
 import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
 import { captureBffOrderPaymentIntent } from '@/lib/account-api'
 import {
+  clearOrderReturnResume,
+  ORDER_RETURN_LOGIN_PATH,
+  readOrderReturnResume,
+  saveOrderReturnResume,
+} from '@/lib/storage'
+import {
   CANCELLED_NO_REF_RETURN_MESSAGE,
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
@@ -41,6 +47,7 @@ type ReturnPhase =
   | 'error'
 
 function cleanupMatchedPayment(ctx: PendingPaymentContext | null): void {
+  clearOrderReturnResume()
   if (!ctx) return
   clearPaymentContext(ctx)
   const attemptRef = ctx.attempt_ref ?? ctx.ref
@@ -53,6 +60,7 @@ function cleanupMatchedPayment(ctx: PendingPaymentContext | null): void {
 
 export function PaymentReturnClient() {
   const searchParams = useSearchParams()
+  const isResumeReturn = searchParams.get('resume')?.trim() === '1'
   const queryIntentId = searchParams.get('intent_id')?.trim() || null
   const queryRef = searchParams.get('ref')?.trim() || null
   const queryTarget = searchParams.get('target')?.trim() || null
@@ -63,7 +71,7 @@ export function PaymentReturnClient() {
   const isExplicitlyCancelled =
     queryCancelledRaw === '1' || queryCancelledRaw === 'true'
 
-  const lookupKey = `${queryIntentId ?? ''}|${queryRef ?? ''}|${queryTarget ?? ''}|${queryOrderId ?? ''}|${queryProviderToken ?? ''}|${queryPayerId ?? ''}|${queryCancelledRaw ?? ''}`
+  const lookupKey = `${isResumeReturn ? 'resume' : ''}|${queryIntentId ?? ''}|${queryRef ?? ''}|${queryTarget ?? ''}|${queryOrderId ?? ''}|${queryProviderToken ?? ''}|${queryPayerId ?? ''}|${queryCancelledRaw ?? ''}`
 
   const [phase, setPhase] = useState<ReturnPhase>('verifying')
   const [context, setContext] = useState<PendingPaymentContext | null>(null)
@@ -79,13 +87,8 @@ export function PaymentReturnClient() {
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
   const settledKeyRef = useRef<string | null>(null)
-  const isCardFlowRef = useRef<boolean>(queryTarget !== 'order')
+  const isCardFlowRef = useRef<boolean>(!isResumeReturn && queryTarget !== 'order')
   const statelessAuthRequiredRef = useRef<boolean>(false)
-
-  const currentReturnPath = (() => {
-    const qs = searchParams.toString()
-    return qs ? `/pay/return?${qs}` : '/pay/return'
-  })()
 
   useEffect(() => {
     mountedRef.current = true
@@ -107,9 +110,18 @@ export function PaymentReturnClient() {
     setCanRetryError(true)
 
     try {
+      const resumeState =
+        isResumeReturn && !queryIntentId && !queryRef
+          ? readOrderReturnResume()
+          : null
+
+      const effectiveLookupIntentId = queryIntentId ?? resumeState?.intent_id ?? null
+      const effectiveLookupRef = queryRef ?? resumeState?.ref ?? null
+      const effectiveLookupOrderId = queryOrderId ?? resumeState?.order_id ?? null
+
       const localCtx = resolvePaymentContext({
-        intentId: queryIntentId,
-        ref: queryRef,
+        intentId: effectiveLookupIntentId,
+        ref: effectiveLookupRef,
       })
 
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -117,10 +129,14 @@ export function PaymentReturnClient() {
       setContext(localCtx)
       setSavedCardToken(localCtx?.card_token ?? null)
       setSavedOrderId(
-        localCtx?.order_id ?? (queryTarget === 'order' ? queryOrderId : null)
+        localCtx?.order_id ??
+          (queryTarget === 'order' || isResumeReturn
+            ? effectiveLookupOrderId
+            : null)
       )
 
       const shouldTryStatelessCardReturn =
+        !isResumeReturn &&
         Boolean(queryRef) &&
         queryTarget !== 'order' &&
         !statelessAuthRequiredRef.current &&
@@ -214,6 +230,9 @@ export function PaymentReturnClient() {
 
       // 2. Signed-in single-order return (via HttpOnly Cookie BFF) or same-tab anonymous card fallback.
       if (!localCtx) {
+        if (isResumeReturn) {
+          clearOrderReturnResume()
+        }
         isCardFlowRef.current = queryTarget === 'card'
         setPhase('missing_session')
         return
@@ -233,7 +252,7 @@ export function PaymentReturnClient() {
         const captured: CaptureIntentResponse = isCardFlow
           ? await captureCardPaymentIntent(cardToken!, effectiveIntentId)
           : await captureBffOrderPaymentIntent(
-              localCtx.order_id ?? queryOrderId,
+              localCtx.order_id ?? effectiveLookupOrderId,
               effectiveIntentId
             )
 
@@ -259,6 +278,11 @@ export function PaymentReturnClient() {
 
         if (err instanceof StoreApiError) {
           if (err.status === 401 && !isCardFlow) {
+            saveOrderReturnResume({
+              intent_id: effectiveIntentId,
+              ref: localCtx.ref ?? effectiveLookupRef,
+              order_id: localCtx.order_id ?? effectiveLookupOrderId,
+            })
             setPhase('auth_required')
             setMessage(
               'Please sign in with the order owner account to finish confirming this payment—your checkout reference is preserved.'
@@ -297,6 +321,7 @@ export function PaymentReturnClient() {
     }
   }, [
     lookupKey,
+    isResumeReturn,
     queryIntentId,
     queryRef,
     queryTarget,
@@ -310,14 +335,14 @@ export function PaymentReturnClient() {
     // Reset stale previous transaction state when query parameters change.
     settledKeyRef.current = null
     statelessAuthRequiredRef.current = false
-    isCardFlowRef.current = queryTarget !== 'order'
+    isCardFlowRef.current = !isResumeReturn && queryTarget !== 'order'
     setReceipt(null)
     setStatelessReceipt(null)
     setContext(null)
     setSavedCardToken(null)
     setSavedOrderId(null)
     void verifyCapture()
-  }, [verifyCapture, queryTarget])
+  }, [verifyCapture, queryTarget, isResumeReturn])
 
   return (
     <PageContainer width="narrow">
@@ -804,7 +829,7 @@ export function PaymentReturnClient() {
           ) : null}
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
             <ButtonLink
-              href={`/account/login?next=${encodeURIComponent(currentReturnPath)}`}
+              href={ORDER_RETURN_LOGIN_PATH}
               variant="primary"
               className="w-full sm:w-auto bg-[#0D0D0D] hover:bg-[#262626]"
             >

@@ -55,6 +55,7 @@ function statusBadge(order: PublicCustomOrder): {
 }
 
 function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
+  const { customer, redirectToLogin } = ctx
   const [orders, setOrders] = useState<PublicCustomOrder[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -94,7 +95,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           return
         }
         if (err instanceof StoreApiError && err.status === 401) {
-          ctx.redirectToLogin('expired')
+          redirectToLogin('expired')
           return
         }
         setError(describeAccountError(err))
@@ -104,7 +105,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         }
       }
     },
-    [ctx]
+    [redirectToLogin]
   )
 
   useEffect(() => {
@@ -125,7 +126,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const showingFrom = totalCount === 0 ? 0 : offset + 1
   const showingTo = offset + orders.length
   const pendingReviewCount =
-    ctx.customer.custom_orders_summary?.pending_review_count ?? 0
+    customer.custom_orders_summary?.pending_review_count ?? 0
 
   return (
     <div className="space-y-6">
@@ -213,18 +214,24 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             Return to Studio Home
           </ButtonLink>
         </Card>
-      ) : filteredOrders.length === 0 ? (
-        <Card padding="lg" className="text-center space-y-3">
-          <p className="text-sm font-medium text-[#0D0D0D]">
-            No custom orders match this filter on the current page.
-          </p>
-          <Button variant="secondary" size="sm" onClick={() => setFilter('all')}>
-            Show All Pieces
-          </Button>
-        </Card>
       ) : (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {filteredOrders.length === 0 ? (
+            <Card padding="lg" className="text-center space-y-3">
+              <p className="text-sm font-medium text-[#0D0D0D]">
+                No custom orders match this filter on the current page.
+              </p>
+              {totalCount > PAGE_SIZE ? (
+                <p className="text-xs text-[#595959]">
+                  Use Previous or Next below to check other pages, or reset the filter to show all pieces on this page.
+                </p>
+              ) : null}
+              <Button variant="secondary" size="sm" onClick={() => setFilter('all')}>
+                Show All Pieces
+              </Button>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {filteredOrders.map((order) => {
               const grandTotal =
                 order.product_total_cents + order.shipping_fee_cents
@@ -355,7 +362,8 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                 </Link>
               )
             })}
-          </div>
+            </div>
+          )}
 
           {totalCount > PAGE_SIZE ? (
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-[#E5E5E5]">

@@ -28,7 +28,15 @@ import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { PasswordRequirementsChecklist } from './PasswordRequirementsChecklist'
 
-type AuthStep = 'email' | 'otp' | 'password' | 'reset'
+type AuthStep = 'email' | 'otp' | 'password' | 'reset' | 'google_verify'
+type OtpPurpose = 'login' | 'password_reset'
+
+interface SendOtpResult {
+  ok: boolean
+  rateLimited?: boolean
+  retryAfterSeconds?: number
+  error?: string
+}
 
 interface GoogleCredentialResponse {
   credential?: string
@@ -68,6 +76,98 @@ export interface EmailFirstAuthCardProps {
 const GOOGLE_CLIENT_ID =
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || ''
 
+const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client'
+let gisLoadPromise: Promise<GoogleAccountsId> | null = null
+
+/**
+ * Module-scoped resettable Google Identity Services script loader:
+ * - Resolves immediately if `window.google?.accounts?.id` is already present.
+ * - Uses paired `addEventListener` / `removeEventListener` cleanup.
+ * - Resets the cached promise and removes failed scripts on error so retries work cleanly.
+ */
+function loadGoogleIdentityServices(): Promise<GoogleAccountsId> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(new Error('Browser DOM unavailable'))
+  }
+  const existingGsi = window.google?.accounts?.id
+  if (existingGsi) {
+    return Promise.resolve(existingGsi)
+  }
+  if (gisLoadPromise) {
+    return gisLoadPromise
+  }
+
+  gisLoadPromise = new Promise<GoogleAccountsId>((resolve, reject) => {
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[data-d4u-gsi="true"]'
+    )
+    const script = existingScript ?? document.createElement('script')
+
+    const cleanupListeners = () => {
+      script.removeEventListener('load', handleLoad)
+      script.removeEventListener('error', handleError)
+    }
+
+    const handleLoad = () => {
+      cleanupListeners()
+      const gsi = window.google?.accounts?.id
+      if (gsi) {
+        resolve(gsi)
+      } else {
+        gisLoadPromise = null
+        reject(new Error('Google Identity Services did not initialize.'))
+      }
+    }
+
+    const handleError = () => {
+      cleanupListeners()
+      gisLoadPromise = null
+      if (script.parentNode) {
+        script.parentNode.removeChild(script)
+      }
+      reject(new Error('Failed to load Google Identity Services script.'))
+    }
+
+    script.addEventListener('load', handleLoad)
+    script.addEventListener('error', handleError)
+
+    if (!existingScript) {
+      script.src = GIS_SCRIPT_SRC
+      script.async = true
+      script.defer = true
+      script.dataset.d4uGsi = 'true'
+      document.head.appendChild(script)
+    }
+  })
+
+  return gisLoadPromise
+}
+
+/**
+ * Best-effort display-only email hint extracted from the Google ID token already
+ * held in memory (never trusted for authorization; backend verifies signature).
+ */
+function extractEmailHintFromIdToken(idToken: string): string | null {
+  try {
+    const parts = idToken.split('.')
+    if (parts.length < 2) return null
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const decoded = atob(padded)
+    const payload = JSON.parse(decoded) as Record<string, unknown>
+    if (typeof payload.email === 'string' && isValidAccountEmail(payload.email)) {
+      return normalizeAccountEmail(payload.email)
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function makeCooldownKey(email: string, purpose: OtpPurpose): string {
+  return `${normalizeAccountEmail(email)}:${purpose}`
+}
+
 export function EmailFirstAuthCard({
   onAuthenticated,
   notice,
@@ -84,7 +184,15 @@ export function EmailFirstAuthCard({
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showNewPassword, setShowNewPassword] = useState(false)
 
-  const [cooldownSeconds, setCooldownSeconds] = useState(0)
+  // Strictly in-memory React state for Google first-time third-party domain verification (409).
+  const [pendingGoogleIdToken, setPendingGoogleIdToken] = useState<string | null>(null)
+
+  // Per-(email, purpose) cooldown deadlines in epoch ms.
+  const [cooldownDeadlines, setCooldownDeadlines] = useState<Map<string, number>>(
+    () => new Map()
+  )
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now())
+
   const [infoBanner, setInfoBanner] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -104,25 +212,103 @@ export function EmailFirstAuthCard({
     }
   }, [])
 
+  // Tick every second only while at least one cooldown deadline is active.
   useEffect(() => {
-    if (cooldownSeconds <= 0) return
+    let hasActive = false
+    const now = Date.now()
+    for (const expiresAt of cooldownDeadlines.values()) {
+      if (expiresAt > now) {
+        hasActive = true
+        break
+      }
+    }
+    if (!hasActive) return
+
     const timer = window.setInterval(() => {
-      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1))
+      const tick = Date.now()
+      setNowTickMs(tick)
+      setCooldownDeadlines((prev) => {
+        let changed = false
+        for (const expiresAt of prev.values()) {
+          if (expiresAt <= tick) {
+            changed = true
+            break
+          }
+        }
+        if (!changed) return prev
+        const next = new Map<string, number>()
+        for (const [k, expiresAt] of prev.entries()) {
+          if (expiresAt > tick) {
+            next.set(k, expiresAt)
+          }
+        }
+        return next
+      })
     }, 1000)
+
     return () => window.clearInterval(timer)
-  }, [cooldownSeconds])
+  }, [cooldownDeadlines])
+
+  const setCooldownFor = useCallback(
+    (targetEmail: string, purpose: OtpPurpose, seconds: number) => {
+      const clamped = Math.max(0, Math.ceil(seconds))
+      if (clamped <= 0) return
+      const now = Date.now()
+      const key = makeCooldownKey(targetEmail, purpose)
+      setNowTickMs(now)
+      setCooldownDeadlines((prev) => {
+        const next = new Map(prev)
+        next.set(key, now + clamped * 1000)
+        return next
+      })
+    },
+    []
+  )
+
+  const getCooldownSeconds = useCallback(
+    (targetEmail: string, purpose: OtpPurpose): number => {
+      if (!targetEmail) return 0
+      const expiresAt = cooldownDeadlines.get(makeCooldownKey(targetEmail, purpose))
+      if (!expiresAt) return 0
+      return Math.max(0, Math.ceil((expiresAt - nowTickMs) / 1000))
+    },
+    [cooldownDeadlines, nowTickMs]
+  )
+
+  const normalizedEmail = normalizeAccountEmail(email)
+  const loginCooldownSeconds = getCooldownSeconds(normalizedEmail, 'login')
+  const resetCooldownSeconds = getCooldownSeconds(normalizedEmail, 'password_reset')
 
   const handleGoogleCredential = useCallback(async (credential: string) => {
-    if (!credential.trim()) return
+    if (!credential.trim() || !mountedRef.current) return
     setGoogleSubmitting(true)
     setError(null)
     setInfoBanner(null)
     try {
       const res = await loginWithGoogleIdToken({ id_token: credential })
       if (!mountedRef.current) return
+      setPendingGoogleIdToken(null)
       onAuthenticatedRef.current(res.customer)
     } catch (err) {
       if (!mountedRef.current) return
+      if (
+        err instanceof StoreApiError &&
+        err.status === 409 &&
+        err.code === 'GOOGLE_EMAIL_VERIFICATION_REQUIRED'
+      ) {
+        const emailHint = extractEmailHintFromIdToken(credential)
+        if (emailHint) {
+          setEmail(emailHint)
+        }
+        setPendingGoogleIdToken(credential)
+        setOtpCode('')
+        setError(null)
+        setInfoBanner(
+          'To link this Google account for the first time, verify ownership of your email with a 6-digit sign-in code.'
+        )
+        setStep('google_verify')
+        return
+      }
       setError(describeAccountError(err))
     } finally {
       if (mountedRef.current) {
@@ -138,83 +324,59 @@ export function EmailFirstAuthCard({
     }
     let cancelled = false
 
-    const renderGoogleButton = () => {
-      if (cancelled || !mountedRef.current) return
-      const gsi = window.google?.accounts?.id
-      const container = googleContainerRef.current
-      if (!gsi || !container) return
-      try {
-        container.innerHTML = ''
-        gsi.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          callback: (resp) => {
-            if (resp.credential) {
-              void handleGoogleCredential(resp.credential)
-            }
-          },
-          auto_select: false,
-          cancel_on_tap_outside: true,
-        })
-        gsi.renderButton(container, {
-          type: 'standard',
-          theme: 'outline',
-          size: 'large',
-          shape: 'pill',
-          text: 'continue_with',
-          width: Math.min(376, container.clientWidth || 360),
-        })
-        setGoogleReady(true)
-      } catch {
-        setGoogleReady(false)
-      }
-    }
-
-    if (window.google?.accounts?.id) {
-      renderGoogleButton()
-      return () => {
-        cancelled = true
-      }
-    }
-
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[data-d4u-gsi="true"]'
-    )
-    if (existingScript) {
-      existingScript.addEventListener('load', renderGoogleButton)
-      return () => {
-        cancelled = true
-        existingScript.removeEventListener('load', renderGoogleButton)
-      }
-    }
-
-    const script = document.createElement('script')
-    script.src = 'https://accounts.google.com/gsi/client'
-    script.async = true
-    script.defer = true
-    script.dataset.d4uGsi = 'true'
-    script.onload = renderGoogleButton
-    script.onerror = () => {
-      if (!cancelled && mountedRef.current) {
-        setGoogleReady(false)
-      }
-    }
-    document.head.appendChild(script)
+    void loadGoogleIdentityServices()
+      .then((gsi) => {
+        if (cancelled || !mountedRef.current) return
+        const container = googleContainerRef.current
+        if (!container) return
+        try {
+          container.innerHTML = ''
+          gsi.initialize({
+            client_id: GOOGLE_CLIENT_ID,
+            callback: (resp) => {
+              if (cancelled || !mountedRef.current) return
+              if (resp.credential) {
+                void handleGoogleCredential(resp.credential)
+              }
+            },
+            auto_select: false,
+            cancel_on_tap_outside: true,
+          })
+          gsi.renderButton(container, {
+            type: 'standard',
+            theme: 'outline',
+            size: 'large',
+            shape: 'pill',
+            text: 'continue_with',
+            width: Math.min(376, container.clientWidth || 360),
+          })
+          setGoogleReady(true)
+        } catch {
+          if (!cancelled && mountedRef.current) {
+            setGoogleReady(false)
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) {
+          setGoogleReady(false)
+        }
+      })
 
     return () => {
       cancelled = true
-      script.removeEventListener('load', renderGoogleButton)
     }
   }, [step, handleGoogleCredential])
 
-  const normalizedEmail = normalizeAccountEmail(email)
-
   const sendOtp = async (
-    purpose: 'login' | 'password_reset',
-    options: { isResend?: boolean } = {}
-  ): Promise<boolean> => {
-    if (!isValidAccountEmail(normalizedEmail)) {
-      setError('Please enter a valid email address.')
-      return false
+    purpose: OtpPurpose,
+    options: { isResend?: boolean; targetEmail?: string } = {}
+  ): Promise<SendOtpResult> => {
+    const targetEmail = normalizeAccountEmail(options.targetEmail ?? normalizedEmail)
+    if (!isValidAccountEmail(targetEmail)) {
+      const msg = 'Please enter a valid email address.'
+      setError(msg)
+      return { ok: false, error: msg }
     }
 
     if (options.isResend) {
@@ -226,33 +388,41 @@ export function EmailFirstAuthCard({
 
     try {
       const receipt = await requestAccountOtp({
-        email: normalizedEmail,
+        email: targetEmail,
         purpose,
       })
-      if (!mountedRef.current) return false
-      setCooldownSeconds(receipt.cooldown_seconds || 60)
+      if (!mountedRef.current) return { ok: false }
+      const cooldown = receipt.cooldown_seconds || 60
+      setCooldownFor(targetEmail, purpose, cooldown)
       if (purpose === 'password_reset') {
         setInfoBanner(
           'If an account exists for this email, we sent a 6-digit reset code.'
         )
       } else {
         setInfoBanner(
-          `We sent a 6-digit verification code to ${normalizedEmail}.`
+          `We sent a 6-digit verification code to ${targetEmail}.`
         )
       }
-      return true
+      return { ok: true, retryAfterSeconds: cooldown }
     } catch (err) {
-      if (!mountedRef.current) return false
-      if (
-        err instanceof StoreApiError &&
-        err.status === 429 &&
-        typeof err.retryAfterSeconds === 'number' &&
-        err.retryAfterSeconds > 0
-      ) {
-        setCooldownSeconds(err.retryAfterSeconds)
+      if (!mountedRef.current) return { ok: false }
+      const errMsg = describeAccountError(err)
+      if (err instanceof StoreApiError && err.status === 429) {
+        const retryAfter =
+          typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+            ? err.retryAfterSeconds
+            : 60
+        setCooldownFor(targetEmail, purpose, retryAfter)
+        setError(errMsg)
+        return {
+          ok: false,
+          rateLimited: true,
+          retryAfterSeconds: retryAfter,
+          error: errMsg,
+        }
       }
-      setError(describeAccountError(err))
-      return false
+      setError(errMsg)
+      return { ok: false, error: errMsg }
     } finally {
       if (mountedRef.current) {
         setSubmitting(false)
@@ -261,15 +431,64 @@ export function EmailFirstAuthCard({
     }
   }
 
+  const requireValidEmailForStepSwitch = (): boolean => {
+    if (!isValidAccountEmail(normalizedEmail)) {
+      setError('Please enter a valid email address first.')
+      if (typeof document !== 'undefined') {
+        document.getElementById('account-email')?.focus()
+      }
+      return false
+    }
+    setEmail(normalizedEmail)
+    return true
+  }
+
   const handleContinueEmail = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting) return
-    setEmail(normalizedEmail)
-    const sent = await sendOtp('login')
-    if (sent && mountedRef.current) {
+    if (submitting || resending) return
+    if (!requireValidEmailForStepSwitch()) return
+
+    if (loginCooldownSeconds > 0) {
+      setError(null)
+      setInfoBanner(
+        `A code was recently sent to ${normalizedEmail}. Enter your 6-digit code below, or resend in ${loginCooldownSeconds}s.`
+      )
+      setOtpCode('')
+      setStep('otp')
+      return
+    }
+
+    const res = await sendOtp('login')
+    if (!mountedRef.current) return
+    if (res.ok || res.rateLimited) {
+      if (res.rateLimited) {
+        setInfoBanner(
+          `A code was recently sent to ${normalizedEmail}. Enter your 6-digit code below while waiting to resend.`
+        )
+      }
       setOtpCode('')
       setStep('otp')
     }
+  }
+
+  const handleDirectPasswordFromEmail = () => {
+    if (submitting || googleSubmitting) return
+    if (!requireValidEmailForStepSwitch()) return
+    setError(null)
+    setInfoBanner(null)
+    setPassword('')
+    setStep('password')
+  }
+
+  const handleDirectCodeFromEmail = () => {
+    if (submitting || googleSubmitting) return
+    if (!requireValidEmailForStepSwitch()) return
+    setError(null)
+    setInfoBanner(
+      `Enter the 6-digit verification code sent to ${normalizedEmail}.`
+    )
+    setOtpCode('')
+    setStep('otp')
   }
 
   const handleVerifyOtp = async (e: FormEvent) => {
@@ -288,6 +507,34 @@ export function EmailFirstAuthCard({
         code: cleanCode,
       })
       if (!mountedRef.current) return
+      onAuthenticated(res.customer)
+    } catch (err) {
+      if (!mountedRef.current) return
+      setError(describeAccountError(err))
+    } finally {
+      if (mountedRef.current) {
+        setSubmitting(false)
+      }
+    }
+  }
+
+  const handleGoogleVerifySubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (submitting || !pendingGoogleIdToken) return
+    const cleanCode = normalizeOtpCode(otpCode)
+    if (cleanCode.length !== 6) {
+      setError('Please enter the 6-digit verification code sent to your email.')
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await loginWithGoogleIdToken({
+        id_token: pendingGoogleIdToken,
+        code: cleanCode,
+      })
+      if (!mountedRef.current) return
+      setPendingGoogleIdToken(null)
       onAuthenticated(res.customer)
     } catch (err) {
       if (!mountedRef.current) return
@@ -364,43 +611,65 @@ export function EmailFirstAuthCard({
 
   const handleSwitchToReset = async () => {
     if (submitting || resending) return
+    if (!requireValidEmailForStepSwitch()) return
+
     setOtpCode('')
     setNewPassword('')
     setConfirmPassword('')
     setError(null)
     setInfoBanner(null)
-    const sent = await sendOtp('password_reset')
-    if (sent && mountedRef.current) {
-      setStep('reset')
-    } else if (mountedRef.current && cooldownSeconds > 0) {
-      // Allow entering an already-received reset code during active cooldown.
+
+    if (resetCooldownSeconds > 0) {
       setInfoBanner(
-        'If an account exists for this email, we sent a 6-digit reset code.'
+        'If an account exists for this email, a 6-digit reset code was recently sent. Enter it below or wait to resend.'
       )
+      setStep('reset')
+      return
+    }
+
+    const res = await sendOtp('password_reset')
+    if (!mountedRef.current) return
+    if (res.ok || res.rateLimited) {
+      if (res.rateLimited) {
+        setInfoBanner(
+          'If an account exists for this email, a 6-digit reset code was recently sent. Enter it below while waiting to resend.'
+        )
+      }
       setStep('reset')
     }
   }
 
   const handleSwitchToOtp = async () => {
     if (submitting || resending) return
+    if (!requireValidEmailForStepSwitch()) return
+
     setOtpCode('')
     setError(null)
     setInfoBanner(null)
-    if (cooldownSeconds > 0) {
+
+    if (loginCooldownSeconds > 0) {
       setInfoBanner(
-        `Enter the 6-digit code sent to ${normalizedEmail}, or wait to request a new one.`
+        `Enter the 6-digit code sent to ${normalizedEmail}, or wait ${loginCooldownSeconds}s to request a new one.`
       )
       setStep('otp')
       return
     }
-    const sent = await sendOtp('login')
-    if (sent && mountedRef.current) {
+
+    const res = await sendOtp('login')
+    if (!mountedRef.current) return
+    if (res.ok || res.rateLimited) {
+      if (res.rateLimited) {
+        setInfoBanner(
+          `A code was recently sent to ${normalizedEmail}. Enter your 6-digit code below while waiting to resend.`
+        )
+      }
       setStep('otp')
     }
   }
 
   const handleChangeEmail = () => {
     setStep('email')
+    setPendingGoogleIdToken(null)
     setOtpCode('')
     setPassword('')
     setNewPassword('')
@@ -439,7 +708,9 @@ export function EmailFirstAuthCard({
                 ? 'Enter your 6-digit code'
                 : step === 'password'
                   ? 'Sign in with password'
-                  : 'Reset your password'}
+                  : step === 'google_verify'
+                    ? 'Verify email to link Google'
+                    : 'Reset your password'}
           </h1>
           <p className="text-xs sm:text-sm text-[#595959] leading-relaxed">
             {step === 'email'
@@ -448,7 +719,9 @@ export function EmailFirstAuthCard({
                 ? 'Check your inbox for a one-time sign-in code. Codes expire in 10 minutes.'
                 : step === 'password'
                   ? 'Enter the password associated with your 365D4U account.'
-                  : 'Enter your 6-digit reset code and choose a new password. All other devices will be signed out.'}
+                  : step === 'google_verify'
+                    ? 'Confirm ownership of your email with a one-time 6-digit code to finish linking your Google sign-in.'
+                    : 'Enter your 6-digit reset code and choose a new password. All other devices will be signed out.'}
           </p>
         </div>
 
@@ -456,7 +729,7 @@ export function EmailFirstAuthCard({
         {infoBanner ? <Alert variant="info">{infoBanner}</Alert> : null}
         {error ? <Alert variant="danger">{error}</Alert> : null}
 
-        {step !== 'email' ? (
+        {step !== 'email' && step !== 'google_verify' ? (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-3.5 py-2.5 text-xs">
             <span className="truncate font-medium text-[#0D0D0D]">
               {normalizedEmail}
@@ -471,7 +744,7 @@ export function EmailFirstAuthCard({
           </div>
         ) : null}
 
-        {/* STEP 1: Email-First Entry (Zero password field!) */}
+        {/* STEP 1: Email-First Entry with direct fallback links to password or existing code */}
         {step === 'email' ? (
           <div className="space-y-5">
             {GOOGLE_CLIENT_ID ? (
@@ -523,6 +796,39 @@ export function EmailFirstAuthCard({
                 {submitting ? 'Sending code…' : 'Continue'}
               </Button>
             </form>
+
+            <div className="pt-3 border-t border-[#E5E5E5] flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs">
+              <button
+                type="button"
+                disabled={submitting || googleSubmitting}
+                onClick={handleDirectPasswordFromEmail}
+                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
+              >
+                Sign in with password
+              </button>
+              <span className="text-[#D4D4D4]" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                disabled={submitting || googleSubmitting}
+                onClick={handleDirectCodeFromEmail}
+                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
+              >
+                Already have a code?
+              </button>
+              <span className="text-[#D4D4D4]" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                disabled={submitting || googleSubmitting}
+                onClick={() => void handleSwitchToReset()}
+                className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -561,9 +867,9 @@ export function EmailFirstAuthCard({
 
             <div className="flex items-center justify-between text-xs pt-1">
               <span className="text-[#737373]">Didn&apos;t receive a code?</span>
-              {cooldownSeconds > 0 ? (
+              {loginCooldownSeconds > 0 ? (
                 <span className="text-[#595959] tabular-nums">
-                  Resend in {cooldownSeconds}s
+                  Resend in {loginCooldownSeconds}s
                 </span>
               ) : (
                 <button
@@ -686,9 +992,9 @@ export function EmailFirstAuthCard({
 
             <div className="flex items-center justify-between text-xs">
               <span className="text-[#737373]">Need another reset code?</span>
-              {cooldownSeconds > 0 ? (
+              {resetCooldownSeconds > 0 ? (
                 <span className="text-[#595959] tabular-nums">
-                  Resend in {cooldownSeconds}s
+                  Resend in {resetCooldownSeconds}s
                 </span>
               ) : (
                 <button
@@ -763,6 +1069,82 @@ export function EmailFirstAuthCard({
                 className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
               >
                 Use a 6-digit sign-in code instead
+              </button>
+            </div>
+          </form>
+        ) : null}
+
+        {/* STEP 2D: Google First-Time Link Email Ownership Verification (409) */}
+        {step === 'google_verify' ? (
+          <form onSubmit={handleGoogleVerifySubmit} className="space-y-4">
+            <Input
+              id="google-verify-email"
+              label="Google account email"
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@yourdomain.com"
+              disabled={submitting || resending}
+            />
+
+            <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-[#595959]">
+                Send a 6-digit login code to verify this mailbox before linking Google.
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={resending}
+                disabled={loginCooldownSeconds > 0 || submitting}
+                onClick={() => void sendOtp('login', { isResend: true })}
+                className="shrink-0"
+              >
+                {loginCooldownSeconds > 0
+                  ? `Resend in ${loginCooldownSeconds}s`
+                  : 'Send 6-digit code'}
+              </Button>
+            </div>
+
+            <Input
+              id="google-verify-otp"
+              label="6-digit verification code"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              required
+              autoComplete="one-time-code"
+              autoFocus
+              value={otpCode}
+              onPaste={handleOtpPaste}
+              onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
+              placeholder="000000"
+              disabled={submitting}
+              className="text-center font-mono text-xl tracking-[0.38em] py-3"
+            />
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={submitting}
+              disabled={otpCode.length !== 6 || !pendingGoogleIdToken}
+              className="bg-[#0D0D0D] hover:bg-[#262626]"
+            >
+              {submitting ? 'Linking Google…' : 'Verify & Link Google Account'}
+            </Button>
+
+            <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-center text-xs">
+              <button
+                type="button"
+                onClick={handleChangeEmail}
+                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              >
+                Back to sign in
               </button>
             </div>
           </form>

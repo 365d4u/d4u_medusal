@@ -1,6 +1,8 @@
 'use client'
 
+import { Fragment } from 'react'
 import Link from 'next/link'
+import { resolveOverviewUnpaidBalances } from '@/lib/account-api'
 import { AccountShell } from './AccountShell'
 import { Card } from '@/components/ui/Card'
 import { ButtonLink } from '@/components/ui/Button'
@@ -45,8 +47,10 @@ export function AccountOverviewClient() {
           ? `Welcome back, ${customer.first_name.trim()}`
           : 'Welcome to your 365D4U Account'
         const summary = customer.custom_orders_summary
+        const unpaidBalances = resolveOverviewUnpaidBalances(summary)
+        const hasUnpaidBalance = unpaidBalances.length > 0
         const hasPendingAction =
-          summary.pending_review_count > 0 || summary.unpaid_balance_cents > 0
+          summary.pending_review_count > 0 || hasUnpaidBalance
 
         return (
           <div className="space-y-8">
@@ -105,14 +109,46 @@ export function AccountOverviewClient() {
                 <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
                   Outstanding Balance
                 </p>
-                <p className="text-3xl font-semibold text-[#0D0D0D] tabular-nums">
-                  <MoneyText
-                    cents={summary.unpaid_balance_cents}
-                    currencyCode="usd"
-                  />
-                </p>
+                {unpaidBalances.length === 0 ? (
+                  <p className="text-3xl font-semibold text-[#0D0D0D] tabular-nums">
+                    $0.00
+                  </p>
+                ) : unpaidBalances.length === 1 ? (
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    <p className="text-3xl font-semibold text-[#0D0D0D] tabular-nums">
+                      <MoneyText
+                        cents={unpaidBalances[0].amount_cents}
+                        currencyCode={unpaidBalances[0].currency_code}
+                      />
+                    </p>
+                    <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+                      {unpaidBalances[0].currency_code}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {unpaidBalances.map((item) => (
+                      <div
+                        key={item.currency_code}
+                        className="flex items-baseline justify-between gap-2"
+                      >
+                        <span className="text-xl font-semibold text-[#0D0D0D] tabular-nums">
+                          <MoneyText
+                            cents={item.amount_cents}
+                            currencyCode={item.currency_code}
+                          />
+                        </span>
+                        <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+                          {item.currency_code}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <p className="text-xs text-[#595959]">
-                  Remaining across open custom orders
+                  {unpaidBalances.length === 0
+                    ? 'All open custom orders paid'
+                    : 'Remaining across open custom orders'}
                 </p>
               </Card>
             </div>
@@ -125,8 +161,7 @@ export function AccountOverviewClient() {
                     Studio Action Needed
                   </p>
                   <p className="text-sm font-medium text-[#0D0D0D]">
-                    {summary.pending_review_count > 0 &&
-                    summary.unpaid_balance_cents > 0 ? (
+                    {summary.pending_review_count > 0 && hasUnpaidBalance ? (
                       <>
                         You have{' '}
                         <span className="font-semibold tabular-nums">
@@ -136,10 +171,15 @@ export function AccountOverviewClient() {
                         {summary.pending_review_count === 1 ? '' : 's'} awaiting
                         your review and an outstanding balance of{' '}
                         <span className="font-semibold">
-                          <MoneyText
-                            cents={summary.unpaid_balance_cents}
-                            currencyCode="usd"
-                          />
+                          {unpaidBalances.map((item, idx) => (
+                            <Fragment key={item.currency_code}>
+                              {idx > 0 ? ' + ' : null}
+                              <MoneyText
+                                cents={item.amount_cents}
+                                currencyCode={item.currency_code}
+                              />
+                            </Fragment>
+                          ))}
                         </span>
                         .
                       </>
@@ -157,10 +197,15 @@ export function AccountOverviewClient() {
                       <>
                         Your open custom orders have a remaining balance of{' '}
                         <span className="font-semibold">
-                          <MoneyText
-                            cents={summary.unpaid_balance_cents}
-                            currencyCode="usd"
-                          />
+                          {unpaidBalances.map((item, idx) => (
+                            <Fragment key={item.currency_code}>
+                              {idx > 0 ? ' + ' : null}
+                              <MoneyText
+                                cents={item.amount_cents}
+                                currencyCode={item.currency_code}
+                              />
+                            </Fragment>
+                          ))}
                         </span>
                         .
                       </>

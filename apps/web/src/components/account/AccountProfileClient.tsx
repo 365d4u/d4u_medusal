@@ -41,6 +41,8 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
   const [showPasswords, setShowPasswords] = useState(false)
   const [savingPassword, setSavingPassword] = useState(false)
   const [passwordError, setPasswordError] = useState<string | null>(null)
+  const [passwordNeedsEmailVerification, setPasswordNeedsEmailVerification] =
+    useState(false)
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null)
 
   // Sessions & logout controls
@@ -48,6 +50,9 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
   const [loggingOutThis, setLoggingOutThis] = useState(false)
   const [loggingOutAll, setLoggingOutAll] = useState(false)
   const [sessionError, setSessionError] = useState<string | null>(null)
+  const [sessionLocalClearedAction, setSessionLocalClearedAction] = useState<
+    null | 'reauth_all_devices' | 'continue_login'
+  >(null)
 
   const mountedRef = useRef(true)
 
@@ -133,6 +138,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
     if (sendingOtp || otpCooldown > 0) return
     setSendingOtp(true)
     setPasswordError(null)
+    setPasswordNeedsEmailVerification(false)
     setPasswordSuccess(null)
     try {
       const receipt = await requestSetPasswordOtp()
@@ -169,6 +175,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
     if (savingPassword) return
 
     setPasswordError(null)
+    setPasswordNeedsEmailVerification(false)
     setPasswordSuccess(null)
 
     const pwCheck = validateAccountPassword(newPassword)
@@ -228,16 +235,36 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       await refreshSession()
     } catch (err) {
       if (!mountedRef.current) return
-      if (err instanceof StoreApiError && err.status === 401) {
-        if (
-          err.code === 'INVALID_CREDENTIALS' ||
-          err.code === 'INVALID_OR_EXPIRED_CODE'
-        ) {
-          setPasswordError(describeAccountError(err))
+      if (err instanceof StoreApiError) {
+        if (err.status === 401) {
+          if (err.code === 'INVALID_CREDENTIALS') {
+            setPasswordError(
+              customer.has_password
+                ? 'Current password is incorrect. Please try again.'
+                : describeAccountError(err)
+            )
+            return
+          }
+          if (err.code === 'INVALID_OR_EXPIRED_CODE') {
+            setPasswordError(describeAccountError(err))
+            return
+          }
+          redirectToLogin('expired')
           return
         }
-        redirectToLogin('expired')
-        return
+        if (err.code === 'PASSWORD_EMAIL_VERIFICATION_REQUIRED') {
+          setPasswordNeedsEmailVerification(true)
+          setPasswordError(
+            'Your current password was created before email verification. Please sign out and use "Forgot password?" or sign in with a 6-digit email verification code to set a verified password.'
+          )
+          return
+        }
+        if (err.code === 'IDENTITY_CONFLICT') {
+          setPasswordError(
+            'We found a conflict with multiple account records for this email. Please contact support@custom365d.com for assistance.'
+          )
+          return
+        }
       }
       setPasswordError(describeAccountError(err))
     } finally {
@@ -251,9 +278,27 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
     if (loggingOutThis || loggingOutAll) return
     setLoggingOutThis(true)
     setSessionError(null)
+    setSessionLocalClearedAction(null)
     try {
-      await logoutAccount({ all_devices: false })
-      redirectToLogin('signed_out')
+      const res = await logoutAccount({ all_devices: false })
+      if (!mountedRef.current) return
+      if (res.ok && res.remote_revoked) {
+        redirectToLogin('signed_out')
+        return
+      }
+      if (res.local_cleared) {
+        setSessionLocalClearedAction('continue_login')
+        setSessionError(
+          res.message ||
+            'Signed out on this browser, but we could not confirm remote session revocation with the server.'
+        )
+        setLoggingOutThis(false)
+        return
+      }
+      setSessionError(
+        res.message || 'Unable to sign out right now. Please try again.'
+      )
+      setLoggingOutThis(false)
     } catch (err) {
       if (!mountedRef.current) return
       setSessionError(describeAccountError(err))
@@ -265,9 +310,27 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
     if (loggingOutAll || loggingOutThis) return
     setLoggingOutAll(true)
     setSessionError(null)
+    setSessionLocalClearedAction(null)
     try {
-      await logoutAccount({ all_devices: true })
-      redirectToLogin('signed_out')
+      const res = await logoutAccount({ all_devices: true })
+      if (!mountedRef.current) return
+      if (res.ok && res.remote_revoked) {
+        redirectToLogin('signed_out')
+        return
+      }
+      if (res.status === 401 || res.code === 'SESSION_REVOKED' || res.local_cleared) {
+        setSessionLocalClearedAction('reauth_all_devices')
+        setSessionError(
+          'Your local session expired before other devices could be signed out. Please sign in again and retry "Sign out of all devices".'
+        )
+        setLoggingOutAll(false)
+        return
+      }
+      setSessionError(
+        res.message ||
+          'We could not revoke your other signed-in devices right now. Your current session is still active—please retry.'
+      )
+      setLoggingOutAll(false)
     } catch (err) {
       if (!mountedRef.current) return
       setSessionError(describeAccountError(err))
@@ -392,7 +455,25 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         {passwordSuccess ? (
           <Alert variant="success">{passwordSuccess}</Alert>
         ) : null}
-        {passwordError ? <Alert variant="danger">{passwordError}</Alert> : null}
+        {passwordError ? (
+          <Alert
+            variant="danger"
+            action={
+              passwordNeedsEmailVerification ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleSignOutThisDevice()}
+                >
+                  Sign out to verify email
+                </Button>
+              ) : undefined
+            }
+          >
+            {passwordError}
+          </Alert>
+        ) : null}
 
         {!customer.has_password ? (
           <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -529,7 +610,37 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
           </Badge>
         </div>
 
-        {sessionError ? <Alert variant="danger">{sessionError}</Alert> : null}
+        {sessionError ? (
+          <Alert
+            variant={
+              sessionLocalClearedAction === 'continue_login'
+                ? 'warning'
+                : 'danger'
+            }
+            action={
+              sessionLocalClearedAction ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    redirectToLogin(
+                      sessionLocalClearedAction === 'continue_login'
+                        ? 'local_only'
+                        : 'expired'
+                    )
+                  }
+                >
+                  {sessionLocalClearedAction === 'reauth_all_devices'
+                    ? 'Sign in again'
+                    : 'Continue to Sign In'}
+                </Button>
+              ) : undefined
+            }
+          >
+            {sessionError}
+          </Alert>
+        ) : null}
 
         <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center gap-3">
           <Button

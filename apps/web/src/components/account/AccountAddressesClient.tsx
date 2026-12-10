@@ -8,6 +8,7 @@ import {
   type FormEvent,
 } from 'react'
 import {
+  buildAddressEditPayload,
   createAccountAddress,
   deleteAccountAddress,
   describeAccountError,
@@ -80,6 +81,7 @@ function addressToForm(addr: AccountAddress): AddressFormState {
 }
 
 function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
+  const { customer, redirectToLogin } = ctx
   const [addresses, setAddresses] = useState<AccountAddress[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -87,6 +89,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
 
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingOriginal, setEditingOriginal] = useState<AccountAddress | null>(null)
   const [form, setForm] = useState<AddressFormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -113,7 +116,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     } catch (err) {
       if (!mountedRef.current) return
       if (err instanceof StoreApiError && err.status === 401) {
-        ctx.redirectToLogin('expired')
+        redirectToLogin('expired')
         return
       }
       setError(describeAccountError(err))
@@ -122,7 +125,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
         setLoading(false)
       }
     }
-  }, [ctx])
+  }, [redirectToLogin])
 
   useEffect(() => {
     void loadAddresses()
@@ -130,11 +133,12 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
 
   const openCreateForm = () => {
     setEditingId(null)
+    setEditingOriginal(null)
     setForm({
       ...EMPTY_FORM,
-      first_name: ctx.customer.first_name ?? '',
-      last_name: ctx.customer.last_name ?? '',
-      phone: ctx.customer.phone ?? '',
+      first_name: customer.first_name ?? '',
+      last_name: customer.last_name ?? '',
+      phone: customer.phone ?? '',
       is_default_shipping: addresses.length === 0,
       is_default_billing: addresses.length === 0,
     })
@@ -145,6 +149,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
 
   const openEditForm = (addr: AccountAddress) => {
     setEditingId(addr.id)
+    setEditingOriginal(addr)
     setForm(addressToForm(addr))
     setFormError(null)
     setFeedback(null)
@@ -154,6 +159,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
   const closeForm = () => {
     setFormOpen(false)
     setEditingId(null)
+    setEditingOriginal(null)
     setFormError(null)
   }
 
@@ -178,29 +184,29 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     setFormError(null)
     setFeedback(null)
 
-    const payload: AccountAddressInput = {
-      address_1: form.address_1.trim(),
-      city: form.city.trim(),
-      country_code: form.country_code.trim().toUpperCase(),
-      ...(form.address_2.trim() ? { address_2: form.address_2.trim() } : {}),
-      ...(form.province.trim() ? { province: form.province.trim() } : {}),
-      ...(form.postal_code.trim() ? { postal_code: form.postal_code.trim() } : {}),
-      ...(form.first_name.trim() ? { first_name: form.first_name.trim() } : {}),
-      ...(form.last_name.trim() ? { last_name: form.last_name.trim() } : {}),
-      ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
-      ...(form.company.trim() ? { company: form.company.trim() } : {}),
-      ...(form.address_name.trim() ? { address_name: form.address_name.trim() } : {}),
-      is_default_shipping: form.is_default_shipping,
-      is_default_billing: form.is_default_billing,
-    }
-
     try {
-      if (editingId) {
-        await updateAccountAddress(editingId, payload)
+      if (editingId && editingOriginal) {
+        const patchPayload = buildAddressEditPayload(editingOriginal, form)
+        await updateAccountAddress(editingId, patchPayload)
         if (!mountedRef.current) return
         setFeedback('Address updated.')
       } else {
-        await createAccountAddress(payload)
+        const createPayload: AccountAddressInput = {
+          address_1: form.address_1.trim(),
+          city: form.city.trim(),
+          country_code: form.country_code.trim().toUpperCase(),
+          ...(form.address_2.trim() ? { address_2: form.address_2.trim() } : {}),
+          ...(form.province.trim() ? { province: form.province.trim() } : {}),
+          ...(form.postal_code.trim() ? { postal_code: form.postal_code.trim() } : {}),
+          ...(form.first_name.trim() ? { first_name: form.first_name.trim() } : {}),
+          ...(form.last_name.trim() ? { last_name: form.last_name.trim() } : {}),
+          ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
+          ...(form.company.trim() ? { company: form.company.trim() } : {}),
+          ...(form.address_name.trim() ? { address_name: form.address_name.trim() } : {}),
+          is_default_shipping: form.is_default_shipping,
+          is_default_billing: form.is_default_billing,
+        }
+        await createAccountAddress(createPayload)
         if (!mountedRef.current) return
         setFeedback('New address saved to your address book.')
       }
@@ -209,7 +215,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     } catch (err) {
       if (!mountedRef.current) return
       if (err instanceof StoreApiError && err.status === 401) {
-        ctx.redirectToLogin('expired')
+        redirectToLogin('expired')
         return
       }
       setFormError(describeAccountError(err))
@@ -240,7 +246,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     } catch (err) {
       if (!mountedRef.current) return
       if (err instanceof StoreApiError && err.status === 401) {
-        ctx.redirectToLogin('expired')
+        redirectToLogin('expired')
         return
       }
       setError(describeAccountError(err))
@@ -265,7 +271,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     } catch (err) {
       if (!mountedRef.current) return
       if (err instanceof StoreApiError && err.status === 401) {
-        ctx.redirectToLogin('expired')
+        redirectToLogin('expired')
         return
       }
       setError(describeAccountError(err))

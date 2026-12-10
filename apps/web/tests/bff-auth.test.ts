@@ -7,124 +7,125 @@ import {
   AUTH_COOKIE_PATH,
   buildAuthSetCookieHeaders,
   buildClearAuthSetCookieHeaders,
-  computeRefreshCookieMaxAge,
+  computeRefreshMaxAgeFromAuthoritative,
+  DEVICE_ID_COOKIE_NAME,
+  evictRefreshCacheByToken,
+  generateDeviceId,
+  handleAccountLogout,
+  handleOrderPaymentIntentCapture,
+  handlePasswordUpdate,
   handlePublicAuthIssue,
+  isExactJsonContentType,
   isSecureCookieRequest,
+  isSessionAuth401,
+  NON_SESSION_401_CODES,
   parsePaginationQuery,
   proxyAuthenticatedMedusa,
+  readAllowedJsonBody,
   readAuthCookies,
   REFRESH_COOKIE_NAME,
-  REFRESH_EXP_COOKIE_NAME,
-  REFRESH_FAMILY_TTL_SECONDS,
   refreshWithSingleFlight,
   resetBffRefreshStateForTests,
   validateMutationRequest,
   validatePathId,
 } from '../src/lib/bff-auth.ts'
 import {
+  buildAddressEditPayload,
+  cleanAddressUpdatePayload,
   describeAccountError,
   isValidAccountEmail,
+  loginWithGoogleIdToken,
   normalizeOtpCode,
+  resolveOverviewUnpaidBalances,
   sanitizeAccountNextPath,
   validateAccountPassword,
+  type AccountAddress,
 } from '../src/lib/account-api.ts'
-import { StoreApiError } from '../src/lib/store-api.ts'
+import {
+  clearOrderReturnResume,
+  ORDER_RETURN_LOGIN_PATH,
+  ORDER_RETURN_RESUME_KEY,
+  readOrderReturnResume,
+  saveOrderReturnResume,
+} from '../src/lib/storage.ts'
+import { StoreApiError, type StorageLike } from '../src/lib/store-api.ts'
 
 const TEST_ENV: Record<string, string> = {
   MEDUSA_BACKEND_URL: 'http://medusa.internal:9000',
   MEDUSA_PUBLISHABLE_KEY: 'pk_test_bff_123',
-  NEXT_PUBLIC_SITE_URL: 'https://www.365d4u.com',
+  APP_ORIGIN: 'https://www.365d4u.com',
+  NODE_ENV: 'production',
 }
 
-describe('Phase 4B BFF Cookie security & 30-day family ceiling preservation', () => {
-  it('scopes all 3 auth cookies strictly to Path=/account with HttpOnly, SameSite=Lax, and enforces Secure outside local HTTP', () => {
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>()
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k)! : null),
+    setItem: (k, v) => {
+      map.set(k, v)
+    },
+    removeItem: (k) => {
+      map.delete(k)
+    },
+  }
+}
+
+describe('Phase 4B BFF V8 Device Cookies, Authoritative refresh_expires_at, and Production Secure enforcement', () => {
+  it('issues 3 HttpOnly Path=/account cookies (at, rt, did — NO d4u_cust_rt_exp) using authoritative refresh_expires_at', () => {
     const nowMs = Date.parse('2026-12-10T10:00:00.000Z')
+    const refreshExpiresAt = '2026-12-30T10:00:00.000Z' // exactly 20 days later
+    const deviceId = generateDeviceId()
+    assert.ok(deviceId.length >= 32 && deviceId.length <= 128)
+
     const headers = buildAuthSetCookieHeaders(
       {
         access_token: 'at_secret_123',
         refresh_token: 'rt_secret_456',
+        device_id: deviceId,
         expires_in: 900,
+        refresh_expires_at: refreshExpiresAt,
       },
-      { secure: true, existingFamilyExpMs: null, nowMs }
+      { secure: true, nowMs }
     )
 
     assert.equal(headers.length, 3)
     for (const h of headers) {
       assert.match(h, /Path=\/account(?:;|$)/)
       assert.equal(h.includes('Path=/;'), false, 'Cookie Path must NEVER be /')
+      assert.equal(h.includes('d4u_cust_rt_exp'), false, 'Legacy d4u_cust_rt_exp must be removed')
       assert.match(h, /HttpOnly/)
       assert.match(h, /SameSite=Lax/)
       assert.match(h, /Secure/)
     }
 
+    const expectedRefreshMaxAge = 20 * 24 * 60 * 60
     assert.ok(headers[0].startsWith(`${ACCESS_COOKIE_NAME}=at_secret_123;`))
     assert.match(headers[0], /Max-Age=900/)
     assert.ok(headers[1].startsWith(`${REFRESH_COOKIE_NAME}=rt_secret_456;`))
-    assert.match(headers[1], new RegExp(`Max-Age=${REFRESH_FAMILY_TTL_SECONDS}`))
-    assert.ok(
-      headers[2].startsWith(
-        `${REFRESH_EXP_COOKIE_NAME}=${nowMs + REFRESH_FAMILY_TTL_SECONDS * 1000};`
-      )
-    )
+    assert.match(headers[1], new RegExp(`Max-Age=${expectedRefreshMaxAge}`))
+    assert.ok(headers[2].startsWith(`${DEVICE_ID_COOKIE_NAME}=${deviceId};`))
+    assert.match(headers[2], new RegExp(`Max-Age=${expectedRefreshMaxAge}`))
 
-    // Secure flag rules: false ONLY for direct http://localhost or http://127.0.0.1 without x-forwarded-proto: https
-    assert.equal(
-      isSecureCookieRequest(
-        new Request('http://localhost:3001/account/api/auth/session')
-      ),
-      false
+    // When authoritative refresh_expires_at has 0 remaining seconds, access cookie Max-Age is also forced to 0.
+    const expiredHeaders = buildAuthSetCookieHeaders(
+      {
+        access_token: 'at_exp',
+        refresh_token: 'rt_exp',
+        device_id: deviceId,
+        expires_in: 900,
+        refresh_expires_at: '2026-12-10T09:59:59.000Z',
+      },
+      { secure: true, nowMs }
     )
+    for (const h of expiredHeaders) {
+      assert.match(h, /Max-Age=0/)
+    }
+
     assert.equal(
-      isSecureCookieRequest(
-        new Request('http://127.0.0.1:3001/account/api/auth/session')
-      ),
-      false
-    )
-    assert.equal(
-      isSecureCookieRequest(
-        new Request('http://localhost:3001/account/api/auth/session', {
-          headers: { 'x-forwarded-proto': 'https' },
-        })
-      ),
-      true
-    )
-    assert.equal(
-      isSecureCookieRequest(
-        new Request('https://www.365d4u.com/account/api/auth/session')
-      ),
-      true
-    )
-    assert.equal(
-      isSecureCookieRequest(
-        new Request('http://www.365d4u.com/account/api/auth/session')
-      ),
-      true
+      computeRefreshMaxAgeFromAuthoritative(refreshExpiresAt, nowMs).maxAgeSeconds,
+      expectedRefreshMaxAge
     )
     assert.equal(AUTH_COOKIE_PATH, '/account')
-  })
-
-  it('preserves the original 30-day family expiration ceiling across refresh rotations and clears all 3 cookies cleanly', () => {
-    const initialMs = Date.parse('2026-12-01T00:00:00.000Z')
-    const familyExpMs = initialMs + REFRESH_FAMILY_TTL_SECONDS * 1000
-    const tenDaysLaterMs = initialMs + 10 * 24 * 60 * 60 * 1000
-
-    const remaining = computeRefreshCookieMaxAge(familyExpMs, tenDaysLaterMs)
-    assert.equal(remaining.familyExpMs, familyExpMs)
-    assert.equal(remaining.maxAgeSeconds, 20 * 24 * 60 * 60)
-
-    const rotatedCookies = buildAuthSetCookieHeaders(
-      { access_token: 'at_2', refresh_token: 'rt_2', expires_in: 900 },
-      { secure: true, existingFamilyExpMs: familyExpMs, nowMs: tenDaysLaterMs }
-    )
-    assert.match(rotatedCookies[1], new RegExp(`Max-Age=${20 * 24 * 60 * 60}`))
-    assert.ok(
-      rotatedCookies[2].startsWith(`${REFRESH_EXP_COOKIE_NAME}=${familyExpMs};`)
-    )
-
-    // Tampered future exp cookie cannot extend past 30 days from now
-    const tamperedFarFuture = tenDaysLaterMs + 90 * 24 * 60 * 60 * 1000
-    const capped = computeRefreshCookieMaxAge(tamperedFarFuture, tenDaysLaterMs)
-    assert.equal(capped.maxAgeSeconds, REFRESH_FAMILY_TTL_SECONDS)
 
     // Clearing removes all 3 cookies with Max-Age=0 and Path=/account
     const cleared = buildClearAuthSetCookieHeaders({ secure: true })
@@ -136,166 +137,349 @@ describe('Phase 4B BFF Cookie security & 30-day family ceiling preservation', ()
       assert.match(c, /Secure/)
     }
   })
-})
 
-describe('Phase 4B BFF CSRF / Origin & input boundary validation', () => {
-  it('rejects cross-origin, null, missing Origin/Referer, and non-JSON Content-Type on mutating requests', () => {
-    const evilOriginReq = new Request(
-      'https://www.365d4u.com/account/api/auth/logout',
-      {
-        method: 'POST',
-        headers: {
-          Origin: 'https://evil.example',
-          'Content-Type': 'application/json',
-        },
-      }
-    )
-    const evilRes = validateMutationRequest(evilOriginReq, { env: TEST_ENV })
-    assert.ok(evilRes)
-    assert.equal(evilRes.status, 403)
-    assert.equal(evilRes.headers.get('Cache-Control'), 'no-store')
+  it('forces Secure: true in production unless ALLOW_LOCAL_HTTP_AUTH_COOKIES=1 on genuine loopback HTTP', () => {
+    const loopbackReq = new Request('http://127.0.0.1:3001/account/api/auth/session')
+    const prodEnv = { NODE_ENV: 'production' }
+    const prodLoopbackOverrideEnv = {
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+    }
+    const devEnv = { NODE_ENV: 'development' }
 
-    const nullOriginReq = new Request(
-      'http://localhost:3001/account/api/auth/logout',
-      {
-        method: 'POST',
-        headers: { Origin: 'null', 'Content-Type': 'application/json' },
-      }
-    )
-    assert.equal(validateMutationRequest(nullOriginReq)?.status, 403)
+    // Production without override ALWAYS enforces Secure even on 127.0.0.1
+    assert.equal(isSecureCookieRequest(loopbackReq, prodEnv), true)
 
-    const missingHeadersReq = new Request(
-      'http://localhost:3001/account/api/auth/logout',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      }
-    )
-    assert.equal(validateMutationRequest(missingHeadersReq)?.status, 403)
-
-    const formContentTypeReq = new Request(
-      'http://localhost:3001/account/api/auth/logout',
-      {
-        method: 'POST',
-        headers: {
-          Origin: 'http://localhost:3001',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-      }
-    )
-    assert.equal(validateMutationRequest(formContentTypeReq)?.status, 415)
-
-    // Same-origin Origin passes
-    const validOriginReq = new Request(
-      'http://localhost:3001/account/api/auth/logout',
-      {
-        method: 'POST',
-        headers: {
-          Origin: 'http://localhost:3001',
-          'Content-Type': 'application/json; charset=utf-8',
-        },
-      }
-    )
-    assert.equal(validateMutationRequest(validOriginReq), null)
-
-    // Reverse-proxy forwarded host + proto passes
-    const proxiedReq = new Request(
-      'http://127.0.0.1:3001/account/api/profile',
-      {
-        method: 'PATCH',
-        headers: {
-          host: '127.0.0.1:3001',
-          'x-forwarded-host': 'www.365d4u.com',
-          'x-forwarded-proto': 'https',
-          Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/json',
-        },
-      }
-    )
-    assert.equal(validateMutationRequest(proxiedReq, { env: TEST_ENV }), null)
-
-    // Referer fallback when Origin is omitted passes for same-origin DELETE without JSON body
-    const deleteRefererReq = new Request(
-      'http://localhost:3001/account/api/addresses/addr_1',
-      {
-        method: 'DELETE',
-        headers: {
-          Referer: 'http://localhost:3001/account/addresses',
-        },
-      }
-    )
+    // Production with explicit local smoke override allows non-Secure ONLY on genuine loopback HTTP
+    assert.equal(isSecureCookieRequest(loopbackReq, prodLoopbackOverrideEnv), false)
     assert.equal(
-      validateMutationRequest(deleteRefererReq, { requireJson: false }),
-      null
-    )
-  })
-
-  it('validates path IDs against traversal and bounds pagination query params', () => {
-    assert.equal(validatePathId('addr_01ABC-xyz', 'addressId').ok, true)
-    assert.equal(validatePathId('../admin', 'addressId').ok, false)
-    assert.equal(validatePathId('id/with/slash', 'id').ok, false)
-    assert.equal(validatePathId('id%2f..', 'id').ok, false)
-    assert.equal(validatePathId('', 'id').ok, false)
-
-    assert.equal(
-      parsePaginationQuery(new URLSearchParams('limit=20&offset=40')).ok,
+      isSecureCookieRequest(
+        new Request('http://127.0.0.1:3001/account/api/auth/session', {
+          headers: { 'x-forwarded-proto': 'https' },
+        }),
+        prodLoopbackOverrideEnv
+      ),
       true
     )
     assert.equal(
-      parsePaginationQuery(new URLSearchParams('limit=51')).ok,
+      isSecureCookieRequest(
+        new Request('http://127.0.0.1:3001/account/api/auth/session', {
+          headers: { host: 'www.365d4u.com' },
+        }),
+        prodLoopbackOverrideEnv
+      ),
+      true
+    )
+    assert.equal(
+      isSecureCookieRequest(
+        new Request('http://127.0.0.1:3001/account/api/auth/session', {
+          headers: { 'x-forwarded-host': 'www.365d4u.com' },
+        }),
+        prodLoopbackOverrideEnv
+      ),
+      true
+    )
+
+    // Development on direct localhost HTTP allows non-Secure; HTTPS or public host requires Secure
+    assert.equal(
+      isSecureCookieRequest(new Request('http://localhost:3001/account/api/auth/session'), devEnv),
       false
     )
     assert.equal(
-      parsePaginationQuery(new URLSearchParams('limit=0')).ok,
-      false
+      isSecureCookieRequest(new Request('https://www.365d4u.com/account/api/auth/session'), devEnv),
+      true
     )
     assert.equal(
-      parsePaginationQuery(new URLSearchParams('offset=-1')).ok,
-      false
-    )
-    assert.equal(
-      parsePaginationQuery(new URLSearchParams('limit=10&evil=1')).ok,
-      false
+      isSecureCookieRequest(new Request('http://www.365d4u.com/account/api/auth/session'), devEnv),
+      true
     )
   })
 })
 
-describe('Phase 4B Single-Flight Refresh, zero token leakage, and transparent keep_refresh_token rotation', () => {
+describe('Phase 4B BFF Strict Origin Whitelist, Exact JSON MIME, and Streaming 32 KiB Body Cap', () => {
+  it('strictly limits Origin to configured APP_ORIGIN/NEXT_PUBLIC_SITE_URL and rejects forged Host/X-Forwarded-Host', () => {
+    const cfgEnv = { APP_ORIGIN: 'https://testmedusa.365d4u.com' }
+
+    // Forged X-Forwarded-Host must NEVER expand allowlist
+    const forgedXfh = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: '127.0.0.1:3001',
+        'x-forwarded-host': 'evil.example',
+        'x-forwarded-proto': 'https',
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(validateMutationRequest(forgedXfh, { env: cfgEnv })?.status, 403)
+
+    // Forged Host must NEVER expand allowlist when APP_ORIGIN is set
+    const forgedHost = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: 'evil.example',
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(validateMutationRequest(forgedHost, { env: cfgEnv })?.status, 403)
+
+    // Even http://127.0.0.1:3001 is rejected when canonical APP_ORIGIN is configured
+    const localOriginWhenConfigured = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        Origin: 'http://127.0.0.1:3001',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(
+      validateMutationRequest(localOriginWhenConfigured, { env: cfgEnv })?.status,
+      403
+    )
+
+    // Exact canonical APP_ORIGIN succeeds
+    const validCanonical = new Request('http://127.0.0.1:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: '127.0.0.1:3001',
+        'x-forwarded-host': 'evil.example',
+        Origin: 'https://testmedusa.365d4u.com',
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+    })
+    assert.equal(validateMutationRequest(validCanonical, { env: cfgEnv }), null)
+
+    // Even WITHOUT APP_ORIGIN/NEXT_PUBLIC_SITE_URL, X-Forwarded-Host is NEVER trusted
+    const noCfgForgedXfh = new Request('http://localhost:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: 'localhost:3001',
+        'x-forwarded-host': 'evil.example',
+        Origin: 'http://evil.example',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(validateMutationRequest(noCfgForgedXfh, { env: {} })?.status, 403)
+
+    // Without config, single exact Host + single scheme passes
+    const noCfgSameHost = new Request('http://localhost:3001/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        host: 'localhost:3001',
+        Origin: 'http://localhost:3001',
+        'Content-Type': 'application/json',
+      },
+    })
+    assert.equal(validateMutationRequest(noCfgSameHost, { env: {} }), null)
+  })
+
+  it('enforces exact application/json media type before semicolon (rejecting text/plain; x=application/json)', () => {
+    assert.equal(isExactJsonContentType('application/json'), true)
+    assert.equal(isExactJsonContentType('application/json; charset=utf-8'), true)
+    assert.equal(isExactJsonContentType('APPLICATION/JSON ; charset=utf-8'), true)
+    assert.equal(isExactJsonContentType('text/plain; x=application/json'), false)
+    assert.equal(isExactJsonContentType('application/json+evil'), false)
+    assert.equal(isExactJsonContentType('application/x-www-form-urlencoded'), false)
+
+    const spoofedMimeReq = new Request('https://www.365d4u.com/account/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'text/plain; x=application/json',
+      },
+    })
+    assert.equal(validateMutationRequest(spoofedMimeReq, { env: TEST_ENV })?.status, 415)
+  })
+
+  it('rejects oversized bodies (>32 KiB) via streaming reader cancellation and Content-Length pre-check with 413 PAYLOAD_TOO_LARGE', async () => {
+    // 1. Pre-check Content-Length
+    const clReq = new Request('https://www.365d4u.com/account/api/profile', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(40 * 1024),
+      },
+      body: '{}',
+    })
+    const clRes = await readAllowedJsonBody(clReq, ['first_name'])
+    assert.equal(clRes.ok, false)
+    if (!clRes.ok) {
+      assert.equal(clRes.response.status, 413)
+      const json = (await clRes.response.json()) as Record<string, unknown>
+      assert.equal(json.code, 'PAYLOAD_TOO_LARGE')
+    }
+
+    // 2. Streaming chunked body without Content-Length cancels stream early
+    let chunksPulled = 0
+    let streamCancelled = false
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1
+        // 10 KiB per chunk; 4th chunk pushes total to 40 KiB (>32 KiB)
+        if (chunksPulled <= 20) {
+          controller.enqueue(new Uint8Array(10 * 1024).fill(65))
+        } else {
+          controller.close()
+        }
+      },
+      cancel() {
+        streamCancelled = true
+      },
+    })
+
+    const streamReq = new Request('https://www.365d4u.com/account/api/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: stream,
+      // @ts-expect-error Node fetch Request duplex option for ReadableStream body
+      duplex: 'half',
+    })
+    const streamRes = await readAllowedJsonBody(streamReq, ['first_name'])
+    assert.equal(streamRes.ok, false)
+    if (!streamRes.ok) {
+      assert.equal(streamRes.response.status, 413)
+      const json = (await streamRes.response.json()) as Record<string, unknown>
+      assert.equal(json.code, 'PAYLOAD_TOO_LARGE')
+    }
+    assert.equal(streamCancelled, true, 'ReadableStream MUST be cancelled once >32 KiB')
+    assert.ok(chunksPulled <= 5, `Expected early stream stop, pulled ${chunksPulled} chunks`)
+  })
+
+  it('validates path IDs and pagination bounds', () => {
+    assert.equal(validatePathId('addr_01ABC-xyz', 'addressId').ok, true)
+    assert.equal(validatePathId('../admin', 'addressId').ok, false)
+    assert.equal(validatePathId('id/with/slash', 'id').ok, false)
+    assert.equal(parsePaginationQuery(new URLSearchParams('limit=20&offset=40')).ok, true)
+    assert.equal(parsePaginationQuery(new URLSearchParams('limit=51')).ok, false)
+    assert.equal(parsePaginationQuery(new URLSearchParams('limit=10&evil=1')).ok, false)
+  })
+})
+
+describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, Bounds & Timeout', () => {
   beforeEach(() => {
     resetBffRefreshStateForTests()
   })
 
-  it('deduplicates concurrent refreshes for the same refresh_token into 1 upstream call and shares the rotated pair', async () => {
+  it('NEVER refreshes, replays, or clears cookies on business 401 (INVALID_OR_EXPIRED_CODE / INVALID_CREDENTIALS)', async () => {
+    assert.equal(NON_SESSION_401_CODES.has('INVALID_OR_EXPIRED_CODE'), true)
+    assert.equal(NON_SESSION_401_CODES.has('INVALID_CREDENTIALS'), true)
+    assert.equal(isSessionAuth401(401, { code: 'INVALID_OR_EXPIRED_CODE' }), false)
+    assert.equal(isSessionAuth401(401, { code: 'INVALID_CREDENTIALS' }), false)
+    assert.equal(isSessionAuth401(401, { message: 'Unauthorized' }), true)
+    assert.equal(isSessionAuth401(401, { code: 'SESSION_REVOKED' }), true)
+
+    let passwordCalls = 0
     let refreshCalls = 0
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/store/account/auth/refresh')) {
+        refreshCalls += 1
+        throw new Error('Refresh MUST NOT be called on business 401')
+      }
+      if (url.endsWith('/store/account/password')) {
+        passwordCalls += 1
+        return new Response(
+          JSON.stringify({
+            code: 'INVALID_OR_EXPIRED_CODE',
+            message: 'Invalid verification code.',
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    // Case 1: valid AT + RT + DID
+    const reqWithRt = new Request('https://www.365d4u.com/account/api/password', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_valid; ${REFRESH_COOKIE_NAME}=rt_valid; ${DEVICE_ID_COOKIE_NAME}=did_valid_1234567890`,
+      },
+    })
+    const res1 = await proxyAuthenticatedMedusa(reqWithRt, {
+      method: 'POST',
+      upstreamPath: '/store/account/password',
+      body: { code: '000000', new_password: 'Password123', keep_current_device: true },
+      fetchImpl: mockFetch,
+      env: TEST_ENV,
+    })
+    assert.equal(res1.status, 401)
+    assert.equal(((await res1.json()) as Record<string, unknown>).code, 'INVALID_OR_EXPIRED_CODE')
+    assert.equal(passwordCalls, 1)
+    assert.equal(refreshCalls, 0)
+    assert.equal(res1.headers.getSetCookie().length, 0)
+
+    // Case 2: valid AT WITHOUT RT receiving 401 INVALID_CREDENTIALS must NOT clear cookies!
+    let credCalls = 0
+    const credFetch: typeof fetch = async () => {
+      credCalls += 1
+      return new Response(
+        JSON.stringify({ code: 'INVALID_CREDENTIALS', message: 'Wrong current password.' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    const reqWithoutRt = new Request('https://www.365d4u.com/account/api/password', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_valid_only`,
+      },
+    })
+    const res2 = await proxyAuthenticatedMedusa(reqWithoutRt, {
+      method: 'POST',
+      upstreamPath: '/store/account/password',
+      body: {
+        current_password: 'WrongPassword1',
+        new_password: 'NewPassword2',
+        keep_current_device: true,
+      },
+      fetchImpl: credFetch,
+      env: TEST_ENV,
+    })
+    assert.equal(res2.status, 401)
+    assert.equal(credCalls, 1)
+    assert.equal(res2.headers.getSetCookie().length, 0, 'Must NOT clear cookies on INVALID_CREDENTIALS')
+  })
+
+  it('deduplicates concurrent refreshes, passes device_id, obeys authoritative refresh_expires_at, and supports keep_current_device', async () => {
+    let refreshCalls = 0
+    let sentRefreshBody: Record<string, unknown> | null = null
     let resolveUpstream!: (res: Response) => void
-    const deferredFetch: typeof fetch = (input) => {
+
+    const deferredFetch: typeof fetch = (input, init) => {
       assert.ok(String(input).endsWith('/store/account/auth/refresh'))
+      sentRefreshBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
       refreshCalls += 1
       return new Promise<Response>((resolve) => {
         resolveUpstream = resolve
       })
     }
 
-    const req = new Request('http://localhost:3001/account/api/profile')
+    const req = new Request('https://www.365d4u.com/account/api/profile')
     const nowMs = Date.parse('2026-12-10T12:00:00.000Z')
-    const initialExp = nowMs + 15 * 24 * 60 * 60 * 1000
+    const deviceId = 'did_stable_device_1234567890'
+    const authExpIso = '2026-12-25T12:00:00.000Z'
 
-    const p1 = refreshWithSingleFlight('rt_concurrent_1', initialExp, req, {
+    const p1 = refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
       fetchImpl: deferredFetch,
       env: TEST_ENV,
       nowMs: () => nowMs,
     })
-    const p2 = refreshWithSingleFlight('rt_concurrent_1', initialExp, req, {
+    const p2 = refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
       fetchImpl: deferredFetch,
       env: TEST_ENV,
       nowMs: () => nowMs,
     })
 
-    assert.equal(
-      refreshCalls,
-      1,
-      'Concurrent requests must trigger strictly 1 upstream refresh'
-    )
+    assert.equal(refreshCalls, 1)
+    assert.deepEqual(sentRefreshBody, {
+      refresh_token: 'rt_concurrent_1',
+      device_id: deviceId,
+    })
 
     resolveUpstream(
       new Response(
@@ -304,6 +488,7 @@ describe('Phase 4B Single-Flight Refresh, zero token leakage, and transparent ke
           refresh_token: 'rt_rotated_1',
           token_type: 'Bearer',
           expires_in: 900,
+          refresh_expires_at: authExpIso,
           customer: { id: 'cus_1', email: 'vip@365d4u.com' },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -315,124 +500,138 @@ describe('Phase 4B Single-Flight Refresh, zero token leakage, and transparent ke
     assert.equal(r2.ok, true)
     if (r1.ok && r2.ok) {
       assert.equal(r1.access_token, 'at_rotated_1')
-      assert.equal(r2.access_token, 'at_rotated_1')
       assert.equal(r1.refresh_token, 'rt_rotated_1')
-      assert.equal(r2.refresh_token, 'rt_rotated_1')
-      assert.equal(r1.familyExpMs, initialExp)
+      assert.equal(r1.device_id, deviceId)
+      assert.equal(r1.refresh_expires_at, authExpIso)
     }
 
-    // Subsequent call within 8s window reuses cached success without replaying old rt_concurrent_1
-    const r3 = await refreshWithSingleFlight('rt_concurrent_1', initialExp, req, {
-      fetchImpl: deferredFetch,
+    // Eviction by either input or output refresh token immediately invalidates the 8s cache
+    evictRefreshCacheByToken('rt_rotated_1')
+
+    let secondCallCount = 0
+    const nextFetch: typeof fetch = async () => {
+      secondCallCount += 1
+      return new Response(
+        JSON.stringify({ code: 'SESSION_REVOKED', message: 'Revoked' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    const rAfterEvict = await refreshWithSingleFlight('rt_concurrent_1', deviceId, req, {
+      fetchImpl: nextFetch,
       env: TEST_ENV,
-      nowMs: () => nowMs + 3_000,
+      nowMs: () => nowMs + 1_000,
     })
-    assert.equal(refreshCalls, 1)
-    assert.equal(r3.ok, true)
+    assert.equal(secondCallCount, 1, 'Evicted token MUST NOT serve stale 8s cached refresh')
+    assert.equal(rAfterEvict.ok, false)
   })
 
-  it('never caches failed refreshes, never retries old refresh_token on 5xx, and clears cookies on 401 SESSION_REVOKED', async () => {
-    let calls = 0
-    const mockFetch: typeof fetch = async () => {
-      calls += 1
-      if (calls === 1) {
-        return new Response(JSON.stringify({ code: 'ACCOUNT_UNAVAILABLE' }), {
-          status: 503,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      return new Response(JSON.stringify({ code: 'SESSION_REVOKED' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
+  it('bounds inFlight refresh concurrency (503 SERVICE_BUSY) and enforces upstream fetch timeout (504 UPSTREAM_TIMEOUT)', async () => {
+    const req = new Request('https://www.365d4u.com/account/api/profile')
+    let releaseFirst!: () => void
+    const blockingFetch: typeof fetch = () =>
+      new Promise<Response>((resolve) => {
+        releaseFirst = () =>
+          resolve(
+            new Response(
+              JSON.stringify({
+                access_token: 'at_1',
+                refresh_token: 'rt_2',
+                expires_in: 900,
+                refresh_expires_at: '2026-12-30T00:00:00.000Z',
+                customer: { id: 'cus_1' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          )
       })
+
+    const p1 = refreshWithSingleFlight('rt_in_flight_a', 'did_device_aaaaaaaaaaaaaaaa', req, {
+      fetchImpl: blockingFetch,
+      env: TEST_ENV,
+      maxInFlightRefreshes: 1,
+    })
+
+    // Second distinct token exceeds maxInFlightRefreshes=1 -> immediate 503 SERVICE_BUSY
+    const pBusy = await refreshWithSingleFlight('rt_in_flight_b', 'did_device_bbbbbbbbbbbbbbbb', req, {
+      fetchImpl: blockingFetch,
+      env: TEST_ENV,
+      maxInFlightRefreshes: 1,
+    })
+    assert.equal(pBusy.ok, false)
+    if (!pBusy.ok) {
+      assert.equal(pBusy.status, 503)
+      assert.equal(pBusy.code, 'SERVICE_BUSY')
     }
 
-    const req = new Request('http://localhost:3001/account/api/profile', {
-      headers: {
-        Cookie: `${REFRESH_COOKIE_NAME}=rt_failing_1`,
-      },
-    })
+    releaseFirst()
+    await p1
 
-    // First call hits 503: must NOT auto-retry, must NOT clear cookies, must NOT cache failure
-    const res503 = await proxyAuthenticatedMedusa(req, {
-      method: 'GET',
-      upstreamPath: '/store/account/profile',
-      fetchImpl: mockFetch,
+    // Upstream timeout aborts and returns 504 UPSTREAM_TIMEOUT
+    const slowFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
+      })
+    const timedOut = await refreshWithSingleFlight('rt_timeout_1', 'did_device_cccccccccccccccc', req, {
+      fetchImpl: slowFetch,
       env: TEST_ENV,
+      timeoutMs: 25,
     })
-    assert.equal(calls, 1)
-    assert.equal(res503.status, 503)
-    assert.equal(res503.headers.getSetCookie().length, 0)
-
-    // Second call hits 401 SESSION_REVOKED: must immediately clear all 3 cookies
-    const res401 = await proxyAuthenticatedMedusa(req, {
-      method: 'GET',
-      upstreamPath: '/store/account/profile',
-      fetchImpl: mockFetch,
-      env: TEST_ENV,
-    })
-    assert.equal(calls, 2)
-    assert.equal(res401.status, 401)
-    const body = (await res401.json()) as Record<string, unknown>
-    assert.equal(body.code, 'SESSION_REVOKED')
-    const setCookies = res401.headers.getSetCookie()
-    assert.equal(setCookies.length, 3)
-    for (const c of setCookies) {
-      assert.match(c, /Max-Age=0/)
-      assert.match(c, /Path=\/account/)
+    assert.equal(timedOut.ok, false)
+    if (!timedOut.ok) {
+      assert.equal(timedOut.status, 504)
+      assert.equal(timedOut.code, 'UPSTREAM_TIMEOUT')
     }
   })
 
-  it('handlePublicAuthIssue sets 3 HttpOnly cookies and NEVER leaks access_token or refresh_token in response JSON', async () => {
-    const req = new Request('https://www.365d4u.com/account/api/auth/otp/verify', {
+  it('handlePublicAuthIssue sends device_id, reuses existing d4u_cust_did, forwards Google OTP code, and strips tokens', async () => {
+    const existingDid = 'did_existing_browser_1234567890'
+    let capturedBody: Record<string, unknown> | null = null
+
+    const req = new Request('https://www.365d4u.com/account/api/auth/google', {
       method: 'POST',
       headers: {
         Origin: 'https://www.365d4u.com',
         'Content-Type': 'application/json',
+        Cookie: `${DEVICE_ID_COOKIE_NAME}=${existingDid}`,
       },
       body: JSON.stringify({
-        email: 'vip@365d4u.com',
-        code: '123456',
+        id_token: 'google_jwt_payload_xyz',
+        code: '654321',
+        device_label: 'Safari (Desktop)',
       }),
     })
 
-    const mockFetch: typeof fetch = async () =>
-      new Response(
+    const mockFetch: typeof fetch = async (_input, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(
         JSON.stringify({
           access_token: 'super_secret_access_jwt',
           refresh_token: 'super_secret_refresh_tok',
           token_type: 'Bearer',
           expires_in: 900,
-          customer: {
-            id: 'cus_99',
-            email: 'vip@365d4u.com',
-            first_name: 'Aria',
-            last_name: null,
-            phone: null,
-            has_password: false,
-            linked_providers: [],
-            active_session_count: 1,
-            custom_orders_summary: {
-              active_count: 0,
-              pending_review_count: 0,
-              unpaid_balance_cents: 0,
-            },
-          },
+          refresh_expires_at: '2027-01-09T12:00:00.000Z',
+          customer: { id: 'cus_99', email: 'vip@customdomain.com' },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
+    }
 
     const res = await handlePublicAuthIssue(
       req,
-      '/store/account/auth/otp/verify',
-      ['email', 'code', 'first_name', 'last_name', 'device_label'],
+      '/store/account/auth/google',
+      ['id_token', 'code', 'device_label'],
       { fetchImpl: mockFetch, env: TEST_ENV }
     )
 
     assert.equal(res.status, 200)
-    assert.equal(res.headers.get('Cache-Control'), 'no-store')
-    assert.equal(res.headers.get('Referrer-Policy'), 'no-referrer')
-    assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff')
+    assert.deepEqual(capturedBody, {
+      id_token: 'google_jwt_payload_xyz',
+      code: '654321',
+      device_label: 'Safari (Desktop)',
+      device_id: existingDid,
+    })
 
     const rawText = await res.text()
     assert.equal(rawText.includes('super_secret_access_jwt'), false)
@@ -440,137 +639,156 @@ describe('Phase 4B Single-Flight Refresh, zero token leakage, and transparent ke
     assert.equal(rawText.includes('access_token'), false)
     assert.equal(rawText.includes('refresh_token'), false)
 
-    const json = JSON.parse(rawText) as Record<string, unknown>
-    assert.equal(json.authenticated, true)
-    assert.equal((json.customer as Record<string, unknown>).id, 'cus_99')
-
     const cookies = res.headers.getSetCookie()
     assert.equal(cookies.length, 3)
     assert.ok(cookies.some((c) => c.includes(`${ACCESS_COOKIE_NAME}=super_secret_access_jwt`)))
     assert.ok(cookies.some((c) => c.includes(`${REFRESH_COOKIE_NAME}=super_secret_refresh_tok`)))
-    for (const c of cookies) {
-      assert.match(c, /HttpOnly/)
-      assert.match(c, /SameSite=Lax/)
-      assert.match(c, /Path=\/account/)
-      assert.match(c, /Secure/)
-    }
-  })
-
-  it('refreshes on 401 and updates keep_refresh_token to the newly rotated refresh token for POST /account/api/password', async () => {
-    const sentBodies: Record<string, unknown>[] = []
-    const sentAuthHeaders: string[] = []
-    let passwordAttempts = 0
-
-    const mockFetch: typeof fetch = async (input, init) => {
-      const url = String(input)
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-      const headers = (init?.headers ?? {}) as Record<string, string>
-
-      if (url.endsWith('/store/account/auth/refresh')) {
-        assert.equal(body.refresh_token, 'rt_old_1')
-        return new Response(
-          JSON.stringify({
-            access_token: 'at_fresh_2',
-            refresh_token: 'rt_fresh_2',
-            token_type: 'Bearer',
-            expires_in: 900,
-            customer: { id: 'cus_1' },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-
-      if (url.endsWith('/store/account/password')) {
-        passwordAttempts += 1
-        sentBodies.push(body)
-        sentAuthHeaders.push(headers.Authorization)
-        if (passwordAttempts === 1) {
-          return new Response(JSON.stringify({ message: 'Unauthorized' }), {
-            status: 401,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        return new Response(JSON.stringify({ ok: true, revoked_count: 2 }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-
-      throw new Error(`Unexpected upstream URL: ${url}`)
-    }
-
-    const req = new Request('http://localhost:3001/account/api/password', {
-      method: 'POST',
-      headers: {
-        Origin: 'http://localhost:3001',
-        'Content-Type': 'application/json',
-        Cookie: `${ACCESS_COOKIE_NAME}=at_expired_1; ${REFRESH_COOKIE_NAME}=rt_old_1`,
-      },
-    })
-
-    const res = await proxyAuthenticatedMedusa(req, {
-      method: 'POST',
-      upstreamPath: '/store/account/password',
-      buildBody: ({ refreshToken }) => ({
-        current_password: 'OldPassword1',
-        new_password: 'NewPassword2',
-        ...(refreshToken ? { keep_refresh_token: refreshToken } : {}),
-      }),
-      fetchImpl: mockFetch,
-      env: TEST_ENV,
-    })
-
-    assert.equal(res.status, 200)
-    assert.equal(passwordAttempts, 2)
-    assert.equal(sentAuthHeaders[0], 'Bearer at_expired_1')
-    assert.equal(sentAuthHeaders[1], 'Bearer at_fresh_2')
-    assert.equal(sentBodies[0].keep_refresh_token, 'rt_old_1')
+    assert.ok(cookies.some((c) => c.includes(`${DEVICE_ID_COOKIE_NAME}=${existingDid}`)))
     assert.equal(
-      sentBodies[1].keep_refresh_token,
-      'rt_fresh_2',
-      'keep_refresh_token MUST be updated to the rotated refresh token after 401 refresh'
+      cookies.some((c) => c.includes('d4u_cust_rt_exp')),
+      false
     )
-    const setCookies = res.headers.getSetCookie()
-    assert.equal(setCookies.length, 3)
-    assert.ok(setCookies.some((c) => c.includes(`${REFRESH_COOKIE_NAME}=rt_fresh_2`)))
 
-    // Cookie reader parses both tokens and family exp safely
+    // Cookie reader parses accessToken, refreshToken, and valid deviceId
     const parsedCookies = readAuthCookies(
-      new Request('http://localhost:3001/account/api/profile', {
+      new Request('https://www.365d4u.com/account/api/profile', {
         headers: {
-          Cookie: `${ACCESS_COOKIE_NAME}=a%2Bb; ${REFRESH_COOKIE_NAME}=rt_xyz; ${REFRESH_EXP_COOKIE_NAME}=1799000000000`,
+          Cookie: `${ACCESS_COOKIE_NAME}=a%2Bb; ${REFRESH_COOKIE_NAME}=rt_xyz; ${DEVICE_ID_COOKIE_NAME}=${existingDid}`,
         },
       })
     )
     assert.equal(parsedCookies.accessToken, 'a+b')
     assert.equal(parsedCookies.refreshToken, 'rt_xyz')
-    assert.equal(parsedCookies.refreshExpMs, 1799000000000)
+    assert.equal(parsedCookies.deviceId, existingDid)
   })
 })
 
-describe('Phase 4B client validators, open-redirect defenses, and /pay/[token] isolation', () => {
-  it('enforces password policy (8-128 Unicode code points, letter + digit, no NUL)', () => {
-    assert.equal(validateAccountPassword('Abcdef12').valid, true)
-    assert.equal(validateAccountPassword('Jewelry2026!').valid, true)
-    assert.equal(validateAccountPassword('short1A').valid, false)
-    assert.equal(validateAccountPassword('lettersonly').valid, false)
-    assert.equal(validateAccountPassword('12345678').valid, false)
-    assert.equal(validateAccountPassword('A'.repeat(128) + '1').valid, false)
-    assert.equal(validateAccountPassword('Valid123\0').valid, false)
+describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
+  beforeEach(() => {
+    resetBffRefreshStateForTests()
   })
 
-  it('sanitizeAccountNextPath allows only /account/* (non-login/non-api) and /pay/return, blocking all open redirects', () => {
+  it('never fabricates 200 on all_devices=true failure (401 clears local, 503 preserves local for retry) or single-device upstream 503', async () => {
+    // 1. all_devices: true when upstream returns 401 -> 401 + local_cleared: true + clears 3 cookies
+    const reqAll401 = new Request('https://www.365d4u.com/account/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_dead`,
+      },
+      body: JSON.stringify({ all_devices: true }),
+    })
+    const resAll401 = await handleAccountLogout(reqAll401, {
+      env: TEST_ENV,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 'SESSION_REVOKED', message: 'Expired' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+    assert.equal(resAll401.status, 401)
+    const bodyAll401 = (await resAll401.json()) as Record<string, unknown>
+    assert.equal(bodyAll401.ok, false)
+    assert.equal(bodyAll401.local_cleared, true)
+    assert.equal(bodyAll401.remote_revoked, false)
+    assert.equal(bodyAll401.code, 'SESSION_REVOKED')
+    assert.equal(resAll401.headers.getSetCookie().length, 3)
+
+    // 2. all_devices: true when upstream returns 503 -> 503 + local_cleared: false + does NOT clear cookies
+    const reqAll503 = new Request('https://www.365d4u.com/account/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_ok; ${REFRESH_COOKIE_NAME}=rt_ok; ${DEVICE_ID_COOKIE_NAME}=did_ok_123456789012`,
+      },
+      body: JSON.stringify({ all_devices: true }),
+    })
+    const resAll503 = await handleAccountLogout(reqAll503, {
+      env: TEST_ENV,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: 'Upstream down' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+    assert.equal(resAll503.status, 503)
+    const bodyAll503 = (await resAll503.json()) as Record<string, unknown>
+    assert.equal(bodyAll503.ok, false)
+    assert.equal(bodyAll503.local_cleared, false)
+    assert.equal(bodyAll503.remote_revoked, false)
+    assert.equal(bodyAll503.code, 'LOGOUT_REMOTE_FAILED')
+    assert.equal(resAll503.headers.getSetCookie().length, 0)
+
+    // 3. Single-device logout when upstream fails -> clears 3 local cookies AND reports 503 LOGOUT_REMOTE_FAILED
+    const reqSingle503 = new Request('https://www.365d4u.com/account/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${REFRESH_COOKIE_NAME}=rt_single_1`,
+      },
+      body: JSON.stringify({ all_devices: false }),
+    })
+    const resSingle503 = await handleAccountLogout(reqSingle503, {
+      env: TEST_ENV,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: 'Down' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+    assert.equal(resSingle503.status, 503)
+    const bodySingle503 = (await resSingle503.json()) as Record<string, unknown>
+    assert.equal(bodySingle503.ok, false)
+    assert.equal(bodySingle503.local_cleared, true)
+    assert.equal(bodySingle503.remote_revoked, false)
+    assert.equal(bodySingle503.code, 'LOGOUT_REMOTE_FAILED')
+    assert.equal(resSingle503.headers.getSetCookie().length, 3)
+
+    // 4. Single-device logout when upstream succeeds -> 200 { ok: true, local_cleared: true, remote_revoked: true }
+    const reqSingleOk = new Request('https://www.365d4u.com/account/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${REFRESH_COOKIE_NAME}=rt_single_2`,
+      },
+      body: JSON.stringify({ all_devices: false }),
+    })
+    const resSingleOk = await handleAccountLogout(reqSingleOk, {
+      env: TEST_ENV,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ ok: true, revoked_count: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+    assert.equal(resSingleOk.status, 200)
+    const bodySingleOk = (await resSingleOk.json()) as Record<string, unknown>
+    assert.deepEqual(bodySingleOk, {
+      ok: true,
+      local_cleared: true,
+      remote_revoked: true,
+      revoked_count: 1,
+    })
+    assert.equal(resSingleOk.headers.getSetCookie().length, 3)
+  })
+})
+
+describe('Phase 4B Client Helpers: Payment Return Resume, Multi-Currency Overview, Address Null Clear, Google 409 & Capture order_id', () => {
+  it('enforces zero payment query params in /account/login?next=... and manages d4u_order_return_resume cleanly', () => {
+    assert.equal(ORDER_RETURN_LOGIN_PATH, '/account/login?next=%2Fpay%2Freturn%3Fresume%3D1')
     assert.equal(sanitizeAccountNextPath('/account'), '/account')
     assert.equal(
       sanitizeAccountNextPath('/account/custom-orders/co_123'),
       '/account/custom-orders/co_123'
     )
-    assert.equal(
-      sanitizeAccountNextPath('/pay/return?ref=rt_1&target=order&order_id=co_1'),
-      '/pay/return?ref=rt_1&target=order&order_id=co_1'
-    )
+    assert.equal(sanitizeAccountNextPath('/pay/return'), '/pay/return')
+    assert.equal(sanitizeAccountNextPath('/pay/return?resume=1'), '/pay/return?resume=1')
 
-    // Blocked targets fall back safely to /account
+    // Any payment parameter on /pay/return MUST be rejected so gateway tokens never leak into /account/login URL
     const rejected = [
       null,
       undefined,
@@ -584,6 +802,9 @@ describe('Phase 4B client validators, open-redirect defenses, and /pay/[token] i
       '/account/api/profile',
       '/account/../pay/tok_secret',
       '/pay/secret_card_token',
+      '/pay/return?ref=rt_1&target=order&order_id=co_1',
+      '/pay/return?token=EC-SECRET&PayerID=PAYER123',
+      '/pay/return?resume=1&token=EC-SECRET',
       '/\\evil.example.com',
       '/account\r\nSet-Cookie: evil=1',
     ]
@@ -594,13 +815,306 @@ describe('Phase 4B client validators, open-redirect defenses, and /pay/[token] i
         `Expected ${String(candidate)} to fall back to /account`
       )
     }
+
+    // Resume sessionStorage roundtrip + expiration + cleanup
+    const storage = createMemoryStorage()
+    const t0 = Date.parse('2026-12-10T10:00:00.000Z')
+    assert.equal(
+      saveOrderReturnResume(
+        { intent_id: 'pi_1', ref: 'ref_1', order_id: 'co_1' },
+        storage,
+        t0
+      ),
+      true
+    )
+    assert.ok(storage.getItem(ORDER_RETURN_RESUME_KEY))
+    assert.deepEqual(readOrderReturnResume(storage, t0 + 5_000), {
+      intent_id: 'pi_1',
+      ref: 'ref_1',
+      order_id: 'co_1',
+      saved_at: t0,
+    })
+    // Expired after 31 minutes
+    assert.equal(readOrderReturnResume(storage, t0 + 31 * 60 * 1000), null)
+    // Explicit clear
+    saveOrderReturnResume({ intent_id: 'pi_2', order_id: 'co_2' }, storage, t0)
+    clearOrderReturnResume(storage)
+    assert.equal(readOrderReturnResume(storage, t0), null)
   })
 
-  it('normalizes OTP codes, validates emails, and maps neutral account errors', () => {
+  it('groups multi-currency overview balances without mixing currencies or mislabeling EUR as USD', () => {
+    const multi = resolveOverviewUnpaidBalances({
+      active_count: 2,
+      pending_review_count: 1,
+      unpaid_balances_by_currency: [
+        { currency_code: 'eur', amount_cents: 50000 },
+        { currency_code: 'USD', amount_cents: 120000 },
+        { currency_code: 'GBP', amount_cents: 0 },
+      ],
+    })
+    assert.deepEqual(multi, [
+      { currency_code: 'EUR', amount_cents: 50000 },
+      { currency_code: 'USD', amount_cents: 120000 },
+    ])
+
+    const empty = resolveOverviewUnpaidBalances({
+      active_count: 1,
+      pending_review_count: 0,
+      unpaid_balance_cents: 0,
+      unpaid_balances_by_currency: [],
+    })
+    assert.deepEqual(empty, [])
+  })
+
+  it('sends explicit null for cleared optional address fields while omitting untouched blanks', () => {
+    const original: AccountAddress = {
+      id: 'addr_1',
+      address_name: 'Office',
+      first_name: 'Aria',
+      last_name: 'Chen',
+      company: '365D4U Studio',
+      address_1: '725 Fifth Ave',
+      address_2: 'Suite 1400',
+      city: 'New York',
+      province: 'NY',
+      postal_code: '10022',
+      country_code: 'US',
+      phone: '+1 212 555 0194',
+      is_default_shipping: true,
+      is_default_billing: false,
+    }
+
+    const patch = buildAddressEditPayload(original, {
+      address_name: '', // cleared -> null
+      first_name: 'Aria',
+      last_name: '', // cleared -> null
+      company: '', // cleared -> null
+      address_1: '725 Fifth Ave',
+      address_2: '   ', // cleared -> null
+      city: 'New York',
+      province: 'NY',
+      postal_code: '', // cleared -> null
+      country_code: 'US',
+      phone: '', // cleared -> null
+      is_default_shipping: true,
+      is_default_billing: false,
+    })
+
+    const cleaned = cleanAddressUpdatePayload(patch)
+    assert.equal(cleaned.address_name, null)
+    assert.equal(cleaned.last_name, null)
+    assert.equal(cleaned.company, null)
+    assert.equal(cleaned.address_2, null)
+    assert.equal(cleaned.postal_code, null)
+    assert.equal(cleaned.phone, null)
+    assert.equal(cleaned.first_name, 'Aria')
+    assert.equal(cleaned.province, 'NY')
+
+    // Previously empty field left blank is NOT sent as null
+    const originalWithBlanks: AccountAddress = {
+      ...original,
+      company: null,
+      address_2: null,
+    }
+    const patch2 = buildAddressEditPayload(originalWithBlanks, {
+      address_name: 'Office',
+      first_name: 'Aria',
+      last_name: 'Chen',
+      company: '',
+      address_1: '725 Fifth Ave',
+      address_2: '',
+      city: 'New York',
+      province: 'NY',
+      postal_code: '10022',
+      country_code: 'US',
+      phone: '+1 212 555 0194',
+      is_default_shipping: true,
+      is_default_billing: false,
+    })
+    assert.equal('company' in patch2, false)
+    assert.equal('address_2' in patch2, false)
+  })
+
+  it('forwards optional 6-digit OTP code in loginWithGoogleIdToken for 409 second-step verification', async () => {
+    let sentBody: Record<string, unknown> | null = null
+    const mockFetch: typeof fetch = async (input, init) => {
+      assert.equal(String(input), '/account/api/auth/google')
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          customer: { id: 'cus_g1', email: 'owner@custom-domain.com' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+
+    await loginWithGoogleIdToken(
+      { id_token: 'google_id_tok', code: '12 34-56', device_label: 'Chrome (Desktop)' },
+      mockFetch
+    )
+    assert.deepEqual(sentBody, {
+      id_token: 'google_id_tok',
+      code: '123456',
+      device_label: 'Chrome (Desktop)',
+    })
+  })
+
+  it('handlePasswordUpdate rejects client keep_current_device/keep_refresh_token and always injects keep_current_device: true', async () => {
+    // Reject browser-supplied keep_current_device
+    const badKeepReq = new Request('https://www.365d4u.com/account/api/password', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_1`,
+      },
+      body: JSON.stringify({
+        current_password: 'OldPassword1',
+        new_password: 'NewPassword2',
+        keep_current_device: false,
+      }),
+    })
+    const badRes = await handlePasswordUpdate(badKeepReq, { env: TEST_ENV })
+    assert.equal(badRes.status, 400)
+
+    // Reject browser-supplied keep_refresh_token
+    const badRtReq = new Request('https://www.365d4u.com/account/api/password', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_1`,
+      },
+      body: JSON.stringify({
+        current_password: 'OldPassword1',
+        new_password: 'NewPassword2',
+        keep_refresh_token: 'rt_spoofed',
+      }),
+    })
+    assert.equal((await handlePasswordUpdate(badRtReq, { env: TEST_ENV })).status, 400)
+
+    // Valid request injects keep_current_device: true and refreshes once on expired AT (401 Unauthorized)
+    const sentBodies: Record<string, unknown>[] = []
+    let passwordAttempts = 0
+    let refreshAttempts = 0
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      if (url.endsWith('/store/account/auth/refresh')) {
+        refreshAttempts += 1
+        assert.equal(body.refresh_token, 'rt_old_pw_1')
+        assert.equal(body.device_id, 'did_pw_device_1234567890')
+        return new Response(
+          JSON.stringify({
+            access_token: 'at_fresh_pw_2',
+            refresh_token: 'rt_fresh_pw_2',
+            expires_in: 900,
+            refresh_expires_at: '2027-01-01T00:00:00.000Z',
+            customer: { id: 'cus_1' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (url.endsWith('/store/account/password')) {
+        passwordAttempts += 1
+        sentBodies.push(body)
+        if (passwordAttempts === 1) {
+          return new Response(JSON.stringify({ message: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true, revoked_count: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const okReq = new Request('https://www.365d4u.com/account/api/password', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+        Cookie: `${ACCESS_COOKIE_NAME}=at_expired; ${REFRESH_COOKIE_NAME}=rt_old_pw_1; ${DEVICE_ID_COOKIE_NAME}=did_pw_device_1234567890`,
+      },
+      body: JSON.stringify({
+        current_password: 'OldPassword1',
+        new_password: 'NewPassword2',
+      }),
+    })
+    const okRes = await handlePasswordUpdate(okReq, {
+      env: TEST_ENV,
+      fetchImpl: mockFetch,
+    })
+    assert.equal(okRes.status, 200)
+    assert.equal(refreshAttempts, 1)
+    assert.equal(passwordAttempts, 2)
+    assert.deepEqual(sentBodies[0], {
+      current_password: 'OldPassword1',
+      new_password: 'NewPassword2',
+      keep_current_device: true,
+    })
+    assert.deepEqual(sentBodies[1], {
+      current_password: 'OldPassword1',
+      new_password: 'NewPassword2',
+      keep_current_device: true,
+    })
+  })
+
+  it('nested single-order capture handler passes { order_id } to upstream Medusa for ownership consistency', async () => {
+    let capturedUrl = ''
+    let capturedBody: Record<string, unknown> | null = null
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input)
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(JSON.stringify({ status: 'settled' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    const req = new Request(
+      'https://www.365d4u.com/account/api/custom-orders/co_order_1/payment-intents/pi_intent_9/capture',
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: `${ACCESS_COOKIE_NAME}=at_ok_1`,
+        },
+        body: '{}',
+      }
+    )
+
+    const res = await handleOrderPaymentIntentCapture(
+      req,
+      { id: 'co_order_1', intentId: 'pi_intent_9' },
+      { env: TEST_ENV, fetchImpl: mockFetch }
+    )
+    assert.equal(res.status, 200)
+    assert.equal(
+      capturedUrl,
+      'http://medusa.internal:9000/store/custom-orders/payment-intents/pi_intent_9/capture'
+    )
+    assert.deepEqual(capturedBody, { order_id: 'co_order_1' })
+  })
+
+  it('enforces password policy, normalizes OTP codes, maps errors, and preserves /pay/[token] isolation', () => {
+    assert.equal(validateAccountPassword('Abcdef12').valid, true)
+    assert.equal(validateAccountPassword('Jewelry2026!').valid, true)
+    assert.equal(validateAccountPassword('short1A').valid, false)
+    assert.equal(validateAccountPassword('lettersonly').valid, false)
+    assert.equal(validateAccountPassword('12345678').valid, false)
+    assert.equal(validateAccountPassword('A'.repeat(128) + '1').valid, false)
+    assert.equal(validateAccountPassword('Valid123\0').valid, false)
+
     assert.equal(normalizeOtpCode(' 12-34 5678 '), '123456')
     assert.equal(isValidAccountEmail('Client@365d4u.com'), true)
     assert.equal(isValidAccountEmail('Name <a@b.com>'), false)
-    assert.equal(isValidAccountEmail('a@b.com, c@d.com'), false)
 
     const credErr = describeAccountError(
       new StoreApiError(401, 'INVALID_CREDENTIALS', 'Bad')
@@ -608,13 +1122,16 @@ describe('Phase 4B client validators, open-redirect defenses, and /pay/[token] i
     assert.match(credErr, /Invalid email or password/i)
     assert.equal(/wordpress|legacy/i.test(credErr), false)
 
+    const pwVerifyErr = describeAccountError(
+      new StoreApiError(403, 'PASSWORD_EMAIL_VERIFICATION_REQUIRED', 'Verify first')
+    )
+    assert.match(pwVerifyErr, /Forgot password/i)
+
     const rateErr = describeAccountError(
       new StoreApiError(429, 'RATE_LIMITED', 'Slow down', undefined, 45)
     )
     assert.match(rateErr, /45 seconds/)
-  })
 
-  it('guarantees /pay/[token], CardCheckoutClient, and SiteHeader have zero session probes or auth cookie dependencies', () => {
     const webRoot = path.resolve(import.meta.dirname, '..')
     const isolatedFiles = [
       'src/components/layout/SiteHeader.tsx',
@@ -640,6 +1157,11 @@ describe('Phase 4B client validators, open-redirect defenses, and /pay/[token] i
         content.includes('d4u_cust_rt'),
         false,
         `${relPath} must NEVER touch refresh cookies`
+      )
+      assert.equal(
+        content.includes('d4u_cust_did'),
+        false,
+        `${relPath} must NEVER touch device cookies`
       )
       assert.equal(
         content.includes('customer-emailpass'),

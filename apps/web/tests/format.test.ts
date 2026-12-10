@@ -4,6 +4,7 @@ import {
   extractPaymentCardToken,
   formatCentsToInput,
   formatCountdown,
+  formatMajorDecimalCurrency,
   formatMilestoneFundingLabel,
   formatMoney,
   getCurrencySymbol,
@@ -136,6 +137,20 @@ describe('card expiration, countdown, money formatting, stage labels, and token 
     assert.equal(getCurrencySymbol('usd'), '$')
     assert.equal(getCurrencySymbol('eur'), '€')
     assert.equal(getCurrencySymbol('gbp'), '£')
+  })
+
+  it('formats standard-order major decimal strings with native ISO-4217 precision and lossless big decimals', () => {
+    assert.equal(formatMajorDecimalCurrency('19.95', 'USD'), '$19.95')
+    const kwd = formatMajorDecimalCurrency('1.234', 'KWD')
+    assert.match(kwd, /KWD/)
+    assert.match(kwd, /1\.234/)
+    assert.equal(formatMajorDecimalCurrency('835', 'JPY'), '¥835')
+    assert.equal(
+      formatMajorDecimalCurrency('9999999999999999.99', 'USD'),
+      '$9,999,999,999,999,999.99'
+    )
+    assert.equal(formatMajorDecimalCurrency(null, 'USD'), '—')
+    assert.equal(formatMajorDecimalCurrency('', 'USD'), '—')
   })
 
   it('truthfully displays stage 0 partial deposits without misreporting Stage 1 Funded', () => {

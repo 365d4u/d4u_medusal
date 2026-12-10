@@ -46,6 +46,64 @@ export function formatCentsToInput(cents: number): string {
 }
 
 /**
+ * Formats an exact major-unit decimal string (e.g. Medusa Order.total: "19.95", "1.234", "835",
+ * or arbitrary-precision large decimals like "9999999999999999.99") using the currency's native
+ * ISO-4217 minor-unit precision without lossy Number() conversion.
+ */
+export function formatMajorDecimalCurrency(
+  amount: string | null | undefined,
+  currencyCode: string
+): string {
+  if (amount === null || amount === undefined) return '—'
+  const trimmed = amount.trim()
+  if (!trimmed) return '—'
+
+  const currency = (currencyCode || 'USD').trim().toUpperCase() || 'USD'
+  const match = /^([+-])?(\d+)(?:\.(\d+))?$/.exec(trimmed)
+  if (!match) {
+    return `${currency} ${trimmed}`
+  }
+
+  const sign = match[1] === '-' ? '-' : ''
+  const intDigits = match[2].replace(/^0+(?=\d)/, '') || '0'
+  const fracDigits = match[3] ?? ''
+  const canonicalDecimal = `${sign}${intDigits}${fracDigits ? `.${fracDigits}` : ''}`
+
+  try {
+    const formatter = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+    })
+
+    // ECMA-402 Intl.NumberFormat v3 supports exact string decimal inputs without Number() precision loss.
+    try {
+      const formatted = (
+        formatter.format as (value: number | bigint | string) => string
+      )(canonicalDecimal)
+      if (typeof formatted === 'string' && formatted.length > 0 && !formatted.includes('NaN')) {
+        return formatted
+      }
+    } catch {
+      // Fall through to lossless string-splitting fallback for older engines.
+    }
+
+    const resolved = formatter.resolvedOptions()
+    const minFrac = resolved.minimumFractionDigits ?? 2
+    const maxFrac = resolved.maximumFractionDigits ?? minFrac
+    const groupedInt = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    const clippedFrac = fracDigits.slice(0, maxFrac).padEnd(minFrac, '0')
+    const decimalPart = clippedFrac ? `.${clippedFrac}` : ''
+    const parts = formatter.formatToParts(0)
+    const symbolPart = parts.find((p) => p.type === 'currency')?.value || currency
+    const sep = /^[A-Z]{2,}$/.test(symbolPart) ? ' ' : ''
+    return `${sign}${symbolPart}${sep}${groupedInt}${decimalPart}`
+  } catch {
+    const groupedInt = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    return `${sign}${currency} ${groupedInt}${fracDigits ? `.${fracDigits}` : ''}`
+  }
+}
+
+/**
  * Formats integer cents for display with tabular currency formatting.
  */
 export function formatMoney(
