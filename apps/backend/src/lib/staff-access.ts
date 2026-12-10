@@ -87,9 +87,10 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/payment-cards'||
       /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
       /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
-      /^\/admin\/custom-orders\/outbox\/[^/]+\/retry$/.test(clean)||
+      /^\/admin\/custom-orders\/outbox\/[^/]+\/(retry|replay)$/.test(clean)||
       /^\/admin\/custom-orders\/payment-cards\/[^/]+\/cancel$/.test(clean)||
-      /^\/admin\/custom-orders\/[^/]+\/(quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true
+      /^\/admin\/custom-orders\/[^/]+\/artifacts\/[^/]+\/review$/.test(clean)||
+      /^\/admin\/custom-orders\/[^/]+\/(ship|complete|quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true
   }
   if(method==='POST'&&clean==='/admin/invoices')return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true

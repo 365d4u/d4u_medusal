@@ -71,7 +71,7 @@ test('Single PayPal Intent pins revision, verifies payee and captured amount, al
   assert.equal(tranche.metadata_json.details.installment.bnpl_provider,'paypal')
   assert.equal(tranche.metadata_json.details.installment.merchant_settled_full_upfront,true)
   await confirmCustomWebhook(rt,'paypal',i.intent_no,notice)
-  const events = await pg.query<Row>('SELECT event_type FROM d4u_custom_outbox_event WHERE aggregate_id=$1 ORDER BY event_type',[o.id])
+  const events = await pg.query<Row>("SELECT event_type FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND aggregate_id=$1 ORDER BY event_type",[o.id])
   assert.deepEqual(events.rows.map(e=>e.event_type),['custom_order.fully_paid','custom_order.payment_recorded','custom_order.promoted','custom_order.stage_unlocked'])
   const postRefund = (key: string, amount: number, actor: Actor = finance) => refundOrder(rt,{ id:o.id,actor,
     body:{ idempotency_key:key, amount_cents:amount, tranche_id:receipt.tranche_id, reason:'Adjustment' } })
@@ -91,7 +91,7 @@ test('Single PayPal Intent pins revision, verifies payee and captured amount, al
   psp.calls.rejectRefund = true
   assert.equal((await postRefund('decline',1000)).status,'failed')
   assert.equal((await getOrder(pg,o.id)).refunded_total_cents,4500)
-  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE event_type='custom_order.refund_recorded'")).rows.length,1)
+  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_order.refund_recorded'")).rows.length,1)
 })
 
 test('PayPal card allocations use token ownership, survive session timeout, and a second real capture goes through exception refund', async t => {
@@ -129,8 +129,8 @@ test('PayPal card allocations use token ownership, survive session timeout, and 
   assert.equal(resolved.failure_code,'CAPTURE_REFUNDED')
   assert.equal(resolved.status,'cancelled')
   assert.equal((await getOrder(pg,a.id)).refunded_total_cents,0)
-  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE event_type='custom_payment_intent.unallocated_needs_refund'")).rows.length,1)
-  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE event_type='custom_payment_card.settled'")).rows.length,1)
+  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_payment_intent.unallocated_needs_refund'")).rows.length,1)
+  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_payment_card.settled'")).rows.length,1)
 })
 
 test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, signed results, safe return URLs and refund query', async t => {

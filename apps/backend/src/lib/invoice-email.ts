@@ -1,3 +1,4 @@
+import { paidSmtpSettings } from './paid-smtp'
 import {customizedMail} from './email-management'
 import { randomUUID,createHash } from 'node:crypto'
 import { database } from '../modules/payment-shared/security'
@@ -35,10 +36,11 @@ export async function enqueueInvoiceEmail(record:any,invoice:any){
 export async function deliverInvoiceEmail(envelope:any){
  const settings=invoiceEmailSettings()
  if(envelope.environment!==settings.environment||!validInvoiceEmail(envelope.recipient)||!['customer','admin_copy'].includes(envelope.channel)||envelope.channel==='admin_copy'&&envelope.recipient!==settings.copy_to)throw Error('Invoice email target mismatch')
- if(!process.env.PAID_SMTP_HOST||!process.env.PAID_SMTP_USER||!process.env.PAID_SMTP_PASSWORD||!process.env.PAID_SMTP_FROM)throw Error('Invoice SMTP is not configured')
- const nodemailer=require('nodemailer'),transport=nodemailer.createTransport({host:process.env.PAID_SMTP_HOST,port:Number(process.env.PAID_SMTP_PORT||465),secure:process.env.PAID_SMTP_SECURE!=='false',requireTLS:true,auth:{user:process.env.PAID_SMTP_USER,pass:process.env.PAID_SMTP_PASSWORD},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:20000})
+ const smtp=paidSmtpSettings()
+ if(!smtp)throw Error('Invoice SMTP is not configured')
+ const transport=require('nodemailer').createTransport(smtp.options)
  try{
-  const sent=await transport.sendMail({from:{name:'365D4U',address:process.env.PAID_SMTP_FROM},to:envelope.recipient,messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`,...envelope.mail})
+  const sent=await transport.sendMail({from:smtp.from,to:envelope.recipient,messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`,...envelope.mail})
   if(!sent.accepted?.some((v:string)=>v.toLowerCase()===envelope.recipient.toLowerCase()))throw Error('SMTP did not accept the invoice recipient')
  }finally{transport.close()}
 }

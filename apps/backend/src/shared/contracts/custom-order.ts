@@ -166,6 +166,125 @@ export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
 export type ArtifactReviewDecision = 'approved' | 'revision_requested'
 export type ArtifactReviewActorType = 'customer' | 'staff_proxy'
 
+export type ArtifactReviewChannel = 'customer_self' | 'staff_proxy'
+export interface ArtifactReviewBody {
+  decision: ArtifactReviewDecision
+  review_note?: string
+}
+
+export interface PublicArtifactReviewFields {
+  review_status: 'pending_review' | ArtifactReviewDecision
+  review_channel: ArtifactReviewChannel | null
+  reviewed_at: string | null
+}
+
+export interface ShipCustomOrderRequest {
+  expected_version?: number
+  shipping_carrier: string
+  tracking_number: string
+  tracking_url?: string | null
+  shipping_note?: string
+}
+
+export interface CompleteCustomOrderRequest {
+  expected_version?: number
+  completion_note?: string
+}
+
+function boundedText(value: unknown, key: string, max: number, code: ContractErrorCode): string {
+  const text = assertNonEmptyString(value, key, code)
+  if (text.length > max) throw new ContractValidationError(code, key + ' exceeds ' + max + ' characters')
+  return text
+}
+
+function expectedOrderVersion(raw: Record<string, unknown>): { expected_version?: number } {
+  const version = raw.expected_version
+  if (version === undefined) return {}
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1)
+    throw new ContractValidationError(ContractErrorCode.INVALID_SHIPMENT, 'expected_version must be a positive integer')
+  return { expected_version: version }
+}
+
+export function assertShipCustomOrderRequest(raw: Record<string, unknown>): ShipCustomOrderRequest {
+  const code = ContractErrorCode.INVALID_SHIPMENT
+  const shipping_carrier = boundedText(raw.shipping_carrier, 'shipping_carrier', 80, code)
+  const tracking_number = boundedText(raw.tracking_number, 'tracking_number', 120, code)
+  let tracking_url: string | null = null
+  if (raw.tracking_url != null) {
+    tracking_url = boundedText(raw.tracking_url, 'tracking_url', 500, code)
+    if (!/^https?:\/\/[^/\\\s]/i.test(tracking_url) || /[\s\\\x00-\x1f]/.test(tracking_url) || !URL.canParse(tracking_url))
+      throw new ContractValidationError(code, 'Expected an absolute HTTP(S) tracking URL')
+    const url = new URL(tracking_url)
+    if (url.username || url.password) throw new ContractValidationError(code, 'Tracking URL cannot contain credentials')
+  }
+  return { ...expectedOrderVersion(raw), shipping_carrier, tracking_number, tracking_url, ...(raw.shipping_note !== undefined &&
+    { shipping_note: boundedText(raw.shipping_note, 'shipping_note', 1000, code) }) }
+}
+
+export function assertCompleteCustomOrderRequest(raw: Record<string, unknown>): CompleteCustomOrderRequest {
+  return { ...expectedOrderVersion(raw), ...(raw.completion_note !== undefined && {
+    completion_note: boundedText(raw.completion_note, 'completion_note', 1000, ContractErrorCode.INVALID_SHIPMENT),
+  }) }
+}
+
+export function assertArtifactReviewBody(raw: Record<string, unknown>, channel: ArtifactReviewChannel): ArtifactReviewBody {
+  const code = ContractErrorCode.INVALID_ARTIFACT_REQUEST
+  if (raw.decision !== 'approved' && raw.decision !== 'revision_requested')
+    throw new ContractValidationError(code, 'Expected approved or revision_requested')
+  const review_note = raw.review_note === undefined ? undefined : boundedText(raw.review_note, 'review_note', 1000, code)
+  if (channel === 'staff_proxy' && !review_note)
+    throw new ContractValidationError(ContractErrorCode.STAFF_PROXY_AUDIT_REQUIRED, 'Staff confirmation requires a review note')
+  if (raw.decision === 'revision_requested' && !review_note)
+    throw new ContractValidationError(code, 'Describe the requested revision')
+  return { decision: raw.decision, ...(review_note && { review_note }) }
+}
+
+export interface PublicShipmentFields {
+  shipping_carrier: string | null
+  tracking_number: string | null
+  tracking_url: string | null
+  shipped_at: string | null
+  completed_at: string | null
+}
+
+export type CustomOrderLedgerStatus = 'draft' | 'active' | 'shipped' | 'completed' | 'cancelled'
+
+export interface PublicOrderFulfillmentDTO extends PublicShipmentFields {
+  id: string
+  order_no: string
+  status: CustomOrderLedgerStatus
+  current_stage: FulfillmentStageNo
+  stage_started: boolean
+}
+
+export interface AdminOrderFulfillmentDTO extends PublicOrderFulfillmentDTO {
+  shipped_by: string | null
+  completed_by: string | null
+  shipping_note: string | null
+  completion_note: string | null
+}
+
+export interface FulfillmentResponse {
+  order: AdminOrderFulfillmentDTO
+}
+
+export interface ReviewedArtifactDTO extends PublicArtifactReviewFields {
+  id: string
+  stage: FulfillmentStageNo
+  kind: ArtifactKind
+  title: string
+  media_urls: string[]
+  customer_confirmed_at: string | null
+  review_note?: string | null
+}
+
+// The review endpoints return the usual order detail plus the artifact that changed.
+export interface ReviewArtifactResponse {
+  order: PublicOrderFulfillmentDTO
+  artifact: ReviewedArtifactDTO
+  artifacts: ReviewedArtifactDTO[]
+}
+
 export interface SubmitArtifactRequest {
   custom_order_id: string
   stage_no: FulfillmentStageNo
@@ -193,7 +312,7 @@ export interface ArtifactDTO {
 export interface ReviewArtifactRequest {
   custom_order_id: string
   artifact_id: string
-  stage_no: 1 | 2 | 3
+  stage_no: FulfillmentStageNo
   decision: ArtifactReviewDecision
   actor_type: ArtifactReviewActorType
   customer_id?: string
@@ -210,7 +329,7 @@ export interface ArtifactReviewDTO {
   review_id: string
   custom_order_id: string
   artifact_id: string
-  stage_no: 1 | 2 | 3
+  stage_no: FulfillmentStageNo
   decision: ArtifactReviewDecision
   actor_type: ArtifactReviewActorType
   customer_id?: string
@@ -722,10 +841,10 @@ export function assertReviewArtifactRequest(input: unknown): ReviewArtifactReque
     'artifact_id',
     ContractErrorCode.INVALID_ARTIFACT_REQUEST
   )
-  if (raw.stage_no !== 1 && raw.stage_no !== 2 && raw.stage_no !== 3) {
+  if (!isFulfillmentStageNo(raw.stage_no)) {
     throw new ContractValidationError(
       ContractErrorCode.INVALID_ARTIFACT_REQUEST,
-      'ReviewArtifactRequest.stage_no must be 1, 2, or 3',
+      'ReviewArtifactRequest.stage_no must be between 1 and 4',
       { received: raw.stage_no }
     )
   }

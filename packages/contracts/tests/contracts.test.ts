@@ -17,6 +17,8 @@ import {
   assertRecordPaymentTrancheRequest,
   assertRefineCustomOrderSpecsRequest,
   assertReviewArtifactRequest,
+  assertArtifactReviewBody,
+  assertShipCustomOrderRequest,
   assertReviseCustomQuoteRequest,
   assertSubmitArtifactRequest,
   assertThresholdPolicyTemplate,
@@ -132,6 +134,24 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
     )
     assert.equal(formatCentsToMajorString(153_500), '1535.00')
     assert.equal(formatCentsUsd(5_005), '$50.05')
+  })
+
+  it('normalizes shipment metadata and enforces absolute HTTP tracking and audit note boundaries', () => {
+    const base = { shipping_carrier: ' Courier ', tracking_number: ' 123 ' }
+    assert.deepEqual(assertShipCustomOrderRequest(base), { shipping_carrier: 'Courier', tracking_number: '123', tracking_url: null })
+    for (const url of ['bad', 'https:host', '//example.test', 'javascript:alert(1)', 'data:text/plain,x', 'https://',
+      'https://user:pass@example.test', 'https://example.test/' + 'x'.repeat(501)]) {
+      assert.throws(() => assertShipCustomOrderRequest({ ...base, tracking_url: url }))
+    }
+    for (const props of [{ shipping_carrier: '  ' }, { shipping_carrier: 'x'.repeat(81) },
+      { tracking_number: false }, { tracking_number: 'x'.repeat(121) }]) assert.throws(() => assertShipCustomOrderRequest({ ...base, ...props }))
+    for (const tracking_url of ['http://example.test/1', 'https://example.test/?id=1']) {
+      assert.equal(assertShipCustomOrderRequest({ ...base, tracking_url }).tracking_url, tracking_url)
+    }
+    assert.deepEqual(assertArtifactReviewBody({ decision: 'approved' }, 'customer_self'), { decision: 'approved' })
+    assert.throws(() => assertArtifactReviewBody({ decision: 'invalid' }, 'customer_self'))
+    assert.throws(() => assertArtifactReviewBody({ decision: 'approved', review_note: 'x'.repeat(1001) }, 'staff_proxy'))
+    assert.throws(() => assertArtifactReviewBody({ decision: 'revision_requested', review_note: '  ' }, 'customer_self'))
   })
 
   it('enforces dual-channel artifact review audit for staff_proxy', () => {

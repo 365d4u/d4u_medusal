@@ -5,8 +5,8 @@ import type { Command } from '../../workflows/customization/orders'
 const queries = {
   payment_intents: { table: 'd4u_custom_payment_intent', filters: ['status','custom_order_id','payment_card_id'],
     columns: 'id,intent_no,target_type,custom_order_id,payment_card_id,customer_id,currency_code,amount_cents,payment_provider,payment_method,payment_config_version,provider_session_id,provider_payment_id,source_intent_no,captured_at,status,failure_code,failure_reason,created_at,expires_at,settled_at' },
-  events: { table: 'd4u_custom_outbox_event', filters: ['status','event_type','aggregate_id'],
-    columns: 'id,event_key,aggregate_type,aggregate_id,event_type,schema_version,status,attempts,max_attempts,next_retry_at,last_error,delivered_at,locked_at,created_at' },
+  events: { table: 'd4u_custom_outbox_event', filters: ['status','event_type','aggregate_id','delivery_channel'],
+    columns: 'id,delivery_channel,event_key,aggregate_type,aggregate_id,event_type,schema_version,status,attempts,max_attempts,next_retry_at,last_error,delivered_at,locked_at,created_at' },
 }
 export function listFinancialRecords<K extends keyof typeof queries>(collection: K) {
   return async (rt: CustomizationRuntime, { actor, body }: Command) => {

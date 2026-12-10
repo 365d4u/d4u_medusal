@@ -533,6 +533,150 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "shipping_carrier": {
+          "name": "shipping_carrier",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "tracking_number": {
+          "name": "tracking_number",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "tracking_url": {
+          "name": "tracking_url",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "shipping_note": {
+          "name": "shipping_note",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "shipped_at": {
+          "name": "shipped_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "shipped_by": {
+          "name": "shipped_by",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "completed_by": {
+          "name": "completed_by",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "completion_note": {
+          "name": "completion_note",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
         }
       },
       "name": "d4u_custom_order",
@@ -606,8 +750,8 @@
       "checks": [
         {
           "name": "chk_custom_order_status",
-          "expression": "status in ('draft','active','completed','cancelled')",
-          "definition": "check ((status in ('draft','active','completed','cancelled')))"
+          "expression": "status IN ('draft','active','shipped','completed','cancelled')",
+          "definition": "check ((status IN ('draft','active','shipped','completed','cancelled')))"
         },
         {
           "name": "chk_custom_order_current_stage",
@@ -868,6 +1012,86 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "review_status": {
+          "name": "review_status",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'pending_review'",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "review_channel": {
+          "name": "review_channel",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "reviewed_by": {
+          "name": "reviewed_by",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "review_note": {
+          "name": "review_note",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
         }
       },
       "name": "d4u_custom_artifact",
@@ -907,6 +1131,16 @@
           "name": "chk_custom_artifact_stage",
           "expression": "stage between 1 and 4",
           "definition": "check ((stage between 1 and 4))"
+        },
+        {
+          "name": "chk_custom_artifact_review_status",
+          "expression": "review_status IN ('pending_review','approved','revision_requested')",
+          "definition": "check ((review_status IN ('pending_review','approved','revision_requested')))"
+        },
+        {
+          "name": "chk_custom_artifact_review_channel",
+          "expression": "review_channel IN ('customer_self','staff_proxy')",
+          "definition": "check ((review_channel IN ('customer_self','staff_proxy')))"
         }
       ],
       "foreignKeys": {
@@ -1214,6 +1448,22 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "delivery_channel": {
+          "name": "delivery_channel",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'webhook'",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
         }
       },
       "name": "d4u_custom_outbox_event",
@@ -1235,7 +1485,7 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_outbox_event_key\" ON \"d4u_custom_outbox_event\" (\"event_key\") WHERE (deleted_at IS NULL OR deleted_at IS NOT NULL)"
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_custom_outbox_event_key\" ON \"d4u_custom_outbox_event\" (\"delivery_channel\", \"event_key\") WHERE (deleted_at IS NULL OR deleted_at IS NOT NULL)"
         },
         {
           "keyName": "idx_custom_outbox_dispatch",
@@ -1244,7 +1494,7 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE INDEX IF NOT EXISTS \"idx_custom_outbox_dispatch\" ON \"d4u_custom_outbox_event\" (\"status\", \"next_retry_at\") WHERE deleted_at IS NULL"
+          "expression": "CREATE INDEX IF NOT EXISTS \"idx_custom_outbox_dispatch\" ON \"d4u_custom_outbox_event\" (\"delivery_channel\", \"status\", \"next_retry_at\") WHERE deleted_at IS NULL"
         },
         {
           "keyName": "idx_custom_outbox_aggregate",
@@ -1276,6 +1526,11 @@
           "name": "chk_custom_outbox_aggregate",
           "expression": "aggregate_type IN ('custom_order','custom_payment_card','custom_payment_intent')",
           "definition": "check ((aggregate_type IN ('custom_order','custom_payment_card','custom_payment_intent')))"
+        },
+        {
+          "name": "chk_custom_outbox_delivery_channel",
+          "expression": "delivery_channel IN ('webhook','amqp','customer_email')",
+          "definition": "check ((delivery_channel IN ('webhook','amqp','customer_email')))"
         }
       ],
       "foreignKeys": {},

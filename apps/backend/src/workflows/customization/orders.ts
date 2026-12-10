@@ -4,9 +4,10 @@ import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund
 import { anchorColumns, assertMutable, conflict, CustomizationError, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
+import { recordArtifactDecision } from './fulfillment'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
-export interface Command { actor: Actor; id?: string; body: Row; ip?: string; cardToken?: string }
+export interface Command { actor: Actor; id?: string; artifactId?: string; body: Row; ip?: string; cardToken?: string }
 function skuInput(b: Row) {
   if (b.physical_anchor !== undefined) assertPhysicalJewelryAnchor(b.physical_anchor)
   return { sku: b.sku ?? b.physical_anchor?.physical_sku, variant_id: b.variant_id ?? b.physical_anchor?.physical_variant_id,
@@ -74,10 +75,15 @@ export async function addCustomArtifact(rt: CustomizationRuntime, { id, actor, b
     const review = body.review && assertReviewArtifactRequest({ custom_order_id: order.id, artifact_id: artifactId, stage_no: a.stage_no,
       actor_type: 'staff_proxy', acted_by_staff_id: employee.id, decision: body.review.decision,
       evidence_note: body.review.evidence_note, crm_message_ref: body.review.crm_message_ref })
+    const reviewedAt = review ? new Date().toISOString() : null
     const artifact = await insert(tx, 'artifact', { id: artifactId, custom_order_id: order.id, stage: a.stage_no, kind: a.kind,
       url: a.media_urls[0], media_urls: a.media_urls, title: a.title, notes: a.notes ?? null, uploaded_by_staff_id: employee.id,
-      customer_confirmed_at: review?.decision === 'approved' ? new Date().toISOString() : null, review_json: review ?? null })
-    await update(tx, 'order', order.id, { current_stage: order.current_stage })
+      review_status: review?.decision ?? 'pending_review', review_channel: review ? 'staff_proxy' : null,
+      reviewed_by: review ? employee.id : null, reviewed_at: reviewedAt, review_note: review?.evidence_note ?? review?.crm_message_ref ?? null,
+      customer_confirmed_at: review?.decision === 'approved' ? reviewedAt : null, review_json: review ? { ...review, reviewed_at: reviewedAt } : null })
+    if (review) await recordArtifactDecision(tx, order, { artifact_id: artifactId, stage_no: a.stage_no,
+      decision: review.decision, review_channel: 'staff_proxy', reviewed_at: reviewedAt! })
+    else await update(tx, 'order', order.id, { current_stage: order.current_stage })
     return artifact
   })
 }

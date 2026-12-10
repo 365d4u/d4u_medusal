@@ -504,12 +504,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await ack(oceanEvent.body)
   assert.equal((await request(cardCapture,409,undefined,{},'POST',false,{'x-custom-payment-card-token':tokenCard.access_token})).code,'CAPTURE_REFUNDED')
   const outbox = admin+'/outbox'
-  const events = await request(outbox+'?aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
+  const events = await request(outbox+'?delivery_channel=webhook&aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
   assert.equal(events.events.length,1)
   await t.test('Finance pagination retains filtered snapshot counts past the last row', async t => {
     const snapshot = t.mock.method(rt.reader, 'snapshot')
     t.mock.method(rt.reader, 'query', () => assert.fail('Unscoped read outside the page snapshot'))
-    for (const [path, field, count] of [[intents, 'payment_intents', 2], [outbox + '?aggregate_id=' + cardIntent.id +
+    for (const [path, field, count] of [[intents, 'payment_intents', 2], [outbox + '?delivery_channel=webhook&aggregate_id=' + cardIntent.id +
       '&event_type=custom_payment_intent.unallocated_needs_refund', 'events', 1]] as const) {
       const query = path + (path.includes('?') ? '&' : '?') + 'limit=1&offset='
       const first = await request(query + '0', 200, 'finance')
@@ -522,6 +522,85 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await pg.query("UPDATE d4u_custom_outbox_event SET status='dead_letter' WHERE id=$1",[event])
   await request(outbox+'/'+event+'/retry',403,'finance',{})
   assert.equal((await request(outbox+'/'+event+'/retry',200,'admin',{})).status,'pending')
+  await t.test('Customer and staff decisions release paid stages, and staff ship and complete by number or ID', async () => {
+    const order = await request(admin, 201, 'employee', { title: 'Ring', product_total_cents: 10000,
+      customer_id: 'cus_a', customer_email: 'a@example.test', note: 'private-note' })
+    const byId = admin + '/' + order.id, byNumber = admin + '/' + order.order_no, customer = store + '/' + order.id
+    const shipment = { shipping_carrier: ' Courier ', tracking_number: ' Track-1 ', tracking_url: 'https://tracking.example/1',
+      shipping_note: 'private-shipping-note', shipped_by: 'forged' }
+    const approved = { decision: 'approved' }
+    const artifact = async (stage: number) => (await request(byNumber + '/artifacts', 201, 'employee', {
+      stage, kind: 'other', title: 'Design', url: 'https://example.test/image', notes: 'private-artifact' })).id
+    const reviewPath = (id: string) => '/artifacts/' + id + '/review'
+    const first = reviewPath(await artifact(1))
+    await request(byId + '/ship', 403, 'viewer', shipment)
+    assert.equal((await request(byId + '/ship', 409, 'employee', shipment)).code, 'ORDER_NOT_READY_TO_SHIP')
+    assert.equal((await request(byNumber + '/complete', 409, 'employee', {})).code, 'ORDER_NOT_SHIPPED')
+    await request(customer + first, 409, 'cus_a', approved)
+    await request(byNumber + '/payments', 200, 'finance', { note: 'private-payment', amount_cents: 10000, idempotency_key: 'full' })
+    await request(customer + first, 401, undefined, approved, 'POST', true)
+    await request(customer + first, 404, 'cus_other', approved)
+    await request(store + '/' + order.order_no + first, 404, 'cus_a', approved)
+    await request(customer + first, 400, 'cus_a', { ...approved, reviewed_by: 'forged', review_channel: 'staff_proxy' })
+    await request(customer + reviewPath('missing'), 404, 'cus_a', approved)
+    await request(customer + first, 400, 'cus_a', { decision: 'revision_requested' })
+    const rejected = await request(customer + first, 200, 'cus_a', { decision: 'revision_requested', review_note: 'Resize' })
+    assert.equal(rejected.artifact.review_status, 'revision_requested')
+    assert.equal(rejected.order.current_stage, 1)
+    assert.equal((await request(customer + first, 409, 'cus_a', approved)).code, 'ARTIFACT_ALREADY_REVIEWED')
+    const replacement = reviewPath(await artifact(1))
+    await request(byNumber + replacement, 422, 'employee', approved)
+    const second = await request(byNumber + replacement, 200, 'employee', { ...approved, review_note: 'private-proof', reviewed_by: 'forged' })
+    assert.equal(second.artifact.reviewed_by, 'employee')
+    assert.equal(second.artifact.review_channel, 'staff_proxy')
+    assert.equal(second.order.current_stage, 2)
+    const third = await request(customer + reviewPath(await artifact(2)), 200, 'cus_a', approved)
+    assert.equal(third.artifact.review_channel, 'customer_self')
+    assert.equal(third.order.current_stage, 3)
+    assert.doesNotMatch(JSON.stringify(third), /private-|staff_id|reviewed_by|review_json|spec_json/)
+    const final = await request(customer + reviewPath(await artifact(3)), 200, 'cus_a', approved)
+    assert.equal(final.order.current_stage, 4)
+    const last = reviewPath(await artifact(4))
+    const shipped = (await request(byNumber + '/ship', 200, 'employee', shipment)).order
+    assert.equal(shipped.shipped_by, 'employee')
+    assert.equal(shipped.status, 'shipped')
+    assert.equal(shipped.shipping_carrier, 'Courier')
+    assert.equal((await request(byId + '/ship', 409, 'employee', { ...shipment, expected_version: 1 })).code, 'ORDER_ALREADY_SHIPPED')
+    for (const status of ['shipped','completed']) {
+      await request(byId + '/quote-revisions', 409, 'employee', { new_product_total_cents: 12000, revision_reason: 'Change' })
+      await request(byId + '/advance-stage', 409, 'employee', { target_stage: 2 })
+      await request(byId + '/cancel', 409, 'finance', { reason: 'Stop' })
+      await request(admin + '/payment-cards', 409, 'employee', { items: [{ custom_order_id: order.id, amount_cents: 1 }] })
+      await request(customer + '/payment-intents', 409, 'cus_a', { payment_provider: 'paypal_ppcp', amount_cents: 1, idempotency_key: status })
+      await request(customer + last, 409, 'cus_a', approved)
+      const views = [(await request(byId, 200, 'employee')).order, (await request(customer, 200, 'cus_a')).order]
+      for (const [path, who] of [[admin, 'employee'], [store, 'cus_a']]) {
+        const list = (await request(path + '?limit=100', 200, who)).orders
+        views.push(list.find(row => row.id === order.id))
+      }
+      for (const view of views) {
+        assert.deepEqual([view.status, view.tracking_number, view.shipping_carrier, view.tracking_url, view.shipped_at],
+          [status, 'Track-1', 'Courier', shipment.tracking_url, shipped.shipped_at])
+        assert.equal(Boolean(view.completed_at), status === 'completed')
+      }
+      for (const view of [views[1], views[3]]) assert.doesNotMatch(JSON.stringify(view), /private-|shipped_by|completed_by|completion_note/)
+      if (status === 'shipped') {
+        const result = await request(byId + '/complete', 200, 'manager', { completion_note: 'private-completion' })
+        assert.equal(result.order.completed_by, 'manager')
+      }
+    }
+    assert.equal((await request(byNumber + '/complete', 409, 'manager', {})).code, 'ORDER_ALREADY_COMPLETED')
+    for (const channel of ['webhook','amqp','customer_email']) {
+      const tasks = await request(outbox + '?delivery_channel=' + channel + '&aggregate_id=' + order.id, 200, 'finance')
+      assert.ok(tasks.count > 0)
+      assert.ok(tasks.events.every(row => row.delivery_channel === channel && !row.payload_json))
+      const id = tasks.events[0].id
+      await pg.query("UPDATE d4u_custom_outbox_event SET status='dead_letter' WHERE id=$1", [id])
+      await request(outbox + '/' + id + '/replay', 403, 'finance', {})
+      assert.equal((await request(outbox + '/' + id + '/replay', 200, 'admin', {})).status, 'pending')
+    }
+  })
+
 })
 
 test('Staff card settlement replays the original receipt for empty and whitespace-only notes', async t => {

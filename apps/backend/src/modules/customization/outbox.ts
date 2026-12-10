@@ -1,8 +1,11 @@
 import { createHmac, randomUUID } from 'node:crypto'
 import type { CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
-import type { CustomPaymentEvent } from '../../shared/contracts'
+import { customAmqpSender, amqpEvent } from '../../adapters/custom-outbox-amqp'
+import { customEmailSender, type ReceiptEmail } from '../../adapters/custom-outbox-email'
+import { validInvoiceEmail } from '../../lib/invoice-note'
+import type { CustomDeliveryChannel, CustomOutboxEvent, CustomPaymentEvent } from '../../shared/contracts'
 import { allPaymentRows } from './index-scopes'
-import { conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type CustomizationRuntime } from './store'
+import { conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type Connection, type CustomizationRuntime } from './store'
 
 export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'], aggregate_id: string,
   event_type: CustomPaymentEvent['event_type'], key: string, payload: CustomPaymentEvent['payload']): CustomPaymentEvent {
@@ -12,61 +15,96 @@ export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'
 
 function outboundBody(event: unknown) {
   return JSON.stringify(event, (_key, value) => typeof value === 'string'
-    ? value.replace(/(\/payment-cards\/)[^/?#\s]+/gi, '$1[REDACTED]') : value)
+    ? value.replace(/(\/(?:custom-)?payment-cards\/)[^/?#\s]+/gi, '$1[REDACTED]') : value)
+}
+
+type EventIdentity = Pick<CustomOutboxEvent, 'event_id' | 'idempotency_key' | 'event_type'>
+async function enqueue(db: Connection, channel: CustomDeliveryChannel, identity: EventIdentity,
+  aggregateType: string, aggregateId: string, payload: unknown, eventType: string = identity.event_type) {
+  return db.query(`INSERT INTO d4u_custom_outbox_event
+    (id,delivery_channel,event_key,aggregate_type,aggregate_id,event_type,payload_json,next_retry_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+    ON CONFLICT (delivery_channel,event_key) WHERE ${allPaymentRows} DO NOTHING RETURNING id`,
+    [channel === 'webhook' ? identity.event_id : newId('delivery'), channel, identity.idempotency_key,
+      aggregateType, aggregateId, eventType, outboundBody(payload)])
 }
 
 export const customOutbox: CustomDomainEventSink = {
   async append(db, events) {
-    for (const e of events) {
-      const orderEvent = 'custom_order_id' in e
-      await db.query(`INSERT INTO d4u_custom_outbox_event
-        (id,event_key,aggregate_type,aggregate_id,event_type,payload_json,next_retry_at)
-        VALUES ($1,$2,$3,$4,$5,$6,now()) ON CONFLICT (event_key) WHERE ${allPaymentRows} DO NOTHING`,
-        [e.event_id, e.idempotency_key, orderEvent ? 'custom_order' : e.aggregate_type,
-          orderEvent ? e.custom_order_id : e.aggregate_id, e.event_type, outboundBody(e)])
+    for (const event of events) {
+      const aggregate = 'custom_order_id' in event
+        ? { type: 'custom_order', id: event.custom_order_id } : { type: event.aggregate_type, id: event.aggregate_id }
+      const inserted = await enqueue(db, 'webhook', event, aggregate.type, aggregate.id, event)
+      if (inserted.rows.length) {
+        const message = amqpEvent(event)
+        await enqueue(db, 'amqp', event, aggregate.type, aggregate.id, message, message.event_type)
+      }
     }
   },
 }
 
-type DispatchOptions = { url?: string; secret?: string; transport?: typeof fetch; limit?: number }
-export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
-  const url = options.url ?? process.env.CUSTOM_ORDER_WEBHOOK_URL
-  const secret = options.secret ?? process.env.CUSTOM_ORDER_WEBHOOK_SECRET
-  if (!url || !secret) return 0
+export async function enqueueReceipt(db: Connection, event: CustomOutboxEvent, email: ReceiptEmail) {
+  if (!validInvoiceEmail(email.recipient)) return
+  const id = 'custom_order_id' in event ? event.custom_order_id : event.aggregate_id
+  await enqueue(db, 'customer_email', event, 'custom_order_id' in event ? 'custom_order' : event.aggregate_type, id, email)
+}
+
+type DispatchOptions = {
+  url?: string
+  secret?: string
+  transport?: typeof fetch
+  limit?: number
+  env?: NodeJS.ProcessEnv
+  connect?: Parameters<typeof customAmqpSender>[1]
+  createTransport?: Parameters<typeof customEmailSender>[1]
+}
+type Delivery = { id: string; event_key: string; payload_json: any; attempts: number }
+type Deliver = (row: Delivery) => Promise<string | null>
+
+function webhookSender(options: DispatchOptions, env: NodeJS.ProcessEnv): Deliver | null {
+  const url = options.url ?? env.CUSTOM_ORDER_WEBHOOK_URL
+  const secret = options.secret ?? env.CUSTOM_ORDER_WEBHOOK_SECRET
+  if (!url || !secret) return null
   if (!options.transport && (!URL.canParse(url) || new URL(url).protocol !== 'https:'))
     throw new Error('Custom order webhook requires an HTTPS URL')
-  const limit = options.limit ?? 20
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')
+  return async event => {
+    const body = outboundBody(event.payload_json)
+    const timestamp = String(Math.floor(Date.now() / 1000))
+    const signature = createHmac('sha256', secret).update(timestamp + '.' + event.event_key + '.' + body).digest('hex')
+    const response = await (options.transport ?? fetch)(url, { method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Event-Key': event.event_key, 'X-Event-Timestamp': timestamp,
+        'X-Event-Signature': 'sha256=' + signature }, body, signal: AbortSignal.timeout(8000) })
+    await response.body?.cancel()
+    return response.ok ? null : 'HTTP_' + response.status
+  }
+}
+
+async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDeliveryChannel, limit: number, deliver: Deliver | null) {
+  if (!deliver) return 0
   const token = randomUUID()
   const events = await rt.transaction(async tx => {
-    // Recover abandoned batches. Each outbound request has an 8-second deadline
-    // and starts immediately after the claim commits. Fence late completions.
+    // A lease belongs to one delivery. Fence late completions after recovering an abandoned batch.
     await tx.query(`WITH stale AS (
-      SELECT id FROM d4u_custom_outbox_event WHERE status='processing' AND locked_at < now()-interval '2 minutes'
+      SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$1 AND status='processing' AND locked_at < now()-interval '2 minutes'
         AND deleted_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED
     ) UPDATE d4u_custom_outbox_event e SET
       status=CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
       last_error='DELIVERY_UNCONFIRMED',locked_at=NULL,lock_token=NULL,updated_at=now()
-      FROM stale WHERE e.id=stale.id`)
-    const result = await tx.query(`WITH batch AS (
-      SELECT id FROM d4u_custom_outbox_event WHERE status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
+      FROM stale WHERE e.id=stale.id`, [channel])
+    const result = await tx.query<Delivery>(`WITH batch AS (
+      SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$3 AND status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
       ORDER BY created_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
     ) UPDATE d4u_custom_outbox_event e SET status='processing',locked_at=now(),lock_token=$2,updated_at=now(),attempts=attempts+1
-      FROM batch WHERE e.id=batch.id RETURNING e.id,e.event_key,e.payload_json,e.attempts,e.max_attempts`, [limit, token])
+      FROM batch WHERE e.id=batch.id RETURNING e.id,e.event_key,e.payload_json,e.attempts,e.max_attempts`, [limit, token, channel])
     return result.rows
   })
   await Promise.all(events.map(async event => {
-    const body = outboundBody(event.payload_json)
-    const timestamp = String(Math.floor(Date.now() / 1000))
-    const signature = createHmac('sha256', secret).update(timestamp + '.' + event.event_key + '.' + body).digest('hex')
-    let error: string | null = null
-    try {
-      const response = await (options.transport ?? fetch)(url, { method: 'POST', redirect: 'error',
-        headers: { 'Content-Type': 'application/json', 'X-Event-Key': event.event_key, 'X-Event-Timestamp': timestamp,
-          'X-Event-Signature': 'sha256=' + signature }, body, signal: AbortSignal.timeout(8000) })
-      if (!response.ok) error = 'HTTP_' + response.status
-      await response.body?.cancel()
-    } catch { error = 'DELIVERY_UNCONFIRMED' }
+    let error: string | null
+    try { error = await deliver(event) } catch (cause) {
+      // Preserve known transport outcomes without storing provider messages or connection credentials.
+      const safeCodes = ['AMQP_UNROUTABLE','SMTP_INVALID_RECIPIENT','SMTP_RECIPIENT_REJECTED']
+      error = cause instanceof Error && safeCodes.includes(cause.message) ? cause.message : 'DELIVERY_UNCONFIRMED'
+    }
     await rt.transaction(tx => tx.query(`UPDATE d4u_custom_outbox_event SET
       status=CASE WHEN $3::text IS NULL THEN 'delivered' WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
       delivered_at=CASE WHEN $3::text IS NULL THEN now() END, last_error=$3, locked_at=NULL, lock_token=NULL,
@@ -74,6 +112,32 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
       WHERE id=$1 AND status='processing' AND lock_token=$2`, [event.id, token, error, Math.min(3600, 10 * 2 ** Math.min(event.attempts - 1, 9))]))
   }))
   return events.length
+}
+
+export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
+  const env = options.env ?? process.env
+  const limit = options.limit ?? 20
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')
+  const senders: Record<CustomDeliveryChannel, () => Deliver | null> = {
+    webhook: () => webhookSender(options, env),
+    amqp: () => {
+      const send = customAmqpSender(env, options.connect)
+      return send && (async event => { await send(event.payload_json); return null })
+    },
+    customer_email: () => {
+      const send = customEmailSender(env, options.createTransport)
+      return send && (async event => { await send(event.id, event.payload_json); return null })
+    },
+  }
+  // Even a configuration error is isolated to its channel. Surface it after all enabled channels finish.
+  const channels = Object.keys(senders) as CustomDeliveryChannel[]
+  const results = await Promise.allSettled(channels.map(async channel => dispatchChannel(rt, channel, limit, senders[channel]())))
+  let count = 0
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+    count += result.value
+  }
+  return count
 }
 
 export async function retryOutboxEvent(rt: CustomizationRuntime, { actor, id }: { actor: Actor; id?: string }) {

@@ -1,5 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
-import type { CustomOrderStatus, PaymentMode, PaymentProviderCode } from './custom-order'
+import { assertShipCustomOrderRequest, type ArtifactReviewChannel, type ArtifactReviewDecision, type CustomOrderStatus, type PaymentMode, type PaymentProviderCode } from './custom-order'
 import {
   ContractErrorCode,
   ContractValidationError,
@@ -7,7 +7,8 @@ import {
   isNonEmptyString,
 } from './errors'
 import { assertCurrencyCode, assertPositiveCents, assertNonNegativeCents, type BasisPoints, type Cents, type CurrencyCode } from './money'
-import type { FulfillmentStageCode, FulfillmentStageNo } from './threshold-policy'
+import { isValidIsoDateTime } from './validation'
+import { isFulfillmentStageNo, type FulfillmentStageCode, type FulfillmentStageNo } from './threshold-policy'
 
 /**
  * Downstream External System Event Contracts (CRM Inbox / OMS / order_paid v1.1).
@@ -76,6 +77,9 @@ export const CUSTOM_ORDER_WEBHOOK_EVENT_TYPES = [
   'custom_order.stage_unlocked',
   'custom_order.quote_revised',
   'custom_order.cancelled',
+  'custom_order.shipped',
+  'custom_order.completed',
+  'custom_order.artifact_reviewed',
   'custom_order.fully_paid',
   'custom_order.refund_recorded',
 ] as const
@@ -183,7 +187,18 @@ export type CustomOrderCancelledEvent = CustomOrderWebhookEnvelope<
   }
 >
 
+export type CustomOrderArtifactReviewEvent = CustomOrderWebhookEnvelope<'custom_order.artifact_reviewed', {
+  artifact_id: string
+  stage_no: FulfillmentStageNo
+  decision: ArtifactReviewDecision
+  review_channel: ArtifactReviewChannel
+  reviewed_at: string
+}>
+
 export type CustomOrderDomainWebhookEvent =
+  | CustomOrderWebhookEnvelope<'custom_order.shipped', { order_id: string; order_no: string; shipping_carrier: string; tracking_number: string; tracking_url: string | null; shipped_at: string }>
+  | CustomOrderWebhookEnvelope<'custom_order.completed', { order_id: string; order_no: string; completed_at: string }>
+  | CustomOrderArtifactReviewEvent
   | CustomOrderPromotedEvent
   | CustomOrderPaymentRecordedEvent
   | CustomOrderStageUnlockedEvent
@@ -202,6 +217,11 @@ export interface CustomPaymentEvent {
   event_type: 'custom_payment_card.settled' | 'custom_payment_intent.unallocated_needs_refund' | 'custom_payment_intent.refund_recorded'
   payload: Record<string, string | number>
 }
+
+export type CustomDeliveryChannel = 'webhook' | 'amqp' | 'customer_email'
+// The AMQP stage name describes the same release as the established stage_unlocked webhook.
+export type CustomAmqpEventType = Exclude<CustomOrderWebhookEventType, 'custom_order.stage_unlocked'>
+  | 'custom_order.stage_advanced' | CustomPaymentEvent['event_type']
 
 export type CustomOutboxEvent = CustomOrderDomainWebhookEvent | CustomPaymentEvent
 
@@ -449,6 +469,20 @@ export function assertCustomOrderDomainWebhookEvent(
       ContractErrorCode.INVALID_EVENT_PAYLOAD,
       'payload must be an object'
     )
+  }
+
+  const payload = raw.payload as Record<string, unknown>
+  if (raw.event_type === 'custom_order.shipped' || raw.event_type === 'custom_order.completed') {
+    const isShipment = raw.event_type === 'custom_order.shipped'
+    if (payload.order_id !== raw.custom_order_id || payload.order_no !== raw.custom_order_no ||
+        !isValidIsoDateTime(isShipment ? payload.shipped_at : payload.completed_at))
+      throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'Expected the order identity and fulfillment timestamp')
+    if (isShipment) assertShipCustomOrderRequest(payload)
+  }
+  if (raw.event_type === 'custom_order.artifact_reviewed') {
+    if (!isNonEmptyString(payload.artifact_id) || !isFulfillmentStageNo(payload.stage_no) || !isValidIsoDateTime(payload.reviewed_at) ||
+        !['approved','revision_requested'].includes(String(payload.decision)) || !['customer_self','staff_proxy'].includes(String(payload.review_channel)))
+      throw new ContractValidationError(ContractErrorCode.INVALID_EVENT_PAYLOAD, 'Invalid artifact review event')
   }
 
   if (raw.event_type === 'custom_order.fully_paid' || raw.event_type === 'custom_order.refund_recorded') {

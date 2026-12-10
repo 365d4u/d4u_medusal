@@ -137,11 +137,23 @@ stateDiagram-v2
 | 跟单补录规格 | `PATCH /admin/custom-orders/:id/specs` | `RefineCustomOrderSpecsRequest` | 更新规格与可选实体参考 SKU |
 | 中途报价修订 | `POST /admin/custom-orders/:id/quote-revisions` | `ReviseCustomQuoteRequest` | `QuoteRevisionDTO`（保留当前已放行阶段） |
 | 交付物上传 | `POST /admin/custom-orders/:id/artifacts` | `SubmitArtifactRequest` | `ArtifactDTO` |
-| 交付物双通道审阅 | `POST /store/custom-orders/:id/artifacts/:aid/review` / `POST /admin/custom-orders/:id/artifacts/:aid/proxy-review` | `ReviewArtifactRequest` | `ArtifactReviewDTO`（代确认强校验 `STAFF_PROXY_AUDIT_REQUIRED`） |
+| 交付物双通道审阅 | `POST /store/custom-orders/:id/artifacts/:artifactId/review` / `POST /admin/custom-orders/:id/artifacts/:artifactId/review` | `ArtifactReviewBody` | 原订单详情，另含本次更新的 `artifact` |
+| 发货 | `POST /admin/custom-orders/:id/ship` | `ShipCustomOrderRequest` | `{ order }`，状态为 `shipped` |
+| 完结 | `POST /admin/custom-orders/:id/complete` | `CompleteCustomOrderRequest` | `{ order }`，状态为 `completed` |
 | 自由付款入账 | `POST /store/custom-orders/:id/payments` / `POST /admin/custom-orders/:id/payments` | `RecordPaymentTrancheRequest` | `PaymentTrancheDTO` + 进度评估 |
 | 阶段放行 / 主管特批 | `POST /admin/custom-orders/:id/stages/:stageNo/release` | `ApproveStageOverrideRequest`（可选） | `StageReleaseDecision`（`409` / `403 FINAL_SHIPMENT_OVERRIDE_LOCKED`） |
 | 中途取消与退款核算 | `POST /admin/custom-orders/:id/cancel` | `CancelCustomOrderRequest` | `CancellationRefundBreakdownDTO` |
 | 聚合收款卡片 | `POST /admin/combined-payment-cards` · `POST /store/combined-payment-cards/:id/execute` | `CreateCombinedPaymentCardRequest` · `ExecuteCombinedPaymentCardRequest` | `CombinedPaymentCardDTO` · `ExecuteCombinedPaymentCardResponse` · `409 COMBINED_PAYMENT_CONFLICT` |
+
+#### 发货、完结与事后审阅
+
+Admin 通过后台阶段推进的同一授权策略执行操作，支持真实主键和业务单号。Store 使用客户 Bearer 和真实 `co_` 主键，跨客户、跨订单交付物返回 404。
+
+发货要求数据库状态 `active`、`stage_started=true`、`current_stage=4`。传入去除首尾空白后长 1–80 的 `shipping_carrier`、长 1–120 的 `tracking_number`。可选 `tracking_url` 接受最多 500 字符的绝对 HTTP(S) 地址，可选 `shipping_note` 上限 1000 字符。未放行返回 `409 ORDER_NOT_READY_TO_SHIP`，发货后原参数重放也返回 `409 ORDER_ALREADY_SHIPPED`。完结接收空对象或 `completion_note`（最多 1000 字符）。未发货、已完结和已取消分别返回 409 及 `ORDER_NOT_SHIPPED`、`ORDER_ALREADY_COMPLETED`、`ORDER_CANCELLED`。
+
+Admin 和 Store 的订单列表与详情都返回 `shipping_carrier`、`tracking_number`、`tracking_url`、`shipped_at`、`completed_at`，未发生时为 null。内部履约备注与操作人员仅在后台可见。已发货、已完结的订单保留历史退款通道。
+
+审阅请求为 `{ decision: 'approved' | 'revision_requested', review_note?: string }`。已转正且在制的订单可以审阅各阶段的待审交付物。跟单代确认和客户要求修改时必须填写说明，上限 1000 字符。服务端按登录身份记录 `staff_proxy` 或 `customer_self`。每个交付物只能审阅一次，重审返回 `409 ARTIFACT_ALREADY_REVIEWED`。修改稿需另行上传。审阅后和收款后使用相同的水位线、交付物门槛与顺序推进规则。客户可见审阅状态、渠道、时间及客户自填说明。
 
 #### Store 定制收银台（Phase 3B）
 
@@ -187,6 +199,18 @@ stateDiagram-v2
 
 旧 RabbitMQ `order_paid` / `order_paid_test` 继续服务原有订单和账单。旧入队器遇到 `metadata.d4u_ledger_authority = customization_module` 或 `metadata.order_kind = custom_bespoke` 即跳过该订单，即使它附有原生收款集合。
 
+从 Migration20261210091500 起，每笔新事件按 `(delivery_channel,event_key)` 独立去重。每条投递有独立状态、尝试次数、租约、退避和死信。每分钟任务分通道领取。外部确认后的进程中断可能重投，消费者可按 `event_id` 去重。
+
+| delivery_channel | 启用条件 | 发送内容与成功条件 |
+|---|---|---|
+| `webhook` | 同时配置 `CUSTOM_ORDER_WEBHOOK_URL`（HTTPS）和 `CUSTOM_ORDER_WEBHOOK_SECRET` | 沿用带签名的事件与 HTTP 2xx 确认 |
+| `amqp` | 配置 `CUSTOM_ORDER_AMQP_QUEUE` 和 `CUSTOM_ORDER_AMQP_URL`（含凭据和 vhost 的 AMQPS URL） | 持久队列、持久 JSON 消息、mandatory 路由和 publisher confirms。以领域事件 ID 为 messageId，阶段放行命名为 `custom_order.stage_advanced` |
+| `customer_email` | `CUSTOM_ORDER_EMAIL_ENABLED=true` 或 `1`，有效查单站点，且配置 `PAID_SMTP_HOST/USER/PASSWORD/FROM` | 单笔实收一封，组合卡结算一封，列出选中订单。仅向关联客户的有效邮箱投递，等待 SMTP 接受该收件人 |
+
+AMQP 队列名经标准化和去除空白后，命中 `/^order_paid(?:[._:-]|$)/i` 或与 `PAID_QUEUE_NAME` 相同即报 `FORBIDDEN_LEGACY_QUEUE`。未启用或缺配置的通道保留 pending、尝试次数不增加，重新配置后自动消费。可按 `GET /admin/custom-orders/outbox?delivery_channel=customer_email` 筛选任务，省略通道则返回所有任务；财务可查看，管理员用 `POST /admin/custom-orders/outbox/:id/replay` 或现有 `/retry` 重置单条失败任务。
+
+升级前应停止旧版定制单写入进程与定制 Outbox 调度器。v4 调度器读取所有待投递行，v5 需按通道领取。历史 v4 行仍属于 Webhook；仅新入账生成邮件和 AMQP 任务。降级时将已发货单保留为 v4 可识别的关闭状态，归档履约快照与专属通道的投递记录，再次升级恢复状态和投递进度。
+
 ### 6.3 CRM / OMS 标准领域 Webhook 事件
 
 统一信封结构 `CustomOrderWebhookEnvelope`（含 `event_id`, `event_type`, `event_schema_version: '1.0'`, `occurred_at`, `idempotency_key`, `custom_order_id`, `custom_order_no`, `customer_email`, `payload`）：
@@ -196,6 +220,9 @@ stateDiagram-v2
 3. `custom_order.stage_unlocked`：自动达标放行或主管/超管特批放行进入下一阶段。
 4. `custom_order.quote_revised`：中途需求变更报价修订（含 `overpaid_cents` 和 `requires_refund_review`，降价造成超付时通知财务复核）。
 5. `custom_order.cancelled`：订单取消及参考消耗/可退/实退金额明细。
+6. `custom_order.artifact_reviewed` 含交付物 ID、阶段、决定、渠道、审阅时间。
+7. `custom_order.shipped` 含订单主键、业务单号、承运商、物流单号、可空查询链接和发货时间。
+8. `custom_order.completed` 含订单主键、业务单号和完结时间。
 
 ---
 

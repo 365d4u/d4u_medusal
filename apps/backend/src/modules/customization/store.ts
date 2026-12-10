@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { CombinedCardConflictReason, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
+import type { CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
 import type { MedusaCustomizationAcl, CaptureVerifier, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 
 export type Row = Record<string, any>
 export interface CustomOrder extends Row {
   id: string
-  status: 'draft' | 'active' | 'completed' | 'cancelled'
+  status: CustomOrderLedgerStatus
   customer_id: string
   customer_email: string
   order_no: string
@@ -87,7 +87,7 @@ export function owned(order: CustomOrder, actor: Actor) {
   if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()
 }
 export function assertMutable(order: CustomOrder) {
-  if (order.status === 'cancelled' || order.status === 'completed') conflict('Order is closed')
+  if (order.status === 'shipped' || order.status === 'completed' || order.status === 'cancelled') conflict('Order is closed')
 }
 export const newId = (prefix: string) => prefix + '_' + randomUUID()
 export function anchorColumns(a: PhysicalJewelryAnchor) {
@@ -114,8 +114,11 @@ export async function resolveCustomOrderId(db: Connection, idOrOrderNo: string):
 }
 export async function orderForChange(db: Connection, idOrOrderNo: string, expectedVersion?: number) {
   const order = await getOrder(db, await resolveCustomOrderId(db, idOrOrderNo), true)
-  if (expectedVersion !== undefined && expectedVersion !== order.version) conflict('Order version changed')
+  assertOrderVersion(order, expectedVersion)
   return order
+}
+export function assertOrderVersion(order: CustomOrder, expectedVersion?: number) {
+  if (expectedVersion !== undefined && expectedVersion !== order.version) conflict('Order version changed')
 }
 export async function getCard(db: Connection, value: string, byToken = false, lock = false): Promise<PaymentCard> {
   const card = (await db.query<PaymentCard>(`SELECT * FROM d4u_custom_payment_card

@@ -38,8 +38,8 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
       const body = (req.method === 'GET' ? req.query : req.body ?? {}) as Row
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
       if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !acceptedFields.has(key)))
-        throw new CustomizationError(400, 'INVALID_PAYMENT_FIELD', 'Unsupported payment field')
-      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.token ?? req.params.id, body, ip: req.ip, cardToken: req.get('x-custom-payment-card-token') })
+        throw new CustomizationError(400, req.params.artifactId ? 'INVALID_ARTIFACT_FIELD' : 'INVALID_PAYMENT_FIELD', 'Unsupported request field')
+      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.get('x-custom-payment-card-token') })
       return res.status(status).json(result)
     } catch (e) {
       if (e instanceof ContractValidationError) {

@@ -29,7 +29,7 @@ export default defineMiddlewares({ routes: [
   }] },
   { matcher: '/store/custom-orders/payment-intents/:id/capture', method: 'POST', middlewares: [(req, res, next) =>
     req.get('x-custom-payment-card-token') ? next() : authenticate('customer',['bearer'])(req,res,next)] },
-  { matcher: /^\/store\/custom-orders(?:\/(?!payment-cards(?:\/|$))[^/]+(?:\/(?:payments|payment-intents))?)?\/?$/, middlewares: [authenticate('customer',['bearer'])] },
+  { matcher: /^\/store\/custom-orders(?:\/(?!payment-cards(?:\/|$))[^/]+(?:\/(?:payments|payment-intents|artifacts\/[^/]+\/review))?)?\/?$/, middlewares: [authenticate('customer',['bearer'])] },
   { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req, res, next) => {
     const event = req.body as any
     const no = event?.resource?.custom_id

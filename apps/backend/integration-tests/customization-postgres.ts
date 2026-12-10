@@ -19,6 +19,7 @@ import { Migration20261209000000 } from '../src/modules/customization/migrations
 import { Migration20261209000001 } from '../src/modules/customization/migrations/Migration20261209000001'
 import { Migration20261209082011 } from '../src/modules/customization/migrations/Migration20261209082011'
 import { Migration20261209093345 } from '../src/modules/customization/migrations/Migration20261209093345'
+import { Migration20261210091500 } from '../src/modules/customization/migrations/Migration20261210091500'
 import { verifyCustomizationCatalog } from './customization-catalog'
 import { verifyConcurrentCapture, verifyInterruptedRecovery } from '../tests/custom-recovery-cases'
 
@@ -30,7 +31,7 @@ async function roundTripMigrations(sql: Client, fixture: {orderId:string;refundI
     const schema = 'roundtrip_' + randomUUID().replace(/-/g,'')
     await sql.query('CREATE SCHEMA ' + schema)
     await sql.query('SET LOCAL search_path TO ' + schema)
-    const migrations = [Migration20261209000000, Migration20261209000001, Migration20261209082011, Migration20261209093345]
+    const migrations = [Migration20261209000000, Migration20261209000001, Migration20261209082011, Migration20261209093345, Migration20261210091500]
     const run = async (direction: 'up' | 'down') => {
       for (const M of direction === 'up' ? migrations : [...migrations].reverse()) {
         // These migrations are pure DDL builders and never call an ORM driver.
@@ -171,7 +172,7 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
   try {
     const ids = [order.id,card.id,unallocated.id,single.id]
     const view = (await sql.query(`SELECT format(
-      'CREATE VIEW %I.d4u_custom_outbox_event AS SELECT * FROM public.d4u_custom_outbox_event WHERE aggregate_id=ANY(%L::text[])',
+      'CREATE VIEW %I.d4u_custom_outbox_event AS SELECT * FROM public.d4u_custom_outbox_event WHERE delivery_channel=''webhook'' AND aggregate_id=ANY(%L::text[])',
       $1::text, $2::text[] ) AS ddl`, [schema,ids])).rows[0].ddl
     await sql.query(view)
     const isolated: CustomizationRuntime = { ...rt, transaction: fn => rt.transaction(async tx => {

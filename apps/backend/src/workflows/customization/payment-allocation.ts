@@ -1,7 +1,8 @@
+import { enqueueReceipt } from '../../modules/customization/outbox'
 import { sha256 } from '../../modules/payment-shared/security'
 import { oceanAllowed } from '../../lib/payment-policy'
 import { assertRecordPaymentTrancheRequest, formatCentsToMajorString, type CustomOrderDomainWebhookEvent, type PaymentProviderCode } from '../../shared/contracts'
-import { evaluateOrderProgress } from '../../shared/customization-core'
+import { evaluateAutoReleases, evaluateOrderProgress } from '../../shared/customization-core'
 import { assertMutable, conflict, CustomizationError, insert, newId, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { progressInput, publicOrder } from '../../modules/customization/queries'
@@ -54,27 +55,24 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   if (p.amount_cents > before.remaining_balance_cents) conflict('Payment exceeds current balance')
   const captured = o.paid_total_cents + p.amount_cents
   const after = { ...state, tranches: [{ amount_cents: p.amount_cents, status: 'captured' as const }] }
-  let evaluation = evaluateOrderProgress(after)
-  while (evaluation.can_auto_unlock_next_stage && evaluation.next_stage_no) {
-    after.current_unlocked_stage = evaluation.next_stage_no
-    evaluation = evaluateOrderProgress(after)
-  }
+  const evaluation = evaluateAutoReleases(after)
   const promoted = o.status === 'draft'
   const now = new Date().toISOString()
   const medusaId = promoted ? await tx.promoteDraftToMedusaOrder(o) : o.medusa_order_id
   const order = await update<CustomOrder>(tx, 'order', o.id, { paid_total_cents: captured, status: 'active',
     medusa_order_id: medusaId, promoted_at: promoted ? now : o.promoted_at,
-    stage_started: after.current_unlocked_stage > 0, current_stage: after.current_unlocked_stage || 1 })
+    stage_started: evaluation.current_unlocked_stage > 0, current_stage: evaluation.current_unlocked_stage || 1 })
   const trancheId = newId('tr')
   const totals = { total_paid_cents: evaluation.total_paid_cents, grand_total_cents: evaluation.grand_total_cents, currency_code: o.currency_code }
   const events: CustomOrderDomainWebhookEvent[] = []
   if (promoted) events.push(domainEvent(order, 'custom_order.promoted', 'promoted:' + o.id, { ...totals, previous_status: 'draft',
       new_status: order.stage_started ? 'in_concept_design' : 'paid_pending_onboarding', first_payment_tranche_id: trancheId,
       first_payment_amount_cents: p.amount_cents, physical_sku: o.sku }))
-  events.push(domainEvent(order, 'custom_order.payment_recorded', 'captured:' + trancheId, {
-      ...totals, payment_tranche_id: trancheId, ...(cardId ? { batch_payment_id: cardId } : {}),
-      amount_cents: p.amount_cents, payment_mode: p.payment_mode, payment_provider: p.payment_provider,
-      remaining_balance_cents: evaluation.remaining_balance_cents, paid_ratio_bps: evaluation.paid_ratio_bps, is_fully_paid: evaluation.is_fully_paid }))
+  const payment = domainEvent(order, 'custom_order.payment_recorded', 'captured:' + trancheId, {
+    ...totals, payment_tranche_id: trancheId, ...(cardId ? { batch_payment_id: cardId } : {}),
+    amount_cents: p.amount_cents, payment_mode: p.payment_mode, payment_provider: p.payment_provider,
+    remaining_balance_cents: evaluation.remaining_balance_cents, paid_ratio_bps: evaluation.paid_ratio_bps, is_fully_paid: evaluation.is_fully_paid })
+  events.push(payment)
   if (!before.is_fully_paid && evaluation.is_fully_paid)
     events.push(domainEvent(order, 'custom_order.fully_paid', 'fully-paid:' + o.id, totals))
   for (const stage of evaluation.stages.slice(before.current_unlocked_stage, evaluation.current_unlocked_stage))
@@ -86,5 +84,14 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
     actor_type: actor.type, actor_id: actor.id, metadata_json: { ...(origin.intentId ? { payment_intent_id: origin.intentId } : {}),
       ...('fingerprint' in origin ? { request_fingerprint: origin.fingerprint } : {}), details: { mode: p.payment_mode, installment: p.installment_metadata, note: p.note }, receipt } })
   await tx.eventSink.append(tx, events)
+  if (!cardId) await enqueueReceipt(tx, payment, { recipient: order.customer_email, currency_code: order.currency_code,
+    items: [receiptItem(receipt, p.amount_cents)] })
   return receipt
+}
+
+export function receiptItem(receipt: { order: ReturnType<typeof publicOrder>; progress: ReturnType<typeof evaluateOrderProgress> },
+  amount_cents: number, label?: string) {
+  return { order_id: receipt.order.id, order_no: receipt.order.order_no, label: label ?? receipt.order.title,
+    amount_cents, total_paid_cents: receipt.progress.total_paid_cents, grand_total_cents: receipt.progress.grand_total_cents,
+    stage: receipt.progress.current_unlocked_stage }
 }

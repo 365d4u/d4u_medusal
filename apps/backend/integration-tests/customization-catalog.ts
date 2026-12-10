@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
-import type { Client } from 'pg'
 import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
 import type { Connection } from '../src/modules/customization/store'
 import snapshot from '../src/modules/customization/migrations/.snapshot-customization.json'
 
 const tables = snapshot.tables.map(t => t.name)
-async function catalog(db: Connection) {
+export async function customizationCatalog(db: Connection) {
   const actualNames = await db.query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND starts_with(tablename,'d4u_custom_') ORDER BY tablename")
   assert.deepEqual(actualNames.rows.map(r => r.tablename),[...tables].sort())
   const rows = async (select: string) => (await db.query(`WITH tbl AS (
@@ -25,7 +24,7 @@ async function catalog(db: Connection) {
   return {columns,constraints,indexes}
 }
 
-async function buildSnapshot(sql: Client) {
+async function buildSnapshot(sql: Connection) {
   const schema = 'snapshot_' + randomUUID().replace(/-/g,'')
   await sql.query('CREATE SCHEMA ' + schema)
   await sql.query('SET LOCAL search_path TO ' + schema)
@@ -51,16 +50,16 @@ async function buildSnapshot(sql: Client) {
   }
 }
 
-export async function verifyCustomizationCatalog(sql: Client) {
+export async function verifyCustomizationCatalog(sql: Connection) {
   const lite = new PGlite()
   try {
     await initializeCustomizationSchema(lite)
-    const actual = await catalog(sql)
-    assert.deepEqual(await catalog(lite),actual,'PGlite and migrated PostgreSQL catalogs differ')
+    const actual = await customizationCatalog(sql)
+    assert.deepEqual(await customizationCatalog(lite),actual,'PGlite and migrated PostgreSQL catalogs differ')
     await sql.query('BEGIN')
     try {
       await buildSnapshot(sql)
-      assert.deepEqual(await catalog(sql),actual,'Snapshot and migrated PostgreSQL catalogs differ')
+      assert.deepEqual(await customizationCatalog(sql),actual,'Snapshot and migrated PostgreSQL catalogs differ')
     } finally { await sql.query('ROLLBACK') }
     console.log('PostgreSQL / PGlite / model snapshot match across',tables.length,'tables,',
       actual.columns.length,'columns,',actual.constraints.length,'constraints and',actual.indexes.length,'indexes.')

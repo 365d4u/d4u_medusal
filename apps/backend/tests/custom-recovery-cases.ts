@@ -124,7 +124,7 @@ export async function verifyConcurrentCapture(rt: CustomizationRuntime, draft: D
   assert.equal(exception.source_intent_no,intent.intent_no)
   assert.equal(exception.provider_payment_id,extraId)
   assert.equal((await getIntent(rt.reader,intent.id)).status,'settled')
-  const events = await rt.reader.query("SELECT id FROM d4u_custom_outbox_event WHERE aggregate_id=$1 AND event_type='custom_payment_intent.unallocated_needs_refund'",[exception.id])
+  const events = await rt.reader.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND aggregate_id=$1 AND event_type='custom_payment_intent.unallocated_needs_refund'",[exception.id])
   assert.equal(events.rows.length,1)
   const refund = await refundUnallocatedIntent(runtime, {id:exception.id,actor:finance,body:{amount_cents:300,reason:'Additional debit',idempotency_key:'return'}})
   assert.equal(refund.status,'succeeded')

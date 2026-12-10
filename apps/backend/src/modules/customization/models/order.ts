@@ -1,3 +1,4 @@
+import { fulfillmentStatuses } from '../schema-fulfillment-v5'
 import { model } from '@medusajs/framework/utils'
 
 export default model.define('d4u_custom_order', {
@@ -29,10 +30,19 @@ export default model.define('d4u_custom_order', {
   staff_id: model.text(),
   version: model.number().default(1),
   promoted_at: model.dateTime().nullable(),
+  shipping_carrier: model.text().nullable(),
+  tracking_number: model.text().nullable(),
+  tracking_url: model.text().nullable(),
+  shipping_note: model.text().nullable(),
+  shipped_at: model.dateTime().nullable(),
+  shipped_by: model.text().nullable(),
+  completed_at: model.dateTime().nullable(),
+  completed_by: model.text().nullable(),
+  completion_note: model.text().nullable(),
   cancelled_at: model.dateTime().nullable(),
   cancellation_summary_json: model.json().nullable(),
 }).checks([
-  { name: 'chk_custom_order_status', expression: "status in ('draft','active','completed','cancelled')" },
+  { name: 'chk_custom_order_status', expression: fulfillmentStatuses },
   { name: 'chk_custom_order_current_stage', expression: "current_stage between 1 and 4" },
   { name: 'chk_custom_order_requires_shipping', expression: "requires_shipping = true" },
   { name: 'chk_custom_order_is_billable_digital_good', expression: "is_billable_digital_good = false" },

@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { EventEmitter } from 'node:events'
+import type { ChannelModel, Options, SocketOptions } from 'amqplib'
+import { customAmqpSender } from '../src/adapters/custom-outbox-amqp'
+import { dispatchPendingCustomOutboxEvents, retryOutboxEvent } from '../src/modules/customization/outbox'
+import { fixture, admin } from './customization-fixture'
+import type { Row } from '../src/modules/customization/store'
+
+const env = {
+  CUSTOM_ORDER_AMQP_QUEUE: 'custom_order_events', CUSTOM_ORDER_AMQP_URL: 'amqps://mq.example.test/vhost',
+  CUSTOM_ORDER_EMAIL_ENABLED: '1', CUSTOM_STOREFRONT_URL: 'https://store.example.test', PAID_SMTP_HOST: 'mail.example.test',
+  PAID_SMTP_USER: 'test-user', PAID_SMTP_PASSWORD: 'test-password', PAID_SMTP_FROM: 'orders@example.test',
+}
+function broker(confirm: () => Promise<void>, unroutable = false) {
+  const published: { queue: string; event: Row; options: Options.Publish }[] = []
+  let closed = 0
+  const open = async (url: string, options: SocketOptions) => {
+    assert.equal(url, env.CUSTOM_ORDER_AMQP_URL)
+    assert.equal(options.rejectUnauthorized, true)
+    const channel = Object.assign(new EventEmitter(), {
+      async assertQueue(queue: string, opts: Options.AssertQueue) { assert.equal(queue, env.CUSTOM_ORDER_AMQP_QUEUE); assert.equal(opts.durable, true) },
+      sendToQueue(queue: string, content: Buffer, options: Options.Publish) {
+        published.push({ queue, event: JSON.parse(content.toString()), options })
+        if (unroutable) channel.emit('return')
+        // Backpressure is separate from the broker's publisher confirmation.
+        return false
+      },
+      waitForConfirms: confirm,
+    })
+    return Object.assign(new EventEmitter(), { async createConfirmChannel() { return channel }, async close() { closed++ } }) as unknown as ChannelModel
+  }
+  return { open, published, closed: () => closed }
+}
+
+test('Queue configuration rejects legacy routing before connecting or claiming a delivery', () => {
+  for (const queue of [' order_paid ', 'Order_Paid_Test', 'ORDER_PAID.live', 'order_paid:beta', 'order_paid-old', ' LEGACY_Q ', 'ｏｒｄｅｒ＿ｐａｉｄ']) {
+    assert.throws(() => customAmqpSender({ CUSTOM_ORDER_AMQP_QUEUE: queue, PAID_QUEUE_NAME: 'legacy_q' }), /FORBIDDEN_LEGACY_QUEUE/)
+  }
+  assert.equal(customAmqpSender({ CUSTOM_ORDER_AMQP_QUEUE: '  ' }), null)
+  assert.equal(customAmqpSender({ CUSTOM_ORDER_AMQP_QUEUE: 'custom_events' }), null)
+  assert.throws(() => customAmqpSender({ ...env, CUSTOM_ORDER_AMQP_URL: 'http://mq.test' }), /AMQPS/)
+})
+
+test('Committed payment snapshots send escaped customer mail once and isolate failed MQ, failed webhook and admin replay', async t => {
+  const { pg, rt, draft, pay } = await fixture()
+  t.after(() => pg.close())
+  const order = await draft({ title: '<Ring & "gold">', note: 'internal-workshop' })
+  await pay(order.id, 12345, 'receipt')
+  await pay(order.id, 12345, 'receipt')
+  const rows = async (channel: string) => (await pg.query<Row>(`SELECT * FROM d4u_custom_outbox_event
+    WHERE delivery_channel=$1 ORDER BY event_type,id`, [channel])).rows
+  const messages: Row[] = []
+  let smtpClosed = 0
+  const createTransport = (opts: Row) => {
+    assert.equal(opts.requireTLS, true)
+    return { async sendMail(message: Row) { messages.push(message); return { accepted: [message.to.address] } },
+      close() { smtpClosed++ } }
+  }
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt, { env: {} }), 0)
+  assert.equal((await rows('customer_email'))[0].attempts, 0)
+  let mqFailure = true
+  const mq = broker(async () => { if (mqFailure) throw new Error('test-password') })
+  await pg.query("UPDATE d4u_custom_outbox_event SET max_attempts=1 WHERE delivery_channel='amqp'")
+  const settings = { env, url: 'https://crm.example.test/hook', secret: 'secret', connect: mq.open, createTransport,
+    transport: async () => new Response(null, { status: 503 }) }
+  await assert.rejects(dispatchPendingCustomOutboxEvents(rt, { ...settings, env: { ...env, CUSTOM_ORDER_AMQP_QUEUE: 'order_paid_test' } }),
+    /FORBIDDEN_LEGACY_QUEUE/)
+  assert.ok((await rows('amqp')).every(row => row.attempts === 0))
+  assert.ok((await rows('webhook')).every(row => row.last_error === 'HTTP_503' && row.attempts === 1))
+  assert.deepEqual((await rows('customer_email')).map(row => row.status), ['delivered'])
+  assert.equal(messages.length, 1)
+  assert.equal(smtpClosed, 1)
+  const mail = messages[0]
+  assert.deepEqual(mail.to, { address: order.customer_email })
+  assert.equal(mail.from.name, '365D4U')
+  for (const part of ['365D4U', order.order_no, '&lt;Ring &amp; &quot;gold&quot;&gt;', 'USD 123.45', 'USD 1535.00',
+    'Stage 1', env.CUSTOM_STOREFRONT_URL + '/account/custom-orders/' + order.id]) assert.ok(mail.html.includes(part), part)
+  assert.doesNotMatch(mail.html, /<Ring/)
+  assert.doesNotMatch(JSON.stringify(mail), /internal-workshop|Cash register|test-password/)
+  await dispatchPendingCustomOutboxEvents(rt, settings)
+  const failed = await rows('amqp')
+  assert.ok(failed.length > 1 && failed.every(row => row.status === 'dead_letter' && row.last_error === 'DELIVERY_UNCONFIRMED'))
+  assert.equal(mq.closed(), failed.length)
+  assert.equal(mq.published.length, failed.length)
+  for (const { queue, event, options } of mq.published) {
+    assert.equal(queue, 'custom_order_events')
+    assert.deepEqual(options, { persistent: true, mandatory: true, contentType: 'application/json', messageId: event.event_id, type: event.event_type })
+    assert.doesNotMatch(JSON.stringify(event), /staff_|customer_email|internal-workshop|override_reason|Cash register|test-password/)
+  }
+  assert.ok(mq.published.some(({ event }) => event.event_type === 'custom_order.stage_advanced'))
+  assert.equal(messages.length, 1)
+  mqFailure = false
+  await retryOutboxEvent(rt, { id: failed[0].id, actor: admin })
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt, settings), 1)
+  assert.equal(mq.published.at(-1)!.event.event_id, failed[0].payload_json.event_id)
+  assert.equal((await rows('amqp')).filter(row => row.status === 'delivered').length, 1)
+  assert.equal(messages.length, 1)
+})
+
+test('Card rollback creates no deliveries; a settled card produces one email with selected items and retries a rejected recipient independently', async t => {
+  const { pg, rt, draft, card, settle, failOn } = await fixture()
+  t.after(() => pg.close())
+  const a = await draft({ title: 'Ring A' }), b = await draft({ title: 'Ring B' }), c = await draft()
+  const batch = await card([a,b,c].map(order => ({ custom_order_id: order.id, amount_cents: 501 })))
+  const selected = { selected_order_ids: [a.id, b.id] }
+  failOn(b.id)
+  await assert.rejects(settle(batch.access_token, 'batch', selected))
+  assert.equal((await pg.query('SELECT id FROM d4u_custom_outbox_event')).rows.length, 0)
+  failOn('')
+  await settle(batch.access_token, 'batch', selected)
+  await settle(batch.access_token, 'batch', selected)
+  const emails = (await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows
+  assert.equal(emails.length, 1)
+  assert.equal(emails[0].aggregate_id, batch.id)
+  assert.deepEqual(emails[0].payload_json.items.map(item => item.label).sort(), ['Ring A','Ring B'])
+  assert.ok(!JSON.stringify(emails[0]).includes(batch.access_token))
+  const getEmail = async () => (await pg.query<Row>('SELECT * FROM d4u_custom_outbox_event WHERE id=$1', [emails[0].id])).rows[0]
+  await pg.query('UPDATE d4u_custom_outbox_event SET max_attempts=1 WHERE id=$1', [emails[0].id])
+  const failure = { createTransport: () => ({ async sendMail() { return { accepted: [] } }, close() {} }) }
+  const disabled = { ...env, CUSTOM_ORDER_AMQP_QUEUE: '', CUSTOM_ORDER_EMAIL_ENABLED: 'false' }
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt, { env: disabled, ...failure }), 0)
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt, { env: { ...env, PAID_SMTP_USER: '', CUSTOM_ORDER_AMQP_QUEUE: '' }, ...failure }), 0)
+  assert.equal((await getEmail()).attempts, 0)
+  let confirm!: () => void
+  let publishing!: () => void
+  const issued = new Promise<void>(resolve => { publishing = resolve })
+  const ack = new Promise<void>(resolve => { confirm = resolve })
+  const mq = broker(async () => { publishing(); await ack })
+  const drained = dispatchPendingCustomOutboxEvents(rt, { env, connect: mq.open, ...failure })
+  await issued
+  try {
+    const statuses = await pg.query<Row>("SELECT status FROM d4u_custom_outbox_event WHERE delivery_channel='amqp'")
+    assert.ok(statuses.rows.every(row => row.status === 'processing'))
+  } finally { confirm() }
+  await drained
+  assert.equal((await getEmail()).status, 'dead_letter')
+  assert.equal((await getEmail()).last_error, 'SMTP_RECIPIENT_REJECTED')
+  assert.ok((await pg.query<Row>("SELECT status FROM d4u_custom_outbox_event WHERE delivery_channel='amqp'")).rows.every(row => row.status === 'delivered'))
+  await retryOutboxEvent(rt, { id: emails[0].id, actor: admin })
+  let html = ''
+  const settled = mq.published.length
+  await dispatchPendingCustomOutboxEvents(rt, { env, connect: mq.open, createTransport: () => ({
+    async sendMail(mail: Row) { html = mail.html; return { accepted: [a.customer_email] } }, close() {} }) })
+  assert.equal(mq.published.length, settled)
+  assert.equal((await getEmail()).status, 'delivered')
+  for (const no of [a.order_no,b.order_no,'USD 10.02']) assert.ok(html.includes(no))
+  for (const privateValue of [batch.access_token, c.order_no, 'ocean_over_limit', '/payment-cards/']) assert.ok(!html.includes(privateValue))
+})
+
+test('A returned mandatory message stays failed after a broker ack; a missing usable email does not block ledger events', async t => {
+  const { pg, rt, draft, pay } = await fixture()
+  t.after(() => pg.close())
+  const order = await draft({ customer_email: 'invalid,mail@example.test' })
+  await pay(order.id, 42, 'deposit')
+  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows.length, 0)
+  const mq = broker(async () => {}, true)
+  await dispatchPendingCustomOutboxEvents(rt, { env, connect: mq.open })
+  const { rows } = await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='amqp'")
+  assert.ok(rows.length > 0 && rows.every(row => row.status === 'pending' && row.last_error === 'AMQP_UNROUTABLE'))
+  assert.equal(mq.closed(), rows.length)
+})

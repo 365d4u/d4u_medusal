@@ -8,7 +8,7 @@ export function domainStatus(o: CustomOrder): CustomOrderStatus {
   return (['in_concept_design', 'in_3d_design', 'in_production', 'ready_to_ship'] as const)[o.current_stage - 1]
 }
 export async function progressInput(db: Connection, o: CustomOrder): Promise<OrderProgressInput> {
-  const approved = await db.query('SELECT DISTINCT stage FROM d4u_custom_artifact WHERE custom_order_id=$1 AND customer_confirmed_at IS NOT NULL AND deleted_at IS NULL', [o.id])
+  const approved = await db.query('SELECT DISTINCT stage FROM d4u_custom_artifact WHERE custom_order_id=$1 AND stage < 4 AND customer_confirmed_at IS NOT NULL AND deleted_at IS NULL', [o.id])
   const overrides = await db.query<{target_stage_no: FulfillmentStageNo}>('SELECT target_stage AS target_stage_no FROM d4u_custom_stage_override WHERE custom_order_id=$1 AND target_stage IS NOT NULL AND deleted_at IS NULL', [o.id])
   return { custom_order_id: o.id, product_total_cents: o.product_total_cents, shipping_fee_cents: o.shipping_fee_cents,
     policy: o.threshold_policy_snapshot_json, custom_stage_thresholds_cents: o.custom_stage_thresholds_json ?? undefined,
@@ -22,9 +22,11 @@ export async function progress(db: Connection, o: CustomOrder) {
 }
 export function publicOrder(o: CustomOrder) {
   const { id, order_no, bundle_group_no, title, status, current_stage, stage_started, sku, currency_code,
-    product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version } = o
+    product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version,
+    shipping_carrier, tracking_number, tracking_url, shipped_at, completed_at } = o
   return { id, order_no, bundle_group_no, title, status, current_stage, stage_started, sku, currency_code,
-    product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version }
+    product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version,
+    shipping_carrier, tracking_number, tracking_url, shipped_at, completed_at }
 }
 // V1 cards stored the captured amounts in their per-order payment events. Their execution-time Ocean policy was not recorded.
 function settledCard(c: PaymentCard) {
@@ -74,6 +76,8 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
     is_already_unlocked: s.is_already_unlocked, is_threshold_met: s.is_threshold_met, shortfall_cents: s.shortfall_cents,
   })), remaining_balance_cents: p.remaining_balance_cents, artifacts: artifacts.map(a => ({
     id: a.id, stage: a.stage, kind: a.kind, title: a.title, media_urls: a.media_urls, customer_confirmed_at: a.customer_confirmed_at,
+    review_status: a.review_status, review_channel: a.review_channel, reviewed_at: a.reviewed_at,
+    ...(a.review_channel === 'customer_self' && { review_note: a.review_note }),
   })) }
   const { rows: payments } = await db.query(`SELECT t.*, COALESCE(r.refunded, 0) AS refunded_cents,
     COALESCE(r.pending, 0) AS pending_refund_cents FROM d4u_custom_payment_tranche t

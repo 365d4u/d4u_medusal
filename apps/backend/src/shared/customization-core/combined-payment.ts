@@ -180,12 +180,12 @@ export function evaluateCombinedCardConflicts(
       continue
     }
 
-    if (live.status === 'cancelled') {
+    if (live.status === 'shipped' || live.status === 'cancelled') {
       conflicts.push({
         custom_order_id: live.custom_order_id,
         custom_order_no: live.custom_order_no,
-        reason: 'ORDER_CANCELLED',
-        message: `Order ${live.custom_order_no} has been cancelled and cannot accept payment`,
+        reason: live.status === 'shipped' ? 'ORDER_SHIPPED' : 'ORDER_CANCELLED',
+        message: `Order ${live.custom_order_no} is ${live.status} and cannot accept payment`,
         live_status: live.status,
         live_remaining_balance_cents: live.remaining_balance_cents,
         requested_amount_cents: requestedAmount,

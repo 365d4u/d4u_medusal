@@ -2,9 +2,9 @@ import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { assertExecuteCombinedPaymentCardRequest, ContractErrorCode, ContractValidationError, type CombinedPaymentConflictItem } from '../../shared/contracts'
 import { planCombinedPaymentAllocations, type LiveCustomOrderSnapshot } from '../../shared/customization-core'
 import { CardConflict, ordersById, update, type Actor, type Connection, type CustomOrder, type CustomizationRuntime, type PaymentCard, type Row, type Transaction } from '../../modules/customization/store'
-import { paymentEvent } from '../../modules/customization/outbox'
+import { enqueueReceipt, paymentEvent } from '../../modules/customization/outbox'
 import { domainStatus, progress, publicCard } from '../../modules/customization/queries'
-import { enforceOcean, oceanOverLimit, paymentInput, postTranche } from './payment-allocation'
+import { enforceOcean, oceanOverLimit, paymentInput, postTranche, receiptItem } from './payment-allocation'
 
 export async function snapshots(rt: CustomizationRuntime, db: Connection, orders: CustomOrder[], customerId: string) {
   const live = new Map<string, LiveCustomOrderSnapshot>()
@@ -70,7 +70,14 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   const receipt = { card: { ...publicCard({ ...card, status: 'paid' }), ...settlement }, total_charged_cents: plan.total_charged_cents, receipts }
   await update(tx, 'payment_card', card.id, { status: 'paid', idempotency_key: key, provider: req.payment_provider,
     provider_payment_id: reference, paid_at: executedAt, receipt_json: { ...receipt, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
-  await tx.eventSink.append(tx, [paymentEvent('custom_payment_card', card.id, 'custom_payment_card.settled',
-    'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code })])
+  const event = paymentEvent('custom_payment_card', card.id, 'custom_payment_card.settled',
+    'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code })
+  await tx.eventSink.append(tx, [event])
+  const labels = new Map(card.items_json.map(item => [item.custom_order_id, item.label]))
+  await enqueueReceipt(tx, event, { recipient: card.customer_email, currency_code: card.currency_code,
+    items: receipts.map((receipt, i) => {
+      const label = labels.get(receipt.order.id)
+      return receiptItem(receipt, plan.allocations[i].allocated_amount_cents, label === receipt.order.order_no ? undefined : label)
+    }) })
   return receipt
 }

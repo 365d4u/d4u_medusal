@@ -281,6 +281,14 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
   }
 }
 
+export function evaluateAutoReleases(input: OrderProgressInput): OrderProgressEvaluation {
+  let progress = evaluateOrderProgress(input)
+  while (progress.can_auto_unlock_next_stage && progress.next_stage_no) {
+    progress = evaluateOrderProgress({ ...input, current_unlocked_stage: progress.next_stage_no })
+  }
+  return progress
+}
+
 /**
  * Evaluates whether an order may be released into `target_stage_no` (auto-threshold or supervisor override).
  *

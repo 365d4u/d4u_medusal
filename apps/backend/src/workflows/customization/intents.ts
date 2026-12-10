@@ -93,6 +93,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   }
   let intent = await prior(rt.reader)
   if (!intent) {
+    if (order) assertMutable(order)
     const config = await gateway.lockConfig(provider)
     const policy = isOcean(provider) ? await rt.oceanPolicy?.() : undefined
     intent = await rt.transaction(async tx => {
