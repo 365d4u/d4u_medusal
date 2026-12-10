@@ -25,6 +25,16 @@ deploy = runpy.run_path(str(SCRIPTS / 'deploy-test.py'))
 
 
 class TestCustomDeployment(unittest.TestCase):
+    def test_db_tunnel_defaults_and_port_overrides(self):
+        parse_args = runpy.run_path(str(SCRIPTS / 'db-tunnel.py'))['parse_args']
+        with patch.dict(os.environ, {}, clear=True):
+            args = parse_args([])
+            self.assertEqual((args.ssh_host, args.ssh_port, args.ssh_user, args.pg_port, args.local_pg_port),
+                             ('177.3.43.115', 32783, 'root', 8432, 8432))
+            os.environ.update(DEPLOY_PG_PORT='5432', LOCAL_PG_PORT='15432')
+            args = parse_args(['--local-pg-port', '25432'])
+            self.assertEqual((args.pg_port, args.local_pg_port), (5432, 25432))
+
     def test_web_release_accepts_only_the_configured_origin_and_calls_medusa_on_loopback(self):
         deploy_web = deploy['deploy_web']
         origin = 'https://testmedusa.365d4u.com'
