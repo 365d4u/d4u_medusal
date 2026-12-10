@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { saleCart,checkoutFixture } from './storefront-fixture'
 import { readAttempt,createAttempt,completeAttempt } from '../src/modules/storefront-checkout/attempts'
-import { cartRevision } from '../src/modules/storefront-checkout/cart'
+import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { checkStandardItem } from '../src/modules/storefront-checkout/holds'
 import { database,bindStorefrontProfile,paymentReturnUrl,storefrontReturnUrls,saveStorefrontAction,seal } from '../src/modules/payment-shared/security'
 import { GET } from '../src/api/store/checkout/attempts/[ref]/route'
@@ -32,6 +32,50 @@ test('standard checkout rejects Deposit, quote, missing price, expired activity 
   assert.throws(()=>checkStandardItem(item,'usd'),{code:'SALE_EXPIRED'})
   Object.assign(item.product.metadata.legacy.seckill,{end_ts:0,total:0})
   assert.throws(()=>checkStandardItem(item,'usd'),{code:'SALE_QUOTA_EXHAUSTED'})
+})
+
+test('standard checkout reads the bespoke category and rejects deposits while admitting full-payment or ready-to-ship SKUs',async()=>{
+  const cart:any=saleCart(),item=cart.items[0]
+  item.product.metadata={legacy:{type:'simple',is_ready_to_ship:false}}
+  item.product.categories=[{handle:'high-custom'}]
+  item.unit_price=50
+  const v={...item.variant,title:'Default',id:item.variant_id,product_id:item.product_id,
+    product:{sales_channels:[{id:cart.sales_channel_id}]},options:[] as any[],metadata:{} as any,
+    calculated_price:{calculated_amount:50,original_amount:50}}
+  const scope:any={resolve:()=>({graph:async ({entity,fields})=>{
+    if (entity==='cart') {
+      assert.ok(fields.includes('items.product.categories.handle'))
+      return {data:[cart]}
+    }
+    assert.equal(entity,'variant')
+    assert.ok(fields.includes('options.value'))
+    return {data:[v]}
+  }})}
+  const native=checkoutNative(scope)
+  const current=await native.cart(cart.id)
+  const conflict={status:409,code:'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'}
+  await assert.rejects(native.validate(current),conflict)
+  item.product.metadata.is_ready_to_ship=true
+  await native.validate(current)
+  item.product.categories=[{handle:'semi-custom'}]
+  item.product.metadata={legacy:{is_semi:true}}
+  item.unit_price=v.calculated_price.calculated_amount=100
+  v.title='no chain / 14k-gold-color / deposit / brassmoissanites'
+  await assert.rejects(native.validate(current),conflict)
+  v.title='10 / First Deposit / brassmoissanitescz / 14k-gold-color'
+  await assert.rejects(native.validate(current),conflict)
+  v.title='Custom'
+  v.options=[{option_id:'unmapped-import',value:'first-deposit'}]
+  await assert.rejects(native.validate(current),conflict)
+  v.options=[]
+  v.metadata={catalog_pricing:{options:{'Payment Type':'deposit'}}}
+  await assert.rejects(native.validate(current),conflict)
+  v.metadata={}
+  v.title='no chain / 14k-gold-color / full-payment / brassmoissanites'
+  await native.validate(current)
+  v.title='10 / full-payment / brassmoissanitescz / 14k-gold-color'
+  item.unit_price=v.calculated_price.calculated_amount=390
+  await native.validate(current)
 })
 
 test('durable checkout idempotency, capability, read-only status, signed profile, late captures and native order recovery',async t=>{

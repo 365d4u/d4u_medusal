@@ -13,7 +13,7 @@ import { readStorefrontPayPalEvidence } from '../paypal/service'
 
 const fields = ['id','region_id','email','sales_channel_id','currency_code','customer_id','customer.has_account','customer.groups.id',
   'shipping_address.*','billing_address.*','total','completed_at','promotions.code','items.id','items.product_id','items.variant_id','items.quantity',
-  'items.unit_price','items.variant.metadata','items.product.id','items.product.metadata','items.product.status','items.product.options.id','items.product.options.title',
+  'items.unit_price','items.variant.metadata','items.product.id','items.product.metadata','items.product.status','items.product.categories.handle','items.product.options.id','items.product.options.title',
   'shipping_methods.id','shipping_methods.shipping_option_id','shipping_methods.amount','payment_collection.id','payment_collection.amount',
   'payment_collection.payment_sessions.id','payment_collection.payment_sessions.provider_id']
 

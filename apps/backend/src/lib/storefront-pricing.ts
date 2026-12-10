@@ -7,13 +7,28 @@ export function priceAmount(value: unknown): number | null {
   return Number.isFinite(amount) && amount >= 0 ? amount : null
 }
 
+export function quoteOnlyProduct(product: any) {
+  const metadata = product.metadata
+  if (metadata?.requires_quote) return true
+  const ready = metadata?.is_ready_to_ship ?? metadata?.legacy?.is_ready_to_ship
+  return ready !== true && !!(product.is_high_custom || product.category_handles?.includes('high-custom') ||
+    product.categories?.some(c=>c.handle === 'high-custom') || metadata?.legacy?.category_slugs?.includes('high-custom'))
+}
+
+function depositValue(value: unknown) {
+  return /^(?:first[\s_-]+)?deposit$/i.test(String(value ?? '').trim())
+}
+
 export function standardVariant(variant: any, product: any) {
-  const options = Object.fromEntries((variant.options ?? []).map(v => [
+  if (quoteOnlyProduct(product) || variant.metadata?.requires_quote) return false
+  const values = variant.options ?? []
+  const options = Object.fromEntries(values.map(v => [
     v.option?.title ?? product.options?.find(o => o.id === v.option_id)?.title ?? '', v.value,
   ]))
-  const depositSegment = String(variant.title ?? '').split(/[\/|–—-]/).some(part=>part.trim().toLowerCase() === 'deposit')
-  return !depositSegment && !product.metadata?.requires_quote && !variant.metadata?.requires_quote &&
-    !isDeposit({ title: variant.title, options }) && !isDeposit(variant.metadata?.catalog_pricing ?? {})
+  const imported = variant.metadata?.catalog_pricing ?? {}
+  const depositTitle = [variant.title,imported.title].some(title=>String(title ?? '').split(/[\/|–—-]/).some(depositValue))
+  return !depositTitle && !values.some(v=>depositValue(v.value)) &&
+    !Object.values(imported.options ?? {}).some(depositValue) && !isDeposit({title:variant.title,options}) && !isDeposit(imported)
 }
 
 export function saleVersion(legacy: any, sale: any) {
