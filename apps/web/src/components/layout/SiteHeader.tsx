@@ -30,7 +30,7 @@ export function SiteHeader() {
 
   const isHome = pathname === '/'
   const isOrders = pathname.startsWith('/account/custom-orders')
-  const isCard = pathname.startsWith('/custom-payment-cards')
+  const isCard = pathname === '/pay' || pathname.startsWith('/pay/')
 
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-[#E5E5E5]">
@@ -73,7 +73,7 @@ export function SiteHeader() {
             Custom Orders
           </Link>
           <Link
-            href="/custom-payment-cards/lookup"
+            href="/pay"
             className={`transition-colors whitespace-nowrap ${
               isCard
                 ? 'text-[#0B0B0B] font-semibold underline underline-offset-8 decoration-[#0B0B0B] decoration-2'

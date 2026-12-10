@@ -6,6 +6,11 @@ export type ArtifactReviewStatus = 'pending_review' | ArtifactReviewDecision
 export type ArtifactReviewChannel = 'customer_self' | 'staff_proxy'
 export type OutboxDeliveryChannel = 'webhook' | 'amqp' | 'customer_email'
 export type PaymentCardEffectiveStatus = 'open' | 'processing' | 'paid' | 'cancelled' | 'expired'
+export type PaymentCardTargetType =
+  | 'custom_draft'
+  | 'custom_order'
+  | 'standard_draft'
+  | 'standard_order'
 export type PaymentCardItemKind =
   | 'new_draft_deposit'
   | 'active_order_installment'
@@ -338,8 +343,11 @@ export interface CustomOrderListResponse {
 }
 
 export interface AdminPaymentCardItem {
+  target_type?: PaymentCardTargetType
   custom_order_id: string
   custom_order_no: string
+  item_kind?: PaymentCardItemKind
+  label?: string
   amount_cents: number
   suggested_amount_cents: number
   allow_amount_edit: boolean
@@ -364,6 +372,7 @@ export interface AdminPaymentCard {
   suggested_total_cents?: number
   settled_total_cents: number | null
   ocean_over_limit: boolean
+  ocean_exempt?: boolean
   ocean_exempt_by_staff_id: string | null
   allow_item_deselect: boolean
   allow_amount_edit: boolean
@@ -373,8 +382,14 @@ export interface AdminPaymentCard {
   expires_at: string | null
   paid_at: string | null
   created_at: string
+  access_token?: string
   share_path?: string
   payment_url?: string
+  crm_contact_id?: string | null
+  crm_channel?: string | null
+  crm_conversation_id?: string | null
+  crm_agent_id?: string | null
+  source?: string | null
 }
 
 export interface PaymentCardListResponse {
@@ -1071,17 +1086,32 @@ export function getBlockingReasonLabel(reason: string): string {
   }
 }
 
+export function buildPaymentCardSharePath(accessToken: string): string {
+  const trimmed = accessToken.trim()
+  if (!trimmed) return ''
+  return `/pay/${encodeURIComponent(trimmed)}`
+}
+
 export function getCardShareTarget(
   card: Pick<AdminPaymentCard, 'effective_status' | 'payment_url' | 'share_path'> & {
+    access_token?: string | null
     expires_at?: string | null
   },
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  storefrontOrigin?: string | null
 ): { url: string; isFullUrl: boolean } | null {
   if (card.effective_status !== 'open') return null
   if (isCardExpired(card.expires_at, nowMs)) return null
   if (card.payment_url) return { url: card.payment_url, isFullUrl: true }
-  if (card.share_path) return { url: card.share_path, isFullUrl: false }
-  return null
+  const normalizedSharePath =
+    card.share_path ||
+    (card.access_token ? buildPaymentCardSharePath(card.access_token) : '')
+  if (!normalizedSharePath) return null
+  const cleanOrigin = storefrontOrigin ? toSafeHttpUrl(storefrontOrigin)?.replace(/\/+$/, '') : null
+  if (cleanOrigin && normalizedSharePath.startsWith('/')) {
+    return { url: `${cleanOrigin}${normalizedSharePath}`, isFullUrl: true }
+  }
+  return { url: normalizedSharePath, isFullUrl: false }
 }
 
 export function isOutboxRetryable(
@@ -1186,6 +1216,10 @@ export function mapApiErrorMessage(
     OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额，请引导客户使用 PayPal / 分期，或申请限额豁免',
     PAYMENT_EVIDENCE_REQUIRED: '录款缺少交易凭证：线上/BNPL 渠道必填外部交易号，线下录款须填交易号或备注',
     INVALID_PAYMENT_REFERENCE: '外部交易号无效或缺少已绑定的支付网关会话，请核对支付渠道与凭证号',
+    CRM_CONTACT_CUSTOMER_MISMATCH: '该 CRM 联系人已绑定其他客户，无法跨客户创建草稿或支付卡片',
+    CRM_SCOPE_FORBIDDEN: '当前 CRM 集成凭证权限不足，禁止访问该后台接口',
+    CRM_UNAUTHORIZED: 'CRM 集成凭证无效或未启用，请检查服务端集成配置',
+    RECEIPT_UNAVAILABLE: '支付收据暂未就绪，请稍后刷新核对',
     REFUND_EVIDENCE_REQUIRED: '线下/非网关收款退款必须填写已核对的商户或线下退款凭据号',
     REFUND_RECONCILIATION_REQUIRED: 'PayPal 退款状态待核对，请提供商户后台 PayPal 退款号进行对账',
     PAYMENT_CONFIG_UNAVAILABLE: '对应支付网关配置暂不可用，请联系管理员核查',
@@ -1389,6 +1423,7 @@ function buildQueryString(params: Record<string, string | number | undefined | n
 }
 
 const ADMIN_BASE = '/admin/custom-orders'
+const ADMIN_PAYMENT_CARDS_BASE = '/admin/payment-cards'
 
 export const customOrdersApi = {
   getContext(): Promise<WorkbenchContext> {
@@ -1579,6 +1614,7 @@ export const customOrdersApi = {
   },
 
   listPaymentCards(params: {
+    crm_contact_id?: string
     customer_id?: string
     customer_email?: string
     status?: 'open' | 'paid' | 'cancelled' | 'expired'
@@ -1586,16 +1622,22 @@ export const customOrdersApi = {
     offset?: number
   }): Promise<PaymentCardListResponse> {
     return requestJson<PaymentCardListResponse>(
-      `${ADMIN_BASE}/payment-cards${buildQueryString(params)}`
+      `${ADMIN_PAYMENT_CARDS_BASE}${buildQueryString(params)}`
     )
   },
 
   createPaymentCard(body: {
     customer_email: string
     customer_id?: string
+    currency_code?: string
     expires_at?: string
     request_ocean_limit_exemption?: boolean
+    crm_contact_id?: string
+    crm_channel?: string
+    crm_conversation_id?: string
+    crm_agent_id?: string
     items: Array<{
+      target_type?: PaymentCardTargetType
       custom_order_id: string
       suggested_amount_cents: number
       item_kind: PaymentCardItemKind
@@ -1604,22 +1646,43 @@ export const customOrdersApi = {
       label?: string
     }>
   }): Promise<AdminPaymentCard> {
-    return requestJson<AdminPaymentCard>(`${ADMIN_BASE}/payment-cards`, {
+    return requestJson<AdminPaymentCard>(ADMIN_PAYMENT_CARDS_BASE, {
       method: 'POST',
       body,
     })
   },
 
-  getPaymentCard(id: string): Promise<AdminPaymentCard> {
+  cancelPaymentCard(id: string): Promise<AdminPaymentCard> {
     return requestJson<AdminPaymentCard>(
-      `${ADMIN_BASE}/payment-cards/${encodeURIComponent(id)}`
+      `${ADMIN_PAYMENT_CARDS_BASE}/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST', body: {} }
     )
   },
 
-  cancelPaymentCard(id: string): Promise<AdminPaymentCard> {
-    return requestJson<AdminPaymentCard>(
-      `${ADMIN_BASE}/payment-cards/${encodeURIComponent(id)}/cancel`,
-      { method: 'POST', body: {} }
+  settlePaymentCard(
+    id: string,
+    body: {
+      payment_provider: PaymentProviderCode
+      payment_method?: string
+      payment_mode?: PaymentMode
+      currency_code?: string
+      idempotency_key: string
+      receipt_reference?: string
+      provider_transaction_id?: string
+      selected_order_ids?: string[]
+      amount_overrides_cents?: Record<string, number>
+      note?: string
+      installment_metadata?: {
+        bnpl_provider?: string
+        installment_count?: number
+        merchant_settled_full_upfront?: boolean
+        plan_reference?: string
+      }
+    }
+  ): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      `${ADMIN_PAYMENT_CARDS_BASE}/${encodeURIComponent(id)}/payments`,
+      { method: 'POST', body }
     )
   },
 

@@ -616,7 +616,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
       )
       idempotencyKey = attempt.idempotencyKey
       returnRef = attempt.returnRef
-      returnPath = buildSafeReturnPath('order', returnRef, {
+      returnPath = buildSafeReturnPath('order', undefined, {
         orderId: currentOrderId,
       })
     } catch (err) {
@@ -662,10 +662,13 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
         return
       }
 
+      const effectiveRef = intent.return_ref?.trim() || returnRef
+
       savePaymentContext({
         intent_id: intent.id,
         intent_no: intent.intent_no,
-        ref: returnRef,
+        ref: effectiveRef,
+        attempt_ref: returnRef,
         target: 'order',
         order_id: currentOrderId,
         order_no: currentDetail.order.order_no,
@@ -681,7 +684,7 @@ export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
         intent.status === 'unallocated_needs_refund'
       ) {
         window.location.assign(
-          `/custom-payment/return?target=order&ref=${encodeURIComponent(returnRef)}&intent_id=${encodeURIComponent(intent.id)}&order_id=${encodeURIComponent(currentOrderId)}`
+          `/pay/return?ref=${encodeURIComponent(effectiveRef)}&target=order&intent_id=${encodeURIComponent(intent.id)}&order_id=${encodeURIComponent(currentOrderId)}`
         )
         return
       }

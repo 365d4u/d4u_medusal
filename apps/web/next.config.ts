@@ -23,11 +23,11 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: '/custom-payment-cards/:path*',
+        source: '/pay',
         headers: securityHeaders,
       },
       {
-        source: '/custom-payment/:path*',
+        source: '/pay/:path*',
         headers: securityHeaders,
       },
       {

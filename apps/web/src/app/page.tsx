@@ -3,7 +3,7 @@ import { ComplianceAssurance } from '@/components/ComplianceAssurance'
 import { ConciergeCardLookup } from '@/components/ConciergeCardLookup'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Badge } from '@/components/ui/Badge'
-import { ButtonLink, buttonClassName } from '@/components/ui/Button'
+import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 
 const CRAFTSMANSHIP_STAGES = [
@@ -51,12 +51,9 @@ export default function StudioPortalHomePage() {
             <ButtonLink href="/account/custom-orders" variant="primary" size="lg">
               Sign In to My Custom Orders
             </ButtonLink>
-            <a
-              href="#concierge-card-entry"
-              className={buttonClassName({ variant: 'secondary', size: 'lg' })}
-            >
+            <ButtonLink href="/pay" variant="secondary" size="lg">
               Open Payment Card
-            </a>
+            </ButtonLink>
           </div>
         </div>
 

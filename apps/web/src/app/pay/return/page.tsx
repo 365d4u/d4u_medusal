@@ -5,14 +5,14 @@ import { PageContainer } from '@/components/layout/PageContainer'
 import { Card } from '@/components/ui/Card'
 
 export const metadata: Metadata = {
-  title: 'Payment Confirmation | 365D4U Custom Studio',
+  title: 'Payment Confirmation · 365D4U | Custom365D',
   description:
-    'Payment confirmation for your 365D4U custom fine jewelry commission.',
+    'Payment confirmation and receipt for your 365D4U fine jewelry order.',
   referrer: 'no-referrer',
   robots: { index: false, follow: false },
 }
 
-export default function CustomPaymentReturnPage() {
+export default function PayReturnPage() {
   return (
     <Suspense
       fallback={

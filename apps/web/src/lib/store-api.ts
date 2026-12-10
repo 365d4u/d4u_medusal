@@ -47,13 +47,22 @@ export interface CombinedPaymentConflictItem {
   reason: CombinedCardConflictReason | string
 }
 
+export type PaymentCardTargetType =
+  | 'custom_draft'
+  | 'custom_order'
+  | 'standard_draft'
+  | 'standard_order'
+
 /**
  * Strictly matches backend `billingKeys` in apps/backend/src/workflows/customization/intents.ts.
- * Note: `email` and `ip` are derived server-side from the target order/card and request IP.
+ * For combined payment cards (`ocean_card` / `ocean_applepay`), `email` collects the actual payer's
+ * billing email so the order owner's email is never disclosed to a partner/gift payer.
+ * For signed-in single-order checkout, `email` is derived server-side from the order owner.
  */
 export interface BillingAddressInput {
   first_name: string
   last_name: string
+  email?: string
   address_1: string
   address_2?: string
   phone: string
@@ -241,6 +250,7 @@ export function resolveTimelineStageState(
 }
 
 export interface PublicPaymentCardItem {
+  target_type?: PaymentCardTargetType
   custom_order_no: string
   custom_order_id: string
   amount_cents: number
@@ -279,10 +289,26 @@ export interface PublicSettledItem {
   allocated_amount_cents: number
 }
 
+export interface PaymentCardReceiptItem {
+  order_no: string
+  title: string
+  amount_cents: number
+}
+
+export interface PaymentCardReceipt {
+  amount_cents: number
+  currency_code: string
+  payment_method: string
+  masked_customer_email: string
+  paid_at: string
+  items: PaymentCardReceiptItem[]
+}
+
 export interface PublicPaymentCard {
   card_no: string
   status: PaymentCardEffectiveStatus
   effective_status: PaymentCardEffectiveStatus
+  masked_customer_email?: string
   currency_code: string
   total_amount_cents: number
   suggested_total_cents: number
@@ -290,6 +316,7 @@ export interface PublicPaymentCard {
   ocean_over_limit: boolean
   ocean_exempt: boolean
   items: PublicPaymentCardItem[]
+  receipt?: PaymentCardReceipt | null
   settled_total_cents?: number
   settled_items?: PublicSettledItem[]
   deselected_order_ids?: string[]
@@ -326,6 +353,7 @@ export interface PaymentIntentResponse {
   currency_code: string
   payment_provider: CustomProvider
   expires_at: string
+  return_ref?: string
   session?: PaymentIntentSession
 }
 
@@ -343,9 +371,25 @@ export interface CombinedCardCaptureReceipt {
   receipts: SingleOrderCaptureReceipt[]
 }
 
+export interface CardCaptureReceiptResponse {
+  status: 'settled'
+  receipt: PaymentCardReceipt
+}
+
+export interface StatelessPaymentReturnRequest {
+  return_ref: string
+  provider_token?: string
+  payer_id?: string
+}
+
+export type StatelessPaymentReturnResult =
+  | { status: 'settled'; receipt: PaymentCardReceipt }
+  | { status: 'pending' | 'cancelled' | 'failed' }
+
 export type CaptureIntentResponse =
   | SingleOrderCaptureReceipt
   | CombinedCardCaptureReceipt
+  | CardCaptureReceiptResponse
 
 export function isCombinedCardCaptureReceipt(
   receipt: CaptureIntentResponse
@@ -353,22 +397,60 @@ export function isCombinedCardCaptureReceipt(
   return 'card' in receipt && Array.isArray(receipt.receipts)
 }
 
+export function isPaymentCardReceiptResponse(
+  receipt: CaptureIntentResponse
+): receipt is CardCaptureReceiptResponse {
+  return (
+    'status' in receipt &&
+    receipt.status === 'settled' &&
+    'receipt' in receipt &&
+    Boolean(receipt.receipt)
+  )
+}
+
+export function formatPaymentMethodLabel(method?: string | null): string {
+  switch ((method || '').trim().toLowerCase()) {
+    case 'paypal_ppcp':
+    case 'paypal':
+      return 'PayPal'
+    case 'paypal_pay_in_4':
+      return 'PayPal Pay in 4'
+    case 'ocean_card':
+    case 'credit card':
+      return 'Credit / Debit Card'
+    case 'ocean_applepay':
+    case 'applepay':
+    case 'apple pay':
+      return 'Apple Pay'
+    case 'bank_wire':
+      return 'Bank Wire'
+    case 'manual_recorded':
+    case 'cash':
+      return 'Concierge Recorded Payment'
+    default:
+      return method?.trim() || 'Online Payment'
+  }
+}
+
 export class StoreApiError extends Error {
   public readonly status: number
   public readonly code: string
   public readonly conflicts?: CombinedPaymentConflictItem[]
+  public readonly retryAfterSeconds?: number
 
   constructor(
     status: number,
     code: string,
     message: string,
-    conflicts?: CombinedPaymentConflictItem[]
+    conflicts?: CombinedPaymentConflictItem[],
+    retryAfterSeconds?: number
   ) {
     super(message)
     this.name = 'StoreApiError'
     this.status = status
     this.code = code
     this.conflicts = conflicts
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
@@ -382,6 +464,7 @@ export interface PendingPaymentContext {
   intent_id: string
   intent_no?: string
   ref: string
+  attempt_ref?: string
   target: 'card' | 'order'
   card_token?: string
   card_no?: string
@@ -415,6 +498,11 @@ const ALLOWED_PAYPAL_HOSTS = new Set([
 ])
 
 const inFlightCaptures = new Map<string, Promise<CaptureIntentResponse>>()
+const inFlightCardCaptures = new Map<string, Promise<CardCaptureReceiptResponse>>()
+const inFlightStatelessReturns = new Map<
+  string,
+  Promise<StatelessPaymentReturnResult>
+>()
 
 function defaultSessionStorage(): StorageLike | null {
   if (typeof window === 'undefined') return null
@@ -498,26 +586,28 @@ export function createClientReturnRef(): string {
 
 /**
  * Builds a same-origin relative callback path guaranteed to exclude any private card token.
- * Points to `/custom-payment/callback` (keeping `/payment/return/` free for the legacy storefront)
- * so cross-site POST form redirects (Oceanpayment) cleanly 303-redirect to `/custom-payment/return`
- * while preserving tab sessionStorage.
+ * Points to `/pay/callback` (keeping `/payment/return/` free for the legacy storefront)
+ * so cross-site POST form redirects (Oceanpayment) cleanly 303-redirect to `/pay/return`.
+ * Note: the backend strips any client `ref` and appends the signed server `return_ref` (`rt_...`).
  */
 export function buildSafeReturnPath(
   target: 'card' | 'order',
-  ref: string,
+  ref?: string,
   options?: { cardToken?: string; orderId?: string }
 ): string {
-  const cleanRef = ref.replace(/[^A-Za-z0-9_-]/g, '')
-  if (!cleanRef) {
-    throw new Error('A valid return reference is required')
-  }
   const params = new URLSearchParams()
   params.set('target', target)
-  params.set('ref', cleanRef)
+  if (ref !== undefined) {
+    const cleanRef = ref.replace(/[^A-Za-z0-9_-]/g, '')
+    if (!cleanRef) {
+      throw new Error('A valid return reference is required')
+    }
+    params.set('ref', cleanRef)
+  }
   if (target === 'order' && options?.orderId) {
     params.set('order_id', options.orderId)
   }
-  const path = `/custom-payment/callback?${params.toString()}`
+  const path = `/pay/callback?${params.toString()}`
   if (options?.cardToken && path.includes(options.cardToken)) {
     throw new Error('Return path must never contain a payment card token')
   }
@@ -530,22 +620,23 @@ export function buildSafeReturnPath(
 const SAFE_CALLBACK_PARAM_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 
 /**
- * Normalizes gateway callback query parameters using a strict allowlist.
- * Deliberately discards untrusted flags such as `payment_status`, `success`, `token`, or `PayerID`.
+ * Normalizes gateway callback query parameters using a strict allowlist for `/pay/return`.
+ * Forwards only safe correlation & PayPal confirmation params (`ref`, `target`, `order_id`,
+ * `token`, `PayerID`, `cancelled`), discarding any untrusted or arbitrary query/body flags.
  */
 export function buildCallbackRedirectLocation(
   searchParams: URLSearchParams
 ): string {
   const safeParams = new URLSearchParams()
 
-  const rawTarget = searchParams.get('target')
-  if (rawTarget === 'card' || rawTarget === 'order') {
-    safeParams.set('target', rawTarget)
-  }
-
   const rawRef = searchParams.get('ref')?.trim() ?? ''
   if (rawRef && SAFE_CALLBACK_PARAM_PATTERN.test(rawRef)) {
     safeParams.set('ref', rawRef)
+  }
+
+  const rawTarget = searchParams.get('target')
+  if (rawTarget === 'card' || rawTarget === 'order') {
+    safeParams.set('target', rawTarget)
   }
 
   const rawOrderId = searchParams.get('order_id')?.trim() ?? ''
@@ -557,8 +648,23 @@ export function buildCallbackRedirectLocation(
     safeParams.set('order_id', rawOrderId)
   }
 
+  const rawProviderToken = searchParams.get('token')?.trim() ?? ''
+  if (rawProviderToken && SAFE_CALLBACK_PARAM_PATTERN.test(rawProviderToken)) {
+    safeParams.set('token', rawProviderToken)
+  }
+
+  const rawPayerId = searchParams.get('PayerID')?.trim() ?? ''
+  if (rawPayerId && SAFE_CALLBACK_PARAM_PATTERN.test(rawPayerId)) {
+    safeParams.set('PayerID', rawPayerId)
+  }
+
+  const rawCancelled = searchParams.get('cancelled')?.trim().toLowerCase() ?? ''
+  if (rawCancelled === '1' || rawCancelled === 'true') {
+    safeParams.set('cancelled', '1')
+  }
+
   const query = safeParams.toString()
-  return query ? `/custom-payment/return?${query}` : '/custom-payment/return'
+  return query ? `/pay/return?${query}` : '/pay/return'
 }
 
 // --- Oceanpayment Hosted Billing Address Validation & Hashing ---
@@ -571,15 +677,22 @@ function codePointLength(value: string): number {
   return Array.from(value).length
 }
 
+function isSimpleEmailAddress(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
+}
+
 /**
  * Strips unknown fields and trims values to strictly match backend `billingKeys`.
  */
 export function sanitizeBillingAddress(
-  input: Partial<BillingAddressInput>
+  input: Partial<BillingAddressInput>,
+  options: { includeEmail?: boolean } = {}
 ): BillingAddressInput {
+  const { includeEmail = true } = options
   const allowedKeys: (keyof BillingAddressInput)[] = [
     'first_name',
     'last_name',
+    ...(includeEmail ? (['email'] as const) : []),
     'address_1',
     'address_2',
     'phone',
@@ -594,13 +707,19 @@ export function sanitizeBillingAddress(
     if (typeof val === 'string') {
       const trimmed = val.trim()
       if (trimmed) {
-        out[key] = key === 'country_code' ? trimmed.toUpperCase() : trimmed
+        out[key] =
+          key === 'country_code'
+            ? trimmed.toUpperCase()
+            : key === 'email'
+              ? trimmed.toLowerCase()
+              : trimmed
       }
     }
   }
   return {
     first_name: out.first_name ?? '',
     last_name: out.last_name ?? '',
+    ...(out.email ? { email: out.email } : {}),
     address_1: out.address_1 ?? '',
     phone: out.phone ?? '',
     country_code: out.country_code ?? 'US',
@@ -620,13 +739,16 @@ export type BillingValidationErrors = Partial<
  * (`apps/backend/src/modules/oceanpayment/session.ts:oceanHostedBillingFields`).
  */
 export function validateBillingAddressFields(
-  input: Partial<BillingAddressInput>
+  input: Partial<BillingAddressInput>,
+  options: { requireEmail?: boolean } = {}
 ): BillingValidationErrors {
-  const clean = sanitizeBillingAddress(input)
+  const { requireEmail = false } = options
+  const clean = sanitizeBillingAddress(input, { includeEmail: true })
   const errors: BillingValidationErrors = {}
 
   const firstName = cleanHostedText(clean.first_name)
   const lastName = cleanHostedText(clean.last_name)
+  const email = (clean.email ?? '').trim()
   const address1 = cleanHostedText(clean.address_1)
   const phone = cleanHostedText(clean.phone)
   const combinedAddress = [clean.address_1, clean.address_2]
@@ -643,6 +765,16 @@ export function validateBillingAddressFields(
     errors.last_name = 'Enter the cardholder last name.'
   } else if (codePointLength(lastName) > 50) {
     errors.last_name = 'Last name must be 50 characters or fewer.'
+  }
+
+  if (requireEmail && !email) {
+    errors.email = 'Enter the payer email address for card verification.'
+  } else if (email) {
+    if (codePointLength(email) > 50) {
+      errors.email = 'Billing email must be 50 characters or fewer.'
+    } else if (!isSimpleEmailAddress(email)) {
+      errors.email = 'Enter a valid billing email address.'
+    }
   }
 
   if (!phone) {
@@ -686,22 +818,24 @@ export function validateBillingAddressFields(
 }
 
 export function validateBillingAddress(
-  input: Partial<BillingAddressInput>
+  input: Partial<BillingAddressInput>,
+  options: { requireEmail?: boolean } = {}
 ): string | null {
-  const fieldErrors = validateBillingAddressFields(input)
+  const fieldErrors = validateBillingAddressFields(input, options)
   const firstError = Object.values(fieldErrors)[0]
   return firstError ?? null
 }
 
 /**
  * Computes a deterministic, non-reversible hex digest of the canonicalized billing address
- * so idempotency fingerprints reflect billing edits without storing raw PII in storage keys.
+ * so idempotency fingerprints reflect billing edits (including payer email) without storing raw PII.
  */
 export function hashBillingAddress(input: Partial<BillingAddressInput>): string {
-  const sanitized = sanitizeBillingAddress(input)
+  const sanitized = sanitizeBillingAddress(input, { includeEmail: true })
   const canonical = JSON.stringify({
     first_name: sanitized.first_name,
     last_name: sanitized.last_name,
+    email: sanitized.email ?? '',
     address_1: sanitized.address_1,
     address_2: sanitized.address_2 ?? '',
     phone: sanitized.phone,
@@ -1105,9 +1239,24 @@ export function describeStoreError(
   const isCapture = options.phase === 'capture'
 
   if (error instanceof StoreApiError) {
+    if (error.status === 429 || error.code === 'RATE_LIMITED') {
+      const waitHint =
+        typeof error.retryAfterSeconds === 'number' && error.retryAfterSeconds > 0
+          ? ` Please wait ${error.retryAfterSeconds} second${error.retryAfterSeconds === 1 ? '' : 's'} and try again.`
+          : ' Please wait a moment and try again.'
+      return `Too many verification requests.${waitHint}`
+    }
     switch (error.code) {
       case 'UNAUTHORIZED':
         return 'Your private client session has expired. Please sign in to continue.'
+      case 'AUTH_REQUIRED':
+        return 'Sign in with the order owner account to confirm this single-order payment.'
+      case 'NOT_FOUND':
+        return isCapture
+          ? 'This payment confirmation link is invalid or has expired. Please check your payment link or contact support@custom365d.com.'
+          : 'This payment link could not be found or is no longer active.'
+      case 'INVALID_PAYMENT_REFERENCE':
+        return 'This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact support@custom365d.com.'
       case 'STORAGE_UNAVAILABLE':
         return error.message
       case 'OCEAN_LIMIT_EXCEEDED':
@@ -1176,9 +1325,24 @@ interface RequestOptions {
   method?: 'GET' | 'POST'
   body?: Record<string, unknown>
   bearerToken?: string
-  cardToken?: string
   includePublishableKey?: boolean
   fetchImpl?: typeof fetch
+}
+
+export function parseRetryAfterSeconds(
+  rawHeader: string | null | undefined,
+  nowMs = Date.now()
+): number | undefined {
+  if (!rawHeader) return undefined
+  const trimmed = rawHeader.trim()
+  if (!trimmed) return undefined
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
+  }
+  const parsedMs = Date.parse(trimmed)
+  if (!Number.isFinite(parsedMs)) return undefined
+  return Math.max(0, Math.ceil((parsedMs - nowMs) / 1000))
 }
 
 async function storeRequest<T>(
@@ -1189,7 +1353,6 @@ async function storeRequest<T>(
     method = 'GET',
     body,
     bearerToken,
-    cardToken,
     includePublishableKey = true,
     fetchImpl = fetch,
   } = options
@@ -1206,9 +1369,6 @@ async function storeRequest<T>(
   }
   if (bearerToken) {
     headers.Authorization = `Bearer ${bearerToken}`
-  }
-  if (cardToken) {
-    headers['X-Custom-Payment-Card-Token'] = cardToken
   }
   if (method === 'POST') {
     headers['Content-Type'] = 'application/json'
@@ -1240,7 +1400,9 @@ async function storeRequest<T>(
           ? 'UNAUTHORIZED'
           : response.status === 404
             ? 'NOT_FOUND'
-            : `HTTP_${response.status}`
+            : response.status === 429
+              ? 'RATE_LIMITED'
+              : `HTTP_${response.status}`
     const message =
       typeof parsed.message === 'string' && parsed.message.trim()
         ? parsed.message
@@ -1248,7 +1410,17 @@ async function storeRequest<T>(
     const conflicts = Array.isArray(parsed.conflicts)
       ? (parsed.conflicts as CombinedPaymentConflictItem[])
       : undefined
-    throw new StoreApiError(response.status, code, message, conflicts)
+    const retryAfterSeconds =
+      response.status === 429
+        ? parseRetryAfterSeconds(response.headers?.get?.('Retry-After'))
+        : undefined
+    throw new StoreApiError(
+      response.status,
+      code,
+      message,
+      conflicts,
+      retryAfterSeconds
+    )
   }
 
   return parsed as T
@@ -1297,15 +1469,19 @@ export async function loginCustomer(
   }
 }
 
+/**
+ * Fetches a public payment card strictly by its path token + publishable key.
+ * NEVER attaches any customer Bearer JWT so partner/gift payers stay isolated
+ * from any signed-in browser session on the device.
+ */
 export async function fetchPaymentCard(
   token: string,
   fetchImpl?: typeof fetch
 ): Promise<PublicPaymentCard> {
   return storeRequest<PublicPaymentCard>(
-    `/store/custom-orders/payment-cards/${encodeURIComponent(token)}`,
+    `/store/payment-cards/${encodeURIComponent(token)}`,
     {
       method: 'GET',
-      cardToken: token,
       fetchImpl,
     }
   )
@@ -1313,12 +1489,12 @@ export async function fetchPaymentCard(
 
 export interface CreateCardPaymentIntentPayload {
   payment_provider: CustomProvider
-  payment_mode: PaymentMode
-  currency_code: string
-  selected_order_ids: string[]
+  payment_mode?: PaymentMode
+  currency_code?: string
+  selected_order_ids?: string[]
   amount_overrides_cents?: Record<string, number>
   idempotency_key: string
-  return_path: string
+  return_path?: string
   billing_address?: BillingAddressInput
 }
 
@@ -1327,7 +1503,8 @@ export async function createCardPaymentIntent(
   payload: CreateCardPaymentIntentPayload,
   fetchImpl?: typeof fetch
 ): Promise<PaymentIntentResponse> {
-  if (payload.return_path.includes(cardToken)) {
+  const effectiveReturnPath = payload.return_path ?? '/pay/callback?target=card'
+  if (effectiveReturnPath.includes(cardToken)) {
     throw new StoreApiError(
       400,
       'INVALID_INTENT',
@@ -1337,11 +1514,17 @@ export async function createCardPaymentIntent(
 
   const body: Record<string, unknown> = {
     payment_provider: payload.payment_provider,
-    payment_mode: payload.payment_mode,
-    currency_code: payload.currency_code,
-    selected_order_ids: payload.selected_order_ids,
     idempotency_key: payload.idempotency_key,
-    return_path: payload.return_path,
+    return_path: effectiveReturnPath,
+  }
+  if (payload.payment_mode !== undefined) {
+    body.payment_mode = payload.payment_mode
+  }
+  if (payload.currency_code !== undefined) {
+    body.currency_code = payload.currency_code
+  }
+  if (payload.selected_order_ids !== undefined) {
+    body.selected_order_ids = payload.selected_order_ids
   }
   if (
     payload.amount_overrides_cents &&
@@ -1350,18 +1533,99 @@ export async function createCardPaymentIntent(
     body.amount_overrides_cents = payload.amount_overrides_cents
   }
   if (payload.billing_address && isOceanProvider(payload.payment_provider)) {
-    body.billing_address = sanitizeBillingAddress(payload.billing_address)
+    body.billing_address = sanitizeBillingAddress(payload.billing_address, {
+      includeEmail: true,
+    })
   }
 
   return storeRequest<PaymentIntentResponse>(
-    `/store/custom-orders/payment-cards/${encodeURIComponent(cardToken)}/payment-intents`,
+    `/store/payment-cards/${encodeURIComponent(cardToken)}/payment-intents`,
     {
       method: 'POST',
-      cardToken,
       body,
       fetchImpl,
     }
   )
+}
+
+/**
+ * Captures a card payment intent directly when still holding the card token (e.g. PayPal JS SDK).
+ * Strictly sends `{}` and only `x-publishable-api-key` (never Bearer JWT), with StrictMode deduplication.
+ */
+export async function captureCardPaymentIntent(
+  cardToken: string,
+  intentId: string,
+  fetchImpl?: typeof fetch
+): Promise<CardCaptureReceiptResponse> {
+  const dedupeKey = `${cardToken.trim()}:${intentId.trim()}`
+  const existing = inFlightCardCaptures.get(dedupeKey)
+  if (existing) {
+    return existing
+  }
+
+  const requestPromise = storeRequest<CardCaptureReceiptResponse>(
+    `/store/payment-cards/${encodeURIComponent(cardToken)}/payment-intents/${encodeURIComponent(intentId)}/capture`,
+    {
+      method: 'POST',
+      body: {},
+      fetchImpl,
+    }
+  ).finally(() => {
+    if (inFlightCardCaptures.get(dedupeKey) === requestPromise) {
+      inFlightCardCaptures.delete(dedupeKey)
+    }
+  })
+
+  inFlightCardCaptures.set(dedupeKey, requestPromise)
+  return requestPromise
+}
+
+/**
+ * Stateless cross-WebView payment return confirmation (`POST /store/payment-cards/returns/confirm`).
+ * Requires ONLY `x-publishable-api-key` and the server-issued `return_ref` (`rt_...`) —
+ * zero `card_token`, zero customer Bearer JWT, zero `sessionStorage` dependency!
+ * Strictly allowlists `{ return_ref, provider_token?, payer_id? }` and deduplicates concurrent StrictMode calls.
+ */
+export async function confirmStatelessPaymentReturn(
+  payload: StatelessPaymentReturnRequest,
+  fetchImpl?: typeof fetch
+): Promise<StatelessPaymentReturnResult> {
+  const returnRef =
+    typeof payload.return_ref === 'string' ? payload.return_ref.trim() : ''
+  const providerToken =
+    typeof payload.provider_token === 'string'
+      ? payload.provider_token.trim()
+      : ''
+  const payerId =
+    typeof payload.payer_id === 'string' ? payload.payer_id.trim() : ''
+
+  const body: Record<string, unknown> = {
+    return_ref: returnRef,
+    ...(providerToken ? { provider_token: providerToken } : {}),
+    ...(payerId ? { payer_id: payerId } : {}),
+  }
+
+  const dedupeKey = `${returnRef}|${providerToken}|${payerId}`
+  const existing = inFlightStatelessReturns.get(dedupeKey)
+  if (existing) {
+    return existing
+  }
+
+  const requestPromise = storeRequest<StatelessPaymentReturnResult>(
+    '/store/payment-cards/returns/confirm',
+    {
+      method: 'POST',
+      body,
+      fetchImpl,
+    }
+  ).finally(() => {
+    if (inFlightStatelessReturns.get(dedupeKey) === requestPromise) {
+      inFlightStatelessReturns.delete(dedupeKey)
+    }
+  })
+
+  inFlightStatelessReturns.set(dedupeKey, requestPromise)
+  return requestPromise
 }
 
 export async function fetchCustomerOrders(
@@ -1455,7 +1719,9 @@ export async function createOrderPaymentIntent(
     return_path: payload.return_path,
   }
   if (payload.billing_address && isOceanProvider(payload.payment_provider)) {
-    body.billing_address = sanitizeBillingAddress(payload.billing_address)
+    body.billing_address = sanitizeBillingAddress(payload.billing_address, {
+      includeEmail: false,
+    })
   }
 
   return storeRequest<PaymentIntentResponse>(
@@ -1484,6 +1750,10 @@ export async function capturePaymentIntent(
   auth: CaptureAuth,
   fetchImpl?: typeof fetch
 ): Promise<CaptureIntentResponse> {
+  if (auth.kind === 'card') {
+    return captureCardPaymentIntent(auth.cardToken, intentId, fetchImpl)
+  }
+
   const dedupeKey = intentId.trim()
   const existing = inFlightCaptures.get(dedupeKey)
   if (existing) {
@@ -1495,9 +1765,7 @@ export async function capturePaymentIntent(
     {
       method: 'POST',
       body: {},
-      ...(auth.kind === 'card'
-        ? { cardToken: auth.cardToken }
-        : { bearerToken: auth.bearerToken }),
+      bearerToken: auth.bearerToken,
       fetchImpl,
     }
   ).finally(() => {

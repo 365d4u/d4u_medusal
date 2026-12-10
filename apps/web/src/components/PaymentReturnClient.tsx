@@ -2,19 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { formatMilestoneFundingLabel } from '@/lib/format'
+import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
 import {
   capturePaymentIntent,
   clearCustomerSessionIfMatches,
   clearPaymentAttempt,
   clearPaymentContext,
+  confirmStatelessPaymentReturn,
   describeStoreError,
+  formatPaymentMethodLabel,
   getCustomerToken,
   isCombinedCardCaptureReceipt,
+  isPaymentCardReceiptResponse,
   resolvePaymentContext,
   SESSION_CHANGE_EVENT,
   StoreApiError,
   type CaptureIntentResponse,
+  type PaymentCardReceipt,
   type PendingPaymentContext,
 } from '@/lib/store-api'
 import { PageContainer } from '@/components/layout/PageContainer'
@@ -29,6 +33,8 @@ type ReturnPhase =
   | 'verifying'
   | 'settled'
   | 'pending'
+  | 'cancelled'
+  | 'failed'
   | 'refunded'
   | 'unallocated'
   | 'auth_required'
@@ -38,26 +44,35 @@ type ReturnPhase =
 function cleanupMatchedPayment(ctx: PendingPaymentContext | null): void {
   if (!ctx) return
   clearPaymentContext(ctx)
+  const attemptRef = ctx.attempt_ref ?? ctx.ref
   if (ctx.target === 'card' && ctx.card_no) {
-    clearPaymentAttempt(`card:${ctx.card_no}`, { returnRef: ctx.ref })
+    clearPaymentAttempt(`card:${ctx.card_no}`, { returnRef: attemptRef })
   } else if (ctx.target === 'order' && ctx.order_id) {
-    clearPaymentAttempt(`order:${ctx.order_id}`, { returnRef: ctx.ref })
+    clearPaymentAttempt(`order:${ctx.order_id}`, { returnRef: attemptRef })
   }
 }
 
 export function PaymentReturnClient() {
   const searchParams = useSearchParams()
-  const queryIntentId = searchParams.get('intent_id')
-  const queryRef = searchParams.get('ref')
-  const queryTarget = searchParams.get('target')
-  const queryOrderId = searchParams.get('order_id')
+  const queryIntentId = searchParams.get('intent_id')?.trim() || null
+  const queryRef = searchParams.get('ref')?.trim() || null
+  const queryTarget = searchParams.get('target')?.trim() || null
+  const queryOrderId = searchParams.get('order_id')?.trim() || null
+  const queryProviderToken = searchParams.get('token')?.trim() || null
+  const queryPayerId = searchParams.get('PayerID')?.trim() || null
+  const queryCancelledRaw = searchParams.get('cancelled')?.trim().toLowerCase() || null
+  const isExplicitlyCancelled =
+    queryCancelledRaw === '1' || queryCancelledRaw === 'true'
 
-  const lookupKey = `${queryIntentId ?? ''}|${queryRef ?? ''}|${queryTarget ?? ''}|${queryOrderId ?? ''}`
+  const lookupKey = `${queryIntentId ?? ''}|${queryRef ?? ''}|${queryTarget ?? ''}|${queryOrderId ?? ''}|${queryProviderToken ?? ''}|${queryPayerId ?? ''}|${queryCancelledRaw ?? ''}`
 
   const [phase, setPhase] = useState<ReturnPhase>('verifying')
   const [context, setContext] = useState<PendingPaymentContext | null>(null)
   const [receipt, setReceipt] = useState<CaptureIntentResponse | null>(null)
+  const [statelessReceipt, setStatelessReceipt] =
+    useState<PaymentCardReceipt | null>(null)
   const [message, setMessage] = useState<string>('')
+  const [canRetryError, setCanRetryError] = useState<boolean>(true)
   const [savedCardToken, setSavedCardToken] = useState<string | null>(null)
   const [savedOrderId, setSavedOrderId] = useState<string | null>(null)
   const [retrying, setRetrying] = useState(false)
@@ -66,7 +81,8 @@ export function PaymentReturnClient() {
   const requestSeqRef = useRef(0)
   const settledKeyRef = useRef<string | null>(null)
   const activeTokenRef = useRef<string | null>(null)
-  const isCardFlowRef = useRef<boolean>(queryTarget === 'card')
+  const isCardFlowRef = useRef<boolean>(queryTarget !== 'order')
+  const statelessAuthRequiredRef = useRef<boolean>(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -76,41 +92,151 @@ export function PaymentReturnClient() {
   }, [])
 
   const verifyCapture = useCallback(
-    async (overrideBearerToken?: string) => {
+    async (
+      overrideBearerToken?: string,
+      options: { ignoreCancelled?: boolean } = {}
+    ) => {
       // Never overwrite an already settled confirmation for the exact same lookupKey.
       if (settledKeyRef.current === lookupKey) {
         return
       }
 
       const seq = ++requestSeqRef.current
-      isCardFlowRef.current = queryTarget === 'card'
       setRetrying(true)
       setPhase('verifying')
       setMessage('')
+      setCanRetryError(true)
 
-      // Strict exact-match lookup: empty query or conflicting ref/intent_id returns null.
-      // Never trust URL success flags (e.g. payment_status=1); always confirm via /capture.
-      const ctx = resolvePaymentContext({
+      const localCtx = resolvePaymentContext({
         intentId: queryIntentId,
         ref: queryRef,
       })
 
       if (!mountedRef.current || requestSeqRef.current !== seq) return
 
-      setContext(ctx)
-      setSavedCardToken(ctx?.card_token ?? null)
-      setSavedOrderId(ctx?.order_id ?? (queryTarget === 'order' ? queryOrderId : null))
+      setContext(localCtx)
+      setSavedCardToken(localCtx?.card_token ?? null)
+      setSavedOrderId(
+        localCtx?.order_id ?? (queryTarget === 'order' ? queryOrderId : null)
+      )
 
-      if (!ctx) {
+      if (isExplicitlyCancelled && !options.ignoreCancelled) {
+        isCardFlowRef.current = queryTarget !== 'order'
+        setPhase('cancelled')
+        setMessage(
+          'Checkout was cancelled before payment completed. No charge was finalized.'
+        )
+        setRetrying(false)
+        return
+      }
+
+      const shouldTryStatelessCardReturn =
+        Boolean(queryRef) &&
+        queryTarget !== 'order' &&
+        !statelessAuthRequiredRef.current &&
+        localCtx?.target !== 'order'
+
+      // 1. Stateless cross-WebView verification (zero sessionStorage, zero card_token, zero Bearer JWT).
+      if (shouldTryStatelessCardReturn && queryRef) {
+        isCardFlowRef.current = true
+        try {
+          const result = await confirmStatelessPaymentReturn({
+            return_ref: queryRef,
+            ...(queryProviderToken ? { provider_token: queryProviderToken } : {}),
+            ...(queryPayerId ? { payer_id: queryPayerId } : {}),
+          })
+
+          if (!mountedRef.current || requestSeqRef.current !== seq) {
+            return
+          }
+
+          if (result.status === 'settled') {
+            settledKeyRef.current = lookupKey
+            setStatelessReceipt(result.receipt)
+            setReceipt(null)
+            setPhase('settled')
+            cleanupMatchedPayment(localCtx)
+            return
+          }
+
+          if (result.status === 'pending') {
+            setPhase('pending')
+            setMessage(
+              'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.'
+            )
+            return
+          }
+
+          if (result.status === 'cancelled') {
+            setPhase('cancelled')
+            setMessage(
+              'This payment session was cancelled or expired before settlement.'
+            )
+            cleanupMatchedPayment(localCtx)
+            return
+          }
+
+          setPhase('failed')
+          setMessage(
+            'This payment could not be settled. If you believe funds were debited, please contact support@custom365d.com before paying again.'
+          )
+          cleanupMatchedPayment(localCtx)
+          return
+        } catch (err) {
+          if (!mountedRef.current || requestSeqRef.current !== seq) {
+            return
+          }
+          if (settledKeyRef.current === lookupKey) return
+
+          if (err instanceof StoreApiError) {
+            if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
+              // This return_ref belongs to a signed-in single-order payment.
+              statelessAuthRequiredRef.current = true
+              isCardFlowRef.current = false
+              const bearerToken = overrideBearerToken ?? getCustomerToken()
+              activeTokenRef.current = bearerToken
+              if (!bearerToken) {
+                setPhase('auth_required')
+                setMessage(describeStoreError(err, { phase: 'capture' }))
+                return
+              }
+              if (!localCtx) {
+                setPhase('missing_session')
+                setMessage(
+                  'This return link belongs to a signed-in custom order. Visit My Custom Orders to view your latest order balance and payment status.'
+                )
+                return
+              }
+              // Fall through below to authenticated single-order capture with localCtx + bearerToken.
+            } else {
+              const nonRetryable =
+                err.status === 404 || err.code === 'INVALID_PAYMENT_REFERENCE'
+              setCanRetryError(!nonRetryable)
+              setPhase('error')
+              setMessage(describeStoreError(err, { phase: 'capture' }))
+              return
+            }
+          } else {
+            setCanRetryError(true)
+            setPhase('error')
+            setMessage(describeStoreError(err, { phase: 'capture' }))
+            return
+          }
+        }
+      }
+
+      // 2. Signed-in single-order return (or same-tab fallback when no stateless return_ref exists).
+      if (!localCtx) {
+        isCardFlowRef.current = queryTarget === 'card'
         setPhase('missing_session')
         setRetrying(false)
         return
       }
 
-      const effectiveIntentId = ctx.intent_id
-      const isCardFlow = ctx.target === 'card'
+      const effectiveIntentId = localCtx.intent_id
+      const isCardFlow = localCtx.target === 'card'
       isCardFlowRef.current = isCardFlow
-      const cardToken = ctx.card_token ?? null
+      const cardToken = localCtx.card_token ?? null
       const bearerToken = overrideBearerToken ?? getCustomerToken()
 
       if (!isCardFlow) {
@@ -147,9 +273,15 @@ export function PaymentReturnClient() {
         }
 
         settledKeyRef.current = lookupKey
-        setReceipt(captured)
+        if (isPaymentCardReceiptResponse(captured)) {
+          setStatelessReceipt(captured.receipt)
+          setReceipt(null)
+        } else {
+          setReceipt(captured)
+          setStatelessReceipt(null)
+        }
         setPhase('settled')
-        cleanupMatchedPayment(ctx)
+        cleanupMatchedPayment(localCtx)
       } catch (err) {
         if (
           !mountedRef.current ||
@@ -182,13 +314,13 @@ export function PaymentReturnClient() {
           if (err.code === 'CAPTURE_REFUNDED') {
             setPhase('refunded')
             setMessage(describeStoreError(err, { phase: 'capture' }))
-            cleanupMatchedPayment(ctx)
+            cleanupMatchedPayment(localCtx)
             return
           }
           if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
             setPhase('unallocated')
             setMessage(describeStoreError(err, { phase: 'capture' }))
-            cleanupMatchedPayment(ctx)
+            cleanupMatchedPayment(localCtx)
             return
           }
         }
@@ -201,15 +333,26 @@ export function PaymentReturnClient() {
         }
       }
     },
-    [lookupKey, queryIntentId, queryRef, queryTarget, queryOrderId]
+    [
+      lookupKey,
+      queryIntentId,
+      queryRef,
+      queryTarget,
+      queryOrderId,
+      queryProviderToken,
+      queryPayerId,
+      isExplicitlyCancelled,
+    ]
   )
 
   useEffect(() => {
     // Reset stale previous transaction state when query parameters change.
     settledKeyRef.current = null
-    isCardFlowRef.current = queryTarget === 'card'
+    statelessAuthRequiredRef.current = false
+    isCardFlowRef.current = queryTarget !== 'order'
     activeTokenRef.current = getCustomerToken()
     setReceipt(null)
+    setStatelessReceipt(null)
     setContext(null)
     setSavedCardToken(null)
     setSavedOrderId(null)
@@ -224,7 +367,7 @@ export function PaymentReturnClient() {
       }
       activeTokenRef.current = current
 
-      // Anonymous combined payment cards authenticate strictly via card_token;
+      // Anonymous payment cards are decoupled from customer login sessions;
       // global customer sign-out or account switch must not disrupt them.
       if (isCardFlowRef.current) {
         return
@@ -234,6 +377,7 @@ export function PaymentReturnClient() {
       requestSeqRef.current += 1
       settledKeyRef.current = null
       setReceipt(null)
+      setStatelessReceipt(null)
       setContext(null)
       setSavedOrderId(null)
       setRetrying(false)
@@ -269,6 +413,101 @@ export function PaymentReturnClient() {
             Please keep this tab open while we confirm settlement with your payment provider and update your custom order milestones.
           </p>
         </Card>
+      ) : phase === 'settled' && statelessReceipt ? (
+        <Card padding="lg" className="space-y-6">
+          <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
+            <Badge variant="success">✓ Payment Confirmed</Badge>
+            <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.02em] text-[#0B0B0B]">
+              Payment Confirmed Receipt
+            </h1>
+            <p className="text-3xl sm:text-4xl font-bold text-[#0B0B0B] tabular-nums">
+              <MoneyText
+                cents={statelessReceipt.amount_cents}
+                currencyCode={statelessReceipt.currency_code}
+              />
+            </p>
+            <p className="text-xs text-[#595959] tabular-nums">
+              {formatPaymentMethodLabel(statelessReceipt.payment_method)}
+              {statelessReceipt.paid_at
+                ? ` · Paid ${formatDateTime(statelessReceipt.paid_at)}`
+                : ''}
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
+                Settled Jewelry Pieces
+              </h2>
+              {statelessReceipt.masked_customer_email ? (
+                <span className="text-xs text-[#737373] font-mono">
+                  {statelessReceipt.masked_customer_email}
+                </span>
+              ) : null}
+            </div>
+            {statelessReceipt.items.length > 0 ? (
+              <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
+                {statelessReceipt.items.map((item, idx) => (
+                  <div
+                    key={`${item.order_no}-${idx}`}
+                    className="p-4 flex items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-semibold text-[#0B0B0B]">
+                        {item.title || item.order_no}
+                      </p>
+                      <p className="text-xs text-[#595959] tabular-nums">
+                        Order {item.order_no} · Insured Physical Delivery
+                      </p>
+                    </div>
+                    <p className="text-sm font-semibold text-[#15803D] shrink-0">
+                      <MoneyText
+                        cents={item.amount_cents}
+                        currencyCode={statelessReceipt.currency_code}
+                      />
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-[#595959]">
+                Your payment has been confirmed and applied to the associated fine jewelry order(s).
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed">
+            Order updates belong to{' '}
+            <span className="font-semibold text-[#0B0B0B]">
+              {statelessReceipt.masked_customer_email || 'the order owner'}
+            </span>
+            . Sign in with the order owner&apos;s email to track 4-stage progress &amp; 3D approvals.
+          </div>
+
+          <ComplianceAssurance compact />
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <ButtonLink
+              href="/account/custom-orders"
+              variant="primary"
+              className="flex-1"
+            >
+              Track Order Progress
+            </ButtonLink>
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="secondary"
+              >
+                View Payment Card
+              </ButtonLink>
+            ) : (
+              <ButtonLink href="/pay" variant="secondary">
+                Open Another Payment Card
+              </ButtonLink>
+            )}
+          </div>
+        </Card>
       ) : phase === 'settled' && receipt ? (
         <Card padding="lg" className="space-y-6">
           <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
@@ -283,7 +522,7 @@ export function PaymentReturnClient() {
                   currencyCode={receipt.card.currency_code}
                 />
               </p>
-            ) : (
+            ) : !isPaymentCardReceiptResponse(receipt) ? (
               <p className="text-sm text-[#595959]">
                 Credited directly to order{' '}
                 <strong className="text-[#0B0B0B]">
@@ -302,7 +541,7 @@ export function PaymentReturnClient() {
                 ) : null}
                 .
               </p>
-            )}
+            ) : null}
             <p className="text-xs text-[#737373]">
               When email notifications are enabled, a payment receipt is sent to the order&apos;s contact email.
             </p>
@@ -349,7 +588,7 @@ export function PaymentReturnClient() {
                 ))}
               </div>
             </div>
-          ) : (
+          ) : !isPaymentCardReceiptResponse(receipt) ? (
             <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 space-y-2.5 text-sm">
               <div className="flex justify-between gap-3">
                 <span className="text-[#595959]">Custom Piece</span>
@@ -377,7 +616,7 @@ export function PaymentReturnClient() {
                 </span>
               </div>
             </div>
-          )}
+          ) : null}
 
           <ComplianceAssurance compact />
 
@@ -401,7 +640,7 @@ export function PaymentReturnClient() {
             )}
             {savedCardToken ? (
               <ButtonLink
-                href={`/custom-payment-cards/${encodeURIComponent(savedCardToken)}`}
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
                 variant="secondary"
               >
                 View Card Receipt
@@ -417,27 +656,26 @@ export function PaymentReturnClient() {
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||
-              'Your payment provider has not finalized this payment yet. If you completed authorization, click Retry Verification below—no duplicate charge will be created.'}
+              'Your bank or payment provider has not finalized this payment yet. Wait a moment and click Check Status Again below—no duplicate charge will be created.'}
           </p>
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
             <Button
               variant="primary"
               loading={retrying}
-              onClick={() => void verifyCapture()}
+              onClick={() => void verifyCapture(undefined, { ignoreCancelled: true })}
               className="w-full sm:w-auto"
             >
-              {retrying ? 'Checking…' : 'Retry Verification'}
+              {retrying ? 'Checking…' : 'Check Status Again'}
             </Button>
             {savedCardToken ? (
               <ButtonLink
-                href={`/custom-payment-cards/${encodeURIComponent(savedCardToken)}`}
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
                 Return to Payment Card
               </ButtonLink>
-            ) : null}
-            {savedOrderId ? (
+            ) : savedOrderId ? (
               <ButtonLink
                 href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
                 variant="secondary"
@@ -445,16 +683,100 @@ export function PaymentReturnClient() {
               >
                 Return to Custom Order
               </ButtonLink>
-            ) : null}
-            {!savedCardToken && !savedOrderId ? (
+            ) : (
               <ButtonLink
-                href="/account/custom-orders"
+                href="/pay"
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
-                View My Custom Orders
+                Open Payment Card
               </ButtonLink>
+            )}
+          </div>
+        </Card>
+      ) : phase === 'cancelled' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="neutral">Payment Cancelled</Badge>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Payment Was Cancelled
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'This payment session was cancelled or expired before completion. You can return to your payment link whenever you are ready.'}
+          </p>
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : savedOrderId ? (
+              <ButtonLink
+                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Custom Order
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/pay"
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Open Payment Card
+              </ButtonLink>
+            )}
+            {queryRef && isExplicitlyCancelled ? (
+              <Button
+                variant="secondary"
+                loading={retrying}
+                onClick={() => void verifyCapture(undefined, { ignoreCancelled: true })}
+                className="w-full sm:w-auto"
+              >
+                Check Status Again
+              </Button>
             ) : null}
+          </div>
+        </Card>
+      ) : phase === 'failed' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="danger">Payment Not Completed</Badge>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Payment Could Not Be Settled
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'Your payment could not be completed by the payment provider. Please return to your payment card link to try another method or contact support@custom365d.com.'}
+          </p>
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/pay"
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Open Payment Card
+              </ButtonLink>
+            )}
+            <ButtonLink
+              href="/account/custom-orders"
+              variant="secondary"
+              className="w-full sm:w-auto"
+            >
+              My Custom Orders
+            </ButtonLink>
           </div>
         </Card>
       ) : phase === 'refunded' ? (
@@ -488,7 +810,7 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : savedCardToken ? (
               <ButtonLink
-                href={`/custom-payment-cards/${encodeURIComponent(savedCardToken)}`}
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
                 variant="primary"
                 className="w-full sm:w-auto"
               >
@@ -571,7 +893,8 @@ export function PaymentReturnClient() {
             Checkout Session Not Found on This Tab
           </h1>
           <p className="text-sm text-[#595959] max-w-lg mx-auto leading-relaxed">
-            For your privacy, payment credentials stay strictly within the browser tab where checkout began and require a matching return reference. If you already completed payment, please return to your original payment card link and refresh, or sign in to My Custom Orders to view your latest balance.
+            {message ||
+              'No verifiable payment reference was found in this link or browser tab. If you already completed payment, re-open your original payment card link to view your receipt, or sign in to My Custom Orders to check your latest balance.'}
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <ButtonLink
@@ -582,7 +905,7 @@ export function PaymentReturnClient() {
               Sign In to My Custom Orders
             </ButtonLink>
             <ButtonLink
-              href="/custom-payment-cards/lookup"
+              href="/pay"
               variant="secondary"
               className="w-full sm:w-auto"
             >
@@ -606,17 +929,19 @@ export function PaymentReturnClient() {
             </p>
           ) : null}
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
-            <Button
-              variant="primary"
-              loading={retrying}
-              onClick={() => void verifyCapture()}
-              className="w-full sm:w-auto"
-            >
-              {retrying ? 'Retrying…' : 'Retry Verification'}
-            </Button>
+            {canRetryError ? (
+              <Button
+                variant="primary"
+                loading={retrying}
+                onClick={() => void verifyCapture(undefined, { ignoreCancelled: true })}
+                className="w-full sm:w-auto"
+              >
+                {retrying ? 'Checking…' : 'Check Status Again'}
+              </Button>
+            ) : null}
             {savedCardToken ? (
               <ButtonLink
-                href={`/custom-payment-cards/${encodeURIComponent(savedCardToken)}`}
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
@@ -632,11 +957,11 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : (
               <ButtonLink
-                href="/account/custom-orders"
+                href="/pay"
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
-                My Custom Orders
+                Open Payment Card
               </ButtonLink>
             )}
           </div>

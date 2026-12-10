@@ -160,8 +160,11 @@ export function formatDateTime(iso: string | null | undefined): string {
   }
 }
 
+const RESERVED_PAY_SEGMENTS = new Set(['callback', 'return'])
+
 /**
- * Extracts a safe payment card token from either a full link, a relative path, or a raw token string.
+ * Extracts a safe payment card token from either a full `/pay/<token>` link,
+ * a relative `/pay/<token>` path, or a raw token string.
  */
 export function extractPaymentCardToken(input: string): string | null {
   if (typeof input !== 'string') return null
@@ -169,9 +172,11 @@ export function extractPaymentCardToken(input: string): string | null {
   if (!trimmed) return null
 
   let candidate = trimmed
-  if (trimmed.includes('/custom-payment-cards/')) {
-    const afterPrefix = trimmed.split('/custom-payment-cards/')[1] ?? ''
-    candidate = afterPrefix.split(/[?#/\s]/)[0] ?? ''
+  const payPathMatch = /(?:^|\/)pay\/([^?#/\s]+)/i.exec(trimmed)
+  if (payPathMatch) {
+    candidate = payPathMatch[1] ?? ''
+  } else if (/^https?:\/\//i.test(trimmed) || trimmed.includes('/')) {
+    return null
   }
 
   try {
@@ -180,6 +185,7 @@ export function extractPaymentCardToken(input: string): string | null {
     return null
   }
 
+  if (RESERVED_PAY_SEGMENTS.has(candidate.toLowerCase())) return null
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(candidate)) return null
   return candidate
 }

@@ -219,16 +219,19 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
   const cardsLimit = 10
 
-  const syncIssuedCardWithList = useCallback((freshCards: AdminPaymentCard[]) => {
-    setIssuedCard(prev => {
-      if (!prev) return null
-      const match = freshCards.find(c => c.id === prev.id)
-      if (match) {
-        return getCardShareTarget(match) ? match : null
-      }
-      return getCardShareTarget(prev) ? prev : null
-    })
-  }, [])
+  const syncIssuedCardWithList = useCallback(
+    (freshCards: AdminPaymentCard[]) => {
+      setIssuedCard(prev => {
+        if (!prev) return null
+        const match = freshCards.find(c => c.id === prev.id)
+        if (match) {
+          return getCardShareTarget(match, Date.now(), context.storefront_origin) ? match : null
+        }
+        return getCardShareTarget(prev, Date.now(), context.storefront_origin) ? prev : null
+      })
+    },
+    [context.storefront_origin]
+  )
 
   const fetchCustomerCards = useCallback(
     async (
@@ -255,17 +258,24 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         const currentIssued = issuedCardRef.current
         if (currentIssued && !res.payment_cards.some(c => c.id === currentIssued.id)) {
           try {
-            const latestCard = await customOrdersApi.getPaymentCard(currentIssued.id)
+            const openCardsRes = await customOrdersApi.listPaymentCards({
+              customer_email: lookup.customer_email,
+              customer_id: lookup.customer_id,
+              status: 'open',
+              limit: 100,
+              offset: 0,
+            })
             if (seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
+            const latestCard = openCardsRes.payment_cards.find(c => c.id === currentIssued.id)
             setIssuedCard(prev =>
-              prev && prev.id === latestCard.id
-                ? getCardShareTarget(latestCard)
+              prev && prev.id === currentIssued.id
+                ? latestCard && getCardShareTarget(latestCard, Date.now(), context.storefront_origin)
                   ? latestCard
                   : null
                 : prev
             )
           } catch {
-            // Keep existing check based on expiry if single-card refresh fails
+            // Keep existing check based on expiry if open-card refresh fails
           }
         }
       } catch (err) {
@@ -278,7 +288,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         }
       }
     },
-    [syncIssuedCardWithList]
+    [context.storefront_origin, syncIssuedCardWithList]
   )
 
   const loadCustomerWorkspace = useCallback(
@@ -396,19 +406,26 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
           !cardsRes.payment_cards.some(c => c.id === currentIssued.id)
         ) {
           void customOrdersApi
-            .getPaymentCard(currentIssued.id)
-            .then(latestCard => {
+            .listPaymentCards({
+              customer_email: lookup.customer_email,
+              customer_id: lookup.customer_id,
+              status: 'open',
+              limit: 100,
+              offset: 0,
+            })
+            .then(openCardsRes => {
               if (activeCustomerKeyRef.current !== targetKey) return
+              const latestCard = openCardsRes.payment_cards.find(c => c.id === currentIssued.id)
               setIssuedCard(prev =>
-                prev && prev.id === latestCard.id
-                  ? getCardShareTarget(latestCard)
+                prev && prev.id === currentIssued.id
+                  ? latestCard && getCardShareTarget(latestCard, Date.now(), context.storefront_origin)
                     ? latestCard
                     : null
                   : prev
               )
             })
             .catch(() => {
-              // Ignore single-card banner refresh failure
+              // Ignore open-card banner refresh failure
             })
         }
 
@@ -454,7 +471,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         }
       }
     },
-    [cardStatusFilter, resetDraftForm, syncIssuedCardWithList]
+    [cardStatusFilter, context.storefront_origin, resetDraftForm, syncIssuedCardWithList]
   )
 
   useEffect(() => {
@@ -803,7 +820,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
   const handleCopyCardLink = async (card: AdminPaymentCard) => {
     if (loadingCustomer) return
-    const target = getCardShareTarget(card)
+    const target = getCardShareTarget(card, Date.now(), context.storefront_origin)
     if (!target) {
       if (issuedCard?.id === card.id) {
         setIssuedCard(null)
@@ -867,7 +884,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
   const hasMoreOrders = draftLoadedCount < draftTotalCount || activeLoadedCount < activeTotalCount
   const totalOpenCount = draftTotalCount + activeTotalCount
-  const issuedShareTarget = issuedCard ? getCardShareTarget(issuedCard) : null
+  const issuedShareTarget = issuedCard
+    ? getCardShareTarget(issuedCard, Date.now(), context.storefront_origin)
+    : null
 
   return (
     <div className="flex flex-col gap-5">

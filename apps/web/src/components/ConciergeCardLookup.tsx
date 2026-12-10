@@ -21,7 +21,7 @@ export function ConciergeCardLookup() {
       return
     }
     setError(null)
-    router.push(`/custom-payment-cards/${encodeURIComponent(token)}`)
+    router.push(`/pay/${encodeURIComponent(token)}`)
   }
 
   return (

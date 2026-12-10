@@ -11,14 +11,15 @@ import {
   parseMajorToCents,
 } from '@/lib/format'
 import {
-  assertSessionStorageAvailable,
   buildSafeReturnPath,
   clearPaymentAttempt,
   createCardPaymentIntent,
+  createClientReturnRef,
   describeConflictReason,
   describeStoreError,
   fetchPaymentCard,
   formatPaymentCardItemKind,
+  formatPaymentMethodLabel,
   getOrCreatePaymentAttempt,
   hashBillingAddress,
   isAllowedPaypalEndpoint,
@@ -53,6 +54,7 @@ interface CardCheckoutClientProps {
 const DEFAULT_BILLING: BillingAddressInput = {
   first_name: '',
   last_name: '',
+  email: '',
   address_1: '',
   address_2: '',
   phone: '',
@@ -86,6 +88,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const loadSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const activeTokenRef = useRef(token)
+  const memoryAttemptRef = useRef<{
+    fingerprint: string
+    idempotencyKey: string
+    returnRef: string
+  } | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -324,10 +331,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         )
         return
       }
-      const fieldErrors = validateBillingAddressFields(currentBilling)
+      const fieldErrors = validateBillingAddressFields(currentBilling, {
+        requireEmail: true,
+      })
       if (Object.keys(fieldErrors).length > 0) {
         setBillingErrors(fieldErrors)
-        setSubmitError(Object.values(fieldErrors)[0] ?? 'Please review your billing details.')
+        setSubmitError(
+          Object.values(fieldErrors)[0] ?? 'Please review your billing details.'
+        )
         return
       }
     }
@@ -350,14 +361,32 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     let returnRef: string
     let returnPath: string
     try {
-      assertSessionStorageAvailable()
-      const attempt = getOrCreatePaymentAttempt(
-        `card:${currentCard.card_no}`,
-        fingerprint
-      )
-      idempotencyKey = attempt.idempotencyKey
-      returnRef = attempt.returnRef
-      returnPath = buildSafeReturnPath('card', returnRef, {
+      try {
+        const attempt = getOrCreatePaymentAttempt(
+          `card:${currentCard.card_no}`,
+          fingerprint
+        )
+        idempotencyKey = attempt.idempotencyKey
+        returnRef = attempt.returnRef
+      } catch {
+        // Fallback cleanly when a social in-app WebView blocks sessionStorage:
+        // stateless /pay/return verification relies on the server-issued return_ref.
+        if (memoryAttemptRef.current?.fingerprint === fingerprint) {
+          idempotencyKey = memoryAttemptRef.current.idempotencyKey
+          returnRef = memoryAttemptRef.current.returnRef
+        } else {
+          const freshRef = createClientReturnRef()
+          const freshKey = `d4u_web_${freshRef.replace(/^ref_/, '')}`
+          memoryAttemptRef.current = {
+            fingerprint,
+            idempotencyKey: freshKey,
+            returnRef: freshRef,
+          }
+          idempotencyKey = freshKey
+          returnRef = freshRef
+        }
+      }
+      returnPath = buildSafeReturnPath('card', undefined, {
         cardToken: currentToken,
       })
     } catch (err) {
@@ -399,25 +428,35 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         intent.status === 'failed'
       ) {
         clearPaymentAttempt(`card:${currentCard.card_no}`, { returnRef })
+        if (memoryAttemptRef.current?.returnRef === returnRef) {
+          memoryAttemptRef.current = null
+        }
         setSubmitError(
           'Your previous checkout session expired before completion. Please click Pay again to start a fresh secure session.'
         )
         return
       }
 
-      // Persist verification context BEFORE leaving the page; abort navigation if storage fails.
-      savePaymentContext({
-        intent_id: intent.id,
-        intent_no: intent.intent_no,
-        ref: returnRef,
-        target: 'card',
-        card_token: currentToken,
-        card_no: currentCard.card_no,
-        amount_cents: intent.amount_cents,
-        currency_code: intent.currency_code,
-        payment_provider: intent.payment_provider,
-        created_at: new Date().toISOString(),
-      })
+      const effectiveRef = intent.return_ref?.trim() || returnRef
+
+      // Best-effort local context for same-tab return convenience; stateless /pay/return works without it.
+      try {
+        savePaymentContext({
+          intent_id: intent.id,
+          intent_no: intent.intent_no,
+          ref: effectiveRef,
+          attempt_ref: returnRef,
+          target: 'card',
+          card_token: currentToken,
+          card_no: currentCard.card_no,
+          amount_cents: intent.amount_cents,
+          currency_code: intent.currency_code,
+          payment_provider: intent.payment_provider,
+          created_at: new Date().toISOString(),
+        })
+      } catch {
+        // Safe to ignore in restricted social WebViews; server return_ref handles verification.
+      }
 
       if (
         intent.status === 'settled' ||
@@ -425,7 +464,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         intent.status === 'unallocated_needs_refund'
       ) {
         window.location.assign(
-          `/custom-payment/return?target=card&ref=${encodeURIComponent(returnRef)}&intent_id=${encodeURIComponent(intent.id)}`
+          `/pay/return?ref=${encodeURIComponent(effectiveRef)}&target=card`
         )
         return
       }
@@ -531,113 +570,143 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             </ButtonLink>
           </div>
         </Card>
-      ) : effectiveStatus === 'paid' ? (
-        <div className="mx-auto max-w-2xl space-y-6">
-          <Card padding="lg" className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#E5E5E5] pb-6">
-              <div>
-                <Badge variant="success">✓ Payment Confirmed</Badge>
-                <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-                  Custom Payment Receipt
-                </h1>
-                <p className="mt-1 text-xs text-[#737373] tabular-nums">
-                  Card {card.card_no}
-                  {card.executed_at
-                    ? ` · Settled ${formatDateTime(card.executed_at)}`
-                    : ''}
-                </p>
-              </div>
-              <div className="sm:text-right">
-                <p className="text-[11px] uppercase tracking-[0.1em] text-[#737373]">
-                  Total Settled
-                </p>
-                <p className="text-2xl sm:text-3xl font-bold text-[#0B0B0B] mt-0.5">
-                  <MoneyText
-                    cents={card.settled_total_cents ?? card.total_amount_cents}
-                    currencyCode={card.currency_code}
-                  />
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
-                Allocated Custom Pieces
-              </h2>
-              {(card.settled_items ?? []).length > 0 ? (
-                <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
-                  {(card.settled_items ?? []).map((item) => {
-                    const matchedItem = itemById.get(item.custom_order_id)
-                    const itemTitle = matchedItem
+      ) : effectiveStatus === 'paid' || Boolean(card.receipt) ? (
+        (() => {
+          const paidReceipt = card.receipt ?? null
+          const paidAmountCents =
+            paidReceipt?.amount_cents ??
+            card.settled_total_cents ??
+            card.total_amount_cents
+          const paidCurrency = paidReceipt?.currency_code ?? card.currency_code
+          const paidAt = paidReceipt?.paid_at ?? card.executed_at ?? null
+          const maskedEmail =
+            paidReceipt?.masked_customer_email || card.masked_customer_email || null
+          const paymentMethodLabel = paidReceipt?.payment_method
+            ? formatPaymentMethodLabel(paidReceipt.payment_method)
+            : null
+          const receiptItems =
+            paidReceipt && paidReceipt.items.length > 0
+              ? paidReceipt.items
+              : (card.settled_items ?? []).map((item) => {
+                  const matchedItem = itemById.get(item.custom_order_id)
+                  return {
+                    order_no: item.custom_order_no,
+                    title: matchedItem
                       ? resolvePaymentCardItemTitle(matchedItem)
-                      : item.custom_order_no
-                    return (
-                      <div
-                        key={item.custom_order_id}
-                        className="p-4 flex items-center justify-between gap-4"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
+                      : item.custom_order_no,
+                    amount_cents: item.allocated_amount_cents,
+                  }
+                })
+
+          return (
+            <div className="mx-auto max-w-2xl space-y-6">
+              <Card padding="lg" className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-[#E5E5E5] pb-6">
+                  <div>
+                    <Badge variant="success">✓ Paid · Payment Receipt</Badge>
+                    <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+                      Payment Confirmed
+                    </h1>
+                    <p className="mt-1 text-xs text-[#595959] tabular-nums">
+                      Card {card.card_no}
+                      {paidAt ? ` · Paid ${formatDateTime(paidAt)}` : ''}
+                    </p>
+                    {paymentMethodLabel || maskedEmail ? (
+                      <p className="mt-1 text-xs text-[#737373]">
+                        {paymentMethodLabel ? `Method: ${paymentMethodLabel}` : ''}
+                        {paymentMethodLabel && maskedEmail ? ' · ' : ''}
+                        {maskedEmail ? `Order for ${maskedEmail}` : ''}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="sm:text-right">
+                    <p className="text-[11px] uppercase tracking-[0.1em] text-[#737373]">
+                      Total Settled
+                    </p>
+                    <p className="text-2xl sm:text-3xl font-bold text-[#0B0B0B] mt-0.5">
+                      <MoneyText
+                        cents={paidAmountCents}
+                        currencyCode={paidCurrency}
+                      />
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
+                    Settled Jewelry Pieces
+                  </h2>
+                  {receiptItems.length > 0 ? (
+                    <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
+                      {receiptItems.map((item, idx) => (
+                        <div
+                          key={`${item.order_no}-${idx}`}
+                          className="p-4 flex items-center justify-between gap-4"
+                        >
+                          <div className="min-w-0 space-y-1">
                             <p className="text-sm font-semibold text-[#0B0B0B]">
-                              {itemTitle}
+                              {item.title || item.order_no}
                             </p>
-                            {matchedItem?.item_kind ? (
-                              <Badge variant="neutral">
-                                {formatPaymentCardItemKind(matchedItem.item_kind)}
-                              </Badge>
-                            ) : null}
+                            <p className="text-xs text-[#595959] tabular-nums">
+                              Order {item.order_no} · Insured Physical Delivery
+                            </p>
                           </div>
-                          <p className="text-xs text-[#595959] tabular-nums">
-                            Order {item.custom_order_no} · Insured Physical Delivery
+                          <p className="text-sm font-semibold text-[#15803D] shrink-0">
+                            <MoneyText
+                              cents={item.amount_cents}
+                              currencyCode={paidCurrency}
+                            />
                           </p>
                         </div>
-                        <p className="text-sm font-semibold text-[#15803D] shrink-0">
-                          <MoneyText
-                            cents={item.allocated_amount_cents}
-                            currencyCode={card.currency_code}
-                          />
-                        </p>
-                      </div>
-                    )
-                  })}
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-[#595959]">
+                      This payment card has already been paid and credited to the associated fine jewelry order(s).
+                    </p>
+                  )}
                 </div>
-              ) : (
-                <p className="text-sm text-[#595959]">
-                  Your payment has been credited to your custom order balances.
-                </p>
-              )}
-            </div>
 
-            {(card.deselected_order_ids ?? []).length > 0 ? (
-              <Card tone="subtle" padding="sm" className="space-y-1">
-                <p className="text-xs font-semibold text-[#111111]">
-                  Pieces Not Included in This Payment
-                </p>
-                <p className="text-xs text-[#595959]">
-                  {(card.deselected_order_ids ?? [])
-                    .map((id) => itemById.get(id)?.custom_order_no ?? id)
-                    .join(', ')}{' '}
-                  — these remain open on your account and can be paid anytime from My Custom Orders.
-                </p>
+                {(card.deselected_order_ids ?? []).length > 0 ? (
+                  <Card tone="subtle" padding="sm" className="space-y-1">
+                    <p className="text-xs font-semibold text-[#111111]">
+                      Pieces Not Included in This Payment
+                    </p>
+                    <p className="text-xs text-[#595959]">
+                      {(card.deselected_order_ids ?? [])
+                        .map((id) => itemById.get(id)?.custom_order_no ?? id)
+                        .join(', ')}{' '}
+                      — these remain open on the order owner&apos;s account.
+                    </p>
+                  </Card>
+                ) : null}
+
+                {maskedEmail ? (
+                  <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed">
+                    Order updates belong to{' '}
+                    <span className="font-semibold text-[#0B0B0B]">{maskedEmail}</span>.
+                    Sign in with the order owner&apos;s email to track 4-stage progress &amp; 3D approvals.
+                  </div>
+                ) : null}
+
+                <ComplianceAssurance compact />
+
+                <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                  <ButtonLink
+                    href="/account/custom-orders"
+                    variant="primary"
+                    className="flex-1"
+                  >
+                    Track Progress in My Custom Orders
+                  </ButtonLink>
+                  <ButtonLink href="/" variant="secondary">
+                    Studio Home
+                  </ButtonLink>
+                </div>
               </Card>
-            ) : null}
-
-            <ComplianceAssurance compact />
-
-            <div className="flex flex-col sm:flex-row gap-3 pt-2">
-              <ButtonLink
-                href="/account/custom-orders"
-                variant="primary"
-                className="flex-1"
-              >
-                Track Progress in My Custom Orders
-              </ButtonLink>
-              <ButtonLink href="/" variant="secondary">
-                Studio Home
-              </ButtonLink>
             </div>
-          </Card>
-        </div>
+          )
+        })()
       ) : effectiveStatus !== 'open' ? (
         <Card padding="lg" className="mx-auto max-w-xl text-center space-y-5">
           <Badge variant="neutral">
@@ -679,7 +748,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           </div>
         </Card>
       ) : (
-        <div className="space-y-8">
+        <div className="space-y-8 pb-24 lg:pb-0">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E5E5] pb-6">
             <div>
               <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#595959]">
@@ -688,6 +757,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               <h1 className="mt-2 text-3xl sm:text-4xl font-bold text-[#0B0B0B]">
                 Review Your Custom Pieces
               </h1>
+              {card.masked_customer_email ? (
+                <p className="mt-2 text-xs font-medium text-[#111111]">
+                  Order for{' '}
+                  <span className="rounded-full border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-0.5 font-mono text-[11px]">
+                    {card.masked_customer_email}
+                  </span>
+                </p>
+              ) : null}
               <p className="mt-2 text-sm text-[#595959]">
                 Complete payment securely in one step. Funds apply directly toward your handcrafted fine jewelry commissions.
               </p>
@@ -905,6 +982,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     }
                   }}
                   billingErrors={billingErrors}
+                  requireBillingEmail
                   disabled={submitting}
                 />
               </Card>
@@ -976,6 +1054,40 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
               <ComplianceAssurance compact />
             </aside>
+          </div>
+
+          {/* Mobile Sticky Bottom Pay Bar */}
+          <div className="lg:hidden fixed inset-x-0 bottom-0 z-20 border-t border-[#E5E5E5] bg-white/95 backdrop-blur-md px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
+            <div className="mx-auto max-w-6xl flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                  Total Due Today
+                </p>
+                <p className="text-lg font-bold text-[#0B0B0B] tabular-nums">
+                  <MoneyText
+                    cents={computedSelection.totalCents}
+                    currencyCode={card.currency_code}
+                  />
+                </p>
+              </div>
+              <Button
+                variant="primary"
+                size="md"
+                loading={submitting}
+                disabled={
+                  selectedIds.length === 0 || computedSelection.totalCents <= 0
+                }
+                onClick={handleSubmitPayment}
+                className="shrink-0 min-w-[170px]"
+              >
+                {submitting
+                  ? 'Connecting…'
+                  : `Pay ${formatMoney(
+                      computedSelection.totalCents,
+                      card.currency_code
+                    )}`}
+              </Button>
+            </div>
           </div>
         </div>
       )}

@@ -4,11 +4,13 @@ import {
   assertSessionStorageAvailable,
   buildCallbackRedirectLocation,
   buildSafeReturnPath,
+  captureCardPaymentIntent,
   capturePaymentIntent,
   clearCustomerSession,
   clearCustomerSessionIfMatches,
   clearPaymentAttempt,
   clearPaymentContext,
+  confirmStatelessPaymentReturn,
   createCardPaymentIntent,
   createOrderPaymentIntent,
   describeConflictReason,
@@ -17,6 +19,7 @@ import {
   fetchCustomerOrders,
   fetchPaymentCard,
   formatPaymentCardItemKind,
+  formatPaymentMethodLabel,
   getCustomerEmail,
   getCustomerToken,
   getOrCreatePaymentAttempt,
@@ -24,6 +27,7 @@ import {
   isAllowedOceanEndpoint,
   isAllowedPaypalEndpoint,
   loginCustomer,
+  parseRetryAfterSeconds,
   resolveOceanCheckoutUrl,
   resolvePaymentCardItemTitle,
   resolvePaymentContext,
@@ -161,21 +165,18 @@ describe('customer login provider routing (customer-emailpass + 401 wordpress fa
 })
 
 describe('return_path security, callback sanitizer, and gateway endpoint allowlists', () => {
-  it('builds a same-origin /custom-payment/callback path that never contains the private card token', () => {
+  it('builds a same-origin /pay/callback path that never contains the private card token', () => {
     const secretToken = 'secret_card_token_abc123456789'
-    const path = buildSafeReturnPath('card', 'ref_99887766', {
+    const path = buildSafeReturnPath('card', undefined, {
       cardToken: secretToken,
     })
-    assert.equal(path, '/custom-payment/callback?target=card&ref=ref_99887766')
+    assert.equal(path, '/pay/callback?target=card')
     assert.equal(path.includes(secretToken), false)
 
-    const orderPath = buildSafeReturnPath('order', 'ref_order_1', {
+    const orderPath = buildSafeReturnPath('order', undefined, {
       orderId: 'co_42',
     })
-    assert.equal(
-      orderPath,
-      '/custom-payment/callback?target=order&ref=ref_order_1&order_id=co_42'
-    )
+    assert.equal(orderPath, '/pay/callback?target=order&order_id=co_42')
   })
 
   it('throws if a card token would ever appear in the generated return_path', () => {
@@ -184,21 +185,37 @@ describe('return_path security, callback sanitizer, and gateway endpoint allowli
     )
   })
 
-  it('strips untrusted query flags in /custom-payment/callback redirect builder', () => {
+  it('allowlists safe params in /pay/callback redirect builder and strips arbitrary query flags', () => {
     const params = new URLSearchParams(
-      'target=card&ref=ref_abc123&payment_status=1&success=true&token=EC-123&PayerID=999'
+      'ref=rt_sample&target=card&evil=1&payment_status=1&success=true&order_number=evil'
     )
     assert.equal(
       buildCallbackRedirectLocation(params),
-      '/custom-payment/return?target=card&ref=ref_abc123'
+      '/pay/return?ref=rt_sample&target=card'
+    )
+
+    const paypalParams = new URLSearchParams(
+      'ref=rt_paypal_1&target=card&token=EC-123&PayerID=PAYER999&evil=dropme'
+    )
+    assert.equal(
+      buildCallbackRedirectLocation(paypalParams),
+      '/pay/return?ref=rt_paypal_1&target=card&token=EC-123&PayerID=PAYER999'
+    )
+
+    const cancelledParams = new URLSearchParams(
+      'ref=rt_cancel_1&target=card&cancelled=true&extra=no'
+    )
+    assert.equal(
+      buildCallbackRedirectLocation(cancelledParams),
+      '/pay/return?ref=rt_cancel_1&target=card&cancelled=1'
     )
 
     const orderParams = new URLSearchParams(
-      'target=order&ref=ref_xyz&order_id=co_9&payment_status=1'
+      'ref=rt_xyz&target=order&order_id=co_9&payment_status=1'
     )
     assert.equal(
       buildCallbackRedirectLocation(orderParams),
-      '/custom-payment/return?target=order&ref=ref_xyz&order_id=co_9'
+      '/pay/return?ref=rt_xyz&target=order&order_id=co_9'
     )
   })
 
@@ -545,32 +562,60 @@ describe('sessionStorage strict payment context, storage preflight, and idempote
 })
 
 describe('Oceanpayment Hosted billing validation, billing hash, and inFlightCaptures deduplication', () => {
-  it('enforces US/CA state requirement and Hosted field length limits without leaking PII in hash', () => {
+  it('enforces US/CA state requirement, payer billing email validation/hash, and Hosted field length limits without leaking PII', () => {
     const baseUs = {
       first_name: ' Evelyn ',
       last_name: ' Sterling ',
+      email: ' Payer@Example.com ',
       address_1: ' 725 Fifth Ave ',
       phone: ' +12125550194 ',
       country_code: 'us',
       province: 'NY',
-      email: 'should-be-stripped@example.com',
       ip: '1.2.3.4',
     } as Record<string, string>
 
-    const sanitized = sanitizeBillingAddress(baseUs)
-    assert.equal('email' in sanitized, false)
-    assert.equal('ip' in sanitized, false)
-    assert.equal(sanitized.country_code, 'US')
-    assert.equal(validateBillingAddress(sanitized), null)
+    const sanitizedCard = sanitizeBillingAddress(baseUs, { includeEmail: true })
+    assert.equal(sanitizedCard.email, 'payer@example.com')
+    assert.equal('ip' in sanitizedCard, false)
+    assert.equal(sanitizedCard.country_code, 'US')
+    assert.equal(
+      validateBillingAddress(sanitizedCard, { requireEmail: true }),
+      null
+    )
+
+    // Single-order sanitization omits billing email
+    const sanitizedOrder = sanitizeBillingAddress(baseUs, { includeEmail: false })
+    assert.equal('email' in sanitizedOrder, false)
+    assert.equal(validateBillingAddress(sanitizedOrder), null)
+
+    // Missing or invalid payer email fails when requireEmail: true
+    assert.ok(
+      validateBillingAddressFields(
+        { ...sanitizedCard, email: '' },
+        { requireEmail: true }
+      ).email
+    )
+    assert.ok(
+      validateBillingAddressFields(
+        { ...sanitizedCard, email: 'not-an-email' },
+        { requireEmail: true }
+      ).email
+    )
+    assert.ok(
+      validateBillingAddressFields(
+        { ...sanitizedCard, email: `${'a'.repeat(42)}@example.com` },
+        { requireEmail: true }
+      ).email
+    )
 
     // Missing province for US or CA must fail
     const missingUsState = validateBillingAddressFields({
-      ...sanitized,
+      ...sanitizedCard,
       province: '',
     })
     assert.ok(missingUsState.province)
     const missingCaProvince = validateBillingAddressFields({
-      ...sanitized,
+      ...sanitizedCard,
       country_code: 'CA',
       province: '',
     })
@@ -578,32 +623,45 @@ describe('Oceanpayment Hosted billing validation, billing hash, and inFlightCapt
 
     // GB without province is allowed
     assert.equal(
-      validateBillingAddress({ ...sanitized, country_code: 'GB', province: '' }),
+      validateBillingAddress({ ...sanitizedCard, country_code: 'GB', province: '' }),
       null
     )
 
     // >50 chars first_name must fail
     const overlongName = validateBillingAddressFields({
-      ...sanitized,
+      ...sanitizedCard,
       first_name: 'A'.repeat(51),
     })
     assert.ok(overlongName.first_name)
 
     // Combined address_1 + address_2 > 500 chars must fail
     const overlongAddress = validateBillingAddressFields({
-      ...sanitized,
+      ...sanitizedCard,
       address_1: 'X'.repeat(300),
       address_2: 'Y'.repeat(205),
     })
     assert.ok(overlongAddress.address_1)
 
-    // Deterministic non-PII billing hash changes whenever any billing field changes
-    const hash1 = hashBillingAddress(sanitized)
-    const hash2 = hashBillingAddress({ ...sanitized, first_name: '  Evelyn  ' })
-    const hash3 = hashBillingAddress({ ...sanitized, address_1: '726 Fifth Ave' })
+    // Deterministic non-PII billing hash changes whenever any billing field (including email) changes
+    const hash1 = hashBillingAddress(sanitizedCard)
+    const hash2 = hashBillingAddress({
+      ...sanitizedCard,
+      first_name: '  Evelyn  ',
+      email: '  PAYER@EXAMPLE.COM  ',
+    })
+    const hash3 = hashBillingAddress({
+      ...sanitizedCard,
+      address_1: '726 Fifth Ave',
+    })
+    const hash4 = hashBillingAddress({
+      ...sanitizedCard,
+      email: 'partner@example.com',
+    })
     assert.equal(hash1, hash2)
     assert.notEqual(hash1, hash3)
+    assert.notEqual(hash1, hash4)
     assert.equal(hash1.includes('Evelyn'), false)
+    assert.equal(hash1.includes('payer@example.com'), false)
     assert.equal(hash1.includes('725 Fifth Ave'), false)
   })
 
@@ -681,7 +739,7 @@ describe('Store API request contracts and honest error mapping', () => {
           currency_code: 'usd',
           selected_order_ids: ['co_1'],
           idempotency_key: 'idem_1',
-          return_path: `/custom-payment/callback?token=${secretToken}`,
+          return_path: `/pay/callback?token=${secretToken}`,
         }),
       (err: unknown) =>
         err instanceof StoreApiError && err.code === 'INVALID_INTENT'
@@ -707,6 +765,7 @@ describe('Store API request contracts and honest error mapping', () => {
           currency_code: 'usd',
           payment_provider: 'paypal_ppcp',
           expires_at: '2026-12-09T23:00:00.000Z',
+          return_ref: 'rt_1234567890123456789012345678901234567890123',
           session: { approval_url: 'https://www.paypal.com/checkoutnow?token=1' },
         }),
         { status: 201, headers: { 'Content-Type': 'application/json' } }
@@ -722,18 +781,23 @@ describe('Store API request contracts and honest error mapping', () => {
         selected_order_ids: ['co_1'],
         amount_overrides_cents: {},
         idempotency_key: 'idem_1',
-        return_path: '/custom-payment/callback?target=card&ref=ref_123',
+        return_path: '/pay/callback?target=card',
       },
       mockFetch
     )
 
     assert.equal(intent.id, 'pi_123')
+    assert.equal(
+      intent.return_ref,
+      'rt_1234567890123456789012345678901234567890123'
+    )
     assert.ok(
       capturedUrl.endsWith(
-        `/store/custom-orders/payment-cards/${secretToken}/payment-intents`
+        `/store/payment-cards/${secretToken}/payment-intents`
       )
     )
-    assert.equal(capturedHeaders['X-Custom-Payment-Card-Token'], secretToken)
+    assert.equal('Authorization' in capturedHeaders, false)
+    assert.equal('X-Custom-Payment-Card-Token' in capturedHeaders, false)
     assert.equal('amount_cents' in capturedBody, false)
     assert.equal('expected_version' in capturedBody, false)
     assert.equal('amount_overrides_cents' in capturedBody, false)
@@ -822,11 +886,11 @@ describe('Store API request contracts and honest error mapping', () => {
         amount_cents: 50000,
         expected_version: 3,
         idempotency_key: 'idem_ord_1',
-        return_path:
-          '/custom-payment/callback?target=order&ref=ref_ord_1&order_id=co_999',
+        return_path: '/pay/callback?target=order&order_id=co_999',
         billing_address: {
           first_name: 'Evelyn',
           last_name: 'Sterling',
+          email: 'ignored-for-single-order@example.com',
           address_1: '725 Fifth Ave',
           phone: '+12125550194',
           country_code: 'us',
@@ -851,25 +915,42 @@ describe('Store API request contracts and honest error mapping', () => {
     })
   })
 
-  it('preserves item label and item_kind from publicCard responses and provides safe title/badge helpers', async () => {
+  it('preserves masked_customer_email, target_type, label, item_kind, and paid receipt from GET /store/payment-cards/:token without Bearer auth', async () => {
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input)
       const headers = (init?.headers ?? {}) as Record<string, string>
-      assert.ok(url.endsWith('/store/custom-orders/payment-cards/tok_card_label_1'))
-      assert.equal(headers['X-Custom-Payment-Card-Token'], 'tok_card_label_1')
+      assert.ok(url.endsWith('/store/payment-cards/tok_card_label_1'))
+      assert.equal('Authorization' in headers, false)
+      assert.equal('X-Custom-Payment-Card-Token' in headers, false)
       return new Response(
         JSON.stringify({
           card_no: 'CPC_2026_001',
-          status: 'open',
-          effective_status: 'open',
+          status: 'paid',
+          effective_status: 'paid',
+          masked_customer_email: 'a***@gmail.com',
           currency_code: 'usd',
           total_amount_cents: 185000,
           suggested_total_cents: 185000,
           expires_at: '2026-12-31T23:59:59.000Z',
           ocean_over_limit: false,
           ocean_exempt: false,
+          receipt: {
+            amount_cents: 185000,
+            currency_code: 'usd',
+            payment_method: 'paypal_ppcp',
+            masked_customer_email: 'a***@gmail.com',
+            paid_at: '2026-12-10T10:30:00.000Z',
+            items: [
+              {
+                order_no: 'CO_2026_0101',
+                title: '2.0ct Oval Halo Engagement Ring',
+                amount_cents: 85000,
+              },
+            ],
+          },
           items: [
             {
+              target_type: 'custom_draft',
               custom_order_id: 'co_1',
               custom_order_no: 'CO_2026_0101',
               label: '2.0ct Oval Halo Engagement Ring',
@@ -880,6 +961,7 @@ describe('Store API request contracts and honest error mapping', () => {
               allow_customer_deselect: false,
             },
             {
+              target_type: 'custom_order',
               custom_order_id: 'co_2',
               custom_order_no: 'CO_2026_0102',
               label: '18K Rose Gold Pavé Eternity Band',
@@ -890,6 +972,7 @@ describe('Store API request contracts and honest error mapping', () => {
               allow_customer_deselect: true,
             },
             {
+              target_type: 'custom_order',
               custom_order_id: 'co_3',
               custom_order_no: 'CO_2026_0103',
               item_kind: 'active_order_balance',
@@ -905,7 +988,14 @@ describe('Store API request contracts and honest error mapping', () => {
     }
 
     const card = await fetchPaymentCard('tok_card_label_1', mockFetch)
+    assert.equal(card.masked_customer_email, 'a***@gmail.com')
+    assert.equal(card.receipt?.amount_cents, 185000)
+    assert.equal(card.receipt?.masked_customer_email, 'a***@gmail.com')
+    assert.equal(card.receipt?.items[0].title, '2.0ct Oval Halo Engagement Ring')
+    assert.equal(formatPaymentMethodLabel(card.receipt?.payment_method), 'PayPal')
     assert.equal(card.items.length, 3)
+    assert.equal(card.items[0].target_type, 'custom_draft')
+    assert.equal(card.items[1].target_type, 'custom_order')
 
     assert.equal(card.items[0].label, '2.0ct Oval Halo Engagement Ring')
     assert.equal(card.items[0].item_kind, 'new_draft_deposit')
@@ -1340,19 +1430,213 @@ describe('Store API request contracts and honest error mapping', () => {
   })
 })
 
+describe('Phase 4A stateless return confirmation & top-level card capture', () => {
+  it('confirmStatelessPaymentReturn posts only allowlisted fields without Bearer/cardToken and deduplicates concurrent StrictMode calls', async () => {
+    let calls = 0
+    let capturedUrl = ''
+    let capturedHeaders: Record<string, string> = {}
+    let capturedBody: Record<string, unknown> = {}
+    let resolveFetch!: (res: Response) => void
+
+    const deferredFetch: typeof fetch = (input, init) => {
+      calls += 1
+      capturedUrl = String(input)
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve
+      })
+    }
+
+    const smuggled = {
+      return_ref: 'rt_1234567890123456789012345678901234567890123',
+      provider_token: 'EC-PAYPAL-1',
+      payer_id: 'PAYER_ABC',
+      evil_field: 'should_not_be_sent',
+    } as unknown as Parameters<typeof confirmStatelessPaymentReturn>[0]
+
+    const p1 = confirmStatelessPaymentReturn(smuggled, deferredFetch)
+    const p2 = confirmStatelessPaymentReturn(smuggled, deferredFetch)
+    assert.equal(calls, 1)
+
+    resolveFetch(
+      new Response(
+        JSON.stringify({
+          status: 'settled',
+          receipt: {
+            amount_cents: 120000,
+            currency_code: 'usd',
+            payment_method: 'paypal_ppcp',
+            masked_customer_email: 'a***@gmail.com',
+            paid_at: '2026-12-10T12:00:00.000Z',
+            items: [
+              {
+                order_no: 'CO_2026_0501',
+                title: '18K Oval Diamond Ring',
+                amount_cents: 120000,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.deepEqual(r1, r2)
+    assert.equal(r1.status, 'settled')
+    if (r1.status === 'settled') {
+      assert.equal(r1.receipt.masked_customer_email, 'a***@gmail.com')
+      assert.equal(r1.receipt.items[0].order_no, 'CO_2026_0501')
+    }
+    assert.ok(capturedUrl.endsWith('/store/payment-cards/returns/confirm'))
+    assert.equal('Authorization' in capturedHeaders, false)
+    assert.deepEqual(capturedBody, {
+      return_ref: 'rt_1234567890123456789012345678901234567890123',
+      provider_token: 'EC-PAYPAL-1',
+      payer_id: 'PAYER_ABC',
+    })
+  })
+
+  it('confirmStatelessPaymentReturn parses 429 Retry-After, 401 AUTH_REQUIRED, 422 INVALID_PAYMENT_REFERENCE, and 404 NOT_FOUND', async () => {
+    assert.equal(parseRetryAfterSeconds('45'), 45)
+    assert.equal(
+      parseRetryAfterSeconds(
+        'Thu, 10 Dec 2026 12:01:00 GMT',
+        Date.parse('2026-12-10T12:00:15.000Z')
+      ),
+      45
+    )
+
+    const rateLimitFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ code: 'RATE_LIMITED', message: 'Slow down' }), {
+        status: 429,
+        headers: {
+          'Content-Type': 'application/json',
+          'Retry-After': '30',
+        },
+      })
+    await assert.rejects(
+      () =>
+        confirmStatelessPaymentReturn(
+          { return_ref: 'rt_rate_limit_test' },
+          rateLimitFetch
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof StoreApiError)
+        assert.equal(err.status, 429)
+        assert.equal(err.retryAfterSeconds, 30)
+        assert.match(describeStoreError(err, { phase: 'capture' }), /30 seconds/)
+        return true
+      }
+    )
+
+    const authReqFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: 'AUTH_REQUIRED',
+          message: 'Sign in to confirm this order',
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      )
+    await assert.rejects(
+      () =>
+        confirmStatelessPaymentReturn(
+          { return_ref: 'rt_order_only_test' },
+          authReqFetch
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof StoreApiError)
+        assert.equal(err.status, 401)
+        assert.equal(err.code, 'AUTH_REQUIRED')
+        assert.match(describeStoreError(err, { phase: 'capture' }), /sign in/i)
+        return true
+      }
+    )
+
+    const mismatchFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: 'INVALID_PAYMENT_REFERENCE',
+          message: 'Provider reference does not match',
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } }
+      )
+    await assert.rejects(
+      () =>
+        confirmStatelessPaymentReturn(
+          { return_ref: 'rt_bad_paypal_tok', provider_token: 'WRONG' },
+          mismatchFetch
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof StoreApiError)
+        assert.equal(err.status, 422)
+        assert.equal(err.code, 'INVALID_PAYMENT_REFERENCE')
+        assert.match(describeStoreError(err, { phase: 'capture' }), /does not match/i)
+        return true
+      }
+    )
+  })
+
+  it('captureCardPaymentIntent posts {} to /store/payment-cards/:token/payment-intents/:intentId/capture without Bearer auth', async () => {
+    let capturedUrl = ''
+    let capturedBody = ''
+    let capturedHeaders: Record<string, string> = {}
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input)
+      capturedBody = String(init?.body ?? '')
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>
+      return new Response(
+        JSON.stringify({
+          status: 'settled',
+          receipt: {
+            amount_cents: 50000,
+            currency_code: 'usd',
+            payment_method: 'paypal_ppcp',
+            masked_customer_email: 'b***@example.com',
+            paid_at: '2026-12-10T12:15:00.000Z',
+            items: [
+              { order_no: 'CO_2026_0601', title: 'Gold Band', amount_cents: 50000 },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const res = await captureCardPaymentIntent('tok_cap_1', 'pi_cap_1', mockFetch)
+    assert.equal(res.status, 'settled')
+    assert.equal(res.receipt.amount_cents, 50000)
+    assert.ok(
+      capturedUrl.endsWith('/store/payment-cards/tok_cap_1/payment-intents/pi_cap_1/capture')
+    )
+    assert.equal(capturedBody, '{}')
+    assert.equal('Authorization' in capturedHeaders, false)
+  })
+})
+
 describe('next.config.ts security headers', () => {
-  it('enforces Referrer-Policy: no-referrer and Cache-Control: no-store on card, custom-payment, and account routes', async () => {
+  it('enforces Referrer-Policy: no-referrer and Cache-Control: no-store on /pay and /account routes with zero legacy paths', async () => {
     assert.equal(typeof nextConfig.headers, 'function')
     const rules = await nextConfig.headers!()
     const sources = rules.map((r) => r.source)
-    assert.ok(sources.includes('/custom-payment-cards/:path*'))
-    assert.ok(sources.includes('/custom-payment/:path*'))
+    assert.ok(sources.includes('/pay'))
+    assert.ok(sources.includes('/pay/:path*'))
     assert.ok(sources.includes('/account/:path*'))
     assert.equal(sources.includes('/payment/:path*'), false)
+    assert.equal(
+      sources.some((s) => s.includes('custom-payment')),
+      false
+    )
     for (const rule of rules) {
       const byKey = new Map(rule.headers.map((h) => [h.key, h.value]))
       assert.equal(byKey.get('Referrer-Policy'), 'no-referrer')
       assert.match(byKey.get('Cache-Control') ?? '', /no-store/)
+      assert.equal(byKey.get('X-Content-Type-Options'), 'nosniff')
     }
   })
 })

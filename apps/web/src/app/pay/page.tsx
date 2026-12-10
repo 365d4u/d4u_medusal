@@ -7,14 +7,21 @@ import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 
 export const metadata: Metadata = {
-  title: 'Payment Card Lookup | 365D4U Bespoke Studio',
+  title: 'Secure Payment · 365D4U | Custom365D',
   description:
-    'Enter your private 365D4U concierge payment card link or token to review and settle your bespoke jewelry order.',
+    'Enter your 365D4U fine jewelry payment link or access token to review your pieces and complete payment securely.',
+  openGraph: {
+    title: 'Secure Payment · 365D4U | Custom365D',
+    description:
+      'Complete your 365D4U fine jewelry order payment securely.',
+    type: 'website',
+    siteName: '365D4U | Custom365D',
+  },
   referrer: 'no-referrer',
   robots: { index: false, follow: false },
 }
 
-export default function PaymentCardLookupPage() {
+export default function PayEntryPage() {
   return (
     <PageContainer width="narrow" className="space-y-8">
       <Card padding="lg" className="space-y-6">
@@ -24,7 +31,9 @@ export default function PaymentCardLookupPage() {
             Open Your Payment Card
           </h1>
           <p className="text-sm sm:text-base text-[#595959] leading-relaxed">
-            Paste the private payment card link or access token shared by your 365D4U jewelry advisor to review your selected custom pieces and complete payment securely.
+            Paste the private payment link (for example{' '}
+            <span className="font-mono text-xs text-[#111111]">/pay/&lt;token&gt;</span>)
+            or access token shared by your 365D4U jewelry advisor to review your selected pieces and complete payment securely.
           </p>
         </div>
 
@@ -38,7 +47,7 @@ export default function PaymentCardLookupPage() {
               Accepted Link Formats
             </p>
             <p className="leading-relaxed">
-              Paste either the complete URL sent by your concierge or the private access token directly.
+              Paste either the complete <span className="font-mono text-[#111111]">/pay/&lt;token&gt;</span> URL sent by your concierge or the private access token directly.
             </p>
           </div>
           <div className="space-y-1">
@@ -46,7 +55,7 @@ export default function PaymentCardLookupPage() {
               Tracking an Existing Order?
             </p>
             <p className="leading-relaxed">
-              Sign in to view all milestones, studio design previews, shipping details, and remaining balances.
+              Sign in with the order owner&apos;s email to view 4-stage progress, 3D previews, shipping details, and remaining balances.
             </p>
           </div>
         </div>

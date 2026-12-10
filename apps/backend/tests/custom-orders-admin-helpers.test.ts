@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {
   CustomOrderApiError,
   buildCustomerLookupQuery,
+  buildPaymentCardSharePath,
   clearPendingFinanceOp,
+  customOrdersApi,
   formatCentsToMajor,
   formatCurrencyCode,
   formatMoney,
@@ -680,4 +682,98 @@ test('Closure Pack A+B sync: FINAL_PAYMENT_REQUIRED_BEFORE_SHIP, ORDER_SHIPPED, 
     shouldApplyOrderDetailSnapshot({ id: 'co_1', version: 4 }, { id: 'co_2', version: 1 }),
     true
   )
+})
+
+test('Phase 4A: top-level /admin/payment-cards endpoints, /pay/<token> share target, and CRM error codes', async () => {
+  // Share path builder strictly uses /pay/<token>
+  assert.equal(buildPaymentCardSharePath('tok_abc 123'), '/pay/tok_abc%20123')
+  assert.equal(buildPaymentCardSharePath('tok_clean_999'), '/pay/tok_clean_999')
+  assert.equal(buildPaymentCardSharePath('   '), '')
+
+  // getCardShareTarget prioritizes payment_url -> share_path -> /pay/<access_token> (with optional origin)
+  assert.deepEqual(
+    getCardShareTarget({
+      effective_status: 'open',
+      access_token: 'tok_open_123',
+    }),
+    { url: '/pay/tok_open_123', isFullUrl: false }
+  )
+  assert.deepEqual(
+    getCardShareTarget(
+      {
+        effective_status: 'open',
+        access_token: 'tok_open_123',
+      },
+      Date.now(),
+      'https://studio.365d4u.com/'
+    ),
+    { url: 'https://studio.365d4u.com/pay/tok_open_123', isFullUrl: true }
+  )
+  assert.equal(
+    getCardShareTarget({
+      effective_status: 'paid',
+      access_token: 'tok_paid_123',
+      share_path: '/pay/tok_paid_123',
+    }),
+    null
+  )
+
+  // Phase 4A CRM & payment reference error mappings
+  assert.match(mapApiErrorMessage('CRM_CONTACT_CUSTOMER_MISMATCH'), /CRM 联系人已绑定其他客户/)
+  assert.match(mapApiErrorMessage('CRM_SCOPE_FORBIDDEN'), /CRM 集成凭证权限不足/)
+  assert.match(mapApiErrorMessage('CRM_UNAUTHORIZED'), /CRM 集成凭证无效/)
+  assert.match(mapApiErrorMessage('INVALID_PAYMENT_REFERENCE'), /外部交易号无效|已绑定的支付网关会话/)
+
+  // Verify top-level /admin/payment-cards endpoints via mocked global fetch
+  const requests: Array<{ url: string; method?: string; body?: string }> = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({
+      url: String(input),
+      method: init?.method,
+      body: typeof init?.body === 'string' ? init.body : undefined,
+    })
+    return new Response(JSON.stringify({ payment_cards: [], count: 0, limit: 20, offset: 0 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    await customOrdersApi.listPaymentCards({ customer_email: 'vip@example.com', status: 'open' })
+    await customOrdersApi.createPaymentCard({
+      customer_email: 'vip@example.com',
+      items: [
+        {
+          target_type: 'custom_draft',
+          custom_order_id: 'co_1',
+          suggested_amount_cents: 50000,
+          item_kind: 'new_draft_deposit',
+          allow_customer_deselect: true,
+          allow_amount_edit: false,
+        },
+      ],
+    })
+    await customOrdersApi.cancelPaymentCard('cc_123')
+    await customOrdersApi.settlePaymentCard('cc_123', {
+      payment_provider: 'manual_recorded',
+      payment_method: 'cash',
+      idempotency_key: 'idem_card_cash_1',
+      note: 'In-store cash settlement',
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  assert.equal(requests[0].url, '/admin/payment-cards?customer_email=vip%40example.com&status=open')
+  assert.equal(requests[0].method, 'GET')
+  assert.equal(requests[1].url, '/admin/payment-cards')
+  assert.equal(requests[1].method, 'POST')
+  assert.equal(requests[2].url, '/admin/payment-cards/cc_123/cancel')
+  assert.equal(requests[2].method, 'POST')
+  assert.equal(requests[3].url, '/admin/payment-cards/cc_123/payments')
+  assert.equal(requests[3].method, 'POST')
+  for (const req of requests) {
+    assert.equal(req.url.startsWith('/admin/payment-cards'), true)
+  }
 })

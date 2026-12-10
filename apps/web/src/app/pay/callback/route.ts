@@ -19,8 +19,9 @@ function redirectToReturnPage(request: NextRequest): Response {
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
-  // Explicitly discard any cross-site POST form body; payment confirmation
-  // happens strictly server-side via POST /store/custom-orders/payment-intents/:id/capture.
+  // Explicitly discard any cross-site POST form body (e.g., Oceanpayment Hosted Page);
+  // settlement verification happens strictly server-side via /store/payment-cards/returns/confirm
+  // or authenticated single-order capture.
   return redirectToReturnPage(request)
 }
 
