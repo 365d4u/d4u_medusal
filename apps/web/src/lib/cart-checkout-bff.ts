@@ -103,6 +103,7 @@ export type PublicCheckoutAttemptView = Omit<
 export interface CartCookiePayload {
   cart_id: string
   sales_channel_id?: string
+  attempt_epoch?: number
   updated_at: string
   iat: number
   exp: number
@@ -285,19 +286,27 @@ function safeStorefrontAmount(value: unknown, fallback = '0.00'): string {
 }
 
 export function storefrontCartRevisionPayload(cart: {
-  id: string
-  region_id: string
-  sales_channel_id: string
+  id: string | null | undefined
+  region_id: string | null | undefined
+  sales_channel_id: string | null | undefined
   customer_id?: string | null
   customer?: { id?: string } | null
   email?: string | null
-  currency_code: string
+  currency_code: string | null | undefined
   total: unknown
   shipping_address?: Record<string, unknown> | null
   billing_address?: Record<string, unknown> | null
-  items: { id: string; variant_id: string; quantity: unknown; unit_price: unknown }[]
+  items: {
+    id: string | null | undefined
+    variant_id: string | null | undefined
+    quantity: unknown
+    unit_price: unknown
+  }[]
   promotions?: { code: string | null }[]
-  shipping_methods: { shipping_option_id: string; amount: unknown }[]
+  shipping_methods: {
+    shipping_option_id: string | null | undefined
+    amount: unknown
+  }[]
 }): string {
   const address = (row?: Record<string, unknown> | null) =>
     [
@@ -313,15 +322,15 @@ export function storefrontCartRevisionPayload(cart: {
       'phone',
     ].map((k) => row?.[k] ?? '')
 
-  const sorted = (rows: string[][]) =>
-    rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  const sorted = (rows: Array<Array<string | null | undefined>>) =>
+    rows.sort((a, b) => (a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0))
 
   return JSON.stringify([
     cart.id,
     cart.region_id,
     cart.sales_channel_id,
     cart.customer_id ?? cart.customer?.id ?? null,
-    cart.email ?? null,
+    cart.email,
     cart.currency_code,
     storefrontAmount(cart.total),
     address(cart.shipping_address),
@@ -716,6 +725,67 @@ function isValidSignedCookieLifetime(
   return true
 }
 
+export function deriveCheckoutAttemptCredentials(
+  secret: string,
+  cartId: string,
+  epoch: number,
+  cartRevision: string,
+  providerId: StorefrontProviderId
+): { capability_token: string; idempotency_key: string } {
+  const safeEpoch =
+    Number.isInteger(epoch) && epoch >= 0 ? epoch : 0
+  const capabilityToken = createHmac('sha256', secret)
+    .update(`d4u-chk-cap-v1|${cartId}|${safeEpoch}`)
+    .digest('base64url')
+  const idempotencyKey = `chk_${createHmac('sha256', secret)
+    .update(`d4u-chk-idem-v1|${cartId}|${safeEpoch}|${cartRevision}|${providerId}`)
+    .digest('hex')
+    .slice(0, 48)}`
+  return {
+    capability_token: capabilityToken,
+    idempotency_key: idempotencyKey,
+  }
+}
+
+export function getCartAttemptEpoch(
+  payload: Pick<CartCookiePayload, 'attempt_epoch'> | null | undefined
+): number {
+  if (
+    payload &&
+    typeof payload.attempt_epoch === 'number' &&
+    Number.isInteger(payload.attempt_epoch) &&
+    payload.attempt_epoch >= 0
+  ) {
+    return payload.attempt_epoch
+  }
+  return 0
+}
+
+function buildUpdatedCartCookieHeader(
+  cartPayload: CartCookiePayload,
+  nextEpoch: number,
+  options: { nowMs: number; secure: boolean; secret: string }
+): string {
+  const safeEpoch = Number.isInteger(nextEpoch) && nextEpoch >= 0 ? nextEpoch : 0
+  return buildSetSignedCookieHeader(
+    CART_COOKIE_NAME,
+    {
+      cart_id: cartPayload.cart_id,
+      ...(cartPayload.sales_channel_id
+        ? { sales_channel_id: cartPayload.sales_channel_id }
+        : {}),
+      attempt_epoch: safeEpoch,
+      updated_at: new Date(options.nowMs).toISOString(),
+      ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, options.nowMs),
+    } satisfies CartCookiePayload,
+    {
+      maxAge: CART_COOKIE_MAX_AGE_SECONDS,
+      secure: options.secure,
+      secret: options.secret,
+    }
+  )
+}
+
 export function readSignedCartCookie(
   request: Request,
   secret: string,
@@ -736,6 +806,10 @@ export function readSignedCartCookie(
     (verified.sales_channel_id !== undefined &&
       (typeof verified.sales_channel_id !== 'string' ||
         !SAFE_SALES_CHANNEL_PATTERN.test(verified.sales_channel_id))) ||
+    (verified.attempt_epoch !== undefined &&
+      (typeof verified.attempt_epoch !== 'number' ||
+        !Number.isInteger(verified.attempt_epoch) ||
+        verified.attempt_epoch < 0)) ||
     !isValidSignedCookieLifetime(verified, CART_COOKIE_MAX_AGE_SECONDS, nowMs)
   ) {
     return { present: true, payload: null }
@@ -1473,14 +1547,13 @@ export function projectStorefrontCart(
       : fallbackCountries
 
   // Compute cart_revision strictly from the RAW unmodified upstream cart BEFORE display
-  // projection (preserving exact nonblank promo code case/multiplicity, raw quantities,
-  // and strict amounts matching `packages/contracts/src/storefront.ts#storefrontCartRevisionPayload`).
+  // projection (preserving exact nullable identifiers, nonblank promo code case/multiplicity,
+  // raw quantities, and strict amounts matching `packages/contracts/src/storefront.ts#storefrontCartRevisionPayload`).
   const rawRevisionItems = rawItems.map((entry) => {
     const item = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
     return {
-      id: typeof item.id === 'string' ? item.id : String(item.id ?? ''),
-      variant_id:
-        typeof item.variant_id === 'string' ? item.variant_id : String(item.variant_id ?? ''),
+      id: item.id as string | null | undefined,
+      variant_id: item.variant_id as string | null | undefined,
       quantity: item.quantity,
       unit_price: item.unit_price,
     }
@@ -1494,25 +1567,27 @@ export function projectStorefrontCart(
   const rawRevisionShippingMethods = rawShippingMethods.map((entry) => {
     const m = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
     return {
-      shipping_option_id:
-        typeof m.shipping_option_id === 'string'
-          ? m.shipping_option_id
-          : String(m.shipping_option_id ?? ''),
+      shipping_option_id: m.shipping_option_id as string | null | undefined,
       amount: m.amount,
     }
   })
 
   const cartRevision = computeCartRevision({
-    id: String(rawCart.id ?? ''),
-    region_id: String(rawCart.region_id ?? ''),
-    sales_channel_id: String(rawCart.sales_channel_id ?? ''),
+    id: rawCart.id as string | null | undefined,
+    region_id: rawCart.region_id as string | null | undefined,
+    sales_channel_id: rawCart.sales_channel_id as string | null | undefined,
     customer_id:
       typeof rawCart.customer_id === 'string' || rawCart.customer_id === null
         ? rawCart.customer_id
         : undefined,
-    customer: customerRec ? { id: typeof customerRec.id === 'string' ? customerRec.id : undefined } : null,
-    email: typeof rawCart.email === 'string' ? rawCart.email : null,
-    currency_code: String(rawCart.currency_code ?? 'usd'),
+    customer: customerRec
+      ? { id: typeof customerRec.id === 'string' ? customerRec.id : undefined }
+      : null,
+    email:
+      typeof rawCart.email === 'string' || rawCart.email === null
+        ? rawCart.email
+        : undefined,
+    currency_code: rawCart.currency_code as string | null | undefined,
     total: rawCart.total,
     shipping_address:
       rawCart.shipping_address && typeof rawCart.shipping_address === 'object'
@@ -1715,6 +1790,32 @@ function cookieSecretUnavailableResponse(): Response {
   )
 }
 
+function isConfirmedSessionRevocation(
+  request: Request,
+  status: number,
+  body: Record<string, unknown>
+): boolean {
+  if (status !== 401) return false
+  const authCookies = readAuthCookies(request)
+  if (!authCookies.accessToken && !authCookies.refreshToken) return false
+  return body.code === 'SESSION_REVOKED' || isSessionAuth401(status, body)
+}
+
+function buildSessionRevokedResponse(secure: boolean): Response {
+  const message = 'Your session has ended. Please sign in again.'
+  return jsonBffResponse(
+    {
+      code: 'SESSION_REVOKED',
+      message,
+      error: message,
+    },
+    {
+      status: 401,
+      setCookies: buildClearSessionAndCommerceCookieHeaders({ secure }),
+    }
+  )
+}
+
 function normalizeErrorPayload(
   body: Record<string, unknown>,
   status: number,
@@ -1745,14 +1846,15 @@ export async function handleCartGet(
   request: Request,
   options: BffRuntimeOptions = {}
 ): Promise<Response> {
+  const secret = resolveCookieSigningSecret(request, options.env)
+  if (!secret) return cookieSecretUnavailableResponse()
+
   const cookies = parseCookieHeader(request.headers.get('cookie'))
   // <1ms fast-path: ZERO Medusa calls and ZERO auth refresh when cart cookie is absent!
   if (!cookies[CART_COOKIE_NAME]) {
     return jsonBffResponse({ cart: null }, { status: 200 })
   }
 
-  const secret = resolveCookieSigningSecret(request, options.env)
-  if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
   const nowMs = (options.nowMs ?? Date.now)()
 
@@ -1769,6 +1871,9 @@ export async function handleCartGet(
 
   const fetched = await fetchRawCart(request, parsedCartCookie.payload.cart_id, options)
   if (!fetched.ok) {
+    if (isConfirmedSessionRevocation(request, fetched.status, fetched.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     if (fetched.status === 404 || fetched.staleAccountBound) {
       return jsonBffResponse(
         { cart: null },
@@ -1805,6 +1910,9 @@ export async function handleCartDelete(
     env: options.env,
   })
   if (csrfError) return csrfError
+
+  const secret = resolveCookieSigningSecret(request, options.env)
+  if (!secret) return cookieSecretUnavailableResponse()
 
   const secure = isSecureCookieRequest(request, options.env)
   return jsonBffResponse(
@@ -1906,6 +2014,9 @@ export async function handleCartAddItem(
     const probe = await fetchRawCart(request, cartId, options)
     authSetCookies = [...authSetCookies, ...probe.authSetCookies]
     if (!probe.ok) {
+      if (isConfirmedSessionRevocation(request, probe.status, probe.body)) {
+        return buildSessionRevokedResponse(secure)
+      }
       if (probe.status === 404) {
         cartId = null
         cartSalesChannelId = null
@@ -2010,6 +2121,9 @@ export async function handleCartAddItem(
     })
     authSetCookies = [...authSetCookies, ...created.authSetCookies]
     if (!created.ok) {
+      if (isConfirmedSessionRevocation(request, created.status, created.body)) {
+        return buildSessionRevokedResponse(secure)
+      }
       return jsonBffResponse(
         normalizeErrorPayload(created.body, created.status, 'Unable to create shopping bag.'),
         { status: created.status, setCookies: authSetCookies }
@@ -2034,12 +2148,17 @@ export async function handleCartAddItem(
     createdNewCart = true
   }
 
+  const preservedAttemptEpoch = createdNewCart
+    ? 0
+    : getCartAttemptEpoch(existingCookie.payload)
+
   const buildCartCookie = (channelId: string | null) =>
     buildSetSignedCookieHeader(
       CART_COOKIE_NAME,
       {
         cart_id: cartId!,
         ...(channelId ? { sales_channel_id: channelId } : {}),
+        attempt_epoch: preservedAttemptEpoch,
         updated_at: new Date(nowMs).toISOString(),
         ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
       } satisfies CartCookiePayload,
@@ -2058,6 +2177,9 @@ export async function handleCartAddItem(
   })
   authSetCookies = [...authSetCookies, ...addRes.authSetCookies]
   if (!addRes.ok) {
+    if (isConfirmedSessionRevocation(request, addRes.status, addRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       !createdNewCart &&
       (isCartOwnershipConflict(addRes.status, addRes.body) ||
@@ -2082,8 +2204,9 @@ export async function handleCartAddItem(
   })
   authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
   if (!refreshRes.ok) {
-    const isRevoked =
-      refreshRes.status === 401 && isSessionAuth401(refreshRes.status, refreshRes.body)
+    if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       {
         ...normalizeErrorPayload(
@@ -2095,9 +2218,7 @@ export async function handleCartAddItem(
       },
       {
         status: refreshRes.status,
-        setCookies: isRevoked
-          ? authSetCookies
-          : [...authSetCookies, committedCartCookie],
+        setCookies: [...authSetCookies, committedCartCookie],
       }
     )
   }
@@ -2105,8 +2226,9 @@ export async function handleCartAddItem(
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
-    const isRevoked =
-      finalCart.status === 401 && isSessionAuth401(finalCart.status, finalCart.body)
+    if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       {
         ...normalizeErrorPayload(
@@ -2118,9 +2240,7 @@ export async function handleCartAddItem(
       },
       {
         status: finalCart.status,
-        setCookies: isRevoked
-          ? authSetCookies
-          : [...authSetCookies, committedCartCookie],
+        setCookies: [...authSetCookies, committedCartCookie],
       }
     )
   }
@@ -2193,6 +2313,9 @@ export async function handleCartUpdateItem(
 
   const currentCart = await fetchRawCart(request, cartId, options)
   if (!currentCart.ok) {
+    if (isConfirmedSessionRevocation(request, currentCart.status, currentCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       normalizeErrorPayload(currentCart.body, currentCart.status, 'Shopping bag not found.'),
       {
@@ -2241,6 +2364,9 @@ export async function handleCartUpdateItem(
         })
   authSetCookies = [...authSetCookies, ...mutRes.authSetCookies]
   if (!mutRes.ok) {
+    if (isConfirmedSessionRevocation(request, mutRes.status, mutRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(mutRes.status, mutRes.body) ||
       isStaleAccountCartError(request, mutRes.status, mutRes.body)
@@ -2261,6 +2387,9 @@ export async function handleCartUpdateItem(
   })
   authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
   if (!refreshRes.ok) {
+    if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(refreshRes.status, refreshRes.body) ||
       isStaleAccountCartError(request, refreshRes.status, refreshRes.body)
@@ -2282,6 +2411,9 @@ export async function handleCartUpdateItem(
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
+    if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       {
         ...normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
@@ -2338,6 +2470,9 @@ export async function handleCartDeleteItem(
 
   const currentCart = await fetchRawCart(request, cartId, options)
   if (!currentCart.ok) {
+    if (isConfirmedSessionRevocation(request, currentCart.status, currentCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       normalizeErrorPayload(currentCart.body, currentCart.status, 'Shopping bag not found.'),
       {
@@ -2377,6 +2512,9 @@ export async function handleCartDeleteItem(
   })
   authSetCookies = [...authSetCookies, ...delRes.authSetCookies]
   if (!delRes.ok) {
+    if (isConfirmedSessionRevocation(request, delRes.status, delRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(delRes.status, delRes.body) ||
       isStaleAccountCartError(request, delRes.status, delRes.body)
@@ -2397,6 +2535,9 @@ export async function handleCartDeleteItem(
   })
   authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
   if (!refreshRes.ok) {
+    if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(refreshRes.status, refreshRes.body) ||
       isStaleAccountCartError(request, refreshRes.status, refreshRes.body)
@@ -2418,6 +2559,9 @@ export async function handleCartDeleteItem(
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
+    if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       {
         ...normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
@@ -2492,6 +2636,9 @@ async function handleCartPromotionMutation(
   })
   let authSetCookies = [...promoRes.authSetCookies]
   if (!promoRes.ok) {
+    if (isConfirmedSessionRevocation(request, promoRes.status, promoRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(promoRes.status, promoRes.body) ||
       isStaleAccountCartError(request, promoRes.status, promoRes.body)
@@ -2512,6 +2659,9 @@ async function handleCartPromotionMutation(
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
+    if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
       {
@@ -2609,6 +2759,9 @@ export async function handleCartBind(
   })
   let authSetCookies = [...bindRes.authSetCookies]
   if (!bindRes.ok) {
+    if (isConfirmedSessionRevocation(request, bindRes.status, bindRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       bindRes.status === 404 || isCartOwnershipConflict(bindRes.status, bindRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
@@ -2626,6 +2779,9 @@ export async function handleCartBind(
   const finalCart = await fetchRawCart(request, cartId, options)
   authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
   if (!finalCart.ok) {
+    if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     return jsonBffResponse(
       normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
       {
@@ -2854,6 +3010,9 @@ export async function handleCheckoutAddress(
   })
   let authSetCookies = [...updateRes.authSetCookies]
   if (!updateRes.ok) {
+    if (isConfirmedSessionRevocation(request, updateRes.status, updateRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(updateRes.status, updateRes.body) ||
       isStaleAccountCartError(request, updateRes.status, updateRes.body)
@@ -2876,6 +3035,9 @@ export async function handleCheckoutAddress(
     path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
     authMode: 'optional',
   })
+  if (!shippingRes.ok && isConfirmedSessionRevocation(request, shippingRes.status, shippingRes.body)) {
+    return buildSessionRevokedResponse(secure)
+  }
   authSetCookies = [...authSetCookies, ...shippingRes.authSetCookies]
 
   let cartForProjection = returnedCart
@@ -2883,6 +3045,9 @@ export async function handleCheckoutAddress(
     const finalCart = await fetchRawCart(request, cartId, options)
     authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
     if (!finalCart.ok) {
+      if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+        return buildSessionRevokedResponse(secure)
+      }
       return jsonBffResponse(
         normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
         { status: finalCart.status, setCookies: authSetCookies }
@@ -2943,6 +3108,9 @@ export async function handleCheckoutShippingGet(
     authMode: 'optional',
   })
   if (!res.ok) {
+    if (isConfirmedSessionRevocation(request, res.status, res.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(res.status, res.body) ||
       isStaleAccountCartError(request, res.status, res.body)
@@ -3011,6 +3179,9 @@ export async function handleCheckoutShippingPost(
   })
   let authSetCookies = [...optionsRes.authSetCookies]
   if (!optionsRes.ok) {
+    if (isConfirmedSessionRevocation(request, optionsRes.status, optionsRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(optionsRes.status, optionsRes.body) ||
       isStaleAccountCartError(request, optionsRes.status, optionsRes.body)
@@ -3049,6 +3220,9 @@ export async function handleCheckoutShippingPost(
   })
   authSetCookies = [...authSetCookies, ...addShipRes.authSetCookies]
   if (!addShipRes.ok) {
+    if (isConfirmedSessionRevocation(request, addShipRes.status, addShipRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(addShipRes.status, addShipRes.body) ||
       isStaleAccountCartError(request, addShipRes.status, addShipRes.body)
@@ -3072,6 +3246,9 @@ export async function handleCheckoutShippingPost(
     const finalCart = await fetchRawCart(request, cartId, options)
     authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
     if (!finalCart.ok) {
+      if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
+        return buildSessionRevokedResponse(secure)
+      }
       return jsonBffResponse(
         normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
         { status: finalCart.status, setCookies: authSetCookies }
@@ -3095,6 +3272,9 @@ export async function handleCheckoutPaymentMethodsGet(
   request: Request,
   options: BffRuntimeOptions = {}
 ): Promise<Response> {
+  const secret = resolveCookieSigningSecret(request, options.env)
+  if (!secret) return cookieSecretUnavailableResponse()
+
   const contextResult = await resolveCanonicalCatalogContext(request, options)
   if (!contextResult.ok) return contextResult.response
 
@@ -3260,10 +3440,11 @@ async function parseCheckoutPaymentInput(
 
 /**
  * Step 1 of the two-step acknowledged checkout flow (`POST /account/api/checkout/prepare`):
- * Mints and persists the signed `HttpOnly` `d4u_web_chk_v1` recovery binding
- * (`idempotency_key` + 32-byte `capability_token` + `iat`/`exp`) BEFORE any upstream
- * payment side effect so a lost first browser response can always be recovered.
- * Preserves an existing active non-retryable binding for the same `(cart_id, cart_revision, provider_id)`.
+ * Derives deterministic epoch-scoped `(idempotency_key, capability_token)` from the server-only
+ * `STOREFRONT_COOKIE_SECRET` + `(cart_id, attempt_epoch, cart_revision, provider_id)` so two
+ * simultaneous first `prepare` calls across tabs converge to the exact same credentials.
+ * Never overwrites an active unsettled `attempt_ref` binding until backend authoritatively confirms
+ * `safe_to_retry === true` (or `404 ATTEMPT_NOT_FOUND`), rotating `attempt_epoch` on rotation.
  */
 export async function handleCheckoutPreparePost(
   request: Request,
@@ -3295,26 +3476,96 @@ export async function handleCheckoutPreparePost(
       }
     )
   }
-  const cartId = parsedCartCookie.payload.cart_id
+  const cartPayload = parsedCartCookie.payload
+  const cartId = cartPayload.cart_id
+  const currentEpoch = getCartAttemptEpoch(cartPayload)
   const nowIso = new Date(nowMs).toISOString()
 
   const existingChk = readSignedCheckoutCookie(request, secret, nowMs).payload
+  const hasSameCartBinding = Boolean(existingChk && existingChk.cart_id === cartId)
   const hasMatchingActiveBinding =
-    existingChk &&
-    existingChk.cart_id === cartId &&
-    existingChk.cart_revision === input.cartRevision &&
-    existingChk.provider_id === input.providerId
+    hasSameCartBinding &&
+    existingChk!.cart_revision === input.cartRevision &&
+    existingChk!.provider_id === input.providerId
 
   if (hasMatchingActiveBinding) {
     return jsonBffResponse({ prepared: true, reused: true }, { status: 200 })
   }
 
+  let targetEpoch = currentEpoch
+  let rotatedCartCookieHeader: string | null = null
+  let preservedCapabilityToken: string | null = null
+
+  if (hasSameCartBinding && existingChk) {
+    if (existingChk.attempt_ref) {
+      // Query read-only attempt status before allowing replacement of an existing attempt_ref.
+      const statusRes = await callMedusaStore(request, {
+        ...options,
+        method: 'GET',
+        path: `/store/checkout/attempts/${encodeURIComponent(existingChk.attempt_ref)}`,
+        extraHeaders: {
+          'X-D4U-Checkout-Capability': existingChk.capability_token,
+        },
+        authMode: 'none',
+      })
+
+      let safeToRotate = false
+      if (
+        statusRes.status === 404 &&
+        (!statusRes.body.code || statusRes.body.code === 'ATTEMPT_NOT_FOUND')
+      ) {
+        safeToRotate = true
+      } else if (statusRes.ok) {
+        try {
+          const existingView = parseStorefrontCheckoutAttemptView(statusRes.body)
+          if (existingView.safe_to_retry === true) {
+            safeToRotate = true
+          }
+        } catch {
+          safeToRotate = false
+        }
+      }
+
+      if (!safeToRotate) {
+        const msg =
+          'An active payment attempt is still in progress for this bag. Please verify or complete it before switching payment methods or updating your bag.'
+        return jsonBffResponse(
+          {
+            code: 'CHECKOUT_ALREADY_IN_PROGRESS',
+            message: msg,
+            error: msg,
+          },
+          { status: 409 }
+        )
+      }
+
+      targetEpoch = currentEpoch + 1
+      rotatedCartCookieHeader = buildUpdatedCartCookieHeader(
+        cartPayload,
+        targetEpoch,
+        { nowMs, secure, secret }
+      )
+    } else {
+      // No attempt_ref recorded yet: keep the SAME epoch & capability_token so any
+      // in-flight / lost-response payment from another tab can still be recovered cleanly.
+      preservedCapabilityToken = existingChk.capability_token
+    }
+  }
+
+  const derived = deriveCheckoutAttemptCredentials(
+    secret,
+    cartId,
+    targetEpoch,
+    input.cartRevision,
+    input.providerId
+  )
+
   const preparedPayload: CheckoutCookiePayload = {
     cart_id: cartId,
     cart_revision: input.cartRevision,
     provider_id: input.providerId,
-    idempotency_key: `chk_idem_${randomBytes(18).toString('base64url')}`,
-    capability_token: randomBytes(32).toString('base64url'),
+    idempotency_key: derived.idempotency_key,
+    capability_token: preservedCapabilityToken ?? derived.capability_token,
     updated_at: nowIso,
     ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs),
   }
@@ -3325,9 +3576,13 @@ export async function handleCheckoutPreparePost(
     { maxAge: CHECKOUT_COOKIE_MAX_AGE_SECONDS, secure, secret }
   )
 
+  const setCookies = rotatedCartCookieHeader
+    ? [rotatedCartCookieHeader, preparedCookieHeader]
+    : [preparedCookieHeader]
+
   return jsonBffResponse(
     { prepared: true },
-    { status: 200, setCookies: [preparedCookieHeader] }
+    { status: 200, setCookies }
   )
 }
 
@@ -3361,43 +3616,36 @@ export async function handleCheckoutPaymentPost(
       }
     )
   }
-  const cartId = parsedCartCookie.payload.cart_id
+  const cartPayload = parsedCartCookie.payload
+  const cartId = cartPayload.cart_id
+  const currentEpoch = getCartAttemptEpoch(cartPayload)
   const typedProvider = input.providerId
   const cartRevision = input.cartRevision
   const nowIso = new Date(nowMs).toISOString()
 
+  // Strictly require an acknowledged, matching `d4u_web_chk_v1` binding from `POST /checkout/prepare`
+  // BEFORE making any upstream attempt creation call!
   const existingChk = readSignedCheckoutCookie(request, secret, nowMs).payload
-  const canReuseExisting =
+  const hasPreparedBinding = Boolean(
     existingChk &&
-    existingChk.cart_id === cartId &&
-    existingChk.cart_revision === cartRevision &&
-    existingChk.provider_id === typedProvider
-
-  const idempotencyKey = canReuseExisting
-    ? existingChk.idempotency_key
-    : `chk_idem_${randomBytes(18).toString('base64url')}`
-  const capabilityToken = canReuseExisting
-    ? existingChk.capability_token
-    : randomBytes(32).toString('base64url')
-
-  const preboundPayload: CheckoutCookiePayload = {
-    cart_id: cartId,
-    cart_revision: cartRevision,
-    provider_id: typedProvider,
-    idempotency_key: idempotencyKey,
-    capability_token: capabilityToken,
-    ...(canReuseExisting && existingChk.attempt_ref
-      ? { attempt_ref: existingChk.attempt_ref }
-      : {}),
-    updated_at: nowIso,
-    ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS, nowMs),
+      existingChk.cart_id === cartId &&
+      existingChk.cart_revision === cartRevision &&
+      existingChk.provider_id === typedProvider
+  )
+  if (!hasPreparedBinding || !existingChk) {
+    const msg = 'Please retry checkout preparation before submitting payment.'
+    return jsonBffResponse(
+      {
+        code: 'CHECKOUT_NOT_PREPARED',
+        message: msg,
+        error: msg,
+      },
+      { status: 409 }
+    )
   }
 
-  const preboundCookieHeader = buildSetSignedCookieHeader(
-    CHECKOUT_COOKIE_NAME,
-    preboundPayload,
-    { maxAge: CHECKOUT_COOKIE_MAX_AGE_SECONDS, secure, secret }
-  )
+  const idempotencyKey = existingChk.idempotency_key
+  const capabilityToken = existingChk.capability_token
 
   const attemptRes = await callMedusaStore(request, {
     ...options,
@@ -3416,22 +3664,15 @@ export async function handleCheckoutPaymentPost(
     authMode: 'optional',
   })
 
-  const hasExistingCartBinding = Boolean(
-    existingChk && existingChk.cart_id === cartId
-  )
-
   if (!attemptRes.ok) {
+    if (isConfirmedSessionRevocation(request, attemptRes.status, attemptRes.body)) {
+      return buildSessionRevokedResponse(secure)
+    }
     const extraClear =
       isCartOwnershipConflict(attemptRes.status, attemptRes.body) ||
       isStaleAccountCartError(request, attemptRes.status, attemptRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
-    // NEVER overwrite an existing bound/prepared cookie for this cart on upstream 5xx or 409 conflict!
-    const shouldPersistPrebound =
-      attemptRes.status >= 500 &&
-      !canReuseExisting &&
-      !hasExistingCartBinding &&
-      extraClear.length === 0
     return jsonBffResponse(
       normalizeErrorPayload(
         attemptRes.body,
@@ -3440,11 +3681,7 @@ export async function handleCheckoutPaymentPost(
       ),
       {
         status: attemptRes.status,
-        setCookies: [
-          ...attemptRes.authSetCookies,
-          ...extraClear,
-          ...(shouldPersistPrebound ? [preboundCookieHeader] : []),
-        ],
+        setCookies: [...attemptRes.authSetCookies, ...extraClear],
       }
     )
   }
@@ -3453,8 +3690,6 @@ export async function handleCheckoutPaymentPost(
   try {
     view = parseStorefrontCheckoutAttemptView(attemptRes.body)
   } catch {
-    // NEVER overwrite an existing bound/prepared cookie for this cart on malformed 2xx!
-    const shouldPersistFallback = !canReuseExisting && !hasExistingCartBinding
     return jsonBffResponse(
       {
         code: 'INVALID_UPSTREAM_RESPONSE',
@@ -3462,10 +3697,7 @@ export async function handleCheckoutPaymentPost(
       },
       {
         status: 502,
-        setCookies: [
-          ...attemptRes.authSetCookies,
-          ...(shouldPersistFallback ? [preboundCookieHeader] : []),
-        ],
+        setCookies: attemptRes.authSetCookies,
       }
     )
   }
@@ -3486,15 +3718,18 @@ export async function handleCheckoutPaymentPost(
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
   } else if (view.safe_to_retry === true) {
-    // Authoritative Wave 1 `safe_to_retry: true` (declined, cancelled, safely expired PayPal/unstarted):
-    // ALWAYS clear `d4u_web_chk_v1` so the next submission mints a fresh idempotency key!
+    // Authoritative Wave 1 `safe_to_retry: true`: clear `d4u_web_chk_v1` AND increment
+    // `attempt_epoch` on `d4u_web_cart_v1` so the next `prepare` starts a clean epoch.
     setCookies.push(
-      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
+      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
+      buildUpdatedCartCookieHeader(cartPayload, currentEpoch + 1, {
+        nowMs,
+        secure,
+        secret,
+      })
     )
   } else {
     // `safe_to_retry === false`: retain & bind attempt_ref + capability_token for reconciliation.
-    // For registered-customer recovery (where backend rotates capability and omits `capability_token`),
-    // persist the submitted `capabilityToken` alongside the returned `view.attempt_ref`!
     const boundCookie: CheckoutCookiePayload = {
       cart_id: view.cart_id,
       cart_revision: view.cart_revision,
@@ -3648,6 +3883,16 @@ export async function handleCheckoutStatusGet(
     setCookies.push(
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
+    const parsedCart = readSignedCartCookie(request, secret, nowMs).payload
+    if (parsedCart && parsedCart.cart_id === view.cart_id) {
+      setCookies.push(
+        buildUpdatedCartCookieHeader(
+          parsedCart,
+          getCartAttemptEpoch(parsedCart) + 1,
+          { nowMs, secure, secret }
+        )
+      )
+    }
   }
 
   return jsonBffResponse(toPublicCheckoutAttemptView(view), {
@@ -3746,6 +3991,16 @@ export async function handleCheckoutCompletePost(
     setCookies.push(
       buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
     )
+    const parsedCart = readSignedCartCookie(request, secret, nowMs).payload
+    if (parsedCart && parsedCart.cart_id === view.cart_id) {
+      setCookies.push(
+        buildUpdatedCartCookieHeader(
+          parsedCart,
+          getCartAttemptEpoch(parsedCart) + 1,
+          { nowMs, secure, secret }
+        )
+      )
+    }
   }
 
   return jsonBffResponse(toPublicCheckoutAttemptView(view), {

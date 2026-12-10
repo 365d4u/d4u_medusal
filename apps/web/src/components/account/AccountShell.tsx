@@ -167,9 +167,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     (reason?: AccountLoginRedirectReason) => {
       if (redirectingRef.current) return
       redirectingRef.current = true
-      if (reason) {
-        clearCartLocal()
-      }
+      clearCartLocal()
       const params = new URLSearchParams()
       if (pathname && pathname.startsWith('/account') && pathname !== '/account/login') {
         params.set('next', pathname)
@@ -190,7 +188,8 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       if (!mountedRef.current) return null
       if (!res.authenticated || !res.customer) {
         setCustomer(null)
-        redirectToLogin()
+        clearCartLocal()
+        redirectToLogin(res.revoked ? 'expired' : undefined)
         return null
       }
       setCustomer(res.customer)
@@ -204,7 +203,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
         setLoading(false)
       }
     }
-  }, [redirectToLogin])
+  }, [clearCartLocal, redirectToLogin])
 
   useEffect(() => {
     void refreshSession()

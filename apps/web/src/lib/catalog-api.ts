@@ -1737,31 +1737,41 @@ export function projectCanonicalProductDetail(
   rawRegion?: unknown
 ): ProductDetailView | null {
   const prod = asRecord(rawDetail)
-  if (!prod) return null
+  const regionRec = asRecord(rawRegion)
+  if (!prod || !regionRec) return null
 
   const id = typeof prod.id === 'string' ? prod.id.trim() : ''
   const handle = typeof prod.handle === 'string' ? prod.handle.trim() : ''
   const title = asCleanText(prod.title, 200)
   if (!id || !handle || !title) return null
 
-  const subtitle = asCleanText(prod.subtitle, 200)
-  const regionRec = asRecord(rawRegion)
-  const salesChannelId =
-    typeof prod.sales_channel_id === 'string' && prod.sales_channel_id.trim()
-      ? prod.sales_channel_id.trim()
-      : null
-  const regionId =
-    (typeof prod.region_id === 'string' && prod.region_id.trim()) ||
-    (typeof regionRec?.id === 'string' && regionRec.id.trim()) ||
-    null
+  if (typeof prod.requires_quote !== 'boolean') return null
 
-  const currencyCode =
-    typeof prod.currency_code === 'string' && /^[a-z]{3}$/i.test(prod.currency_code.trim())
-      ? prod.currency_code.trim().toUpperCase()
-      : typeof regionRec?.currency_code === 'string' &&
-          /^[a-z]{3}$/i.test(regionRec.currency_code.trim())
-        ? regionRec.currency_code.trim().toUpperCase()
-        : 'USD'
+  const salesChannelId =
+    typeof prod.sales_channel_id === 'string' ? prod.sales_channel_id.trim() : ''
+  const regionId =
+    typeof prod.region_id === 'string' ? prod.region_id.trim() : ''
+  const regionObjId =
+    typeof regionRec.id === 'string' ? regionRec.id.trim() : ''
+  if (!salesChannelId || !regionId || !regionObjId) return null
+
+  const rawProdCurrency =
+    typeof prod.currency_code === 'string' ? prod.currency_code.trim() : ''
+  const rawRegionCurrency =
+    typeof regionRec.currency_code === 'string'
+      ? regionRec.currency_code.trim()
+      : ''
+  if (
+    !/^[a-z]{3}$/i.test(rawProdCurrency) ||
+    !/^[a-z]{3}$/i.test(rawRegionCurrency)
+  ) {
+    return null
+  }
+  const currencyCode = rawProdCurrency.toUpperCase()
+
+  if (!Array.isArray(prod.variants)) return null
+
+  const subtitle = asCleanText(prod.subtitle, 200)
 
   const categories: Array<{ id: string; handle: string; name: string }> = []
   if (Array.isArray(prod.categories)) {
@@ -1840,7 +1850,7 @@ export function projectCanonicalProductDetail(
     }
   }
 
-  const isCustomQuote = Boolean(prod.requires_quote)
+  const isCustomQuote = prod.requires_quote
   const isReadyToShip = Boolean(prod.is_ready_to_ship)
   const categoryHandleSet = new Set([
     ...categories.map((c) => c.handle),
@@ -1864,40 +1874,50 @@ export function projectCanonicalProductDetail(
         : null
 
   const canonicalVariants: ProductVariantView[] = []
-  if (!isCustomQuote && Array.isArray(prod.variants)) {
-    for (const item of prod.variants) {
-      const v = asRecord(item)
-      if (!v) continue
-      const vid = typeof v.id === 'string' ? v.id.trim() : ''
-      const price = parsePositiveAmount(v.price)
-      if (!vid || !price) continue
-      const compareRaw = parsePositiveAmount(v.compare_at_price)
-      const compareAtPrice =
-        compareRaw && Number(compareRaw) > Number(price) + 0.005 ? compareRaw : null
-      const optMap: Record<string, string> = {}
-      if (Array.isArray(v.options)) {
-        for (const voItem of v.options) {
-          const vo = asRecord(voItem)
-          const optId = typeof vo?.option_id === 'string' ? vo.option_id.trim() : ''
-          const val = typeof vo?.value === 'string' ? vo.value.trim() : ''
-          if (optId && val) {
-            optMap[optId] = val
-          }
+  for (const item of prod.variants) {
+    const v = asRecord(item)
+    if (!v) return null
+    const vid = typeof v.id === 'string' ? v.id.trim() : ''
+    const vtitle = asCleanText(v.title, 160)
+    const price = parsePositiveAmount(v.price)
+    if (!vid || !vtitle || !price || typeof v.in_stock !== 'boolean') {
+      return null
+    }
+    if (isCustomQuote) continue
+    const compareRaw = parsePositiveAmount(v.compare_at_price)
+    const compareAtPrice =
+      compareRaw && Number(compareRaw) > Number(price) + 0.005 ? compareRaw : null
+    const optMap: Record<string, string> = {}
+    if (Array.isArray(v.options)) {
+      for (const voItem of v.options) {
+        const vo = asRecord(voItem)
+        const optId = typeof vo?.option_id === 'string' ? vo.option_id.trim() : ''
+        const val = typeof vo?.value === 'string' ? vo.value.trim() : ''
+        if (optId && val) {
+          optMap[optId] = val
         }
       }
-      canonicalVariants.push({
-        id: vid,
-        title: asCleanText(v.title, 160) ?? 'Standard',
-        sku: typeof v.sku === 'string' && v.sku.trim() ? v.sku.trim() : null,
-        price,
-        compareAtPrice,
-        currencyCode,
-        inStock: v.in_stock === true,
-        inventoryQuantity: null,
-        image: null,
-        options: optMap,
-      })
     }
+    canonicalVariants.push({
+      id: vid,
+      title: vtitle,
+      sku: typeof v.sku === 'string' && v.sku.trim() ? v.sku.trim() : null,
+      price,
+      compareAtPrice,
+      currencyCode,
+      inStock: v.in_stock,
+      inventoryQuantity: null,
+      image: null,
+      options: optMap,
+    })
+  }
+
+  if (
+    !isCustomQuote &&
+    parsePositiveAmount(prod.from_price) !== null &&
+    canonicalVariants.length === 0
+  ) {
+    return null
   }
 
   canonicalVariants.sort((a, b) => Number(a.price) - Number(b.price))
@@ -2389,7 +2409,7 @@ export function projectHydratedWishlistProduct(
     }
   }
 
-  const requiresQuote = isHighCustom || minPrice === null
+  const requiresQuote = isHighCustom
 
   return projectProductCard({
     id,
@@ -2400,8 +2420,8 @@ export function projectHydratedWishlistProduct(
     images: rec.images,
     gallery_images: legacy?.gallery_images,
     currency_code: currencyCode,
-    from_price: requiresQuote ? null : minPrice!.toFixed(2),
-    compare_at_price: requiresQuote ? null : compareAtForMin,
+    from_price: requiresQuote || minPrice === null ? null : minPrice.toFixed(2),
+    compare_at_price: requiresQuote || minPrice === null ? null : compareAtForMin,
     has_price_range:
       !requiresQuote &&
       minPrice !== null &&
@@ -2410,7 +2430,7 @@ export function projectHydratedWishlistProduct(
     is_ready_to_ship: isReadyToShip,
     is_semi: Boolean(legacy?.is_semi) || categories.includes('semi-custom'),
     requires_quote: requiresQuote,
-    in_stock: true,
+    in_stock: minPrice !== null,
   })
 }
 

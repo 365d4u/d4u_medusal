@@ -22,6 +22,7 @@ import {
   clearCart,
   describeCheckoutError,
   fetchCart,
+  reconcileCommittedCartMutation,
   removeCartItem,
   removeCartPromoCode,
   updateCartItemQuantity,
@@ -74,6 +75,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const hydratedRef = useRef(false)
+  const clearEpochRef = useRef(0)
 
   // Capture allowlisted marketing attribution (`d4u_attribution_v1`) ONLY on public routes
   // (NEVER on `/pay/*`, `/payit/*`, `/account/*`, `/checkout/*`, `/share-collection/*`, `/invoices/*`).
@@ -88,20 +90,28 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [pathname])
 
   const refreshCart = useCallback(async (): Promise<StorefrontCartView | null> => {
+    const capturedEpoch = clearEpochRef.current
     setLoading(true)
     try {
       const res = await fetchCart()
+      if (clearEpochRef.current !== capturedEpoch) {
+        return null
+      }
       setCart(res.cart)
       setError(null)
       hydratedRef.current = true
       return res.cart
     } catch (err) {
+      if (clearEpochRef.current !== capturedEpoch) {
+        return null
+      }
       if (
         err instanceof StoreApiError &&
         (err.code === 'SESSION_REVOKED' ||
           err.code === 'CART_OWNERSHIP_CONFLICT' ||
           err.code === 'AUTHENTICATION_REQUIRED')
       ) {
+        clearEpochRef.current += 1
         setCart(null)
       }
       setError(describeCheckoutError(err))
@@ -136,16 +146,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const clearCartLocal = useCallback(() => {
+    clearEpochRef.current += 1
     setCart(null)
     setError(null)
   }, [])
 
   const resetCart = useCallback(async () => {
+    clearEpochRef.current += 1
+    setCart(null)
+    setError(null)
     try {
       await clearCart()
     } catch {
       // Clear local state regardless so UI recovers cleanly
     }
+    clearEpochRef.current += 1
     setCart(null)
     setError(null)
   }, [])
@@ -156,6 +171,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       quantity: number,
       options?: { salesChannelId?: string | null; productHandle?: string | null }
     ) => {
+      const capturedEpoch = clearEpochRef.current
       setMutating(true)
       setError(null)
       try {
@@ -167,11 +183,38 @@ export function CartProvider({ children }: { children: ReactNode }) {
           sales_channel_id: options?.salesChannelId ?? undefined,
           product_handle: options?.productHandle ?? undefined,
         })
+        if (clearEpochRef.current !== capturedEpoch) {
+          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+        }
         setCart(res.cart)
         hydratedRef.current = true
         setDrawerOpen(true)
         return { ok: true as const, cart: res.cart }
       } catch (err) {
+        if (clearEpochRef.current !== capturedEpoch) {
+          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+        }
+        if (err instanceof StoreApiError && err.cartMutated === true) {
+          const reconciled = await reconcileCommittedCartMutation('add', refreshCart)
+          if (clearEpochRef.current !== capturedEpoch) {
+            return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+          }
+          setError(reconciled.notice)
+          if (reconciled.cart) {
+            setDrawerOpen(true)
+            return { ok: true as const, cart: reconciled.cart }
+          }
+          return { ok: false as const, error: reconciled.notice }
+        }
+        if (
+          err instanceof StoreApiError &&
+          (err.code === 'SESSION_REVOKED' ||
+            err.code === 'CART_OWNERSHIP_CONFLICT' ||
+            err.code === 'AUTHENTICATION_REQUIRED')
+        ) {
+          clearEpochRef.current += 1
+          setCart(null)
+        }
         const msg = describeCheckoutError(err)
         setError(msg)
         return { ok: false as const, error: msg }
@@ -179,49 +222,125 @@ export function CartProvider({ children }: { children: ReactNode }) {
         setMutating(false)
       }
     },
-    []
+    [refreshCart]
   )
 
-  const updateItemQuantity = useCallback(async (lineId: string, quantity: number) => {
-    setMutating(true)
-    setError(null)
-    try {
-      const res = await updateCartItemQuantity(lineId, quantity)
-      setCart(res.cart)
-      return { ok: true as const, cart: res.cart }
-    } catch (err) {
-      const msg = describeCheckoutError(err)
-      setError(msg)
-      return { ok: false as const, error: msg }
-    } finally {
-      setMutating(false)
-    }
-  }, [])
+  const updateItemQuantity = useCallback(
+    async (lineId: string, quantity: number) => {
+      const capturedEpoch = clearEpochRef.current
+      setMutating(true)
+      setError(null)
+      try {
+        const res = await updateCartItemQuantity(lineId, quantity)
+        if (clearEpochRef.current !== capturedEpoch) {
+          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+        }
+        setCart(res.cart)
+        return { ok: true as const, cart: res.cart }
+      } catch (err) {
+        if (clearEpochRef.current !== capturedEpoch) {
+          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+        }
+        if (err instanceof StoreApiError && err.cartMutated === true) {
+          const reconciled = await reconcileCommittedCartMutation('update', refreshCart)
+          if (clearEpochRef.current !== capturedEpoch) {
+            return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+          }
+          setError(reconciled.notice)
+          if (reconciled.cart) {
+            return { ok: true as const, cart: reconciled.cart }
+          }
+          return { ok: false as const, error: reconciled.notice }
+        }
+        if (
+          err instanceof StoreApiError &&
+          (err.code === 'SESSION_REVOKED' ||
+            err.code === 'CART_OWNERSHIP_CONFLICT' ||
+            err.code === 'AUTHENTICATION_REQUIRED')
+        ) {
+          clearEpochRef.current += 1
+          setCart(null)
+        }
+        const msg = describeCheckoutError(err)
+        setError(msg)
+        return { ok: false as const, error: msg }
+      } finally {
+        setMutating(false)
+      }
+    },
+    [refreshCart]
+  )
 
-  const removeItem = useCallback(async (lineId: string) => {
-    setMutating(true)
-    setError(null)
-    try {
-      const res = await removeCartItem(lineId)
-      setCart(res.cart)
-      return { ok: true as const, cart: res.cart }
-    } catch (err) {
-      const msg = describeCheckoutError(err)
-      setError(msg)
-      return { ok: false as const, error: msg }
-    } finally {
-      setMutating(false)
-    }
-  }, [])
+  const removeItem = useCallback(
+    async (lineId: string) => {
+      const capturedEpoch = clearEpochRef.current
+      setMutating(true)
+      setError(null)
+      try {
+        const res = await removeCartItem(lineId)
+        if (clearEpochRef.current !== capturedEpoch) {
+          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+        }
+        setCart(res.cart)
+        return { ok: true as const, cart: res.cart }
+      } catch (err) {
+        if (clearEpochRef.current !== capturedEpoch) {
+          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+        }
+        if (err instanceof StoreApiError && err.cartMutated === true) {
+          const reconciled = await reconcileCommittedCartMutation('remove', refreshCart)
+          if (clearEpochRef.current !== capturedEpoch) {
+            return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+          }
+          setError(reconciled.notice)
+          if (reconciled.cart) {
+            return { ok: true as const, cart: reconciled.cart }
+          }
+          return { ok: false as const, error: reconciled.notice }
+        }
+        if (
+          err instanceof StoreApiError &&
+          (err.code === 'SESSION_REVOKED' ||
+            err.code === 'CART_OWNERSHIP_CONFLICT' ||
+            err.code === 'AUTHENTICATION_REQUIRED')
+        ) {
+          clearEpochRef.current += 1
+          setCart(null)
+        }
+        const msg = describeCheckoutError(err)
+        setError(msg)
+        return { ok: false as const, error: msg }
+      } finally {
+        setMutating(false)
+      }
+    },
+    [refreshCart]
+  )
 
   const applyPromo = useCallback(async (code: string) => {
+    const capturedEpoch = clearEpochRef.current
     setMutating(true)
     setError(null)
     try {
       const res = await applyCartPromoCode(code)
+      if (clearEpochRef.current !== capturedEpoch) {
+        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+      }
       setCart(res.cart)
       return { ok: true as const, cart: res.cart }
     } catch (err) {
+      if (clearEpochRef.current !== capturedEpoch) {
+        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+      }
+      if (
+        err instanceof StoreApiError &&
+        (err.code === 'SESSION_REVOKED' ||
+          err.code === 'CART_OWNERSHIP_CONFLICT' ||
+          err.code === 'AUTHENTICATION_REQUIRED')
+      ) {
+        clearEpochRef.current += 1
+        setCart(null)
+      }
       const msg = describeCheckoutError(err)
       setError(msg)
       return { ok: false as const, error: msg }
@@ -231,13 +350,29 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const removePromo = useCallback(async (code: string) => {
+    const capturedEpoch = clearEpochRef.current
     setMutating(true)
     setError(null)
     try {
       const res = await removeCartPromoCode(code)
+      if (clearEpochRef.current !== capturedEpoch) {
+        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+      }
       setCart(res.cart)
       return { ok: true as const, cart: res.cart }
     } catch (err) {
+      if (clearEpochRef.current !== capturedEpoch) {
+        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+      }
+      if (
+        err instanceof StoreApiError &&
+        (err.code === 'SESSION_REVOKED' ||
+          err.code === 'CART_OWNERSHIP_CONFLICT' ||
+          err.code === 'AUTHENTICATION_REQUIRED')
+      ) {
+        clearEpochRef.current += 1
+        setCart(null)
+      }
       const msg = describeCheckoutError(err)
       setError(msg)
       return { ok: false as const, error: msg }

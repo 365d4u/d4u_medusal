@@ -443,7 +443,10 @@ export function projectProductCard(
       (isFlashSale ? parsePositiveDecimalString(rec.seckill_price ?? seckillRec?.price) : null) ??
       parsePositiveDecimalString(rec.price)
 
-  const requiresQuote = Boolean(rec.requires_quote) || rawEffectivePrice === null
+  const requiresQuote =
+    typeof rec.requires_quote === 'boolean'
+      ? rec.requires_quote
+      : rawEffectivePrice === null
   const effectivePrice = requiresQuote ? null : rawEffectivePrice
 
   const rawCompareAt =

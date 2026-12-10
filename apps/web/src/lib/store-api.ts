@@ -440,13 +440,15 @@ export class StoreApiError extends Error {
   public readonly code: string
   public readonly conflicts?: CombinedPaymentConflictItem[]
   public readonly retryAfterSeconds?: number
+  public readonly cartMutated?: boolean
 
   constructor(
     status: number,
     code: string,
     message: string,
     conflicts?: CombinedPaymentConflictItem[],
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    cartMutated?: boolean
   ) {
     super(message)
     this.name = 'StoreApiError'
@@ -454,6 +456,7 @@ export class StoreApiError extends Error {
     this.code = code
     this.conflicts = conflicts
     this.retryAfterSeconds = retryAfterSeconds
+    this.cartMutated = cartMutated
   }
 }
 

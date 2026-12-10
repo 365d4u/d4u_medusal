@@ -124,6 +124,8 @@ export interface AccountOtpReceipt {
 export interface AccountSessionResponse {
   authenticated: boolean
   customer: AccountCustomerProfile | null
+  revoked?: boolean
+  code?: string
 }
 
 export interface AccountAuthSuccessResponse {

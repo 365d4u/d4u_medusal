@@ -12,17 +12,77 @@ const ALLOWED_IMAGE_MIME = new Set([
   'image/gif',
 ])
 
-const R2_STORAGE_HOST_PATTERN = /^[a-z0-9][a-z0-9.-]*\.r2\.cloudflarestorage\.com$/i
+const R2_STORAGE_HOST_PATTERN = /^[a-z0-9][a-z0-9-]*\.r2\.cloudflarestorage\.com$/i
+const R2_BUCKET_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
+const R2_SAFE_MP4_FILENAME_PATTERN = /^[A-Za-z0-9._-]+\.mp4$/
+const R2_DEFAULT_STAGING_PATH_PATTERNS = [
+  // Matches apps/backend/src/lib/r2-video-upload.ts:76 -> /<bucket>/(test_)?c365/medusa/pending-video/(review|video)-*.mp4
+  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:test_c365|c365)\/medusa\/pending-video\/(?:review|video)-[A-Za-z0-9._-]+\.mp4$/,
+  // Explicit review-video-staging prefix (with optional bucket segment)
+  /^\/(?:[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/)?review-video-staging\/[A-Za-z0-9._-]+\.mp4$/,
+]
 const ALLOWED_DIRECT_PUT_HEADER_PATTERN = /^(?:content-type|content-md5|x-amz-[a-z0-9-]+)$/i
+
+function isAllowedClientR2StagingPath(
+  pathname: string,
+  configuredPrefix?: string
+): boolean {
+  if (!pathname || pathname === '/') return false
+  if (
+    pathname.includes('..') ||
+    pathname.includes('//') ||
+    pathname.includes('\\') ||
+    /%(?:2e|2f|5c)/i.test(pathname)
+  ) {
+    return false
+  }
+
+  const rawPrefix = configuredPrefix?.trim()
+  if (rawPrefix) {
+    if (
+      rawPrefix.includes('..') ||
+      rawPrefix.includes('\\') ||
+      /[\s\x00-\x1f\x7f]/.test(rawPrefix)
+    ) {
+      return false
+    }
+    const normalizedPrefix = rawPrefix.replace(/^\/+|\/+$/g, '')
+    if (!normalizedPrefix || normalizedPrefix.includes('//')) return false
+
+    const directPrefix = `/${normalizedPrefix}/`
+    if (pathname.startsWith(directPrefix)) {
+      return R2_SAFE_MP4_FILENAME_PATTERN.test(
+        pathname.slice(directPrefix.length)
+      )
+    }
+
+    const firstSegment = pathname.slice(1).split('/')[0]
+    if (firstSegment && R2_BUCKET_SEGMENT_PATTERN.test(firstSegment)) {
+      const bucketedPrefix = `/${firstSegment}/${normalizedPrefix}/`
+      if (pathname.startsWith(bucketedPrefix)) {
+        return R2_SAFE_MP4_FILENAME_PATTERN.test(
+          pathname.slice(bucketedPrefix.length)
+        )
+      }
+    }
+    return false
+  }
+
+  return R2_DEFAULT_STAGING_PATH_PATTERNS.some((pattern) =>
+    pattern.test(pathname)
+  )
+}
 
 /**
  * Validates that a prepared direct R2 upload destination is HTTPS, has no embedded
- * credentials, uses default port 443, and targets Cloudflare R2 storage (or an
- * explicit allowed origin passed in tests/runtime).
+ * credentials, uses default port 443, strictly matches the configured deployment
+ * origin (failing closed with NO fallthrough to other R2 tenants when configured),
+ * and strictly targets an allowlisted review-video staging key prefix.
  */
 export function validateClientR2UploadUrl(
   rawUrl: unknown,
-  allowedOrigin?: string
+  allowedOrigin?: string,
+  allowedPrefix?: string
 ): string | null {
   if (typeof rawUrl !== 'string') return null
   const trimmed = rawUrl.trim()
@@ -39,26 +99,37 @@ export function validateClientR2UploadUrl(
   if (parsed.port !== '') return null
   if (!parsed.pathname || parsed.pathname === '/') return null
 
-  if (allowedOrigin) {
+  const configuredOriginRaw = (
+    allowedOrigin ?? process.env.NEXT_PUBLIC_R2_UPLOAD_ORIGIN
+  )?.trim()
+
+  if (configuredOriginRaw) {
+    let allowed: URL
     try {
-      const allowed = new URL(allowedOrigin)
-      if (
-        allowed.protocol === 'https:' &&
-        !allowed.username &&
-        !allowed.password &&
-        allowed.port === '' &&
-        allowed.origin.toLowerCase() === parsed.origin.toLowerCase()
-      ) {
-        return parsed.href
-      }
+      allowed = new URL(configuredOriginRaw)
     } catch {
-      // ignore invalid override
+      return null
     }
+    if (
+      allowed.protocol !== 'https:' ||
+      allowed.username ||
+      allowed.password ||
+      allowed.port !== '' ||
+      allowed.origin.toLowerCase() !== parsed.origin.toLowerCase()
+    ) {
+      return null
+    }
+  } else if (!R2_STORAGE_HOST_PATTERN.test(parsed.hostname.toLowerCase())) {
+    return null
   }
 
-  return R2_STORAGE_HOST_PATTERN.test(parsed.hostname.toLowerCase())
-    ? parsed.href
-    : null
+  const configuredPrefix =
+    allowedPrefix ?? process.env.NEXT_PUBLIC_R2_REVIEW_VIDEO_PREFIX
+  if (!isAllowedClientR2StagingPath(parsed.pathname, configuredPrefix)) {
+    return null
+  }
+
+  return parsed.href
 }
 
 /**

@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
+import { getOceanMessageGuardForWindow } from '@/lib/ocean-message-guard'
 
 const OCEAN_CARD_SCRIPT_SRC = '/vendor/oceanpayment-0e7a4e5cebd8.js'
 const OCEAN_APPLEPAY_SCRIPT_SRC = '/vendor/oceanpayment-applepay-b57c3ce46ca9.js'
+let oceanMountSequence = 0
 
 export { isAllowedOceanRedirectUrl }
 
@@ -92,6 +94,7 @@ export function OceanEmbeddedPanel({
   const [ready, setReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [sdkError, setSdkError] = useState<string | null>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const fieldsRef = useRef(fields)
   fieldsRef.current = fields
   const activeAttemptRef = useRef(attemptRef)
@@ -100,11 +103,38 @@ export function OceanEmbeddedPanel({
   useEffect(() => {
     let cancelled = false
     const mountedAttemptRef = attemptRef
+    const mountToken = `${mountedAttemptRef}:${++oceanMountSequence}`
     setReady(false)
     setSdkError(null)
 
     const win = window as unknown as OceanWindow
-    const isStale = () => cancelled || activeAttemptRef.current !== mountedAttemptRef
+    const guard = getOceanMessageGuardForWindow(window)
+    const expectedIframeId =
+      method === 'ApplePay'
+        ? 'oceanpayment-iframe-applepay'
+        : 'oceanpayment-iframe-card'
+
+    guard.activate({
+      mountToken,
+      attemptRef: mountedAttemptRef,
+      sandbox,
+      method,
+      getActiveIframeWindow: () => {
+        const container = containerRef.current
+        if (!container) return null
+        const iframe =
+          container.querySelector<HTMLIFrameElement>(
+            `iframe#${expectedIframeId}`
+          ) ?? container.querySelector<HTMLIFrameElement>('iframe')
+        if (!iframe || !container.contains(iframe)) return null
+        return iframe.contentWindow
+      },
+    })
+
+    const isStale = () =>
+      cancelled ||
+      activeAttemptRef.current !== mountedAttemptRef ||
+      !guard.isActive(mountToken)
 
     const handleGatewayCallback = (result: unknown) => {
       if (isStale()) return
@@ -212,6 +242,7 @@ export function OceanEmbeddedPanel({
 
     return () => {
       cancelled = true
+      guard.deactivate(mountToken)
       if (win.oceanpaymentCallBack === handleGatewayCallback) {
         delete win.oceanpaymentCallBack
       }
@@ -237,6 +268,7 @@ export function OceanEmbeddedPanel({
 
   return (
     <div
+      ref={containerRef}
       data-testid="ocean-embedded-panel"
       className="rounded-xl border border-[#111111]/20 bg-[#fafafa] p-4 sm:p-5 space-y-4"
     >

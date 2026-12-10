@@ -1500,12 +1500,14 @@ export async function handleAccountSession(
 
   if (isSessionAuth401(result.status, result.body)) {
     const secure = isSecureCookieRequest(request, runtime.env)
-    const clearCookies =
-      result.setCookies.length > 0
-        ? result.setCookies
-        : buildClearSessionAndCommerceCookieHeaders({ secure })
+    const clearCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
     return jsonBffResponse(
-      { authenticated: false, customer: null },
+      {
+        authenticated: false,
+        customer: null,
+        revoked: true,
+        code: 'SESSION_REVOKED',
+      },
       { status: 200, setCookies: clearCookies }
     )
   }

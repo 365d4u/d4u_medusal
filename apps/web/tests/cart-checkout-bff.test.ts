@@ -824,6 +824,29 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     )
     assert.equal(smuggledRes.status, 400)
 
+    // Step 1: Prepare acknowledged binding before calling /checkout/payment
+    const prepRes = await handleCheckoutPreparePost(
+      new Request('https://shop.365d4u.com/account/api/checkout/prepare', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://shop.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: cartCookie,
+        },
+        body: JSON.stringify({
+          provider_id: 'pp_paypal_paypal',
+          cart_revision: validRev,
+        }),
+      }),
+      { env: TEST_ENV }
+    )
+    assert.equal(prepRes.status, 200)
+    const preparedChkCookie = prepRes.headers
+      .getSetCookie()
+      .find((c) => c.startsWith(`${CHECKOUT_COOKIE_NAME}=`))
+      ?.split(';')[0]
+    assert.ok(preparedChkCookie)
+
     // Pre-binds capability_token + idempotency_key and NEVER echoes capability_token to browser JSON
     let capturedHeaders: Record<string, string> = {}
     let capturedBody: Record<string, unknown> = {}
@@ -833,7 +856,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
         headers: {
           Origin: 'https://shop.365d4u.com',
           'Content-Type': 'application/json',
-          Cookie: cartCookie,
+          Cookie: `${cartCookie}; ${preparedChkCookie}`,
         },
         body: JSON.stringify({
           provider_id: 'pp_paypal_paypal',
@@ -870,7 +893,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     )
 
     assert.equal(okRes.status, 200)
-    assert.ok(capturedHeaders['Idempotency-Key']?.startsWith('chk_idem_'))
+    assert.ok(capturedHeaders['Idempotency-Key']?.startsWith('chk_'))
     assert.ok((capturedHeaders['X-D4U-Checkout-Capability'] ?? '').length >= 43)
     assert.equal(capturedBody.return_profile, 'next_storefront')
 
@@ -896,7 +919,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
           headers: {
             Origin: 'https://shop.365d4u.com',
             'Content-Type': 'application/json',
-            Cookie: cartCookie,
+            Cookie: `${cartCookie}; ${preparedChkCookie}`,
           },
           body: JSON.stringify({
             provider_id: 'pp_paypal_paypal',

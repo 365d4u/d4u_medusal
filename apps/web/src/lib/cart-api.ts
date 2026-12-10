@@ -96,6 +96,8 @@ export function describeCheckoutError(error: unknown): string {
     switch (error.code) {
       case 'CART_CHANGED':
         return 'Your shopping bag or shipping total changed. We refreshed your quote — please review and continue.'
+      case 'CHECKOUT_NOT_PREPARED':
+        return 'Please retry checkout preparation before submitting payment.'
       case 'CHECKOUT_ALREADY_IN_PROGRESS':
       case 'PAYMENT_SESSION_ALREADY_EXISTS':
         return 'A payment attempt is already in progress for this bag. Please resume or verify your pending payment before starting another.'
@@ -193,17 +195,21 @@ async function cartBffRequest<T>(
     const message =
       typeof parsed.message === 'string' && parsed.message.trim()
         ? parsed.message
-        : `Request failed with status ${response.status}`
+        : typeof parsed.error === 'string' && parsed.error.trim()
+          ? parsed.error
+          : `Request failed with status ${response.status}`
     const retryAfterSeconds =
       response.status === 429
         ? parseRetryAfterSeconds(response.headers?.get?.('Retry-After'))
         : undefined
+    const cartMutated = parsed.cart_mutated === true ? true : undefined
     throw new StoreApiError(
       response.status,
       code,
       message,
       undefined,
-      retryAfterSeconds
+      retryAfterSeconds,
+      cartMutated
     )
   }
 
@@ -479,6 +485,44 @@ export function shouldAutoCompleteCapturedPending(
     !attempt.failure_code ||
     !MANUAL_RECONCILIATION_FAILURE_CODES.has(attempt.failure_code)
   )
+}
+
+export interface CartMutationReconciliationResult {
+  reconciled: boolean
+  cart: StorefrontCartView | null
+  notice: string
+}
+
+export async function reconcileCommittedCartMutation(
+  action: 'add' | 'update' | 'remove',
+  refresh: () => Promise<StorefrontCartView | null>
+): Promise<CartMutationReconciliationResult> {
+  const refreshed = await refresh()
+  if (action === 'add') {
+    return {
+      reconciled: Boolean(refreshed),
+      cart: refreshed,
+      notice: refreshed
+        ? 'Item added — refreshed your bag to show the latest total.'
+        : 'Item was added to your bag, but we could not refresh the latest total. Please reload your bag before adding again.',
+    }
+  }
+  if (action === 'remove') {
+    return {
+      reconciled: Boolean(refreshed),
+      cart: refreshed,
+      notice: refreshed
+        ? 'Item removed — refreshed your bag to show the latest total.'
+        : 'Item was removed from your bag, but we could not refresh the latest total. Please reload your bag.',
+    }
+  }
+  return {
+    reconciled: Boolean(refreshed),
+    cart: refreshed,
+    notice: refreshed
+      ? 'Bag updated — refreshed your bag to show the latest total.'
+      : 'Bag quantity was updated, but we could not refresh the latest total. Please reload your bag.',
+  }
 }
 
 export function isAllowedOceanRedirectUrl(

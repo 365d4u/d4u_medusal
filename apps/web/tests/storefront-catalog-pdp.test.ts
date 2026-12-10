@@ -621,7 +621,7 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
         fetchImpl: async () =>
           new Response(
             JSON.stringify({
-              url: 'https://acct123.r2.cloudflarestorage.com/d4u-media/staging/vid.mp4?X-Amz-Signature=abc',
+              url: 'https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/review-vid.mp4?X-Amz-Signature=abc',
               headers: { 'content-type': 'video/mp4' },
               receipt: 'rcpt_signed_123',
             }),

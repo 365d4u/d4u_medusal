@@ -734,6 +734,27 @@ describe('Wave 2 P1-3 & P2-2: Two-Step prepare -> payment, safe_to_retry Rotatio
       ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
     })
 
+    const prepRes = await handleCheckoutPreparePost(
+      new Request('https://shop.365d4u.com/account/api/checkout/prepare', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://shop.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: `d4u_cust_at=registered_owner_jwt; ${cartCookie}`,
+        },
+        body: JSON.stringify({
+          provider_id: 'pp_paypal_paypal',
+          cart_revision: validRevision,
+        }),
+      }),
+      { env: TEST_ENV, nowMs: () => nowMs }
+    )
+    assert.equal(prepRes.status, 200)
+    const preparedChkCookie = getSetCookies(prepRes)
+      .find((c) => c.startsWith(`${CHECKOUT_COOKIE_NAME}=`))
+      ?.split(';')[0]
+    assert.ok(preparedChkCookie)
+
     let submittedCap: string | null = null
     const res = await handleCheckoutPaymentPost(
       new Request('https://shop.365d4u.com/account/api/checkout/payment', {
@@ -741,7 +762,7 @@ describe('Wave 2 P1-3 & P2-2: Two-Step prepare -> payment, safe_to_retry Rotatio
         headers: {
           Origin: 'https://shop.365d4u.com',
           'Content-Type': 'application/json',
-          Cookie: `d4u_cust_at=registered_owner_jwt; ${cartCookie}`,
+          Cookie: `d4u_cust_at=registered_owner_jwt; ${cartCookie}; ${preparedChkCookie}`,
         },
         body: JSON.stringify({
           provider_id: 'pp_paypal_paypal',
@@ -1316,16 +1337,28 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
     assert.equal(headers.get('x-evil-header'), null)
 
     assert.ok(
-      isAllowedR2UploadUrl('https://acct123.r2.cloudflarestorage.com/d4u-media/staging/v.mp4')
+      isAllowedR2UploadUrl(
+        'https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/review-1234.mp4'
+      )
+    )
+    assert.ok(
+      isAllowedR2UploadUrl(
+        'https://acct123.r2.cloudflarestorage.com/d4u-media/review-video-staging/clip.mp4'
+      )
+    )
+    assert.equal(
+      isAllowedR2UploadUrl('https://acct123.r2.cloudflarestorage.com/d4u-media/staging/v.mp4'),
+      null
     )
     assert.equal(isAllowedR2UploadUrl('https://evil.example.com/upload.mp4'), null)
     assert.equal(isAllowedR2UploadUrl('http://acct123.r2.cloudflarestorage.com/b/k'), null)
     assert.equal(isAllowedR2UploadUrl('https://user:pass@acct123.r2.cloudflarestorage.com/b/k'), null)
     assert.equal(isAllowedR2UploadUrl('https://acct123.r2.cloudflarestorage.com:8443/b/k'), null)
     assert.ok(
-      isAllowedR2UploadUrl('https://r2-proxy.365d4u.com/bucket/k', {
-        R2_UPLOAD_ORIGIN: 'https://r2-proxy.365d4u.com',
-      })
+      isAllowedR2UploadUrl(
+        'https://r2-proxy.365d4u.com/d4u-media/c365/medusa/pending-video/review-1234.mp4',
+        { R2_UPLOAD_ORIGIN: 'https://r2-proxy.365d4u.com' }
+      )
     )
     assert.equal(validateClientR2UploadUrl('https://evil.example.com/v.mp4'), null)
 
@@ -1373,7 +1406,7 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
           const body = JSON.parse(String(init.body)) as { action: string }
           if (body.action === 'prepare') {
             return makeJsonResponse({
-              url: 'https://acct123.r2.cloudflarestorage.com/d4u-media/staging/clip.mp4',
+              url: 'https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/review-clip.mp4',
               headers: { 'content-type': 'video/mp4' },
               receipt: 'rcpt_valid',
             })

@@ -46,7 +46,7 @@ export function ProductCard({
   const hasHoverSwap = Boolean(
     product.image && product.hoverImage && product.hoverImage !== product.image
   )
-  const isQuoteOnly = product.requiresQuote || !product.price
+  const isQuoteOnly = product.requiresQuote
   const formattedPrice =
     !isQuoteOnly && product.price
       ? formatCatalogMoney(product.price, product.currencyCode)
@@ -127,9 +127,13 @@ export function ProductCard({
                 </span>
               ) : null}
             </div>
-          ) : (
+          ) : isQuoteOnly ? (
             <div className="text-[13.5px] leading-[1.4] font-medium text-[#666666] tracking-[0.01em]">
               Custom Quote
+            </div>
+          ) : (
+            <div className="text-[13.5px] leading-[1.4] font-medium text-[#737373] tracking-[0.01em]">
+              {product.inStock === false ? 'Out of Stock' : 'Unavailable'}
             </div>
           )}
 
