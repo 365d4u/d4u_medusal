@@ -329,7 +329,11 @@ export function sanitizeAccountNextPath(
     pathname === '/pay/return' &&
     (parsed.search === '' || parsed.search === '?resume=1')
 
-  if (!isAllowedAccountPath && !isAllowedPayReturnPath) {
+  const isAllowedProductPath =
+    /^\/product\/[A-Za-z0-9._-]{1,160}$/.test(pathname) &&
+    (parsed.search === '' || parsed.search === '?wishlist=pending')
+
+  if (!isAllowedAccountPath && !isAllowedPayReturnPath && !isAllowedProductPath) {
     return fallback
   }
 
@@ -1022,4 +1026,126 @@ export async function captureBffOrderPaymentIntent(
 
   inFlightBffOrderCaptures.set(dedupeKey, requestPromise)
   return requestPromise
+}
+
+// --- BFF Wishlist & Pending Intent Bridge ---
+
+export interface AccountWishlistResponse {
+  ids: string[]
+  products: Array<{
+    id: string
+    handle: string
+    title: string
+    subtitle: string | null
+    href: string
+    image: string | null
+    hoverImage: string | null
+    video: string | null
+    price: string | null
+    compareAtPrice: string | null
+    currencyCode: string
+    hasFromPrefix: boolean
+    requiresQuote: boolean
+    isReadyToShip: boolean
+    inStock: boolean
+    discountPercent: number | null
+    badge: string | null
+    primaryTag: { name: string; type: number } | null
+    sale: {
+      active: boolean
+      label: string | null
+      endsAt: string | null
+      remaining: number | null
+      isLive: boolean
+    } | null
+    ratingAvg: number | null
+    reviewCount: number
+    isFlashSale: boolean
+    flashEndTs: number | null
+    flashRemaining: number | null
+    flashSold: number | null
+    isSemiCustom: boolean
+  }>
+}
+
+export interface WishlistShareResponse {
+  token: string
+  expires_at: number
+}
+
+export async function fetchAccountWishlist(
+  fetchImpl?: typeof fetch
+): Promise<AccountWishlistResponse> {
+  return bffRequest<AccountWishlistResponse>('/account/api/wishlist', {
+    method: 'GET',
+    fetchImpl,
+  })
+}
+
+export async function toggleAccountWishlist(
+  productId: string,
+  fetchImpl?: typeof fetch
+): Promise<{ ids: string[] }> {
+  return bffRequest<{ ids: string[] }>('/account/api/wishlist', {
+    method: 'POST',
+    body: { product_id: productId.trim() },
+    fetchImpl,
+  })
+}
+
+export async function createAccountWishlistShare(
+  fetchImpl?: typeof fetch
+): Promise<WishlistShareResponse> {
+  return bffRequest<WishlistShareResponse>('/account/api/wishlist', {
+    method: 'POST',
+    body: { action: 'share' },
+    fetchImpl,
+  })
+}
+
+const PENDING_WISHLIST_STORAGE_KEY = 'd4u_pending_wishlist_v1'
+
+export interface PendingWishlistIntent {
+  productId: string
+  returnTo: string
+}
+
+export function savePendingWishlistIntent(intent: PendingWishlistIntent): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(
+      PENDING_WISHLIST_STORAGE_KEY,
+      JSON.stringify({
+        productId: intent.productId,
+        returnTo: intent.returnTo,
+      })
+    )
+  } catch {
+    // Ignore storage quota or private mode failures
+  }
+}
+
+export function consumePendingWishlistIntent(
+  expectedProductId: string
+): PendingWishlistIntent | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_WISHLIST_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PendingWishlistIntent>
+    if (
+      typeof parsed?.productId === 'string' &&
+      parsed.productId === expectedProductId &&
+      typeof parsed?.returnTo === 'string'
+    ) {
+      window.sessionStorage.removeItem(PENDING_WISHLIST_STORAGE_KEY)
+      return {
+        productId: parsed.productId,
+        returnTo: parsed.returnTo,
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
 }

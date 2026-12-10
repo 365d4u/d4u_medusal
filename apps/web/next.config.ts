@@ -56,6 +56,21 @@ const nextConfig: NextConfig = {
         destination: '/paint-your-glory-with-canvas-champion-rings',
         permanent: true,
       },
+      {
+        source: '/search-page',
+        destination: '/search',
+        permanent: true,
+      },
+      {
+        source: '/flash-sale',
+        destination: '/shop?feed=flash',
+        permanent: true,
+      },
+      {
+        source: '/live-sale',
+        destination: '/shop?feed=live',
+        permanent: true,
+      },
     ]
   },
   async headers() {

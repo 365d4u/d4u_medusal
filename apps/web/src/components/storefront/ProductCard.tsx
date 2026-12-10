@@ -5,6 +5,7 @@ import { SafeMediaImage } from './SafeMediaImage'
 export interface ProductCardProps {
   product: CatalogProductCard
   priority?: boolean
+  layout?: 'carousel' | 'grid'
 }
 
 function formatCatalogMoney(amount: string, currencyCode: string): string {
@@ -30,7 +31,11 @@ function formatCatalogMoney(amount: string, currencyCode: string): string {
  * - Restrained luxury top-left micro-badge (no legacy WP orange text or notched ribbon)
  * - Honest `tabular-nums` major-unit pricing or quiet `Custom Quote` (zero Deposit strings)
  */
-export function ProductCard({ product, priority = false }: ProductCardProps) {
+export function ProductCard({
+  product,
+  priority = false,
+  layout = 'carousel',
+}: ProductCardProps) {
   const pillLabel =
     product.sale?.label ||
     product.badge ||
@@ -52,13 +57,23 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
       : null
   const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
 
+  const linkLayoutClasses =
+    layout === 'grid'
+      ? 'w-full'
+      : 'shrink-0 snap-start w-[70vw] min-w-[250px] max-w-[300px] md:w-[calc(33.333%-20px)] md:min-w-0 md:max-w-none lg:w-[calc(25%-22.5px)] lg:max-w-[280px]'
+
+  const mediaLayoutClasses =
+    layout === 'grid'
+      ? 'aspect-square'
+      : 'h-[70vw] max-h-[300px] md:h-[250px]'
+
   return (
     <Link
       href={product.href}
       prefetch={false}
-      className="group relative block shrink-0 bg-white rounded-[12px] overflow-hidden text-inherit no-underline snap-start w-[70vw] min-w-[250px] max-w-[300px] md:w-[calc(33.333%-20px)] md:min-w-0 md:max-w-none lg:w-[calc(25%-22.5px)] lg:max-w-[280px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+      className={`group relative block bg-white rounded-[12px] overflow-hidden text-inherit no-underline ${linkLayoutClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2`}
     >
-      <div className="relative w-full h-[70vw] max-h-[300px] md:h-[250px] bg-[#f5f5f5] overflow-hidden rounded-[12px]">
+      <div className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px]`}>
         {pillLabel ? (
           <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/90 text-white backdrop-blur-[2px] px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
             {pillLabel}

@@ -1,6 +1,14 @@
 import type { MetadataRoute } from 'next'
 
 export default function robots(): MetadataRoute.Robots {
+  const siteUrl = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.APP_ORIGIN ||
+    'https://www.365d4u.com'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+
   return {
     rules: [
       {
@@ -11,10 +19,12 @@ export default function robots(): MetadataRoute.Robots {
           '/account',
           '/cart',
           '/checkout',
+          '/share-collection',
           '/shop/api',
           '/account/api',
         ],
       },
     ],
+    sitemap: `${siteUrl}/sitemap.xml`,
   }
 }
