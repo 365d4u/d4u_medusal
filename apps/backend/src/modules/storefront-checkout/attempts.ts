@@ -36,6 +36,7 @@ async function sessionEvidence(db: Connection, row: Row) {
 
 type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView['order']; approved?: boolean; safeToRetry?: boolean}
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
+const needsOriginalCart = (state: CheckoutState) => state === 'initiating' || state === 'awaiting_provider'
 const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
 const captured = (session?: Row) => session?.captured || session?.ocean_status === '1'
 
@@ -90,7 +91,7 @@ function view(row: Row, result: Awaited<ReturnType<typeof observed>>, secret: st
 export async function readAttempt(db: Connection, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {
   const row = await byRef(db,ref,caller)
   const result = await observed(db,native,row)
-  if (result.state === 'awaiting_provider' && cartRevision(await native.cart(row.cart_id)) !== row.cart_revision)
+  if (needsOriginalCart(result.state) && cartRevision(await native.cart(row.cart_id)) !== row.cart_revision)
     return view({...row,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
   return view(row,result,secret)
 }
@@ -145,6 +146,7 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   if (caller.capability !== undefined && !tokenPattern.test(caller.capability)) throw new CheckoutError(400,'INVALID_CAPABILITY')
   if (cart.customer?.has_account === true && !caller.actor) throw new CheckoutError(401,'AUTHENTICATION_REQUIRED')
   if (cartOwnerConflict(cart,caller.actor)) throw new CheckoutError(403,'CART_OWNERSHIP_CONFLICT')
+  const revision = cartRevision(cart)
   const fingerprint = sha256(JSON.stringify([cart.id,input.cart_revision,input.provider_id,'next_storefront',caller.actor ?? null]))
   const {rows} = await db.query(`SELECT * FROM ${table} WHERE cart_id=$1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC`,[cart.id])
   const same = rows.find(a=>a.idempotency_key===key || a.idempotency_aliases?.includes(key))
@@ -158,12 +160,13 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
       await persist(db,native,prior,result)
       if (rejected(result.state) || result.state==='expired') continue
     }
+    if (!same && input.cart_revision !== revision && result.state !== 'completed')
+      throw new CheckoutError(409,'CART_CHANGED',revision)
     const owner = !!caller.actor && cart.customer?.has_account === true && cart.customer_id === caller.actor && prior.customer_id === caller.actor
     if (!owner && !same && ['verifying','captured_order_pending'].includes(result.state)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
     if (!owner && !same && !reusable && result.state!=='completed') throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
-    if (!owner && !caller.capability && same && result.state!=='completed') {
-      // An exact retry acknowledges the attempt even if its first response
-      // was lost. A checkout capability is required to recover action fields.
+    if (!owner && !caller.capability && same && prior.cart_revision === revision && result.state!=='completed') {
+      // Keep the legacy action-free acknowledgement on an unchanged cart.
       return view({...prior,action_ciphertext:null},result,secret)
     }
     if (!owner) requireCapability(prior,caller.capability)
@@ -171,15 +174,15 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
     // UPDATE takes the attempt row lock and never stores the capability itself.
     if (owner && caller.capability) await db.query(`UPDATE ${table} SET capability_hash=$2,updated_at=now() WHERE id=$1`,
       [prior.id,sha256(caller.capability)])
-    if (result.state==='awaiting_provider' && cartRevision(cart)!==prior.cart_revision) {
-      if (owner && caller.capability) return view({...prior,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
-      throw new CheckoutError(409,'CART_CHANGED',cartRevision(cart))
+    if (needsOriginalCart(result.state) && revision !== prior.cart_revision) {
+      // The exact fingerprint and capability (or cart and attempt owner) are verified above.
+      // Reconcile the original reference without resuming payment against a different cart.
+      return view({...prior,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
     }
     if (!same && reusable) await db.query(`UPDATE ${table} SET idempotency_aliases=idempotency_aliases || jsonb_build_array($2::text)
       WHERE id=$1`,[prior.id,key])
     if (result.state === 'initiating' && !prior.payment_session_id) {
       if (!reusable) return view(prior,result,secret)
-      if (cartRevision(cart) !== prior.cart_revision) throw new CheckoutError(409,'CART_CHANGED',cartRevision(cart))
       await native.validate(cart)
       await native.policy(cart,prior.provider_id,caller.ip)
       return initialize(db,native,cart,prior,caller,secret)
@@ -190,7 +193,6 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   const order = await native.order(cart.id)
   if (order && !(caller.actor && cart.customer_id === caller.actor)) throw new CheckoutError(403,'CHECKOUT_CAPABILITY_REQUIRED')
   if (cart.completed_at && !order) throw new CheckoutError(409,'ORDER_RECONCILIATION_REQUIRED')
-  const revision = cartRevision(cart)
   if (!order && input.cart_revision !== revision) throw new CheckoutError(409,'CART_CHANGED',revision)
   const token = caller.capability ?? random()
   if (!tokenPattern.test(token)) throw new CheckoutError(400,'INVALID_CAPABILITY')

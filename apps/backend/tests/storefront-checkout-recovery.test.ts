@@ -97,12 +97,13 @@ async function checkout(t: TestContext) {
   const input = (cart,provider_id)=>({cart_id:cart.id,cart_revision:cartRevision(cart),provider_id})
   const start = (providerId: string,key: string,cart=carts.cart,capability?: string)=>
     createAttempt(work,native,input(cart,providerId),key,{...caller,capability},secret)
-  async function request(route: typeof GET, attempt, key='', body={}) {
+  async function request(route: typeof GET, attempt, key='', body={}, expectedStatus?: number) {
     const req:any = {body,scope,params:{ref:attempt.attempt_ref},publishable_key_context:{sales_channel_ids:caller.channels},
       get:name=>name==='x-d4u-checkout-capability' ? attempt.capability_token : key}
     const res:any = {code:200,status(code){this.code=code;return this},setHeader(){},json(value){this.value=value}}
     await route(req,res)
-    assert.ok(res.code<300,JSON.stringify(res.value))
+    if (expectedStatus !== undefined) assert.equal(res.code,expectedStatus,JSON.stringify(res.value))
+    else assert.ok(res.code<300,JSON.stringify(res.value))
     return res.value
   }
   const hold = async (ref:string) => (await pg.query<any>(`SELECT h.* FROM d4u_catalog_sale_hold h JOIN d4u_storefront_checkout_attempt a
@@ -130,8 +131,59 @@ test('only the verified registered cart and attempt owner can rotate a lost capa
   await assert.rejects(readAttempt(f.work,f.native,first.attempt_ref,caller,secret),{code:'ATTEMPT_NOT_FOUND'})
   assert.equal((await readAttempt(f.work,f.native,again.attempt_ref,recovered,secret)).state,'awaiting_provider')
   assert.equal((await completeAttempt(f.work,f.native,again.attempt_ref,recovered,secret)).state,'awaiting_provider')
+  cart.total += 1
+  const changed = await createAttempt(f.work,f.native,input,'first',{...caller,capability:undefined},secret)
+  assert.equal(changed.attempt_ref,first.attempt_ref)
+  assert.equal(changed.state,'verifying')
+  assert.equal(changed.action,undefined)
   assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
 })
+
+for (const phase of ['awaiting_provider','initiating with session','initiating without session','verifying','captured_order_pending']) {
+  test('guest exact-key replay after a cart edit reconciles ' + phase,async t=>{
+    const f = await checkout(t)
+    const cart = f.carts.cart
+    const input = f.input(cart,ocean)
+    const key = 'initial-payment'
+    const noSession = phase === 'initiating without session'
+    if (noSession) t.mock.method(f.native,'initiate',async()=>{})
+    const first = await f.start(ocean,key)
+    assert.equal(first.state,noSession ? 'initiating' : 'awaiting_provider')
+    const sessionId = cart.payment_collection?.payment_sessions[0].id
+    if (phase === 'initiating with session') {
+      await f.pg.query("UPDATE d4u_storefront_checkout_attempt SET state='initiating',action_ciphertext=null")
+    } else if (phase === 'verifying') {
+      await f.pg.query('UPDATE payment_session SET deleted_at=now() WHERE id=$1',[sessionId])
+    } else if (phase === 'captured_order_pending') {
+      await f.pg.query('INSERT INTO payment VALUES ($1,now(),null)',[sessionId])
+    }
+    cart.total += 1
+    const current = f.input(cart,ocean)
+    assert.notEqual(current.cart_revision,input.cart_revision)
+    const create = (token: string | undefined,submitKey: string,body: typeof input,status: number) =>
+      f.request(postCreate,{capability_token:token},submitKey,body,status)
+
+    for (const token of [undefined,'x'.repeat(43)]) {
+      assert.deepEqual(await create(token,key,input,404),{code:'ATTEMPT_NOT_FOUND'})
+    }
+    assert.deepEqual(await create(first.capability_token,'new-key',input,409),
+      {code:'CART_CHANGED',cart_revision:current.cart_revision})
+    assert.deepEqual(await create(first.capability_token,'new-key',current,409),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+    assert.deepEqual(await create(first.capability_token,key,current,409),{code:'IDEMPOTENCY_CONFLICT'})
+    const recovered = await create(first.capability_token,key,input,201)
+    assert.equal(recovered.attempt_ref,first.attempt_ref)
+    assert.equal(recovered.cart_revision,input.cart_revision)
+    assert.equal(recovered.state,phase === 'captured_order_pending' ? phase : 'verifying')
+    assert.equal(recovered.safe_to_retry,false)
+    assert.equal(recovered.action,undefined)
+    assert.equal(recovered.capability_token,undefined)
+    if (phase === 'awaiting_provider' || phase.startsWith('initiating')) assert.equal(recovered.failure_code,'CART_CHANGED')
+    assert.deepEqual(await f.request(GET,first),recovered)
+    assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
+    assert.equal((await f.pg.query('SELECT id FROM payment_session')).rows.length,noSession ? 0 : 1)
+    assert.equal(f.workflow.calls,0)
+  })
+}
 
 for (const method of [paypal,ocean]) test('unpaid '+method+' completion retains its action and releases the last unit at expiry',async t=>{
   const f = await checkout(t)
