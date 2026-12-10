@@ -7,3 +7,5 @@ export function httpOrigin(value: string | undefined): string | null {
 export function resolveCustomStorefrontUrl(override?: string): string | null {
   return httpOrigin(override ?? (process.env.CUSTOM_STOREFRONT_URL?.trim() || process.env.STOREFRONT_URL))
 }
+
+export function cardSharePath(token: string) { return '/pay/' + encodeURIComponent(token) }

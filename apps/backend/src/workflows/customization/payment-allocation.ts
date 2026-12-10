@@ -84,7 +84,7 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
     provider_payment_id: providerPaymentId, status: 'captured', paid_at: paidAt, idempotency_key: p.idempotency_key,
     actor_type: actor.type, actor_id: actor.id, metadata_json: { ...(origin.intentId ? { payment_intent_id: origin.intentId } : {}),
       ...('fingerprint' in origin ? { request_fingerprint: origin.fingerprint } : {}), details: { mode: p.payment_mode, installment: p.installment_metadata, note: p.note }, receipt } })
-  await tx.eventSink.append(tx, events)
+  await tx.eventSink.append(tx, events, cardId ?? undefined)
   if (!cardId) await enqueueReceipt(tx, payment, { recipient: order.customer_email, currency_code: order.currency_code, paid_at: paidAt,
     items: [receiptItem(receipt, p.amount_cents)] })
   return receipt

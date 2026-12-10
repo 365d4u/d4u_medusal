@@ -37,7 +37,7 @@ export interface CustomPaymentGatewayAdapter {
   validateConfig(i: PaymentIntent): Promise<void>
   createSession(i: PaymentIntent, billing: Row, ip?: string): Promise<GatewaySession>
   // Without authorizeCapture this operation can only observe the PSP.
-  capture(i: PaymentIntent, options?: { notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }): Promise<VerifiedCapture | null>
+  capture(i: PaymentIntent, options?: { returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }): Promise<VerifiedCapture | null>
   refund(i: PaymentIntent, request: RefundRequest): Promise<GatewayRefund>
 }
 type Options = { transport?: typeof fetch; timeout?: number; connections?: (revision?: number) => Promise<Connections>
@@ -76,7 +76,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
     if (!isPaypal(i.payment_provider)) oceanCredentials(config, i.payment_provider)
     return config
   }
-  async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification, authorizeCapture?: () => Promise<void>) {
+  async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification, authorizeCapture?: () => Promise<void>, returning = false) {
     const options = { ...c.paypal, config_revision: String(c.revision) }
     if (notification) {
       const { headers, body } = notification
@@ -116,6 +116,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       unit = unitOf(order)
     }
     if (order.status !== 'COMPLETED') {
+      if (returning && order.status === 'VOIDED') throw new CustomizationError(409, 'PAYMENT_CANCELLED', 'Provider cancelled the order')
       if (!notification && ['CREATED','SAVED','APPROVED','PAYER_ACTION_REQUIRED','VOIDED'].includes(order.status) && !unit.payments?.captures?.length) return null
       pending()
     }
@@ -183,15 +184,15 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       const backend = httpOrigin(options.backend ?? process.env.PUBLIC_BACKEND_URL)
       if (!backend) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Public backend URL is unavailable')
       const fields = oceanHostedSessionFields(oceanCredentials(c, i.payment_provider), { id: i.intent_no, amount, currency_code: i.currency_code,
-        email: i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl,
+        email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl,
         noticeUrl: backend + '/webhooks/oceanpayment' })
       const sandbox = c.ocean.environment !== 'production'
       const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'
       return { id: i.intent_no, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
     },
-    async capture(i, { notification, authorizeCapture } = {}) {
+    async capture(i, { notification, authorizeCapture, returning } = {}) {
       const c = await pinnedConnections(i)
-      if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture)
+      if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning)
       const credentials = oceanCredentials(c, i.payment_provider)
       let data: Row
       let capturedAt: string | undefined
@@ -205,7 +206,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (String(data.payment_status) !== '1' || !['0','2'].includes(String(data.payment_authType))) pending()
       } else {
         const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
-          c.ocean.environment === 'production', transport, timeout)
+          c.ocean.environment === 'production', transport, timeout, returning)
         if (!sale) return null
         data = sale
         // Only the order query signs the GMT+8 payment_dateTime.

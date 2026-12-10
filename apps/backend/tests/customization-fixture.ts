@@ -17,6 +17,7 @@ export async function fixture() {
   await initializeCustomizationSchema(pg)
   await pg.exec('CREATE TABLE fixture_native_order (id text PRIMARY KEY, cancelled boolean NOT NULL DEFAULT false)')
   let failPromotion = ''
+  const customers = new Map<string, string>()
   const acl: MedusaCustomizationAcl = {
     async resolvePhysicalAnchorSku(input) {
       const generic = createDefaultGenericJewelryAnchor({ physical_product_id: 'prod_generic', physical_variant_id: 'var_generic' })
@@ -24,15 +25,17 @@ export async function fixture() {
         physical_product_id: 'prod_jewel', physical_variant_id: 'var_jewel', requires_shipping: input.sku !== 'DIGITAL' }) : generic
     },
     async resolveOrEnsureCustomer(input) {
-      const email = input.customer_email ?? 'customer@example.test'
-      return { id: input.customer_id ?? 'cus_' + email, email }
+      const email = input.customer_email?.toLowerCase() ?? customers.get(input.customer_id ?? '') ?? 'customer@example.test'
+      const id = input.customer_id ?? 'cus_' + email
+      customers.set(id, email)
+      return { id, email }
     },
     async cancelMedusaOrder(id) {
       await pg.query('UPDATE fixture_native_order SET cancelled=true WHERE id=$1', [id])
     },
   }
   const rt: CustomizationRuntime = {
-    acl,
+    acl, returnRefSecret: 'fixture-return-key',
     reader: { query: pg.query.bind(pg), snapshot: run => pg.transaction(async tx => {
       await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
       return run(tx)

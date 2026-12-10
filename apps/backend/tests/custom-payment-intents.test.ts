@@ -145,16 +145,16 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
   const { rt, pg, draft, session, capture, psp } = await setup(t)
   const a = await draft(), b = await draft()
   const ocean = {payment_provider:'ocean_card',billing_address:billing}
-  for (const bad of ['//another.test/path','https://another.test','/\\another.test','/%2fexample.test'])
+  for (const bad of ['//another.test/path','https://another.test','/\\another.test','/%2fexample.test','/pay/callback?crm_contact_id=internal','/pay/return?card_token=private'])
     await assert.rejects(session(a.id,'bad',{...ocean,return_path:bad}),{httpStatus:400})
-  const cardBody = { ...ocean, return_path: '/payment/callback?target=order&ref=ref_123' }
+  const cardBody = { ...ocean, return_path: '/pay/callback?target=order&ref=ref_123' }
   const card = await session(a.id,'card',cardBody)
   const apple = await session(b.id,'apple',{...ocean,payment_provider:'ocean_applepay'})
-  assert.equal(apple.session!.fields.backUrl, 'https://store.example.test/custom-payment/return')
+  assert.equal(apple.session!.fields.backUrl, 'https://store.example.test/pay/return?ref=' + apple.return_ref)
   const fields = card.session!.fields
   assert.equal(fields.methods,'Credit Card')
   assert.equal(fields.order_number,card.intent_no)
-  assert.equal(fields.backUrl,'https://store.example.test/payment/callback?target=order&ref=ref_123')
+  assert.equal(fields.backUrl,'https://store.example.test/pay/callback?target=order&ref=' + card.return_ref)
   assert.equal(fields.noticeUrl,'https://api.example.test/webhooks/oceanpayment')
   for (const [checkout, method, code] of [[card.session!, 'Credit Card', 'c-1'], [apple.session!, 'ApplePay', 'a-1']] as const) {
     assert.equal(checkout.mode, 'hosted')
@@ -177,7 +177,8 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
     fields: { ...fields, key: 'embedded-card-key', signValue: 'old-signature' } } }
   await pg.query('UPDATE d4u_custom_payment_intent SET gateway_session_json=$1 WHERE id=$2', [JSON.stringify(legacy), card.id])
   assert.deepEqual(await session(a.id,'card',cardBody), card)
-  assert.deepEqual((await getIntent(pg,card.id)).gateway_session_json?.checkout, card.session)
+  const storedCheckout = (await getIntent(pg,card.id)).gateway_session_json?.checkout
+  assert.deepEqual(storedCheckout, { ...card.session, fields: { ...fields, backUrl: fields.backUrl.split('&ref=')[0] } })
   const confirm = (no:string, data:Row) => confirmCustomWebhook(rt,'ocean',no,{body:data,headers:{}})
   const good = psp.oceanNotice(fields,'OP1')
   for (const forged of [{...good.body,payment_id:'OP2'},{...good.body,terminal:'apple-1'},{...good.body,order_amount:'0.01'}, {...fields,payment_status:'1'}])
@@ -592,12 +593,12 @@ test('Custom checkout uses its own origin and rejects unusable Ocean notice URLs
   const psp = protocolFixture(undefined, 1, {})
   rt.intentGateway = psp.gateway
   const order = await draft()
-  const path = '/custom-payment/return?ref=opaque'
+  const path = '/pay/return'
   const ocean = { payment_provider: 'ocean_card', billing_address: billing, return_path: path }
   delete process.env.PUBLIC_BACKEND_URL
   const paypal = await session(order.id, 'paypal', { return_path: path })
   const context = psp.orders.get(paypal.session!.order_id)!.payment_source.paypal.experience_context
-  assert.deepEqual([context.return_url, context.cancel_url], [custom + path, custom + path])
+  assert.deepEqual([context.return_url, context.cancel_url], [custom + path + '?ref=' + paypal.return_ref, custom + path + '?ref=' + paypal.return_ref])
   const invalidConfig = { httpStatus: 503, code: 'PAYMENT_CONFIG_UNAVAILABLE' }
   await assert.rejects(session(order.id, 'ocean', ocean), invalidConfig)
   for (const invalid of ['   ', 'relative/path', 'https://', 'ftp://api.example.test']) {
@@ -605,11 +606,13 @@ test('Custom checkout uses its own origin and rejects unusable Ocean notice URLs
     await assert.rejects(session(order.id, 'ocean', ocean), invalidConfig)
   }
   process.env.PUBLIC_BACKEND_URL = ' https://api.example.test/ '
-  const fields = (await session(order.id, 'ocean', ocean)).session!.fields
-  assert.equal(fields.backUrl, custom + path)
+  const created = await session(order.id, 'ocean', ocean)
+  const fields = created.session!.fields
+  assert.equal(fields.backUrl, custom + path + '?ref=' + created.return_ref)
   assert.equal(fields.noticeUrl, 'https://api.example.test/webhooks/oceanpayment')
   process.env.CUSTOM_STOREFRONT_URL = ' '
-  assert.equal((await session(order.id, 'fallback', ocean)).session!.fields.backUrl, legacy + path)
+  const fallback = await session(order.id, 'fallback', ocean)
+  assert.equal(fallback.session!.fields.backUrl, legacy + path + '?ref=' + fallback.return_ref)
 })
 
 test('Ocean card and Apple Pay reject missing credentials at lock and on every use of a pinned snapshot', async t => {

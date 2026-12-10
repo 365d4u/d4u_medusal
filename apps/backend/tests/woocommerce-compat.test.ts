@@ -30,8 +30,7 @@ test('HTTP logging redacts Woo query credentials including failed requests and r
 test('HTTP request URL and Referer redact custom payment card tokens on both token routes', () => {
   registerWooLogRedaction()
   const morgan = require('morgan')
-  for (const suffix of ['', '/pay']) {
-    const path = '/store/custom-orders/payment-cards/secret-test-token' + suffix
+  for (const path of ['/pay/secret-test-token', '/store/payment-cards/secret-test-token/payment-intents']) {
     const safe = path.replace('secret-test-token', '[REDACTED]')
     const req = { originalUrl: path, headers: { referer: 'https://example.invalid' + path } }
     assert.equal(morgan.url(req), safe)

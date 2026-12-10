@@ -49,11 +49,12 @@ export interface CustomizationRuntime {
   reader: Connection & { snapshot<T>(run: (db: Connection) => Promise<T>): Promise<T> }
   transaction<T>(run: (tx: Transaction) => Promise<T>): Promise<T>
   gateway?: CaptureVerifier
+  returnRefSecret?: string | Buffer
   intentGateway?: import('../../adapters/custom-payment-gateway').CustomPaymentGatewayAdapter
   oceanPolicy?: () => Promise<{ enabled: boolean; threshold: number; currency: string }>
 }
 export type Actor =
-  | { type: 'staff'; id: string; role: 'staff' | 'supervisor' | 'finance' | 'admin'; is_superadmin: boolean; can_manage_payment_limit?: boolean }
+  | { type: 'staff'; id: string; role: 'staff' | 'supervisor' | 'finance' | 'admin'; is_superadmin: boolean; can_manage_payment_limit?: boolean; crm?: { agent_id?: string } }
   | { type: 'customer' | 'card'; id: string }
 export class CustomizationError extends Error {
   constructor(readonly httpStatus: number, readonly code: string, message: string) { super(message) }

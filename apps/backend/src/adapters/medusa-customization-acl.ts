@@ -22,7 +22,7 @@ export interface CaptureVerifier {
     currency_code: string; provider: PaymentProviderCode; receipt_reference: string }): Promise<{ provider_payment_id: string }>
 }
 export interface CustomDomainEventSink {
-  append(db: Connection, events: CustomOutboxEvent[]): Promise<void>
+  append(db: Connection, events: CustomOutboxEvent[], paymentCardId?: string): Promise<void>
 }
 
 function invalid(message: string): never { throw new CustomizationError(422, 'INVALID_ANCHOR_OR_CUSTOMER', message) }
@@ -179,10 +179,12 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
   const pool = database(process.env.DATABASE_URL!)
   const orders = scope.resolve<IOrderModuleService>(Modules.ORDER)
   const acl = medusaAcl(scope, orders, pool)
+  const signingKey = scope.resolve('configModule').projectConfig.http.jwtSecret
   const eventSink = scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true }) ?? customOutbox
   const gateway = scope.resolve<import('./custom-payment-gateway').CustomPaymentGatewayAdapter | CaptureVerifier>('customPaymentGateway', { allowUnregistered: true })
   return {
     reader: { query: pool.query.bind(pool), snapshot: run => pgTransaction(pool, 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', run) },
+    returnRefSecret: typeof signingKey === 'string' || Buffer.isBuffer(signingKey) ? signingKey : undefined,
     acl, gateway: gateway && 'verifyCapture' in gateway ? gateway : undefined,
     intentGateway: gateway && 'createSession' in gateway ? gateway : createCustomPaymentGateway(),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,

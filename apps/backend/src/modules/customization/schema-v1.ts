@@ -1,3 +1,4 @@
+import { checkoutSchemaV6 } from './schema-checkout-v6'
 import { fulfillmentSchemaV5 } from './schema-fulfillment-v5'
 import { paymentSchemaV4 } from './schema-payments-v4'
 import { paymentSchemaV3 } from './schema-payments-v3'
@@ -204,5 +205,5 @@ export const schemaV1 = [
 ]
 
 export async function initializeCustomizationSchema(db: { exec(sql: string): Promise<unknown> }) {
-  await db.exec(['BEGIN', ...schemaV1, ...migrateUniqueIndexes('up'), ...paymentSchemaV3, ...paymentSchemaV4, ...fulfillmentSchemaV5, 'COMMIT'].join(';\n'))
+  await db.exec(['BEGIN', ...schemaV1, ...migrateUniqueIndexes('up'), ...paymentSchemaV3, ...paymentSchemaV4, ...fulfillmentSchemaV5, ...checkoutSchemaV6, 'COMMIT'].join(';\n'))
 }

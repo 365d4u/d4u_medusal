@@ -1,12 +1,17 @@
-import { defineMiddlewares, authenticate } from "@medusajs/framework/http"
+import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
-import { requireStaffAccess } from '../lib/staff-access'
-import { recordStaffInvoiceAction } from '../lib/invoice-staff-activity'
+import { adminIntegrationAccess } from '../lib/crm-integration-auth'
+import { limitPaymentReturns } from '../lib/payment-return-limit'
+const privateStoreHeaders: express.RequestHandler = (_req, res, next) => {
+  res.setHeader('Cache-Control','no-store')
+  res.setHeader('Referrer-Policy','no-referrer')
+  next()
+}
 const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
   const fields = req.query.fields
-  if (fields !== undefined && (typeof fields !== 'string' || /d4u_custom_|custom_orders?\b/i.test(fields))) {
+  if (fields !== undefined && (typeof fields !== 'string' || /d4u_(?:custom|crm)_|custom_orders?\b|crm_(?:contact_id|conversation_id|agent_id|channel)\b/i.test(fields))) {
     res.status(400).json({ code: 'INVALID_FIELDS', message: 'Unsupported Store fields' })
     return
   }
@@ -20,17 +25,13 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
-  { matcher: '/admin/*', middlewares: [requireFeishuAccess,requireStaffAccess,recordStaffInvoiceAction] },
-  { matcher: /^\/store\/(?!custom-orders(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
-  { matcher: '/store/custom-orders/*', middlewares: [(_req, res, next) => {
-    res.setHeader('Cache-Control','no-store')
-    res.setHeader('Referrer-Policy','no-referrer')
-    next()
-  }] },
-  { matcher: '/store/custom-orders/payment-intents/:id/capture', method: 'POST', middlewares: [(req, res, next) =>
-    req.get('x-custom-payment-card-token') ? next() : authenticate('customer',['bearer'])(req,res,next)] },
-  { matcher: /^\/store\/custom-orders(?:\/(?!payment-cards(?:\/|$))[^/]+(?:\/(?:payments|payment-intents|artifacts\/[^/]+\/review))?)?\/?$/, middlewares: [authenticate('customer',['bearer'])] },
-  { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req, res, next) => {
+  { matcher: '/admin/*', middlewares: [adminIntegrationAccess] },
+  { matcher: /^\/store\/(?!(?:custom-orders|payment-cards)(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
+  { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
+  { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
+  { matcher: '/store/custom-orders/payment-intents/:id/capture', method: 'POST', middlewares: [authenticate('customer',['bearer'])] },
+  { matcher: /^\/store\/custom-orders(?:\/[^/]+(?:\/(?:payments|payment-intents|artifacts\/[^/]+\/review))?)?\/?$/, middlewares: [authenticate('customer',['bearer'])] },
+  { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
     const event = req.body as any
     const no = event?.resource?.custom_id
     if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED' || !customIntentNumber(no)) return next()

@@ -155,19 +155,31 @@ Admin 和 Store 的订单列表与详情都返回 `shipping_carrier`、`tracking
 
 审阅请求为 `{ decision: 'approved' | 'revision_requested', review_note?: string }`。已转正且在制的订单可以审阅各阶段的待审交付物。跟单代确认和客户要求修改时必须填写说明，上限 1000 字符。服务端按登录身份记录 `staff_proxy` 或 `customer_self`。每个交付物只能审阅一次，重审返回 `409 ARTIFACT_ALREADY_REVIEWED`。修改稿需另行上传。审阅后和收款后使用相同的水位线、交付物门槛与顺序推进规则。客户可见审阅状态、渠道、时间及客户自填说明。
 
-#### Store 定制收银台（Phase 3B）
+#### Store 支付卡与回跳（Phase 4A）
 
-`GET /store/custom-orders/payment-cards/:token` 返回 `ocean_exempt` 布尔值，表示这张卡是否已经获批豁免 Ocean 限额。审批人员 ID 仅在员工接口可见。`ocean_over_limit` 描述建卡时的建议总额，实际支付金额还须通过后端的实时限额校验。
+`GET /store/payment-cards/:token` 返回 `ocean_exempt` 布尔值，表示这张卡是否已经获批豁免 Ocean 限额。审批人员 ID 仅在员工接口可见。`ocean_over_limit` 描述建卡时的建议总额，实际支付金额还须通过后端的实时限额校验。
 
-`POST /store/custom-orders/:id/payment-intents` 和 `POST /store/custom-orders/payment-cards/:token/payment-intents` 对 `ocean_card`、`ocean_applepay` 返回 `session = { mode: 'hosted', action_url, fields, sandbox, method }`。前端以表单 POST 将 `fields` 提交至 `action_url`。测试环境为 `https://test-secure.oceanpayment.com/gateway/service/pay`，生产环境为 `https://secure.oceanpayment.com/gateway/service/pay`。Hosted 签名在 `terminal` 和 `order_number` 之间包含完整的 `backUrl`。公钥字段 `key` 仅用于嵌入式信用卡收银台。[Hosted Auto Redirect](https://dev.oceanpayment.com/en/docs/payment/host-page/integration/) · [签名规范](https://dev.oceanpayment.com/en/docs/payment/sign/)
+`POST /store/custom-orders/:id/payment-intents` 和 `POST /store/payment-cards/:token/payment-intents` 对 `ocean_card`、`ocean_applepay` 返回 `session = { mode: 'hosted', action_url, fields, sandbox, method }`。前端以表单 POST 将 `fields` 提交至 `action_url`。测试环境为 `https://test-secure.oceanpayment.com/gateway/service/pay`，生产环境为 `https://secure.oceanpayment.com/gateway/service/pay`。Hosted 签名在 `terminal` 和 `order_number` 之间包含完整的 `backUrl`。公钥字段 `key` 仅用于嵌入式信用卡收银台。[Hosted Auto Redirect](https://dev.oceanpayment.com/en/docs/payment/host-page/integration/) · [签名规范](https://dev.oceanpayment.com/en/docs/payment/sign/)
 
-定制收银台要求账单名、姓、电话、地址第一行、两位国家代码，以及订单客户邮箱和有效请求 IP。名、姓、邮箱、电话和邮编各限 50 字符，省或州限 100 字符，城市和合并后的两行街道地址各限 500 字符（含两行间的空格）。美国、加拿大账单必填 `province`，发送为 `billing_state`。校验失败返回 `400 INVALID_INTENT`，修正后可复用原幂等键。[Oceanpayment 账单参数](https://dev.oceanpayment.com/en/docs/payment/parameter/)
+定制收银台要求账单名、姓、电话、地址第一行、两位国家代码，以及邮箱和有效请求 IP。支付卡通过 `billing_address.email` 提供付款人的账单邮箱，登录单笔订单使用归属客户的邮箱。名、姓、邮箱、电话和邮编各限 50 字符，省或州限 100 字符，城市和合并后的两行街道地址各限 500 字符（含两行间的空格）。美国、加拿大账单必填 `province`，发送为 `billing_state`。校验失败返回 `400 INVALID_INTENT`，修正后可复用原幂等键。[Oceanpayment 账单参数](https://dev.oceanpayment.com/en/docs/payment/parameter/)
 
-本地使用 `apps/web` 联调时，将 `http://localhost:3001` 加入后端的 `STORE_CORS`、`AUTH_CORS`，并设 `STOREFRONT_URL=http://localhost:3001`。浏览器回跳到发起支付的源后，原标签页才能读取对应的 `sessionStorage`。后端接受带查询串的同源 `return_path`，包括 `/payment/callback?target=card&ref=ref_123`。联调时传入前端实际挂载的回跳页。
+本地使用 `apps/web` 联调时，将 `http://localhost:3001` 加入后端的 `STORE_CORS`、`AUTH_CORS`，并设 `STOREFRONT_URL=http://localhost:3001`。支付意图默认回跳 `/pay/return`，也接受同源 `/pay/` 下的回跳路径。后端设置最终 `ref` 参数，前端使用已签名的完整表单 URL。
+
+| 接口 | 鉴权与响应 |
+| --- | --- |
+| `GET /store/payment-cards/:token` | 店铺 publishable key 与分享路径中的随机 token。返回 `PublicPaymentCard`，含 `masked_customer_email`、`label`、`item_kind`、`target_type` 与实收摘要 `receipt`。任何设备均可重开已付卡查看收据。 |
+| `POST /store/payment-cards/:token/payment-intents` | 创建返回 201。原有 `id`、`intent_no`、`session` 等字段增加 `return_ref`。稳定幂等键重试得到同一引用。登录单笔意图也返回 `return_ref`。 |
+| `POST /store/payment-cards/:token/payment-intents/:intentId/capture` | 请求体 `{}`。验证卡、意图与 PSP 归属，成功时返回 `{status:"settled", receipt}`。 |
+| `POST /store/payment-cards/returns/confirm` | 店铺 publishable key 即可调用。请求 `{return_ref, provider_token?, payer_id?}`，PayPal URL 的 `token` 映射为 `provider_token`，`PayerID` 映射为 `payer_id`。Ocean 仅需 `return_ref`。 |
+| `POST /store/custom-orders/payment-intents/:id/capture` | 单笔订单捕获，要求归属客户的 Bearer JWT。 |
+
+付款卡忽略客户 Cookie 和 Bearer。付款明细 `target_type` 可取 `custom_draft` 或 `custom_order`，省略时由 `item_kind` 推导。后续接入标准订单时可扩展 `standard_draft` 和 `standard_order`。金额使用最小货币单位的整数。卡状态为 `paid` 时展示 `receipt`，隐藏支付控件。
+
+无状态回跳响应 `status` 可取 `settled`、`pending`、`cancelled`、`failed`。仅 `settled` 带收据，字段为 `amount_cents, currency_code, payment_method, masked_customer_email, paid_at, items[{order_no,title,amount_cents}]`。PayPal 的匹配订单 token 可请求捕获。缺少它时仅查询 PSP。Ocean 使用已验证的回执或签名查单。重复回跳返回同一收据。未知引用返回 404，单笔订单引用返回 `401 AUTH_REQUIRED`，错误的 PayPal token 在待付款时返回 422，未知字段返回 400，限流返回 429 与 `Retry-After`。回跳页面可在新浏览器直接从 URL 读取引用。
 
 #### Admin 定制工作台（Phase 3A）
 
-三个读取接口均要求员工认证与 `custom-orders` 页面权限，响应为 `private, no-store`。未认证返回 `401`，权限不足返回 `403`。
+工作台员工读取这些接口需要员工认证与 `custom-orders` 页面权限。CRM 机器的可读接口见下方白名单。响应为 `private, no-store`。未认证返回 `401`，权限不足返回 `403`。
 
 **`GET /admin/custom-orders/context`** 返回当前员工的工作台上下文。
 
@@ -180,11 +192,11 @@ Admin 和 Store 的订单列表与详情都返回 `shipping_carrier`、`tracking
 | `policies`、`default_sku` | `policies` 与 `GET /admin/custom-orders/policies` 返回相同的启用模板，默认模板在前。`default_sku` 是通用实体珠宝 SKU。 |
 | `storefront_origin` | 已配置的 HTTP(S) 店铺 origin，缺失或无效时为 `null`。 |
 
-**`GET /admin/custom-orders/payment-cards`** 支持 `customer_id`、`customer_email` 和 `status=open|paid|cancelled|expired` 精确组合筛选，邮箱忽略大小写。响应为 `{ payment_cards, count, limit, offset }`。
+**`GET /admin/payment-cards`** 支持 `crm_contact_id`、`customer_id`、`customer_email` 和 `status=open|paid|cancelled|expired` 精确组合筛选，邮箱忽略大小写。响应为 `{ payment_cards, count, limit, offset }`。
 
 - 每行包含 `id, card_no, customer_id, customer_email, status, effective_status, currency_code, total_amount_cents, settled_total_cents, ocean_over_limit, ocean_exempt, ocean_exempt_by_staff_id, allow_item_deselect, allow_amount_edit, items, settled_items, deselected_order_ids, expires_at, paid_at, created_at`。两个卡级编辑标志表示至少一项允许对应操作，各明细保留自己的权限。尚无结算回执时，结算总额为 `null`，结算明细与取消勾选清单均为空数组。
 - `status` 保留持久化值，筛选使用 `effective_status`。到期的 `open / processing` 卡以及已标记 `expired` 的卡均匹配 `status=expired`。已付款或取消的卡保留原状态。
-- 仅 `effective_status=open` 返回 `share_path=/custom-payment-cards/{access_token}`，并在配置店铺 origin 时返回 `payment_url`。建卡 `POST /admin/custom-orders/payment-cards`（`201`）和按 ID 查卡 `GET /admin/custom-orders/payment-cards/:id` 同样返回这些分享字段，并为开放卡保留既有的 `access_token`。客服可直接复制 `payment_url`。终态与实时过期卡省略分享字段和令牌。
+- 仅 `effective_status=open` 返回 `share_path=/pay/{access_token}`，并在配置店铺 origin 时返回 `payment_url`。建卡 `POST /admin/payment-cards`（`201`）返回这些分享字段，并为开放卡保留既有的 `access_token`。客服可直接复制 `payment_url`。终态与实时过期卡省略分享字段和令牌。
 
 **`GET /admin/custom-orders/refunds`** 限财务、管理员或超管访问。支持 `status=pending|succeeded|failed`、`custom_order_id`、`payment_intent_id` 精确组合筛选，响应为 `{ refunds, count, limit, offset }`。
 
@@ -192,6 +204,19 @@ Admin 和 Store 的订单列表与详情都返回 `shipping_carrier`、`tracking
 - `can_admin_close` 表示该笔退款满足人工结案条件，即处于 `pending` 满六小时、无外部退款号且无有效网关租约。工作台在 `actor.can_admin && refund.can_admin_close` 时显示结案操作。管理员核对商户记录后，通过 `POST /admin/custom-orders/refunds/:id/close` 在 `reason` 中填写未执行退款的依据。服务端在锁内复核条件，再记录经办人、时间和原因，将退款改为 `failed` 并释放预留额度。
 
 两个列表均使用 `limit=20`（允许 1–100）和 `offset=0` 作为默认分页参数，按创建时间倒序、ID 升序稳定排序。在同一个只读可重复读快照中计算筛选后的总数并取页，偏移量越界返回空列表与实际总数。非法分页或状态值返回 `400`。
+
+#### CRM Inbox 服务端接入
+
+服务器通过 `X-D4U-Integration-Key` 提供 `CRM_INTEGRATION_SECRET`，可传 `X-D4U-CRM-Agent-Id`。未设置密钥、密钥错误或显式关闭时返回 `401 CRM_UNAUTHORIZED`。`CRM_INTEGRATION_ENABLED` 可省略，显式启用值为 `true`。机器凭证按请求方法和路径检查权限，即使同时提交管理员凭证也受机器白名单约束。
+
+| 方法 | 机器允许的路径 |
+| --- | --- |
+| GET | `/admin/custom-orders`、`/admin/custom-orders/:id`、`/admin/payment-cards` |
+| POST | `/admin/custom-orders/drafts`、`/admin/payment-cards`、`/admin/payment-cards/:id/cancel` |
+
+创建草稿及支付卡可传内网字段 `crm_contact_id`、`crm_channel`、`crm_conversation_id`、`crm_agent_id`。代理人请求头优先于请求体。首个草稿可用邮箱建立 Medusa 客户及联系人映射，后续使用相同联系人即可创建草稿。相同联系人绑定不同客户时返回 `409 CRM_CONTACT_CUSTOMER_MISMATCH`。列表按 `?crm_contact_id=...` 查映射客户的全部记录，包含员工之前创建的记录。卡明细的订单仍须归属同一客户。
+
+`POST /admin/payment-cards/:id/payments` 由具备财务权限的员工提供付款凭证或线下收款备注及幂等键。CRM 机器访问此接口以及退款、发货、结案、重推、权限设置等操作均被拒绝。Webhook 与 AMQP 消息的 `payload` 可含三个非空路由字段 `crm_contact_id`、`crm_channel`、`crm_conversation_id`。客户邮件使用单独的收据投影。
 
 ### 6.2 定制账本与收款通知
 

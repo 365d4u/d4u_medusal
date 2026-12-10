@@ -17,14 +17,14 @@ deploy = runpy.run_path(str(SCRIPTS / 'deploy-test.py'))
 
 class TestCustomDeployment(unittest.TestCase):
     def test_both_entry_points_preserve_legacy_routes_and_protect_bearer_paths(self):
-        routes = {'/_next/', '/custom-payment-cards/', '/custom-payment/', '/account/custom-orders'}
-        api_route = '/store/custom-orders/payment-cards/'
+        routes = {'/_next/', '/pay', '/pay/', '/account'}
+        api_route = '/store/payment-cards/'
         with patch.dict(os.environ, {'D4U_TEST_WEB_PORT': '3201'}):
             configured = nginx['render_test_config']()
             self.assertEqual(configured, feishu['test_nginx_config']())
         legacy = configured
         for route in routes | {api_route}:
-            pattern = r'^    location \^~ ' + re.escape(route) + r' \{\n(.*?)^    \}\n'
+            pattern = r'^    location ' + ('= ' if route == '/pay' else r'\^~ ') + re.escape(route) + r' \{\n(.*?)^    \}\n'
             matches = list(re.finditer(pattern, configured, re.M | re.S))
             self.assertEqual(len(matches), 1, route)
             block = matches[0].group()
@@ -34,20 +34,23 @@ class TestCustomDeployment(unittest.TestCase):
             for header, value in [('Host', '$host'), ('X-Real-IP', '$remote_addr'),
                                   ('X-Forwarded-For', '$remote_addr'), ('X-Forwarded-Proto', 'https')]:
                 self.assertIn(f'proxy_set_header {header} {value};', block)
-            if route in {api_route, '/custom-payment-cards/'}:
+            if route in {api_route, '/pay/'}:
                 self.assertIn('access_log off;', block)
-                self.assertIn('error_log /dev/null;', block)
+                self.assertIn('error_log /dev/null crit;', block)
             if route == api_route:
                 self.assertIn('limit_req zone=d4u_invoice burst=30 nodelay;', block)
                 self.assertIn('limit_req_status 429;', block)
             legacy = legacy.replace(block, '')
-        redirect = re.search(r'^    location ~ \^/\(custom-payment-cards\|store/custom-orders/payment-cards\)/ \{.*?^    \}\n',
+        redirect = re.search(r'^    location ~ \^/\(pay\|store/payment-cards\)/ \{.*?^    \}\n',
                              legacy, re.M | re.S)
         self.assertIsNotNone(redirect)
         self.assertIn('return 301 https://$host$request_uri;', redirect.group())
         self.assertIn('access_log off;', redirect.group())
-        self.assertIn('error_log /dev/null;', redirect.group())
-        self.assertEqual(legacy.replace(redirect.group(), ''), nginx['conf'])
+        self.assertIn('error_log /dev/null crit;', redirect.group())
+        self.assertIn('CRM_SCOPE_FORBIDDEN', configured)
+        original = legacy.replace(redirect.group(), '').split('limit_req_zone', 1)[1]
+        original = re.sub(r'^    if \(\$d4u_crm_outside_api\).*?\n', '', original, flags=re.M)
+        self.assertEqual('limit_req_zone' + original, nginx['conf'])
 
     def test_remote_custom_settings_take_precedence_even_when_empty(self):
         merge = deploy['custom_environment']
@@ -55,7 +58,7 @@ class TestCustomDeployment(unittest.TestCase):
             'CUSTOM_STOREFRONT_URL': 'https://shop.test', 'PUBLIC_BACKEND_URL': 'https://api.test',
             'CUSTOM_ORDER_WEBHOOK_URL': 'https://webhook.test', 'CUSTOM_ORDER_WEBHOOK_SECRET': '',
             'CUSTOM_ORDER_AMQP_URL': 'amqps://broker.test', 'CUSTOM_ORDER_AMQP_QUEUE': 'orders_test',
-            'CUSTOM_ORDER_EMAIL_ENABLED': 'false',
+            'CUSTOM_ORDER_EMAIL_ENABLED': 'false', 'CRM_INTEGRATION_SECRET': 'fixture-key', 'CRM_INTEGRATION_ENABLED': 'true',
         }
         local = {key: 'local' for key in remote}
         local['UNRELATED'] = 'keep'

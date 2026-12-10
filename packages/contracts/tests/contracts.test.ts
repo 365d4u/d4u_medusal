@@ -536,6 +536,12 @@ describe('Draft, refund and payment card boundaries', () => {
       assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, expires_at }), { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
     }
     assert.equal(assertCreateCombinedPaymentCardRequest({ ...request, expires_at: '2028-02-29T12:34:56.123+08:00' }).expires_at, '2028-02-29T12:34:56.123+08:00')
+    const inferred = assertCreateCombinedPaymentCardRequest(request).items[0].target_type
+    assert.equal(inferred, item.item_kind === 'new_draft_deposit' ? 'custom_draft' : 'custom_order')
+    for (const target_type of ['standard_draft', 'standard_order', inferred === 'custom_order' ? 'custom_draft' : 'custom_order']) {
+      assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, items: [{ ...item, target_type }] }),
+        { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
+    }
     assert.equal(assertCreateCombinedPaymentCardRequest({ ...request, expires_at: '2031-07-02' }).expires_at, '2031-07-02T00:00:00.000Z')
     assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, customer_email: 'someone' }), { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID })
     assert.throws(() => assertCreateCombinedPaymentCardRequest({ ...request, items: [{ ...item, expected_order_status: 'unknown' }] }),

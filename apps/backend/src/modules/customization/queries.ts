@@ -1,4 +1,6 @@
-import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO } from '../../shared/contracts'
+import { cardTargetType } from '../../shared/contracts'
+import { crmCustomerFilter } from './crm'
+import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
 import { CustomizationError, getOrder, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
 import { orderRefundableCents } from './refund-eligibility'
@@ -56,14 +58,38 @@ function settledCard(c: PaymentCard) {
 export function hasCardExpired(expiresAt: PaymentCard['expires_at']) {
   return expiresAt !== null && new Date(expiresAt).getTime() <= Date.now()
 }
-export function publicCard(c: PaymentCard, snapshotStatus = c.status) {
+function maskEmail(email: string) {
+  const at = email.lastIndexOf('@')
+  return at > 0 ? email.slice(0, 1) + '***' + email.slice(at) : '***'
+}
+
+export function paidCardReceipt(card: PaymentCard): PaymentCardReceipt | null {
+  if (card.status !== 'paid' || !card.receipt_json) return null
+  const summary = settledCard(card)
+  const receipts: Row[] = card.receipt_json.receipts ?? []
+  return {
+    amount_cents: summary.settled_total_cents, currency_code: card.currency_code, payment_method: card.receipt_json.payment_method ?? card.provider,
+    masked_customer_email: maskEmail(card.customer_email), paid_at: new Date(card.paid_at).toISOString(),
+    items: (summary.settled_items ?? []).map(item => ({
+      order_no: item.custom_order_no, title: receipts.find(r => r.order?.id === item.custom_order_id)?.order.title
+        ?? card.items_json.find(i => i.custom_order_id === item.custom_order_id)?.label ?? item.custom_order_no,
+      amount_cents: item.allocated_amount_cents,
+    })),
+  }
+}
+export function requirePaidReceipt(card: PaymentCard) {
+  const receipt = paidCardReceipt(card)
+  if (!receipt) throw new CustomizationError(503, 'RECEIPT_UNAVAILABLE', 'Payment receipt unavailable')
+  return receipt
+}
+export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPaymentCard {
   const expiresAt = c.expires_at ? new Date(c.expires_at).toISOString() : null
   const expired = (snapshotStatus === 'open' || snapshotStatus === 'processing') && hasCardExpired(c.expires_at)
   const effective = expired ? 'expired' : snapshotStatus
-  return { card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
+  return { masked_customer_email: maskEmail(c.customer_email), receipt: paidCardReceipt(c), card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
     ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => ({
-      label: i.label, item_kind: i.item_kind,
+      label: i.label, item_kind: i.item_kind, target_type: i.target_type ?? cardTargetType(i.item_kind),
       custom_order_no: i.custom_order_no, custom_order_id: i.custom_order_id, amount_cents: i.suggested_amount_cents,
       suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
     })), ...settledCard(c) }
@@ -108,11 +134,11 @@ export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const args: any[] = []
   const where = ['deleted_at IS NULL']
   const filters = actor.type === 'customer' ? { customer_id: actor.id } : filter
-  for (const key of ['customer_id','customer_email','status','bundle_group_no']) {
+  for (const key of ['customer_id','crm_contact_id','customer_email','status','bundle_group_no']) {
     if (filters[key] === undefined) continue
     if (typeof filters[key] !== 'string') throw new CustomizationError(400, 'INVALID_FILTER', 'Invalid order filter')
     args.push(key === 'customer_email' ? filters[key].toLowerCase() : filters[key])
-    where.push(key + '=$' + args.length)
+    where.push(key === 'crm_contact_id' ? crmCustomerFilter(args.length) : key + '=$' + args.length)
   }
   const limit = Number(filter.limit ?? 50), offset = Number(filter.offset ?? 0)
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)

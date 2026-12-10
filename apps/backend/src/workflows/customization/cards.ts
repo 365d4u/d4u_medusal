@@ -1,3 +1,4 @@
+import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
 import { confirmReferencedIntent } from './intents'
 import { randomBytes } from 'node:crypto'
 import { cardRequest, prepareCard, postCard, snapshots } from './card-allocation'
@@ -14,12 +15,17 @@ export async function createCombinedPaymentCard(rt: CustomizationRuntime, { acto
   const employee = staff(actor)
   const exempt = body.request_ocean_limit_exemption === true
   if (exempt && !staffCapabilities(employee).can_exempt_ocean) forbidden()
+  const audit = crmAudit(body, employee)
   const policy = await rt.oceanPolicy?.()
   return rt.transaction(async tx => {
     const ids: string[] = Array.isArray(body.items) ? body.items.map(item => assertNonEmptyString(item?.custom_order_id, 'custom_order_id')) : []
     const orders = await ordersById(tx, ids, true)
     if (ids.length && new Set(ids).size !== orders.length) notFound()
     const customerId = body.customer_id ?? orders[0]?.customer_id
+    if (audit.crm_contact_id && orders.length) {
+      const customer = await resolveCrmCustomer(rt, tx, audit, { customer_id: customerId, customer_email: body.customer_email })
+      await bindCrmCustomer(tx, audit, customer.id)
+    }
     const live = await snapshots(rt, tx, orders, customerId)
     const req = assertCreateCombinedPaymentCardRequest({ ...body, customer_email: body.customer_email ?? orders[0]?.customer_email,
       currency_code: body.currency_code ?? orders[0]?.currency_code, created_by_staff_id: employee.id,
@@ -38,7 +44,7 @@ export async function createCombinedPaymentCard(rt: CustomizationRuntime, { acto
     const card = { card_id: newId('cc'), customer_email: req.customer_email, currency_code: req.currency_code!,
       status: 'open' as const, items, expires_at: req.expires_at }
     const plan = planCombinedPaymentAllocations(card, ids, live, { batch_idempotency_key: card.card_id })
-    const created = await insert<PaymentCard>(tx, 'payment_card', { id: card.card_id, card_no: newId('CC'), access_token: randomBytes(32).toString('base64url'),
+    const created = await insert<PaymentCard>(tx, 'payment_card', { ...audit, id: card.card_id, card_no: newId('CC'), access_token: randomBytes(32).toString('base64url'),
       customer_id: customerId, customer_email: card.customer_email, currency_code: card.currency_code, total_amount_cents: plan.total_charged_cents,
       raw_total_amount_cents: JSON.stringify({ value: String(plan.total_charged_cents), precision: 20 }),
       ocean_exempt_by_staff_id: exempt ? employee.id : null,
@@ -86,7 +92,7 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
     if (current.status === 'paid' && key === current.idempotency_key && current.receipt_json) {
       if (current.receipt_json.request_fingerprint !== fingerprint)
         throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }], 'Idempotency key already used')
-      const { request_fingerprint, payment_intent_id, ...receipt } = current.receipt_json
+      const { request_fingerprint, payment_intent_id, payment_method, ...receipt } = current.receipt_json
       return receipt
     }
     const prepared = await prepareCard(rt, tx, current, req, policy, true)

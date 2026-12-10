@@ -11,7 +11,10 @@ import D4uCustomPaymentIntent from './models/payment-intent'
 import D4uCustomRefund from './models/refund'
 import D4uCustomOutboxEvent from './models/outbox-event'
 
+import D4uCrmContactLink from './models/crm-contact-link'
+
 export default class CustomizationService extends MedusaService({
+  D4uCrmContactLink,
   D4uCustomPaymentIntent,
   D4uCustomRefund,
   D4uCustomOutboxEvent,

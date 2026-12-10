@@ -19,6 +19,7 @@ export default model.define('d4u_custom_payment_intent', {
   selected_order_ids_json: model.json(),
   amount_overrides_json: model.json(),
   order_versions_json: model.json(),
+  return_token_hash: model.text().nullable(),
   return_path: model.text(),
   request_fingerprint: model.text(),
   idempotency_key: model.text(),
@@ -44,6 +45,7 @@ export default model.define('d4u_custom_payment_intent', {
   { name: 'chk_custom_intent_provider', expression: "payment_provider IN ('paypal_ppcp','paypal_pay_in_4','ocean_card','ocean_applepay')" },
   { name: 'chk_custom_intent_status', expression: "status IN ('created','pending_gateway','captured_pending_allocation','settled','unallocated_needs_refund','failed','cancelled','expired')" },
 ]).indexes([
+  { name: 'idx_custom_intent_return_hash', on: ['return_token_hash'], unique: true, where: 'return_token_hash IS NOT NULL AND ' + allPaymentRows },
   { name: 'idx_custom_intent_number', on: ['intent_no'], unique: true, where: allPaymentRows },
   { name: 'idx_custom_intent_order_key', on: ['target_type','custom_order_id','idempotency_key'], unique: true, where: allPaymentRows },
   { name: 'idx_custom_intent_card_key', on: ['target_type','payment_card_id','idempotency_key'], unique: true, where: allPaymentRows },

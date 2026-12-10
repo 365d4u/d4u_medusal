@@ -1,16 +1,17 @@
 import type { Command } from '../../workflows/customization/orders'
 import { publicCard } from './queries'
-import { resolveCustomStorefrontUrl } from './payment-urls'
+import { cardSharePath, resolveCustomStorefrontUrl } from './payment-urls'
 import { readRecordPage } from './pagination'
 import { eligibleForRefundClosure } from './refund-eligibility'
 import { CustomizationError, requireFinance, staff, type CustomizationRuntime, type PaymentCard, type Row } from './store'
 
 export function adminCard(card: PaymentCard, origin: string | null, snapshotStatus?: PaymentCard['status']) {
   const view = publicCard(card, snapshotStatus)
-  const sharePath = view.effective_status === 'open' ? '/custom-payment-cards/' + encodeURIComponent(card.access_token) : null
+  const sharePath = view.effective_status === 'open' ? cardSharePath(card.access_token) : null
   return {
     ...view, id: card.id, customer_id: card.customer_id, customer_email: card.customer_email,
-    ocean_exempt_by_staff_id: card.ocean_exempt_by_staff_id,
+    crm_contact_id: card.crm_contact_id, crm_channel: card.crm_channel, crm_conversation_id: card.crm_conversation_id,
+    crm_agent_id: card.crm_agent_id, source: card.source, ocean_exempt_by_staff_id: card.ocean_exempt_by_staff_id,
     allow_item_deselect: view.items.some(item => item.allow_customer_deselect),
     allow_amount_edit: view.items.some(item => item.allow_amount_edit),
     settled_total_cents: view.settled_total_cents ?? null, settled_items: view.settled_items ?? [],
@@ -51,9 +52,9 @@ export async function listPaymentCards(rt: CustomizationRuntime, { actor, body }
     THEN 'expired' ELSE status END AS effective_status FROM d4u_custom_payment_card) AS cards`
   const { rows, ...page } = await readPage<PaymentCard & { effective_status: PaymentCard['status'] }>(rt, body, cards,
     `id,card_no,customer_id,customer_email,status,effective_status,currency_code,total_amount_cents,ocean_over_limit,
-    ocean_exempt_by_staff_id,items_json,receipt_json,expires_at,paid_at,created_at,
+    provider,crm_contact_id,crm_conversation_id,crm_channel,crm_agent_id,source,ocean_exempt_by_staff_id,items_json,receipt_json,expires_at,paid_at,created_at,
     CASE WHEN effective_status='open' THEN access_token END AS access_token`,
-    ['customer_id', 'customer_email', 'status'], ['open', 'paid', 'cancelled', 'expired'], 'effective_status')
+    ['customer_id', 'crm_contact_id', 'customer_email', 'status'], ['open', 'paid', 'cancelled', 'expired'], 'effective_status')
   const origin = resolveCustomStorefrontUrl()
   return { payment_cards: rows.map(card => adminCard(card, origin, card.effective_status)), ...page }
 }

@@ -76,11 +76,18 @@ export interface CustomOrderSpecs {
   custom_attributes?: Record<string, string | number | boolean | null>
 }
 
+export interface CrmRouting {
+  crm_contact_id?: string
+  crm_channel?: string
+  crm_conversation_id?: string
+}
+export interface CrmAuditInput extends CrmRouting { crm_agent_id?: string }
+
 /** origin is the Phase 1 spelling of origin_channel. Both must agree when supplied. */
 export type CreateCustomOrderDraftRequest = (
   | { origin_channel: CustomOrderOrigin; origin?: CustomOrderOrigin }
   | { origin: CustomOrderOrigin; origin_channel?: CustomOrderOrigin }
-) & {
+) & CrmAuditInput & {
   customer_id?: string
   customer_email: string
   customer_name?: string
@@ -97,7 +104,6 @@ export type CreateCustomOrderDraftRequest = (
   threshold_policy?: ThresholdPolicyTemplate
   custom_stage_thresholds_cents?: StageThresholdOverrides
   specs?: CustomOrderSpecs
-  crm_conversation_id?: string
   created_by_staff_id?: string
   crm_staff_id?: string
   note?: string
@@ -641,10 +647,10 @@ export function assertCreateCustomOrderDraftRequest(
   )
 
   const optionalStrings: Pick<CreateCustomOrderDraftRequest,
-    'customer_id' | 'customer_name' | 'crm_conversation_id' | 'crm_staff_id' | 'created_by_staff_id' | 'note'
+    'customer_id' | 'customer_name' | keyof CrmAuditInput | 'crm_staff_id' | 'created_by_staff_id' | 'note'
   > = {}
   for (const key of [
-    'customer_id', 'customer_name', 'crm_conversation_id', 'crm_staff_id', 'created_by_staff_id', 'note',
+    'customer_id', 'customer_name', 'crm_contact_id', 'crm_channel', 'crm_conversation_id', 'crm_agent_id', 'crm_staff_id', 'created_by_staff_id', 'note',
   ] as const) {
     if (raw[key] !== undefined) optionalStrings[key] = assertNonEmptyString(raw[key], key)
   }

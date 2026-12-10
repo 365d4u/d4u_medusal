@@ -1,3 +1,4 @@
+import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
 import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
@@ -16,8 +17,10 @@ function skuInput(b: Row) {
 export async function createCustomDraft(rt: CustomizationRuntime, { actor, body }: Command) {
   const employee = staff(actor)
   const anchor = await rt.acl.resolvePhysicalAnchorSku(skuInput(body))
-  const customer = await rt.acl.resolveOrEnsureCustomer({ customer_email: body.customer_email, customer_id: body.customer_id })
+  const audit = crmAudit(body, employee)
+  const customer = await resolveCrmCustomer(rt, rt.reader, audit, { customer_email: body.customer_email, customer_id: body.customer_id })
   return rt.transaction(async tx => {
+    await bindCrmCustomer(tx, audit, customer.id)
     const code = body.threshold_policy_code ?? body.threshold_policy?.policy_id
     const rows = await tx.query(`SELECT * FROM d4u_custom_threshold_policy WHERE active AND deleted_at IS NULL AND
       ${code ? 'code=$1' : 'is_default'} ORDER BY code LIMIT 1`, code ? [code] : [])
@@ -30,7 +33,7 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
       shipping_fee_cents: body.shipping_fee_cents, physical_anchor: anchor, threshold_policy: policy,
       specs: body.specs ?? body.spec_json, note: body.note, custom_stage_thresholds_cents: body.custom_stage_thresholds_cents })
     computeStageThresholds(draft.estimated_product_total_cents, draft.shipping_fee_cents, draft.threshold_policy, draft.custom_stage_thresholds_cents)
-    return insert<CustomOrder>(tx, 'order', { id: newId('co'), order_no: newId('CO'), title: draft.title, customer_id: customer.id,
+    return insert<CustomOrder>(tx, 'order', { ...audit, id: newId('co'), order_no: newId('CO'), title: draft.title, customer_id: customer.id,
       customer_email: draft.customer_email, ...anchorColumns(draft.physical_anchor), currency_code: draft.currency_code,
       product_total_cents: draft.estimated_product_total_cents, shipping_fee_cents: draft.shipping_fee_cents,
       threshold_policy_code: template.code, threshold_policy_snapshot_json: draft.threshold_policy,

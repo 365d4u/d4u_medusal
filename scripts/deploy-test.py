@@ -48,7 +48,7 @@ def preserve_media_environment(local, remote, names, prefixes=()):
 def custom_environment(local, remote):
     # A missing channel on the host stays disabled even when a developer enabled it locally.
     channels = ('CUSTOM_ORDER_WEBHOOK_URL', 'CUSTOM_ORDER_WEBHOOK_SECRET', 'CUSTOM_ORDER_AMQP_URL',
-                'CUSTOM_ORDER_AMQP_QUEUE', 'CUSTOM_ORDER_EMAIL_ENABLED')
+                'CUSTOM_ORDER_AMQP_QUEUE', 'CUSTOM_ORDER_EMAIL_ENABLED', 'CRM_INTEGRATION_SECRET', 'CRM_INTEGRATION_ENABLED')
     merged = {key: value for key, value in local.items() if key not in channels}
     for key in (*channels, 'CUSTOM_STOREFRONT_URL', 'PUBLIC_BACKEND_URL'):
         if key in remote:

@@ -6,6 +6,7 @@ import {
   isSimpleEmail,
   isCustomOrderStatus,
   PAYMENT_PROVIDER_CODES,
+  type CrmAuditInput,
   type CustomOrderStatus,
   type InstallmentMetadata,
   type PaymentMode,
@@ -63,7 +64,14 @@ export type CombinedCardConflictReason =
   | 'CARD_EXPIRED'
   | 'DUPLICATE_ORDER_IN_CARD'
 
+// Reserve 'standard_draft' and 'standard_order' for a future standard-order ledger adapter.
+export type PaymentCardTargetType = 'custom_draft' | 'custom_order'
+export function cardTargetType(kind: CombinedCardItemKind): PaymentCardTargetType {
+  return kind === 'new_draft_deposit' ? 'custom_draft' : 'custom_order'
+}
+
 export interface CreateCombinedPaymentCardItemInput {
+  target_type?: PaymentCardTargetType
   custom_order_id: string
   custom_order_no?: string
   item_kind: CombinedCardItemKind
@@ -75,7 +83,7 @@ export interface CreateCombinedPaymentCardItemInput {
   expected_remaining_balance_cents?: Cents
 }
 
-export interface CreateCombinedPaymentCardRequest {
+export interface CreateCombinedPaymentCardRequest extends CrmAuditInput {
   customer_id?: string
   customer_email: string
   currency_code?: CurrencyCode
@@ -87,6 +95,7 @@ export interface CreateCombinedPaymentCardRequest {
 }
 
 export interface CombinedPaymentCardItemDTO {
+  target_type: PaymentCardTargetType
   card_item_id: string
   custom_order_id: string
   custom_order_no: string
@@ -101,8 +110,40 @@ export interface CombinedPaymentCardItemDTO {
 }
 
 export type PublicPaymentCardItemDTO = Pick<CombinedPaymentCardItemDTO,
-  'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' | 'suggested_amount_cents' |
+  'target_type' | 'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' | 'suggested_amount_cents' |
   'allow_customer_deselect' | 'allow_amount_edit'> & { amount_cents: Cents }
+
+export interface PaymentCardReceipt {
+  amount_cents: Cents
+  currency_code: CurrencyCode
+  payment_method: string
+  masked_customer_email: string
+  paid_at: string
+  items: { order_no: string; title: string; amount_cents: Cents }[]
+}
+
+export interface PublicPaymentCard {
+  card_no: string
+  status: 'open' | 'processing' | 'paid' | 'expired' | 'cancelled'
+  effective_status: PublicPaymentCard['status']
+  masked_customer_email: string
+  total_amount_cents: Cents
+  suggested_total_cents: Cents
+  currency_code: CurrencyCode
+  ocean_over_limit: boolean
+  ocean_exempt: boolean
+  expires_at: string | null
+  items: PublicPaymentCardItemDTO[]
+  receipt: PaymentCardReceipt | null
+  settled_total_cents?: Cents
+  settled_items?: { custom_order_id: string; custom_order_no: string; allocated_amount_cents: Cents }[]
+  deselected_order_ids?: string[]
+  executed_at?: string
+  settled_ocean_over_limit?: boolean | null
+}
+
+export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string }
+export type PaymentReturnResult = { status: 'settled'; receipt: PaymentCardReceipt } | { status: 'pending' | 'cancelled' | 'failed' }
 
 export interface CombinedPaymentCardDTO {
   card_id: string
@@ -152,6 +193,7 @@ export interface CombinedPaymentConflictPayload {
 }
 
 export interface CombinedPaymentAllocationDTO {
+  target_type: PaymentCardTargetType
   custom_order_id: string
   custom_order_no: string
   allocated_amount_cents: Cents
@@ -182,7 +224,7 @@ export function isValidCardExpiry(value: unknown): value is string {
 
 export function assertCreateCombinedPaymentCardRequest(
   input: unknown
-): CreateCombinedPaymentCardRequest & { currency_code: CurrencyCode } {
+): Omit<CreateCombinedPaymentCardRequest, 'items'> & { currency_code: CurrencyCode; items: (CreateCombinedPaymentCardItemInput & { target_type: PaymentCardTargetType })[] } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ContractValidationError(
       ContractErrorCode.COMBINED_CARD_ITEM_INVALID,
@@ -212,7 +254,7 @@ export function assertCreateCombinedPaymentCardRequest(
   }
 
   const seenOrderIds = new Set<string>()
-  const normalizedItems: CreateCombinedPaymentCardItemInput[] = []
+  const normalizedItems: (CreateCombinedPaymentCardItemInput & { target_type: PaymentCardTargetType })[] = []
 
   for (let i = 0; i < raw.items.length; i++) {
     const item = raw.items[i] as Record<string, unknown>
@@ -255,7 +297,11 @@ export function assertCreateCombinedPaymentCardRequest(
     if (item.expected_order_status !== undefined && !isCustomOrderStatus(item.expected_order_status)) {
       throw new ContractValidationError(ContractErrorCode.COMBINED_CARD_ITEM_INVALID, 'Invalid expected_order_status')
     }
+    const target_type = cardTargetType(item.item_kind as CombinedCardItemKind)
+    if (item.target_type !== undefined && item.target_type !== target_type)
+      throw new ContractValidationError(ContractErrorCode.COMBINED_CARD_ITEM_INVALID, 'Unsupported or inconsistent target_type')
     normalizedItems.push({
+      target_type,
       custom_order_id,
       ...(isNonEmptyString(item.custom_order_no)
         ? { custom_order_no: item.custom_order_no.trim() }
@@ -274,7 +320,12 @@ export function assertCreateCombinedPaymentCardRequest(
     })
   }
 
+  const audit: CrmAuditInput = {}
+  for (const field of ['crm_contact_id', 'crm_conversation_id', 'crm_channel', 'crm_agent_id'] as const) {
+    if (raw[field] != null) audit[field] = assertNonEmptyString(raw[field], field, ContractErrorCode.COMBINED_CARD_ITEM_INVALID)
+  }
   return {
+    ...audit,
     ...(isNonEmptyString(raw.customer_id) ? { customer_id: raw.customer_id.trim() } : {}),
     customer_email,
     currency_code,

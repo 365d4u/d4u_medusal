@@ -67,9 +67,11 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
     settled_items: plan.allocations.map(({ custom_order_id, custom_order_no, allocated_amount_cents }) =>
       ({ custom_order_id, custom_order_no, allocated_amount_cents })),
     deselected_order_ids: plan.deselected_order_ids, executed_at: executedAt, settled_ocean_over_limit: overLimit }
-  const receipt = { card: { ...publicCard({ ...card, status: 'paid' }), ...settlement }, total_charged_cents: plan.total_charged_cents, receipts }
+  const paid = { ...card, status: 'paid' as const, paid_at: paidAt, provider: req.payment_provider,
+    receipt_json: { card: settlement, receipts, payment_method: method } }
+  const receipt = { card: publicCard(paid), total_charged_cents: plan.total_charged_cents, receipts }
   await update(tx, 'payment_card', card.id, { status: 'paid', idempotency_key: key, provider: req.payment_provider,
-    provider_payment_id: reference, paid_at: paidAt, receipt_json: { ...receipt, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
+    provider_payment_id: reference, paid_at: paidAt, receipt_json: { ...receipt, payment_method: method, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
   const event = paymentEvent('custom_payment_card', card.id, 'custom_payment_card.settled',
     'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code })
   await tx.eventSink.append(tx, [event])

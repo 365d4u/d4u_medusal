@@ -140,12 +140,12 @@ server {
 
 def render_test_config(port=None):
     port = deploy.web_port(port)
-    routes = ('/_next/', '/custom-payment-cards/', '/custom-payment/', '/account/custom-orders')
+    routes = ('^~ /_next/', '= /pay', '^~ /pay/', '^~ /account')
     blocks = []
     for route in routes:
         # A card URL contains a bearer token.
-        access = '        access_log off;\n        error_log /dev/null;\n' if route == '/custom-payment-cards/' else ''
-        blocks.append(f'''    location ^~ {route} {{
+        access = '        access_log off;\n        error_log /dev/null crit;\n' if route == '^~ /pay/' else ''
+        blocks.append(f'''    location {route} {{
 {access}        proxy_pass http://127.0.0.1:{port};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -154,9 +154,9 @@ def render_test_config(port=None):
         proxy_set_header X-Forwarded-Proto https;
     }}
 ''')
-    blocks.append('''    location ^~ /store/custom-orders/payment-cards/ {
+    blocks.append('''    location ^~ /store/payment-cards/ {
         access_log off;
-        error_log /dev/null;
+        error_log /dev/null crit;
         limit_req zone=d4u_invoice burst=30 nodelay;
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
@@ -171,13 +171,28 @@ def render_test_config(port=None):
     anchor = '    location ~ ^/(app|admin|store|hooks|webhooks)(/|$) {'
     redirect = '    location / { return 301 https://$host$request_uri; }'
     # Early HTTP redirects and failed HTTPS upstreams can also log the original bearer URL.
-    private_redirect = '''    location ~ ^/(custom-payment-cards|store/custom-orders/payment-cards)/ {
+    private_redirect = '''    location ~ ^/(pay|store/payment-cards)/ {
         access_log off;
-        error_log /dev/null;
+        error_log /dev/null crit;
         return 301 https://$host$request_uri;
     }
 '''
-    return conf.replace(redirect, private_redirect + redirect, 1).replace(anchor, ''.join(blocks) + anchor, 1)
+    # Medusa authenticates native admin endpoints before project middleware.
+    # Keep the CRM key in the three project namespaces with explicit scope handling.
+    namespace_guard = """map $http_x_d4u_integration_key $d4u_crm_key_present {
+    "" 0;
+    default 1;
+}
+map "$d4u_crm_key_present:$uri" $d4u_crm_outside_api {
+    default 0;
+    ~*^1:/admin/(custom-orders|payment-cards|staff-access)(/|$) 0;
+    ~*^1:/admin(/|$) 1;
+}
+"""
+    tls_guard = """    if ($d4u_crm_outside_api) { return 403 '{"code":"CRM_SCOPE_FORBIDDEN"}'; }
+"""
+    guarded = namespace_guard + conf.replace('    ssl_certificate ', tls_guard + '    ssl_certificate ', 1)
+    return guarded.replace(redirect, private_redirect + redirect, 1).replace(anchor, ''.join(blocks) + anchor, 1)
 
 if __name__=='__main__':
     test_config=render_test_config()

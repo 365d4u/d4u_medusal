@@ -4,7 +4,7 @@ import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gatew
 import { encryptConnections, decryptConnections, environmentConnections } from '../src/lib/payment-connections'
 import type { Row } from '../src/modules/customization/store'
 
-export const billing = { first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', phone: '123456', country_code: 'US', province: 'NY' }
+export const billing = { email: 'payer@example.test', first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', phone: '123456', country_code: 'US', province: 'NY' }
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 const json = (value: unknown) => Response.json(value)
 const tags = (data: Row) => Object.entries(data).map(([key,value]) => '<' + key + '>' + value + '</' + key + '>').join('')

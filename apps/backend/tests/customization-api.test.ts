@@ -10,6 +10,7 @@ import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
 import { billing, protocolFixture } from './custom-gateway-fixture'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
+import { verifyCheckoutRoutes } from './checkout-api-cases'
 import { finance, fixture } from './customization-fixture'
 import type { Row } from '../src/modules/customization/store'
 import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
@@ -62,7 +63,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       ...(cookie ? { cookie: 'fixture=session' } : {}), ...(who ? { authorization: 'Bearer ' + sign({
         actor_type: who.startsWith('cus_') ? 'customer' : 'user', actor_id: who, auth_identity_id: 'identity-' + who }, secret) } : {}) }
     const response = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
-    if (path.startsWith('/store/custom-orders/payment-cards/')) {
+    if (path.startsWith('/store/payment-cards/')) {
       assert.equal(response.headers.get('cache-control'), 'no-store')
       assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
     }
@@ -211,66 +212,70 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.equal(safe.artifacts.length,3)
   assert.doesNotMatch(JSON.stringify(safe), /private-|staff_id|stage_overrides|spec_json|metadata_json|customer_email|approval_ref/)
 
-  const newCard = () => request(admin + '/payment-cards',201,'employee',{items:[{custom_order_id:draft.id,amount_cents:500,label:'Ruby ring installment'}]})
+  const newCard = () => request('/admin/payment-cards',201,'employee',{items:[{custom_order_id:draft.id,amount_cents:500,label:'Ruby ring installment'}]})
   const waived = { request_ocean_limit_exemption: true, ocean_exempt_by_staff_id: 'forged', items: [{ custom_order_id: draft.id, amount_cents: 100000 }] }
-  await request(admin + '/payment-cards',403,'employee',waived)
-  const approved = await request(admin + '/payment-cards',201,'admin',waived)
+  await request('/admin/payment-cards',403,'employee',waived)
+  const approved = await request('/admin/payment-cards',201,'admin',waived)
   assert.equal(approved.ocean_exempt_by_staff_id,'admin')
-  const publicApproved = await request(store + '/payment-cards/' + approved.access_token,200)
+  const publicApproved = await request('/store/payment-cards/' + approved.access_token,200)
   assert.equal(publicApproved.ocean_exempt,true)
   assert.doesNotMatch(JSON.stringify(publicApproved), /staff_id|"admin"/)
   const customOrigin = 'https://custom.example.test'
   process.env.CUSTOM_STOREFRONT_URL = '  ' + customOrigin + '///  '
   const card = await newCard()
-  assert.equal(card.share_path, '/custom-payment-cards/' + card.access_token)
+  assert.equal(card.share_path, '/pay/' + card.access_token)
   assert.equal(card.payment_url, customOrigin + card.share_path)
-  const issued = await request(admin + '/payment-cards/' + card.id,200,'employee')
+  const issued = (await request('/admin/payment-cards',200,'employee')).payment_cards.find(c => c.id === card.id)
   assert.equal(issued.card_no,card.card_no)
   assert.equal(issued.payment_url,card.payment_url)
   delete process.env.CUSTOM_STOREFRONT_URL
-  const cancelledCard = await request(admin + '/payment-cards/' + card.id + '/cancel',200,'employee',{})
+  const cancelledCard = await request('/admin/payment-cards/' + card.id + '/cancel',200,'employee',{})
   assert.doesNotMatch(JSON.stringify(cancelledCard), /access_token|share_path|payment_url/)
-  const closed = await request(store + '/payment-cards/' + card.access_token + '/pay',409,undefined,
-    {idempotency_key:'closed',payment_provider:'paypal_ppcp',receipt_reference:'closed'})
+  const cardPsp = protocolFixture()
+  rt.intentGateway = cardPsp.gateway
+  const closed = await request('/store/payment-cards/' + card.access_token + '/payment-intents',409,undefined,
+    {idempotency_key:'closed',payment_provider:'paypal_ppcp'})
   assert.deepEqual(closed.conflicts, [{ reason: 'CARD_NOT_PAYABLE' }])
   const expired = await newCard()
   await pg.query("UPDATE d4u_custom_payment_card SET expires_at=now()-interval '1 second' WHERE id=$1", [expired.id])
-  const expiredPath = store + '/payment-cards/' + expired.access_token
+  const expiredPath = '/store/payment-cards/' + expired.access_token
   assert.equal((await request(expiredPath,200)).effective_status, 'expired')
   await t.test('Cancelling an expired open card returns CARD_EXPIRED and preserves its stored status', async () => {
-    const result = await request(admin + '/payment-cards/' + expired.id + '/cancel', 409, 'employee', {})
+    const result = await request('/admin/payment-cards/' + expired.id + '/cancel', 409, 'employee', {})
     assert.equal(result.code, 'CARD_EXPIRED')
     const { rows } = await pg.query('SELECT status FROM d4u_custom_payment_card WHERE id=$1', [expired.id])
     assert.deepEqual(rows, [{ status: 'open' }])
   })
-  const expiredResponse = await request(expiredPath + '/pay',409,undefined,
-    {idempotency_key:'expiry',payment_provider:'paypal_ppcp',receipt_reference:'expired-receipt'})
+  const expiredResponse = await request(expiredPath + '/payment-intents',409,undefined,
+    {idempotency_key:'expiry',payment_provider:'paypal_ppcp'})
   assert.deepEqual(expiredResponse.conflicts, [{ reason: 'CARD_EXPIRED' }])
   const stale = await newCard()
   const open = await newCard()
-  const tokenPath = store + '/payment-cards/' + open.access_token
-  await request(store + '/payment-cards/missing',404)
+  const tokenPath = '/store/payment-cards/' + open.access_token
+  await request('/store/payment-cards/missing',404)
   const preview = await request(tokenPath,200)
   assert.equal(preview.ocean_exempt,false)
-  assert.deepEqual(preview.items, [{ label: 'Ruby ring installment', item_kind: 'active_order_installment',
+  assert.deepEqual(preview.items, [{ label: 'Ruby ring installment', item_kind: 'active_order_installment', target_type: 'custom_order',
     custom_order_no: draft.order_no, custom_order_id: draft.id, amount_cents: 500, suggested_amount_cents: 500,
     allow_amount_edit: false, allow_customer_deselect: true }])
-  assert.doesNotMatch(JSON.stringify(preview), /customer_email|actor|access_token|staff_id|spec_json|cancellation_summary_json|notes?|physical_anchor|private-/)
-  await request(tokenPath + '/pay',400,undefined,{approved_refund_cents:10})
-  const settle = await request(tokenPath + '/pay',200,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp',receipt_reference:'card-capture-1'})
-  assert.equal(settle.receipts[0].order.paid_total_cents,40600)
-  assert.doesNotMatch(JSON.stringify(settle),/events|private-|staff_id|customer_email/)
-  const staleResponse = await request(store + '/payment-cards/' + stale.access_token + '/pay',409,undefined,
-    {idempotency_key:'stale',payment_provider:'paypal_ppcp',receipt_reference:'stale-receipt'})
+  assert.doesNotMatch(JSON.stringify(preview), /"customer_email"|actor|access_token|staff_id|spec_json|cancellation_summary_json|notes?|physical_anchor|private-/)
+  await request(tokenPath + '/payment-intents',400,undefined,{approved_refund_cents:10})
+  const checkout = await request(tokenPath + '/payment-intents',201,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp'})
+  const settle = await request(tokenPath + '/payment-intents/' + checkout.id + '/capture',200,'cus_b',{})
+  assert.equal(settle.receipt.amount_cents,500)
+  assert.equal(settle.status,'settled')
+  assert.doesNotMatch(JSON.stringify(settle),/events|private-|staff_id|"customer_email"/)
+  const staleResponse = await request('/store/payment-cards/' + stale.access_token + '/payment-intents',409,undefined,
+    {idempotency_key:'stale',payment_provider:'paypal_ppcp'})
   assert.deepEqual(staleResponse.conflicts, [{ custom_order_id: draft.id, reason: 'REMAINING_BALANCE_CHANGED' }])
-  const missingKey = await request(tokenPath + '/pay',400,undefined,{payment_provider:'paypal_ppcp',receipt_reference:'missing-key'})
+  const missingKey = await request(tokenPath + '/payment-intents',400,undefined,{payment_provider:'paypal_ppcp'})
   assert.equal(missingKey.code, 'IDEMPOTENCY_KEY_REQUIRED')
   const settledView = await request(tokenPath,200)
-  assert.deepEqual(settledView, settle.card)
+  assert.deepEqual(settledView.receipt, settle.receipt)
   assert.equal(settledView.settled_items[0].allocated_amount_cents,500)
   assert.doesNotMatch(JSON.stringify(settledView), /fingerprint|receipt_reference|staff_id/)
   await t.test('Payment card lists filter live state and share only open cards', async t => {
-    const cards = admin + '/payment-cards'
+    const cards = '/admin/payment-cards'
     await request(cards, 401)
     await request(cards, 403, 'viewer')
     const savedExpired = await newCard()
@@ -279,7 +284,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     delete process.env.STOREFRONT_URL
     const otherCard = await request(cards, 201, 'employee', { items: [{ custom_order_id: anotherCustomer.id, amount_cents: 500,
       allow_customer_deselect: false, allow_amount_edit: true }] })
-    assert.equal(otherCard.share_path, '/custom-payment-cards/' + otherCard.access_token)
+    assert.equal(otherCard.share_path, '/pay/' + otherCard.access_token)
     assert.ok(!('payment_url' in otherCard))
     assert.equal((await request(admin + '/context', 200, 'employee')).storefront_origin, null)
     const other = await request(cards + '?customer_id=cus_b', 200, 'manager')
@@ -299,9 +304,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     for (const [id, status] of [[card.id, 'cancelled'], [open.id, 'paid'], [expired.id, 'expired'], [savedExpired.id, 'expired']]) {
       const row = byId.get(id) as Row
       assert.equal(row.effective_status, status)
-      for (const response of [row, await request(cards + '/' + id, 200, 'employee')]) {
-        assert.doesNotMatch(JSON.stringify(response), /access_token|share_path|payment_url|request_fingerprint/)
-      }
+      assert.doesNotMatch(JSON.stringify(row), /access_token|share_path|payment_url|request_fingerprint/)
     }
     const paidCard = byId.get(open.id) as Row
     assert.deepEqual(paidCard.settled_items, settledView.settled_items)
@@ -311,7 +314,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     const payable = (await request(path + '&status=open', 200, 'finance')).payment_cards
     assert.equal(payable.length, 2)
     const available = payable.find(c => c.id === stale.id)
-    assert.deepEqual(available, { id: stale.id, card_no: stale.card_no, customer_id: 'cus_a', customer_email: 'a@example.test',
+    assert.deepEqual(available, { masked_customer_email: 'a***@example.test', receipt: null, crm_contact_id: null, crm_conversation_id: null,
+      crm_channel: null, crm_agent_id: null, source: 'admin_workbench', id: stale.id, card_no: stale.card_no, customer_id: 'cus_a', customer_email: 'a@example.test',
       status: 'open', effective_status: 'open', total_amount_cents: 500, suggested_total_cents: 500, currency_code: 'usd',
       items: stale.items, paid_at: null, expires_at: null, created_at: stale.created_at,
       allow_item_deselect: true, allow_amount_edit: false, ocean_over_limit: false, ocean_exempt: false, ocean_exempt_by_staff_id: null,
@@ -336,9 +340,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       const page = await request(cards + '?customer_id=cus_b&status=open', 200, 'employee')
       assert.equal(page.count, 1)
       assert.deepEqual(page.payment_cards.map(card => card.id), [otherCard.id])
-      const detail = await request(cards + '/' + otherCard.id, 200, 'employee')
-      const preview = await request(store + '/payment-cards/' + otherCard.access_token, 200)
-      for (const view of [page.payment_cards[0], detail, preview]) {
+      const preview = await request('/store/payment-cards/' + otherCard.access_token, 200)
+      for (const view of [page.payment_cards[0], preview]) {
         assert.equal(view.effective_status, 'expired')
         assert.doesNotMatch(JSON.stringify(view), /access_token|share_path|payment_url/)
       }
@@ -458,24 +461,23 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   })
   psp.calls.refundHttpStatus = 0
 
-  const tokenCard = await request(admin+'/payment-cards',201,'employee',{items:[{custom_order_id:draft2.id,amount_cents:200}]})
-  const tokenSession = store+'/payment-cards/'+tokenCard.access_token+'/payment-intents'
-  assert.equal(redactWooUrl(tokenSession),store+'/payment-cards/[REDACTED]/payment-intents')
+  const tokenCard = await request('/admin/payment-cards',201,'employee',{items:[{custom_order_id:draft2.id,amount_cents:200}]})
+  const tokenSession = '/store/payment-cards/'+tokenCard.access_token+'/payment-intents'
+  assert.equal(redactWooUrl(tokenSession),'/store/payment-cards/[REDACTED]/payment-intents')
   await request(tokenSession,400,undefined,{...sessionBody,approved_refund_cents:100})
-  const cardRequest = {payment_provider:'ocean_applepay',idempotency_key:'ocean',return_path:'/payment/callback?target=card&ref=ref_456'}
+  const cardRequest = {payment_provider:'ocean_applepay',idempotency_key:'ocean',return_path:'/pay/callback?target=card&ref=ref_456'}
   for (const invalidAddress of [{...billing,province:''}, {...billing,last_name:'x'.repeat(51)}]) {
     const response = await request(tokenSession,400,undefined,{...cardRequest,billing_address:invalidAddress})
     assert.equal(response.code, 'INVALID_INTENT')
   }
   const cardIntent = await request(tokenSession,201,undefined,{...cardRequest,billing_address:billing})
-  assert.equal(cardIntent.session.fields.backUrl, origin + cardRequest.return_path)
+  assert.equal(cardIntent.session.fields.backUrl, origin + '/pay/callback?target=card&ref=' + cardIntent.return_ref)
   assert.ok(!JSON.stringify(cardIntent).includes(tokenCard.access_token))
-  const cardCapture = store+'/payment-intents/'+cardIntent.id+'/capture'
-  await request(cardCapture,401,undefined,{})
-  await request(cardCapture,404,'cus_b',{})
-  await request(cardCapture,404,'cus_a',{})
-  await request(cardCapture,404,undefined,{},'POST',false,{'x-custom-payment-card-token':'wrong'})
-  await request(admin+'/payment-cards/'+tokenCard.id+'/cancel',200,'employee',{})
+  const cardCapture = tokenSession + '/' + cardIntent.id + '/capture'
+  await request(store+'/payment-intents/'+cardIntent.id+'/capture',401,undefined,{})
+  await request(store+'/payment-intents/'+cardIntent.id+'/capture',404,'cus_a',{})
+  await request(cardCapture.replace(tokenCard.access_token,'wrong'),404,undefined,{})
+  await request('/admin/payment-cards/'+tokenCard.id+'/cancel',200,'employee',{})
   const oceanEvent = psp.oceanNotice(cardIntent.session.fields,'OP-http')
   const oceanHook = (body:Row) => fetch(base+'/webhooks/oceanpayment',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
   const invalidHook = async (body:Row) => {
@@ -498,7 +500,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.equal((await pg.query<Row>('SELECT provider_payment_id FROM d4u_custom_payment_intent WHERE id=$1',[cardIntent.id])).rows[0].provider_payment_id,null)
   await ack(oceanEvent.body)
   await ack(oceanEvent.body)
-  assert.equal((await request(cardCapture,409,undefined,{},'POST',false,{'x-custom-payment-card-token':tokenCard.access_token})).code,'UNALLOCATED_NEEDS_REFUND')
+  assert.equal((await request(cardCapture,409,undefined ,{})).code,'UNALLOCATED_NEEDS_REFUND')
   const exceptions = await request(intents+'?status=unallocated_needs_refund&payment_card_id='+tokenCard.id,200,'finance')
   assert.deepEqual(exceptions.payment_intents.map(i=>i.id),[cardIntent.id])
   const correction = {idempotency_key:'correct',amount_cents:200,reason:'Card cancelled'}
@@ -506,14 +508,14 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'pending')
   assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'succeeded')
   await ack(oceanEvent.body)
-  assert.equal((await request(cardCapture,409,undefined,{},'POST',false,{'x-custom-payment-card-token':tokenCard.access_token})).code,'CAPTURE_REFUNDED')
+  assert.equal((await request(cardCapture,409,undefined ,{})).code,'CAPTURE_REFUNDED')
   const outbox = admin+'/outbox'
   const events = await request(outbox+'?delivery_channel=webhook&aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
   assert.equal(events.events.length,1)
   await t.test('Finance pagination retains filtered snapshot counts past the last row', async t => {
     const snapshot = t.mock.method(rt.reader, 'snapshot')
     t.mock.method(rt.reader, 'query', () => assert.fail('Unscoped read outside the page snapshot'))
-    for (const [path, field, count] of [[intents, 'payment_intents', 2], [outbox + '?delivery_channel=webhook&aggregate_id=' + cardIntent.id +
+    for (const [path, field, count] of [[intents, 'payment_intents', 3], [outbox + '?delivery_channel=webhook&aggregate_id=' + cardIntent.id +
       '&event_type=custom_payment_intent.unallocated_needs_refund', 'events', 1]] as const) {
       const query = path + (path.includes('?') ? '&' : '?') + 'limit=1&offset='
       const first = await request(query + '0', 200, 'finance')
@@ -587,7 +589,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       await request(byId + '/quote-revisions', 409, 'employee', { new_product_total_cents: 12000, revision_reason: 'Change' })
       await request(byId + '/advance-stage', 409, 'employee', { target_stage: 2 })
       await request(byId + '/cancel', 409, 'finance', { reason: 'Stop' })
-      await request(admin + '/payment-cards', 409, 'employee', { items: [{ custom_order_id: order.id, amount_cents: 1 }] })
+      await request('/admin/payment-cards', 409, 'employee', { items: [{ custom_order_id: order.id, amount_cents: 1 }] })
       await request(customer + '/payment-intents', 409, 'cus_a', { payment_provider: 'paypal_ppcp', amount_cents: 1, idempotency_key: status })
       await request(customer + last, 409, 'cus_a', approved)
       const views = [(await request(byId, 200, 'employee')).order, (await request(customer, 200, 'cus_a')).order]
@@ -617,6 +619,10 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       await request(outbox + '/' + id + '/replay', 403, 'finance', {})
       assert.equal((await request(outbox + '/' + id + '/replay', 200, 'admin', {})).status, 'pending')
     }
+  })
+
+  await t.test('CRM Inbox scope, atomic identity binding, channel privacy and stateless PSP returns', async () => {
+    await verifyCheckoutRoutes(request, pg, psp, rt, base)
   })
 
 })

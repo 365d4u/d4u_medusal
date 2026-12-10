@@ -15,7 +15,7 @@ export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'
 
 function outboundBody(event: unknown) {
   return JSON.stringify(event, (_key, value) => typeof value === 'string'
-    ? value.replace(/(\/(?:custom-)?payment-cards\/)[^/?#\s]+/gi, '$1[REDACTED]') : value)
+    ? value.replace(/([?&]ref=)[^&#\s]+/gi, '$1[REDACTED]').replace(/(\/(?:store\/payment-cards|pay)\/)[^/?#\s]+/gi, '$1[REDACTED]') : value)
 }
 
 type EventIdentity = Pick<CustomOutboxEvent, 'event_id' | 'idempotency_key' | 'event_type'>
@@ -29,15 +29,34 @@ async function enqueue(db: Connection, channel: CustomDeliveryChannel, identity:
       aggregateType, aggregateId, eventType, outboundBody(payload)])
 }
 
+async function routingMetadata(db: Connection, type: string, id: string, paymentCardId?: string) {
+  const columns = ['crm_contact_id', 'crm_channel', 'crm_conversation_id']
+  // A card issued for a different DM must never inherit that order's conversation.
+  const joined = columns.map(col =>
+    'CASE WHEN c.crm_contact_id IS NOT NULL THEN c.' + col + ' ELSE coalesce(o.' + col + ',c.' + col + ') END AS ' + col).join(',')
+  if (type === 'custom_order' && paymentCardId) {
+    const { rows } = await db.query('SELECT ' + joined +
+      ' FROM d4u_custom_order o LEFT JOIN d4u_custom_payment_card c ON c.id=$2 WHERE o.id=$1', [id, paymentCardId])
+    return Object.fromEntries(Object.entries(rows[0] ?? {}).filter(([, value]) => value != null))
+  }
+  const target = type === 'custom_payment_intent'
+    ? 'SELECT ' + joined +
+      ' FROM d4u_custom_payment_intent i LEFT JOIN d4u_custom_order o ON i.custom_order_id=o.id LEFT JOIN d4u_custom_payment_card c ON i.payment_card_id=c.id WHERE i.id=$1'
+    : 'SELECT ' + columns.join(',') + ' FROM ' + (type === 'custom_order' ? 'd4u_custom_order' : 'd4u_custom_payment_card') + ' WHERE id=$1'
+  const { rows } = await db.query(target, [id])
+  return Object.fromEntries(Object.entries(rows[0] ?? {}).filter(([, value]) => value != null))
+}
+
 export const customOutbox: CustomDomainEventSink = {
-  async append(db, events) {
+  async append(db, events, paymentCardId) {
     for (const event of events) {
       const aggregate = 'custom_order_id' in event
         ? { type: 'custom_order', id: event.custom_order_id } : { type: event.aggregate_type, id: event.aggregate_id }
-      const inserted = await enqueue(db, 'webhook', event, aggregate.type, aggregate.id, event)
+      const crm = await routingMetadata(db, aggregate.type, aggregate.id, paymentCardId)
+      const inserted = await enqueue(db, 'webhook', event, aggregate.type, aggregate.id, { ...event, payload: { ...event.payload, ...crm } })
       if (inserted.rows.length) {
         const message = amqpEvent(event)
-        await enqueue(db, 'amqp', event, aggregate.type, aggregate.id, message, message.event_type)
+        await enqueue(db, 'amqp', event, aggregate.type, aggregate.id, { ...message, payload: { ...message.payload, ...crm } }, message.event_type)
       }
     }
   },
@@ -133,11 +152,11 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
     webhook: () => webhookSender(options, env),
     amqp: () => {
       const send = customAmqpSender(env, options.connect)
-      return send && (async event => { await send(event.payload_json); return null })
+      return send && (async event => { await send(JSON.parse(outboundBody(event.payload_json))); return null })
     },
     customer_email: () => {
       const send = customEmailSender(env, options.createTransport)
-      return send && (async event => { await send(event.id, await receiptForDelivery(rt.reader, event)); return null })
+      return send && (async event => { await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event)))); return null })
     },
   }
   // Even a configuration error is isolated to its channel. Surface it after all enabled channels finish.

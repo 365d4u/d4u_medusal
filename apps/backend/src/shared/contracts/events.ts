@@ -1,5 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
-import { assertShipCustomOrderRequest, type ArtifactReviewChannel, type ArtifactReviewDecision, type CustomOrderStatus, type PaymentMode, type PaymentProviderCode } from './custom-order'
+import { assertShipCustomOrderRequest, type ArtifactReviewChannel, type ArtifactReviewDecision, type CustomOrderStatus, type CrmRouting, type PaymentMode, type PaymentProviderCode } from './custom-order'
 import {
   ContractErrorCode,
   ContractValidationError,
@@ -99,7 +99,7 @@ export interface CustomOrderWebhookEnvelope<
   custom_order_id: string
   custom_order_no: string
   customer_email: string
-  payload: TPayload
+  payload: TPayload & CrmRouting
 }
 
 export type CustomOrderPromotedEvent = CustomOrderWebhookEnvelope<

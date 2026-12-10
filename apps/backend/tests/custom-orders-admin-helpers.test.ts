@@ -186,22 +186,22 @@ test('status, stage, role, share target, outbox retry, and customer lookup helpe
   assert.deepEqual(
     getCardShareTarget({
       effective_status: 'open',
-      payment_url: 'https://shop.example/custom-payment-cards/tok',
-      share_path: '/custom-payment-cards/tok',
+      payment_url: 'https://shop.example/pay/tok',
+      share_path: '/pay/tok',
     }),
-    { url: 'https://shop.example/custom-payment-cards/tok', isFullUrl: true }
+    { url: 'https://shop.example/pay/tok', isFullUrl: true }
   )
   assert.deepEqual(
     getCardShareTarget({
       effective_status: 'open',
-      share_path: '/custom-payment-cards/tok',
+      share_path: '/pay/tok',
     }),
-    { url: '/custom-payment-cards/tok', isFullUrl: false }
+    { url: '/pay/tok', isFullUrl: false }
   )
   assert.equal(
     getCardShareTarget({
       effective_status: 'expired',
-      share_path: '/custom-payment-cards/tok',
+      share_path: '/pay/tok',
     }),
     null
   )
@@ -241,7 +241,7 @@ test('status, stage, role, share target, outbox retry, and customer lookup helpe
     getCardShareTarget(
       {
         effective_status: 'open',
-        payment_url: 'https://shop.example/custom-payment-cards/tok',
+        payment_url: 'https://shop.example/pay/tok',
         expires_at: '2026-06-01T11:59:59.000Z',
       },
       now
@@ -252,12 +252,12 @@ test('status, stage, role, share target, outbox retry, and customer lookup helpe
     getCardShareTarget(
       {
         effective_status: 'open',
-        payment_url: 'https://shop.example/custom-payment-cards/tok',
+        payment_url: 'https://shop.example/pay/tok',
         expires_at: '2026-06-01T12:05:00.000Z',
       },
       now
     ),
-    { url: 'https://shop.example/custom-payment-cards/tok', isFullUrl: true }
+    { url: 'https://shop.example/pay/tok', isFullUrl: true }
   )
 })
 

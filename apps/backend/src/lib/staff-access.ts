@@ -9,7 +9,7 @@ export const STAFF_PAGES = [
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
   {id:'store-settings',label:'Store settings',paths:['/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
   {id:'invoices',label:'Invoices',paths:['/billing'],api:['invoices']},
-  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders']},
+  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
   {id:'orders',label:'Orders',paths:['/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
   {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
@@ -84,11 +84,11 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(method==='GET')return STAFF_PAGES.some(p=>grant.pages.includes(p.id)&&p.api.some(prefix=>clean==='/admin/'+prefix||clean.startsWith('/admin/'+prefix+'/')))
   if(grant.pages.includes('custom-orders')){
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
-    if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/payment-cards'||
+    if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/drafts'||clean==='/admin/payment-cards'||
       /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
       /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
       /^\/admin\/custom-orders\/outbox\/[^/]+\/(retry|replay)$/.test(clean)||
-      /^\/admin\/custom-orders\/payment-cards\/[^/]+\/cancel$/.test(clean)||
+      /^\/admin\/payment-cards\/[^/]+\/(cancel|payments)$/.test(clean)||
       /^\/admin\/custom-orders\/[^/]+\/artifacts\/[^/]+\/review$/.test(clean)||
       /^\/admin\/custom-orders\/[^/]+\/(ship|complete|quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true
   }

@@ -20,11 +20,11 @@ const operations = {
   },
 }
 type Credentials = { account: string; terminal: string; code: string }
-type RequestArgs = [fields: Fields, credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number]
+type RequestArgs = [fields: Fields, credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline?: boolean]
 export function oceanOrderRequest(operation: 'check/normal', ...args: RequestArgs): Promise<Fields | null>
 export function oceanOrderRequest(operation: 'applyRefund' | 'queryRefund', ...args: RequestArgs): Promise<Fields>
 export async function oceanOrderRequest(operation: keyof typeof operations, fields: Fields,
-  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number): Promise<Fields | null> {
+  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline = false): Promise<Fields | null> {
   if (!hasOceanCredentials(credentials.account, credentials.terminal, credentials.code)) throw new Error('Oceanpayment terminal credentials are incomplete')
   const signature = (data: Fields, keys: string[]) =>
     sha256(['account','terminal', ...keys].map(key => data[key] ?? '').join('') + credentials.code)
@@ -57,6 +57,9 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
   if (new Set(sales.map(row => row.payment_id)).size > 1)
     throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Ambiguous gateway captures')
   if (sales.length) return sales[0]
-  if (rows.every(row => row.payment_results === '0')) return null
+  if (rows.every(row => row.payment_results === '0')) {
+    if (distinguishDecline) throw new CustomizationError(409, 'PAYMENT_FAILED', 'Provider declined the payment')
+    return null
+  }
   throw new CustomizationError(409, 'PAYMENT_PENDING', 'Awaiting gateway confirmation')
 }
