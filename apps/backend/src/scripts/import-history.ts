@@ -1,9 +1,32 @@
 import fs from "node:fs"
 import path from "node:path"
 import { Pool } from "pg"
-import type { ExecArgs } from "@medusajs/framework/types"
+import type { ExecArgs, IAuthModuleService } from "@medusajs/framework/types"
 import { Modules, ContainerRegistrationKeys } from "@medusajs/framework/utils"
+import { medusaAccount } from '../adapters/medusa-account'
+import { accountDatabase, type AccountWork } from "../modules/customer-account/database"
+import { credentialState } from "../modules/customer-account/credentials"
+import { database } from "../modules/payment-shared/security"
 import { LEGACY_CONTENT } from "../modules/legacy-content"
+
+// The import and account writers use the same normalized email/customer lock order.
+export async function importHistoricalPassword(work: AccountWork, native: ReturnType<typeof medusaAccount>,
+  auth: Pick<IAuthModuleService,'listProviderIdentities'|'createAuthIdentities'>, id: string, email: string, passwordHash: string) {
+  await work.lock('email:'+email)
+  await work.lock('customer:'+id)
+  const state = await credentialState(work,id)
+  if (state?.wp_password_retired_at) return
+  const linked = await native.passwordProviders(id)
+  if (linked.some(p => p.provider === 'customer-emailpass')) return
+  const existing = await auth.listProviderIdentities({provider:'wordpress',entity_id:email},{ take: 1 })
+  if (existing.length && !linked.some(p => p.id === existing[0].id)) throw new Error('Historical credential ownership conflict')
+  if (!existing.length) await auth.createAuthIdentities({app_metadata:{customer_id:id},provider_identities:[
+    {provider:'wordpress',entity_id:email,provider_metadata:{password_hash:passwordHash}},
+  ]})
+  await work.query(`INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source) VALUES($1,'wp_imported')
+    ON CONFLICT(customer_id) DO UPDATE SET password_verified_source='wp_imported',updated_at=now()
+    WHERE d4u_customer_credential_state.password_verified_source='none'`,[id])
+}
 
 export default async function importHistory({container}:ExecArgs){
   if(!process.env.WORDPRESS_HISTORY_DIR)throw new Error("WORDPRESS_HISTORY_DIR required")
@@ -13,22 +36,26 @@ export default async function importHistory({container}:ExecArgs){
   const meta:Record<string,any>={}
   for(const m of read("customer_meta"))(meta[m.user_id]||={})[m.key]=m.value
   const mapping:Record<string,string>={}
+  const accounts = accountDatabase(database(process.env.DATABASE_URL!))
+  const native = medusaAccount(container)
   let count=0
   for(const c of read("customers")){
     const email=c.email.trim().toLowerCase(),m=meta[c.id]||{}
-    let [customer]=await customers.listCustomers({email})
-    if(customer&&Number(customer.metadata?.legacy_id)!==Number(c.id))throw new Error(`Customer mapping collision for legacy ID ${c.id}`)
-    if(!customer){
-      const addresses=["billing","shipping"].filter(kind=>m[kind+"_address_1"]).map(kind=>({
-        address_name:kind,first_name:m[kind+"_first_name"]||"",last_name:m[kind+"_last_name"]||"",phone:m[kind+"_phone"]||null,
-        address_1:m[kind+"_address_1"],address_2:m[kind+"_address_2"]||null,city:m[kind+"_city"]||null,province:m[kind+"_state"]||null,
-        postal_code:m[kind+"_postcode"]||null,country_code:(m[kind+"_country"]||"").toLowerCase()||null,is_default_shipping:kind==="shipping",is_default_billing:kind==="billing",
-      }))
-      customer=await customers.createCustomers({email,first_name:m.first_name||m.billing_first_name||"",last_name:m.last_name||m.billing_last_name||"",phone:m.billing_phone||null,has_account:true,addresses,metadata:{legacy_id:c.id,source:"wordpress",registered_at:c.registered_at}})
-    }
-    mapping[c.id]=customer.id
-    if(!(await auth.listAuthIdentities({provider_identities:{provider:"wordpress",entity_id:email}})).length)
-      await auth.createAuthIdentities({app_metadata:{customer_id:customer.id},provider_identities:[{provider:"wordpress",entity_id:email,provider_metadata:{password_hash:c.password_hash}}]})
+    await accounts.run(async work => {
+      await work.lock("email:"+email)
+      let [customer]=await customers.listCustomers({email})
+      if(customer&&Number(customer.metadata?.legacy_id)!==Number(c.id))throw new Error(`Customer mapping collision for legacy ID ${c.id}`)
+      if(!customer){
+        const addresses=["billing","shipping"].filter(kind=>m[kind+"_address_1"]).map(kind=>({
+          address_name:kind,first_name:m[kind+"_first_name"]||"",last_name:m[kind+"_last_name"]||"",phone:m[kind+"_phone"]||null,
+          address_1:m[kind+"_address_1"],address_2:m[kind+"_address_2"]||null,city:m[kind+"_city"]||null,province:m[kind+"_state"]||null,
+          postal_code:m[kind+"_postcode"]||null,country_code:(m[kind+"_country"]||"").toLowerCase()||null,is_default_shipping:kind==="shipping",is_default_billing:kind==="billing",
+        }))
+        customer=await customers.createCustomers({email,first_name:m.first_name||m.billing_first_name||"",last_name:m.last_name||m.billing_last_name||"",phone:m.billing_phone||null,has_account:true,addresses,metadata:{legacy_id:c.id,source:"wordpress",registered_at:c.registered_at}})
+      }
+      mapping[c.id]=customer.id
+      await importHistoricalPassword(work,native,auth,customer.id,email,c.password_hash)
+    })
     if(++count%500===0)logger.info(`Migrated ${count} customer accounts`)
   }
   const addresses:Record<string,any[]>={},items:Record<string,any[]>={},itemMeta:Record<string,any>={}

@@ -14,6 +14,7 @@ import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
 import { billing, protocolFixture } from './custom-gateway-fixture'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
+import { accountFixture } from './account-fixture'
 import { accountRoutes } from './account-api-cases'
 import { verifyCheckoutRoutes } from './checkout-api-cases'
 import { finance, fixture } from './customization-fixture'
@@ -48,6 +49,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const services: Row = { customizationRuntime: rt, configModule: config, logger: { debug() {}, info() {}, warn() {}, error() {} },
     async remoteQuery() { return [{ id: 'test-cart', customer: { email: 'a@example.test' } }] },
     query: { async graph() { return { data: [{ token: 'pk_test', sales_channels_link: [] }] } } } }
+  const account = await accountFixture(pg,secret)
+  services.accountDependencies = account.deps
   const scope = { resolve(key: string) { return services[key] } }
   app.use(sessionMiddleware({ secret, resave: false, saveUninitialized: false }))
   app.use((req: any, _res, next) => {
@@ -386,6 +389,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await request(capture,401,undefined,{})
   await request(capture,404,'cus_b',{})
   await request(capture,400,'cus_a',{payment_status:'1'})
+  await request(capture,404,'cus_a',{order_id:'different-order'})
   const webhook = psp.paypalNotice(session.session.order_id)
   const postHook = (body:Row, headers:Record<string,string>) => fetch(base+'/hooks/payment/paypal_paypal',{
     method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
@@ -400,6 +404,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   finally { rt.transaction = transaction }
   assert.equal((await postHook(webhook.body,webhook.headers)).status,200)
   const receipt = await request(capture,200,'cus_a',{})
+  assert.deepEqual(await request(capture,200,'cus_a',{order_id:draft2.id}),receipt)
   assert.equal(receipt.order.paid_total_cents,100)
   assert.doesNotMatch(JSON.stringify(receipt),/metadata_json|events|customer_email/)
   const intents = admin+'/payment-intents'
@@ -674,7 +679,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     }
   })
 
-  await t.test('Headless customer account API', t => accountRoutes(t, pg, services, base, secret))
+  await t.test('Headless customer account API', t => accountRoutes(t, pg, services, base, secret, account))
 
 })
 

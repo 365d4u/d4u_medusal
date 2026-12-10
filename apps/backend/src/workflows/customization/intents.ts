@@ -396,11 +396,12 @@ async function confirm(rt: CustomizationRuntime, i: PaymentIntent, mayCapture = 
   return finishAllocation(rt, i)
 }
 
-export async function capturePaymentIntent(rt: CustomizationRuntime, { actor, id, cardToken }: Command) {
+export async function capturePaymentIntent(rt: CustomizationRuntime, { actor, id, cardToken, body }: Command) {
   const i = await getIntent(rt.reader, id!)
   if (actor.type === 'card') {
     if (!cardToken || !i.payment_card_id || (await getCard(rt.reader, cardToken, true)).id !== i.payment_card_id) notFound()
-  } else if (i.payment_card_id || actor.type !== 'customer' || actor.id !== i.customer_id) notFound()
+  } else if (i.payment_card_id || actor.type !== 'customer' || actor.id !== i.customer_id ||
+      (body.order_id !== undefined && i.custom_order_id !== body.order_id)) notFound()
   return confirm(rt, i)
 }
 

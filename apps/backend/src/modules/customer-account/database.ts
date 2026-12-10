@@ -12,8 +12,11 @@ export interface AccountDatabase {
 // A session lock spans native module commits and our ledger transactions. In
 // particular, a password reset commits revocation before changing credentials,
 // while concurrent logins and rotations wait for the entire change to finish.
+const databases = new WeakMap<Pool,AccountDatabase>()
 export function accountDatabase(pool: Pool): AccountDatabase {
-  return {
+  const existing = databases.get(pool)
+  if (existing) return existing
+  const db: AccountDatabase = {
     async run(run) {
       const client = await pool.connect()
       const keys = new Set<string>()
@@ -48,4 +51,6 @@ export function accountDatabase(pool: Pool): AccountDatabase {
       }
     },
   }
+  databases.set(pool,db)
+  return db
 }

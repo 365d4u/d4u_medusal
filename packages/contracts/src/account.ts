@@ -11,12 +11,18 @@ export interface AccountCustomerProfile {
   has_password: boolean
   linked_providers: AccountProvider[]
   active_session_count: number
-  custom_orders_summary: { active_count: number; pending_review_count: number; unpaid_balance_cents: number }
+  custom_orders_summary: {
+    active_count: number
+    pending_review_count: number
+    unpaid_balance_cents?: number
+    unpaid_balances_by_currency: Array<{ currency_code: string; amount_cents: number }>
+  }
 }
 export interface AccountAuthResponse {
   access_token: string
   refresh_token: string
   token_type: 'Bearer'
+  refresh_expires_at: string
   expires_in: number
   customer: AccountCustomerProfile
   migrated_legacy_password?: boolean
@@ -75,7 +81,8 @@ const code = string(6, /^\d{6}$/)
 const token = string(128, /^[A-Za-z0-9_-]+$/)
 const phone = string(40, /^[+0-9(). xX#-]+$/)
 const name = string(100, /^[\p{L}\p{M} .’'‐‑-]+$/u)
-const device = string(120)
+const deviceFields = { device_label: string(120), device_id: string(128) }
+const nullable = <T>(parse: Parser<T>): Parser<T | null> => (value, field) => value === null ? null : parse(value,field)
 const countries = new Set(('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW').split(' '))
 const country: Parser<string> = (v, f) => typeof v === 'string' && countries.has(v) ? v : invalid(f)
 const purpose: Parser<'login' | 'password_reset'> = (v, f) => v === 'login' || v === 'password_reset' ? v : invalid(f)
@@ -111,16 +118,18 @@ const addressOptional = { ...profile, address_name: string(100), company: string
 
 export const accountInput = {
   requestOtp: object(identity, { purpose }),
-  verifyOtp: object({ ...identity, code }, { ...names, device_label: device }),
-  login: object({ ...identity, password }, { device_label: device }),
-  reset: object({ ...identity, code, new_password: accountNewPassword }, { device_label: device }),
-  google: object({ id_token: string(16384) }, { device_label: device }),
-  refresh: object({ refresh_token: token }, {}),
+  verifyOtp: object({ ...identity, code }, { ...names, ...deviceFields }),
+  login: object({ ...identity, password }, { ...deviceFields }),
+  reset: object({ ...identity, code, new_password: accountNewPassword }, { ...deviceFields }),
+  google: object({ id_token: string(16384) }, { ...deviceFields, code }),
+  refresh: object({ refresh_token: token }, { device_id: deviceFields.device_id }),
   logout: object({}, { refresh_token: token, all_devices: bool }),
   empty: object({}, {}),
-  changePassword: object({ new_password: accountNewPassword }, { current_password: password, code, keep_refresh_token: token }),
+  changePassword: object({ new_password: accountNewPassword }, { current_password: password, code, keep_current_device: bool, keep_refresh_token: token }),
   profile: object({}, profile, true),
   createAddress: object(addressRequired, addressOptional),
-  updateAddress: object({}, { ...addressRequired, ...addressOptional }, true),
+  updateAddress: object({}, { ...addressRequired, ...addressOptional, first_name: nullable(name), last_name: nullable(name),
+    phone: nullable(phone), address_name: nullable(addressOptional.address_name), company: nullable(addressOptional.company),
+    address_2: nullable(addressOptional.address_2), province: nullable(addressOptional.province), postal_code: nullable(addressOptional.postal_code) }, true),
   orders: object({}, { limit: int(1,50), offset: int(0,2147483647) }),
 }

@@ -21,6 +21,30 @@ export function accountEndpoint(fn: (service: Service, req: Request) => Promise<
   }
 }
 
+export async function validateWordpressLogin(req: import('@medusajs/framework/http').MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
+  try {
+    const email = (req.body as { email?: unknown } | undefined)?.email
+    if (typeof email === 'string') await accounts(req.scope).checkWordpressLogin(email.trim().toLowerCase())
+    next()
+  } catch (error) {
+    if (error instanceof AccountError) { res.status(error.status).json({code:error.code}); return }
+    next(error)
+  }
+}
+
+export function validateAccountAccess(nativeRefresh = false) {
+  return async (req: import('@medusajs/framework/http').MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) => {
+    const claims = (req as Request).auth_context
+    try {
+      if (claims?.actor_type === 'customer') await accounts(req.scope).checkAccess(claims,nativeRefresh)
+      next()
+    } catch (error) {
+      if (error instanceof AccountError) { res.status(error.status).json({ code: error.code }); return }
+      next(error)
+    }
+  }
+}
+
 export function accountActor(req: Request) {
   const actor = req.auth_context
   if (actor?.actor_type !== 'customer' || !actor.actor_id) throw new AccountError(401,'AUTH_REQUIRED')

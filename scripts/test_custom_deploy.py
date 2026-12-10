@@ -45,7 +45,7 @@ class TestCustomDeployment(unittest.TestCase):
             self.assertLess(matches[0].start(), configured.index('    location ~ ^/(app|admin|store|hooks|webhooks)'))
             port = 9055 if route == api_route else 3201
             self.assertIn(f'proxy_pass http://127.0.0.1:{port};', block)
-            for header, value in [('Host', '$host'), ('X-Real-IP', '$remote_addr'),
+            for header, value in [('Host', '$host'), ('X-Forwarded-Host', '$host'), ('X-Real-IP', '$remote_addr'),
                                   ('X-Forwarded-For', '$remote_addr'), ('X-Forwarded-Proto', 'https')]:
                 self.assertIn(f'proxy_set_header {header} {value};', block)
             if route in {api_route, '/pay/'}:

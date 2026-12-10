@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { generateJwtToken, Modules } from '@medusajs/framework/utils'
 import type { IAuthModuleService, ICustomerModuleService, MedusaContainer } from '@medusajs/framework/types'
 import { createCustomerAddressesWorkflow, updateCustomerAddressesWorkflow } from '@medusajs/medusa/core-flows'
-import { resolveOrEnsureCustomer } from './medusa-customization-acl'
+import { AmbiguousCustomerEmail, resolveOrEnsureCustomer } from './medusa-customization-acl'
 import { AccountError, invalidCredentials } from '../modules/customer-account/errors'
 import type { AccountAddress, accountInput } from '../shared/contracts'
 
@@ -22,36 +22,36 @@ export function medusaAccount(scope: MedusaContainer) {
   async function passwordProviders(id: string) {
     return (await bound(id)).flatMap(i => i.provider_identities ?? [])
   }
-  async function jwt(id: string) {
-    const rows = await bound(id)
-    for (const identity of rows) {
+  async function assertNoMfa(id: string, rows?: Awaited<ReturnType<typeof bound>>) {
+    for (const identity of rows ?? await bound(id)) {
       if ((await auth.listAuthMfa({ auth_identity_id: identity.id, status: 'enabled' }, { take: 1 })).length)
         throw new AccountError(403, 'MFA_REQUIRED')
     }
+  }
+  async function jwt(id: string, session: { d4u_session_id: string; d4u_family_id: string; d4u_session_version: number }) {
+    const rows = await bound(id)
+    await assertNoMfa(id,rows)
     const identity = rows[0] ?? await auth.createAuthIdentities({ app_metadata: { customer_id: id } })
     const http = scope.resolve('configModule').projectConfig.http
     // Only the account refresh endpoint can extend these tokens. Medusa's
     // generic token exchange requires an auth_provider claim.
     return generateJwtToken({ actor_id: id, actor_type: 'customer', auth_identity_id: identity.id,
-      app_metadata: { customer_id: id }, user_metadata: {}, d4u_account_access: true, jti: randomUUID() },
+      app_metadata: { customer_id: id, ...session, d4u_account_access: true }, user_metadata: {}, d4u_account_access: true, jti: randomUUID() },
     { secret: http.jwtSecret, jwtOptions: http.jwtOptions, expiresIn: accessSeconds })
   }
   async function hasPassword(id: string) {
     return (await passwordProviders(id)).some(p => (p.provider === native && Boolean(p.provider_metadata?.password)) ||
       (p.provider === legacy && Boolean(p.provider_metadata?.password_hash)))
   }
-  async function verifyPassword(email: string, password: string) {
-    for (const provider of [native, legacy]) {
-      const result = await auth.authenticate(provider, { body: { email, password } })
-      if (!result.success) continue
-      const id = result.authIdentity?.app_metadata?.customer_id
-      if (result.mfaChallenge || result.location) throw invalidCredentials()
-      if (typeof id !== 'string') continue
-      const customer = await customers.retrieveCustomer(id)
-      if (customer.email?.toLowerCase() !== email) throw invalidCredentials()
-      return { customer, migrated: provider === legacy }
-    }
-    throw invalidCredentials()
+  async function verifyPassword(id: string, email: string, password: string, wpRetired: boolean) {
+    const providers = await passwordProviders(id)
+    const provider = providers.some(p => p.provider === native) ? native : legacy
+    if (provider === legacy && wpRetired) throw invalidCredentials()
+
+    const result = await auth.authenticate(provider, { body: { email, password } })
+    if (!result.success || result.authIdentity?.app_metadata?.customer_id !== id) throw invalidCredentials()
+    if (result.mfaChallenge || result.location) throw invalidCredentials()
+    return { migrated: provider === legacy }
   }
   async function writePassword(id: string, email: string, password: string) {
     const rows = await bound(id)
@@ -100,11 +100,31 @@ export function medusaAccount(scope: MedusaContainer) {
     }
   }
   return {
-    jwt, hasPassword, verifyPassword, writePassword,
+    jwt, hasPassword, verifyPassword, writePassword, assertNoMfa, passwordProviders,
+    async removeNativePassword(id: string) {
+      const ids = (await passwordProviders(id)).filter(p => p.provider === native).map(p => p.id)
+      if (ids.length) await auth.deleteProviderIdentities(ids)
+    },
+    async identityCustomer(identityId: string) {
+      const identity = await auth.retrieveAuthIdentity(identityId,{ select:['app_metadata'] })
+      const id = identity?.app_metadata?.customer_id
+      return typeof id === 'string' ? id : undefined
+    },
+    async validRefreshIdentity(identityId: string, provider?: string) {
+      return Boolean((await auth.listProviderIdentities({ auth_identity_id: identityId, ...(provider && { provider }) },{ take: 1, select:['id'] })).length)
+    },
+    async find(email: string) {
+      const rows = await customers.listCustomers({ email },{ take: 2 })
+      if (rows.length > 1) throw new AccountError(409,'IDENTITY_CONFLICT')
+      return rows[0]
+    },
     get: (id: string) => customers.retrieveCustomer(id),
     async exists(email: string) { return Boolean((await customers.listCustomers({ email }, { take: 1 })).length) },
     async ensure(email: string, names?: { first_name?: string; last_name?: string }) {
-      const { id } = await resolveOrEnsureCustomer(customers,{ customer_email: email })
+      const { id } = await resolveOrEnsureCustomer(customers,{ customer_email: email }).catch(error => {
+        if (error instanceof AmbiguousCustomerEmail) throw new AccountError(409,'IDENTITY_CONFLICT')
+        throw error
+      })
       const customer = await customers.retrieveCustomer(id)
       const changes = {
         ...(!customer.has_account && { has_account: true }),

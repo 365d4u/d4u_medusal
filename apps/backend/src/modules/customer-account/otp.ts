@@ -1,9 +1,10 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { AccountOtpPurpose } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
+import { seal } from './cipher'
 import { AccountError } from './errors'
 
-export type OtpSender = (email: string, purpose: AccountOtpPurpose, code: string) => Promise<void>
+export type OtpSender = (email: string, purpose: AccountOtpPurpose, code: string, signal?: AbortSignal) => Promise<void>
 export const otpReceipt = (purpose: AccountOtpPurpose) => ({ ok: true, purpose, cooldown_seconds: 60, expires_in_seconds: 600 })
 const mac = (secret: string, value: string) => createHmac('sha256', secret).update(value).digest()
 
@@ -24,11 +25,18 @@ export async function issueOtp(db: Connection, secret: string, email: string, pu
   await db.query(`INSERT INTO d4u_customer_auth_otp
     (id,email_normalized,purpose,code_hash,request_ip_hash,expires_at) VALUES ($1,$2,$3,$4,$5,now()+interval '10 minutes')`,
     [id,email,purpose,mac(secret,id + ':' + code).toString('hex'),mac(secret,'ip:' + ip).toString('hex')])
-  return code
+  await db.query(`UPDATE d4u_customer_auth_mail_outbox SET status='expired', payload_ciphertext=NULL, updated_at=now()
+    WHERE email_normalized=$1 AND purpose=$2 AND payload_ciphertext IS NOT NULL`,[email,purpose])
+  const { rows: [outbox] } = await db.query(`INSERT INTO d4u_customer_auth_mail_outbox
+    (id,purpose,email_normalized,payload_ciphertext,expires_at,status,attempts,next_retry_at)
+    SELECT id,purpose,email_normalized,$2,expires_at,CASE WHEN purpose='password_reset' THEN 'pending' ELSE 'sending' END,
+      CASE WHEN purpose='password_reset' THEN 0 ELSE 1 END, CASE WHEN purpose='password_reset' THEN now() ELSE now()+interval '1 minute' END
+    FROM d4u_customer_auth_otp WHERE id=$1 RETURNING extract(epoch FROM expires_at-clock_timestamp())*1000 AS delay`,[id,seal(secret,'mail:'+id,{code,expires_in_seconds:600})])
+  return { id, email, purpose, code, expiryDelay: Number(outbox.delay) }
 }
 
 // Return a verdict so an invalid attempt is committed before HTTP returns 401.
-export async function consumeOtp(db: Connection, secret: string, email: string, purpose: AccountOtpPurpose, code: string) {
+export async function consumeOtp(db: Connection, secret: string, email: string, purpose: AccountOtpPurpose, code: string, beforeConsume?: () => Promise<void>) {
   const { rows: [row] } = await db.query(`SELECT id,code_hash FROM d4u_customer_auth_otp
     WHERE email_normalized=$1 AND purpose=$2 AND consumed_at IS NULL AND expires_at>clock_timestamp()
     AND attempt_count<max_attempts AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [email,purpose])
@@ -36,7 +44,10 @@ export async function consumeOtp(db: Connection, secret: string, email: string, 
   const expected = row ? Buffer.from(row.code_hash, 'hex') : Buffer.alloc(32)
   const matches = expected.length === actual.length && timingSafeEqual(expected,actual)
   if (!row) return false
-  if (matches) await db.query('UPDATE d4u_customer_auth_otp SET consumed_at=now() WHERE id=$1', [row.id])
+  if (matches) {
+    await beforeConsume?.()
+    await db.query('UPDATE d4u_customer_auth_otp SET consumed_at=now() WHERE id=$1', [row.id])
+  }
   else await db.query(`UPDATE d4u_customer_auth_otp SET attempt_count=attempt_count+1,
     consumed_at=CASE WHEN attempt_count+1>=max_attempts THEN now() END WHERE id=$1`, [row.id])
   return matches

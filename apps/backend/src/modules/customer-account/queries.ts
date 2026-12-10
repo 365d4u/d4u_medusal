@@ -7,9 +7,10 @@ export const liveSession = 'deleted_at IS NULL AND revoked_at IS NULL AND rotate
 export async function profile(db: Connection, native: ReturnType<typeof medusaAccount>, id: string): Promise<AccountCustomerProfile> {
   const { email,first_name,last_name,phone } = await native.get(id)
   const { rows: [summary] } = await db.query(`WITH owned AS (
-    SELECT id,status,product_total_cents::bigint+shipping_fee_cents-paid_total_cents+refunded_total_cents AS balance
-    FROM d4u_custom_order WHERE customer_id=$1 AND deleted_at IS NULL AND status IN ('draft','active','shipped'))
-    SELECT count(*) FILTER (WHERE status='active') AS active_count,coalesce(sum(greatest(0,balance)),0) AS unpaid_balance_cents,
+    SELECT id,status,upper(currency_code) AS currency_code,product_total_cents::bigint+shipping_fee_cents-paid_total_cents+refunded_total_cents AS balance
+    FROM d4u_custom_order WHERE customer_id=$1 AND deleted_at IS NULL AND status IN ('draft','active','shipped')), balances AS (
+    SELECT currency_code,sum(balance) AS amount_cents FROM owned WHERE balance>0 GROUP BY currency_code)
+    SELECT count(*) FILTER (WHERE status='active') AS active_count,(SELECT coalesce(json_agg(b ORDER BY currency_code),'[]') FROM balances b) AS balances,
     (SELECT count(*) FROM d4u_custom_artifact a JOIN owned o ON o.id=a.custom_order_id
       WHERE a.review_status='pending_review' AND a.deleted_at IS NULL) AS pending_review_count,
     (SELECT count(*) FROM d4u_customer_refresh_session WHERE customer_id=$1 AND ${liveSession}) AS sessions,
@@ -18,7 +19,8 @@ export async function profile(db: Connection, native: ReturnType<typeof medusaAc
   return { id,email,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
     has_password: await native.hasPassword(id), linked_providers: summary.providers,active_session_count: Number(summary.sessions),
     custom_orders_summary: { active_count: Number(summary.active_count),pending_review_count: Number(summary.pending_review_count),
-      unpaid_balance_cents: Number(summary.unpaid_balance_cents) } }
+      unpaid_balances_by_currency: summary.balances,
+      ...(summary.balances.length <= 1 && { unpaid_balance_cents: summary.balances[0]?.amount_cents ?? 0 }) } }
 }
 
 export async function standardOrders(db: Connection, customerId: string, limit = 20, offset = 0) {

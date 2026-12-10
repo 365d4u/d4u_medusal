@@ -1,6 +1,7 @@
+import { sign, decode } from 'jsonwebtoken'
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
-import { setImmediate } from 'node:timers/promises'
+import { accountService } from '../src/modules/customer-account/account'
 import type { PGlite } from '@electric-sql/pglite'
 import { createCustomDraft } from '../src/workflows/customization/orders'
 import { clerk } from './customization-fixture'
@@ -12,8 +13,7 @@ import { accountMailer } from '../src/adapters/account-email'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import type { Row } from '../src/modules/customization/store'
 
-export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, base: string, secret: string) {
-  const f = await accountFixture(pg,secret)
+export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, base: string, secret: string, f: Awaited<ReturnType<typeof accountFixture>>) {
   services.accountDependencies = f.deps
   const prefix = '/store/account'
   async function request(path: string, status: number, body?: Row, bearer?: string, method = body ? 'POST' : 'GET', headers: Row = {}) {
@@ -54,6 +54,9 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
       assert.equal(r.headers.get('cache-control'),'no-store')
       assert.equal((await r.json() as Row).code,'CRM_SCOPE_FORBIDDEN')
     }
+    for (const path of ['/store/customers','/store/customers/me']) {
+      await request(path,400,{metadata:{legacy_id:123,source:'wordpress'}},sign({actor_type:'customer',actor_id:'cus_account',auth_identity_id:'fixture'},secret))
+    }
     await request('/store/orders?fields=*d4u_customer_auth_otp',400)
     assert.equal(redactWooUrl('/store/account/auth/google?id_token=secret&code=123456'),'/store/account/auth/google')
   })
@@ -89,7 +92,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.equal(session.customer.has_password,false)
     assert.equal(session.customer.active_session_count,1)
     assert.deepEqual((await request('/store/custom-orders',200,undefined,session.access_token)).orders.map(o=>o.id),[order.id])
-    assert.deepEqual(session.customer.custom_orders_summary,{active_count:1,pending_review_count:1,unpaid_balance_cents:9600})
+    assert.deepEqual(session.customer.custom_orders_summary,{active_count:1,pending_review_count:1,unpaid_balance_cents:9600,unpaid_balances_by_currency:[{currency_code:'USD',amount_cents:9600}]})
     await request('/auth/session',403,{},session.access_token)
     const p=await api('/profile',200,undefined,session.access_token)
     assert.equal(p.metadata,undefined)
@@ -108,19 +111,42 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.equal(f.users.length,1)
     await auth('logout',200,{refresh_token:same.refresh_token})
   })
-  await t.test('first login creates a native customer and missing SMTP is uniform for reset requests',async()=>{
+  await t.test('third-party Google requires mailbox proof for both new and existing subjects',async()=>{
+    const original=f.deps.google
+    let address=email
+    f.deps.google=async()=>({email:address,subject:'third-party',hosted_domain:null,email_authoritative:false})
+    try {
+      for (const target of ['unclaimed@outlook.com',email]) {
+        address=target
+        assert.deepEqual(await auth('google',409,{id_token:'third'}),{code:'GOOGLE_EMAIL_VERIFICATION_REQUIRED'})
+      }
+      assert.equal(f.users.length,1)
+      await cool()
+      await otp()
+      const correct=code('login')
+      await auth('google',401,{id_token:'third',code:correct==='000000'?'111111':'000000'})
+      const linked=await auth('google',200,{id_token:'third',code:correct})
+      await auth('otp/verify',401,{email,code:correct})
+      address='unrelated@outlook.com'
+      const retained=await auth('google',200,{id_token:'third'})
+      assert.equal(retained.customer.id,linked.customer.id)
+      for (const token of [linked,retained]) await auth('logout',200,{refresh_token:token.refresh_token})
+    } finally { f.deps.google=original }
+  })
+  await t.test('first login creates a native customer and reset receipts survive missing SMTP configuration',async()=>{
     const fresh = 'new@account.test'
     await auth('otp/request',200,{email:fresh})
     const delivered = f.messages.find(m=>m.email===fresh)!
     const created = await auth('otp/verify',200,{email:fresh,code:delivered.code,last_name:'New'})
     assert.equal(created.customer.email,fresh)
     assert.equal(created.customer.last_name,'New')
-    assert.deepEqual(created.customer.custom_orders_summary,{active_count:0,pending_review_count:0,unpaid_balance_cents:0})
+    assert.deepEqual(created.customer.custom_orders_summary,{active_count:0,pending_review_count:0,unpaid_balance_cents:0,unpaid_balances_by_currency:[]})
     const configured = f.deps.mailer
     f.deps.mailer = () => { throw new AccountError(503,'EMAIL_DELIVERY_UNAVAILABLE') }
     try {
-      for (const address of [email,'absent@account.test']) {
-        assert.deepEqual(await auth('otp/request',503,{email:address,purpose:'password_reset'}),{code:'EMAIL_DELIVERY_UNAVAILABLE'})
+      for (const address of [fresh,'absent-no-smtp@account.test']) {
+        assert.deepEqual(await auth('otp/request',200,{email:address,purpose:'password_reset'}),
+          {ok:true,purpose:'password_reset',cooldown_seconds:60,expires_in_seconds:600})
       }
     } finally { f.deps.mailer=configured }
   })
@@ -128,7 +154,14 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     await api('/password',401,{code:'000000',new_password:'NewPass123'},session.access_token)
     await api('/password/otp',200,{},session.access_token)
     await api('/password/otp',429,{},session.access_token)
+    const claims=decode(session.access_token) as Row
+    const legacy=sign({actor_type:'customer',actor_id:claims.actor_id,auth_identity_id:claims.auth_identity_id},secret)
+    await api('/profile',200,undefined,legacy)
     const done=await api('/password',200,{code:code('set_password'),new_password:'NewPass123',keep_refresh_token:session.refresh_token},session.access_token)
+    for (const token of [legacy,second.access_token]) {
+      assert.deepEqual(await api('/profile',401,undefined,token),{code:'SESSION_REVOKED'})
+      assert.deepEqual(await request('/store/custom-orders',401,undefined,token),{code:'SESSION_REVOKED'})
+    }
     assert.equal(done.revoked_count,1)
     await auth('refresh',401,{refresh_token:second.refresh_token})
     await api('/password/otp',409,{},session.access_token)
@@ -149,12 +182,13 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     await auth('logout',401,{all_devices:true})
     assert.equal((await api('/auth/logout',200,{all_devices:true},second.access_token)).revoked_count,1)
     await auth('refresh',401,{refresh_token:second.refresh_token})
+    assert.deepEqual(await api('/profile',401,undefined,second.access_token),{code:'SESSION_REVOKED'})
   })
   await t.test('reset hides existence, isolates purpose, rotates credentials and invalidates all existing devices',async()=>{
     session=await auth('password/login',200,{email,password:'Changed123'})
     const known=await otp('password_reset')
     const absent=await auth('otp/request',200,{email:'absent@account.test',purpose:'password_reset'})
-    await setImmediate()
+    await accountService(f.deps).drainAuthMailOutbox()
     assert.deepEqual(known,absent)
     assert.equal(f.messages.some(m=>m.email==='absent@account.test'),false)
     await auth('otp/verify',401,{email,code:code('password_reset')})
@@ -170,12 +204,27 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const wp='wp@account.test', password='Legacy 12345'
     await f.wordpress(wp,password)
     assert.deepEqual(await auth('password/login',401,{email:wp,password:'wrong'}),{code:'INVALID_CREDENTIALS'})
+    const oldId=f.providers.find(p=>p.provider==='wordpress' && p.entity_id===wp)!.auth_identity_id
     const migrated=await auth('password/login',200,{email:wp,password})
+    const legacy=sign({actor_type:'customer',actor_id:migrated.customer.id,auth_identity_id:oldId,auth_provider:'wordpress'},secret)
+    assert.deepEqual(await request('/auth/token/refresh',401,{},legacy),{code:'SESSION_REVOKED'})
     assert.equal(migrated.migrated_legacy_password,true)
+    assert.deepEqual(await request('/auth/customer/wordpress',401,{email:wp,password}),{code:'INVALID_CREDENTIALS'})
     assert.equal(f.providers.some(p=>p.provider==='wordpress' && p.entity_id===wp),false)
     const native=f.providers.find(p=>p.provider==='customer-emailpass' && p.entity_id===wp)!
     assert.equal(Buffer.from(native.provider_metadata.password,'base64').subarray(0,6).toString(),'scrypt')
     assert.equal((await auth('password/login',200,{email:wp,password})).migrated_legacy_password,undefined)
+  })
+  await t.test('logout-all immediately revokes native access and native refresh with a still-present provider',async()=>{
+    const user=await f.deps.native.ensure('native-logout@account.test')
+    await f.deps.native.writePassword(user.id,user.email,'Logout123')
+    const provider=f.providers.find(p=>p.entity_id===user.email)!
+    const legacy=sign({actor_type:'customer',actor_id:user.id,auth_identity_id:provider.auth_identity_id,auth_provider:'customer-emailpass'},secret)
+    await api('/profile',200,undefined,legacy)
+    assert.deepEqual(await api('/password',401,{current_password:'Logout123',new_password:'Changed123',keep_current_device:true},legacy),{code:'SESSION_REVOKED'})
+    await api('/auth/logout',200,{all_devices:true},legacy)
+    assert.deepEqual(await api('/profile',401,undefined,legacy),{code:'SESSION_REVOKED'})
+    assert.deepEqual(await request('/auth/token/refresh',401,{},legacy),{code:'SESSION_REVOKED'})
   })
   await t.test('address ownership, native order filtering, isolated customer summaries and bounded throttles',async()=>{
     assert.deepEqual(await api('/addresses',200,undefined,second.access_token),{addresses:[]})
@@ -189,8 +238,10 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.equal(first.country_code,'CA')
     const list = (await api('/addresses',200,undefined,second.access_token)).addresses
     assert.deepEqual(list.filter(a=>a.is_default_shipping || a.is_default_billing).map(a=>a.id),[last.id])
-    const changed = (await api('/addresses/'+first.id,200,{is_default_shipping:true,country_code:'US'},second.access_token,'PATCH')).address
+    const changed = (await api('/addresses/'+first.id,200,{is_default_shipping:true,country_code:'US',province:null},second.access_token,'PATCH')).address
     assert.equal(changed.country_code,'US')
+    assert.equal(changed.province,null)
+    assert.equal((await api('/addresses',200,undefined,second.access_token)).addresses.find(a=>a.id===first.id).province,null)
     assert.equal(changed.is_default_shipping,true)
     assert.equal(changed.customer_id,undefined)
     await api('/addresses/'+last.id,200,undefined,second.access_token,'DELETE')
@@ -211,7 +262,11 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const limiter=accountLimiter(2,()=>1000)
     limiter([['a',1],['b',1]])
     assert.throws(()=>limiter([['c',10]]),{code:'RATE_LIMITED'})
-    for(let i=0;i<8;i++) await auth('password/login',401,{email:'limit@account.test',password:'wrong'})
+    await f.wordpress('limit@account.test','Known pass123')
+    const limited=await auth('password/login',200,{email:'limit@account.test',password:'Known pass123'})
+    for(let i=0;i<6;i++) await auth('password/login',401,{email:'limit@account.test',password:'wrong'})
+    await api('/password',401,{current_password:'wrong',new_password:'New-pass123'},limited.access_token)
+    await api('/password',429,{current_password:'wrong',new_password:'New-pass123'},limited.access_token)
     await auth('password/login',429,{email:'limit@account.test',password:'wrong'})
     assert.throws(()=>{ const prev=process.env.PAID_SMTP_HOST; delete process.env.PAID_SMTP_HOST
       try { accountMailer() } finally { if (prev !== undefined) process.env.PAID_SMTP_HOST=prev } },{code:'EMAIL_DELIVERY_UNAVAILABLE'})

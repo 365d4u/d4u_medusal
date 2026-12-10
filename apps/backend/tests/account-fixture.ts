@@ -8,10 +8,11 @@ import { medusaAccount } from '../src/adapters/medusa-account'
 import type { Row } from '../src/modules/customization/store'
 import type { PGlite } from '@electric-sql/pglite'
 import type { AccountDependencies } from '../src/modules/customer-account/account'
+import { accountSchemaV8 } from '../src/modules/customer-account/schema-v8'
 import { accountSchemaV7 } from '../src/modules/customer-account/schema-v7'
 
 export async function accountFixture(pg: PGlite, secret: string) {
-  for (const sql of accountSchemaV7) await pg.query(sql)
+  for (const sql of [...accountSchemaV7,...accountSchemaV8]) await pg.query(sql)
   const users: Row[] = [{id:'cus_account',email:'pre@account.test',metadata:{private:1},has_account:false}]
   const identities: Row[] = []
   const providers: Row[] = []
@@ -57,7 +58,7 @@ export async function accountFixture(pg: PGlite, secret: string) {
     },
     async retrieveAuthIdentity(id: string) { return identities.find(i=>i.id===id) },
     async listAuthMfa() { return [] },
-    async listProviderIdentities(f: Row) { return providers.filter(p=>p.provider===f.provider && p.entity_id===f.entity_id) },
+    async listProviderIdentities(f: Row) { return providers.filter(p=>Object.entries(f).every(([k,v])=>p[k]===v)) },
     async createProviderIdentities(input: Row) { providers.push({id:randomUUID(),...input}) },
     async deleteProviderIdentities(ids: string[]) { for(const id of ids) providers.splice(providers.findIndex(p=>p.id===id),1) },
     async updateProvider(provider: string,input: Row) { return emailpass.update(input,providerStore(provider)) },
@@ -75,7 +76,7 @@ export async function accountFixture(pg: PGlite, secret: string) {
     native,secret:'fixture-otp-only',
     db:{run:run=>run({query:pg.query.bind(pg),lock:async()=>{},transaction:fn=>pg.transaction(fn)})},
     mailer:()=>async (email,purpose,code)=>{messages.push({email,purpose,code})},
-    google:async token=>({subject:'subject',email:token==='second'?'changed@account.test':'pre@account.test'}),
+    google:async token=>({hosted_domain:'account.test',email_authoritative:true,subject:'subject',email:token==='second'?'changed@account.test':'pre@account.test'}),
   }
   async function wordpress(email: string,password: string) {
     const customer = await customers.createCustomers({email,has_account:true})
@@ -83,5 +84,5 @@ export async function accountFixture(pg: PGlite, secret: string) {
     const password_hash = '$wp'+await hash(createHmac('sha384','wp-sha384').update(password).digest('base64'),4)
     await auth.createProviderIdentities({provider:'wordpress',entity_id:email,auth_identity_id:identity.id,provider_metadata:{password_hash}})
   }
-  return {deps,users,providers,messages,wordpress,addresses}
+  return {deps,users,providers,messages,wordpress,addresses,auth}
 }

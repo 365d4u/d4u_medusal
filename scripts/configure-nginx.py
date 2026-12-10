@@ -34,6 +34,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;
@@ -44,6 +45,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;
@@ -54,6 +56,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;
@@ -63,6 +66,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
@@ -72,6 +76,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:8100;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
@@ -80,6 +85,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
@@ -88,6 +94,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:8100;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
@@ -96,6 +103,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:9055;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;
@@ -105,6 +113,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:8100;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;
@@ -113,6 +122,7 @@ server {
         proxy_pass http://127.0.0.1:9055;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
@@ -123,6 +133,7 @@ server {
         limit_req_status 429;
         proxy_pass http://127.0.0.1:8100;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
@@ -130,6 +141,7 @@ server {
         proxy_pass http://127.0.0.1:8100;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
@@ -149,6 +161,7 @@ def render_test_config(port=None):
 {access}        proxy_pass http://127.0.0.1:{port};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
@@ -162,6 +175,7 @@ def render_test_config(port=None):
         proxy_pass http://127.0.0.1:9055;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;

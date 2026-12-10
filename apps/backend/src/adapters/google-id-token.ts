@@ -7,20 +7,42 @@ const unavailable = () => new AccountError(503,'GOOGLE_AUTH_UNAVAILABLE')
 const certsUrl = 'https://www.googleapis.com/oauth2/v3/certs'
 type GoogleKey = JsonWebKey & { kid?: string; alg?: string; use?: string }
 
+async function readKeys(response: Response) {
+  const limit = 64 * 1024
+  const reader = response.body?.getReader()
+  if (!reader) throw unavailable()
+  const chunks: Buffer[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > limit) throw unavailable()
+      chunks.push(Buffer.from(value))
+    }
+  } finally { await reader.cancel(); reader.releaseLock() }
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (!Array.isArray(data?.keys) || data.keys.length > 24) throw unavailable()
+  return data.keys as GoogleKey[]
+}
+
 export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now) {
   let keys = new Map<string,KeyObject>()
   let expires = 0
   let lastFetch = -Infinity
+  let retryAfter = 0
   let pending: Promise<void> | undefined
   async function load() {
     lastFetch = clock()
     try {
       const res = await fetchKeys(certsUrl, { signal: AbortSignal.timeout(5000), redirect: 'error' })
       if (!res.ok) throw unavailable()
-      const data = await res.json() as { keys: GoogleKey[] }
+      const data = await readKeys(res)
       const next = new Map<string,KeyObject>()
-      for (const key of data.keys) {
-        if (key.kty === 'RSA' && key.kid && (!key.alg || key.alg === 'RS256') && (!key.use || key.use === 'sig'))
+      for (const key of data) {
+        if (key?.kty === 'RSA' && typeof key.kid === 'string' && key.kid.length <= 256 && key.kid &&
+            typeof key.n === 'string' && /^[\w-]{342,1366}$/.test(key.n) && typeof key.e === 'string' && /^[\w-]{1,11}$/.test(key.e) && (!key.alg || key.alg === 'RS256') && (!key.use || key.use === 'sig'))
           next.set(key.kid,createPublicKey({ key, format: 'jwk' }))
       }
       if (!next.size) throw unavailable()
@@ -31,7 +53,7 @@ export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now
         ? 0 : Math.max(0, Math.min(86400, maxAge - Math.max(0,age)))
       keys = next
       expires = clock() + ttl * 1000
-    } catch { throw unavailable() }
+    } catch { retryAfter = clock() + 15_000; throw unavailable() }
   }
   return async (token: string, ids = process.env.GOOGLE_OAUTH_CLIENT_IDS) => {
     const allowed = ids?.split(',').map(v => v.trim()).filter(Boolean) ?? []
@@ -44,6 +66,7 @@ export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now
     const h = parse(header)
     if (h?.alg !== 'RS256' || typeof h.kid !== 'string' || !h.kid.length || h.kid.length > 256) throw invalid()
     if (clock() >= expires || (!keys.has(h.kid) && clock() - lastFetch >= 60_000)) {
+      if (clock() < retryAfter) throw unavailable()
       pending ??= load().finally(() => { pending = undefined })
       await pending
     }
@@ -56,7 +79,13 @@ export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now
     const audience = Array.isArray(p.aud) ? p.aud : [p.aud]
     if (!audience.some(a => allowed.includes(a)) || (audience.length > 1 && !p.azp) ||
         (p.azp !== undefined && !allowed.includes(p.azp))) throw invalid()
-    try { return { subject: p.sub as string, email: accountEmail(p.email) } } catch { throw invalid() }
+    try {
+      const email = accountEmail(p.email)
+      const domain = email.split('@')[1]
+      const hosted_domain = typeof p.hd === 'string' && p.hd.length ? p.hd.toLowerCase() : null
+      return { subject: p.sub as string, email, hosted_domain,
+        email_authoritative: domain === 'gmail.com' || domain === 'googlemail.com' || domain === hosted_domain }
+    } catch { throw invalid() }
   }
 }
 export const verifyGoogleToken = googleVerifier()

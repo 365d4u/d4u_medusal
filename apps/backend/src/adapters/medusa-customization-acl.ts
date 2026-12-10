@@ -39,6 +39,10 @@ async function tagNativeOrder(orders: IOrderModuleService, native: { id: string;
     await orders.updateOrders(native.id, { metadata: { ...native.metadata, ...metadata } })
 }
 
+export class AmbiguousCustomerEmail extends CustomizationError {
+  constructor() { super(422,'INVALID_ANCHOR_OR_CUSTOMER','Select a customer ID for this email') }
+}
+
 export async function resolveOrEnsureCustomer(customers: ICustomerModuleService, input: CustomerInput) {
   if (input.customer_id !== undefined) assertNonEmptyString(input.customer_id, 'customer_id')
   if (input.customer_email !== undefined && !isSimpleEmail(input.customer_email)) invalid('Invalid customer email')
@@ -46,7 +50,7 @@ export async function resolveOrEnsureCustomer(customers: ICustomerModuleService,
   if (!input.customer_id && !email) invalid('A valid customer email is required')
   const find = async () => {
     const matches = await customers.listCustomers(input.customer_id ? { id: input.customer_id } : { email }, { take: 2 })
-    if (matches.length > 1) invalid('Select a customer ID for this email')
+    if (matches.length > 1) throw new AmbiguousCustomerEmail()
     return matches[0]
   }
   let customer = await find()
