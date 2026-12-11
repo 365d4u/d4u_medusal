@@ -23,10 +23,13 @@ import {
   computeFitDimensions,
   computeFocalZoomTransform,
   DEFAULT_CLICK_ZOOM,
+  detectSwipeAxis,
   MAX_ZOOM,
   MIN_ZOOM,
+  resolveSwipeDirection,
   stepSlideIndex,
   ZOOM_STEP,
+  type SwipeAxis,
   type ZoomTransform,
 } from '@/lib/pdp-zoom-math'
 import type { ProductMediaItem } from '@/lib/catalog-api'
@@ -44,7 +47,18 @@ const ZERO_TRANSFORM: ZoomTransform = { scale: MIN_ZOOM, x: 0, y: 0 }
 const CLICK_MOVE_THRESHOLD_PX = 6
 const DOUBLE_TAP_WINDOW_MS = 320
 const DOUBLE_TAP_DISTANCE_PX = 36
-const SWIPE_THRESHOLD_PX = 50
+
+interface LightboxTouchSwipeSession {
+  touchId: number
+  startX: number
+  startY: number
+  lastX: number
+  lastY: number
+  startTime: number
+  axis: SwipeAxis
+  containerWidth: number
+  aborted: boolean
+}
 
 interface PointerPoint {
   x: number
@@ -131,7 +145,9 @@ export function ProductGalleryLightbox({
   // State-backed ref ensures non-passive wheel listener attaches after Radix Portal mounts
   const [stageNode, setStageNode] = useState<HTMLDivElement | null>(null)
   const layerRef = useRef<HTMLDivElement | null>(null)
+  const videoWrapperRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
+  const filmstripThumbRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   const transformRef = useRef<ZoomTransform>(ZERO_TRANSFORM)
   const rafRef = useRef<number | null>(null)
@@ -140,12 +156,16 @@ export function ProductGalleryLightbox({
   const activePointersRef = useRef<Map<number, PointerPoint>>(new Map())
   const dragPointerIdRef = useRef<number | null>(null)
   const dragStartPosRef = useRef<PointerPoint>({ x: 0, y: 0 })
+  const dragStartTimeRef = useRef(0)
   const dragStartTransformRef = useRef<ZoomTransform>(ZERO_TRANSFORM)
+  const pointerSwipeAxisRef = useRef<SwipeAxis>(null)
   const movedDistanceRef = useRef(0)
   const didDragRef = useRef(false)
   const pinchStateRef = useRef<PinchState | null>(null)
   const hadPinchRef = useRef(false)
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null)
+  const touchSwipeRef = useRef<LightboxTouchSwipeSession | null>(null)
+  const touchSwipeActiveRef = useRef(false)
 
   const applyLayerStyle = useCallback((next: ZoomTransform, swipeOffsetX = 0) => {
     const layer = layerRef.current
@@ -303,6 +323,37 @@ export function ProductGalleryLightbox({
     [goToSlide, safeIndex, slides.length]
   )
 
+  const applySwipePreviewOffset = useCallback(
+    (offsetX: number, containerWidth: number, animateSnapBack: boolean) => {
+      const safeWidth = containerWidth > 0 ? containerWidth : 360
+      const maxDrag = Math.max(48, safeWidth * 0.35)
+      const clamped = Math.max(-maxDrag, Math.min(maxDrag, offsetX))
+
+      if (isImageSlide) {
+        if (animateSnapBack) {
+          commitTransform(ZERO_TRANSFORM, true)
+        } else {
+          setAnimateTransform(false)
+          scheduleLayerStyle(ZERO_TRANSFORM, clamped)
+        }
+        return
+      }
+
+      const videoWrap = videoWrapperRef.current
+      if (!videoWrap) return
+      if (animateSnapBack) {
+        videoWrap.style.transition = prefersReducedMotion()
+          ? 'none'
+          : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+        videoWrap.style.transform = 'translate3d(0px, 0, 0)'
+      } else {
+        videoWrap.style.transition = 'none'
+        videoWrap.style.transform = `translate3d(${clamped}px, 0, 0)`
+      }
+    },
+    [commitTransform, isImageSlide, scheduleLayerStyle]
+  )
+
   // Reset zoom and gesture refs whenever lightbox opens or active slide changes
   useEffect(() => {
     activePointersRef.current.clear()
@@ -310,9 +361,30 @@ export function ProductGalleryLightbox({
     pinchStateRef.current = null
     hadPinchRef.current = false
     didDragRef.current = false
+    pointerSwipeAxisRef.current = null
+    touchSwipeRef.current = null
+    touchSwipeActiveRef.current = false
     setIsDragging(false)
     setIsPinching(false)
     commitTransform(ZERO_TRANSFORM, false)
+    if (videoWrapperRef.current) {
+      videoWrapperRef.current.style.transition = 'none'
+      videoWrapperRef.current.style.transform = 'translate3d(0px, 0, 0)'
+    }
+    if (open) {
+      const thumbEl = filmstripThumbRefs.current[safeIndex]
+      if (thumbEl && typeof thumbEl.scrollIntoView === 'function') {
+        try {
+          thumbEl.scrollIntoView({
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            inline: 'nearest',
+            block: 'nearest',
+          })
+        } catch {
+          // Ignore unsupported scrollIntoView options
+        }
+      }
+    }
   }, [open, safeIndex, commitTransform])
 
   // Clean up animation frames and timers on unmount
@@ -436,9 +508,145 @@ export function ProductGalleryLightbox({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isImageSlide, open, resetZoom, slides.length, stepSlide, zoomByStep])
 
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (slides.length <= 1) return
+    if (event.touches.length > 1) {
+      if (touchSwipeRef.current) {
+        touchSwipeRef.current.aborted = true
+        applySwipePreviewOffset(0, touchSwipeRef.current.containerWidth, true)
+      }
+      touchSwipeRef.current = null
+      touchSwipeActiveRef.current = false
+      return
+    }
+    if (isImageSlide && transformRef.current.scale > MIN_ZOOM) {
+      touchSwipeRef.current = null
+      touchSwipeActiveRef.current = false
+      return
+    }
+    const touch = event.touches[0]
+    if (!touch) return
+    const width =
+      stageNode?.getBoundingClientRect().width ??
+      event.currentTarget.getBoundingClientRect().width
+    touchSwipeRef.current = {
+      touchId: touch.identifier,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      lastX: touch.clientX,
+      lastY: touch.clientY,
+      startTime: Date.now(),
+      axis: null,
+      containerWidth: width > 0 ? width : 360,
+      aborted: false,
+    }
+    touchSwipeActiveRef.current = true
+  }
+
+  const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    const session = touchSwipeRef.current
+    if (!session) return
+    if (
+      event.touches.length > 1 ||
+      (isImageSlide && transformRef.current.scale > MIN_ZOOM)
+    ) {
+      session.aborted = true
+      applySwipePreviewOffset(0, session.containerWidth, false)
+      touchSwipeRef.current = null
+      touchSwipeActiveRef.current = false
+      return
+    }
+    const touch =
+      Array.from(event.touches).find((t) => t.identifier === session.touchId) ??
+      event.touches[0]
+    if (!touch) return
+
+    const dx = touch.clientX - session.startX
+    const dy = touch.clientY - session.startY
+    session.lastX = touch.clientX
+    session.lastY = touch.clientY
+
+    if (session.axis === null) {
+      const detected = detectSwipeAxis(dx, dy)
+      if (detected !== null) {
+        session.axis = detected
+      }
+    }
+
+    if (session.axis === 'horizontal') {
+      applySwipePreviewOffset(dx, session.containerWidth, false)
+    }
+  }
+
+  const handleTouchFinish = (
+    event: React.TouchEvent<HTMLDivElement>,
+    cancelled: boolean
+  ) => {
+    const session = touchSwipeRef.current
+    touchSwipeRef.current = null
+    touchSwipeActiveRef.current = false
+    if (!session) return
+
+    const touch =
+      Array.from(event.changedTouches).find(
+        (t) => t.identifier === session.touchId
+      ) ?? event.changedTouches[0]
+    const finalX = touch ? touch.clientX : session.lastX
+    const finalY = touch ? touch.clientY : session.lastY
+    const dx = finalX - session.startX
+    const dy = finalY - session.startY
+    const elapsedMs = Date.now() - session.startTime
+    const resolvedAxis = session.axis ?? detectSwipeAxis(dx, dy)
+
+    if (cancelled || session.aborted || resolvedAxis !== 'horizontal') {
+      if (session.axis === 'horizontal') {
+        applySwipePreviewOffset(0, session.containerWidth, true)
+      }
+      return
+    }
+
+    const direction = resolveSwipeDirection({
+      dx,
+      elapsedMs,
+      containerWidth: session.containerWidth,
+    })
+    if (direction !== 0) {
+      applySwipePreviewOffset(0, session.containerWidth, false)
+      stepSlide(direction)
+    } else {
+      applySwipePreviewOffset(0, session.containerWidth, true)
+    }
+  }
+
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!isImageSlide) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
+
+    // On video slides, only track touch/pen swipe (without capturing mouse or blocking video controls)
+    if (!isImageSlide) {
+      if (
+        slides.length <= 1 ||
+        (event.pointerType !== 'touch' && event.pointerType !== 'pen')
+      ) {
+        return
+      }
+      activePointersRef.current.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      })
+      if (activePointersRef.current.size === 1) {
+        touchSwipeActiveRef.current = false
+        dragPointerIdRef.current = event.pointerId
+        dragStartPosRef.current = { x: event.clientX, y: event.clientY }
+        dragStartTimeRef.current = Date.now()
+        dragStartTransformRef.current = ZERO_TRANSFORM
+        pointerSwipeAxisRef.current = null
+        movedDistanceRef.current = 0
+        didDragRef.current = false
+      } else {
+        dragPointerIdRef.current = null
+      }
+      return
+    }
 
     event.currentTarget.setPointerCapture(event.pointerId)
     activePointersRef.current.set(event.pointerId, {
@@ -469,16 +677,18 @@ export function ProductGalleryLightbox({
 
     if (activePointersRef.current.size === 1) {
       hadPinchRef.current = false
+      touchSwipeActiveRef.current = false
       dragPointerIdRef.current = event.pointerId
       dragStartPosRef.current = { x: event.clientX, y: event.clientY }
+      dragStartTimeRef.current = Date.now()
       dragStartTransformRef.current = { ...transformRef.current }
+      pointerSwipeAxisRef.current = null
       movedDistanceRef.current = 0
       didDragRef.current = false
     }
   }
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!isImageSlide) return
     if (!activePointersRef.current.has(event.pointerId)) return
 
     activePointersRef.current.set(event.pointerId, {
@@ -486,8 +696,8 @@ export function ProductGalleryLightbox({
       y: event.clientY,
     })
 
-    // Two-finger pinch zoom around midpoint
-    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+    // Two-finger pinch zoom around midpoint (images only)
+    if (isImageSlide && activePointersRef.current.size === 2 && pinchStateRef.current) {
       const geom = getGeometry()
       if (!geom) return
       const pts = Array.from(activePointersRef.current.values())
@@ -546,7 +756,7 @@ export function ProductGalleryLightbox({
     }
 
     const start = dragStartTransformRef.current
-    if (start.scale > MIN_ZOOM) {
+    if (isImageSlide && start.scale > MIN_ZOOM) {
       if (movedDistanceRef.current > 4 && !didDragRef.current) {
         didDragRef.current = true
         setIsDragging(true)
@@ -573,13 +783,22 @@ export function ProductGalleryLightbox({
         scheduleLayerStyle(next, 0)
       }
     } else if (
-      event.pointerType === 'touch' &&
-      slides.length > 1 &&
-      Math.abs(dx) > Math.abs(dy) &&
-      Math.abs(dx) > 8
+      !touchSwipeActiveRef.current &&
+      (event.pointerType === 'touch' || event.pointerType === 'pen') &&
+      slides.length > 1
     ) {
-      setAnimateTransform(false)
-      scheduleLayerStyle(ZERO_TRANSFORM, dx * 0.35)
+      if (pointerSwipeAxisRef.current === null) {
+        const detected = detectSwipeAxis(dx, dy)
+        if (detected !== null) {
+          pointerSwipeAxisRef.current = detected
+        }
+      }
+      if (pointerSwipeAxisRef.current === 'horizontal') {
+        const width =
+          stageNode?.getBoundingClientRect().width ??
+          event.currentTarget.getBoundingClientRect().width
+        applySwipePreviewOffset(dx, width, false)
+      }
     }
   }
 
@@ -628,7 +847,15 @@ export function ProductGalleryLightbox({
     setIsDragging(false)
 
     if (cancelled) {
-      commitTransform({ ...transformRef.current }, false)
+      pointerSwipeAxisRef.current = null
+      if (isImageSlide) {
+        commitTransform({ ...transformRef.current }, false)
+      } else {
+        const width =
+          stageNode?.getBoundingClientRect().width ??
+          event.currentTarget.getBoundingClientRect().width
+        applySwipePreviewOffset(0, width, true)
+      }
       return
     }
 
@@ -637,8 +864,9 @@ export function ProductGalleryLightbox({
       return
     }
 
-    // Clean click / tap without drag
+    // Clean click / tap without drag (images only)
     if (moved <= CLICK_MOVE_THRESHOLD_PX) {
+      if (!isImageSlide) return
       const geom = getGeometry()
       const focalX = geom ? event.clientX - geom.rect.left : 0
       const focalY = geom ? event.clientY - geom.rect.top : 0
@@ -672,16 +900,32 @@ export function ProductGalleryLightbox({
       return
     }
 
-    // Touch horizontal swipe at 1x switches gallery slides
+    // Touch / pen horizontal swipe at 1x switches gallery slides (when not already handled by TouchEvents)
     if (
+      !touchSwipeActiveRef.current &&
       startScale <= MIN_ZOOM &&
-      event.pointerType === 'touch' &&
+      (event.pointerType === 'touch' || event.pointerType === 'pen') &&
       slides.length > 1
     ) {
-      if (Math.abs(dx) > SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy) * 1.15) {
-        stepSlide(dx < 0 ? 1 : -1)
+      const width =
+        stageNode?.getBoundingClientRect().width ??
+        event.currentTarget.getBoundingClientRect().width
+      const resolvedAxis = pointerSwipeAxisRef.current ?? detectSwipeAxis(dx, dy)
+      pointerSwipeAxisRef.current = null
+      if (resolvedAxis === 'horizontal') {
+        const direction = resolveSwipeDirection({
+          dx,
+          elapsedMs: Date.now() - dragStartTimeRef.current,
+          containerWidth: width,
+        })
+        if (direction !== 0) {
+          applySwipePreviewOffset(0, width, false)
+          stepSlide(direction)
+        } else {
+          applySwipePreviewOffset(0, width, true)
+        }
       } else {
-        commitTransform(ZERO_TRANSFORM, true)
+        applySwipePreviewOffset(0, width, true)
       }
     }
   }
@@ -810,6 +1054,10 @@ export function ProductGalleryLightbox({
           <div
             ref={setStageNode}
             data-pdp-lightbox-stage="true"
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={(e) => handleTouchFinish(e, false)}
+            onTouchCancel={(e) => handleTouchFinish(e, true)}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={(e) => handlePointerEnd(e, false)}
@@ -849,11 +1097,17 @@ export function ProductGalleryLightbox({
                 />
               </div>
             ) : activeSlide?.type === 'video' && safeVideoUrl ? (
-              <LightboxVideoStage
-                src={safeVideoUrl}
-                posterUrl={safeVideoPosterUrl}
-                alt={activeSlide.alt || productTitle}
-              />
+              <div
+                ref={videoWrapperRef}
+                data-pdp-video-swipe-layer="true"
+                className="flex h-full w-full items-center justify-center will-change-transform"
+              >
+                <LightboxVideoStage
+                  src={safeVideoUrl}
+                  posterUrl={safeVideoPosterUrl}
+                  alt={activeSlide.alt || productTitle}
+                />
+              </div>
             ) : null}
           </div>
 
@@ -922,6 +1176,9 @@ export function ProductGalleryLightbox({
                   return (
                     <button
                       key={`${slide.id}-${idx}`}
+                      ref={(el) => {
+                        filmstripThumbRefs.current[idx] = el
+                      }}
                       type="button"
                       tabIndex={isZoomed ? -1 : 0}
                       aria-label={

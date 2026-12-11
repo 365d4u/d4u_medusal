@@ -8,9 +8,11 @@ import {
   computeFitDimensions,
   computeFocalZoomTransform,
   DEFAULT_CLICK_ZOOM,
+  detectSwipeAxis,
   INLINE_HOVER_ZOOM,
   MAX_ZOOM,
   MIN_ZOOM,
+  resolveSwipeDirection,
   stepSlideIndex,
 } from '../src/lib/pdp-zoom-math.ts'
 
@@ -231,6 +233,117 @@ describe('Item 135: PDP optical zoom & pan geometry (pdp-zoom-math)', () => {
   })
 })
 
+describe('Item 136: Mobile touch swipe axis & velocity math (pdp-zoom-math)', () => {
+  it('detectSwipeAxis stays unlocked below threshold, biases toward vertical scroll, and locks horizontal cleanly', () => {
+    // Below default 8px lock threshold -> null
+    assert.equal(detectSwipeAxis(0, 0), null)
+    assert.equal(detectSwipeAxis(5, 5), null) // hypot ~7.07 < 8
+    assert.equal(detectSwipeAxis(-7, 3), null) // hypot ~7.62 < 8
+
+    // Custom threshold respected
+    assert.equal(detectSwipeAxis(9, 0, 12), null)
+    assert.equal(detectSwipeAxis(12, 0, 12), 'horizontal')
+
+    // Clear horizontal movement locks horizontal (|dx| > |dy| * 1.1)
+    assert.equal(detectSwipeAxis(-16, 4), 'horizontal')
+    assert.equal(detectSwipeAxis(20, -10), 'horizontal')
+    assert.equal(detectSwipeAxis(12, 10), 'horizontal') // 12 > 11
+
+    // Diagonal / vertical bias protects natural page scrolling (|dx| <= |dy| * 1.1)
+    assert.equal(detectSwipeAxis(11, 10), 'vertical') // 11 === 11 -> vertical
+    assert.equal(detectSwipeAxis(12, -140), 'vertical')
+    assert.equal(detectSwipeAxis(0, -25), 'vertical')
+    assert.equal(detectSwipeAxis(-10, 10), 'vertical')
+
+    // Non-finite inputs fail safely to null
+    assert.equal(detectSwipeAxis(Number.NaN, 10), null)
+    assert.equal(detectSwipeAxis(20, Number.POSITIVE_INFINITY), null)
+  })
+
+  it('resolveSwipeDirection handles distance thresholds, fast flicks, snap-back, and zero/negative elapsedMs safely', () => {
+    // Container 390px -> threshold = max(40, min(80, 390 * 0.16 = 62.4)) = 62.4px
+    assert.equal(
+      resolveSwipeDirection({ dx: -63, elapsedMs: 400, containerWidth: 390 }),
+      1
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: 63, elapsedMs: 400, containerWidth: 390 }),
+      -1
+    )
+    // Below distance threshold and slow -> snaps back (0)
+    assert.equal(
+      resolveSwipeDirection({ dx: -50, elapsedMs: 500, containerWidth: 390 }),
+      0
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: 50, elapsedMs: 500, containerWidth: 390 }),
+      0
+    )
+
+    // Wide container (1000px) caps distance threshold at 80px
+    assert.equal(
+      resolveSwipeDirection({ dx: -80, elapsedMs: 600, containerWidth: 1000 }),
+      1
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: -79, elapsedMs: 600, containerWidth: 1000 }),
+      0
+    )
+
+    // Narrow container (200px) floors distance threshold at 40px
+    assert.equal(
+      resolveSwipeDirection({ dx: 40, elapsedMs: 600, containerWidth: 200 }),
+      -1
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: 39, elapsedMs: 600, containerWidth: 200 }),
+      0
+    )
+
+    // Fast flick: |dx| >= 22 && elapsedMs > 0 && |dx| / elapsedMs >= 0.35
+    assert.equal(
+      resolveSwipeDirection({ dx: -24, elapsedMs: 60, containerWidth: 390 }), // 0.4 px/ms
+      1
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: 28, elapsedMs: 80, containerWidth: 390 }), // 0.35 px/ms
+      -1
+    )
+    // Too short for fast flick (< 22px)
+    assert.equal(
+      resolveSwipeDirection({ dx: -21, elapsedMs: 20, containerWidth: 390 }),
+      0
+    )
+    // Too slow for fast flick (< 0.35 px/ms)
+    assert.equal(
+      resolveSwipeDirection({ dx: -24, elapsedMs: 100, containerWidth: 390 }), // 0.24 px/ms
+      0
+    )
+
+    // Zero or negative elapsedMs never falsely triggers fast flick, but still honors distance threshold
+    assert.equal(
+      resolveSwipeDirection({ dx: -25, elapsedMs: 0, containerWidth: 390 }),
+      0
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: -25, elapsedMs: -15, containerWidth: 390 }),
+      0
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: -160, elapsedMs: 0, containerWidth: 390 }),
+      1
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: 0, elapsedMs: 50, containerWidth: 390 }),
+      0
+    )
+    assert.equal(
+      resolveSwipeDirection({ dx: Number.NaN, elapsedMs: 50, containerWidth: 390 }),
+      0
+    )
+  })
+})
+
 describe('Item 135: PDP gallery & cinema lightbox structural invariants', () => {
   const webRoot = path.resolve(import.meta.dirname, '..')
   const detailSrc = readFileSync(
@@ -297,6 +410,41 @@ describe('Item 135: PDP gallery & cinema lightbox structural invariants', () => 
       'toSafeImageUrl(',
     ]
     for (const token of requiredTokens) {
+      assert.ok(
+        lightboxSrc.includes(token),
+        `ProductGalleryLightbox.tsx must include ${token}`
+      )
+    }
+  })
+
+  it('Item 136: wires touch-pan-y mobile swipe stage, counter telemetry, and video-safe lightbox swipe', () => {
+    const requiredDetailTokens = [
+      'touch-pan-y',
+      'data-pdp-main-stage="true"',
+      'data-pdp-main-slide-index=',
+      'data-pdp-main-slide-counter="true"',
+      'detectSwipeAxis(',
+      'resolveSwipeDirection(',
+      'onTouchStart=',
+      'onTouchMove=',
+      'onTouchEnd=',
+      'scrollIntoView(',
+    ]
+    for (const token of requiredDetailTokens) {
+      assert.ok(
+        detailSrc.includes(token),
+        `ProductDetailClient.tsx must include ${token}`
+      )
+    }
+
+    const requiredLightboxSwipeTokens = [
+      'detectSwipeAxis(',
+      'resolveSwipeDirection(',
+      'onTouchStart={handleTouchStart}',
+      'onTouchMove={handleTouchMove}',
+      'data-pdp-video-swipe-layer="true"',
+    ]
+    for (const token of requiredLightboxSwipeTokens) {
       assert.ok(
         lightboxSrc.includes(token),
         `ProductGalleryLightbox.tsx must include ${token}`

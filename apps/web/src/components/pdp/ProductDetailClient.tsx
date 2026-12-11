@@ -30,7 +30,13 @@ import {
   toggleAccountWishlist,
 } from '@/lib/account-api'
 import { formatMajorDecimalCurrency } from '@/lib/format'
-import { INLINE_HOVER_ZOOM, stepSlideIndex } from '@/lib/pdp-zoom-math'
+import {
+  detectSwipeAxis,
+  INLINE_HOVER_ZOOM,
+  resolveSwipeDirection,
+  stepSlideIndex,
+  type SwipeAxis,
+} from '@/lib/pdp-zoom-math'
 import { StoreApiError } from '@/lib/store-api'
 import type {
   ProductDetailView,
@@ -55,14 +61,51 @@ function findMatchingVariant(
   )
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
 function canUseDesktopInlineLoupe(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false
   }
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (prefersReducedMotion()) {
     return false
   }
   return window.matchMedia('(hover: hover) and (pointer: fine)').matches
+}
+
+interface StageSwipeSession {
+  source: 'touch' | 'pointer'
+  touchId: number | null
+  pointerId: number | null
+  startX: number
+  startY: number
+  lastX: number
+  lastY: number
+  startTime: number
+  axis: SwipeAxis
+  maxAbsDx: number
+  maxDistance: number
+  containerWidth: number
+  aborted: boolean
+}
+
+function isStageControlTarget(target: EventTarget | null): boolean {
+  return (
+    typeof Element !== 'undefined' &&
+    target instanceof Element &&
+    target.closest('[data-pdp-stage-control="true"]') !== null
+  )
+}
+
+function clampSwipeDragOffset(dx: number, containerWidth: number): number {
+  const safeWidth = containerWidth > 0 ? containerWidth : 360
+  const maxDrag = Math.max(48, safeWidth * 0.35)
+  return Math.max(-maxDrag, Math.min(maxDrag, dx))
 }
 
 export function ProductDetailClient({ product }: ProductDetailClientProps) {
@@ -75,9 +118,16 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
   const [zoomOpen, setZoomOpen] = useState(false)
   const [overrideVariantImage, setOverrideVariantImage] = useState<string | null>(null)
   const [inlineZoomActive, setInlineZoomActive] = useState(false)
+  const [swipeDragX, setSwipeDragX] = useState(0)
+  const [swipeAnimating, setSwipeAnimating] = useState(false)
+  const mainStageRef = useRef<HTMLDivElement | null>(null)
   const inlineZoomLayerRef = useRef<HTMLDivElement | null>(null)
   const inlineZoomRafRef = useRef<number | null>(null)
   const pendingOriginRef = useRef<{ xPct: number; yPct: number } | null>(null)
+  const swipeSessionRef = useRef<StageSwipeSession | null>(null)
+  const suppressStageClickUntilRef = useRef(0)
+  const thumbnailRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const hasMountedThumbSyncRef = useRef(false)
 
   // Standard variant selection & quantity state
   const [selection, setSelection] = useState<Record<string, string>>(
@@ -341,6 +391,265 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
     [effectiveSlideIndex, gallerySlides.length, handleSelectSlide]
   )
 
+  // Keep active thumbnail visible in horizontal thumbnail strip on slide changes
+  useEffect(() => {
+    if (!hasMountedThumbSyncRef.current) {
+      hasMountedThumbSyncRef.current = true
+      return
+    }
+    if (overrideVariantImage) return
+    const thumbEl = thumbnailRefs.current[activeMediaIndex]
+    if (thumbEl && typeof thumbEl.scrollIntoView === 'function') {
+      try {
+        thumbEl.scrollIntoView({
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+          inline: 'nearest',
+          block: 'nearest',
+        })
+      } catch {
+        // Ignore environments where scrollIntoView options are unsupported
+      }
+    }
+  }, [activeMediaIndex, overrideVariantImage])
+
+  const abortSwipeSession = useCallback((suppressClick: boolean) => {
+    swipeSessionRef.current = null
+    setSwipeAnimating(!prefersReducedMotion())
+    setSwipeDragX(0)
+    if (suppressClick) {
+      suppressStageClickUntilRef.current = Date.now() + 450
+    }
+  }, [])
+
+  const startSwipeSession = useCallback(
+    (
+      source: 'touch' | 'pointer',
+      id: number,
+      clientX: number,
+      clientY: number,
+      containerWidth: number
+    ) => {
+      suppressStageClickUntilRef.current = 0
+      setSwipeAnimating(false)
+      swipeSessionRef.current = {
+        source,
+        touchId: source === 'touch' ? id : null,
+        pointerId: source === 'pointer' ? id : null,
+        startX: clientX,
+        startY: clientY,
+        lastX: clientX,
+        lastY: clientY,
+        startTime: Date.now(),
+        axis: null,
+        maxAbsDx: 0,
+        maxDistance: 0,
+        containerWidth: containerWidth > 0 ? containerWidth : 360,
+        aborted: false,
+      }
+    },
+    []
+  )
+
+  const updateSwipeSession = useCallback((clientX: number, clientY: number) => {
+    const session = swipeSessionRef.current
+    if (!session || session.aborted) return
+
+    const dx = clientX - session.startX
+    const dy = clientY - session.startY
+    session.lastX = clientX
+    session.lastY = clientY
+    session.maxAbsDx = Math.max(session.maxAbsDx, Math.abs(dx))
+    session.maxDistance = Math.max(session.maxDistance, Math.hypot(dx, dy))
+
+    if (session.axis === null) {
+      const detected = detectSwipeAxis(dx, dy)
+      if (detected !== null) {
+        session.axis = detected
+      }
+    }
+
+    if (session.axis === 'horizontal') {
+      setSwipeAnimating(false)
+      setSwipeDragX(clampSwipeDragOffset(dx, session.containerWidth))
+    }
+  }, [])
+
+  const finishSwipeSession = useCallback(
+    (clientX: number, clientY: number, cancelled: boolean) => {
+      const session = swipeSessionRef.current
+      if (!session) return
+      swipeSessionRef.current = null
+
+      const finalX = Number.isFinite(clientX) ? clientX : session.lastX
+      const finalY = Number.isFinite(clientY) ? clientY : session.lastY
+      const dx = finalX - session.startX
+      const dy = finalY - session.startY
+      const maxAbsDx = Math.max(session.maxAbsDx, Math.abs(dx))
+      const maxDistance = Math.max(session.maxDistance, Math.hypot(dx, dy))
+      const elapsedMs = Date.now() - session.startTime
+      const resolvedAxis = session.axis ?? detectSwipeAxis(dx, dy)
+
+      if (cancelled || session.aborted) {
+        setSwipeAnimating(!prefersReducedMotion())
+        setSwipeDragX(0)
+        if (maxDistance > 8 || session.aborted) {
+          suppressStageClickUntilRef.current = Date.now() + 450
+        }
+        return
+      }
+
+      if (resolvedAxis === 'horizontal') {
+        const direction = resolveSwipeDirection({
+          dx,
+          elapsedMs,
+          containerWidth: session.containerWidth,
+        })
+        if (maxAbsDx > 8 || direction !== 0) {
+          suppressStageClickUntilRef.current = Date.now() + 450
+        }
+        if (direction !== 0) {
+          setSwipeAnimating(false)
+          setSwipeDragX(0)
+          handleStepSlide(direction)
+        } else {
+          setSwipeAnimating(!prefersReducedMotion())
+          setSwipeDragX(0)
+        }
+        return
+      }
+
+      setSwipeAnimating(false)
+      setSwipeDragX(0)
+      if (maxAbsDx > 8 || maxDistance > 8) {
+        suppressStageClickUntilRef.current = Date.now() + 450
+      }
+    },
+    [handleStepSlide]
+  )
+
+  const handleStageTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (gallerySlides.length <= 1) return
+    if (isStageControlTarget(event.target)) return
+    if (event.touches.length > 1) {
+      if (swipeSessionRef.current) {
+        swipeSessionRef.current.aborted = true
+      }
+      abortSwipeSession(true)
+      return
+    }
+    const touch = event.touches[0]
+    if (!touch) return
+
+    const width =
+      mainStageRef.current?.getBoundingClientRect().width ??
+      event.currentTarget.getBoundingClientRect().width
+    const existing = swipeSessionRef.current
+    if (existing && existing.source === 'pointer') {
+      // Adopt pointerdown(touch) into touch session to avoid double-handling
+      existing.source = 'touch'
+      existing.touchId = touch.identifier
+      existing.pointerId = null
+      return
+    }
+    startSwipeSession('touch', touch.identifier, touch.clientX, touch.clientY, width)
+  }
+
+  const handleStageTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    const session = swipeSessionRef.current
+    if (!session || session.source !== 'touch') return
+    if (event.touches.length > 1) {
+      session.aborted = true
+      abortSwipeSession(true)
+      return
+    }
+    const touch =
+      Array.from(event.touches).find((t) => t.identifier === session.touchId) ??
+      event.touches[0]
+    if (!touch) return
+    updateSwipeSession(touch.clientX, touch.clientY)
+  }
+
+  const handleStageTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    const session = swipeSessionRef.current
+    if (!session || session.source !== 'touch') return
+    const touch =
+      Array.from(event.changedTouches).find(
+        (t) => t.identifier === session.touchId
+      ) ?? event.changedTouches[0]
+    finishSwipeSession(
+      touch?.clientX ?? session.lastX,
+      touch?.clientY ?? session.lastY,
+      false
+    )
+  }
+
+  const handleStageTouchCancel = (event: React.TouchEvent<HTMLDivElement>) => {
+    const session = swipeSessionRef.current
+    if (!session || session.source !== 'touch') return
+    const touch =
+      Array.from(event.changedTouches).find(
+        (t) => t.identifier === session.touchId
+      ) ?? event.changedTouches[0]
+    finishSwipeSession(
+      touch?.clientX ?? session.lastX,
+      touch?.clientY ?? session.lastY,
+      true
+    )
+  }
+
+  const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (gallerySlides.length <= 1) return
+    if (event.pointerType === 'mouse') return
+    if (isStageControlTarget(event.target)) return
+    const existing = swipeSessionRef.current
+    if (existing?.source === 'touch') return
+    if (existing?.source === 'pointer' && existing.pointerId !== event.pointerId) {
+      existing.aborted = true
+      abortSwipeSession(true)
+      return
+    }
+    const width =
+      mainStageRef.current?.getBoundingClientRect().width ??
+      event.currentTarget.getBoundingClientRect().width
+    startSwipeSession('pointer', event.pointerId, event.clientX, event.clientY, width)
+  }
+
+  const handleStagePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const session = swipeSessionRef.current
+    if (
+      !session ||
+      session.source !== 'pointer' ||
+      session.pointerId !== event.pointerId
+    ) {
+      return
+    }
+    updateSwipeSession(event.clientX, event.clientY)
+  }
+
+  const handleStagePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const session = swipeSessionRef.current
+    if (
+      !session ||
+      session.source !== 'pointer' ||
+      session.pointerId !== event.pointerId
+    ) {
+      return
+    }
+    finishSwipeSession(event.clientX, event.clientY, false)
+  }
+
+  const handleStagePointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
+    const session = swipeSessionRef.current
+    if (
+      !session ||
+      session.source !== 'pointer' ||
+      session.pointerId !== event.pointerId
+    ) {
+      return
+    }
+    finishSwipeSession(event.clientX, event.clientY, true)
+  }
+
   const formattedSelectedPrice =
     !product.isCustomQuote && selectedVariant
       ? formatMajorDecimalCurrency(
@@ -372,9 +681,31 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
       {/* Left Column: Studio Media Gallery + Thumbnail Rail */}
       <div className="lg:col-span-7 space-y-3.5">
-        <div className="group/stage relative aspect-square w-full overflow-hidden rounded-[16px] bg-[#f5f5f5] border border-[#ebebeb]">
-          {activeMedia?.type === 'video' ? (
-            <>
+        <div
+          ref={mainStageRef}
+          data-pdp-main-stage="true"
+          data-pdp-main-slide-index={effectiveSlideIndex}
+          onTouchStart={handleStageTouchStart}
+          onTouchMove={handleStageTouchMove}
+          onTouchEnd={handleStageTouchEnd}
+          onTouchCancel={handleStageTouchCancel}
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerCancel}
+          className="group/stage relative aspect-square w-full overflow-hidden rounded-[16px] bg-[#f5f5f5] border border-[#ebebeb] touch-pan-y select-none"
+        >
+          <div
+            data-pdp-main-swipe-track="true"
+            style={{
+              transform: `translate3d(${swipeDragX}px, 0, 0)`,
+              transition: swipeAnimating
+                ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+                : 'none',
+            }}
+            className="h-full w-full will-change-transform"
+          >
+            {activeMedia?.type === 'video' ? (
               <video
                 key={activeMedia.url}
                 src={activeMedia.url}
@@ -384,67 +715,87 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
                 preload="metadata"
                 className="h-full w-full object-contain bg-black block"
               />
+            ) : (
               <button
                 type="button"
-                onClick={() => setZoomOpen(true)}
-                aria-label="Open fullscreen gallery"
-                className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#111111]/75 px-3 py-1.5 text-[12px] font-medium text-white shadow-sm backdrop-blur-md hover:bg-[#111111]/90 transition-colors cursor-pointer"
+                data-pdp-main-stage-trigger="true"
+                onClick={() => {
+                  if (!activeMedia) return
+                  if (Date.now() < suppressStageClickUntilRef.current) {
+                    suppressStageClickUntilRef.current = 0
+                    return
+                  }
+                  resetInlineZoom()
+                  setZoomOpen(true)
+                }}
+                onMouseEnter={handleInlineMouseEnter}
+                onMouseMove={handleInlineMouseMove}
+                onMouseLeave={resetInlineZoom}
+                aria-label="Zoom product photo"
+                className="group relative block h-full w-full border-0 p-0 bg-transparent cursor-zoom-in overflow-hidden"
               >
-                <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Expand</span>
+                <div
+                  ref={inlineZoomLayerRef}
+                  data-pdp-inline-zoom-layer="true"
+                  data-pdp-inline-zoom={inlineZoomActive ? 'active' : 'idle'}
+                  style={{
+                    transform: inlineZoomActive
+                      ? `scale(${INLINE_HOVER_ZOOM})`
+                      : 'scale(1)',
+                    transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  }}
+                  className="h-full w-full will-change-transform"
+                >
+                  <SafeMediaImage
+                    src={activeMedia?.url ?? null}
+                    alt={activeMedia?.alt ?? product.title}
+                    loading="eager"
+                    className="h-full w-full object-cover block"
+                  />
+                </div>
               </button>
-            </>
-          ) : (
+            )}
+          </div>
+
+          {activeMedia?.type === 'video' ? (
             <button
               type="button"
-              data-pdp-main-stage-trigger="true"
-              onClick={() => {
-                if (!activeMedia) return
-                resetInlineZoom()
-                setZoomOpen(true)
-              }}
-              onMouseEnter={handleInlineMouseEnter}
-              onMouseMove={handleInlineMouseMove}
-              onMouseLeave={resetInlineZoom}
-              aria-label="Zoom product photo"
-              className="group relative block h-full w-full border-0 p-0 bg-transparent cursor-zoom-in overflow-hidden"
+              data-pdp-stage-control="true"
+              onClick={() => setZoomOpen(true)}
+              aria-label="Open fullscreen gallery"
+              className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#111111]/75 px-3 py-1.5 text-[12px] font-medium text-white shadow-sm backdrop-blur-md hover:bg-[#111111]/90 transition-colors cursor-pointer"
             >
-              <div
-                ref={inlineZoomLayerRef}
-                data-pdp-inline-zoom-layer="true"
-                data-pdp-inline-zoom={inlineZoomActive ? 'active' : 'idle'}
-                style={{
-                  transform: inlineZoomActive
-                    ? `scale(${INLINE_HOVER_ZOOM})`
-                    : 'scale(1)',
-                  transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-                }}
-                className="h-full w-full will-change-transform"
-              >
-                <SafeMediaImage
-                  src={activeMedia?.url ?? null}
-                  alt={activeMedia?.alt ?? product.title}
-                  loading="eager"
-                  className="h-full w-full object-cover block"
-                />
-              </div>
-              {activeMedia ? (
-                <span
-                  className={`pointer-events-none absolute bottom-3.5 right-3.5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#111111]/75 px-3 py-1.5 text-[12px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-md transition-opacity duration-200 ${
-                    inlineZoomActive ? 'opacity-25' : 'opacity-95'
-                  }`}
-                >
-                  <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>Click to expand</span>
-                </span>
-              ) : null}
+              <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Expand</span>
             </button>
-          )}
+          ) : activeMedia ? (
+            <span
+              className={`pointer-events-none absolute bottom-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#111111]/75 px-3 py-1.5 text-[12px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-md transition-opacity duration-200 ${
+                inlineZoomActive ? 'opacity-25' : 'opacity-95'
+              }`}
+            >
+              <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Click to expand</span>
+            </span>
+          ) : null}
+
+          {gallerySlides.length > 1 ? (
+            <span
+              data-pdp-main-slide-counter="true"
+              aria-live="polite"
+              className={`pointer-events-none absolute left-3.5 z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111]/75 px-3 py-1.5 text-[12px] font-medium tracking-[0.04em] text-white tabular-nums shadow-sm backdrop-blur-md transition-opacity duration-200 ${
+                activeMedia?.type === 'video' ? 'bottom-14' : 'bottom-3.5'
+              } ${inlineZoomActive ? 'opacity-25' : 'opacity-95'}`}
+            >
+              {effectiveSlideIndex + 1} / {gallerySlides.length}
+            </span>
+          ) : null}
 
           {gallerySlides.length > 1 ? (
             <>
               <button
                 type="button"
+                data-pdp-stage-control="true"
                 data-pdp-stage-prev="true"
                 aria-label="Previous product media"
                 onMouseEnter={resetInlineZoom}
@@ -455,6 +806,7 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
               </button>
               <button
                 type="button"
+                data-pdp-stage-control="true"
                 data-pdp-stage-next="true"
                 aria-label="Next product media"
                 onMouseEnter={resetInlineZoom}
@@ -496,6 +848,9 @@ export function ProductDetailClient({ product }: ProductDetailClientProps) {
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    thumbnailRefs.current[idx] = el
+                  }}
                   type="button"
                   onClick={() => {
                     setOverrideVariantImage(null)

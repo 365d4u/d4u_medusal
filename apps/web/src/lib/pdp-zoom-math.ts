@@ -203,3 +203,71 @@ export function stepSlideIndex(
   const safeDelta = Number.isFinite(delta) ? Math.trunc(delta) : 0
   return (((safeCurrent + safeDelta) % safeTotal) + safeTotal) % safeTotal
 }
+
+export type SwipeAxis = 'horizontal' | 'vertical' | null
+
+export interface ResolveSwipeDirectionInput {
+  dx: number
+  elapsedMs: number
+  containerWidth: number
+}
+
+const DEFAULT_SWIPE_LOCK_THRESHOLD_PX = 8
+const HORIZONTAL_AXIS_BIAS = 1.1
+const MIN_SWIPE_DISTANCE_PX = 40
+const MAX_SWIPE_DISTANCE_PX = 80
+const SWIPE_WIDTH_RATIO = 0.16
+const FAST_FLICK_MIN_DISTANCE_PX = 22
+const FAST_FLICK_MIN_VELOCITY_PX_PER_MS = 0.35
+
+/**
+ * Locks a touch/pointer gesture to horizontal swipe or vertical page scroll.
+ * Applies a slight vertical bias (1.1x) so natural vertical page scrolling is
+ * never hijacked by slightly diagonal thumb movements.
+ */
+export function detectSwipeAxis(
+  dx: number,
+  dy: number,
+  lockThresholdPx = DEFAULT_SWIPE_LOCK_THRESHOLD_PX
+): SwipeAxis {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null
+  const safeThreshold =
+    Number.isFinite(lockThresholdPx) && lockThresholdPx >= 0
+      ? lockThresholdPx
+      : DEFAULT_SWIPE_LOCK_THRESHOLD_PX
+  if (Math.hypot(dx, dy) < safeThreshold) return null
+  return Math.abs(dx) > Math.abs(dy) * HORIZONTAL_AXIS_BIAS
+    ? 'horizontal'
+    : 'vertical'
+}
+
+/**
+ * Resolves a completed horizontal swipe into a slide step:
+ * - swipe left (dx < 0) -> +1 (next slide)
+ * - swipe right (dx > 0) -> -1 (previous slide)
+ * - below threshold -> 0 (snap cleanly back)
+ */
+export function resolveSwipeDirection({
+  dx,
+  elapsedMs,
+  containerWidth,
+}: ResolveSwipeDirectionInput): -1 | 0 | 1 {
+  if (!Number.isFinite(dx) || dx === 0) return 0
+  const absDx = Math.abs(dx)
+  const safeWidth =
+    Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0
+  const distanceThreshold = Math.max(
+    MIN_SWIPE_DISTANCE_PX,
+    Math.min(MAX_SWIPE_DISTANCE_PX, safeWidth * SWIPE_WIDTH_RATIO)
+  )
+  const safeElapsed = Number.isFinite(elapsedMs) ? elapsedMs : 0
+  const isFastFlick =
+    absDx >= FAST_FLICK_MIN_DISTANCE_PX &&
+    safeElapsed > 0 &&
+    absDx / safeElapsed >= FAST_FLICK_MIN_VELOCITY_PX_PER_MS
+
+  if (absDx >= distanceThreshold || isFastFlick) {
+    return dx < 0 ? 1 : -1
+  }
+  return 0
+}
