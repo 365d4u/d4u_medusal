@@ -103,6 +103,9 @@ export interface CatalogProductCard {
   image: string | null
   hoverImage: string | null
   video: string | null
+  video_url: string | null
+  video_width: number | null
+  video_height: number | null
   price: string | null
   compareAtPrice: string | null
   currencyCode: string
@@ -219,17 +222,36 @@ function asNonEmptyString(value: unknown, maxLen = 400): string | null {
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed
 }
 
-function parsePositiveDecimalString(value: unknown): string | null {
+function parseNonNegativeDecimalString(value: unknown): string | null {
   if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value <= 0) return null
+    if (!Number.isFinite(value) || value < 0) return null
     return value.toFixed(2)
   }
   if (typeof value !== 'string') return null
   const cleaned = value.trim().replace(/^\$/, '').replace(/,/g, '')
   if (!/^\d+(?:\.\d{1,6})?$/.test(cleaned)) return null
   const num = Number(cleaned)
-  if (!Number.isFinite(num) || num <= 0) return null
+  if (!Number.isFinite(num) || num < 0) return null
   return num.toFixed(2)
+}
+
+function parsePositiveDecimalString(value: unknown): string | null {
+  const parsed = parseNonNegativeDecimalString(value)
+  if (parsed === null) return null
+  return Number(parsed) > 0 ? parsed : null
+}
+
+function parseVideoDimension(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 1 && value <= 8192 ? value : null
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const parsed = Number.parseInt(trimmed, 10)
+    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 8192 ? parsed : null
+  }
+  return null
 }
 
 function parsePositiveInt(value: unknown): number | null {
@@ -407,7 +429,17 @@ export function projectProductCard(
     explicitHover && explicitHover !== image
       ? explicitHover
       : candidateImages.find((img) => img !== image) ?? null
-  const video = toSafeVideoUrl(rec.video)
+  const videoUrl = toSafeVideoUrl(rec.video_url) ?? toSafeVideoUrl(rec.video)
+  let videoWidth: number | null = null
+  let videoHeight: number | null = null
+  if (videoUrl) {
+    const parsedWidth = parseVideoDimension(rec.video_width)
+    const parsedHeight = parseVideoDimension(rec.video_height)
+    if (parsedWidth !== null && parsedHeight !== null) {
+      videoWidth = parsedWidth
+      videoHeight = parsedHeight
+    }
+  }
 
   // Pricing projection (Step 2A `from_price`/`compare_at_price`/`requires_quote` + legacy fallback)
   const isStep2aPayload =
@@ -436,7 +468,7 @@ export function projectProductCard(
       sale?.active === true
   )
 
-  const parsedFromPrice = parsePositiveDecimalString(rec.from_price)
+  const parsedFromPrice = parseNonNegativeDecimalString(rec.from_price)
   const rawEffectivePrice = isStep2aPayload
     ? parsedFromPrice
     : parsedFromPrice ??
@@ -457,7 +489,7 @@ export function projectProductCard(
   let compareAtPrice: string | null = null
   let discountPercent: number | null = null
 
-  if (effectivePrice && rawCompareAt) {
+  if (effectivePrice !== null && rawCompareAt) {
     const effNum = Number(effectivePrice)
     const cmpNum = Number(rawCompareAt)
     if (Number.isFinite(effNum) && Number.isFinite(cmpNum) && cmpNum > effNum + 0.005) {
@@ -518,7 +550,10 @@ export function projectProductCard(
     href,
     image,
     hoverImage,
-    video,
+    video: videoUrl,
+    video_url: videoUrl,
+    video_width: videoWidth,
+    video_height: videoHeight,
     price: effectivePrice,
     compareAtPrice,
     currencyCode,

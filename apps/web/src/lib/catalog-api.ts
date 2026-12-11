@@ -1159,6 +1159,114 @@ export async function fetchCatalogBrowse(
   }
 }
 
+export interface CatalogProductsPageQuery {
+  category_id: string
+  sort?: CatalogSort
+  tag?: string
+  collection?: string
+  feed?: CatalogFeed
+  q?: string
+  limit: number
+  offset: number
+}
+
+export type CatalogProductsPageFetchResult =
+  | {
+      ok: true
+      products: CatalogProductCard[]
+      count: number
+      limit: number
+      offset: number
+    }
+  | {
+      ok: false
+      status: number
+      code: string
+      message: string
+    }
+
+/**
+ * Server-side paginated catalog fetcher for read-only waterfall Load More BFF.
+ * Proxies cleanly to `GET /store/catalog/products` with defensive video & pricing projection.
+ */
+export async function fetchCatalogProductsPage(
+  query: CatalogProductsPageQuery,
+  options: StorefrontFetchOptions & { maxResponseBytes?: number } = {}
+): Promise<CatalogProductsPageFetchResult> {
+  const limit = Math.max(1, Math.min(48, Math.floor(query.limit)))
+  const offset = Math.max(0, Math.min(10000, Math.floor(query.offset)))
+
+  const qs = new URLSearchParams()
+  qs.set('category_id', query.category_id)
+  qs.set('limit', String(limit))
+  qs.set('offset', String(offset))
+  if (query.sort && query.sort !== 'menu_order') {
+    qs.set('sort', query.sort)
+  }
+  if (query.feed) {
+    qs.set('feed', query.feed)
+  }
+  if (query.tag) {
+    qs.set('tag', query.tag)
+  }
+  if (query.collection) {
+    if (query.collection.startsWith('pcol_')) {
+      qs.set('collection_id', query.collection)
+    } else {
+      qs.set('legacy_collection', query.collection)
+    }
+  }
+  if (query.q) {
+    qs.set('q', query.q)
+  }
+
+  const res = await fetchStoreJsonDetailed(
+    `/store/catalog/products?${qs.toString()}`,
+    {
+      ...options,
+      revalidate: query.feed === 'flash' || query.feed === 'live' ? 30 : 60,
+    }
+  )
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.timedOut ? 504 : 502,
+      code: res.code ?? 'CATALOG_UPSTREAM_ERROR',
+      message: 'Catalog service is temporarily unavailable.',
+    }
+  }
+
+  const rec = asRecord(res.data)
+  if (!rec || !Array.isArray(rec.products)) {
+    return {
+      ok: false,
+      status: 502,
+      code: 'INVALID_UPSTREAM_RESPONSE',
+      message: 'Invalid catalog response.',
+    }
+  }
+
+  const products = rec.products
+    .map((item) =>
+      projectProductCard(item, {
+        isFlashSale: query.feed === 'flash' || query.feed === 'live',
+        isFreshDrop: query.feed === 'fresh',
+      })
+    )
+    .filter((card): card is CatalogProductCard => card !== null)
+
+  const count = parseNonNegInt(rec.count) ?? offset + products.length
+
+  return {
+    ok: true,
+    products,
+    count,
+    limit,
+    offset,
+  }
+}
+
 export async function fetchShopFacets(
   options: StorefrontFetchOptions & { categoryIndex?: CategoryIndex } = {}
 ): Promise<ShopFacets> {
@@ -2428,6 +2536,9 @@ export function projectHydratedWishlistProduct(
     title,
     subtitle: rec.subtitle ?? null,
     thumbnail: rec.thumbnail ?? legacy?.image ?? null,
+    video_url: legacy?.video ?? metadata?.video ?? null,
+    video_width: legacy?.video_width ?? metadata?.video_width ?? null,
+    video_height: legacy?.video_height ?? metadata?.video_height ?? null,
     images: rec.images,
     gallery_images: legacy?.gallery_images,
     currency_code: currencyCode,

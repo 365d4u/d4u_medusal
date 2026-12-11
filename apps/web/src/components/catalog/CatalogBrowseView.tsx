@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { ProductCard } from '@/components/storefront/ProductCard'
+import { CategoryWaterfallGrid } from './CategoryWaterfallGrid'
 import {
   CatalogFilterList,
   CatalogToolbarClient,
@@ -31,6 +32,8 @@ export interface CatalogBrowseViewProps {
   activeCategoryHandle?: string | null
   showSidebar?: boolean
   topSlot?: React.ReactNode
+  layout?: 'grid' | 'waterfall'
+  categoryId?: string | null
 }
 
 function buildPaginationSlots(current: number, total: number): Array<number | 'ellipsis'> {
@@ -62,6 +65,8 @@ export function CatalogBrowseView({
   activeCategoryHandle = null,
   showSidebar = true,
   topSlot,
+  layout = 'grid',
+  categoryId = null,
 }: CatalogBrowseViewProps) {
   const activeChips: Array<{ key: string; label: string; clearHref: string }> = []
 
@@ -239,7 +244,9 @@ export function CatalogBrowseView({
         <div
           className={
             showSidebar
-              ? 'mt-7 grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-8 lg:gap-10 items-start'
+              ? layout === 'waterfall'
+                ? 'mt-7 grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[248px_minmax(0,1fr)] gap-6 xl:gap-9 items-start'
+                : 'mt-7 grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-8 lg:gap-10 items-start'
               : 'mt-7'
           }
         >
@@ -259,94 +266,107 @@ export function CatalogBrowseView({
 
           <div className="min-w-0">
             {result.products.length > 0 ? (
-              <>
-                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6 sm:gap-x-6 sm:gap-y-8">
-                  {result.products.map((product, idx) => (
-                    <ProductCard
-                      key={product.id}
-                      product={product}
-                      layout="grid"
-                      priority={idx < 4}
-                    />
-                  ))}
-                </div>
+              layout === 'waterfall' && categoryId ? (
+                <CategoryWaterfallGrid
+                  key={`${categoryId}:${params.sort}:${params.tag ?? ''}:${params.collection ?? ''}:${params.feed ?? ''}:${params.q ?? ''}:${result.page}`}
+                  categoryId={categoryId}
+                  basePath={basePath}
+                  params={params}
+                  initialProducts={result.products}
+                  initialPage={result.page}
+                  pageSize={result.limit}
+                  totalCount={result.count}
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6 sm:gap-x-6 sm:gap-y-8">
+                    {result.products.map((product, idx) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        layout="grid"
+                        priority={idx < 4}
+                      />
+                    ))}
+                  </div>
 
-                {/* Accessible Pagination */}
-                {result.totalPages > 1 ? (
-                  <nav
-                    aria-label="Catalog pagination"
-                    className="mt-12 pt-6 border-t border-[#e5e5e5] flex items-center justify-between gap-4"
-                  >
-                    {result.page > 1 ? (
-                      <Link
-                        href={buildCatalogHref(basePath, params, {
-                          page: result.page - 1,
-                        })}
-                        prefetch={false}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
-                      >
-                        <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
-                        <span>Previous</span>
-                      </Link>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#eeeeee] bg-[#fafafa] px-4 py-2 text-[13px] font-medium text-[#a3a3a3] cursor-not-allowed">
-                        <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
-                        <span>Previous</span>
-                      </span>
-                    )}
-
-                    <ol className="hidden sm:flex items-center gap-1.5 list-none m-0 p-0 tabular-nums">
-                      {pageSlots.map((slot, idx) =>
-                        slot === 'ellipsis' ? (
-                          <li
-                            key={`ellipsis-${idx}`}
-                            className="px-2 text-[13px] text-[#8c8c8c]"
-                          >
-                            …
-                          </li>
-                        ) : (
-                          <li key={slot}>
-                            <Link
-                              href={buildCatalogHref(basePath, params, { page: slot })}
-                              prefetch={false}
-                              aria-current={slot === result.page ? 'page' : undefined}
-                              className={`inline-flex h-9 min-w-9 items-center justify-center rounded-full px-3 text-[13px] font-medium no-underline transition-colors ${
-                                slot === result.page
-                                  ? 'bg-[#111111] text-white'
-                                  : 'text-[#333333] hover:bg-[#f4f4f5]'
-                              }`}
-                            >
-                              {slot}
-                            </Link>
-                          </li>
-                        )
+                  {/* Accessible Pagination */}
+                  {result.totalPages > 1 ? (
+                    <nav
+                      aria-label="Catalog pagination"
+                      className="mt-12 pt-6 border-t border-[#e5e5e5] flex items-center justify-between gap-4"
+                    >
+                      {result.page > 1 ? (
+                        <Link
+                          href={buildCatalogHref(basePath, params, {
+                            page: result.page - 1,
+                          })}
+                          prefetch={false}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
+                        >
+                          <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+                          <span>Previous</span>
+                        </Link>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#eeeeee] bg-[#fafafa] px-4 py-2 text-[13px] font-medium text-[#a3a3a3] cursor-not-allowed">
+                          <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+                          <span>Previous</span>
+                        </span>
                       )}
-                    </ol>
 
-                    <span className="sm:hidden text-[12.5px] text-[#666666] tabular-nums">
-                      Page {result.page} of {result.totalPages}
-                    </span>
+                      <ol className="hidden sm:flex items-center gap-1.5 list-none m-0 p-0 tabular-nums">
+                        {pageSlots.map((slot, idx) =>
+                          slot === 'ellipsis' ? (
+                            <li
+                              key={`ellipsis-${idx}`}
+                              className="px-2 text-[13px] text-[#8c8c8c]"
+                            >
+                              …
+                            </li>
+                          ) : (
+                            <li key={slot}>
+                              <Link
+                                href={buildCatalogHref(basePath, params, { page: slot })}
+                                prefetch={false}
+                                aria-current={slot === result.page ? 'page' : undefined}
+                                className={`inline-flex h-9 min-w-9 items-center justify-center rounded-full px-3 text-[13px] font-medium no-underline transition-colors ${
+                                  slot === result.page
+                                    ? 'bg-[#111111] text-white'
+                                    : 'text-[#333333] hover:bg-[#f4f4f5]'
+                                }`}
+                              >
+                                {slot}
+                              </Link>
+                            </li>
+                          )
+                        )}
+                      </ol>
 
-                    {result.page < result.totalPages ? (
-                      <Link
-                        href={buildCatalogHref(basePath, params, {
-                          page: result.page + 1,
-                        })}
-                        prefetch={false}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
-                      >
-                        <span>Next</span>
-                        <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
-                      </Link>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#eeeeee] bg-[#fafafa] px-4 py-2 text-[13px] font-medium text-[#a3a3a3] cursor-not-allowed">
-                        <span>Next</span>
-                        <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+                      <span className="sm:hidden text-[12.5px] text-[#666666] tabular-nums">
+                        Page {result.page} of {result.totalPages}
                       </span>
-                    )}
-                  </nav>
-                ) : null}
-              </>
+
+                      {result.page < result.totalPages ? (
+                        <Link
+                          href={buildCatalogHref(basePath, params, {
+                            page: result.page + 1,
+                          })}
+                          prefetch={false}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+                        </Link>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#eeeeee] bg-[#fafafa] px-4 py-2 text-[13px] font-medium text-[#a3a3a3] cursor-not-allowed">
+                          <span>Next</span>
+                          <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+                        </span>
+                      )}
+                    </nav>
+                  ) : null}
+                </>
+              )
             ) : (
               <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f8f9fa] px-6 py-14 text-center space-y-4">
                 <h2 className="m-0 text-[20px] font-semibold text-[#111111]">

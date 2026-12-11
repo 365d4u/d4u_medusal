@@ -1043,6 +1043,9 @@ export interface AccountWishlistResponse {
     image: string | null
     hoverImage: string | null
     video: string | null
+    video_url: string | null
+    video_width: number | null
+    video_height: number | null
     price: string | null
     compareAtPrice: string | null
     currencyCode: string
