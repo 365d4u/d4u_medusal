@@ -111,7 +111,6 @@ export default async function ProductCategoryPage({
       facets={facets}
       subcategories={node.children}
       activeCategoryHandle={node.handle}
-      layout="waterfall"
       categoryId={node.id}
     />
   )

@@ -54,8 +54,10 @@ function parseStrictBoundedInt(
 }
 
 /**
- * Strictly read-only public pagination BFF for `/product-category/[...slug]` waterfall Load More.
- * Zero cookie reads, zero auth/session probes, strict query whitelist, and bounded upstream reads.
+ * Strictly read-only public pagination BFF for unified waterfall infinite scroll
+ * across `/shop`, `/product-category/[...slug]`, and `/search`.
+ * All filter parameters are optional; zero cookie reads, zero auth/session probes,
+ * strict query whitelist, and bounded upstream reads.
  */
 export async function handleCatalogProductsQuery(
   request: Request,
@@ -64,9 +66,14 @@ export async function handleCatalogProductsQuery(
   const url = new URL(request.url)
   const sp = url.searchParams
 
-  const categoryId = (sp.get('category_id') ?? '').trim()
-  if (!SAFE_CATEGORY_ID.test(categoryId)) {
-    return jsonResponse({ error: 'Invalid category_id parameter.' }, 400)
+  const rawCategoryId = sp.get('category_id')
+  let categoryId: string | undefined
+  if (rawCategoryId !== null && rawCategoryId.trim() !== '') {
+    const clean = rawCategoryId.trim()
+    if (!SAFE_CATEGORY_ID.test(clean)) {
+      return jsonResponse({ error: 'Invalid category_id parameter.' }, 400)
+    }
+    categoryId = clean
   }
 
   const rawSort = sp.get('sort')
@@ -100,9 +107,16 @@ export async function handleCatalogProductsQuery(
   }
 
   const rawCollection = sp.get('collection')
+  const rawLegacyCollection = sp.get('legacy_collection')
   let collection: string | undefined
   if (rawCollection !== null && rawCollection.trim() !== '') {
     const clean = rawCollection.trim()
+    if (!SAFE_SLUG.test(clean)) {
+      return jsonResponse({ error: 'Invalid collection parameter.' }, 400)
+    }
+    collection = clean
+  } else if (rawLegacyCollection !== null && rawLegacyCollection.trim() !== '') {
+    const clean = rawLegacyCollection.trim()
     if (!SAFE_SLUG.test(clean)) {
       return jsonResponse({ error: 'Invalid collection parameter.' }, 400)
     }

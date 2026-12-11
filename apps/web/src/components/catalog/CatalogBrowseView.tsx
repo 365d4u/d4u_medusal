@@ -1,12 +1,8 @@
 import Link from 'next/link'
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
-import { ProductCard } from '@/components/storefront/ProductCard'
+import { X } from 'lucide-react'
 import { CategoryWaterfallGrid } from './CategoryWaterfallGrid'
 import { WaterfallFloatingFilterClient } from './WaterfallFloatingFilterClient'
-import {
-  CatalogFilterList,
-  CatalogToolbarClient,
-} from './CatalogControlsClient'
+import { CatalogToolbarClient } from './CatalogControlsClient'
 import {
   buildCatalogHref,
   type CatalogBrowseResult,
@@ -14,11 +10,6 @@ import {
   type ShopBrowseParams,
   type ShopFacets,
 } from '@/lib/catalog-api'
-import {
-  shouldShowDesktopCatalogSidebar,
-  shouldShowInlineToolbarFilters,
-  shouldShowWaterfallFloatingFilter,
-} from '@/lib/waterfall-floating-filter'
 
 export interface BreadcrumbItem {
   label: string
@@ -36,28 +27,18 @@ export interface CatalogBrowseViewProps {
   facets: ShopFacets
   subcategories?: CategoryNode[]
   activeCategoryHandle?: string | null
-  showSidebar?: boolean
   topSlot?: React.ReactNode
-  layout?: 'grid' | 'waterfall'
   categoryId?: string | null
 }
 
-function buildPaginationSlots(current: number, total: number): Array<number | 'ellipsis'> {
-  if (total <= 7) {
-    return Array.from({ length: total }, (_, i) => i + 1)
-  }
-  const pages = new Set<number>([1, total, current, current - 1, current + 1])
-  const sorted = [...pages].filter((p) => p >= 1 && p <= total).sort((a, b) => a - b)
-  const out: Array<number | 'ellipsis'> = []
-  for (let i = 0; i < sorted.length; i += 1) {
-    if (i > 0 && sorted[i] - sorted[i - 1] > 1) {
-      out.push('ellipsis')
-    }
-    out.push(sorted[i])
-  }
-  return out
-}
-
+/**
+ * Single unified full-width masonry waterfall presentation & interaction engine
+ * shared across `/shop`, `/product-category/[...slug]`, and `/search`:
+ * - Full-width 1300px canvas (`max-w-[1340px] px-4 sm:px-5`), zero desktop sidebar
+ * - Compact header, optional search bar / subcategory pills, slim count + Sort bar
+ * - Virtualized fixed-slot DOM-recycling masonry waterfall + seamless infinite scroll
+ * - Always-reachable bottom-center floating `Filter & Sort` pill & Radix slide-over drawer
+ */
 export function CatalogBrowseView({
   basePath,
   title,
@@ -69,9 +50,7 @@ export function CatalogBrowseView({
   facets,
   subcategories = [],
   activeCategoryHandle = null,
-  showSidebar = true,
   topSlot,
-  layout = 'grid',
   categoryId = null,
 }: CatalogBrowseViewProps) {
   const activeChips: Array<{ key: string; label: string; clearHref: string }> = []
@@ -135,31 +114,19 @@ export function CatalogBrowseView({
     })
   }
 
-  const pageSlots = buildPaginationSlots(result.page, result.totalPages)
-  const isWaterfall = layout === 'waterfall'
-  const renderDesktopSidebar = shouldShowDesktopCatalogSidebar(layout, showSidebar)
-  const renderFloatingFilter = shouldShowWaterfallFloatingFilter(layout, showSidebar)
-  const renderInlineToolbarFilters = shouldShowInlineToolbarFilters(layout, showSidebar)
-
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
-      <div
-        className={
-          isWaterfall
-            ? 'mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-24 sm:pt-6 sm:pb-28'
-            : 'mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-16 sm:pt-8 sm:pb-20'
-        }
-      >
+      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-24 sm:pt-6 sm:pb-28">
         {/* Breadcrumb */}
-        <nav
-          aria-label="Breadcrumb"
-          className={isWaterfall ? 'mb-3.5 sm:mb-4' : 'mb-5'}
-        >
+        <nav aria-label="Breadcrumb" className="mb-3.5 sm:mb-4">
           <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1
               return (
-                <li key={`${crumb.label}-${idx}`} className="inline-flex items-center gap-1.5">
+                <li
+                  key={`${crumb.label}-${idx}`}
+                  className="inline-flex items-center gap-1.5"
+                >
                   {idx > 0 ? <span aria-hidden="true">/</span> : null}
                   {crumb.href && !isLast ? (
                     <Link
@@ -178,14 +145,8 @@ export function CatalogBrowseView({
           </ol>
         </nav>
 
-        {/* Page Hero Header */}
-        <header
-          className={
-            isWaterfall
-              ? 'mb-4 sm:mb-5 space-y-1.5'
-              : 'mb-6 sm:mb-8 space-y-2.5'
-          }
-        >
+        {/* Compact Page Header */}
+        <header className="mb-4 sm:mb-5 space-y-1.5">
           <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
             {eyebrow}
           </p>
@@ -205,17 +166,11 @@ export function CatalogBrowseView({
           ) : null}
         </header>
 
-        {topSlot ? <div className="mb-6">{topSlot}</div> : null}
+        {topSlot ? <div className="mb-4 sm:mb-5">{topSlot}</div> : null}
 
         {/* Subcategory Quick-Pills (Category Pages) */}
         {subcategories.length > 0 ? (
-          <div
-            className={
-              isWaterfall
-                ? 'mb-4 flex flex-wrap items-center gap-2'
-                : 'mb-6 flex flex-wrap items-center gap-2'
-            }
-          >
+          <div className="mb-4 flex flex-wrap items-center gap-2">
             {subcategories.map((child) => (
               <Link
                 key={child.id}
@@ -234,16 +189,11 @@ export function CatalogBrowseView({
           </div>
         ) : null}
 
-        {/* Toolbar (Standard: Mobile Filters + Count + Sort; Waterfall: Slim Count + Sort) */}
+        {/* Slim Piece-Count + Sort Utility Bar */}
         <CatalogToolbarClient
           basePath={basePath}
           params={params}
-          facets={facets}
           totalCount={result.count}
-          activeFilterCount={activeChips.length}
-          activeCategoryHandle={activeCategoryHandle}
-          hideFilters={!renderInlineToolbarFilters}
-          compact={isWaterfall}
         />
 
         {/* Active Filter Chips */}
@@ -272,173 +222,56 @@ export function CatalogBrowseView({
           </div>
         ) : null}
 
-        {/* Main Content: Optional Desktop Sidebar (Grid) OR Full-Width Canvas (Waterfall) */}
-        <div
-          className={
-            renderDesktopSidebar
-              ? 'mt-7 grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-8 lg:gap-10 items-start'
-              : isWaterfall
-                ? 'mt-5 sm:mt-6'
-                : 'mt-7'
-          }
-        >
-          {renderDesktopSidebar ? (
-            <aside
-              aria-label="Catalog filters"
-              className="hidden lg:block sticky top-[156px] rounded-[14px] border border-[#ebebeb] bg-[#fafafa] p-5"
-            >
-              <CatalogFilterList
-                basePath={basePath}
-                params={params}
-                facets={facets}
-                activeCategoryHandle={activeCategoryHandle}
-              />
-            </aside>
-          ) : null}
-
-          <div className="min-w-0">
-            {result.products.length > 0 ? (
-              layout === 'waterfall' && categoryId ? (
-                <CategoryWaterfallGrid
-                  key={`${categoryId}:${params.sort}:${params.tag ?? ''}:${params.collection ?? ''}:${params.feed ?? ''}:${params.q ?? ''}:${result.page}`}
-                  categoryId={categoryId}
-                  basePath={basePath}
-                  params={params}
-                  initialProducts={result.products}
-                  initialPage={result.page}
-                  pageSize={result.limit}
-                  totalCount={result.count}
-                />
-              ) : (
-                <>
-                  <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6 sm:gap-x-6 sm:gap-y-8">
-                    {result.products.map((product, idx) => (
-                      <ProductCard
-                        key={product.id}
-                        product={product}
-                        layout="grid"
-                        priority={idx < 4}
-                      />
-                    ))}
-                  </div>
-
-                  {/* Accessible Pagination */}
-                  {result.totalPages > 1 ? (
-                    <nav
-                      aria-label="Catalog pagination"
-                      className="mt-12 pt-6 border-t border-[#e5e5e5] flex items-center justify-between gap-4"
-                    >
-                      {result.page > 1 ? (
-                        <Link
-                          href={buildCatalogHref(basePath, params, {
-                            page: result.page - 1,
-                          })}
-                          prefetch={false}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
-                        >
-                          <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
-                          <span>Previous</span>
-                        </Link>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#eeeeee] bg-[#fafafa] px-4 py-2 text-[13px] font-medium text-[#a3a3a3] cursor-not-allowed">
-                          <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
-                          <span>Previous</span>
-                        </span>
-                      )}
-
-                      <ol className="hidden sm:flex items-center gap-1.5 list-none m-0 p-0 tabular-nums">
-                        {pageSlots.map((slot, idx) =>
-                          slot === 'ellipsis' ? (
-                            <li
-                              key={`ellipsis-${idx}`}
-                              className="px-2 text-[13px] text-[#8c8c8c]"
-                            >
-                              …
-                            </li>
-                          ) : (
-                            <li key={slot}>
-                              <Link
-                                href={buildCatalogHref(basePath, params, { page: slot })}
-                                prefetch={false}
-                                aria-current={slot === result.page ? 'page' : undefined}
-                                className={`inline-flex h-9 min-w-9 items-center justify-center rounded-full px-3 text-[13px] font-medium no-underline transition-colors ${
-                                  slot === result.page
-                                    ? 'bg-[#111111] text-white'
-                                    : 'text-[#333333] hover:bg-[#f4f4f5]'
-                                }`}
-                              >
-                                {slot}
-                              </Link>
-                            </li>
-                          )
-                        )}
-                      </ol>
-
-                      <span className="sm:hidden text-[12.5px] text-[#666666] tabular-nums">
-                        Page {result.page} of {result.totalPages}
-                      </span>
-
-                      {result.page < result.totalPages ? (
-                        <Link
-                          href={buildCatalogHref(basePath, params, {
-                            page: result.page + 1,
-                          })}
-                          prefetch={false}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
-                        >
-                          <span>Next</span>
-                          <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
-                        </Link>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#eeeeee] bg-[#fafafa] px-4 py-2 text-[13px] font-medium text-[#a3a3a3] cursor-not-allowed">
-                          <span>Next</span>
-                          <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
-                        </span>
-                      )}
-                    </nav>
-                  ) : null}
-                </>
-              )
-            ) : (
-              <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f8f9fa] px-6 py-14 text-center space-y-4">
-                <h2 className="m-0 text-[20px] font-semibold text-[#111111]">
-                  No matching jewelry found
-                </h2>
-                <p className="m-0 mx-auto max-w-md text-[14px] text-[#595959] leading-[1.6]">
-                  Try adjusting your filters or explore our signature custom pendants, iced
-                  chains, and ready-to-ship drops.
-                </p>
-                <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
-                  <Link
-                    href="/shop"
-                    prefetch={false}
-                    className="rounded-full bg-[#111111] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#333333] transition-colors"
-                  >
-                    Browse Full Catalog
-                  </Link>
-                  <Link
-                    href="/contact"
-                    prefetch={false}
-                    className="rounded-full border border-[#d4d4d4] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
-                  >
-                    Request Custom Piece
-                  </Link>
-                </div>
+        {/* Full-Width Masonry Waterfall Canvas */}
+        <div className="mt-5 sm:mt-6 min-w-0">
+          {result.products.length > 0 ? (
+            <CategoryWaterfallGrid
+              key={`${basePath}:${categoryId ?? ''}:${params.sort}:${params.tag ?? ''}:${params.collection ?? ''}:${params.feed ?? ''}:${params.q ?? ''}:${result.page}`}
+              categoryId={categoryId}
+              basePath={basePath}
+              params={params}
+              initialProducts={result.products}
+              initialPage={result.page}
+              pageSize={result.limit}
+              totalCount={result.count}
+            />
+          ) : (
+            <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f8f9fa] px-6 py-14 text-center space-y-4">
+              <h2 className="m-0 text-[20px] font-semibold text-[#111111]">
+                No matching jewelry found
+              </h2>
+              <p className="m-0 mx-auto max-w-md text-[14px] text-[#595959] leading-[1.6]">
+                Try adjusting your filters or explore our signature custom pendants, iced
+                chains, and ready-to-ship drops.
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
+                <Link
+                  href="/shop"
+                  prefetch={false}
+                  className="rounded-full bg-[#111111] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#333333] transition-colors"
+                >
+                  Browse Full Catalog
+                </Link>
+                <Link
+                  href="/contact"
+                  prefetch={false}
+                  className="rounded-full border border-[#d4d4d4] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
+                >
+                  Request Custom Piece
+                </Link>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Always-reachable Floating Filter Button & Slide-Over Drawer for Waterfall Category Pages */}
-      {renderFloatingFilter ? (
-        <WaterfallFloatingFilterClient
-          basePath={basePath}
-          params={params}
-          facets={facets}
-          activeCategoryHandle={activeCategoryHandle}
-        />
-      ) : null}
+      {/* Always-reachable Bottom-Center Floating Filter & Sort Pill + Slide-Over Drawer */}
+      <WaterfallFloatingFilterClient
+        basePath={basePath}
+        params={params}
+        facets={facets}
+        activeCategoryHandle={activeCategoryHandle}
+      />
     </main>
   )
 }

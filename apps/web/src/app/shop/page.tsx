@@ -90,6 +90,12 @@ export default async function ShopPage({ searchParams }: ShopPageProps) {
     eyebrow = 'COLLECTION'
   }
 
+  const resolvedCategoryId = result.resolvedCategory?.id.startsWith('pcat_')
+    ? result.resolvedCategory.id
+    : params.category?.startsWith('pcat_')
+      ? params.category
+      : null
+
   return (
     <CatalogBrowseView
       basePath="/shop"
@@ -100,7 +106,9 @@ export default async function ShopPage({ searchParams }: ShopPageProps) {
       params={params}
       result={result}
       facets={facets}
+      subcategories={result.resolvedCategory?.children ?? []}
       activeCategoryHandle={result.resolvedCategory?.handle ?? null}
+      categoryId={resolvedCategoryId}
     />
   )
 }

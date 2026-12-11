@@ -24,7 +24,7 @@ export interface WaterfallFloatingFilterClientProps {
 
 /**
  * Fixed bottom-center luxury floating filter pill + accessible slide-over
- * Filter Drawer for `/product-category/[...slug]` full-width waterfall pages.
+ * Filter Drawer shared across `/shop`, `/product-category/[...slug]`, and `/search`.
  *
  * Continues the native 365D4U storefront floating filter interaction (`#filterSortBtn`)
  * while keeping the masonry waterfall 100% uninterrupted at full container width
@@ -166,7 +166,7 @@ export function WaterfallFloatingFilterClient({
 
         {/* Sticky Drawer Footer: Quick All Categories / Reset Actions */}
         <div className="border-t border-[#e8e8e8] bg-white px-5 py-4">
-          {hasResettableQueryFilters ? (
+          {hasResettableQueryFilters && basePath !== '/shop' ? (
             <div className="grid grid-cols-2 gap-2.5">
               <Link
                 href={basePath}
@@ -175,7 +175,7 @@ export function WaterfallFloatingFilterClient({
                 className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2.5 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
               >
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Reset</span>
+                <span>{basePath === '/search' ? 'Clear Search' : 'Reset'}</span>
               </Link>
               <Link
                 href="/shop"

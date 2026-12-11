@@ -1,10 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { SlidersHorizontal, ChevronDown } from 'lucide-react'
-import { Drawer } from '@/components/ui/Drawer'
+import { ChevronDown } from 'lucide-react'
 import {
   buildCatalogHref,
   type CatalogFeed,
@@ -52,7 +50,13 @@ export function CatalogFilterList({
 }: CatalogFilterListProps) {
   const renderCategoryTree = (nodes: CategoryNode[], depth = 0) => {
     return (
-      <ul className={depth === 0 ? 'space-y-1.5 list-none m-0 p-0' : 'mt-1 ml-3 pl-2.5 border-l border-[#e5e5e5] space-y-1 list-none'}>
+      <ul
+        className={
+          depth === 0
+            ? 'space-y-1.5 list-none m-0 p-0'
+            : 'mt-1 ml-3 pl-2.5 border-l border-[#e5e5e5] space-y-1 list-none'
+        }
+      >
         {nodes.map((node) => {
           const isSelected =
             activeCategoryHandle === node.handle ||
@@ -105,6 +109,7 @@ export function CatalogFilterList({
             const active = params.feed === item.value
             const href = buildCatalogHref('/shop', params, {
               feed: active ? undefined : item.value,
+              category: undefined,
               page: undefined,
             })
             return (
@@ -222,30 +227,20 @@ export function CatalogFilterList({
 export interface CatalogToolbarClientProps {
   basePath: string
   params: ShopBrowseParams
-  facets: ShopFacets
   totalCount: number
-  activeFilterCount: number
-  activeCategoryHandle?: string | null
-  hideFilters?: boolean
-  compact?: boolean
 }
 
 /**
- * Interactive sort dropdown + mobile Radix filter drawer for `/shop`,
- * `/product-category/[...slug]`, and `/search`.
+ * Slim piece-count + interactive sort bar shared across `/shop`,
+ * `/product-category/[...slug]`, and `/search` (filters live exclusively in
+ * the floating `Filter & Sort` pill & slide-over drawer).
  */
 export function CatalogToolbarClient({
   basePath,
   params,
-  facets,
   totalCount,
-  activeFilterCount,
-  activeCategoryHandle,
-  hideFilters = false,
-  compact = false,
 }: CatalogToolbarClientProps) {
   const router = useRouter()
-  const [drawerOpen, setDrawerOpen] = useState(false)
 
   const handleSortChange = (nextSort: string) => {
     const href = buildCatalogHref(basePath, params, {
@@ -256,85 +251,43 @@ export function CatalogToolbarClient({
   }
 
   return (
-    <>
-      <div
-        className={`flex flex-wrap items-center justify-between gap-3 border-y border-[#e5e5e5] ${
-          compact ? 'py-2.5' : 'py-3.5'
-        }`}
-      >
-        <div className="flex items-center gap-3">
-          {!hideFilters ? (
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="lg:hidden inline-flex items-center gap-2 rounded-full border border-[#d4d4d4] bg-white px-3.5 py-2 text-[13px] font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Filters</span>
-              {activeFilterCount > 0 ? (
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#111111] px-1.5 text-[11px] font-semibold text-white tabular-nums">
-                  {activeFilterCount}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
-
-          <p className="m-0 text-[13.5px] text-[#595959] tabular-nums">
-            <span className="font-semibold text-[#111111]">
-              {totalCount.toLocaleString('en-US')}
-            </span>{' '}
-            {totalCount === 1 ? 'piece' : 'pieces'}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <label
-            htmlFor="catalog-sort-select"
-            className="text-[12.5px] font-medium text-[#666666] whitespace-nowrap"
-          >
-            Sort by
-          </label>
-          <div className="relative">
-            <select
-              id="catalog-sort-select"
-              aria-label="Sort products"
-              value={params.sort}
-              onChange={(e) => handleSortChange(e.target.value)}
-              className="appearance-none rounded-full border border-[#d4d4d4] bg-white pl-3.5 pr-9 py-1.5 text-[13px] font-medium text-[#111111] hover:border-[#111111] focus:border-[#111111] focus:outline-none transition-colors cursor-pointer"
-            >
-              {CATALOG_SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown
-              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#555555]"
-              strokeWidth={1.75}
-            />
-          </div>
-        </div>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[#e5e5e5] py-2.5">
+      <div className="flex items-center gap-3">
+        <p className="m-0 text-[13.5px] text-[#595959] tabular-nums">
+          <span className="font-semibold text-[#111111]">
+            {totalCount.toLocaleString('en-US')}
+          </span>{' '}
+          {totalCount === 1 ? 'piece' : 'pieces'}
+        </p>
       </div>
 
-      {!hideFilters ? (
-        <Drawer
-          open={drawerOpen}
-          onOpenChange={setDrawerOpen}
-          side="left"
-          title="Filter Catalog"
-          description="Refine by category, tag, collection, or drop."
+      <div className="flex items-center gap-2">
+        <label
+          htmlFor="catalog-sort-select"
+          className="text-[12.5px] font-medium text-[#666666] whitespace-nowrap"
         >
-          <div className="flex-1 overflow-y-auto px-5 py-5">
-            <CatalogFilterList
-              basePath={basePath}
-              params={params}
-              facets={facets}
-              activeCategoryHandle={activeCategoryHandle}
-              onNavigate={() => setDrawerOpen(false)}
-            />
-          </div>
-        </Drawer>
-      ) : null}
-    </>
+          Sort by
+        </label>
+        <div className="relative">
+          <select
+            id="catalog-sort-select"
+            aria-label="Sort products"
+            value={params.sort}
+            onChange={(e) => handleSortChange(e.target.value)}
+            className="appearance-none rounded-full border border-[#d4d4d4] bg-white pl-3.5 pr-9 py-1.5 text-[13px] font-medium text-[#111111] hover:border-[#111111] focus:border-[#111111] focus:outline-none transition-colors cursor-pointer"
+          >
+            {CATALOG_SORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#555555]"
+            strokeWidth={1.75}
+          />
+        </div>
+      </div>
+    </div>
   )
 }

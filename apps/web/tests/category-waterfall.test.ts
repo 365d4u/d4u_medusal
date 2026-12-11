@@ -355,20 +355,24 @@ describe('Item 130: Defensive video_url validation & pricing invariants in catal
   })
 })
 
-describe('Item 130: GET /shop/api/catalog-products read-only pagination BFF', () => {
-  it('rejects invalid category_id, sort, limit, offset, and filter params with 400 and no-store', async () => {
+describe('Item 130/134: GET /shop/api/catalog-products unified read-only pagination BFF', () => {
+  it('rejects malformed category_id, sort, limit, offset, and filter params with 400 and no-store', async () => {
     const invalidUrls = [
-      'https://www.365d4u.com/shop/api/catalog-products',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=',
       'https://www.365d4u.com/shop/api/catalog-products?category_id=../etc/passwd',
+      'https://www.365d4u.com/shop/api/catalog-products?category_id=x',
+      'https://www.365d4u.com/shop/api/catalog-products?sort=hacked',
       'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&sort=hacked',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&limit=0',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&limit=49',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&limit=abc',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&offset=-1',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&offset=10001',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&offset=1.5',
-      'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&feed=secret',
+      'https://www.365d4u.com/shop/api/catalog-products?limit=0',
+      'https://www.365d4u.com/shop/api/catalog-products?limit=49',
+      'https://www.365d4u.com/shop/api/catalog-products?limit=abc',
+      'https://www.365d4u.com/shop/api/catalog-products?offset=-1',
+      'https://www.365d4u.com/shop/api/catalog-products?offset=10001',
+      'https://www.365d4u.com/shop/api/catalog-products?offset=1.5',
+      'https://www.365d4u.com/shop/api/catalog-products?feed=secret',
+      'https://www.365d4u.com/shop/api/catalog-products?tag=../bad',
+      'https://www.365d4u.com/shop/api/catalog-products?collection=../bad',
+      'https://www.365d4u.com/shop/api/catalog-products?legacy_collection=../bad',
+      `https://www.365d4u.com/shop/api/catalog-products?q=${'a'.repeat(121)}`,
     ]
 
     for (const url of invalidUrls) {
@@ -383,6 +387,129 @@ describe('Item 130: GET /shop/api/catalog-products read-only pagination BFF', ()
       assert.equal(resp.status, 400, `Expected 400 for ${url}`)
       assert.equal(calledUpstream, false, `Upstream should not be called for ${url}`)
       assert.equal(resp.headers.get('cache-control'), 'no-store, max-age=0')
+    }
+  })
+
+  it('supports unfiltered /shop pagination as well as feed, tag, collection, legacy_collection, and search q filters', async () => {
+    const cases: Array<{
+      url: string
+      expectedParams: Record<string, string | null>
+    }> = [
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?limit=24&offset=24',
+        expectedParams: {
+          category_id: null,
+          limit: '24',
+          offset: '24',
+          sort: null,
+          feed: null,
+          tag: null,
+          q: null,
+        },
+      },
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?feed=fresh&sort=price&limit=24&offset=24',
+        expectedParams: {
+          category_id: null,
+          feed: 'fresh',
+          sort: 'price',
+          limit: '24',
+          offset: '24',
+        },
+      },
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?tag=new-arrival-2026&limit=24&offset=24',
+        expectedParams: {
+          category_id: null,
+          tag: 'new-arrival-2026',
+          limit: '24',
+          offset: '24',
+        },
+      },
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?collection=3d-twine&limit=24&offset=24',
+        expectedParams: {
+          category_id: null,
+          legacy_collection: '3d-twine',
+          collection_id: null,
+          limit: '24',
+          offset: '24',
+        },
+      },
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?collection=pcol_signature_01&limit=24&offset=0',
+        expectedParams: {
+          category_id: null,
+          collection_id: 'pcol_signature_01',
+          legacy_collection: null,
+        },
+      },
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?legacy_collection=3d-twine&limit=12&offset=12',
+        expectedParams: {
+          category_id: null,
+          legacy_collection: '3d-twine',
+          limit: '12',
+          offset: '12',
+        },
+      },
+      {
+        url: 'https://www.365d4u.com/shop/api/catalog-products?q=cross&sort=price-desc&limit=24&offset=24',
+        expectedParams: {
+          category_id: null,
+          q: 'cross',
+          sort: 'price-desc',
+          limit: '24',
+          offset: '24',
+        },
+      },
+    ]
+
+    for (const tc of cases) {
+      let capturedUrl = ''
+      const resp = await handleCatalogProductsQuery(new Request(tc.url), {
+        env: TEST_ENV,
+        fetchImpl: async (input) => {
+          capturedUrl = String(input)
+          return jsonResponse({
+            products: [
+              {
+                id: 'prod_unif_1',
+                handle: 'cross-pendant',
+                title: 'Cross Pendant',
+                thumbnail: 'https://img.3654u.top/c365/cross.jpg',
+                from_price: '199.00',
+                requires_quote: false,
+                currency_code: 'usd',
+              },
+            ],
+            count: 60,
+          })
+        },
+      })
+
+      assert.equal(resp.status, 200, `Expected 200 for ${tc.url}`)
+      assert.equal(
+        resp.headers.get('cache-control'),
+        'public, s-maxage=60, stale-while-revalidate=300'
+      )
+      const parsedUpstream = new URL(capturedUrl)
+      assert.equal(parsedUpstream.pathname, '/store/catalog/products')
+      for (const [key, expected] of Object.entries(tc.expectedParams)) {
+        assert.equal(
+          parsedUpstream.searchParams.get(key),
+          expected,
+          `Mismatch on upstream param "${key}" for ${tc.url}`
+        )
+      }
+      const body = (await resp.json()) as {
+        products: unknown[]
+        count: number
+        limit: number
+        offset: number
+      }
+      assert.equal(body.products.length, 1)
+      assert.equal(body.count, 60)
     }
   })
 

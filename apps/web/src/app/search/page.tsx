@@ -47,7 +47,7 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
   if (!params.q) {
     return (
       <main id="main-content" className="w-full bg-white text-[#111111]">
-        <div className="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 pt-8 pb-20">
+        <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-20 sm:pt-6 sm:pb-24">
           <nav aria-label="Breadcrumb" className="mb-5">
             <ol className="flex items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
               <li>
@@ -128,6 +128,11 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
   }
 
   const result = await fetchCatalogBrowse(params, { categoryIndex })
+  const resolvedCategoryId = result.resolvedCategory?.id.startsWith('pcat_')
+    ? result.resolvedCategory.id
+    : params.category?.startsWith('pcat_')
+      ? params.category
+      : null
 
   return (
     <CatalogBrowseView
@@ -141,7 +146,8 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
       params={params}
       result={result}
       facets={facets}
-      showSidebar={false}
+      activeCategoryHandle={result.resolvedCategory?.handle ?? null}
+      categoryId={resolvedCategoryId}
       topSlot={<SearchBarClient initialQuery={params.q} />}
     />
   )

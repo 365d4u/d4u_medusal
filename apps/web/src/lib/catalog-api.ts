@@ -1160,7 +1160,7 @@ export async function fetchCatalogBrowse(
 }
 
 export interface CatalogProductsPageQuery {
-  category_id: string
+  category_id?: string
   sort?: CatalogSort
   tag?: string
   collection?: string
@@ -1186,7 +1186,8 @@ export type CatalogProductsPageFetchResult =
     }
 
 /**
- * Server-side paginated catalog fetcher for read-only waterfall Load More BFF.
+ * Server-side paginated catalog fetcher for read-only waterfall Load More BFF
+ * across `/shop`, `/product-category/[...slug]`, and `/search`.
  * Proxies cleanly to `GET /store/catalog/products` with defensive video & pricing projection.
  */
 export async function fetchCatalogProductsPage(
@@ -1197,7 +1198,9 @@ export async function fetchCatalogProductsPage(
   const offset = Math.max(0, Math.min(10000, Math.floor(query.offset)))
 
   const qs = new URLSearchParams()
-  qs.set('category_id', query.category_id)
+  if (query.category_id) {
+    qs.set('category_id', query.category_id)
+  }
   qs.set('limit', String(limit))
   qs.set('offset', String(offset))
   if (query.sort && query.sort !== 'menu_order') {

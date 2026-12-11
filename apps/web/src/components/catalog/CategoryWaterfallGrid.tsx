@@ -36,7 +36,7 @@ import { WaterfallProductCard } from './WaterfallProductCard'
 import { WaterfallVideoProvider } from './WaterfallVideoContext'
 
 export interface CategoryWaterfallGridProps {
-  categoryId: string
+  categoryId?: string | null
   basePath: string
   params: ShopBrowseParams
   initialProducts: CatalogProductCard[]
@@ -137,7 +137,7 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
 
 /**
  * True fixed-pool DOM-recycling virtual masonry waterfall with seamless infinite scroll
- * for `/product-category/[...slug]`:
+ * shared across `/shop`, `/product-category/[...slug]`, and `/search`:
  * - SSR renders a semantic flat CSS Grid with deterministic aspect-ratio & fixed footer height
  *   so crawlers index every initial link and Row 1 aligns cleanly with hydrated coordinates.
  * - Client measures container width via `ResizeObserver`, computes deterministic pixel rects,
@@ -148,7 +148,7 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
  *   `AbortController`, deduplication, and accessible error retry / completion UX.
  */
 export function CategoryWaterfallGrid({
-  categoryId,
+  categoryId = null,
   basePath,
   params,
   initialProducts,
@@ -157,7 +157,8 @@ export function CategoryWaterfallGrid({
   totalCount: initialTotalCount,
 }: CategoryWaterfallGridProps) {
   const initialOffset = (Math.max(1, initialPage) - 1) * pageSize
-  const queryKey = `${categoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}`
+  const normalizedCategoryId = categoryId?.trim() || ''
+  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}`
 
   const [products, setProducts] = useState<CatalogProductCard[]>(initialProducts)
   const [totalCount, setTotalCount] = useState<number>(initialTotalCount)
@@ -371,7 +372,9 @@ export function CategoryWaterfallGrid({
 
     try {
       const qs = new URLSearchParams()
-      qs.set('category_id', categoryId)
+      if (normalizedCategoryId) {
+        qs.set('category_id', normalizedCategoryId)
+      }
       if (params.sort && params.sort !== 'menu_order') {
         qs.set('sort', params.sort)
       }
@@ -479,7 +482,7 @@ export function CategoryWaterfallGrid({
       }
     }
   }, [
-    categoryId,
+    normalizedCategoryId,
     pageSize,
     params.collection,
     params.feed,
