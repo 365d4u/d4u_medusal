@@ -28,12 +28,23 @@ deploy = runpy.run_path(str(SCRIPTS / 'deploy-test.py'))
 class TestCustomDeployment(unittest.TestCase):
     def web_release_fixture(self, directory):
         folder = Path(directory)
+        root_patch = patch.dict(deploy['deploy_web'].__globals__, {'ROOT': folder})
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         commands = []
         def local(path):
-            return folder / ('build-settings' if path.endswith('/.env.production.local') else Path(path).name)
+            if path == deploy['REMOTE'] + '/apps/backend/.env':
+                return folder / 'backend-settings'
+            if '/releases/' in path and path.endswith('/.env.production.local'):
+                return folder / 'build-settings'
+            return folder / Path(path).name
         def execute(_, cmd):
             commands.append(cmd)
             words = cmd.split()
+            if words[:3] == ['if', '[', '-f']:
+                path = shlex.split(cmd)[3]
+                fixture_cmd = cmd.replace(shlex.quote(path), shlex.quote(str(local(path))))
+                return subprocess.check_output(fixture_cmd, shell=True).decode()
             if words[0] == 'awk':
                 source = ('MEDUSA_R2_ENDPOINT=https://acct123.r2.cloudflarestorage.com/\n'
                           'MEDUSA_R2_BUCKET=d4u-media\nMEDUSA_R2_PREFIX=/test_c365/medusa/\n'
@@ -122,7 +133,7 @@ class TestCustomDeployment(unittest.TestCase):
             root = Path(directory)
             c, run, _ = self.web_release_fixture(directory)
             with patch.dict(deploy_web.__globals__, {'run': run, 'package_web': Mock(), 'print': Mock()}), \
-                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture'}):
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture'}, clear=True):
                 deploy_web(c)
             env_file = root/'build-settings'
             settings = dict(line.split('=', 1) for line in env_file.read_text().splitlines())
@@ -133,6 +144,8 @@ class TestCustomDeployment(unittest.TestCase):
                 self.assertEqual(settings[scope + 'R2_UPLOAD_ORIGIN'], 'https://acct123.r2.cloudflarestorage.com')
                 self.assertEqual(settings[scope + 'R2_UPLOAD_PATH_PREFIX'], '/d4u-media/test_c365/medusa/pending-video/')
             self.assertNotRegex(env_file.read_text(), r'ACCESS_KEY|fixture-secret|fixture-key')
+            self.assertNotIn('GOOGLE_OAUTH_CLIENT_ID', settings)
+            self.assertNotIn('NEXT_PUBLIC_GOOGLE_CLIENT_ID', settings)
             probe = """
                 import assert from 'node:assert/strict'
                 import { handlePublicAuthForward } from './src/lib/bff-auth.ts'
@@ -152,6 +165,109 @@ class TestCustomDeployment(unittest.TestCase):
             """
             subprocess.run(['node', '--experimental-strip-types', f'--env-file={env_file}', '--input-type=module',
                             '-e', probe], cwd=SCRIPTS.parent/'apps/web', env={'PATH': os.environ['PATH']}, check=True)
+
+    def test_google_web_release_precedence_before_build(self):
+        deploy_web = deploy['deploy_web']
+        primary, public = deploy['GOOGLE_WEB_KEYS']
+        ids = [f'123-{name}.apps.googleusercontent.com' for name in ('local', 'backend', 'active', 'shared', 'override')]
+        local_id, backend_id, active_id, shared_id, override_id = ids
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            c, run, commands = self.web_release_fixture(directory)
+            web = root / 'apps/web'
+            web.mkdir(parents=True)
+            (web / '.env.local').write_bytes(f'LOCAL_SECRET=fixture-only\r\n{public}="{local_id}"\r\n'.encode())
+            backend = root / 'backend-settings'
+            unit = root / 'd4u-medusa-web.service'
+            active_path = deploy['REMOTE'] + '/apps/web/releases/old/active-settings'
+            shared_path = deploy['REMOTE'] + '/shared/staging-settings'
+            build_settings = root / 'build-settings'
+            def build(expected):
+                def check_build(connection, command):
+                    if 'npm run build' in command:
+                        content = build_settings.read_text()
+                        fields = [line for line in content.splitlines() if 'GOOGLE' in line]
+                        self.assertEqual(fields, [f'{key}={expected}' for key in (primary, public)] if expected else [])
+                        self.assertNotIn('fixture-only', content)
+                    return run(connection, command)
+                with patch.dict(deploy_web.__globals__, {'run': check_build, 'package_web': Mock(), 'print': Mock()}):
+                    deploy_web(c, upload_only=True)
+                self.assertIn('npm run build', commands[-1])
+            with patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture'}, clear=True):
+                backend.write_text('GOOGLE_OAUTH_CLIENT_IDS=foreign.example\n')
+                build(local_id)
+                backend.write_bytes(f'GOOGLE_OAUTH_CLIENT_IDS="invalid, {backend_id}, {local_id}"\r\n'.encode('utf-8-sig'))
+                build(backend_id)
+                unit.write_text(f'EnvironmentFile={active_path}\nEnvironmentFile=-{shared_path}\n')
+                (root / 'active-settings').write_text(f'{public}={active_id}\n')
+                build(active_id)
+                (root / 'staging-settings').write_text(f'{public}={shared_id}\nOTHER_SECRET=fixture-only\n')
+                build(shared_id)
+                (root / '.env.production.local').write_text(f"{primary}='{active_id}'\n")
+                build(active_id)
+                os.environ[public] = override_id
+                build(override_id)
+                os.environ[primary] = shared_id
+                build(shared_id)
+                os.environ[primary] = os.environ[public] = ''
+                build(None)
+                del os.environ[primary], os.environ[public]
+                (root / '.env.production.local').write_text(f'{public}=\n')
+                build(None)
+            self.assertFalse(any(value in cmd for value in ids for cmd in commands))
+
+    def test_google_active_release_survives_redeploy_and_explicit_disable_wins_at_runtime(self):
+        deploy_web = deploy['deploy_web']
+        primary, public = deploy['GOOGLE_WEB_KEYS']
+        expected = '123-current.apps.googleusercontent.com'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            c, run, _ = self.web_release_fixture(directory)
+            unit = root / 'd4u-medusa-web.service'
+            build = root / 'build-settings'
+            (root / 'storefront-cookie.env').write_text('STOREFRONT_COOKIE_SECRET=' + 'a' * 32 + '\n'
+                                                        + primary + '=123-old.apps.googleusercontent.com\n')
+            with patch.dict(deploy_web.__globals__, {'run': run, 'package_web': Mock(), 'print': Mock()}), \
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture', public: expected}, clear=True):
+                deploy_web(c)
+                del os.environ[public]
+                deploy_web(c)
+                for key in (primary, public):
+                    self.assertIn(f'{key}={expected}', build.read_text().splitlines())
+                self.assertLess(unit.read_text().index('/storefront-cookie.env'), unit.read_text().index('/.env.production.local'))
+                self.assertNotIn('UnsetEnvironment=', unit.read_text())
+                os.environ[public] = ''
+                deploy_web(c)
+                self.assertNotIn('GOOGLE', build.read_text())
+                self.assertIn(f'UnsetEnvironment={primary} {public}', unit.read_text().splitlines())
+
+    def test_google_client_id_rejected_before_web_build_without_disclosing_value(self):
+        deploy_web = deploy['deploy_web']
+        good = '123-web.apps.googleusercontent.com'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            c, run, commands = self.web_release_fixture(directory)
+            with patch.dict(deploy_web.__globals__, {'run': run, 'package_web': Mock()}), \
+                 patch.dict(os.environ, {'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY': 'pk_fixture'}, clear=True):
+                for key in deploy['GOOGLE_WEB_KEYS']:
+                    for value in (good + '\nEXTRA=1', good + '\r', good + '\t', ' ' + good, good + ' ',
+                                  good + '\x7f', good + '.invalid', 'a' * 257 + '.apps.googleusercontent.com'):
+                        with self.subTest(key=key, value=value):
+                            os.environ[key] = value
+                            with self.assertRaises(ValueError) as error:
+                                deploy_web(c, upload_only=True)
+                            self.assertEqual(str(error.exception), 'Invalid ' + key)
+                    del os.environ[key]
+                web = root / 'apps/web'
+                web.mkdir(parents=True)
+                (web / '.env.local').write_bytes(f'GOOGLE_OAUTH_CLIENT_ID={good}\x00ignored\n'.encode())
+                with self.assertRaisesRegex(ValueError, '^Invalid GOOGLE_OAUTH_CLIENT_ID$'):
+                    deploy_web(c, upload_only=True)
+                (root / '.env.production.local').write_text(f'NEXT_PUBLIC_GOOGLE_CLIENT_ID="{good}\nEXTRA=1"\n')
+                with self.assertRaisesRegex(ValueError, '^Invalid NEXT_PUBLIC_GOOGLE_CLIENT_ID$'):
+                    deploy_web(c, upload_only=True)
+            self.assertFalse((root / 'build-settings').exists())
+            self.assertFalse(any('npm run build' in cmd for cmd in commands))
 
     def test_r2_pin_validation_uses_backend_names_and_rejects_invalid_locations(self):
         settings = deploy['web_upload_settings']
@@ -315,6 +431,16 @@ class TestCustomDeployment(unittest.TestCase):
         self.assertEqual(merge(local, {'CUSTOM_ORDER_EMAIL_ENABLED': 'true'}),
                          {**defaults, 'CUSTOM_ORDER_EMAIL_ENABLED': 'true'})
 
+    def test_backend_google_audience_preservation_including_explicit_remote_disable(self):
+        merge = deploy['custom_environment']
+        key = 'GOOGLE_OAUTH_CLIENT_IDS'
+        local = {key: '123-local.apps.googleusercontent.com'}
+        remote = {key: '123-web.apps.googleusercontent.com,123-mobile.apps.googleusercontent.com'}
+        self.assertEqual(merge({}, remote), remote)
+        self.assertEqual(merge(local, remote), remote)
+        self.assertEqual(merge(local, {key: ''}), {key: ''})
+        self.assertEqual(merge(local, {}), local)
+
     def test_regular_deployment_writes_remote_channels_and_media_to_the_new_env(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -326,7 +452,9 @@ class TestCustomDeployment(unittest.TestCase):
                 (root/'apps'/app).mkdir(parents=True)
                 (root/'apps'/app/'fixture-settings').write_text('CUSTOM_ORDER_EMAIL_ENABLED=true\nCUSTOM_ORDER_AMQP_URL=amqp://local\n')
                 (remote/app).write_text('')
-            (remote/'backend').write_text('CUSTOM_ORDER_AMQP_QUEUE=remote_queue\nCUSTOM_ORDER_EMAIL_ENABLED=false\n'
+            audience = '123-staging.apps.googleusercontent.com'
+            (remote/'backend').write_text(f'GOOGLE_OAUTH_CLIENT_IDS={audience}\n'
+                                          'CUSTOM_ORDER_AMQP_QUEUE=remote_queue\nCUSTOM_ORDER_EMAIL_ENABLED=false\n'
                                           'PUBLIC_BACKEND_URL=https://api.test\nCUSTOM_STOREFRONT_URL=https://shop.test\n'
                                           'R2_ENDPOINT=test\nR2_BUCKET=test\nR2_ACCESS_KEY_ID=test\nR2_SECRET_ACCESS_KEY=test\n')
             sftp = SimpleNamespace(file=lambda path, mode='rb': (remote/Path(path).parent.name).open(mode),
@@ -337,9 +465,21 @@ class TestCustomDeployment(unittest.TestCase):
                 if path.name == '.env':
                     path = path.with_name('fixture-settings')
                 return read_text(path, *args, **kwargs)
-            with patch.dict(write_env.__globals__, {'ROOT': root}), patch.object(Path, 'read_text', read_fixture):
-                write_env(SimpleNamespace(open_sftp=lambda: nullcontext(sftp)))
-            saved = dict(line.split('=', 1) for line in (remote/'backend').read_text().splitlines())
+            connection = SimpleNamespace(open_sftp=lambda: nullcontext(sftp))
+            with patch.dict(write_env.__globals__, {'ROOT': root}), patch.object(Path, 'read_text', read_fixture), \
+                 patch.dict(os.environ, {}, clear=True):
+                write_env(connection)
+                saved = dict(line.split('=', 1) for line in (remote/'backend').read_text().splitlines())
+                self.assertEqual(saved['GOOGLE_OAUTH_CLIENT_IDS'], audience)
+                for override in ('123-next.apps.googleusercontent.com, ' + audience, ''):
+                    os.environ['GOOGLE_OAUTH_CLIENT_IDS'] = override
+                    write_env(connection)
+                    self.assertIn('GOOGLE_OAUTH_CLIENT_IDS=' + override, (remote/'backend').read_text().splitlines())
+                before = (remote/'backend').read_bytes()
+                os.environ['GOOGLE_OAUTH_CLIENT_IDS'] = audience + '\nINJECTED=value'
+                with self.assertRaisesRegex(ValueError, '^Invalid GOOGLE_OAUTH_CLIENT_IDS override$'):
+                    write_env(connection)
+                self.assertEqual((remote/'backend').read_bytes(), before)
             self.assertEqual(saved['CUSTOM_ORDER_EMAIL_ENABLED'], 'false')
             self.assertEqual(saved['CUSTOM_ORDER_AMQP_QUEUE'], 'remote_queue')
             self.assertNotIn('CUSTOM_ORDER_AMQP_URL', saved)

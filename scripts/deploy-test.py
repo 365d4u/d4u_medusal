@@ -4,8 +4,13 @@ Requires DEPLOY_SSH_PASSWORD. Local secret files are never packaged as public as
 Use --web-only to build and activate apps/web independently. Set D4U_TEST_WEB_PORT
 on both scripts to override 3001. NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY defaults to
 the existing test storefront's publishable key. --upload-only skips activation.
+
+On a backend deploy, set GOOGLE_OAUTH_CLIENT_IDS to replace the staging audience
+list (an empty string clears it). For --web-only, set GOOGLE_OAUTH_CLIENT_ID or
+NEXT_PUBLIC_GOOGLE_CLIENT_ID to override the staging web ID for that release.
+An explicitly empty web setting disables Google for the release.
 """
-import os,sys,tarfile,json,shlex,secrets,tempfile
+import io,os,sys,tarfile,json,shlex,secrets,tempfile
 import re
 from pathlib import Path
 from storefront_release import add_storefront
@@ -16,6 +21,12 @@ TEST_DOMAIN = 'testmedusa.365d4u.com'
 TEST_BACKEND_PORT = 9055
 TEST_ORIGIN = f'https://{TEST_DOMAIN}'
 TEST_BACKEND_URL = f'http://127.0.0.1:{TEST_BACKEND_PORT}'
+GOOGLE_WEB_KEYS = ('GOOGLE_OAUTH_CLIENT_ID', 'NEXT_PUBLIC_GOOGLE_CLIENT_ID')
+GOOGLE_AUDIENCES = 'GOOGLE_OAUTH_CLIENT_IDS'
+GOOGLE_CLIENT_ID_PATTERN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.apps\.googleusercontent\.com')
+
+def valid_google_client_id(value):
+    return len(value) <= 256 and GOOGLE_CLIENT_ID_PATTERN.fullmatch(value) is not None
 
 def unpack_backend_release(root, archive, exclude=()):
     retired = [f'apps/backend/{base}/api/{scope}/custom-orders/payment-cards'
@@ -62,7 +73,7 @@ def custom_environment(local, remote):
     channels = ('CUSTOM_ORDER_WEBHOOK_URL', 'CUSTOM_ORDER_WEBHOOK_SECRET', 'CUSTOM_ORDER_AMQP_URL',
                 'CUSTOM_ORDER_AMQP_QUEUE', 'CUSTOM_ORDER_EMAIL_ENABLED', 'CRM_INTEGRATION_SECRET', 'CRM_INTEGRATION_ENABLED')
     merged = {key: value for key, value in local.items() if key not in channels}
-    for key in (*channels, 'CUSTOM_STOREFRONT_URL', 'PUBLIC_BACKEND_URL'):
+    for key in (*channels, 'CUSTOM_STOREFRONT_URL', 'PUBLIC_BACKEND_URL', GOOGLE_AUDIENCES):
         if key in remote:
             merged[key] = remote[key]
     return merged
@@ -92,6 +103,11 @@ def environments(c):
 
         remote_backend = remote_environment('backend')
         backend = custom_environment(backend, remote_backend)
+        if GOOGLE_AUDIENCES in os.environ:
+            audiences = os.environ[GOOGLE_AUDIENCES]
+            if audiences and not all(valid_google_client_id(v) for v in re.split(r' *, *', audiences)):
+                raise ValueError('Invalid GOOGLE_OAUTH_CLIENT_IDS override')
+            backend[GOOGLE_AUDIENCES] = audiences
         backend = preserve_media_environment(backend, remote_backend,
             {'MEDUSA_MEDIA_PROVIDER', 'MEDUSA_NONMEDIA_PROVIDER'}, ('R2_',))
         backend = {name: value for name, value in backend.items() if not name.startswith('COS_')}
@@ -167,6 +183,17 @@ def validate_cookie_secret(value):
         raise ValueError('STOREFRONT_COOKIE_SECRET must contain at least 32 characters on one line')
     return value
 
+def unit_environment_files(sftp, unit, *roots):
+    try:
+        with sftp.file('/etc/systemd/system/' + unit, 'r') as service:
+            contents = service.read()
+    except FileNotFoundError:
+        return []
+    if isinstance(contents, bytes):
+        contents = contents.decode('utf-8')
+    return [path for path in re.findall(r'^EnvironmentFile=-?([^\r\n]+)$', contents, re.M)
+            if any(path.startswith(root + '/') for root in roots) and '..' not in Path(path).parts]
+
 def provision_web_secret(c, sftp, root, release, unit):
     runtime = root + '/storefront-cookie.env'
     supplied = os.environ.get('STOREFRONT_COOKIE_SECRET')
@@ -177,18 +204,10 @@ def provision_web_secret(c, sftp, root, release, unit):
         return runtime
     # Upgrade a release whose existing unit already points to a private env file.
     if supplied is None:
-        try:
-            with sftp.file('/etc/systemd/system/' + unit, 'r') as service:
-                contents = service.read()
-        except FileNotFoundError:
-            contents = ''
-        if isinstance(contents, bytes):
-            contents = contents.decode('utf-8')
-        for path in re.findall(r'^EnvironmentFile=-?([^\r\n]+)$', contents, re.M):
-            if path.startswith(root + '/') and '..' not in Path(path).parts:
-                candidate = read_cookie_secret(sftp, path)
-                if candidate is not None:
-                    existing = candidate
+        for path in unit_environment_files(sftp, unit, root):
+            candidate = read_cookie_secret(sftp, path)
+            if candidate is not None:
+                existing = candidate
     value = validate_cookie_secret(supplied if supplied is not None else existing if existing is not None else secrets.token_hex(32))
     # Stage outside the release tree, private from the moment of creation.
     staged = runtime + '.' + release.rsplit('/', 1)[-1]
@@ -239,6 +258,63 @@ def web_upload_settings(c):
         raise ValueError('Invalid backend R2 prefix')
     return 'https://' + match[1].lower(), f'/{bucket}/{prefix}/pending-video/'
 
+def google_settings(lines, keys):
+    settings = {}
+    for line in lines:
+        key, separator, value = line.removeprefix('\ufeff').removesuffix('\r\n').removesuffix('\n').partition('=')
+        if separator and key in keys:
+            if len(value) >= 2 and value[0] in ('"', "'") and value.endswith(value[0]):
+                value = value[1:-1]
+            settings[key] = value
+    return settings
+
+def remote_google_settings(c, path, keys):
+    # Select only the requested fields on the host, including for shared private files.
+    path = shlex.quote(path)
+    pattern = '|'.join(keys)
+    try:
+        selected = run(c, f"if [ -f {path} ]; then awk '/^(\ufeff)?({pattern})=/' {path}; fi")
+    except RuntimeError:
+        # run() includes partial stdout on failure, which can contain assignments.
+        raise RuntimeError('Could not read staging Google settings') from None
+    return google_settings(io.StringIO(selected), keys)
+
+def google_web_setting(settings):
+    for key in GOOGLE_WEB_KEYS:
+        value = settings.get(key)
+        if value:
+            if not valid_google_client_id(value):
+                raise ValueError('Invalid ' + key)
+            return value
+    # A declared, empty setting disables the lower-priority fallbacks.
+    return '' if any(key in settings for key in GOOGLE_WEB_KEYS) else None
+
+def web_google_client_id(c, sftp, root, unit):
+    explicit = google_web_setting(os.environ)
+    if explicit is not None:
+        return explicit
+    # Stable Next config can update an ID previously written into a versioned release.
+    for filename in ('.env.production.local', '.env.local', '.env.production', '.env'):
+        value = google_web_setting(remote_google_settings(c, root + '/' + filename, GOOGLE_WEB_KEYS))
+        if value is not None:
+            return value
+    active = {}
+    for path in unit_environment_files(sftp, unit, root, REMOTE + '/shared'):
+        active.update(remote_google_settings(c, path, GOOGLE_WEB_KEYS))
+    value = google_web_setting(active)
+    if value is not None:
+        return value
+    backend = remote_google_settings(c, REMOTE + '/apps/backend/.env', (GOOGLE_AUDIENCES,))
+    for candidate in re.split(r' *, *', backend.get(GOOGLE_AUDIENCES, '')):
+        if valid_google_client_id(candidate):
+            return candidate
+    try:
+        with (ROOT / 'apps/web/.env.local').open(encoding='utf-8-sig', newline='\n') as source:
+            local = google_settings(source, GOOGLE_WEB_KEYS)
+    except FileNotFoundError:
+        return None
+    return google_web_setting(local)
+
 def deploy_web(c, upload_only=False):
     port = web_port()
     root = REMOTE + '/apps/web'
@@ -254,6 +330,7 @@ def deploy_web(c, upload_only=False):
         if not key or not key.startswith('pk_') or not key.isascii() or not key.replace('_', '').replace('-', '').isalnum():
             raise ValueError('Provide the staging NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY')
         upload_origin, upload_prefix = web_upload_settings(c)
+        google_id = web_google_client_id(c, s, root, unit)
         run(c, f'mkdir -p {release}')
         with tempfile.TemporaryFile() as archive:
             package_web(archive)
@@ -265,6 +342,9 @@ def deploy_web(c, upload_only=False):
                     f'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY={key}\nPORT={port}\n'
                     f'R2_UPLOAD_ORIGIN={upload_origin}\nR2_UPLOAD_PATH_PREFIX={upload_prefix}\n'
                     f'NEXT_PUBLIC_R2_UPLOAD_ORIGIN={upload_origin}\nNEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX={upload_prefix}\n')
+            if google_id:
+                for name in GOOGLE_WEB_KEYS:
+                    f.write(f'{name}={google_id}\n')
         run(c, f'cd {release} && tar -xzf source.tar.gz && rm source.tar.gz && chown -R d4umedusa:d4umedusa {release}')
         # Build before changing the running unit; Next embeds NEXT_PUBLIC_* at build time.
         run(c, f'cd {release} && runuser -u d4umedusa -- npm ci --cache .npm-cache --include=dev --no-audit --no-fund 2>&1'
@@ -273,6 +353,8 @@ def deploy_web(c, upload_only=False):
             print('Prepared web release ' + release)
             return
         runtime = provision_web_secret(c, s, root, release, unit)
+        # A shared runtime file may still declare an ID for a disabled release.
+        unset_google = '' if google_id else 'UnsetEnvironment=' + ' '.join(GOOGLE_WEB_KEYS) + '\n'
         with s.file('/etc/systemd/system/' + unit, 'w') as f:
             f.write(f'''[Unit]
 Description=365D4U custom order storefront
@@ -282,9 +364,9 @@ After=network.target
 User=d4umedusa
 Group=d4umedusa
 WorkingDirectory={release}
-EnvironmentFile={release}/.env.production.local
 EnvironmentFile={runtime}
-ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port {port}
+EnvironmentFile={release}/.env.production.local
+{unset_google}ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port {port}
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
