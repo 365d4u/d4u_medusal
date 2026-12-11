@@ -1,15 +1,23 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Search, X } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
 import { Drawer } from '@/components/ui/Drawer'
 import {
+  DESKTOP_NAV_MIN_WIDTH,
+  MEGA_MENU_SCROLL_CLASSES,
+  getMegaMenuGridClass,
+  getMegaMenuSubtitle,
+  isCompactMegaMenu,
+} from '@/lib/site-header-layout'
+import {
   DEFAULT_NAV_MENU,
   DEFAULT_TOP_ANNOUNCEMENT,
   type NavMenuItem,
+  type NavSubItem,
   type TopAnnouncement,
 } from '@/lib/storefront-api'
 
@@ -31,9 +39,60 @@ export interface SiteHeaderProps {
   navItems?: NavMenuItem[]
 }
 
+function MegaMenuColumn({
+  group,
+  onNavigate,
+}: {
+  group: NavSubItem
+  onNavigate: () => void
+}) {
+  return (
+    <div data-testid="mega-menu-column" className="min-w-0 flex flex-col">
+      <Link
+        href={group.href}
+        prefetch={false}
+        onClick={onNavigate}
+        className="block text-[12px] font-semibold uppercase tracking-[0.08em] text-[#111111] pb-2 mb-2.5 border-b border-[#ece9e2] hover:text-[#666057] transition-colors no-underline"
+      >
+        {group.name}
+      </Link>
+      {group.children.length > 0 ? (
+        <ul className="flex flex-col gap-1.5 m-0 p-0 list-none">
+          {group.children.map((gc) => (
+            <li key={gc.slug}>
+              <Link
+                href={gc.href}
+                prefetch={false}
+                onClick={onNavigate}
+                className="block py-0.5 text-[13.5px] leading-snug text-[#4b4843] hover:text-[#111111] hover:translate-x-[2px] transition-[color,transform] duration-150 no-underline"
+              >
+                {gc.name}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Link
+          href={group.href}
+          prefetch={false}
+          onClick={onNavigate}
+          className="inline-flex items-center gap-1 py-0.5 text-[13.5px] leading-snug text-[#6e6a63] hover:text-[#111111] hover:translate-x-[2px] transition-[color,transform] duration-150 no-underline"
+        >
+          <span>Explore {group.name}</span>
+          <span aria-hidden="true" className="text-[12px]">
+            →
+          </span>
+        </Link>
+      )}
+    </div>
+  )
+}
+
 /**
  * 1:1 faithful replica of the original 365D4U storefront header (`header.html` +
- * `navigation.css` + `navigation.js`) built with Next.js 15 & Tailwind v4.
+ * `navigation.css` + `navigation.js`) built with Next.js 15 & Tailwind v4,
+ * upgraded with a responsive architectural desktop Mega-Menu (`>= 1024px` / `lg`)
+ * and compact tablet/mobile drawer handoff (`< 1024px`).
  * Strictly isolated from customer auth/session cookies on public and `/pay/*` routes.
  */
 export function SiteHeader({
@@ -47,8 +106,12 @@ export function SiteHeader({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [contactOpen, setContactOpen] = useState(false)
+  const [activeMenuKey, setActiveMenuKey] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [adIndex, setAdIndex] = useState(0)
+
+  const headerRef = useRef<HTMLElement | null>(null)
+  const closeMenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const adsList: TopAnnouncement[] =
     announcements && announcements.length > 0
@@ -56,6 +119,48 @@ export function SiteHeader({
       : [announcement ?? { text: DEFAULT_TOP_ANNOUNCEMENT, href: null }]
 
   const menuItems = navItems && navItems.length > 0 ? navItems : DEFAULT_NAV_MENU
+
+  const activeMenu =
+    activeMenuKey !== null
+      ? menuItems.find(
+          (item) => item.key === activeMenuKey && item.children.length > 0
+        ) ?? null
+      : null
+
+  const cancelCloseMenu = useCallback(() => {
+    if (closeMenuTimerRef.current !== null) {
+      clearTimeout(closeMenuTimerRef.current)
+      closeMenuTimerRef.current = null
+    }
+  }, [])
+
+  const closeMenuImmediately = useCallback(() => {
+    cancelCloseMenu()
+    setActiveMenuKey(null)
+  }, [cancelCloseMenu])
+
+  const openMenu = useCallback(
+    (key: string) => {
+      cancelCloseMenu()
+      setContactOpen(false)
+      setActiveMenuKey(key)
+    },
+    [cancelCloseMenu]
+  )
+
+  const scheduleCloseMenu = useCallback(() => {
+    cancelCloseMenu()
+    closeMenuTimerRef.current = setTimeout(() => {
+      closeMenuTimerRef.current = null
+      setActiveMenuKey(null)
+    }, 140)
+  }, [cancelCloseMenu])
+
+  useEffect(() => {
+    return () => {
+      cancelCloseMenu()
+    }
+  }, [cancelCloseMenu])
 
   useEffect(() => {
     if (adsList.length <= 1) return
@@ -65,7 +170,57 @@ export function SiteHeader({
     return () => clearInterval(timer)
   }, [adsList.length])
 
+  useEffect(() => {
+    if (activeMenuKey === null && !contactOpen) return
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeMenuImmediately()
+        setContactOpen(false)
+      }
+    }
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (headerRef.current && target && !headerRef.current.contains(target)) {
+        closeMenuImmediately()
+        setContactOpen(false)
+      }
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('pointerdown', handlePointerDown)
+    }
+  }, [activeMenuKey, contactOpen, closeMenuImmediately])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mql = window.matchMedia(`(min-width: ${DESKTOP_NAV_MIN_WIDTH}px)`)
+    const handleChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) {
+        closeMenuImmediately()
+        setContactOpen(false)
+      } else {
+        setMobileMenuOpen(false)
+      }
+    }
+    mql.addEventListener('change', handleChange)
+    return () => mql.removeEventListener('change', handleChange)
+  }, [closeMenuImmediately])
+
   const activeAd = adsList[adIndex % adsList.length] ?? adsList[0]
+  const activeMenuGridClass = activeMenu
+    ? getMegaMenuGridClass(activeMenu.children.length)
+    : ''
+  const activeMenuIsCompact = activeMenu
+    ? isCompactMegaMenu(activeMenu.children.length)
+    : false
+  const activeMenuSubtitle = activeMenu
+    ? getMegaMenuSubtitle(activeMenu.key)
+    : null
 
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -80,7 +235,21 @@ export function SiteHeader({
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white">
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-40 bg-white"
+        onMouseLeave={scheduleCloseMenu}
+        onBlur={(e) => {
+          const nextFocused = e.relatedTarget as Node | null
+          if (
+            activeMenuKey !== null &&
+            headerRef.current &&
+            (!nextFocused || !headerRef.current.contains(nextFocused))
+          ) {
+            closeMenuImmediately()
+          }
+        }}
+      >
         {/* Top Announcement Bar (#header-ad) */}
         <div className="bg-[#111111] text-white text-center px-[10px] md:px-0">
           <div className="relative h-[50px] overflow-hidden flex items-center justify-center">
@@ -106,9 +275,9 @@ export function SiteHeader({
 
         {/* Main Navigation Row (.header-inner > .navDiv) */}
         <div className="w-full bg-white">
-          <div className="mx-auto max-w-[1340px] px-[20px] py-[10px] md:py-[20px] flex items-center justify-between flex-nowrap">
-            {/* Mobile Left: Hamburger Menu Button (hidden on desktop) */}
-            <div className="flex w-1/3 items-center justify-start md:hidden">
+          <div className="mx-auto max-w-[1340px] px-[20px] py-[10px] lg:py-[12px] xl:py-[20px] flex items-center justify-between flex-nowrap gap-2 lg:gap-4">
+            {/* Compact/Mobile Left: Hamburger Menu Button (shown below 1024px / lg) */}
+            <div className="flex w-1/3 items-center justify-start lg:hidden">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -124,12 +293,13 @@ export function SiteHeader({
               </button>
             </div>
 
-            {/* Logo (Centered on Mobile, Left 197px column on Desktop) */}
-            <div className="flex w-1/3 md:w-[197px] shrink-0 items-center justify-center md:justify-start">
+            {/* Logo (Centered below 1024px, Left column on Desktop; 197px at xl/1440px) */}
+            <div className="flex w-1/3 lg:w-[168px] xl:w-[197px] shrink-0 items-center justify-center lg:justify-start">
               <Link
                 href="/"
                 aria-label="365D4U Home"
-                className="flex h-[50px] w-[50px] md:h-[80px] md:w-[80px] items-center justify-center md:justify-start"
+                onClick={closeMenuImmediately}
+                className="flex h-[50px] w-[50px] lg:h-[64px] lg:w-[64px] xl:h-[80px] xl:w-[80px] items-center justify-center lg:justify-start"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -144,69 +314,70 @@ export function SiteHeader({
               </Link>
             </div>
 
-            {/* Desktop Center: Original 4-item Category Navigation with Multi-level Hover Dropdowns */}
-            <nav aria-label="Primary" className="hidden md:flex flex-1 items-center justify-center">
-              <ul className="flex flex-wrap items-center justify-center gap-[24px] py-[16px] m-0 list-none">
-                {menuItems.map((item) => (
-                  <li key={item.key} className="group/nav relative">
-                    <Link
-                      href={item.href}
-                      prefetch={false}
-                      className="inline-block rounded-full px-[14px] py-[8px] text-[18px] font-normal text-[#111111] no-underline whitespace-nowrap transition-colors duration-200 hover:bg-black/[0.06] group-hover/nav:bg-black/[0.06]"
+            {/* Desktop Center: Single-row 4-item Primary Navigation (lg >= 1024px) */}
+            <nav
+              aria-label="Primary"
+              className="hidden lg:flex flex-1 min-w-0 items-center justify-center"
+            >
+              <ul className="flex flex-nowrap items-center justify-center lg:gap-[12px] xl:gap-[24px] py-[10px] xl:py-[16px] m-0 list-none">
+                {menuItems.map((item) => {
+                  const hasChildren = item.children.length > 0
+                  const isActive = hasChildren && activeMenu?.key === item.key
+                  return (
+                    <li
+                      key={item.key}
+                      className="relative shrink-0"
+                      onMouseEnter={() => {
+                        if (hasChildren) {
+                          openMenu(item.key)
+                        } else {
+                          closeMenuImmediately()
+                        }
+                      }}
                     >
-                      {item.name}
-                    </Link>
-
-                    {item.children.length > 0 ? (
-                      <div className="invisible opacity-0 translate-y-[6px] pointer-events-none group-hover/nav:visible group-hover/nav:opacity-100 group-hover/nav:translate-y-0 group-hover/nav:pointer-events-auto group-focus-within/nav:visible group-focus-within/nav:opacity-100 group-focus-within/nav:translate-y-0 group-focus-within/nav:pointer-events-auto absolute top-full left-1/2 -translate-x-1/2 pt-[8px] z-50 transition-all duration-200">
-                        <div className="min-w-[220px] rounded-[22px] bg-white px-[16px] py-[12px] shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
-                          {item.children.map((ch) => (
-                            <div key={ch.slug} className="group/sub relative">
-                              <Link
-                                href={ch.href}
-                                prefetch={false}
-                                className="block py-[8px] text-[18px] font-normal text-[#333333] hover:text-black no-underline whitespace-nowrap"
-                              >
-                                {ch.name}
-                              </Link>
-
-                              {ch.children.length > 0 ? (
-                                <div className="invisible opacity-0 translate-x-[6px] pointer-events-none group-hover/sub:visible group-hover/sub:opacity-100 group-hover/sub:translate-x-0 group-hover/sub:pointer-events-auto absolute top-0 left-full pl-[14px] z-50 transition-all duration-200">
-                                  <div className="min-w-[220px] rounded-[22px] bg-white px-[16px] py-[12px] shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
-                                    {ch.children.map((gc) => (
-                                      <Link
-                                        key={gc.slug}
-                                        href={gc.href}
-                                        prefetch={false}
-                                        className="block py-[8px] text-[18px] font-normal text-[#333333] hover:text-black no-underline whitespace-nowrap"
-                                      >
-                                        {gc.name}
-                                      </Link>
-                                    ))}
-                                  </div>
-                                </div>
-                              ) : null}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </li>
-                ))}
+                      <Link
+                        href={item.href}
+                        prefetch={false}
+                        aria-haspopup={hasChildren ? 'true' : undefined}
+                        aria-expanded={hasChildren ? isActive : undefined}
+                        aria-controls={isActive ? `mega-menu-${item.key}` : undefined}
+                        onFocus={() => {
+                          if (hasChildren) {
+                            openMenu(item.key)
+                          } else {
+                            closeMenuImmediately()
+                          }
+                        }}
+                        onClick={closeMenuImmediately}
+                        className={`inline-flex items-center rounded-full lg:px-[12px] xl:px-[14px] py-[8px] lg:text-[16px] xl:text-[18px] font-normal text-[#111111] no-underline whitespace-nowrap transition-colors duration-200 hover:bg-black/[0.06] ${
+                          isActive ? 'bg-black/[0.07]' : ''
+                        }`}
+                      >
+                        {item.name}
+                      </Link>
+                    </li>
+                  )
+                })}
               </ul>
             </nav>
 
-            {/* Right: Original Utility Icon Group (Mail desktop-only, Search, Account, Cart) */}
-            <div className="flex w-1/3 md:w-[197px] shrink-0 items-center justify-end gap-[8px] md:gap-[10px]">
+            {/* Right: Utility Icon Group (Mail desktop-only >= lg, Search, Account, Cart) */}
+            <div className="flex w-1/3 lg:w-[168px] xl:w-[197px] shrink-0 items-center justify-end gap-[8px] xl:gap-[10px]">
               {/* Desktop Mail / Quick Contact Hover Popover */}
               <div
-                className="relative hidden md:inline-flex items-center pr-[14px]"
-                onMouseEnter={() => setContactOpen(true)}
+                className="relative hidden lg:inline-flex items-center lg:pr-[8px] xl:pr-[14px]"
+                onMouseEnter={() => {
+                  closeMenuImmediately()
+                  setContactOpen(true)
+                }}
                 onMouseLeave={() => setContactOpen(false)}
               >
                 <button
                   type="button"
-                  onClick={() => setContactOpen((v) => !v)}
+                  onClick={() => {
+                    closeMenuImmediately()
+                    setContactOpen((v) => !v)
+                  }}
                   aria-label="Contact 365D4U"
                   aria-expanded={contactOpen}
                   className="inline-flex items-center justify-center w-[23px] h-[23px] text-[#111111] cursor-pointer"
@@ -299,10 +470,13 @@ export function SiteHeader({
               {/* Search Icon */}
               <button
                 type="button"
-                onClick={() => setSearchOpen(true)}
+                onClick={() => {
+                  closeMenuImmediately()
+                  setSearchOpen(true)
+                }}
                 aria-label="Search"
                 title="Search"
-                className="inline-flex items-center justify-center w-[28px] md:w-[30px] h-[30px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
+                className="inline-flex items-center justify-center w-[28px] lg:w-[30px] h-[30px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
               >
                 <svg
                   aria-hidden="true"
@@ -317,9 +491,10 @@ export function SiteHeader({
               {/* Account Icon (/account) */}
               <Link
                 href="/account"
+                onClick={closeMenuImmediately}
                 aria-label="My account"
                 title="My account"
-                className="inline-flex items-center justify-center w-[28px] md:w-[30px] h-[30px] md:ml-[5px] text-[#111111] hover:opacity-70 transition-opacity"
+                className="inline-flex items-center justify-center w-[28px] lg:w-[30px] h-[30px] lg:ml-[5px] text-[#111111] hover:opacity-70 transition-opacity"
               >
                 <svg
                   aria-hidden="true"
@@ -338,7 +513,10 @@ export function SiteHeader({
               {/* Shopping Cart Icon (Opens Global Live CartDrawer) */}
               <button
                 type="button"
-                onClick={openDrawer}
+                onClick={() => {
+                  closeMenuImmediately()
+                  openDrawer()
+                }}
                 data-testid="header-cart-button"
                 aria-label={
                   itemCount > 0
@@ -346,7 +524,7 @@ export function SiteHeader({
                     : 'Shopping cart'
                 }
                 title="Shopping cart"
-                className="relative inline-flex items-center justify-center p-[6px] md:p-[8px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
+                className="relative inline-flex items-center justify-center p-[6px] lg:p-[8px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
               >
                 <svg
                   aria-hidden="true"
@@ -381,6 +559,104 @@ export function SiteHeader({
             </div>
           </div>
         </div>
+
+        {/* Desktop Full-Width Architectural Mega-Menu (>= 1024px / lg) */}
+        {activeMenu ? (
+          <div
+            id={`mega-menu-${activeMenu.key}`}
+            role="region"
+            aria-label={`${activeMenu.name} menu`}
+            data-testid="desktop-mega-menu"
+            data-menu-key={activeMenu.key}
+            onMouseEnter={cancelCloseMenu}
+            className="hidden lg:block absolute inset-x-0 top-full z-50 border-t border-[#ece9e2] border-b border-b-[#e8e5de] bg-white shadow-[0_24px_48px_-14px_rgba(17,17,17,0.14)] d4u-megamenu-enter"
+          >
+            <div className={MEGA_MENU_SCROLL_CLASSES}>
+              <div className="mx-auto max-w-[1340px] px-6 lg:px-8 py-6 xl:py-7">
+                {activeMenuIsCompact ? (
+                  <div className="grid grid-cols-1 lg:grid-cols-[minmax(240px,300px)_1fr] gap-8 xl:gap-12 items-start max-w-[980px]">
+                    <div className="lg:pr-8 lg:border-r lg:border-[#ece9e2] flex flex-col gap-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#8c857b]">
+                        Collection
+                      </p>
+                      <h2 className="text-[20px] font-medium tracking-[-0.01em] text-[#111111]">
+                        {activeMenu.name}
+                      </h2>
+                      {activeMenuSubtitle ? (
+                        <p className="text-[13.5px] leading-relaxed text-[#5c5852]">
+                          {activeMenuSubtitle}
+                        </p>
+                      ) : null}
+                      {!activeMenu.hideShopAll ? (
+                        <Link
+                          href={activeMenu.href}
+                          prefetch={false}
+                          onClick={closeMenuImmediately}
+                          className="mt-1 inline-flex w-fit items-center gap-1.5 text-[13px] font-medium text-[#111111] border-b border-[#111111] pb-0.5 hover:opacity-70 transition-opacity no-underline"
+                        >
+                          <span>View All {activeMenu.name}</span>
+                          <span aria-hidden="true">→</span>
+                        </Link>
+                      ) : null}
+                    </div>
+
+                    <div
+                      data-testid="mega-menu-grid"
+                      className={`grid ${activeMenuGridClass} gap-x-8 gap-y-6`}
+                    >
+                      {activeMenu.children.map((ch) => (
+                        <MegaMenuColumn
+                          key={ch.slug}
+                          group={ch}
+                          onNavigate={closeMenuImmediately}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="flex items-center justify-between gap-4 pb-3.5 mb-5 border-b border-[#ece9e2]">
+                      <div className="flex items-baseline gap-3 min-w-0">
+                        <span className="text-[14px] font-semibold tracking-[0.04em] uppercase text-[#111111] whitespace-nowrap">
+                          {activeMenu.name}
+                        </span>
+                        {activeMenuSubtitle ? (
+                          <span className="text-[13px] text-[#736e66] truncate">
+                            {activeMenuSubtitle}
+                          </span>
+                        ) : null}
+                      </div>
+                      {!activeMenu.hideShopAll ? (
+                        <Link
+                          href={activeMenu.href}
+                          prefetch={false}
+                          onClick={closeMenuImmediately}
+                          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#111111] hover:opacity-70 transition-opacity no-underline whitespace-nowrap shrink-0"
+                        >
+                          <span>View All {activeMenu.name}</span>
+                          <span aria-hidden="true">→</span>
+                        </Link>
+                      ) : null}
+                    </div>
+
+                    <div
+                      data-testid="mega-menu-grid"
+                      className={`grid ${activeMenuGridClass} gap-x-6 xl:gap-x-7 gap-y-6 xl:gap-y-7`}
+                    >
+                      {activeMenu.children.map((ch) => (
+                        <MegaMenuColumn
+                          key={ch.slug}
+                          group={ch}
+                          onNavigate={closeMenuImmediately}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
       </header>
 
       {/* Mobile Navigation Drawer (.catMobileDrawer replica) */}
