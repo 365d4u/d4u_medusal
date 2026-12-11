@@ -8,7 +8,7 @@ import {
   type ClipboardEvent,
   type FormEvent,
 } from 'react'
-import { Lock } from 'lucide-react'
+import Link from 'next/link'
 import {
   describeAccountError,
   isValidAccountEmail,
@@ -1346,38 +1346,37 @@ export function EmailFirstAuthCard({
         </form>
       ) : null}
 
-      {isFrameless ? (
-        <div
-          data-testid="login-trust-strip"
-          className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-3 text-center text-[11.5px] sm:text-[12px] text-[#555555] leading-snug"
-        >
-          <p className="m-0">
-            <Lock
-              className="inline-block align-[-2px] mr-1.5 h-3.5 w-3.5 text-[#555555]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            Encrypted HttpOnly session · Need help?{' '}
-            <a
-              href="mailto:support@custom365d.com"
-              className="font-medium text-[#0D0D0D] hover:underline underline-offset-2 whitespace-nowrap"
-            >
-              support@custom365d.com
-            </a>
-          </p>
-        </div>
-      ) : (
-        <p className="text-center text-[11px] text-[#737373] leading-relaxed">
-          Protected by encrypted HttpOnly session cookies. Need help? Contact{' '}
+      <div
+        data-testid="login-trust-strip"
+        className="mt-6 border-t border-[#ece9e2] pt-5 text-center space-y-1.5 text-[12px] text-[#737373]"
+      >
+        <p className="m-0 leading-relaxed">
+          Need assistance? Contact{' '}
           <a
             href="mailto:support@custom365d.com"
-            className="text-[#0D0D0D] underline underline-offset-2"
+            className="font-medium text-[#111] hover:underline underline-offset-2 whitespace-nowrap"
           >
             support@custom365d.com
           </a>
+        </p>
+        <p className="m-0 leading-relaxed">
+          By continuing, you agree to our{' '}
+          <Link
+            href="/terms-conditions"
+            className="font-medium text-[#111] hover:underline underline-offset-2"
+          >
+            Terms
+          </Link>{' '}
+          and{' '}
+          <Link
+            href="/privacy-policy"
+            className="font-medium text-[#111] hover:underline underline-offset-2"
+          >
+            Privacy Policy
+          </Link>
           .
         </p>
-      )}
+      </div>
     </>
   )
 

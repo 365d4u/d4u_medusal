@@ -396,7 +396,6 @@ describe('Item 148: Login Page Proposal A ("Atelier Split Showcase")', () => {
     assert.match(cardSrc, /max-w-\[400px\]/)
     assert.match(cardSrc, /isFrameless\s*\?\s*400\s*:\s*376/)
     assert.match(cardSrc, /data-testid="login-trust-strip"/)
-    assert.match(cardSrc, /Encrypted HttpOnly session · Need help\?/)
 
     // Style redline: strictly ZERO backdrop-blur across all login page files
     for (const [name, src] of [
@@ -411,5 +410,35 @@ describe('Item 148: Login Page Proposal A ("Atelier Split Showcase")', () => {
         `${name} must not use backdrop-blur / glassmorphism`
       )
     }
+  })
+})
+
+describe('Item 149: Clean Luxury Concierge & Legal Footer on Login Page', () => {
+  it('removes all developer jargon (HttpOnly) from EmailFirstAuthCard and renders understated concierge & legal links', () => {
+    const cardSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/EmailFirstAuthCard.tsx'),
+      'utf8'
+    )
+
+    assert.equal(
+      /httponly/i.test(cardSrc),
+      false,
+      'EmailFirstAuthCard must not expose developer jargon like "HttpOnly" to customers'
+    )
+    assert.equal(
+      cardSrc.includes('backdrop-blur'),
+      false,
+      'EmailFirstAuthCard must not use backdrop-blur'
+    )
+
+    assert.match(
+      cardSrc,
+      /data-testid="login-trust-strip"[\s\S]{0,160}mt-6 border-t border-\[#ece9e2\] pt-5 text-center space-y-1\.5 text-\[12px\] text-\[#737373\]/
+    )
+    assert.match(cardSrc, /Need assistance\? Contact/)
+    assert.match(cardSrc, /href="mailto:support@custom365d\.com"/)
+    assert.match(cardSrc, /By continuing, you agree to our/)
+    assert.match(cardSrc, /<Link[\s\S]{0,160}href="\/terms-conditions"/)
+    assert.match(cardSrc, /<Link[\s\S]{0,160}href="\/privacy-policy"/)
   })
 })
