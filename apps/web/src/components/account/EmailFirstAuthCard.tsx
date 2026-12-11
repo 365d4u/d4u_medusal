@@ -8,6 +8,7 @@ import {
   type ClipboardEvent,
   type FormEvent,
 } from 'react'
+import { Lock } from 'lucide-react'
 import {
   describeAccountError,
   isValidAccountEmail,
@@ -84,6 +85,12 @@ export interface EmailFirstAuthCardProps {
   title?: string
   subtitle?: string
   compact?: boolean
+  /**
+   * Presentation variant:
+   * - `'card'` (default): bordered Card container for standalone or embedded flows.
+   * - `'frameless'`: borderless pure-white 400px column for the `/account/login` Atelier split.
+   */
+  variant?: 'card' | 'frameless'
   /**
    * Optional runtime server-injected Google OAuth Web Client ID.
    * When omitted (`undefined`), falls back to build-time `NEXT_PUBLIC_GOOGLE_CLIENT_ID`.
@@ -222,8 +229,10 @@ export function EmailFirstAuthCard({
   title = 'Sign in or create an account',
   subtitle = 'Enter your email address to receive a one-time 6-digit verification code—no password required.',
   compact = false,
+  variant = 'card',
   googleClientId,
 }: EmailFirstAuthCardProps) {
+  const isFrameless = variant === 'frameless'
   const resolvedGoogleClientId =
     googleClientId === undefined
       ? sanitizeGoogleClientId(BUILD_TIME_GOOGLE_CLIENT_ID)
@@ -261,6 +270,7 @@ export function EmailFirstAuthCard({
   const [googleSubmitting, setGoogleSubmitting] = useState(false)
 
   const mountedRef = useRef(true)
+  const formColumnRef = useRef<HTMLDivElement | null>(null)
   const googleContainerRef = useRef<HTMLDivElement | null>(null)
   const onAuthenticatedRef = useRef(onAuthenticated)
   onAuthenticatedRef.current = onAuthenticated
@@ -415,14 +425,27 @@ export function EmailFirstAuthCard({
             auto_select: false,
             cancel_on_tap_outside: true,
           })
+          const maxGisWidth = isFrameless ? 400 : 376
+          const measuredWidth = Math.floor(
+            formColumnRef.current?.getBoundingClientRect().width ||
+              formColumnRef.current?.clientWidth ||
+              container.getBoundingClientRect().width ||
+              container.clientWidth ||
+              maxGisWidth
+          )
+          const buttonWidth = Math.max(
+            220,
+            Math.min(maxGisWidth, measuredWidth)
+          )
           gsi.renderButton(container, {
             type: 'standard',
             theme: 'outline',
             size: 'large',
             shape: 'pill',
             text: 'continue_with',
+            logo_alignment: 'center',
             locale: 'en',
-            width: Math.min(376, container.clientWidth || 360),
+            width: buttonWidth,
           })
           setGoogleState('ready')
         } catch {
@@ -440,7 +463,13 @@ export function EmailFirstAuthCard({
     return () => {
       cancelled = true
     }
-  }, [resolvedGoogleClientId, step, handleGoogleCredential, googleRetryAttempt])
+  }, [
+    resolvedGoogleClientId,
+    step,
+    handleGoogleCredential,
+    googleRetryAttempt,
+    isFrameless,
+  ])
 
   const handleRetryGoogleSignIn = () => {
     if (!resolvedGoogleClientId || googleState === 'loading' || googleSubmitting) {
@@ -772,529 +801,572 @@ export function EmailFirstAuthCard({
     }
   }
 
-  return (
-    <div
-      className={
-        compact ? 'w-full space-y-4' : 'mx-auto w-full max-w-[440px] space-y-5'
-      }
-    >
-      <Card
-        padding={compact ? 'md' : 'lg'}
-        className="space-y-6 border-[#E5E5E5] shadow-[0_1px_2px_rgba(13,13,13,0.03)]"
-      >
-        <div className="text-center space-y-2">
+  const inputHeightClass = isFrameless ? 'h-12 rounded-xl px-4' : ''
+  const primaryCtaClass = isFrameless
+    ? 'h-12 rounded-full bg-[#0D0D0D] hover:bg-[#262626] text-[15px] py-0'
+    : 'bg-[#0D0D0D] hover:bg-[#262626]'
+
+  const authContent = (
+    <>
+      <div className="text-center space-y-2">
+        {!isFrameless ? (
           <p className="text-[11px] font-semibold tracking-[0.22em] uppercase text-[#C9A96E]">
             365D4U · Private Client Atelier
           </p>
-          <h1 className="font-serif-luxury text-2xl sm:text-[28px] font-semibold text-[#0D0D0D] leading-tight">
-            {step === 'email'
-              ? title
-              : step === 'otp'
-                ? 'Enter your 6-digit code'
-                : step === 'password'
-                  ? 'Sign in with password'
-                  : step === 'google_verify'
-                    ? 'Verify email to link Google'
-                    : 'Reset your password'}
-          </h1>
-          <p className="text-xs sm:text-sm text-[#595959] leading-relaxed">
-            {step === 'email'
-              ? subtitle
-              : step === 'otp'
-                ? 'Check your inbox for a one-time sign-in code. Codes expire in 10 minutes.'
-                : step === 'password'
-                  ? 'Enter the password associated with your 365D4U account.'
-                  : step === 'google_verify'
-                    ? 'Confirm ownership of your email with a one-time 6-digit code to finish linking your Google sign-in.'
-                    : 'Enter your 6-digit reset code and choose a new password. All other devices will be signed out.'}
-          </p>
+        ) : null}
+        <h1
+          className={
+            isFrameless
+              ? 'm-0 text-[24px] sm:text-[28px] font-semibold tracking-[-0.02em] text-[#0D0D0D] leading-[1.18]'
+              : 'font-serif-luxury text-2xl sm:text-[28px] font-semibold text-[#0D0D0D] leading-tight'
+          }
+        >
+          {step === 'email'
+            ? title
+            : step === 'otp'
+              ? 'Enter your 6-digit code'
+              : step === 'password'
+                ? 'Sign in with password'
+                : step === 'google_verify'
+                  ? 'Verify email to link Google'
+                  : 'Reset your password'}
+        </h1>
+        <p
+          className={
+            isFrameless
+              ? 'm-0 text-[13.5px] sm:text-[14px] text-[#595959] leading-relaxed'
+              : 'text-xs sm:text-sm text-[#595959] leading-relaxed'
+          }
+        >
+          {step === 'email'
+            ? subtitle
+            : step === 'otp'
+              ? 'Check your inbox for a one-time sign-in code. Codes expire in 10 minutes.'
+              : step === 'password'
+                ? 'Enter the password associated with your 365D4U account.'
+                : step === 'google_verify'
+                  ? 'Confirm ownership of your email with a one-time 6-digit code to finish linking your Google sign-in.'
+                  : 'Enter your 6-digit reset code and choose a new password. All other devices will be signed out.'}
+        </p>
+      </div>
+
+      {notice ? <Alert variant="warning">{notice}</Alert> : null}
+      {infoBanner ? <Alert variant="info">{infoBanner}</Alert> : null}
+      {error ? <Alert variant="danger">{error}</Alert> : null}
+
+      {step !== 'email' && step !== 'google_verify' ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-3.5 py-2.5 text-xs">
+          <span className="truncate font-medium text-[#0D0D0D]">
+            {normalizedEmail}
+          </span>
+          <button
+            type="button"
+            onClick={handleChangeEmail}
+            className="shrink-0 font-medium text-[#595959] underline underline-offset-4 hover:text-[#0D0D0D] cursor-pointer"
+          >
+            Change
+          </button>
         </div>
+      ) : null}
 
-        {notice ? <Alert variant="warning">{notice}</Alert> : null}
-        {infoBanner ? <Alert variant="info">{infoBanner}</Alert> : null}
-        {error ? <Alert variant="danger">{error}</Alert> : null}
+      {/* STEP 1: Email-First Entry with direct fallback links to password or existing code */}
+      {step === 'email' ? (
+        <div className="space-y-5">
+          {resolvedGoogleClientId ? (
+            <>
+              <div className={googleState === 'ready' ? 'space-y-4' : 'hidden'}>
+                <div className="flex flex-col items-center">
+                  <div
+                    ref={googleContainerRef}
+                    data-testid="google-gis-container"
+                    className="w-full flex justify-center min-h-[44px]"
+                  />
+                  {googleSubmitting ? (
+                    <p className="mt-2 text-xs text-[#595959]">
+                      Signing in with Google…
+                    </p>
+                  ) : null}
+                </div>
+                <div className="relative flex items-center">
+                  <div className="flex-1 border-t border-[#E5E5E5]" />
+                  <span className="px-3 text-[11px] font-medium uppercase tracking-[0.14em] text-[#737373]">
+                    OR
+                  </span>
+                  <div className="flex-1 border-t border-[#E5E5E5]" />
+                </div>
+              </div>
 
-        {step !== 'email' && step !== 'google_verify' ? (
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-3.5 py-2.5 text-xs">
-            <span className="truncate font-medium text-[#0D0D0D]">
-              {normalizedEmail}
+              {googleState === 'unavailable' ? (
+                <div
+                  role="status"
+                  data-testid="google-gis-fallback"
+                  className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3.5 space-y-2.5"
+                >
+                  <p className="m-0 text-xs text-[#4A463F] leading-relaxed">
+                    Google Sign-In couldn&apos;t load in this browser (it may
+                    be blocked by a privacy extension). You can retry or
+                    continue with email below.
+                  </p>
+                  <div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid="google-gis-retry-button"
+                      onClick={handleRetryGoogleSignIn}
+                      className="border-[#D4CFC7] bg-white text-[#0D0D0D] hover:bg-[#F1EFEA]"
+                    >
+                      Retry Google Sign-In
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+
+          <form onSubmit={handleContinueEmail} className="space-y-4">
+            <Input
+              id="account-email"
+              label="Email address"
+              type="email"
+              required
+              autoComplete="email"
+              autoFocus={!compact}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              disabled={submitting || googleSubmitting}
+              className={inputHeightClass}
+            />
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={submitting}
+              disabled={googleSubmitting}
+              className={primaryCtaClass}
+            >
+              {submitting ? 'Sending code…' : 'Continue'}
+            </Button>
+          </form>
+
+          <div
+            className={
+              isFrameless
+                ? 'pt-0.5 flex flex-wrap items-center justify-center gap-x-1.5 sm:gap-x-2.5 gap-y-2 text-[11px] sm:text-[12px]'
+                : 'pt-3 border-t border-[#E5E5E5] flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs'
+            }
+          >
+            <button
+              type="button"
+              disabled={submitting || googleSubmitting}
+              onClick={handleDirectPasswordFromEmail}
+              className="whitespace-nowrap font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
+            >
+              Sign in with password
+            </button>
+            <span className="text-[#D4D4D4]" aria-hidden="true">
+              ·
             </span>
             <button
               type="button"
-              onClick={handleChangeEmail}
-              className="shrink-0 font-medium text-[#595959] underline underline-offset-4 hover:text-[#0D0D0D] cursor-pointer"
+              disabled={submitting || googleSubmitting}
+              onClick={handleDirectCodeFromEmail}
+              className="whitespace-nowrap font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
             >
-              Change
+              Already have a code?
+            </button>
+            <span className="text-[#D4D4D4]" aria-hidden="true">
+              ·
+            </span>
+            <button
+              type="button"
+              disabled={submitting || googleSubmitting}
+              onClick={handleSwitchToReset}
+              className="whitespace-nowrap text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
+            >
+              Forgot password?
             </button>
           </div>
-        ) : null}
+        </div>
+      ) : null}
 
-        {/* STEP 1: Email-First Entry with direct fallback links to password or existing code */}
-        {step === 'email' ? (
-          <div className="space-y-5">
-            {resolvedGoogleClientId ? (
-              <>
-                <div className={googleState === 'ready' ? 'space-y-4' : 'hidden'}>
-                  <div className="flex flex-col items-center">
-                    <div
-                      ref={googleContainerRef}
-                      className="w-full flex justify-center min-h-[42px]"
-                    />
-                    {googleSubmitting ? (
-                      <p className="mt-2 text-xs text-[#595959]">
-                        Signing in with Google…
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="relative flex items-center">
-                    <div className="flex-1 border-t border-[#E5E5E5]" />
-                    <span className="px-3 text-[11px] uppercase tracking-[0.14em] text-[#737373]">
-                      or
-                    </span>
-                    <div className="flex-1 border-t border-[#E5E5E5]" />
-                  </div>
-                </div>
+      {/* STEP 2A: 6-Digit Email OTP */}
+      {step === 'otp' ? (
+        <form onSubmit={handleVerifyOtp} className="space-y-4">
+          <Input
+            id="account-otp"
+            label="6-digit verification code"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            required
+            autoComplete="one-time-code"
+            autoFocus
+            value={otpCode}
+            onPaste={handleOtpPaste}
+            onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
+            placeholder="000000"
+            disabled={submitting}
+            className="text-center font-mono text-xl tracking-[0.38em] py-3"
+          />
 
-                {googleState === 'unavailable' ? (
-                  <div
-                    role="status"
-                    data-testid="google-gis-fallback"
-                    className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3.5 space-y-2.5"
-                  >
-                    <p className="m-0 text-xs text-[#4A463F] leading-relaxed">
-                      Google Sign-In couldn&apos;t load in this browser (it may
-                      be blocked by a privacy extension). You can retry or
-                      continue with email below.
-                    </p>
-                    <div>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        data-testid="google-gis-retry-button"
-                        onClick={handleRetryGoogleSignIn}
-                        className="border-[#D4CFC7] bg-white text-[#0D0D0D] hover:bg-[#F1EFEA]"
-                      >
-                        Retry Google Sign-In
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-              </>
-            ) : null}
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            fullWidth
+            loading={submitting}
+            disabled={otpCode.length !== 6}
+            className={primaryCtaClass}
+          >
+            {submitting ? 'Verifying…' : 'Verify & Continue'}
+          </Button>
 
-            <form onSubmit={handleContinueEmail} className="space-y-4">
-              <Input
-                id="account-email"
-                label="Email address"
-                type="email"
-                required
-                autoComplete="email"
-                autoFocus={!compact}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                disabled={submitting || googleSubmitting}
-              />
-
-              <Button
-                type="submit"
-                variant="primary"
-                size="lg"
-                fullWidth
-                loading={submitting}
-                disabled={googleSubmitting}
-                className="bg-[#0D0D0D] hover:bg-[#262626]"
-              >
-                {submitting ? 'Sending code…' : 'Continue'}
-              </Button>
-            </form>
-
-            <div className="pt-3 border-t border-[#E5E5E5] flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs">
-              <button
-                type="button"
-                disabled={submitting || googleSubmitting}
-                onClick={handleDirectPasswordFromEmail}
-                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
-              >
-                Sign in with password
-              </button>
-              <span className="text-[#D4D4D4]" aria-hidden="true">
-                ·
+          <div className="flex items-center justify-between text-xs pt-1">
+            <span className="text-[#737373]">Didn&apos;t receive a code?</span>
+            {loginCooldownSeconds > 0 ? (
+              <span className="text-[#595959] tabular-nums">
+                Resend in {loginCooldownSeconds}s
               </span>
+            ) : (
               <button
                 type="button"
-                disabled={submitting || googleSubmitting}
-                onClick={handleDirectCodeFromEmail}
-                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
+                disabled={resending || submitting}
+                onClick={() => void sendOtp('login', { isResend: true })}
+                className="font-medium text-[#0D0D0D] underline underline-offset-4 hover:opacity-75 disabled:opacity-45 cursor-pointer"
               >
-                Already have a code?
+                {resending ? 'Sending…' : 'Resend code'}
               </button>
-              <span className="text-[#D4D4D4]" aria-hidden="true">
-                ·
-              </span>
-              <button
-                type="button"
-                disabled={submitting || googleSubmitting}
-                onClick={handleSwitchToReset}
-                className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
-              >
-                Forgot password?
-              </button>
-            </div>
+            )}
           </div>
-        ) : null}
 
-        {/* STEP 2A: 6-Digit Email OTP */}
-        {step === 'otp' ? (
-          <form onSubmit={handleVerifyOtp} className="space-y-4">
-            <Input
-              id="account-otp"
-              label="6-digit verification code"
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-              autoComplete="one-time-code"
-              autoFocus
-              value={otpCode}
-              onPaste={handleOtpPaste}
-              onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
-              placeholder="000000"
-              disabled={submitting}
-              className="text-center font-mono text-xl tracking-[0.38em] py-3"
-            />
-
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={submitting}
-              disabled={otpCode.length !== 6}
-              className="bg-[#0D0D0D] hover:bg-[#262626]"
+          <div className="pt-4 border-t border-[#E5E5E5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null)
+                setInfoBanner(null)
+                setPassword('')
+                setStep('password')
+              }}
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
             >
-              {submitting ? 'Verifying…' : 'Verify & Continue'}
-            </Button>
-
-            <div className="flex items-center justify-between text-xs pt-1">
-              <span className="text-[#737373]">Didn&apos;t receive a code?</span>
-              {loginCooldownSeconds > 0 ? (
-                <span className="text-[#595959] tabular-nums">
-                  Resend in {loginCooldownSeconds}s
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={resending || submitting}
-                  onClick={() => void sendOtp('login', { isResend: true })}
-                  className="font-medium text-[#0D0D0D] underline underline-offset-4 hover:opacity-75 disabled:opacity-45 cursor-pointer"
-                >
-                  {resending ? 'Sending…' : 'Resend code'}
-                </button>
-              )}
-            </div>
-
-            <div className="pt-4 border-t border-[#E5E5E5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null)
-                  setInfoBanner(null)
-                  setPassword('')
-                  setStep('password')
-                }}
-                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
-              >
-                Sign in with password instead
-              </button>
-              <button
-                type="button"
-                onClick={handleSwitchToReset}
-                className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
-              >
-                Forgot password?
-              </button>
-            </div>
-          </form>
-        ) : null}
-
-        {/* STEP 2B: Password Sign-In */}
-        {step === 'password' ? (
-          <form onSubmit={handlePasswordLogin} className="space-y-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="account-password"
-                  className="block text-xs font-medium text-[#111111]"
-                >
-                  Password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="text-[11px] font-medium text-[#595959] hover:text-[#0D0D0D] cursor-pointer"
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-              <Input
-                id="account-password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                autoComplete="current-password"
-                autoFocus
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                disabled={submitting}
-              />
-            </div>
-
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={submitting}
-              className="bg-[#0D0D0D] hover:bg-[#262626]"
+              Sign in with password instead
+            </button>
+            <button
+              type="button"
+              onClick={handleSwitchToReset}
+              className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
             >
-              {submitting ? 'Signing in…' : 'Sign in'}
-            </Button>
+              Forgot password?
+            </button>
+          </div>
+        </form>
+      ) : null}
 
-            <div className="pt-4 border-t border-[#E5E5E5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
+      {/* STEP 2B: Password Sign-In */}
+      {step === 'password' ? (
+        <form onSubmit={handlePasswordLogin} className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="account-password"
+                className="block text-xs font-medium text-[#111111]"
+              >
+                Password
+              </label>
               <button
                 type="button"
-                onClick={() => void handleSwitchToOtp()}
-                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="text-[11px] font-medium text-[#595959] hover:text-[#0D0D0D] cursor-pointer"
               >
-                Use a 6-digit email code instead
-              </button>
-              <button
-                type="button"
-                onClick={handleSwitchToReset}
-                className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
-              >
-                Forgot password?
+                {showPassword ? 'Hide' : 'Show'}
               </button>
             </div>
-          </form>
-        ) : null}
-
-        {/* STEP 2C: Password Reset with 6-Digit Code */}
-        {step === 'reset' ? (
-          <form onSubmit={handlePasswordReset} className="space-y-4">
-            <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-[#595959] leading-relaxed">
-                {hasSentResetCode || resetCooldownSeconds > 0
-                  ? 'Need another 6-digit reset code?'
-                  : 'Need a 6-digit reset code emailed to you?'}
-              </p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={resending}
-                disabled={resetCooldownSeconds > 0 || submitting}
-                onClick={() =>
-                  void sendOtp('password_reset', { isResend: true })
-                }
-                className="shrink-0"
-              >
-                {resetCooldownSeconds > 0
-                  ? `Resend in ${resetCooldownSeconds}s`
-                  : resending
-                    ? 'Sending…'
-                    : hasSentResetCode
-                      ? 'Resend reset code'
-                      : 'Send reset code'}
-              </Button>
-            </div>
-
             <Input
-              id="reset-otp"
-              label="6-digit reset code"
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
+              id="account-password"
+              type={showPassword ? 'text' : 'password'}
               required
-              autoComplete="one-time-code"
+              autoComplete="current-password"
               autoFocus
-              value={otpCode}
-              onPaste={handleOtpPaste}
-              onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
-              placeholder="000000"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter your password"
               disabled={submitting}
-              className="text-center font-mono text-lg tracking-[0.34em] py-2.5"
+              className={inputHeightClass}
             />
+          </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="reset-new-password"
-                  className="block text-xs font-medium text-[#111111]"
-                >
-                  New password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowNewPassword((prev) => !prev)}
-                  className="text-[11px] font-medium text-[#595959] hover:text-[#0D0D0D] cursor-pointer"
-                >
-                  {showNewPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-              <Input
-                id="reset-new-password"
-                type={showNewPassword ? 'text' : 'password'}
-                required
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 8 characters with letters & numbers"
-                disabled={submitting}
-              />
-              <PasswordRequirementsChecklist password={newPassword} />
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            fullWidth
+            loading={submitting}
+            className={primaryCtaClass}
+          >
+            {submitting ? 'Signing in…' : 'Sign in'}
+          </Button>
+
+          <div className="pt-4 border-t border-[#E5E5E5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => void handleSwitchToOtp()}
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+            >
+              Use a 6-digit email code instead
+            </button>
+            <button
+              type="button"
+              onClick={handleSwitchToReset}
+              className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+            >
+              Forgot password?
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {/* STEP 2C: Password Reset with 6-Digit Code */}
+      {step === 'reset' ? (
+        <form onSubmit={handlePasswordReset} className="space-y-4">
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-[#595959] leading-relaxed">
+              {hasSentResetCode || resetCooldownSeconds > 0
+                ? 'Need another 6-digit reset code?'
+                : 'Need a 6-digit reset code emailed to you?'}
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={resending}
+              disabled={resetCooldownSeconds > 0 || submitting}
+              onClick={() =>
+                void sendOtp('password_reset', { isResend: true })
+              }
+              className="shrink-0"
+            >
+              {resetCooldownSeconds > 0
+                ? `Resend in ${resetCooldownSeconds}s`
+                : resending
+                  ? 'Sending…'
+                  : hasSentResetCode
+                    ? 'Resend reset code'
+                    : 'Send reset code'}
+            </Button>
+          </div>
+
+          <Input
+            id="reset-otp"
+            label="6-digit reset code"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            required
+            autoComplete="one-time-code"
+            autoFocus
+            value={otpCode}
+            onPaste={handleOtpPaste}
+            onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
+            placeholder="000000"
+            disabled={submitting}
+            className="text-center font-mono text-lg tracking-[0.34em] py-2.5"
+          />
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="reset-new-password"
+                className="block text-xs font-medium text-[#111111]"
+              >
+                New password
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((prev) => !prev)}
+                className="text-[11px] font-medium text-[#595959] hover:text-[#0D0D0D] cursor-pointer"
+              >
+                {showNewPassword ? 'Hide' : 'Show'}
+              </button>
             </div>
-
             <Input
-              id="reset-confirm-password"
-              label="Confirm new password"
+              id="reset-new-password"
               type={showNewPassword ? 'text' : 'password'}
               required
               autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter your new password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="At least 8 characters with letters & numbers"
               disabled={submitting}
+              className={inputHeightClass}
             />
+            <PasswordRequirementsChecklist password={newPassword} />
+          </div>
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={submitting}
-              className="bg-[#0D0D0D] hover:bg-[#262626]"
+          <Input
+            id="reset-confirm-password"
+            label="Confirm new password"
+            type={showNewPassword ? 'text' : 'password'}
+            required
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="Re-enter your new password"
+            disabled={submitting}
+            className={inputHeightClass}
+          />
+
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            fullWidth
+            loading={submitting}
+            className={primaryCtaClass}
+          >
+            {submitting ? 'Updating password…' : 'Reset Password & Sign In'}
+          </Button>
+
+          <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-center gap-4 text-xs">
+            <button
+              type="button"
+              onClick={() => void handleSwitchToOtp()}
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
             >
-              {submitting ? 'Updating password…' : 'Reset Password & Sign In'}
-            </Button>
+              Use a 6-digit sign-in code instead
+            </button>
+          </div>
+        </form>
+      ) : null}
 
-            <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-center gap-4 text-xs">
-              <button
-                type="button"
-                onClick={() => void handleSwitchToOtp()}
-                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+      {/* STEP 2D: Google First-Time Link Email Ownership Verification (409) */}
+      {step === 'google_verify' ? (
+        <form onSubmit={handleGoogleVerifySubmit} className="space-y-4">
+          <div
+            data-testid="google-verify-locked-email"
+            className="space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="google-verify-email"
+                className="block text-xs font-medium text-[#111111]"
               >
-                Use a 6-digit sign-in code instead
-              </button>
+                Google account email
+              </label>
+              <span className="text-[11px] font-medium text-[#737373]">
+                Locked to Google sign-in
+              </span>
             </div>
-          </form>
-        ) : null}
-
-        {/* STEP 2D: Google First-Time Link Email Ownership Verification (409) */}
-        {step === 'google_verify' ? (
-          <form onSubmit={handleGoogleVerifySubmit} className="space-y-4">
-            <div
-              data-testid="google-verify-locked-email"
-              className="space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="google-verify-email"
-                  className="block text-xs font-medium text-[#111111]"
-                >
-                  Google account email
-                </label>
-                <span className="text-[11px] font-medium text-[#737373]">
-                  Locked to Google sign-in
-                </span>
-              </div>
-              <Input
-                id="google-verify-email"
-                type="email"
-                readOnly
-                aria-readonly="true"
-                value={googleVerifyEmail}
-                placeholder="Email associated with your Google account"
-                hint="Verification codes can only be sent to the email signed in with Google."
-                className="bg-[#F7F6F3] border-[#E5E2DC] text-[#595959] cursor-default focus:border-[#E5E2DC] focus:ring-0"
-              />
-            </div>
-
-            <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-[#595959]">
-                Send a 6-digit login code to verify this mailbox before linking Google.
-              </p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={resending}
-                disabled={
-                  !googleVerifyEmail ||
-                  googleVerifyCooldownSeconds > 0 ||
-                  submitting
-                }
-                onClick={() =>
-                  void sendOtp('login', {
-                    isResend: true,
-                    targetEmail: googleVerifyEmail,
-                  })
-                }
-                className="shrink-0"
-              >
-                {googleVerifyCooldownSeconds > 0
-                  ? `Resend in ${googleVerifyCooldownSeconds}s`
-                  : 'Send 6-digit code'}
-              </Button>
-            </div>
-
             <Input
-              id="google-verify-otp"
-              label="6-digit verification code"
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-              autoComplete="one-time-code"
-              autoFocus
-              value={otpCode}
-              onPaste={handleOtpPaste}
-              onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
-              placeholder="000000"
-              disabled={submitting}
-              className="text-center font-mono text-xl tracking-[0.38em] py-3"
+              id="google-verify-email"
+              type="email"
+              readOnly
+              aria-readonly="true"
+              value={googleVerifyEmail}
+              placeholder="Email associated with your Google account"
+              hint="Verification codes can only be sent to the email signed in with Google."
+              className="bg-[#F7F6F3] border-[#E5E2DC] text-[#595959] cursor-default focus:border-[#E5E2DC] focus:ring-0"
             />
+          </div>
 
+          <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-[#595959]">
+              Send a 6-digit login code to verify this mailbox before linking Google.
+            </p>
             <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={submitting}
-              disabled={otpCode.length !== 6 || !pendingGoogleIdToken}
-              className="bg-[#0D0D0D] hover:bg-[#262626]"
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={resending}
+              disabled={
+                !googleVerifyEmail ||
+                googleVerifyCooldownSeconds > 0 ||
+                submitting
+              }
+              onClick={() =>
+                void sendOtp('login', {
+                  isResend: true,
+                  targetEmail: googleVerifyEmail,
+                })
+              }
+              className="shrink-0"
             >
-              {submitting ? 'Linking Google…' : 'Verify & Link Google Account'}
+              {googleVerifyCooldownSeconds > 0
+                ? `Resend in ${googleVerifyCooldownSeconds}s`
+                : 'Send 6-digit code'}
             </Button>
+          </div>
 
-            <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-center text-xs">
-              <button
-                type="button"
-                data-testid="google-verify-cancel"
-                onClick={handleChangeEmail}
-                className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
-              >
-                Use a different sign-in method
-              </button>
-            </div>
-          </form>
-        ) : null}
+          <Input
+            id="google-verify-otp"
+            label="6-digit verification code"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            required
+            autoComplete="one-time-code"
+            autoFocus
+            value={otpCode}
+            onPaste={handleOtpPaste}
+            onChange={(e) => setOtpCode(normalizeOtpCode(e.target.value))}
+            placeholder="000000"
+            disabled={submitting}
+            className="text-center font-mono text-xl tracking-[0.38em] py-3"
+          />
 
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            fullWidth
+            loading={submitting}
+            disabled={otpCode.length !== 6 || !pendingGoogleIdToken}
+            className={primaryCtaClass}
+          >
+            {submitting ? 'Linking Google…' : 'Verify & Link Google Account'}
+          </Button>
+
+          <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-center text-xs">
+            <button
+              type="button"
+              data-testid="google-verify-cancel"
+              onClick={handleChangeEmail}
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+            >
+              Use a different sign-in method
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {isFrameless ? (
+        <div
+          data-testid="login-trust-strip"
+          className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-3 text-center text-[11.5px] sm:text-[12px] text-[#555555] leading-snug"
+        >
+          <p className="m-0">
+            <Lock
+              className="inline-block align-[-2px] mr-1.5 h-3.5 w-3.5 text-[#555555]"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            Encrypted HttpOnly session · Need help?{' '}
+            <a
+              href="mailto:support@custom365d.com"
+              className="font-medium text-[#0D0D0D] hover:underline underline-offset-2 whitespace-nowrap"
+            >
+              support@custom365d.com
+            </a>
+          </p>
+        </div>
+      ) : (
         <p className="text-center text-[11px] text-[#737373] leading-relaxed">
           Protected by encrypted HttpOnly session cookies. Need help? Contact{' '}
           <a
@@ -1305,6 +1377,35 @@ export function EmailFirstAuthCard({
           </a>
           .
         </p>
+      )}
+    </>
+  )
+
+  if (isFrameless) {
+    return (
+      <div
+        ref={formColumnRef}
+        data-auth-variant="frameless"
+        className="mx-auto w-full max-w-[400px] space-y-6"
+      >
+        {authContent}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      ref={formColumnRef}
+      data-auth-variant="card"
+      className={
+        compact ? 'w-full space-y-4' : 'mx-auto w-full max-w-[440px] space-y-5'
+      }
+    >
+      <Card
+        padding={compact ? 'md' : 'lg'}
+        className="space-y-6 border-[#E5E5E5] shadow-[0_1px_2px_rgba(13,13,13,0.03)]"
+      >
+        {authContent}
       </Card>
     </div>
   )

@@ -7,17 +7,17 @@ import {
   sanitizeAccountNextPath,
   type AccountCustomerProfile,
 } from '@/lib/account-api'
-import { PageContainer } from '@/components/layout/PageContainer'
-import { Card } from '@/components/ui/Card'
-import { ComplianceAssurance } from '@/components/ComplianceAssurance'
 import { EmailFirstAuthCard } from './EmailFirstAuthCard'
+import { LoginAtelierShell } from './LoginAtelierShell'
 
 export interface AccountLoginClientProps {
   googleClientId?: string | null
+  showcaseImageUrl?: string | null
 }
 
 export function AccountLoginClient({
   googleClientId,
+  showcaseImageUrl,
 }: AccountLoginClientProps = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -51,7 +51,7 @@ export function AccountLoginClient({
           return
         }
       } catch {
-        // Proceed to sign-in card if session probe fails.
+        // Proceed to sign-in workspace if session probe fails.
       } finally {
         if (active && !redirectedRef.current) {
           setCheckingSession(false)
@@ -71,26 +71,24 @@ export function AccountLoginClient({
   }
 
   return (
-    <PageContainer width="narrow" className="space-y-8">
+    <LoginAtelierShell showcaseImageUrl={showcaseImageUrl}>
       {checkingSession ? (
-        <div className="mx-auto w-full max-w-[440px]">
-          <Card padding="lg" className="text-center space-y-3">
-            <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
-            <p className="text-xs text-[#595959]">Checking your session…</p>
-          </Card>
+        <div
+          role="status"
+          className="py-12 text-center space-y-3"
+        >
+          <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0D0D0D] animate-spin" />
+          <p className="text-xs text-[#595959]">Checking your session…</p>
         </div>
       ) : (
-        <>
-          <EmailFirstAuthCard
-            onAuthenticated={handleAuthenticated}
-            notice={notice}
-            googleClientId={googleClientId}
-          />
-          <div className="mx-auto w-full max-w-[440px]">
-            <ComplianceAssurance compact />
-          </div>
-        </>
+        <EmailFirstAuthCard
+          variant="frameless"
+          subtitle="Access custom order milestones, saved pieces, and insured checkout."
+          onAuthenticated={handleAuthenticated}
+          notice={notice}
+          googleClientId={googleClientId}
+        />
       )}
-    </PageContainer>
+    </LoginAtelierShell>
   )
 }

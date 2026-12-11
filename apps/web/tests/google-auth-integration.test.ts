@@ -14,6 +14,10 @@ import {
   resolveRuntimeGoogleClientId,
   sanitizeGoogleClientId,
 } from '../src/lib/google-auth-config.ts'
+import {
+  LOGIN_SHOWCASE_FALLBACK_IMAGE,
+  selectLoginShowcaseImage,
+} from '../src/lib/login-showcase.ts'
 
 const WEB_ROOT = path.resolve(import.meta.dirname, '..')
 
@@ -323,5 +327,89 @@ describe('Item 146: Dedicated 15s Google BFF timeout & forced English GIS locale
       cardSrc,
       /gsi\.renderButton\(container,\s*\{[\s\S]*?locale:\s*['"]en['"][\s\S]*?\}\)/
     )
+  })
+})
+
+describe('Item 148: Login Page Proposal A ("Atelier Split Showcase")', () => {
+  it('selects allowlisted dark-studio R2 showcase photography with guaranteed safe fallback', () => {
+    assert.equal(
+      selectLoginShowcaseImage([
+        'https://img.3654u.top/c365/2026/03/CD26JAN1013%E5%9B%BE%E7%89%87-1.jpg',
+        'https://img.3654u.top/c365/2026/03/CD26JAN1013%E5%9B%BE%E7%89%87-6.jpg',
+      ]),
+      'https://img.3654u.top/c365/2026/03/CD26JAN1013%E5%9B%BE%E7%89%87-6.jpg'
+    )
+
+    assert.equal(
+      selectLoginShowcaseImage([
+        'https://evil.example.com/phishing.jpg',
+        'javascript:alert(1)',
+        'https://img.3654u.top/c365/2026/03/video.mp4',
+        null,
+        undefined,
+      ]),
+      LOGIN_SHOWCASE_FALLBACK_IMAGE
+    )
+
+    assert.equal(selectLoginShowcaseImage([]), LOGIN_SHOWCASE_FALLBACK_IMAGE)
+    assert.match(LOGIN_SHOWCASE_FALLBACK_IMAGE, /^https:\/\/img\.3654u\.top\//)
+  })
+
+  it('implements the 52/48 Atelier split showcase, frameless 400px GIS alignment, and strictly zero backdrop-blur', () => {
+    const pageSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/account/login/page.tsx'),
+      'utf8'
+    )
+    const clientSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/AccountLoginClient.tsx'),
+      'utf8'
+    )
+    const shellSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/LoginAtelierShell.tsx'),
+      'utf8'
+    )
+    const cardSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/EmailFirstAuthCard.tsx'),
+      'utf8'
+    )
+
+    // Server page resolves showcase image and forwards to client + fallback shell
+    assert.match(pageSrc, /resolveLoginShowcaseImage\(\)/)
+    assert.match(pageSrc, /showcaseImageUrl=\{showcaseImageUrl\}/)
+
+    // Edge-to-edge 52/48 Atelier split showcase shell
+    assert.match(shellSrc, /data-login-split="true"/)
+    assert.match(shellSrc, /data-login-showcase="true"/)
+    assert.match(shellSrc, /data-login-auth-panel="true"/)
+    assert.match(shellSrc, /lg:grid-cols-\[52fr_48fr\]/)
+    assert.match(shellSrc, /bg-\[#0B0B0D\]/)
+    assert.match(shellSrc, /365D4U · PRIVATE CLIENT ATELIER/)
+    assert.match(shellSrc, /Your Custom Jewelry Vault/)
+    assert.match(shellSrc, /Live 4-Stage Custom Order Tracking/)
+    assert.match(shellSrc, /Curated Wishlist & Saved Sizing/)
+    assert.match(shellSrc, /Express Insured Checkout/)
+
+    // Frameless variant on /account/login with 400px GIS width alignment
+    assert.match(clientSrc, /variant="frameless"/)
+    assert.match(cardSrc, /variant\?:\s*['"]card['"]\s*\|\s*['"]frameless['"]/)
+    assert.match(cardSrc, /variant\s*=\s*['"]card['"]/)
+    assert.match(cardSrc, /max-w-\[400px\]/)
+    assert.match(cardSrc, /isFrameless\s*\?\s*400\s*:\s*376/)
+    assert.match(cardSrc, /data-testid="login-trust-strip"/)
+    assert.match(cardSrc, /Encrypted HttpOnly session · Need help\?/)
+
+    // Style redline: strictly ZERO backdrop-blur across all login page files
+    for (const [name, src] of [
+      ['page.tsx', pageSrc],
+      ['AccountLoginClient.tsx', clientSrc],
+      ['LoginAtelierShell.tsx', shellSrc],
+      ['EmailFirstAuthCard.tsx', cardSrc],
+    ] as const) {
+      assert.equal(
+        src.includes('backdrop-blur'),
+        false,
+        `${name} must not use backdrop-blur / glassmorphism`
+      )
+    }
   })
 })
