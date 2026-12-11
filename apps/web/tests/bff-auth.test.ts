@@ -11,8 +11,10 @@ import {
   DEVICE_ID_COOKIE_NAME,
   generateDeviceId,
   getBffRefreshInFlightCountForTests,
+  GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS,
   handleAccountLogout,
   handleAccountSession,
+  handleBffGoogleLogin,
   handleOrderPaymentIntentCapture,
   handlePasswordUpdate,
   handlePublicAuthIssue,
@@ -708,6 +710,7 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
   it('validates real Gregorian calendar dates in parseAuthoritativeRefreshExpiresAt and fails closed (502, 0 cookies) on invalid/missing timestamps', async () => {
     assert.equal(UPSTREAM_FETCH_TIMEOUT_MS, 8_000)
     assert.equal(SYNC_OTP_UPSTREAM_TIMEOUT_MS, 12_000)
+    assert.equal(GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS, 15_000)
     assert.equal(MAX_UPSTREAM_AUTH_RESPONSE_BYTES, 256 * 1024)
 
     // Reject missing, non-ISO, impossible Gregorian calendar dates, and out-of-range times/offsets
@@ -1335,6 +1338,123 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
     assert.equal(parsedCookies.accessToken, 'a+b')
     assert.equal(parsedCookies.refreshToken, 'rt_xyz')
     assert.equal(parsedCookies.deviceId, existingDid)
+  })
+
+  it('handleBffGoogleLogin uses dedicated 15s timeout budget while keeping default public auth at 8s and returning 504 on timeout', async () => {
+    assert.equal(GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS, 15_000)
+    assert.equal(UPSTREAM_FETCH_TIMEOUT_MS, 8_000)
+
+    const scheduledDelays: number[] = []
+    const originalSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === 'number') {
+        scheduledDelays.push(delay)
+      }
+      return originalSetTimeout(handler, delay, ...args)
+    }) as typeof setTimeout
+
+    try {
+      let googleUpstreamUrl = ''
+      const okAuthFetch: typeof fetch = async (input) => {
+        googleUpstreamUrl = String(input)
+        return new Response(
+          JSON.stringify({
+            access_token: 'at_google_15s',
+            refresh_token: 'rt_google_15s',
+            expires_in: 900,
+            refresh_expires_at: '2027-01-15T12:00:00.000Z',
+            customer: { id: 'cus_google_1', email: 'buyer@gmail.com' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const googleReq = new Request('https://www.365d4u.com/account/api/auth/google', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id_token: 'google_id_tok_cold_start' }),
+      })
+
+      const googleRes = await handleBffGoogleLogin(googleReq, {
+        fetchImpl: okAuthFetch,
+        env: TEST_ENV,
+      })
+
+      assert.equal(googleRes.status, 200)
+      assert.equal(googleUpstreamUrl, 'http://medusa.internal:9000/store/account/auth/google')
+      assert.deepEqual(scheduledDelays, [15_000])
+      const googleCookies = googleRes.headers.getSetCookie()
+      assert.equal(googleCookies.length, 3)
+      for (const c of googleCookies) {
+        assert.match(c, /Path=\/account(?:;|$)/)
+        assert.match(c, /HttpOnly/)
+      }
+      const googleBody = (await googleRes.json()) as Record<string, unknown>
+      assert.equal(googleBody.authenticated, true)
+      assert.equal('access_token' in googleBody, false)
+      assert.equal('refresh_token' in googleBody, false)
+
+      // Other public auth routes remain on the crisp 8s default timeout.
+      scheduledDelays.length = 0
+      const pwReq = new Request('https://www.365d4u.com/account/api/auth/password/login', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: 'buyer@gmail.com', password: 'Password123' }),
+      })
+      const pwRes = await handlePublicAuthIssue(
+        pwReq,
+        '/store/account/auth/password/login',
+        ['email', 'password', 'device_label'],
+        { fetchImpl: okAuthFetch, env: TEST_ENV }
+      )
+      assert.equal(pwRes.status, 200)
+      assert.deepEqual(scheduledDelays, [8_000])
+    } finally {
+      globalThis.setTimeout = originalSetTimeout
+    }
+
+    // Exceeding the Google auth timeout budget cleanly returns 504 UPSTREAM_TIMEOUT with 0 cookies.
+    const slowFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal
+        if (signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'))
+          return
+        }
+        signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
+      })
+
+    const timeoutReq = new Request('https://www.365d4u.com/account/api/auth/google', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://www.365d4u.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ id_token: 'google_id_tok_slow' }),
+    })
+
+    const timeoutRes = await handleBffGoogleLogin(timeoutReq, {
+      fetchImpl: slowFetch,
+      env: TEST_ENV,
+      timeoutMs: 25,
+    })
+
+    assert.equal(timeoutRes.status, 504)
+    assert.equal(timeoutRes.headers.getSetCookie().length, 0)
+    const timeoutBody = (await timeoutRes.json()) as Record<string, unknown>
+    assert.equal(timeoutBody.code, 'UPSTREAM_TIMEOUT')
   })
 })
 

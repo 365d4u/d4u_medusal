@@ -44,6 +44,17 @@ interface GoogleCredentialResponse {
   credential?: string
 }
 
+interface GsiButtonConfiguration {
+  type?: 'standard' | 'icon'
+  theme?: 'outline' | 'filled_blue' | 'filled_black'
+  size?: 'large' | 'medium' | 'small'
+  text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin'
+  shape?: 'rectangular' | 'pill' | 'circle' | 'square'
+  logo_alignment?: 'left' | 'center'
+  width?: number | string
+  locale?: string
+}
+
 interface GoogleAccountsId {
   initialize: (config: {
     client_id: string
@@ -53,7 +64,7 @@ interface GoogleAccountsId {
   }) => void
   renderButton: (
     parent: HTMLElement,
-    options: Record<string, unknown>
+    options: GsiButtonConfiguration
   ) => void
 }
 
@@ -83,7 +94,7 @@ export interface EmailFirstAuthCardProps {
 const BUILD_TIME_GOOGLE_CLIENT_ID =
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || ''
 
-const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client'
+const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client?hl=en'
 const GIS_LOAD_TIMEOUT_MS = 8000
 let gisLoadPromise: Promise<GoogleAccountsId> | null = null
 
@@ -410,6 +421,7 @@ export function EmailFirstAuthCard({
             size: 'large',
             shape: 'pill',
             text: 'continue_with',
+            locale: 'en',
             width: Math.min(376, container.clientWidth || 360),
           })
           setGoogleState('ready')

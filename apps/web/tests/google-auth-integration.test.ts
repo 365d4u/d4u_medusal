@@ -5,6 +5,12 @@ import { describe, it } from 'node:test'
 import nextConfig from '../next.config.ts'
 import { sanitizeAccountNextPath } from '../src/lib/account-api.ts'
 import {
+  GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS,
+  handleBffGoogleLogin,
+  SYNC_OTP_UPSTREAM_TIMEOUT_MS,
+  UPSTREAM_FETCH_TIMEOUT_MS,
+} from '../src/lib/bff-auth.ts'
+import {
   resolveRuntimeGoogleClientId,
   sanitizeGoogleClientId,
 } from '../src/lib/google-auth-config.ts'
@@ -236,6 +242,86 @@ describe('Item 145: Structural hardening on login page, EmailFirstAuthCard, and 
     assert.ok(
       resumeMatches && resumeMatches.length >= 3,
       'Expected guest and expired-session checkout links to target /account/checkout-resume'
+    )
+  })
+})
+
+describe('Item 146: Dedicated 15s Google BFF timeout & forced English GIS locale', () => {
+  it('configures GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS = 15_000 and wires /account/api/auth/google to handleBffGoogleLogin', async () => {
+    assert.equal(GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS, 15_000)
+    assert.equal(UPSTREAM_FETCH_TIMEOUT_MS, 8_000)
+    assert.equal(SYNC_OTP_UPSTREAM_TIMEOUT_MS, 12_000)
+
+    const routeSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/account/api/auth/google/route.ts'),
+      'utf8'
+    )
+    assert.match(routeSrc, /export const dynamic\s*=\s*['"]force-dynamic['"]/)
+    assert.match(routeSrc, /handleBffGoogleLogin\(request\)/)
+
+    const scheduledDelays: number[] = []
+    const originalSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === 'number') {
+        scheduledDelays.push(delay)
+      }
+      return originalSetTimeout(handler, delay, ...args)
+    }) as typeof setTimeout
+
+    try {
+      const req = new Request('https://www.365d4u.com/account/api/auth/google', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id_token: 'google_id_tok_item146' }),
+      })
+
+      const res = await handleBffGoogleLogin(req, {
+        env: {
+          MEDUSA_BACKEND_URL: 'http://medusa.internal:9000',
+          MEDUSA_PUBLISHABLE_KEY: 'pk_test_146',
+          APP_ORIGIN: 'https://www.365d4u.com',
+          NODE_ENV: 'production',
+        },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              access_token: 'at_146',
+              refresh_token: 'rt_146',
+              expires_in: 900,
+              refresh_expires_at: '2027-02-01T00:00:00.000Z',
+              customer: { id: 'cus_146', email: 'client@365d4u.com' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          ),
+      })
+
+      assert.equal(res.status, 200)
+      assert.deepEqual(scheduledDelays, [15_000])
+    } finally {
+      globalThis.setTimeout = originalSetTimeout
+    }
+  })
+
+  it('forces English locale on Google GIS script (?hl=en) and renderButton configuration (locale: en)', () => {
+    const cardSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/EmailFirstAuthCard.tsx'),
+      'utf8'
+    )
+    assert.match(
+      cardSrc,
+      /GIS_SCRIPT_SRC\s*=\s*['"]https:\/\/accounts\.google\.com\/gsi\/client\?hl=en['"]/
+    )
+    assert.match(cardSrc, /interface GsiButtonConfiguration[\s\S]*locale\?:\s*string/)
+    assert.match(
+      cardSrc,
+      /gsi\.renderButton\(container,\s*\{[\s\S]*?locale:\s*['"]en['"][\s\S]*?\}\)/
     )
   })
 })

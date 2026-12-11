@@ -30,6 +30,7 @@ export const MAX_IN_FLIGHT_REFRESHES = 1_024
 export const MAX_BFF_JSON_BODY_BYTES = 32 * 1024
 export const UPSTREAM_FETCH_TIMEOUT_MS = 8_000
 export const SYNC_OTP_UPSTREAM_TIMEOUT_MS = 12_000
+export const GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS = 15_000
 export const MAX_UPSTREAM_AUTH_RESPONSE_BYTES = 256 * 1024
 export const MAX_UPSTREAM_PROXY_RESPONSE_BYTES = 1024 * 1024
 
@@ -1649,6 +1650,33 @@ export async function handlePublicAuthIssue(
       { status: 503 }
     )
   }
+}
+
+export const GOOGLE_AUTH_ALLOWED_FIELDS = [
+  'id_token',
+  'code',
+  'device_label',
+] as const
+
+/**
+ * Shared handler for POST /account/api/auth/google.
+ * Uses a dedicated 15s upstream timeout budget (`GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS`)
+ * to accommodate cold-start Google JWKS fetches and customer/identity DB writes,
+ * while preserving all token stripping, 3-cookie `Path=/account` issuance, and 504 timeout handling.
+ */
+export async function handleBffGoogleLogin(
+  request: Request,
+  runtime: BffRuntimeOptions = {}
+): Promise<Response> {
+  return handlePublicAuthIssue(
+    request,
+    '/store/account/auth/google',
+    GOOGLE_AUTH_ALLOWED_FIELDS,
+    {
+      ...runtime,
+      timeoutMs: runtime.timeoutMs ?? GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS,
+    }
+  )
 }
 
 /**
