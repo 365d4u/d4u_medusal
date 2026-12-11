@@ -4,6 +4,7 @@ import type { Pool } from 'pg'
 import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
 import { managementDb } from './store-management'
+import { catalogCardVideo } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
 import { catalogOffer, priceAmount, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
@@ -104,6 +105,7 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
   return {
     id:entry.id,sales_channel_id:channel,region_id:p.region_id,handle:p.handle, title:p.title, subtitle:p.subtitle ?? null, thumbnail,
     hover_image:p.images?.find(img=>img.url && img.url !== thumbnail)?.url ?? null,
+    ...catalogCardVideo(p.metadata),
     currency_code:currency, from_price:first ? majorPrice.format(first.price) : null,
     compare_at_price:first?.original != null && first.original > first.price ? majorPrice.format(first.original) : null,
     has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:entry.ready,

@@ -82,7 +82,7 @@ async function catalogFixture(t, size: number, real = false) {
   process.env.DATABASE_URL=url
   t.after(()=>{if (previous === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL=previous})
   const reads = {variants:[] as string[],stock:[] as string[],images:[] as string[],prices:[] as string[],reviews:[] as string[],holds:[] as string[]}
-  t.mock.method(database(url),'query',(sql,args)=>{
+  const query = t.mock.method(database(url),'query',(sql,args)=>{
     if (sql.includes('FROM product_variant v LEFT JOIN product_variant_price_set')) reads.variants.push(...args[0])
     if (sql.includes('WITH per_item')) reads.stock.push(...args[0])
     if (sql.includes('FROM image i')) reads.images.push(...args[0])
@@ -144,7 +144,7 @@ async function catalogFixture(t, size: number, real = false) {
     for (const ids of Object.values(reads)) ids.length=0
     return (await storefrontCatalog(scope,channels,parseCatalogProductsQuery(input)))!
   }
-  return {pg,reads,scope,get,amounts}
+  return {pg,reads,scope,get,amounts,queries:query.mock}
 }
 
 test('published PK channel union, visible subtree and collection scope over 2,000 products',async t=>{
@@ -194,6 +194,54 @@ test('listing and detail keep a legacy high-custom Default SKU quote-only until 
       assert.equal(p.from_price,ready ? price.toFixed(2) : null)
     }
     assert.deepEqual(detail.variants.map(v=>v.id),ready ? [variantId] : [])
+  }
+})
+
+test('list and detail return the same trusted video and its complete dimensions',async t=>{
+  const primary = 'https://img.3654u.top/ring.mp4'
+  const gallery = 'https://img.365d4u.com/turntable.WEBM'
+  const size = {video_width:'1080',video_height:1920}
+  const cases = [
+    {metadata:{legacy:{video:primary,...size},video:gallery,video_width:4,video_height:3}, expected:[primary,1080,1920]},
+    {metadata:{video:primary,video_width:8192,video_height:'1'}, expected:[primary,8192,1]},
+    {metadata:{legacy:{...size,gallery_images:[{type:'image',url:primary},{type:'video',url:'http://img.365d4u.com/bad.mp4'},
+      {type:'video',url:gallery+'#preview'}]}}, expected:[gallery,1080,1920]},
+    {metadata:{legacy:{video:'http://img.3654u.top/bad.mp4',...size,gallery_images:[{type:'video',url:gallery}]}},
+      expected:[gallery,null,null]},
+    {metadata:{legacy:{gallery_images:[{type:'video',url:gallery,width:720,height:'1280'}]}}, expected:[gallery,720,1280]},
+    {metadata:{legacy:{video:primary,video_width:1080}}, expected:[primary,null,null]},
+    {metadata:{legacy:{video:primary,video_height:1920},video_width:1080}, expected:[primary,null,null]},
+    {metadata:{video:primary}, expected:[primary,null,null]},
+    {metadata:{video:primary,video_width:0,video_height:1920}, expected:[primary,null,null]},
+    {metadata:{video:primary,video_width:'1080.5',video_height:1920}, expected:[primary,null,null]},
+    {metadata:{video:primary,video_width:1080,video_height:8193}, expected:[primary,null,null]},
+    {metadata:{legacy:{...size,gallery_images:{type:'video',url:gallery}}}, expected:[null,null,null]},
+    {metadata:{legacy:{...size,gallery_images:[{type:'image',url:primary},gallery]}}, expected:[null,null,null]},
+    ...['http://img.3654u.top/ring.mp4','https://elsewhere.test/ring.mp4','https://img.3654u.top:8443/ring.mp4',
+      'https://u:p@img.365d4u.com/ring.mp4',primary+'?key=value','https://img.3654u.top/ring.jpg','malformed']
+      .map(video=>({metadata:{legacy:{video,...size}},expected:[null,null,null]})),
+  ]
+  const {pg,scope,queries} = await catalogFixture(t,cases.length)
+  for (const [index,{metadata}] of cases.entries()) {
+    await pg.query('UPDATE product SET metadata=$1 WHERE id=$2',[metadata,'p'+(index+1)])
+  }
+  const req:any = {scope,publishable_key_context:{sales_channel_ids:['A']},query:{}}
+  const res:any = {json(body){this.body=body}}
+  await GET(req,res)
+  // Region, product headers, hover images, reviews, variants and stock.
+  assert.ok(queries.callCount() <= 6,'listing media must fit in the existing catalog reads')
+  const cards = res.body.products
+  assert.equal(cards.length,cases.length)
+  for (const [index,{expected}] of cases.entries()) {
+    const handle = 'p'+(index+1)
+    const before = queries.callCount()
+    await detailRoute({...req,params:{handle}},res)
+    assert.ok(queries.callCount()-before <= 8,'detail media must fit in the existing catalog reads')
+    const detail = res.body.product
+    for (const item of [cards.find(card=>card.handle===handle),detail]) {
+      assert.deepEqual([item.video_url,item.video_width,item.video_height],expected,handle)
+    }
+    if (detail.video_url) assert.ok(detail.media.some(m=>m.type==='video' && m.url===detail.video_url),handle)
   }
 })
 

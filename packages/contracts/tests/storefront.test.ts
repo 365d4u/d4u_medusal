@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
+import { parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
 
 test('catalog query is bounded, strict and preserves the six sorts and three feeds',()=>{
   assert.deepEqual(parseCatalogProductsQuery({}),{limit:24,offset:0})
@@ -46,10 +46,27 @@ test('batch product IDs strictly validate, bound raw cardinality and return up t
   assert.throws(()=>parseCatalogProductsQuery({ids:'prod_x',region_id:'r'}))
 })
 
+const legacyCard={id:'p',sales_channel_id:'sc_a',region_id:'reg_a',handle:'h',title:'Title',subtitle:null,thumbnail:null,hover_image:null,currency_code:'usd',
+  from_price:'10.00',compare_at_price:null,has_price_range:false,is_ready_to_ship:true,requires_quote:false,
+  in_stock:true,sale:null,rating_avg:null,review_count:0,category_handles:[],created_at:'2026-01-01T00:00:00Z'}
+const card={...legacyCard,video_url:null,video_width:null,video_height:null}
+
+test('catalog cards accept legacy responses and expose only complete video dimensions',()=>{
+  assert.deepEqual(parseCatalogProductCard(legacyCard),card)
+  assert.deepEqual(parseCatalogProductCard({...card,video_width:1080,video_height:1920}),card)
+  const withVideo={...card,video_url:'https://img.3654u.top/clip.mp4'}
+  assert.deepEqual(parseCatalogProductCard({...withVideo,video_width:'1',video_height:8192}),
+    {...withVideo,video_width:1,video_height:8192})
+  for (const invalid of [undefined,null,0,-1,'0',8193,1.1,'12px','1e3',true]) {
+    assert.deepEqual(parseCatalogProductCard({...withVideo,video_width:invalid,video_height:1920}),withVideo)
+    assert.deepEqual(parseCatalogProductCard({...withVideo,video_width:1080,video_height:invalid}),withVideo)
+  }
+  for (const url of ['http://img.3654u.top/v.mp4','https://u:p@img.3654u.top/v.mp4','//img.3654u.top/v.mp4',
+    'https:img.3654u.top/v.mp4','https:///v.mp4','https://[bad','https://img.3654u.top/bad path','broken',42])
+    assert.throws(()=>parseCatalogProductCard({...card,video_url:url}),/video_url/)
+})
+
 test('BFF response decoders enforce public cards, private checkout state and safe provider actions',()=>{
-  const card={id:'p',sales_channel_id:'sc_a',region_id:'reg_a',handle:'h',title:'Title',subtitle:null,thumbnail:null,hover_image:null,currency_code:'usd',
-    from_price:'10.00',compare_at_price:null,has_price_range:false,is_ready_to_ship:true,requires_quote:false,
-    in_stock:true,sale:null,rating_avg:null,review_count:0,category_handles:[],created_at:'2026-01-01T00:00:00Z'}
   const page={products:[card],count:1,offset:0,limit:24}
   assert.deepEqual(parseCatalogProductsResponse(page),page)
   assert.throws(()=>parseCatalogProductsResponse({...page,products:[{...card,metadata:{}}]}))

@@ -1,0 +1,46 @@
+import { catalogVideoDimensions, storefrontHttpsUrl } from '../shared/contracts'
+import type { CatalogProductDetail } from '../shared/contracts'
+
+type Media = CatalogProductDetail['media'][number]
+const publicOrigins = new Set(['https://img.365d4u.com','https://img.3654u.top'])
+
+function publicMedia(raw: unknown): Media | null {
+  const url = storefrontHttpsUrl(raw)
+  if (!url || !publicOrigins.has(url.origin) || url.search || url.pathname === '/') return null
+  url.hash = ''
+  return {url:url.href, type:/\.(?:mp4|webm|mov|m4v)$/i.test(url.href) ? 'video' : 'image'}
+}
+
+export function mediaGallery(values: unknown[]): Media[] {
+  const gallery = new Map<string,Media>()
+  for (const value of values) {
+    const media = publicMedia(typeof value === 'object' && value ? (value as {url?:unknown}).url : value)
+    if (media) gallery.set(media.url,media)
+  }
+  return [...gallery.values()]
+}
+
+type VideoMetadata = {video?:unknown; video_width?:unknown; video_height?:unknown}
+
+export function catalogCardVideo(metadata?: VideoMetadata & {legacy?:VideoMetadata & {gallery_images?:unknown}}) {
+  const legacy = metadata?.legacy
+  for (const source of [legacy,metadata]) {
+    const media = publicMedia(source?.video)
+    if (media?.type === 'video') {
+      return {video_url:media.url,...catalogVideoDimensions(source?.video_width,source?.video_height)}
+    }
+  }
+  if (Array.isArray(legacy?.gallery_images)) {
+    for (const item of legacy.gallery_images) {
+      if (item?.type !== 'video') continue
+      const media = publicMedia(item.url)
+      if (media?.type !== 'video') continue
+      // A rejected primary URL may describe a different clip than this gallery entry.
+      const useLegacySize = item.width == null && item.height == null && !legacy.video
+      const dimensions = useLegacySize ? catalogVideoDimensions(legacy.video_width,legacy.video_height)
+        : catalogVideoDimensions(item.width,item.height)
+      return {video_url:media.url,...dimensions}
+    }
+  }
+  return {video_url:null,video_width:null,video_height:null}
+}

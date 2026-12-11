@@ -27,16 +27,19 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     CASE WHEN $9=ANY(visible.channel_ids) THEN $9 END AS preferred_channel_id,
     CASE WHEN $9=ANY(visible.channel_ids) THEN $9 ELSE visible.channel_ids[1] END AS sales_channel_id,
     jsonb_build_object('is_ready_to_ship',m.is_ready_to_ship,'requires_quote',m.requires_quote,
-      'menu_order',m.menu_order,'total_sales',m.total_sales,'legacy',to_jsonb(l)) AS metadata,
+      'menu_order',m.menu_order,'total_sales',m.total_sales,
+      'video',m.video,'video_width',m.video_width,'video_height',m.video_height,
+      'legacy',to_jsonb(l) || jsonb_build_object('gallery_images',CASE WHEN jsonb_typeof(m.legacy->'gallery_images')='array'
+        THEN jsonb_path_query_array(m.legacy->'gallery_images','$[*] ? (@.type == "video")') END)) AS metadata,
     coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
       bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
       JOIN product_category c ON c.id=pc.product_category_id WHERE pc.product_id=p.id AND c.deleted_at IS NULL) categories ON true
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,
-      requires_quote jsonb,menu_order jsonb,total_sales jsonb) ON true
+      requires_quote jsonb,menu_order jsonb,total_sales jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,total_sales jsonb,favorites_count jsonb,
-      is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb) ON true
+      is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
   WHERE p.deleted_at IS NULL AND p.status='published'
     AND ($7::text[] IS NULL OR p.id=ANY($7::text[])) AND ($8::text IS NULL OR p.handle=$8)
     AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM product_category_product pc JOIN subtree s

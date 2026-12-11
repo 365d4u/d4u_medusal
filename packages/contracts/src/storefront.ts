@@ -21,6 +21,9 @@ export interface CatalogProductCard {
   subtitle: string | null
   thumbnail: string | null
   hover_image: string | null
+  video_url: string | null
+  video_width: number | null
+  video_height: number | null
   currency_code: string
   from_price: string | null
   compare_at_price: string | null
@@ -214,9 +217,28 @@ function major(value: unknown, field: string) {
   if (!/^\d+(?:\.\d+)?$/.test(text)) invalid(field)
   return text
 }
+export function storefrontHttpsUrl(value: unknown): URL | null {
+  if (typeof value !== 'string' || !/^https:\/\/[^/@?#]+(?:[/?#]|$)/i.test(value) ||
+      /[\\\s\x00-\x1f\x7f]|%(?![\da-f]{2})/i.test(value)) return null
+  try { return new URL(value) } catch { return null }
+}
+
+function videoDimension(value: unknown) {
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 8192 ? n : null
+}
+
+export function catalogVideoDimensions(width: unknown, height: unknown) {
+  const video_width = videoDimension(width)
+  const video_height = videoDimension(height)
+  return video_width !== null && video_height !== null
+    ? {video_width, video_height} : {video_width:null, video_height:null}
+}
+
 export function parseCatalogProductCard(value: unknown): CatalogProductCard {
   const r = record(value,['id','sales_channel_id','region_id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
-    'has_price_range','is_ready_to_ship','requires_quote','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
+    'video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
+  const video_url = r.video_url == null ? null : storefrontHttpsUrl(r.video_url)?.href ?? invalid('video_url')
   let sale: CatalogProductCard['sale'] = null
   if (r.sale !== null) {
     const s = record(r.sale,['active','label','ends_at','remaining','is_live'])
@@ -234,6 +256,7 @@ export function parseCatalogProductCard(value: unknown): CatalogProductCard {
     handle:responseText(r.handle,'handle'),title:responseText(r.title,'title'),
     subtitle:r.subtitle===null?null:responseText(r.subtitle,'subtitle'),thumbnail:r.thumbnail===null?null:responseText(r.thumbnail,'thumbnail'),
     hover_image:r.hover_image===null?null:responseText(r.hover_image,'hover_image'),currency_code:string(r.currency_code,'currency_code',3),
+    video_url,...catalogVideoDimensions(video_url && r.video_width,video_url && r.video_height),
     from_price:r.from_price===null?null:major(r.from_price,'from_price'),compare_at_price:r.compare_at_price===null?null:major(r.compare_at_price,'compare_at_price'),
     has_price_range:bool(r.has_price_range,'has_price_range'),is_ready_to_ship:bool(r.is_ready_to_ship,'is_ready_to_ship'),
     requires_quote:bool(r.requires_quote,'requires_quote'),in_stock:bool(r.in_stock,'in_stock'),sale,rating_avg:rating,

@@ -1,8 +1,9 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
-import type { CatalogContextResponse, CatalogProductDetail, CatalogProductDetailResponse } from '../shared/contracts'
+import type { CatalogContextResponse, CatalogProductDetailResponse } from '../shared/contracts'
 import { managementDb } from './store-management'
 import { catalogRegion, productHeaders } from './storefront-catalog-reads'
 import { detailCard } from './storefront-catalog'
+import { mediaGallery } from './storefront-catalog-media'
 
 export async function catalogContext(channels: string[]): Promise<CatalogContextResponse | null> {
   const db = managementDb()
@@ -21,21 +22,6 @@ function plainText(value: unknown) {
   return value.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ')
     .replace(/<[^>]*>/g,' ').replace(/[<>\x00-\x1f\x7f]/g,' ').replace(/&nbsp;/gi,' ').replace(/&amp;/gi,'&')
     .replace(/\s+/g,' ').trim().slice(0,20000)
-}
-
-function mediaGallery(values: unknown[]): CatalogProductDetail['media'] {
-  const urls = new Set<string>()
-  for (const value of values) {
-    const raw = typeof value==='object' && value ? (value as {url?:unknown}).url : value
-    if (typeof raw !== 'string' || /[\\\s]/.test(raw)) continue
-    let url: URL
-    try { url = new URL(raw) } catch { continue }
-    if (!['https://img.365d4u.com','https://img.3654u.top'].includes(url.origin) ||
-        url.username || url.password || url.search || url.pathname==='/') continue
-    url.hash = ''
-    urls.add(url.href)
-  }
-  return [...urls].map(url=>({url,type:/\.(?:mp4|webm|mov|m4v)$/i.test(url) ? 'video' : 'image'}))
 }
 
 export async function catalogDetail(scope: MedusaContainer, context: CatalogContextResponse, handle: string,
@@ -76,6 +62,6 @@ export async function catalogDetail(scope: MedusaContainer, context: CatalogCont
   ])
   if (!details) return null
   return {region:context.region,product:{...card,description:plainText(details.description),specifications:plainText(details.specifications),
-    media:mediaGallery([card.thumbnail,...details.images,details.legacy_image,...(Array.isArray(details.gallery) ? details.gallery : []),details.video]),
+    media:mediaGallery([card.thumbnail,...details.images,details.legacy_image,...(Array.isArray(details.gallery) ? details.gallery : []),details.video,card.video_url]),
     options:details.options,categories:details.categories,tags:details.tags}}
 }
