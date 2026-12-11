@@ -213,6 +213,30 @@ export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
     coordinatorRef.current = {
       registerCard(id, element, order, listener) {
         const st = stateRef.current
+
+        // Defensive cleanup if a recycled DOM element still has a stale binding
+        const prevIdOnElement = st.elementToId.get(element)
+        if (prevIdOnElement && prevIdOnElement !== id) {
+          const prevRecord = st.recordsById.get(prevIdOnElement)
+          if (prevRecord && prevRecord.element === element) {
+            st.recordsById.delete(prevIdOnElement)
+            st.activeIds.delete(prevIdOnElement)
+          }
+          st.mountObserver?.unobserve(element)
+          st.playObserver?.unobserve(element)
+        }
+
+        // Defensive cleanup if the same product ID moved to another element
+        const prevRecordForId = st.recordsById.get(id)
+        if (prevRecordForId && prevRecordForId.element !== element) {
+          st.mountObserver?.unobserve(prevRecordForId.element)
+          st.playObserver?.unobserve(prevRecordForId.element)
+          if (st.elementToId.get(prevRecordForId.element) === id) {
+            st.elementToId.delete(prevRecordForId.element)
+          }
+          st.activeIds.delete(id)
+        }
+
         const record: RegisteredCard = {
           id,
           element,

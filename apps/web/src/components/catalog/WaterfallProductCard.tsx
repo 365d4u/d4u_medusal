@@ -1,24 +1,33 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react'
 import Link from 'next/link'
 import type { CatalogProductCard } from '@/lib/storefront-api'
-import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
+import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import {
   computeWaterfallAspectRatio,
   type WaterfallAspectRatio,
 } from '@/lib/waterfall-layout'
-import {
-  useWaterfallVideoCoordinator,
-  type WaterfallCardVideoState,
-} from './WaterfallVideoContext'
+import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
 
 export interface WaterfallProductCardProps {
   product: CatalogProductCard
   index: number
   aspect?: WaterfallAspectRatio
   priority?: boolean
+  mediaHeightPx?: number
+  metaHeightPx?: number
 }
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 function formatCatalogMoney(amount: string, currencyCode: string): string {
   const num = Number(amount)
@@ -54,11 +63,13 @@ function releaseVideoElement(video: HTMLVideoElement | null): void {
 }
 
 /**
- * Masonry waterfall product card with:
- * - Zero-CLS explicit natural aspect-ratio box
- * - Poster-first R2 `<img>` underlay with `contain: layout style paint`
- * - Coordinated `<video>` mount/autoplay with immediate hardware decoder release on exit
- * - Smooth `hoverImage` crossfade for photo-only cards
+ * Masonry waterfall product card engineered for true fixed-pool DOM recycling:
+ * - Deterministic aspect-ratio / exact pixel media box + fixed footer height (0.00px jump)
+ * - Zero stale-image ghost flash on slot reuse (hides `<img>` immediately over `#f4f2ee`
+ *   until the incoming product's image finishes loading or is confirmed cached)
+ * - Zero stale-video / hardware decoder leak on slot reuse (product-keyed video state
+ *   immediately unmounts and calls `pause(); removeAttribute('src'); load();` before paint)
+ * - Smooth `hoverImage` crossfade for photo-only cards with hover reset on product switch
  * - Honest luxury pricing (`Custom Quote` vs `Unavailable` vs `$0.00`/priced)
  */
 export function WaterfallProductCard({
@@ -66,39 +77,130 @@ export function WaterfallProductCard({
   index,
   aspect: providedAspect,
   priority = false,
+  mediaHeightPx,
+  metaHeightPx,
 }: WaterfallProductCardProps) {
   const coordinator = useWaterfallVideoCoordinator()
   const cardRef = useRef<HTMLAnchorElement | null>(null)
+  const posterImgRef = useRef<HTMLImageElement | null>(null)
+  const hoverImgRef = useRef<HTMLImageElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
 
   const videoUrl = product.video_url ?? product.video ?? null
   const hasVideo = Boolean(videoUrl)
   const aspect = providedAspect ?? computeWaterfallAspectRatio(product)
+  const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
 
-  const [videoState, setVideoState] = useState<WaterfallCardVideoState>({
+  // Poster image readiness keyed by URL so recycled slots NEVER flash Product A's
+  // photo under Product B's title. Initial mount starts ready so SSR HTML paints crisp.
+  const posterSrc = product.image || PLACEHOLDER_JEWELRY_IMAGE
+  const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null)
+  const resolvedPosterSrc =
+    failedPosterSrc === posterSrc ? PLACEHOLDER_JEWELRY_IMAGE : posterSrc
+  const [loadedImageSrc, setLoadedImageSrc] = useState<string | null>(
+    () => resolvedPosterSrc
+  )
+  const isPosterReady =
+    resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE ||
+    loadedImageSrc === resolvedPosterSrc
+
+  // Hover image state keyed by URL + hover state keyed by product ID
+  const [failedHoverSrc, setFailedHoverSrc] = useState<string | null>(null)
+  const [loadedHoverSrc, setLoadedHoverSrc] = useState<string | null>(null)
+  const [hoveredProductId, setHoveredProductId] = useState<string | null>(null)
+  const isCardHovered = hoveredProductId === product.id
+
+  // Video state tagged with product.id so switching a recycled slot to a new product
+  // immediately unmounts the previous <video> and drops isFrameReady to false on frame 0.
+  const [videoState, setVideoState] = useState<{
+    productId: string
+    shouldMount: boolean
+    shouldPlay: boolean
+  }>({
+    productId: product.id,
     shouldMount: false,
     shouldPlay: false,
   })
-  const [videoVisible, setVideoVisible] = useState(false)
-  const [isPlaying, setIsPlaying] = useState(false)
-  const [videoFailed, setVideoFailed] = useState(false)
+  const [readyVideoKey, setReadyVideoKey] = useState<string | null>(null)
+  const [playingVideoKey, setPlayingVideoKey] = useState<string | null>(null)
+  const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null)
 
-  // Register video cards with the shared dual-zone IntersectionObserver coordinator
+  const shouldMountVideo =
+    hasVideo &&
+    videoState.productId === product.id &&
+    videoState.shouldMount &&
+    failedVideoKey !== activeVideoKey
+  const shouldPlayVideo = shouldMountVideo && videoState.shouldPlay
+  const isFrameReady =
+    shouldMountVideo &&
+    activeVideoKey !== null &&
+    readyVideoKey === activeVideoKey
+  const isPlaying =
+    shouldPlayVideo &&
+    activeVideoKey !== null &&
+    playingVideoKey === activeVideoKey
+
+  // Synchronously reveal cached poster & hover images before paint when recycling back to seen items
+  useIsomorphicLayoutEffect(() => {
+    if (resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE) {
+      setLoadedImageSrc(PLACEHOLDER_JEWELRY_IMAGE)
+      return
+    }
+    const img = posterImgRef.current
+    if (
+      img &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      img.getAttribute('src') === resolvedPosterSrc
+    ) {
+      setLoadedImageSrc(resolvedPosterSrc)
+    }
+  }, [resolvedPosterSrc])
+
+  useIsomorphicLayoutEffect(() => {
+    const hoverUrl =
+      !hasVideo &&
+      product.image &&
+      product.hoverImage &&
+      product.hoverImage !== product.image &&
+      failedHoverSrc !== product.hoverImage
+        ? product.hoverImage
+        : null
+    if (!hoverUrl) return
+    const img = hoverImgRef.current
+    if (
+      img &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      img.getAttribute('src') === hoverUrl
+    ) {
+      setLoadedHoverSrc(hoverUrl)
+    }
+  }, [hasVideo, product.image, product.hoverImage, failedHoverSrc])
+
+  // Register video cards with the shared dual-zone IntersectionObserver coordinator.
+  // Cleanup runs immediately whenever product.id changes on a recycled slot.
   useEffect(() => {
-    if (!hasVideo || videoFailed || !coordinator) return
+    if (!hasVideo || failedVideoKey === activeVideoKey || !coordinator) return
     const el = cardRef.current
     if (!el) return
-    return coordinator.registerCard(product.id, el, index, (nextState) => {
+    const registeredProductId = product.id
+    return coordinator.registerCard(registeredProductId, el, index, (nextState) => {
       setVideoState((prev) =>
+        prev.productId === registeredProductId &&
         prev.shouldMount === nextState.shouldMount &&
         prev.shouldPlay === nextState.shouldPlay
           ? prev
-          : nextState
+          : {
+              productId: registeredProductId,
+              shouldMount: nextState.shouldMount,
+              shouldPlay: nextState.shouldPlay,
+            }
       )
     })
-  }, [coordinator, hasVideo, index, product.id, videoFailed])
+  }, [coordinator, hasVideo, index, product.id, activeVideoKey, failedVideoKey])
 
-  // Bind video ref and deterministically release hardware decoder when removed from DOM
+  // Bind video ref and deterministically release hardware decoder when removed or swapped
   const bindVideoRef = useCallback((el: HTMLVideoElement | null) => {
     const prev = videoElRef.current
     if (prev && prev !== el) {
@@ -115,21 +217,19 @@ export function WaterfallProductCard({
     }
   }, [])
 
-  // Reset visual state whenever video unmounts from Zone A
+  // Immediately clear any lingering decoder when video unmounts or product changes
   useEffect(() => {
-    if (!videoState.shouldMount) {
+    if (!shouldMountVideo) {
       releaseVideoElement(videoElRef.current)
-      setVideoVisible(false)
-      setIsPlaying(false)
     }
-  }, [videoState.shouldMount])
+  }, [shouldMountVideo, activeVideoKey])
 
-  // Drive playback only when promoted by the coordinator
+  // Drive playback only when promoted by the coordinator for this exact product
   useEffect(() => {
     const video = videoElRef.current
-    if (!video || !videoState.shouldMount || !videoUrl || videoFailed) return
+    if (!video || !shouldMountVideo || !videoUrl || !activeVideoKey) return
 
-    if (videoState.shouldPlay) {
+    if (shouldPlayVideo) {
       video.muted = true
       video.playsInline = true
       video.loop = true
@@ -148,9 +248,24 @@ export function WaterfallProductCard({
       } catch {
         // Ignore
       }
-      setIsPlaying(false)
+      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
     }
-  }, [videoState.shouldMount, videoState.shouldPlay, videoUrl, videoFailed])
+  }, [shouldMountVideo, shouldPlayVideo, videoUrl, activeVideoKey])
+
+  const handlePosterLoad = useCallback(
+    (event: SyntheticEvent<HTMLImageElement>) => {
+      if (event.currentTarget.getAttribute('src') === resolvedPosterSrc) {
+        setLoadedImageSrc(resolvedPosterSrc)
+      }
+    },
+    [resolvedPosterSrc]
+  )
+
+  const handlePosterError = useCallback(() => {
+    if (resolvedPosterSrc !== PLACEHOLDER_JEWELRY_IMAGE) {
+      setFailedPosterSrc(posterSrc)
+    }
+  }, [posterSrc, resolvedPosterSrc])
 
   const pillLabel =
     product.sale?.label ||
@@ -159,12 +274,17 @@ export function WaterfallProductCard({
     product.primaryTag?.name ||
     null
 
-  const hasHoverSwap = Boolean(
+  const hoverImageUrl =
     !hasVideo &&
-      product.image &&
-      product.hoverImage &&
-      product.hoverImage !== product.image
-  )
+    product.image &&
+    product.hoverImage &&
+    product.hoverImage !== product.image &&
+    failedHoverSrc !== product.hoverImage
+      ? product.hoverImage
+      : null
+  const hasHoverSwap = Boolean(hoverImageUrl)
+  const isHoverImageReady =
+    hoverImageUrl !== null && loadedHoverSrc === hoverImageUrl
 
   const isQuoteOnly = product.requiresQuote
   const formattedPrice =
@@ -177,6 +297,25 @@ export function WaterfallProductCard({
       : null
   const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
 
+  const mediaFrameStyle =
+    mediaHeightPx !== undefined
+      ? {
+          height: `${mediaHeightPx}px`,
+          contain: 'layout style paint' as const,
+        }
+      : {
+          aspectRatio: aspect.cssAspectRatio,
+          contain: 'layout style paint' as const,
+        }
+
+  const posterClassName = !isPosterReady
+    ? 'w-full h-full object-cover block opacity-0 transition-none'
+    : hasHoverSwap
+      ? `w-full h-full object-cover block transition-opacity duration-200 ease-out ${
+          isCardHovered && isHoverImageReady ? 'md:opacity-0' : 'opacity-100'
+        }`
+      : 'w-full h-full object-cover block opacity-100 transition-[opacity,transform] duration-200 ease-out md:group-hover:scale-[1.02]'
+
   return (
     <Link
       ref={cardRef}
@@ -184,24 +323,23 @@ export function WaterfallProductCard({
       prefetch={false}
       data-waterfall-card={product.id}
       data-has-video={hasVideo ? 'true' : 'false'}
-      onMouseEnter={
-        hasVideo && coordinator
-          ? () => coordinator.setCardHovered(product.id, true)
-          : undefined
-      }
-      onMouseLeave={
-        hasVideo && coordinator
-          ? () => coordinator.setCardHovered(product.id, false)
-          : undefined
-      }
+      onMouseEnter={() => {
+        setHoveredProductId(product.id)
+        if (hasVideo && coordinator) {
+          coordinator.setCardHovered(product.id, true)
+        }
+      }}
+      onMouseLeave={() => {
+        setHoveredProductId((prev) => (prev === product.id ? null : prev))
+        if (hasVideo && coordinator) {
+          coordinator.setCardHovered(product.id, false)
+        }
+      }}
       className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
     >
       <div
-        style={{
-          aspectRatio: aspect.cssAspectRatio,
-          contain: 'layout style paint',
-        }}
-        className="relative w-full bg-[#f5f5f5] overflow-hidden rounded-[12px]"
+        style={mediaFrameStyle}
+        className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px]"
       >
         {pillLabel ? (
           <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/88 text-white backdrop-blur-[3px] px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
@@ -210,7 +348,7 @@ export function WaterfallProductCard({
         ) : null}
 
         {/* Subtle luxury video indicator (top-right) */}
-        {hasVideo && !videoFailed ? (
+        {hasVideo && failedVideoKey !== activeVideoKey ? (
           <span
             aria-hidden="true"
             className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111]/55 text-white backdrop-blur-[4px] transition-all duration-300 ${
@@ -240,34 +378,49 @@ export function WaterfallProductCard({
           </span>
         ) : null}
 
-        {/* Poster-first crisp R2 thumbnail underlay (zero black flash) */}
-        <SafeMediaImage
-          src={product.image}
+        {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          ref={posterImgRef}
+          src={resolvedPosterSrc}
           alt={product.title}
           loading={priority ? 'eager' : 'lazy'}
           fetchPriority={priority ? 'high' : 'auto'}
-          className={
-            hasHoverSwap
-              ? 'w-full h-full object-cover block transition-opacity duration-300 ease-out md:group-hover:opacity-0'
-              : 'w-full h-full object-cover block transition-transform duration-300 ease-out md:group-hover:scale-[1.02]'
-          }
+          decoding="async"
+          onLoad={handlePosterLoad}
+          onError={handlePosterError}
+          className={posterClassName}
         />
 
         {/* Smooth hover image swap for photo-only cards */}
-        {hasHoverSwap && product.hoverImage ? (
-          <SafeMediaImage
-            src={product.hoverImage}
+        {hoverImageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            ref={hoverImgRef}
+            src={hoverImageUrl}
             alt=""
             aria-hidden="true"
             loading="lazy"
-            hideOnError
+            decoding="async"
             data-hover-image="true"
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover block opacity-0 transition-all duration-300 ease-out md:group-hover:opacity-100 md:group-hover:scale-[1.02]"
+            onLoad={(event) => {
+              if (event.currentTarget.getAttribute('src') === hoverImageUrl) {
+                setLoadedHoverSrc(hoverImageUrl)
+              }
+            }}
+            onError={() => {
+              setFailedHoverSrc(hoverImageUrl)
+            }}
+            className={`pointer-events-none absolute inset-0 w-full h-full object-cover block transition-all duration-300 ease-out ${
+              isCardHovered && isHoverImageReady
+                ? 'md:opacity-100 md:scale-[1.02] opacity-0'
+                : 'opacity-0'
+            }`}
           />
         ) : null}
 
         {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
-        {hasVideo && !videoFailed && videoState.shouldMount && videoUrl ? (
+        {shouldMountVideo && videoUrl && activeVideoKey ? (
           <video
             ref={bindVideoRef}
             muted
@@ -279,38 +432,43 @@ export function WaterfallProductCard({
             aria-hidden="true"
             tabIndex={-1}
             onPlaying={() => {
-              setVideoVisible(true)
-              setIsPlaying(true)
+              setReadyVideoKey(activeVideoKey)
+              setPlayingVideoKey(activeVideoKey)
             }}
             onPause={() => {
-              setIsPlaying(false)
+              setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
             }}
             onEmptied={() => {
-              setVideoVisible(false)
-              setIsPlaying(false)
+              setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
             }}
             onError={() => {
-              setVideoVisible(false)
-              setIsPlaying(false)
-              setVideoFailed(true)
+              setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              setFailedVideoKey(activeVideoKey)
               releaseVideoElement(videoElRef.current)
             }}
             className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ease-out ${
-              videoVisible ? 'opacity-100' : 'opacity-0'
+              isFrameReady ? 'opacity-100' : 'opacity-0'
             }`}
           />
         ) : null}
       </div>
 
-      {/* Compact editorial footer */}
-      <div className="pt-[10px] pb-[6px] px-[2px]">
-        <h3 className="m-0 mb-[5px] text-[14px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.36] line-clamp-2 transition-colors duration-200 group-hover:text-[#000000]">
+      {/* Deterministic fixed-height editorial footer (zero post-mount height mutation) */}
+      <div
+        style={metaHeightPx !== undefined ? { height: `${metaHeightPx}px` } : undefined}
+        className={`overflow-hidden box-border pt-[8px] pb-[4px] px-[2px] ${
+          metaHeightPx === undefined ? 'h-[74px] sm:h-[78px]' : ''
+        }`}
+      >
+        <h3 className="m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] line-clamp-2 transition-colors duration-200 group-hover:text-[#000000]">
           {product.title}
         </h3>
 
         <div className="flex items-baseline justify-between gap-2">
           {formattedPrice !== null ? (
-            <div className="flex flex-wrap items-baseline gap-x-[6px] gap-y-0.5 text-[13.5px] leading-[1.35] tabular-nums">
+            <div className="flex flex-wrap items-baseline gap-x-[6px] gap-y-0.5 text-[13px] sm:text-[13.5px] leading-[1.35] tabular-nums">
               <span
                 className={
                   isSaleActive
@@ -321,7 +479,7 @@ export function WaterfallProductCard({
                 {product.hasFromPrefix ? `From ${formattedPrice}` : formattedPrice}
               </span>
               {formattedCompareAt ? (
-                <span className="text-[12px] line-through text-[#8c8c8c]">
+                <span className="text-[11.5px] sm:text-[12px] line-through text-[#8c8c8c]">
                   {formattedCompareAt}
                 </span>
               ) : null}
