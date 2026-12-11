@@ -1,6 +1,82 @@
 import type { PdpPriceDisplayState } from './pdp-option-swatches.ts'
 
 export const PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX = 88
+export const PDP_STICKY_BAR_MIN_SCROLL_Y = 40
+export const PDP_STICKY_BAR_CTA_TOP_BUFFER_PX = 48
+export const PDP_STICKY_BAR_MAIN_STAGE_BOTTOM_BUFFER_PX = 24
+export const PDP_STICKY_BAR_COMPACT_VIEWPORT_BREAKPOINT_PX = 1024
+
+export interface StickyTriggerRectLike {
+  top: number
+  bottom: number
+  width?: number
+  height: number
+}
+
+export interface EvaluateStickyTriggerInput {
+  scrollY: number
+  headerBottomPx: number
+  ctaRect: StickyTriggerRectLike | null
+  mainStageRect?: StickyTriggerRectLike | null
+  isCompactViewport: boolean
+}
+
+export function getFallbackHeaderBottomPx(viewportWidth: number): number {
+  if (!Number.isFinite(viewportWidth) || viewportWidth < 1024) {
+    return 120
+  }
+  if (viewportWidth < 1280) {
+    return 138
+  }
+  return 170
+}
+
+/**
+ * Pure seamless trigger math for the PDP sticky bottom action bar.
+ * - Never triggers at the initial page top (`scrollY <= 40`).
+ * - Desktop (`!isCompactViewport`, >= 1024px): triggers as soon as the primary CTA's
+ *   top edge enters the sticky header approach zone (`ctaRect.top <= headerBottomPx + 48`).
+ * - Mobile / Tablet (`isCompactViewport`, < 1024px): triggers as soon as EITHER the
+ *   main product photo stage scrolls past the sticky header (`mainStageRect.bottom <= headerBottomPx + 24`)
+ *   OR the primary CTA's top edge enters the sticky header approach zone (`ctaRect.top <= headerBottomPx + 48`).
+ */
+export function evaluateStickyTrigger({
+  scrollY,
+  headerBottomPx,
+  ctaRect,
+  mainStageRect,
+  isCompactViewport,
+}: EvaluateStickyTriggerInput): boolean {
+  if (!Number.isFinite(scrollY) || scrollY <= PDP_STICKY_BAR_MIN_SCROLL_Y) {
+    return false
+  }
+
+  const safeHeaderBottom =
+    Number.isFinite(headerBottomPx) && headerBottomPx >= 0 ? headerBottomPx : 0
+
+  const ctaTriggered =
+    ctaRect !== null &&
+    ctaRect !== undefined &&
+    Number.isFinite(ctaRect.height) &&
+    ctaRect.height > 0 &&
+    Number.isFinite(ctaRect.top) &&
+    ctaRect.top <= safeHeaderBottom + PDP_STICKY_BAR_CTA_TOP_BUFFER_PX
+
+  if (!isCompactViewport) {
+    return ctaTriggered
+  }
+
+  const mainStageTriggered =
+    mainStageRect !== null &&
+    mainStageRect !== undefined &&
+    Number.isFinite(mainStageRect.height) &&
+    mainStageRect.height > 0 &&
+    Number.isFinite(mainStageRect.bottom) &&
+    mainStageRect.bottom <=
+      safeHeaderBottom + PDP_STICKY_BAR_MAIN_STAGE_BOTTOM_BUFFER_PX
+
+  return mainStageTriggered || ctaTriggered
+}
 
 export interface PdpStickyBarVisibilityInput {
   primaryCtaScrolledPast: boolean

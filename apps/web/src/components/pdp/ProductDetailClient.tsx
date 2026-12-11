@@ -41,8 +41,9 @@ import {
   shouldUseSegmentedOptionBar,
 } from '@/lib/pdp-option-swatches'
 import {
-  isPrimaryCtaScrolledPast,
-  PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX,
+  evaluateStickyTrigger,
+  getFallbackHeaderBottomPx,
+  PDP_STICKY_BAR_COMPACT_VIEWPORT_BREAKPOINT_PX,
   shouldShowPdpStickyBar,
 } from '@/lib/pdp-sticky-bar'
 import {
@@ -322,28 +323,59 @@ export function ProductDetailClient({
   }
 
   const handleScrollToBuyBox = useCallback(() => {
-    const buyBox = document.getElementById('pdp-buy-box')
-    if (!buyBox) return
-    buyBox.scrollIntoView({
+    const target = mainStageRef.current ?? document.getElementById('pdp-buy-box')
+    if (!target) return
+    const headerEl = document.querySelector('header')
+    const measuredHeaderBottom = headerEl
+      ? headerEl.getBoundingClientRect().bottom
+      : Number.NaN
+    const headerOffset =
+      Number.isFinite(measuredHeaderBottom) && measuredHeaderBottom > 0
+        ? measuredHeaderBottom
+        : getFallbackHeaderBottomPx(window.innerWidth)
+    const targetTop = target.getBoundingClientRect().top + window.scrollY
+    window.scrollTo({
+      top: Math.max(0, targetTop - headerOffset - 16),
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      block: 'start',
     })
   }, [])
 
-  // Observe primary CTA & page footer to control Proposal-C sticky bottom action bar
+  // Observe primary CTA, hero stage & page footer to control Proposal-C sticky bottom action bar
   useEffect(() => {
     if (typeof window === 'undefined') return
 
     const syncVisibilityFromViewport = () => {
+      const scrollY = window.scrollY || window.pageYOffset || 0
+      const viewportWidth = window.innerWidth
+      const isCompactViewport =
+        viewportWidth < PDP_STICKY_BAR_COMPACT_VIEWPORT_BREAKPOINT_PX
+
+      const headerEl = document.querySelector('header')
+      const measuredHeaderBottom = headerEl
+        ? headerEl.getBoundingClientRect().bottom
+        : Number.NaN
+      const headerBottomPx =
+        Number.isFinite(measuredHeaderBottom) && measuredHeaderBottom > 0
+          ? measuredHeaderBottom
+          : getFallbackHeaderBottomPx(viewportWidth)
+
       const ctaEl = primaryCtaRef.current
-      if (ctaEl) {
-        const rect = ctaEl.getBoundingClientRect()
-        if (rect.width > 0 || rect.height > 0) {
-          setPrimaryCtaScrolledPast(
-            rect.bottom <= PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX
-          )
-        }
-      }
+      const ctaRect = ctaEl ? ctaEl.getBoundingClientRect() : null
+      const mainStageEl = mainStageRef.current
+      const mainStageRect = mainStageEl
+        ? mainStageEl.getBoundingClientRect()
+        : null
+
+      setPrimaryCtaScrolledPast(
+        evaluateStickyTrigger({
+          scrollY,
+          headerBottomPx,
+          ctaRect,
+          mainStageRect,
+          isCompactViewport,
+        })
+      )
+
       const footerEl = document.querySelector('footer')
       if (footerEl) {
         const fRect = footerEl.getBoundingClientRect()
@@ -351,30 +383,33 @@ export function ProductDetailClient({
       }
     }
 
-    let ctaObserver: IntersectionObserver | null = null
+    let rafId: number | null = null
+    const scheduleSync = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        syncVisibilityFromViewport()
+      })
+    }
+
+    let viewportObserver: IntersectionObserver | null = null
     let footerObserver: IntersectionObserver | null = null
 
     if (typeof IntersectionObserver !== 'undefined') {
       const ctaEl = primaryCtaRef.current
-      if (ctaEl) {
-        ctaObserver = new IntersectionObserver(
-          (entries) => {
-            const entry = entries[0]
-            if (!entry) return
-            setPrimaryCtaScrolledPast(
-              isPrimaryCtaScrolledPast(
-                entry,
-                PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX
-              )
-            )
+      const mainStageEl = mainStageRef.current
+      if (ctaEl || mainStageEl) {
+        viewportObserver = new IntersectionObserver(
+          () => {
+            scheduleSync()
           },
           {
             root: null,
-            rootMargin: `-${PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX}px 0px 0px 0px`,
-            threshold: 0,
+            threshold: [0, 0.25, 0.5, 1],
           }
         )
-        ctaObserver.observe(ctaEl)
+        if (ctaEl) viewportObserver.observe(ctaEl)
+        if (mainStageEl) viewportObserver.observe(mainStageEl)
       }
 
       const footerEl = document.querySelector('footer')
@@ -394,21 +429,12 @@ export function ProductDetailClient({
       }
     }
 
-    let rafId: number | null = null
-    const scheduleSync = () => {
-      if (rafId !== null) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null
-        syncVisibilityFromViewport()
-      })
-    }
-
     syncVisibilityFromViewport()
     window.addEventListener('scroll', scheduleSync, { passive: true })
     window.addEventListener('resize', scheduleSync, { passive: true })
 
     return () => {
-      ctaObserver?.disconnect()
+      viewportObserver?.disconnect()
       footerObserver?.disconnect()
       window.removeEventListener('scroll', scheduleSync)
       window.removeEventListener('resize', scheduleSync)
@@ -1630,6 +1656,10 @@ export function ProductDetailClient({
         thumbnailUrl={stickyThumbnailUrl}
         priceState={priceState}
         selectedOptions={selectedOptionLabels}
+        optionGroups={product.optionGroups}
+        selection={selection}
+        onSelectOption={handleOptionSelect}
+        isOptionValueAvailable={isOptionValueAvailable}
         inStock={Boolean(selectedVariant?.inStock)}
         quantity={quantity}
         onQuantityChange={setQuantity}

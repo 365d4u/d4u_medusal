@@ -4,8 +4,13 @@ import path from 'node:path'
 import { describe, it } from 'node:test'
 import { resolvePdpPriceState } from '../src/lib/pdp-option-swatches.ts'
 import {
+  evaluateStickyTrigger,
   formatStickyVariantSummary,
+  getFallbackHeaderBottomPx,
   isPrimaryCtaScrolledPast,
+  PDP_STICKY_BAR_CTA_TOP_BUFFER_PX,
+  PDP_STICKY_BAR_MAIN_STAGE_BOTTOM_BUFFER_PX,
+  PDP_STICKY_BAR_MIN_SCROLL_Y,
   PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX,
   resolveStickyBarAction,
   shouldShowPdpStickyBar,
@@ -113,6 +118,144 @@ describe('Item 140: PDP Sticky Bottom Action Bar visibility logic', () => {
       }),
       false
     )
+  })
+})
+
+describe('Item 141: Upgraded seamless trigger math (evaluateStickyTrigger)', () => {
+  it('always returns false at scrollY <= 40 on both desktop and mobile', () => {
+    assert.equal(PDP_STICKY_BAR_MIN_SCROLL_Y, 40)
+    assert.equal(PDP_STICKY_BAR_CTA_TOP_BUFFER_PX, 48)
+    assert.equal(PDP_STICKY_BAR_MAIN_STAGE_BOTTOM_BUFFER_PX, 24)
+
+    for (const scrollY of [0, 10, 40]) {
+      assert.equal(
+        evaluateStickyTrigger({
+          scrollY,
+          headerBottomPx: 170,
+          ctaRect: { top: 100, bottom: 148, height: 48 },
+          mainStageRect: { top: -200, bottom: 100, height: 500 },
+          isCompactViewport: false,
+        }),
+        false
+      )
+      assert.equal(
+        evaluateStickyTrigger({
+          scrollY,
+          headerBottomPx: 120,
+          ctaRect: { top: 80, bottom: 128, height: 48 },
+          mainStageRect: { top: -400, bottom: 80, height: 358 },
+          isCompactViewport: true,
+        }),
+        false
+      )
+    }
+  })
+
+  it('desktop triggers immediately when primary CTA top edge enters headerBottomPx + 48 (e.g. scrollY ~460)', () => {
+    // 1440x900: headerBottom = 170, CTA starts at top ~614.
+    // At scrollY = 390 -> ctaRect.top = 279 (> 218): still hidden
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 390,
+        headerBottomPx: 170,
+        ctaRect: { top: 279, bottom: 327, height: 48 },
+        mainStageRect: { top: -148, bottom: 445, height: 593 },
+        isCompactViewport: false,
+      }),
+      false
+    )
+
+    // At scrollY = 460 -> ctaRect.top = 209 (<= 170 + 48 = 218): immediately visible while hero photo is still ~35-50% in view
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 460,
+        headerBottomPx: 170,
+        ctaRect: { top: 209, bottom: 257, height: 48 },
+        mainStageRect: { top: -218, bottom: 375, height: 593 },
+        isCompactViewport: false,
+      }),
+      true
+    )
+
+    // Boundary exact match (170 + 48 = 218) -> true, and 219 -> false
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 451,
+        headerBottomPx: 170,
+        ctaRect: { top: 218, bottom: 266, height: 48 },
+        mainStageRect: { top: -209, bottom: 384, height: 593 },
+        isCompactViewport: false,
+      }),
+      true
+    )
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 450,
+        headerBottomPx: 170,
+        ctaRect: { top: 219, bottom: 267, height: 48 },
+        mainStageRect: { top: -208, bottom: 385, height: 593 },
+        isCompactViewport: false,
+      }),
+      false
+    )
+
+    // Zero-height hidden CTA must not false-trigger
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 500,
+        headerBottomPx: 170,
+        ctaRect: { top: 0, bottom: 0, height: 0 },
+        mainStageRect: { top: -500, bottom: 100, height: 600 },
+        isCompactViewport: false,
+      }),
+      false
+    )
+  })
+
+  it('mobile triggers as soon as mainStageRect.bottom <= headerBottomPx + 24 even while CTA is still in view', () => {
+    // 390x844: headerBottom = 120, mainStage starts bottom ~565, CTA is still far below (top = 420)
+    // At scrollY = 410 -> mainStage.bottom = 155 (> 144): hidden
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 410,
+        headerBottomPx: 120,
+        ctaRect: { top: 435, bottom: 483, height: 48 },
+        mainStageRect: { top: -203, bottom: 155, height: 358 },
+        isCompactViewport: true,
+      }),
+      false
+    )
+
+    // At scrollY = 425 -> mainStage.bottom = 140 (<= 120 + 24 = 144), CTA still in view at top = 420 -> triggers!
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 425,
+        headerBottomPx: 120,
+        ctaRect: { top: 420, bottom: 468, height: 48 },
+        mainStageRect: { top: -218, bottom: 140, height: 358 },
+        isCompactViewport: true,
+      }),
+      true
+    )
+
+    // Also triggers on mobile if mainStageRect is null/missing and CTA touches header
+    assert.equal(
+      evaluateStickyTrigger({
+        scrollY: 600,
+        headerBottomPx: 120,
+        ctaRect: { top: 132, bottom: 180, height: 48 },
+        mainStageRect: null,
+        isCompactViewport: true,
+      }),
+      true
+    )
+  })
+
+  it('getFallbackHeaderBottomPx returns responsive fallback heights across desktop, laptop, and mobile', () => {
+    assert.equal(getFallbackHeaderBottomPx(1440), 170)
+    assert.equal(getFallbackHeaderBottomPx(1280), 170)
+    assert.equal(getFallbackHeaderBottomPx(1024), 138)
+    assert.equal(getFallbackHeaderBottomPx(390), 120)
   })
 })
 
@@ -322,6 +465,14 @@ describe('Item 140: Structural, accessibility & security guarantees', () => {
       'z-[40]',
       'pb-[env(safe-area-inset-bottom,0px)]',
       'motion-reduce:transition-none',
+      'border-t border-[#e5e2dc] bg-white shadow-[0_-4px_20px_rgba(17,17,17,0.06)]',
+      'data-pdp-sticky-options-trigger="true"',
+      'data-pdp-sticky-options-trigger-mobile="true"',
+      'data-pdp-sticky-options-popover="true"',
+      'data-pdp-sticky-swatch="true"',
+      'aria-expanded={optionsOpen}',
+      'aria-haspopup="dialog"',
+      "priceState.kind !== 'custom_quote'",
     ]
     for (const token of requiredBarTokens) {
       assert.ok(
@@ -330,11 +481,23 @@ describe('Item 140: Structural, accessibility & security guarantees', () => {
       )
     }
 
+    // Item 141: strictly solid white surface — zero glassmorphism / backdrop-blur
+    assert.equal(
+      barSrc.includes('backdrop-blur'),
+      false,
+      'ProductStickyActionBar.tsx must NOT use backdrop-blur glassmorphism'
+    )
+    assert.equal(
+      barSrc.includes('bg-white/95'),
+      false,
+      'ProductStickyActionBar.tsx must use solid bg-white (not translucent bg-white/95)'
+    )
+
     // Every <button and <Link interactive element inside ProductStickyActionBar must wire tabIndex={tabIndex}
     const interactiveTags = barSrc.match(/<(?:button|Link)\b[\s\S]*?>/g) ?? []
     assert.ok(
-      interactiveTags.length >= 6,
-      `Expected interactive controls in sticky bar, found ${interactiveTags.length}`
+      interactiveTags.length >= 10,
+      `Expected interactive controls in sticky bar + popover, found ${interactiveTags.length}`
     )
     for (const tag of interactiveTags) {
       assert.ok(
@@ -343,12 +506,16 @@ describe('Item 140: Structural, accessibility & security guarantees', () => {
       )
     }
 
-    // Verify ProductDetailClient wires buy-box anchor, footer & CTA observers, and cartDrawerOpen collision guard
+    // Verify ProductDetailClient wires buy-box anchor, seamless trigger evaluator, mainStageRef, and cartDrawerOpen collision guard
     for (const token of [
       'id="pdp-buy-box"',
       'ref={primaryCtaRef}',
+      'ref={mainStageRef}',
       'drawerOpen: cartDrawerOpen',
+      'evaluateStickyTrigger',
       'shouldShowPdpStickyBar',
+      'optionGroups={product.optionGroups}',
+      'onSelectOption={handleOptionSelect}',
       '<ProductStickyActionBar',
     ]) {
       assert.ok(

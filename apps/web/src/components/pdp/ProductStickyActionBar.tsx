@@ -1,21 +1,32 @@
 'use client'
 
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
+  ArrowUp,
+  ChevronUp,
   Heart,
   Loader2,
   MessageCircle,
   Minus,
-  Pencil,
   Plus,
   ShoppingBag,
+  X,
 } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
-import type { PdpPriceDisplayState } from '@/lib/pdp-option-swatches'
+import type { ProductOptionGroup } from '@/lib/catalog-api'
+import {
+  isColorOptionGroup,
+  resolveColorSwatch,
+  shouldUseSegmentedOptionBar,
+  type PdpPriceDisplayState,
+} from '@/lib/pdp-option-swatches'
 import {
   formatStickyVariantSummary,
   resolveStickyBarAction,
 } from '@/lib/pdp-sticky-bar'
+
+const NOISE_OPTION_VALUE_PATTERN = /^default(?:\s+title)?$/i
 
 export interface ProductStickyActionBarProps {
   visible: boolean
@@ -23,6 +34,10 @@ export interface ProductStickyActionBarProps {
   thumbnailUrl: string | null
   priceState: PdpPriceDisplayState
   selectedOptions: Record<string, string>
+  optionGroups?: ProductOptionGroup[]
+  selection?: Record<string, string>
+  onSelectOption?: (optionId: string, value: string) => void
+  isOptionValueAvailable?: (optionId: string, value: string) => boolean
   inStock: boolean
   quantity: number
   onQuantityChange: (nextQuantity: number) => void
@@ -41,6 +56,10 @@ export function ProductStickyActionBar({
   thumbnailUrl,
   priceState,
   selectedOptions,
+  optionGroups = [],
+  selection = {},
+  onSelectOption,
+  isOptionValueAvailable,
   inStock,
   quantity,
   onQuantityChange,
@@ -53,8 +72,63 @@ export function ProductStickyActionBar({
   onWishlistClick,
 }: ProductStickyActionBarProps) {
   const tabIndex = visible ? 0 : -1
+  const popoverId = useId()
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const desktopTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const mobileTriggerRef = useRef<HTMLButtonElement | null>(null)
+
   const variantSummary = formatStickyVariantSummary(selectedOptions, 44)
-  const mobileVariantSummary = formatStickyVariantSummary(selectedOptions, 28)
+  const mobileVariantSummary = formatStickyVariantSummary(selectedOptions, 26)
+
+  const selectableOptionGroups = useMemo(() => {
+    if (priceState.kind === 'custom_quote') return []
+    return optionGroups.filter((group) =>
+      group.values.some(
+        (v) => !NOISE_OPTION_VALUE_PATTERN.test((v.label || v.value).trim())
+      )
+    )
+  }, [priceState.kind, optionGroups])
+
+  const hasOptionsPopover =
+    priceState.kind !== 'custom_quote' &&
+    selectableOptionGroups.length > 0 &&
+    typeof onSelectOption === 'function'
+
+  // Auto-dismiss popover whenever sticky bar hides or options become unavailable
+  useEffect(() => {
+    if (!visible || !hasOptionsPopover) {
+      setOptionsOpen(false)
+    }
+  }, [visible, hasOptionsPopover])
+
+  // Auto-dismiss popover on outside pointerdown or Escape key
+  useEffect(() => {
+    if (!optionsOpen) return
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (popoverRef.current?.contains(target)) return
+      if (desktopTriggerRef.current?.contains(target)) return
+      if (mobileTriggerRef.current?.contains(target)) return
+      setOptionsOpen(false)
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOptionsOpen(false)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [optionsOpen])
 
   const action = resolveStickyBarAction({
     priceState,
@@ -66,21 +140,275 @@ export function ProductStickyActionBar({
 
   const showDesktopStepper = priceState.kind === 'priced' && inStock
 
+  const handleAddClick = () => {
+    setOptionsOpen(false)
+    onAddToBag()
+  }
+
+  const handleJumpToPhotos = () => {
+    setOptionsOpen(false)
+    onEditOptions()
+  }
+
+  const checkAvailable = (optionId: string, value: string): boolean => {
+    if (!isOptionValueAvailable) return true
+    return isOptionValueAvailable(optionId, value)
+  }
+
   return (
     <aside
       aria-label="Quick purchase bar"
       aria-hidden={!visible}
       data-pdp-sticky-bar="true"
       data-pdp-sticky-visible={visible ? 'true' : 'false'}
-      className={`fixed inset-x-0 bottom-0 z-[40] border-t border-[#ece9e2] bg-white/95 backdrop-blur-md shadow-[0_-10px_30px_rgba(17,17,17,0.06)] pb-[env(safe-area-inset-bottom,0px)] transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform ${
+      className={`fixed inset-x-0 bottom-0 z-[40] border-t border-[#e5e2dc] bg-white shadow-[0_-4px_20px_rgba(17,17,17,0.06)] pb-[env(safe-area-inset-bottom,0px)] transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform ${
         visible
           ? 'translate-y-0 opacity-100'
           : 'translate-y-full opacity-0 pointer-events-none'
       }`}
     >
+      {/* In-Place Upward Variant Selector Popover (Desktop anchored left, Mobile full-width upward sheet) */}
+      {optionsOpen && hasOptionsPopover && visible ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-full z-10">
+          <div className="mx-auto max-w-[1280px] md:px-6 lg:px-8 md:pb-3">
+            <div
+              ref={popoverRef}
+              id={popoverId}
+              role="dialog"
+              aria-label="Select product options"
+              data-pdp-sticky-options-popover="true"
+              className="pointer-events-auto w-full max-h-[60dvh] overflow-y-auto rounded-t-2xl border-t border-x border-[#e5e2dc] bg-white shadow-[0_-12px_36px_rgba(17,17,17,0.12)] md:w-[420px] md:max-w-[calc(100vw-32px)] md:max-h-[70vh] md:rounded-2xl md:border"
+            >
+              {/* Compact Header Row */}
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[#ece9e2] bg-white px-4 py-3 sm:px-5">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                  <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#111111]">
+                    Select Options
+                  </span>
+                  {priceState.kind === 'priced' ? (
+                    <>
+                      <span
+                        data-pdp-sticky-popover-price="true"
+                        className="text-[14px] font-semibold text-[#111111] tabular-nums"
+                      >
+                        {priceState.unitFormatted}
+                      </span>
+                      <span
+                        className={`text-[12px] font-medium ${
+                          inStock ? 'text-[#4a4a4a]' : 'text-[#b42336]'
+                        }`}
+                      >
+                        {inStock ? 'In Stock' : 'Out of Stock'}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+
+                <button
+                  type="button"
+                  tabIndex={tabIndex}
+                  aria-label="Close options selector"
+                  data-pdp-sticky-options-close="true"
+                  onClick={() => setOptionsOpen(false)}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#ece9e2] bg-white text-[#595959] hover:border-[#111111] hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.85} />
+                </button>
+              </div>
+
+              {/* Proposal-C Option Controls (Metallic Swatches + Segmented Bars + Wrapping Pills) */}
+              <div className="flex flex-col gap-5 px-4 py-4 sm:px-5">
+                {selectableOptionGroups.map((group) => {
+                  const currentVal = selection[group.id] ?? ''
+                  const currentLabel =
+                    group.values.find((v) => v.value === currentVal)?.label ??
+                    currentVal
+                  const isColor = isColorOptionGroup(group.title, group.values)
+                  const useSegmented = shouldUseSegmentedOptionBar(group)
+
+                  return (
+                    <fieldset
+                      key={group.id}
+                      className="border-0 m-0 p-0"
+                    >
+                      <legend className="mb-2.5 flex items-center gap-1.5 text-[12.5px] text-[#595959] p-0">
+                        <span className="font-medium">
+                          {isColor || !useSegmented
+                            ? `${group.title}:`
+                            : group.title}
+                        </span>
+                        {isColor || !useSegmented ? (
+                          <span
+                            data-pdp-sticky-selected-option={group.id}
+                            className="font-semibold text-[#111111]"
+                          >
+                            {currentLabel}
+                          </span>
+                        ) : null}
+                      </legend>
+
+                      {isColor ? (
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                          {group.values.map((opt) => {
+                            const isSelected = currentVal === opt.value
+                            const available = checkAvailable(group.id, opt.value)
+                            const swatch =
+                              resolveColorSwatch(opt.label) ??
+                              resolveColorSwatch(opt.value)
+
+                            if (!swatch) {
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  tabIndex={tabIndex}
+                                  data-pdp-sticky-option-value={opt.value}
+                                  disabled={!available}
+                                  aria-pressed={isSelected}
+                                  onClick={() =>
+                                    onSelectOption?.(group.id, opt.value)
+                                  }
+                                  className={`rounded-full px-3.5 py-2 text-[12.5px] font-medium border transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                    isSelected
+                                      ? 'border-[#111111] bg-[#111111] text-white'
+                                      : 'border-[#e5e2dc] bg-white text-[#111111] hover:border-[#111111]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              )
+                            }
+
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                tabIndex={tabIndex}
+                                data-pdp-sticky-swatch="true"
+                                data-pdp-swatch-kind={swatch.kind}
+                                data-pdp-sticky-option-value={opt.value}
+                                disabled={!available}
+                                aria-label={`${group.title}: ${opt.label}`}
+                                aria-pressed={isSelected}
+                                title={opt.label}
+                                onClick={() =>
+                                  onSelectOption?.(group.id, opt.value)
+                                }
+                                className={`relative h-9 w-9 rounded-full p-0 border-0 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                                  isSelected
+                                    ? 'ring-[1.5px] ring-[#111111] ring-offset-[3px] ring-offset-white'
+                                    : 'hover:ring-[1.5px] hover:ring-[#b8b4ab] hover:ring-offset-[2px] hover:ring-offset-white'
+                                }`}
+                              >
+                                <span
+                                  className="block h-full w-full rounded-full"
+                                  style={{
+                                    background: swatch.background,
+                                    boxShadow: `inset 0 0 0 1px ${swatch.borderColor}`,
+                                  }}
+                                />
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : useSegmented ? (
+                        <div
+                          data-pdp-sticky-segmented-bar="true"
+                          className={`grid rounded-full border border-[#e5e2dc] bg-[#faf9f6] p-1 gap-1 ${
+                            group.values.length === 3
+                              ? 'grid-cols-3'
+                              : 'grid-cols-2'
+                          }`}
+                        >
+                          {group.values.map((opt) => {
+                            const isSelected = currentVal === opt.value
+                            const available = checkAvailable(group.id, opt.value)
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                tabIndex={tabIndex}
+                                data-pdp-sticky-option-value={opt.value}
+                                disabled={!available}
+                                aria-pressed={isSelected}
+                                onClick={() =>
+                                  onSelectOption?.(group.id, opt.value)
+                                }
+                                className={`rounded-full px-3 py-2 text-[12.5px] transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed truncate ${
+                                  isSelected
+                                    ? 'border border-[#111111] bg-white font-semibold text-[#111111] shadow-2xs'
+                                    : 'border border-transparent bg-transparent font-medium text-[#595959] hover:text-[#111111]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {group.values.map((opt) => {
+                            const isSelected = currentVal === opt.value
+                            const available = checkAvailable(group.id, opt.value)
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                tabIndex={tabIndex}
+                                data-pdp-sticky-option-value={opt.value}
+                                disabled={!available}
+                                aria-pressed={isSelected}
+                                onClick={() =>
+                                  onSelectOption?.(group.id, opt.value)
+                                }
+                                className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium border transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                  isSelected
+                                    ? 'border-[#111111] bg-[#111111] text-white'
+                                    : 'border-[#e5e2dc] bg-white text-[#111111] hover:border-[#111111]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </fieldset>
+                  )
+                })}
+              </div>
+
+              {/* Subtle Bottom Row: Optional Jump to Photos + Done */}
+              <div className="flex items-center justify-between gap-3 border-t border-[#ece9e2] bg-[#faf9f6] px-4 py-2.5 sm:px-5">
+                <button
+                  type="button"
+                  tabIndex={tabIndex}
+                  data-pdp-sticky-jump-photos="true"
+                  onClick={handleJumpToPhotos}
+                  className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-[12px] font-medium text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  <span>Jump to photos</span>
+                  <ArrowUp className="h-3 w-3" strokeWidth={1.9} />
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={tabIndex}
+                  data-pdp-sticky-options-done="true"
+                  onClick={() => setOptionsOpen(false)}
+                  className="inline-flex h-8 items-center justify-center rounded-full bg-[#111111] px-4 text-[12.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Desktop Bar (>= md) */}
       <div className="hidden md:flex mx-auto max-w-[1280px] items-center justify-between gap-4 px-6 lg:px-8 py-3">
-        {/* Left Cluster: 44x44 Thumbnail + Stacked Title & Editable Variant Summary */}
+        {/* Left Cluster: 44x44 Thumbnail + Stacked Title & In-Place Variant Selector Trigger */}
         <div className="flex items-center gap-3.5 min-w-0">
           <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-[#ece9e2] bg-[#f7f6f3]">
             <SafeMediaImage
@@ -94,21 +422,35 @@ export function ProductStickyActionBar({
             <p className="m-0 text-[14px] font-semibold leading-[1.3] text-[#111111] truncate max-w-[340px] lg:max-w-[440px]">
               {productTitle}
             </p>
-            {variantSummary ? (
+            {hasOptionsPopover ? (
               <button
+                ref={desktopTriggerRef}
                 type="button"
                 tabIndex={tabIndex}
-                data-pdp-sticky-edit="true"
-                onClick={onEditOptions}
+                data-pdp-sticky-options-trigger="true"
+                aria-expanded={optionsOpen}
+                aria-haspopup="dialog"
+                aria-controls={optionsOpen ? popoverId : undefined}
+                onClick={() => setOptionsOpen((prev) => !prev)}
                 className="mt-0.5 inline-flex max-w-full items-center gap-1.5 border-0 bg-transparent p-0 text-[12px] text-[#595959] hover:text-[#111111] transition-colors cursor-pointer"
               >
-                <span className="truncate">{variantSummary}</span>
+                <span
+                  data-pdp-sticky-variant-summary="true"
+                  className="truncate"
+                >
+                  {variantSummary ?? 'Select options'}
+                </span>
                 <span aria-hidden="true" className="shrink-0 text-[#b0aba2]">
                   ·
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[#111111] underline decoration-[#cfcbc3] underline-offset-2">
-                  <span>Edit</span>
-                  <Pencil className="h-2.5 w-2.5" strokeWidth={1.9} />
+                <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[#111111]">
+                  <span>Change</span>
+                  <ChevronUp
+                    className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                      optionsOpen ? 'rotate-180' : 'rotate-0'
+                    }`}
+                    strokeWidth={2}
+                  />
                 </span>
               </button>
             ) : priceState.kind === 'custom_quote' ? (
@@ -216,11 +558,14 @@ export function ProductStickyActionBar({
               tabIndex={tabIndex}
               data-pdp-sticky-cta="true"
               disabled={action.disabled}
-              onClick={onAddToBag}
+              onClick={handleAddClick}
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] disabled:bg-[#a3a3a3] disabled:cursor-not-allowed transition-colors cursor-pointer tabular-nums"
             >
               {isSubmitting ? (
-                <Loader2 className="h-4 w-4 animate-spin shrink-0" strokeWidth={2} />
+                <Loader2
+                  className="h-4 w-4 animate-spin shrink-0"
+                  strokeWidth={2}
+                />
               ) : (
                 <ShoppingBag className="h-4 w-4 shrink-0" strokeWidth={1.8} />
               )}
@@ -287,20 +632,35 @@ export function ProductStickyActionBar({
             )}
           </div>
 
-          {mobileVariantSummary ? (
+          {hasOptionsPopover ? (
             <button
+              ref={mobileTriggerRef}
               type="button"
               tabIndex={tabIndex}
-              data-pdp-sticky-edit-mobile="true"
-              onClick={onEditOptions}
+              data-pdp-sticky-options-trigger-mobile="true"
+              aria-expanded={optionsOpen}
+              aria-haspopup="dialog"
+              aria-controls={optionsOpen ? popoverId : undefined}
+              onClick={() => setOptionsOpen((prev) => !prev)}
               className="mt-0.5 inline-flex max-w-full items-center gap-1 border-0 bg-transparent p-0 text-[11.5px] leading-[1.3] text-[#595959] hover:text-[#111111] transition-colors cursor-pointer text-left"
             >
-              <span className="truncate">{mobileVariantSummary}</span>
+              <span
+                data-pdp-sticky-variant-summary-mobile="true"
+                className="truncate"
+              >
+                {mobileVariantSummary ?? 'Select options'}
+              </span>
               <span aria-hidden="true" className="shrink-0 text-[#b0aba2]">
                 ·
               </span>
-              <span className="shrink-0 font-medium text-[#111111] underline decoration-[#cfcbc3] underline-offset-2">
-                Edit
+              <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[#111111]">
+                <span>Change</span>
+                <ChevronUp
+                  className={`h-3 w-3 transition-transform duration-200 ${
+                    optionsOpen ? 'rotate-180' : 'rotate-0'
+                  }`}
+                  strokeWidth={2}
+                />
               </span>
             </button>
           ) : (
@@ -338,11 +698,14 @@ export function ProductStickyActionBar({
               tabIndex={tabIndex}
               data-pdp-sticky-cta-mobile="true"
               disabled={action.disabled}
-              onClick={onAddToBag}
+              onClick={handleAddClick}
               className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] disabled:bg-[#a3a3a3] disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               {isSubmitting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" strokeWidth={2} />
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin shrink-0"
+                  strokeWidth={2}
+                />
               ) : null}
               <span>{action.mobileLabel}</span>
             </button>
