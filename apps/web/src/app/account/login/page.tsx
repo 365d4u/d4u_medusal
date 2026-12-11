@@ -3,16 +3,21 @@ import type { Metadata } from 'next'
 import { AccountLoginClient } from '@/components/account/AccountLoginClient'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Card } from '@/components/ui/Card'
+import { resolveRuntimeGoogleClientId } from '@/lib/google-auth-config'
+
+export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
   title: 'Sign In | 365D4U Account',
   description:
     'Sign in to your 365D4U fine jewelry account with a one-time email code, password, or Google.',
-  referrer: 'no-referrer',
+  referrer: 'no-referrer-when-downgrade',
   robots: { index: false, follow: false },
 }
 
 export default function AccountLoginPage() {
+  const googleClientId = resolveRuntimeGoogleClientId()
+
   return (
     <Suspense
       fallback={
@@ -26,7 +31,7 @@ export default function AccountLoginPage() {
         </PageContainer>
       }
     >
-      <AccountLoginClient />
+      <AccountLoginClient googleClientId={googleClientId} />
     </Suspense>
   )
 }

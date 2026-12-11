@@ -760,7 +760,7 @@ export function CheckoutPageClient() {
           </Alert>
           <div className="flex flex-wrap gap-3">
             <ButtonLink
-              href="/account/login?next=%2Fcheckout&reason=expired"
+              href="/account/login?next=%2Faccount%2Fcheckout-resume&reason=expired"
               variant="primary"
               size="md"
             >
@@ -838,7 +838,7 @@ export function CheckoutPageClient() {
                 with your account.
               </p>
               <ButtonLink
-                href="/account/login?next=%2Fcheckout&reason=expired"
+                href="/account/login?next=%2Faccount%2Fcheckout-resume&reason=expired"
                 variant="primary"
                 size="sm"
               >

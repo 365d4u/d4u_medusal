@@ -283,8 +283,11 @@ export function validateAccountPassword(value: string): PasswordValidationResult
 
 /**
  * Strict same-origin return-path allowlist for `/account/login?next=...`.
- * Allows ONLY `/account` (and its subpaths, excluding `/account/login` and `/account/api/*`)
- * or `/pay/return` (for returning from login to resume single-order payment confirmation).
+ * Allows ONLY:
+ * - `/account` (and its subpaths, excluding `/account/login` and `/account/api/*`)
+ * - exact `/checkout` (mapped to `/account/checkout-resume` so guest cart binding runs cleanly)
+ * - `/pay/return` (optional `?resume=1`)
+ * - `/product/<handle>` (optional `?wishlist=pending`)
  * Rejects protocol-relative URLs, external URLs, `javascript:`, backslashes, control chars, and `..`.
  */
 export function sanitizeAccountNextPath(
@@ -301,6 +304,10 @@ export function sanitizeAccountNextPath(
     /[\u0000-\u001f\u007f]/u.test(trimmed)
   ) {
     return fallback
+  }
+
+  if (trimmed === '/checkout') {
+    return '/account/checkout-resume'
   }
 
   let parsed: URL

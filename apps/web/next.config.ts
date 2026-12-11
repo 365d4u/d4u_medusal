@@ -16,6 +16,25 @@ const securityHeaders = [
   },
 ]
 
+const googleLoginHeaders = [
+  {
+    key: 'Referrer-Policy',
+    value: 'no-referrer-when-downgrade',
+  },
+  {
+    key: 'Cross-Origin-Opener-Policy',
+    value: 'same-origin-allow-popups',
+  },
+  {
+    key: 'Cache-Control',
+    value: 'no-store, max-age=0',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
+  },
+]
+
 const privateStorefrontHeaders = [
   ...securityHeaders,
   {
@@ -90,6 +109,10 @@ const nextConfig: NextConfig = {
       {
         source: '/account/:path*',
         headers: securityHeaders,
+      },
+      {
+        source: '/account/login',
+        headers: googleLoginHeaders,
       },
       {
         source: '/cart',

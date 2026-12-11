@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { describe, it } from 'node:test'
+import nextConfig from '../next.config.ts'
+import { sanitizeAccountNextPath } from '../src/lib/account-api.ts'
+import {
+  resolveRuntimeGoogleClientId,
+  sanitizeGoogleClientId,
+} from '../src/lib/google-auth-config.ts'
+
+const WEB_ROOT = path.resolve(import.meta.dirname, '..')
+
+describe('Item 145: Runtime Google OAuth Web Client ID resolution', () => {
+  it('prefers GOOGLE_OAUTH_CLIENT_ID over NEXT_PUBLIC_GOOGLE_CLIENT_ID and trims cleanly', () => {
+    const resolved = resolveRuntimeGoogleClientId({
+      GOOGLE_OAUTH_CLIENT_ID: '  1234567890-runtime.apps.googleusercontent.com  ',
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: '9999999999-public.apps.googleusercontent.com',
+    })
+    assert.equal(resolved, '1234567890-runtime.apps.googleusercontent.com')
+  })
+
+  it('falls back to NEXT_PUBLIC_GOOGLE_CLIENT_ID when GOOGLE_OAUTH_CLIENT_ID is absent or whitespace', () => {
+    assert.equal(
+      resolveRuntimeGoogleClientId({
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: '9999999999-public.apps.googleusercontent.com',
+      }),
+      '9999999999-public.apps.googleusercontent.com'
+    )
+    assert.equal(
+      resolveRuntimeGoogleClientId({
+        GOOGLE_OAUTH_CLIENT_ID: '   \t  ',
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: '  9999999999-public.apps.googleusercontent.com ',
+      }),
+      '9999999999-public.apps.googleusercontent.com'
+    )
+  })
+
+  it('rejects blank, whitespace, oversized, control-char, or invalid client IDs', () => {
+    assert.equal(resolveRuntimeGoogleClientId({}), null)
+    assert.equal(
+      resolveRuntimeGoogleClientId({
+        GOOGLE_OAUTH_CLIENT_ID: '',
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: '   ',
+      }),
+      null
+    )
+    const invalidValues = [
+      '',
+      '   ',
+      '12345 bad-space.apps.googleusercontent.com',
+      '12345\nnewline.apps.googleusercontent.com',
+      '12345\r\nheader.apps.googleusercontent.com',
+      '12345\u0000null.apps.googleusercontent.com',
+      '<script>alert(1)</script>',
+      'https://accounts.google.com/client',
+      'a'.repeat(257),
+    ]
+    for (const candidate of invalidValues) {
+      assert.equal(
+        sanitizeGoogleClientId(candidate),
+        null,
+        `Expected ${JSON.stringify(candidate)} to be rejected`
+      )
+      assert.equal(
+        resolveRuntimeGoogleClientId({ GOOGLE_OAUTH_CLIENT_ID: candidate }),
+        null,
+        `Expected primary ${JSON.stringify(candidate)} to be rejected`
+      )
+      assert.equal(
+        resolveRuntimeGoogleClientId({ NEXT_PUBLIC_GOOGLE_CLIENT_ID: candidate }),
+        null,
+        `Expected fallback ${JSON.stringify(candidate)} to be rejected`
+      )
+    }
+    assert.equal(sanitizeGoogleClientId('a'.repeat(256)), 'a'.repeat(256))
+  })
+})
+
+describe('Item 145: Safe redirect allowlist for /checkout and open-redirect defenses', () => {
+  it('maps exact /checkout to /account/checkout-resume while preserving all allowed targets', () => {
+    assert.equal(
+      sanitizeAccountNextPath('/checkout'),
+      '/account/checkout-resume'
+    )
+    assert.equal(
+      sanitizeAccountNextPath('  /checkout  '),
+      '/account/checkout-resume'
+    )
+    assert.equal(
+      sanitizeAccountNextPath('/account/checkout-resume'),
+      '/account/checkout-resume'
+    )
+    assert.equal(
+      sanitizeAccountNextPath('/product/custom-ring-set?wishlist=pending'),
+      '/product/custom-ring-set?wishlist=pending'
+    )
+    assert.equal(sanitizeAccountNextPath('/account/orders'), '/account/orders')
+  })
+
+  it('strictly rejects open redirects, non-exact checkout variants, login loops, and BFF API routes', () => {
+    const rejected = [
+      '//evil.com',
+      '//evil.com/checkout',
+      'https://evil.com',
+      'https://evil.com/checkout',
+      'http://evil.com/account',
+      '/checkout-evil',
+      '/checkout/',
+      '/checkout?evil=1',
+      '/checkout#frag',
+      '/foo/../checkout',
+      '/account/api/auth/google',
+      '/account/api/auth/session',
+      '/account/login',
+      '/account/login?next=/checkout',
+      '/\\evil.com',
+      'javascript:alert(1)',
+    ]
+    for (const candidate of rejected) {
+      assert.equal(
+        sanitizeAccountNextPath(candidate),
+        '/account',
+        `Expected ${JSON.stringify(candidate)} to fall back to /account`
+      )
+    }
+  })
+})
+
+describe('Item 145: Scoped Google GIS headers in next.config.ts', () => {
+  it('sets no-referrer-when-downgrade and same-origin-allow-popups on /account/login while keeping /pay and /account/* strict', async () => {
+    const rules = await nextConfig.headers!()
+    const loginIndex = rules.findIndex((r) => r.source === '/account/login')
+    const accountWildcardIndex = rules.findIndex(
+      (r) => r.source === '/account/:path*'
+    )
+    const payRule = rules.find((r) => r.source === '/pay')
+    const payWildcardRule = rules.find((r) => r.source === '/pay/:path*')
+    const accountWildcardRule = rules.find((r) => r.source === '/account/:path*')
+
+    assert.ok(loginIndex >= 0, 'Missing /account/login header rule')
+    assert.ok(accountWildcardIndex >= 0, 'Missing /account/:path* header rule')
+    assert.ok(
+      loginIndex > accountWildcardIndex,
+      '/account/login rule must override /account/:path*'
+    )
+
+    const loginHeaders = new Map(
+      rules[loginIndex].headers.map((h) => [h.key, h.value])
+    )
+    assert.equal(
+      loginHeaders.get('Referrer-Policy'),
+      'no-referrer-when-downgrade'
+    )
+    assert.equal(
+      loginHeaders.get('Cross-Origin-Opener-Policy'),
+      'same-origin-allow-popups'
+    )
+    assert.equal(loginHeaders.get('Cache-Control'), 'no-store, max-age=0')
+    assert.equal(loginHeaders.get('X-Content-Type-Options'), 'nosniff')
+
+    for (const strictRule of [payRule, payWildcardRule, accountWildcardRule]) {
+      assert.ok(strictRule, 'Missing strict security header rule')
+      const hdrs = new Map(strictRule.headers.map((h) => [h.key, h.value]))
+      assert.equal(hdrs.get('Referrer-Policy'), 'no-referrer')
+      assert.equal(hdrs.get('Cross-Origin-Opener-Policy'), undefined)
+    }
+  })
+})
+
+describe('Item 145: Structural hardening on login page, EmailFirstAuthCard, and CheckoutPageClient', () => {
+  it('injects runtime googleClientId on /account/login with force-dynamic and GIS-compatible metadata', () => {
+    const pageSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/account/login/page.tsx'),
+      'utf8'
+    )
+    assert.match(pageSrc, /export const dynamic\s*=\s*['"]force-dynamic['"]/)
+    assert.match(pageSrc, /referrer:\s*['"]no-referrer-when-downgrade['"]/)
+    assert.match(pageSrc, /robots:\s*\{\s*index:\s*false,\s*follow:\s*false\s*\}/)
+    assert.match(pageSrc, /resolveRuntimeGoogleClientId\(\)/)
+    assert.match(pageSrc, /googleClientId=\{googleClientId\}/)
+  })
+
+  it('locks the 409 Google OTP email read-only and provides visible warm-stone GIS retry fallback without backdrop-blur', () => {
+    const cardSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/EmailFirstAuthCard.tsx'),
+      'utf8'
+    )
+    // Runtime prop + backwards-compatible build-time fallback
+    assert.match(cardSrc, /googleClientId\?:\s*string \| null/)
+    assert.match(cardSrc, /GIS_LOAD_TIMEOUT_MS\s*=\s*8000/)
+    // Visible warm-stone fallback + retry button
+    assert.match(cardSrc, /data-testid="google-gis-fallback"/)
+    assert.match(cardSrc, /data-testid="google-gis-retry-button"/)
+    assert.match(cardSrc, /Retry Google Sign-In/)
+    assert.match(cardSrc, /bg-\[#F7F6F3\]/)
+    assert.match(cardSrc, /border-\[#E5E2DC\]/)
+    assert.equal(
+      cardSrc.includes('backdrop-blur'),
+      false,
+      'EmailFirstAuthCard must preserve solid surface without backdrop-blur'
+    )
+    // Locked read-only 409 Google verification mailbox + clear exit action
+    assert.match(cardSrc, /data-testid="google-verify-locked-email"/)
+    assert.match(cardSrc, /id="google-verify-email"/)
+    assert.match(cardSrc, /readOnly/)
+    assert.match(cardSrc, /aria-readonly="true"/)
+    assert.match(cardSrc, /targetEmail:\s*googleVerifyEmail/)
+    assert.match(cardSrc, /Use a different sign-in method/)
+    assert.equal(
+      cardSrc.includes('id="google-verify-email"') &&
+        /id="google-verify-email"[\s\S]{0,220}onChange=/.test(cardSrc),
+      false,
+      'google-verify-email must remain read-only with no onChange handler'
+    )
+  })
+
+  it('has zero stale next=/checkout links in CheckoutPageClient.tsx', () => {
+    const checkoutSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/checkout/CheckoutPageClient.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      checkoutSrc.includes('next=%2Fcheckout&'),
+      false,
+      'CheckoutPageClient must not link to stale next=%2Fcheckout'
+    )
+    assert.equal(
+      checkoutSrc.includes('next=/checkout'),
+      false,
+      'CheckoutPageClient must not link to stale next=/checkout'
+    )
+    const resumeMatches = checkoutSrc.match(
+      /\/account\/login\?next=%2Faccount%2Fcheckout-resume/g
+    )
+    assert.ok(
+      resumeMatches && resumeMatches.length >= 3,
+      'Expected guest and expired-session checkout links to target /account/checkout-resume'
+    )
+  })
+})

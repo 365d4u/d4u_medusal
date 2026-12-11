@@ -12,7 +12,13 @@ import { Card } from '@/components/ui/Card'
 import { ComplianceAssurance } from '@/components/ComplianceAssurance'
 import { EmailFirstAuthCard } from './EmailFirstAuthCard'
 
-export function AccountLoginClient() {
+export interface AccountLoginClientProps {
+  googleClientId?: string | null
+}
+
+export function AccountLoginClient({
+  googleClientId,
+}: AccountLoginClientProps = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const rawNext = searchParams.get('next')
@@ -78,6 +84,7 @@ export function AccountLoginClient() {
           <EmailFirstAuthCard
             onAuthenticated={handleAuthenticated}
             notice={notice}
+            googleClientId={googleClientId}
           />
           <div className="mx-auto w-full max-w-[440px]">
             <ComplianceAssurance compact />

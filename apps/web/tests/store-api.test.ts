@@ -1943,7 +1943,7 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
 })
 
 describe('next.config.ts security headers', () => {
-  it('enforces Referrer-Policy: no-referrer and Cache-Control: no-store on /pay and /account routes with zero legacy paths', async () => {
+  it('enforces Referrer-Policy: no-referrer on sensitive routes and scoped GIS headers on /account/login with zero legacy paths', async () => {
     assert.equal(typeof nextConfig.headers, 'function')
     const rules = await nextConfig.headers!()
     const sources = rules.map((r) => r.source)
@@ -1951,6 +1951,11 @@ describe('next.config.ts security headers', () => {
     assert.ok(sources.includes('/pay/:path*'))
     assert.ok(sources.includes('/account'))
     assert.ok(sources.includes('/account/:path*'))
+    assert.ok(sources.includes('/account/login'))
+    assert.ok(
+      sources.indexOf('/account/login') > sources.indexOf('/account/:path*'),
+      '/account/login rule must appear after /account/:path* so its scoped GIS headers override cleanly'
+    )
     assert.equal(sources.includes('/payment/:path*'), false)
     assert.equal(
       sources.some((s) => s.includes('custom-payment')),
@@ -1958,7 +1963,15 @@ describe('next.config.ts security headers', () => {
     )
     for (const rule of rules) {
       const byKey = new Map(rule.headers.map((h) => [h.key, h.value]))
-      assert.equal(byKey.get('Referrer-Policy'), 'no-referrer')
+      if (rule.source === '/account/login') {
+        assert.equal(byKey.get('Referrer-Policy'), 'no-referrer-when-downgrade')
+        assert.equal(
+          byKey.get('Cross-Origin-Opener-Policy'),
+          'same-origin-allow-popups'
+        )
+      } else {
+        assert.equal(byKey.get('Referrer-Policy'), 'no-referrer')
+      }
       assert.match(byKey.get('Cache-Control') ?? '', /no-store/)
       assert.equal(byKey.get('X-Content-Type-Options'), 'nosniff')
     }

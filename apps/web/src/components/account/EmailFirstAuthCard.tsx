@@ -22,6 +22,7 @@ import {
   type AccountCustomerProfile,
 } from '@/lib/account-api'
 import { StoreApiError } from '@/lib/store-api'
+import { sanitizeGoogleClientId } from '@/lib/google-auth-config'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -30,6 +31,7 @@ import { PasswordRequirementsChecklist } from './PasswordRequirementsChecklist'
 
 type AuthStep = 'email' | 'otp' | 'password' | 'reset' | 'google_verify'
 type OtpPurpose = 'login' | 'password_reset'
+type GoogleButtonState = 'idle' | 'loading' | 'ready' | 'unavailable'
 
 interface SendOtpResult {
   ok: boolean
@@ -71,21 +73,42 @@ export interface EmailFirstAuthCardProps {
   title?: string
   subtitle?: string
   compact?: boolean
+  /**
+   * Optional runtime server-injected Google OAuth Web Client ID.
+   * When omitted (`undefined`), falls back to build-time `NEXT_PUBLIC_GOOGLE_CLIENT_ID`.
+   */
+  googleClientId?: string | null
 }
 
-const GOOGLE_CLIENT_ID =
+const BUILD_TIME_GOOGLE_CLIENT_ID =
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || ''
 
 const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client'
+const GIS_LOAD_TIMEOUT_MS = 8000
 let gisLoadPromise: Promise<GoogleAccountsId> | null = null
+
+function resetGoogleIdentityServicesLoader(): void {
+  gisLoadPromise = null
+  if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[data-d4u-gsi="true"]'
+    )
+    if (existingScript?.parentNode && !window.google?.accounts?.id) {
+      existingScript.parentNode.removeChild(existingScript)
+    }
+  }
+}
 
 /**
  * Module-scoped resettable Google Identity Services script loader:
  * - Resolves immediately if `window.google?.accounts?.id` is already present.
- * - Uses paired `addEventListener` / `removeEventListener` cleanup.
- * - Resets the cached promise and removes failed scripts on error so retries work cleanly.
+ * - Enforces an 8-second load timeout guard so blocked/stalled requests fail cleanly.
+ * - Uses paired `addEventListener` / `removeEventListener` + timeout cleanup.
+ * - Resets the cached promise and removes failed scripts on error/timeout so retries work cleanly.
  */
-function loadGoogleIdentityServices(): Promise<GoogleAccountsId> {
+function loadGoogleIdentityServices(
+  timeoutMs = GIS_LOAD_TIMEOUT_MS
+): Promise<GoogleAccountsId> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.reject(new Error('Browser DOM unavailable'))
   }
@@ -102,34 +125,45 @@ function loadGoogleIdentityServices(): Promise<GoogleAccountsId> {
       'script[data-d4u-gsi="true"]'
     )
     const script = existingScript ?? document.createElement('script')
+    let settled = false
+    let timeoutId: number | null = null
 
     const cleanupListeners = () => {
       script.removeEventListener('load', handleLoad)
       script.removeEventListener('error', handleError)
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId)
+        timeoutId = null
+      }
+    }
+
+    const fail = (message: string) => {
+      if (settled) return
+      settled = true
+      cleanupListeners()
+      resetGoogleIdentityServicesLoader()
+      reject(new Error(message))
     }
 
     const handleLoad = () => {
-      cleanupListeners()
+      if (settled) return
       const gsi = window.google?.accounts?.id
       if (gsi) {
+        settled = true
+        cleanupListeners()
         resolve(gsi)
       } else {
-        gisLoadPromise = null
-        if (script.parentNode) {
-          script.parentNode.removeChild(script)
-        }
-        reject(new Error('Google Identity Services did not initialize.'))
+        fail('Google Identity Services did not initialize.')
       }
     }
 
     const handleError = () => {
-      cleanupListeners()
-      gisLoadPromise = null
-      if (script.parentNode) {
-        script.parentNode.removeChild(script)
-      }
-      reject(new Error('Failed to load Google Identity Services script.'))
+      fail('Failed to load Google Identity Services script.')
     }
+
+    timeoutId = window.setTimeout(() => {
+      fail('Timed out loading Google Identity Services script.')
+    }, timeoutMs)
 
     script.addEventListener('load', handleLoad)
     script.addEventListener('error', handleError)
@@ -177,7 +211,13 @@ export function EmailFirstAuthCard({
   title = 'Sign in or create an account',
   subtitle = 'Enter your email address to receive a one-time 6-digit verification code—no password required.',
   compact = false,
+  googleClientId,
 }: EmailFirstAuthCardProps) {
+  const resolvedGoogleClientId =
+    googleClientId === undefined
+      ? sanitizeGoogleClientId(BUILD_TIME_GOOGLE_CLIENT_ID)
+      : sanitizeGoogleClientId(googleClientId)
+
   const [step, setStep] = useState<AuthStep>('email')
   const [email, setEmail] = useState('')
   const [otpCode, setOtpCode] = useState('')
@@ -189,6 +229,7 @@ export function EmailFirstAuthCard({
 
   // Strictly in-memory React state for Google first-time third-party domain verification (409).
   const [pendingGoogleIdToken, setPendingGoogleIdToken] = useState<string | null>(null)
+  const [pendingGoogleEmail, setPendingGoogleEmail] = useState<string | null>(null)
 
   // Per-(email, purpose) cooldown deadlines in epoch ms.
   const [cooldownDeadlines, setCooldownDeadlines] = useState<Map<string, number>>(
@@ -204,7 +245,8 @@ export function EmailFirstAuthCard({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [resending, setResending] = useState(false)
-  const [googleReady, setGoogleReady] = useState(false)
+  const [googleState, setGoogleState] = useState<GoogleButtonState>('idle')
+  const [googleRetryAttempt, setGoogleRetryAttempt] = useState(0)
   const [googleSubmitting, setGoogleSubmitting] = useState(false)
 
   const mountedRef = useRef(true)
@@ -283,7 +325,14 @@ export function EmailFirstAuthCard({
   )
 
   const normalizedEmail = normalizeAccountEmail(email)
+  const googleVerifyEmail = pendingGoogleEmail
+    ? normalizeAccountEmail(pendingGoogleEmail)
+    : ''
   const loginCooldownSeconds = getCooldownSeconds(normalizedEmail, 'login')
+  const googleVerifyCooldownSeconds = getCooldownSeconds(
+    googleVerifyEmail,
+    'login'
+  )
   const resetCooldownSeconds = getCooldownSeconds(normalizedEmail, 'password_reset')
   const hasSentResetCode = Boolean(
     normalizedEmail && sentResetEmails.has(normalizedEmail)
@@ -298,6 +347,7 @@ export function EmailFirstAuthCard({
       const res = await loginWithGoogleIdToken({ id_token: credential })
       if (!mountedRef.current) return
       setPendingGoogleIdToken(null)
+      setPendingGoogleEmail(null)
       onAuthenticatedRef.current(res.customer)
     } catch (err) {
       if (!mountedRef.current) return
@@ -307,6 +357,7 @@ export function EmailFirstAuthCard({
         err.code === 'GOOGLE_EMAIL_VERIFICATION_REQUIRED'
       ) {
         const emailHint = extractEmailHintFromIdToken(credential)
+        setPendingGoogleEmail(emailHint)
         if (emailHint) {
           setEmail(emailHint)
         }
@@ -327,12 +378,13 @@ export function EmailFirstAuthCard({
     }
   }, [])
 
-  // Lazily load official Google Identity Services ONLY when NEXT_PUBLIC_GOOGLE_CLIENT_ID is set.
+  // Lazily load official Google Identity Services ONLY when a Google Client ID is configured.
   useEffect(() => {
-    if (!GOOGLE_CLIENT_ID || step !== 'email') {
+    if (!resolvedGoogleClientId || step !== 'email') {
       return
     }
     let cancelled = false
+    setGoogleState('loading')
 
     void loadGoogleIdentityServices()
       .then((gsi) => {
@@ -342,7 +394,7 @@ export function EmailFirstAuthCard({
         try {
           container.innerHTML = ''
           gsi.initialize({
-            client_id: GOOGLE_CLIENT_ID,
+            client_id: resolvedGoogleClientId,
             callback: (resp) => {
               if (cancelled || !mountedRef.current) return
               if (resp.credential) {
@@ -360,23 +412,32 @@ export function EmailFirstAuthCard({
             text: 'continue_with',
             width: Math.min(376, container.clientWidth || 360),
           })
-          setGoogleReady(true)
+          setGoogleState('ready')
         } catch {
           if (!cancelled && mountedRef.current) {
-            setGoogleReady(false)
+            setGoogleState('unavailable')
           }
         }
       })
       .catch(() => {
         if (!cancelled && mountedRef.current) {
-          setGoogleReady(false)
+          setGoogleState('unavailable')
         }
       })
 
     return () => {
       cancelled = true
     }
-  }, [step, handleGoogleCredential])
+  }, [resolvedGoogleClientId, step, handleGoogleCredential, googleRetryAttempt])
+
+  const handleRetryGoogleSignIn = () => {
+    if (!resolvedGoogleClientId || googleState === 'loading' || googleSubmitting) {
+      return
+    }
+    resetGoogleIdentityServicesLoader()
+    setGoogleState('loading')
+    setGoogleRetryAttempt((prev) => prev + 1)
+  }
 
   const sendOtp = async (
     purpose: OtpPurpose,
@@ -559,6 +620,7 @@ export function EmailFirstAuthCard({
       })
       if (!mountedRef.current) return
       setPendingGoogleIdToken(null)
+      setPendingGoogleEmail(null)
       onAuthenticated(res.customer)
     } catch (err) {
       if (!mountedRef.current) return
@@ -680,6 +742,7 @@ export function EmailFirstAuthCard({
   const handleChangeEmail = () => {
     setStep('email')
     setPendingGoogleIdToken(null)
+    setPendingGoogleEmail(null)
     setOtpCode('')
     setPassword('')
     setNewPassword('')
@@ -757,27 +820,55 @@ export function EmailFirstAuthCard({
         {/* STEP 1: Email-First Entry with direct fallback links to password or existing code */}
         {step === 'email' ? (
           <div className="space-y-5">
-            {GOOGLE_CLIENT_ID ? (
-              <div className={googleReady ? 'space-y-4' : 'hidden'}>
-                <div className="flex flex-col items-center">
+            {resolvedGoogleClientId ? (
+              <>
+                <div className={googleState === 'ready' ? 'space-y-4' : 'hidden'}>
+                  <div className="flex flex-col items-center">
+                    <div
+                      ref={googleContainerRef}
+                      className="w-full flex justify-center min-h-[42px]"
+                    />
+                    {googleSubmitting ? (
+                      <p className="mt-2 text-xs text-[#595959]">
+                        Signing in with Google…
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="relative flex items-center">
+                    <div className="flex-1 border-t border-[#E5E5E5]" />
+                    <span className="px-3 text-[11px] uppercase tracking-[0.14em] text-[#737373]">
+                      or
+                    </span>
+                    <div className="flex-1 border-t border-[#E5E5E5]" />
+                  </div>
+                </div>
+
+                {googleState === 'unavailable' ? (
                   <div
-                    ref={googleContainerRef}
-                    className="w-full flex justify-center min-h-[42px]"
-                  />
-                  {googleSubmitting ? (
-                    <p className="mt-2 text-xs text-[#595959]">
-                      Signing in with Google…
+                    role="status"
+                    data-testid="google-gis-fallback"
+                    className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3.5 space-y-2.5"
+                  >
+                    <p className="m-0 text-xs text-[#4A463F] leading-relaxed">
+                      Google Sign-In couldn&apos;t load in this browser (it may
+                      be blocked by a privacy extension). You can retry or
+                      continue with email below.
                     </p>
-                  ) : null}
-                </div>
-                <div className="relative flex items-center">
-                  <div className="flex-1 border-t border-[#E5E5E5]" />
-                  <span className="px-3 text-[11px] uppercase tracking-[0.14em] text-[#737373]">
-                    or
-                  </span>
-                  <div className="flex-1 border-t border-[#E5E5E5]" />
-                </div>
-              </div>
+                    <div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid="google-gis-retry-button"
+                        onClick={handleRetryGoogleSignIn}
+                        className="border-[#D4CFC7] bg-white text-[#0D0D0D] hover:bg-[#F1EFEA]"
+                      >
+                        Retry Google Sign-In
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             ) : null}
 
             <form onSubmit={handleContinueEmail} className="space-y-4">
@@ -1094,19 +1185,34 @@ export function EmailFirstAuthCard({
         {/* STEP 2D: Google First-Time Link Email Ownership Verification (409) */}
         {step === 'google_verify' ? (
           <form onSubmit={handleGoogleVerifySubmit} className="space-y-4">
-            <Input
-              id="google-verify-email"
-              label="Google account email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@yourdomain.com"
-              disabled={submitting || resending}
-            />
+            <div
+              data-testid="google-verify-locked-email"
+              className="space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="google-verify-email"
+                  className="block text-xs font-medium text-[#111111]"
+                >
+                  Google account email
+                </label>
+                <span className="text-[11px] font-medium text-[#737373]">
+                  Locked to Google sign-in
+                </span>
+              </div>
+              <Input
+                id="google-verify-email"
+                type="email"
+                readOnly
+                aria-readonly="true"
+                value={googleVerifyEmail}
+                placeholder="Email associated with your Google account"
+                hint="Verification codes can only be sent to the email signed in with Google."
+                className="bg-[#F7F6F3] border-[#E5E2DC] text-[#595959] cursor-default focus:border-[#E5E2DC] focus:ring-0"
+              />
+            </div>
 
-            <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-[#595959]">
                 Send a 6-digit login code to verify this mailbox before linking Google.
               </p>
@@ -1115,12 +1221,21 @@ export function EmailFirstAuthCard({
                 variant="secondary"
                 size="sm"
                 loading={resending}
-                disabled={loginCooldownSeconds > 0 || submitting}
-                onClick={() => void sendOtp('login', { isResend: true })}
+                disabled={
+                  !googleVerifyEmail ||
+                  googleVerifyCooldownSeconds > 0 ||
+                  submitting
+                }
+                onClick={() =>
+                  void sendOtp('login', {
+                    isResend: true,
+                    targetEmail: googleVerifyEmail,
+                  })
+                }
                 className="shrink-0"
               >
-                {loginCooldownSeconds > 0
-                  ? `Resend in ${loginCooldownSeconds}s`
+                {googleVerifyCooldownSeconds > 0
+                  ? `Resend in ${googleVerifyCooldownSeconds}s`
                   : 'Send 6-digit code'}
               </Button>
             </div>
@@ -1158,10 +1273,11 @@ export function EmailFirstAuthCard({
             <div className="pt-4 border-t border-[#E5E5E5] flex items-center justify-center text-xs">
               <button
                 type="button"
+                data-testid="google-verify-cancel"
                 onClick={handleChangeEmail}
                 className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
               >
-                Back to sign in
+                Use a different sign-in method
               </button>
             </div>
           </form>
