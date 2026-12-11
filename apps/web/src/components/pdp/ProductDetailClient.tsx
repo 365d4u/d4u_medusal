@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
 import { ProductGalleryLightbox } from '@/components/pdp/ProductGalleryLightbox'
+import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import {
@@ -39,6 +40,11 @@ import {
   resolvePdpPriceState,
   shouldUseSegmentedOptionBar,
 } from '@/lib/pdp-option-swatches'
+import {
+  isPrimaryCtaScrolledPast,
+  PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX,
+  shouldShowPdpStickyBar,
+} from '@/lib/pdp-sticky-bar'
 import {
   detectSwipeAxis,
   INLINE_HOVER_ZOOM,
@@ -131,7 +137,7 @@ export function ProductDetailClient({
 }: ProductDetailClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { addItem } = useCart()
+  const { addItem, drawerOpen: cartDrawerOpen } = useCart()
 
   // Gallery state
   const [activeMediaIndex, setActiveMediaIndex] = useState(0)
@@ -164,6 +170,11 @@ export function ProductDetailClient({
   const [wishlistBusy, setWishlistBusy] = useState(false)
   const [wishlistMessage, setWishlistMessage] = useState<string | null>(null)
   const resumedIntentRef = useRef(false)
+
+  // Sticky bottom action bar visibility state
+  const primaryCtaRef = useRef<HTMLDivElement | null>(null)
+  const [primaryCtaScrolledPast, setPrimaryCtaScrolledPast] = useState(false)
+  const [footerVisible, setFooterVisible] = useState(false)
 
   const selectedVariant = useMemo(() => {
     if (product.isCustomQuote) return null
@@ -288,10 +299,9 @@ export function ProductDetailClient({
     }
   }
 
-  const handleScrollToAtelier = (event: React.MouseEvent<HTMLAnchorElement>) => {
+  const scrollToAtelierSection = useCallback(() => {
     const section = document.getElementById('questions-discussion')
-    if (!section) return
-    event.preventDefault()
+    if (!section) return false
     section.scrollIntoView({
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',
       block: 'start',
@@ -302,7 +312,111 @@ export function ProductDetailClient({
         input.focus({ preventScroll: true })
       }, 280)
     }
+    return true
+  }, [])
+
+  const handleScrollToAtelier = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (scrollToAtelierSection()) {
+      event.preventDefault()
+    }
   }
+
+  const handleScrollToBuyBox = useCallback(() => {
+    const buyBox = document.getElementById('pdp-buy-box')
+    if (!buyBox) return
+    buyBox.scrollIntoView({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    })
+  }, [])
+
+  // Observe primary CTA & page footer to control Proposal-C sticky bottom action bar
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+
+    const syncVisibilityFromViewport = () => {
+      const ctaEl = primaryCtaRef.current
+      if (ctaEl) {
+        const rect = ctaEl.getBoundingClientRect()
+        if (rect.width > 0 || rect.height > 0) {
+          setPrimaryCtaScrolledPast(
+            rect.bottom <= PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX
+          )
+        }
+      }
+      const footerEl = document.querySelector('footer')
+      if (footerEl) {
+        const fRect = footerEl.getBoundingClientRect()
+        setFooterVisible(fRect.top < window.innerHeight && fRect.bottom > 0)
+      }
+    }
+
+    let ctaObserver: IntersectionObserver | null = null
+    let footerObserver: IntersectionObserver | null = null
+
+    if (typeof IntersectionObserver !== 'undefined') {
+      const ctaEl = primaryCtaRef.current
+      if (ctaEl) {
+        ctaObserver = new IntersectionObserver(
+          (entries) => {
+            const entry = entries[0]
+            if (!entry) return
+            setPrimaryCtaScrolledPast(
+              isPrimaryCtaScrolledPast(
+                entry,
+                PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX
+              )
+            )
+          },
+          {
+            root: null,
+            rootMargin: `-${PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX}px 0px 0px 0px`,
+            threshold: 0,
+          }
+        )
+        ctaObserver.observe(ctaEl)
+      }
+
+      const footerEl = document.querySelector('footer')
+      if (footerEl) {
+        footerObserver = new IntersectionObserver(
+          (entries) => {
+            const entry = entries[0]
+            if (!entry) return
+            setFooterVisible(entry.isIntersecting)
+          },
+          {
+            root: null,
+            threshold: 0,
+          }
+        )
+        footerObserver.observe(footerEl)
+      }
+    }
+
+    let rafId: number | null = null
+    const scheduleSync = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        syncVisibilityFromViewport()
+      })
+    }
+
+    syncVisibilityFromViewport()
+    window.addEventListener('scroll', scheduleSync, { passive: true })
+    window.addEventListener('resize', scheduleSync, { passive: true })
+
+    return () => {
+      ctaObserver?.disconnect()
+      footerObserver?.disconnect()
+      window.removeEventListener('scroll', scheduleSync)
+      window.removeEventListener('resize', scheduleSync)
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+      }
+    }
+  }, [product.isCustomQuote])
 
   const gallerySlides = useMemo<ProductMediaItem[]>(() => {
     if (!overrideVariantImage) return product.media
@@ -719,6 +833,41 @@ export function ProductDetailClient({
     [product]
   )
 
+  const selectedOptionLabels = useMemo<Record<string, string>>(() => {
+    if (product.isCustomQuote) return {}
+    if (product.optionGroups.length > 0) {
+      const out: Record<string, string> = {}
+      for (const group of product.optionGroups) {
+        const currentVal = selection[group.id]
+        if (!currentVal) continue
+        const label =
+          group.values.find((v) => v.value === currentVal)?.label ?? currentVal
+        out[group.title || group.id] = label
+      }
+      return out
+    }
+    return selection
+  }, [product.isCustomQuote, product.optionGroups, selection])
+
+  const stickyThumbnailUrl = useMemo(() => {
+    if (overrideVariantImage) return overrideVariantImage
+    if (activeMedia?.type === 'image' && activeMedia.url) return activeMedia.url
+    if (activeMedia?.type === 'video' && activeMedia.posterUrl) {
+      return activeMedia.posterUrl
+    }
+    const firstImg = product.media.find((m) => m.type === 'image')
+    if (firstImg?.url) return firstImg.url
+    return product.media[0]?.posterUrl ?? null
+  }, [overrideVariantImage, activeMedia, product.media])
+
+  const lightboxOpen = zoomOpen && gallerySlides.length > 0
+  const stickyBarVisible = shouldShowPdpStickyBar({
+    primaryCtaScrolledPast,
+    footerVisible,
+    lightboxOpen,
+    cartDrawerOpen,
+  })
+
   const hasMultiMedia = product.media.length > 1
   const hasRealReviewAnchor =
     reviewSummary !== null &&
@@ -983,7 +1132,10 @@ export function ProductDetailClient({
       </div>
 
       {/* Right Column (~42%): Proposal C Conversion Hierarchy */}
-      <div className="lg:col-span-5 lg:sticky lg:top-[146px] space-y-5">
+      <div
+        id="pdp-buy-box"
+        className="lg:col-span-5 lg:sticky lg:top-[146px] scroll-mt-[146px] space-y-5"
+      >
         {/* 1. Eyebrow & Honest Review / Ask Atelier Anchor + Title + Price */}
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -1111,7 +1263,7 @@ export function ProductDetailClient({
               Solid Gold), and VVS moissanite or lab diamond selection.
             </p>
 
-            <div className="flex items-center gap-2.5">
+            <div ref={primaryCtaRef} className="flex items-center gap-2.5">
               <Link
                 href="/contact"
                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
@@ -1326,7 +1478,7 @@ export function ProductDetailClient({
 
             {/* 5. Primary Action Row: Quantity Stepper + Obsidian Add to Bag Pill + Circular Wishlist */}
             <div className="space-y-3 pt-0.5">
-              <div className="flex items-center gap-2 sm:gap-2.5">
+              <div ref={primaryCtaRef} className="flex items-center gap-2 sm:gap-2.5">
                 <div
                   aria-label="Quantity"
                   className="inline-flex h-12 shrink-0 items-center rounded-full border border-[#e5e2dc] bg-white px-1 sm:px-1.5"
@@ -1463,12 +1615,33 @@ export function ProductDetailClient({
 
       {/* Immersive Fullscreen Jewelry Cinema Lightbox */}
       <ProductGalleryLightbox
-        open={zoomOpen && gallerySlides.length > 0}
+        open={lightboxOpen}
         onOpenChange={setZoomOpen}
         slides={gallerySlides}
         activeIndex={effectiveSlideIndex}
         onIndexChange={handleSelectSlide}
         productTitle={product.title}
+      />
+
+      {/* Proposal-C Sticky Bottom Action Bar */}
+      <ProductStickyActionBar
+        visible={stickyBarVisible}
+        productTitle={product.title}
+        thumbnailUrl={stickyThumbnailUrl}
+        priceState={priceState}
+        selectedOptions={selectedOptionLabels}
+        inStock={Boolean(selectedVariant?.inStock)}
+        quantity={quantity}
+        onQuantityChange={setQuantity}
+        isSubmitting={addingToBag}
+        onAddToBag={() => void handleAddToBag()}
+        onEditOptions={handleScrollToBuyBox}
+        onAskAtelier={() => {
+          scrollToAtelierSection()
+        }}
+        savedInWishlist={savedInWishlist}
+        wishlistBusy={wishlistBusy}
+        onWishlistClick={() => void handleWishlistClick()}
       />
     </div>
   )
