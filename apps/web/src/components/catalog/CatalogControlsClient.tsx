@@ -227,6 +227,7 @@ export interface CatalogToolbarClientProps {
   activeFilterCount: number
   activeCategoryHandle?: string | null
   hideFilters?: boolean
+  compact?: boolean
 }
 
 /**
@@ -241,6 +242,7 @@ export function CatalogToolbarClient({
   activeFilterCount,
   activeCategoryHandle,
   hideFilters = false,
+  compact = false,
 }: CatalogToolbarClientProps) {
   const router = useRouter()
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -255,7 +257,11 @@ export function CatalogToolbarClient({
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[#e5e5e5] py-3.5">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 border-y border-[#e5e5e5] ${
+          compact ? 'py-2.5' : 'py-3.5'
+        }`}
+      >
         <div className="flex items-center gap-3">
           {!hideFilters ? (
             <button

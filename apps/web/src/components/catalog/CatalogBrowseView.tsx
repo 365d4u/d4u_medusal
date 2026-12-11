@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { ProductCard } from '@/components/storefront/ProductCard'
 import { CategoryWaterfallGrid } from './CategoryWaterfallGrid'
+import { WaterfallFloatingFilterClient } from './WaterfallFloatingFilterClient'
 import {
   CatalogFilterList,
   CatalogToolbarClient,
@@ -13,6 +14,11 @@ import {
   type ShopBrowseParams,
   type ShopFacets,
 } from '@/lib/catalog-api'
+import {
+  shouldShowDesktopCatalogSidebar,
+  shouldShowInlineToolbarFilters,
+  shouldShowWaterfallFloatingFilter,
+} from '@/lib/waterfall-floating-filter'
 
 export interface BreadcrumbItem {
   label: string
@@ -130,12 +136,25 @@ export function CatalogBrowseView({
   }
 
   const pageSlots = buildPaginationSlots(result.page, result.totalPages)
+  const isWaterfall = layout === 'waterfall'
+  const renderDesktopSidebar = shouldShowDesktopCatalogSidebar(layout, showSidebar)
+  const renderFloatingFilter = shouldShowWaterfallFloatingFilter(layout, showSidebar)
+  const renderInlineToolbarFilters = shouldShowInlineToolbarFilters(layout, showSidebar)
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
-      <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-16 sm:pt-8 sm:pb-20">
+      <div
+        className={
+          isWaterfall
+            ? 'mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-24 sm:pt-6 sm:pb-28'
+            : 'mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-16 sm:pt-8 sm:pb-20'
+        }
+      >
         {/* Breadcrumb */}
-        <nav aria-label="Breadcrumb" className="mb-5">
+        <nav
+          aria-label="Breadcrumb"
+          className={isWaterfall ? 'mb-3.5 sm:mb-4' : 'mb-5'}
+        >
           <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1
@@ -160,11 +179,17 @@ export function CatalogBrowseView({
         </nav>
 
         {/* Page Hero Header */}
-        <header className="mb-6 sm:mb-8 space-y-2.5">
+        <header
+          className={
+            isWaterfall
+              ? 'mb-4 sm:mb-5 space-y-1.5'
+              : 'mb-6 sm:mb-8 space-y-2.5'
+          }
+        >
           <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
             {eyebrow}
           </p>
-          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5">
             <h1 className="m-0 text-[28px] sm:text-[36px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111]">
               {title}
             </h1>
@@ -184,7 +209,13 @@ export function CatalogBrowseView({
 
         {/* Subcategory Quick-Pills (Category Pages) */}
         {subcategories.length > 0 ? (
-          <div className="mb-6 flex flex-wrap items-center gap-2">
+          <div
+            className={
+              isWaterfall
+                ? 'mb-4 flex flex-wrap items-center gap-2'
+                : 'mb-6 flex flex-wrap items-center gap-2'
+            }
+          >
             {subcategories.map((child) => (
               <Link
                 key={child.id}
@@ -203,7 +234,7 @@ export function CatalogBrowseView({
           </div>
         ) : null}
 
-        {/* Toolbar (Mobile Filters Trigger + Total Count + Sort) */}
+        {/* Toolbar (Standard: Mobile Filters + Count + Sort; Waterfall: Slim Count + Sort) */}
         <CatalogToolbarClient
           basePath={basePath}
           params={params}
@@ -211,7 +242,8 @@ export function CatalogBrowseView({
           totalCount={result.count}
           activeFilterCount={activeChips.length}
           activeCategoryHandle={activeCategoryHandle}
-          hideFilters={!showSidebar}
+          hideFilters={!renderInlineToolbarFilters}
+          compact={isWaterfall}
         />
 
         {/* Active Filter Chips */}
@@ -240,17 +272,17 @@ export function CatalogBrowseView({
           </div>
         ) : null}
 
-        {/* Main Content Grid: Optional Desktop Sidebar + Product Grid */}
+        {/* Main Content: Optional Desktop Sidebar (Grid) OR Full-Width Canvas (Waterfall) */}
         <div
           className={
-            showSidebar
-              ? layout === 'waterfall'
-                ? 'mt-7 grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[248px_minmax(0,1fr)] gap-6 xl:gap-9 items-start'
-                : 'mt-7 grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-8 lg:gap-10 items-start'
-              : 'mt-7'
+            renderDesktopSidebar
+              ? 'mt-7 grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-8 lg:gap-10 items-start'
+              : isWaterfall
+                ? 'mt-5 sm:mt-6'
+                : 'mt-7'
           }
         >
-          {showSidebar ? (
+          {renderDesktopSidebar ? (
             <aside
               aria-label="Catalog filters"
               className="hidden lg:block sticky top-[156px] rounded-[14px] border border-[#ebebeb] bg-[#fafafa] p-5"
@@ -397,6 +429,16 @@ export function CatalogBrowseView({
           </div>
         </div>
       </div>
+
+      {/* Always-reachable Floating Filter Button & Slide-Over Drawer for Waterfall Category Pages */}
+      {renderFloatingFilter ? (
+        <WaterfallFloatingFilterClient
+          basePath={basePath}
+          params={params}
+          facets={facets}
+          activeCategoryHandle={activeCategoryHandle}
+        />
+      ) : null}
     </main>
   )
 }
