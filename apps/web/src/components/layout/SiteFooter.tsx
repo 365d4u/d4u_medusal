@@ -187,75 +187,44 @@ export function SiteFooter() {
         ))}
       </div>
 
-      {/* Unified Brand Ownership & Official Channels Bar */}
+      {/* Unified Brand Ownership & Legal Bar */}
       <div className="mx-auto max-w-[1200px] mt-8 border-t border-white/10 pt-6 flex flex-col md:flex-row md:items-end md:justify-between gap-4 text-left">
         <div>
           <p className="m-0 text-[13px] font-medium text-white/90 tracking-[0.01em] leading-[1.5]">
-            © 2026 365D4U — Official Store of Custom365D
+            © 2026 365D4U · Custom365D
           </p>
           <p className="m-0 mt-1 text-[12px] leading-[1.6] text-white/50">
-            365d4u.com & custom365d.com · Operated by Masterpiece Innovation Design Co., Limited
+            365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center md:justify-end gap-x-3 gap-y-2 text-[12px] text-white/65">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <a
-              href="https://www.instagram.com/custom365d/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="h-[14px] w-[14px] shrink-0"
-              >
-                <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
-                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-                <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
-              </svg>
-              <span>@custom365d</span>
-            </a>
-            <span aria-hidden="true" className="text-white/35 select-none">
-              ·
-            </span>
-            <a
-              href="mailto:support@custom365d.com"
-              className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
-            >
-              support@custom365d.com
-            </a>
-          </div>
-
-          <span aria-hidden="true" className="hidden sm:inline text-white/35 select-none">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-white/65">
+          <a
+            href="mailto:support@custom365d.com"
+            className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
+          >
+            support@custom365d.com
+          </a>
+          <span aria-hidden="true" className="text-white/35 select-none">
             ·
           </span>
-
-          <div className="flex items-center gap-x-3">
-            <Link
-              href="/privacy-policy"
-              prefetch={false}
-              className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
-            >
-              Privacy
-            </Link>
-            <span aria-hidden="true" className="text-white/35 select-none">
-              ·
-            </span>
-            <Link
-              href="/terms-conditions"
-              prefetch={false}
-              className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
-            >
-              Terms
-            </Link>
-          </div>
+          <Link
+            href="/privacy-policy"
+            prefetch={false}
+            className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
+          >
+            Privacy
+          </Link>
+          <span aria-hidden="true" className="text-white/35 select-none">
+            ·
+          </span>
+          <Link
+            href="/terms-conditions"
+            prefetch={false}
+            className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
+          >
+            Terms
+          </Link>
         </div>
       </div>
     </footer>

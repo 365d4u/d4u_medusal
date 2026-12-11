@@ -132,53 +132,59 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
     }
   })
 
-  it('renders a single unified brand ownership & official channels bottom bar in SiteFooter.tsx', () => {
+  it('renders a single unified brand ownership & legal bottom bar in SiteFooter.tsx', () => {
     const footerSource = fs.readFileSync(SITE_FOOTER_PATH, 'utf8')
+    const bottomBarMarker = 'border-t border-white/10'
+    const bottomBarStart = footerSource.indexOf(bottomBarMarker)
+    assert.ok(bottomBarStart !== -1, 'SiteFooter.tsx must contain the bottom bar divider')
+    const bottomBarSource = footerSource.slice(bottomBarStart)
 
     assert.equal(
-      footerSource.includes('Official Store of Custom365D'),
+      bottomBarSource.includes('© 2026 365D4U · Custom365D'),
       true,
-      'SiteFooter.tsx must identify 365D4U as Official Store of Custom365D'
+      'SiteFooter.tsx bottom bar must display unified © 2026 365D4U · Custom365D heading'
     )
     assert.equal(
-      footerSource.includes('365d4u.com & custom365d.com'),
+      bottomBarSource.includes(
+        '365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.'
+      ),
       true,
-      'SiteFooter.tsx must convey 365d4u.com & custom365d.com brand unity'
+      'SiteFooter.tsx bottom bar must state 365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.'
     )
     assert.equal(
-      footerSource.includes('Masterpiece Innovation Design Co., Limited'),
+      bottomBarSource.includes('support@custom365d.com'),
       true,
-      'SiteFooter.tsx must retain legal operating entity Masterpiece Innovation Design Co., Limited'
+      'SiteFooter.tsx bottom bar must display support@custom365d.com'
     )
     assert.equal(
-      footerSource.includes('@custom365d'),
+      bottomBarSource.includes('href="mailto:support@custom365d.com"'),
       true,
-      'SiteFooter.tsx must display flagship Instagram handle @custom365d'
+      'SiteFooter.tsx bottom bar must link support@custom365d.com via mailto:'
     )
     assert.equal(
-      footerSource.includes('href="https://www.instagram.com/custom365d/"'),
-      true,
-      'SiteFooter.tsx must link @custom365d to official Instagram profile'
-    )
-    assert.equal(
-      footerSource.includes('support@custom365d.com'),
-      true,
-      'SiteFooter.tsx must display support@custom365d.com'
-    )
-    assert.equal(
-      footerSource.includes('href="mailto:support@custom365d.com"'),
-      true,
-      'SiteFooter.tsx must link support@custom365d.com via mailto:'
-    )
-    assert.equal(
-      footerSource.includes('href="/privacy-policy"'),
+      bottomBarSource.includes('href="/privacy-policy"'),
       true,
       'SiteFooter.tsx bottom bar must link to /privacy-policy'
     )
     assert.equal(
-      footerSource.includes('href="/terms-conditions"'),
+      bottomBarSource.includes('href="/terms-conditions"'),
       true,
       'SiteFooter.tsx bottom bar must link to /terms-conditions'
+    )
+    assert.equal(
+      bottomBarSource.replaceAll('support@custom365d.com', '').includes('@custom365d'),
+      false,
+      'SiteFooter.tsx bottom bar must not repeat redundant @custom365d Instagram handle'
+    )
+    assert.equal(
+      bottomBarSource.includes('instagram.com'),
+      false,
+      'SiteFooter.tsx bottom bar must not repeat Instagram link already present in upper social buttons'
+    )
+    assert.equal(
+      bottomBarSource.includes('<svg'),
+      false,
+      'SiteFooter.tsx bottom bar must not contain redundant social SVG icons'
     )
     assert.equal(
       footerSource.includes('Official Website: https://'),
