@@ -140,7 +140,7 @@ export default async function ProductDetailPage({
       '@type': 'Brand',
       name: '365D4U',
     },
-    ...(!product.isCustomQuote && product.minPrice
+    ...(!product.isCustomQuote && product.minPrice !== null
       ? {
           offers: {
             '@type':
@@ -167,55 +167,62 @@ export default async function ProductDetailPage({
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(productJsonLd) }}
       />
 
-      <div className="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 pt-6 pb-20 sm:pt-8">
-        {/* Breadcrumb */}
-        <nav aria-label="Breadcrumb" className="mb-6">
-          <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
-            <li>
-              <Link
-                href="/"
-                className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-              >
-                Home
-              </Link>
-            </li>
-            <li aria-hidden="true">/</li>
-            <li>
-              <Link
-                href="/shop"
-                className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-              >
-                Shop
-              </Link>
-            </li>
-            {primaryCategory ? (
-              <>
-                <li aria-hidden="true">/</li>
-                <li>
-                  <Link
-                    href={`/product-category/${encodeURIComponent(primaryCategory.handle)}`}
-                    prefetch={false}
-                    className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-                  >
-                    {primaryCategory.name}
-                  </Link>
-                </li>
-              </>
-            ) : null}
-            <li aria-hidden="true">/</li>
-            <li className="font-medium text-[#111111] truncate max-w-[260px] sm:max-w-md">
-              {product.title}
-            </li>
-          </ol>
-        </nav>
+      {/* Proposal C Breadcrumb Band */}
+      <div className="border-b border-[#ece9e2]">
+        <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-3">
+          <nav aria-label="Breadcrumb">
+            <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
+              <li>
+                <Link
+                  href="/"
+                  className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
+                >
+                  Home
+                </Link>
+              </li>
+              <li aria-hidden="true">/</li>
+              <li>
+                <Link
+                  href="/shop"
+                  className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
+                >
+                  Shop
+                </Link>
+              </li>
+              {primaryCategory ? (
+                <>
+                  <li aria-hidden="true">/</li>
+                  <li>
+                    <Link
+                      href={`/product-category/${encodeURIComponent(primaryCategory.handle)}`}
+                      prefetch={false}
+                      className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
+                    >
+                      {primaryCategory.name}
+                    </Link>
+                  </li>
+                </>
+              ) : null}
+              <li aria-hidden="true">/</li>
+              <li className="font-medium text-[#111111] truncate max-w-[260px] sm:max-w-md">
+                {product.title}
+              </li>
+            </ol>
+          </nav>
+        </div>
+      </div>
 
+      <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-20 sm:pt-7">
         {/* Main Gallery + Purchase / Custom Quote Panel */}
         <Suspense
           fallback={
-            <div className="min-h-[480px] rounded-[16px] bg-[#f8f9fa] animate-pulse" />
+            <div className="min-h-[480px] rounded-[16px] bg-[#f7f6f3] animate-pulse" />
           }
         >
-          <ProductDetailClient product={product} />
+          <ProductDetailClient
+            product={product}
+            discussionCount={discussion.total}
+          />
         </Suspense>
 
         {/* Specifications & Global Policies Accordions */}

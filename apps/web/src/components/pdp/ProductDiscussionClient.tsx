@@ -151,8 +151,8 @@ export function ProductDiscussionClient({
         key={comment.id}
         className={
           depth === 0
-            ? 'rounded-[14px] border border-[#ebebeb] bg-white p-5 space-y-3'
-            : 'mt-3 ml-4 sm:ml-7 pl-4 border-l-2 border-[#e5e5e5] space-y-2'
+            ? 'rounded-[14px] border border-[#ece9e2] bg-white p-5 space-y-3'
+            : 'mt-3 ml-4 sm:ml-7 pl-4 border-l-2 border-[#ece9e2] space-y-2'
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -229,7 +229,7 @@ export function ProductDiscussionClient({
     <section
       id="questions-discussion"
       aria-labelledby="pdp-discussion-heading"
-      className="mt-16 border-t border-[#e5e5e5] pt-12 space-y-8"
+      className="mt-16 border-t border-[#ece9e2] pt-12 space-y-8"
     >
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div className="space-y-1">
@@ -292,7 +292,7 @@ export function ProductDiscussionClient({
           ) : null}
         </div>
       ) : (
-        <div className="rounded-[14px] border border-[#ebebeb] bg-[#f8f9fa] px-6 py-8 text-center">
+        <div className="rounded-[14px] border border-[#ece9e2] bg-[#f7f6f3] px-6 py-8 text-center">
           <MessageSquare
             className="mx-auto h-6 w-6 text-[#737373] mb-2"
             strokeWidth={1.6}
@@ -309,7 +309,7 @@ export function ProductDiscussionClient({
       {/* Ask a Question / Reply Form */}
       <form
         onSubmit={handleSubmit}
-        className="rounded-[16px] border border-[#e5e5e5] bg-[#fafafa] p-5 sm:p-6 space-y-4"
+        className="rounded-[16px] border border-[#ece9e2] bg-[#faf9f6] p-5 sm:p-6 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="m-0 text-[16px] font-semibold text-[#111111]">

@@ -103,7 +103,7 @@ export function ProductPoliciesAccordion({
   return (
     <section
       aria-label="Product details and policies"
-      className="mt-14 border-t border-[#e5e5e5] divide-y divide-[#e5e5e5]"
+      className="mt-14 border-t border-[#ece9e2] divide-y divide-[#ece9e2]"
     >
       {sections.map((section) => (
         <details
