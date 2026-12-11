@@ -217,7 +217,7 @@ export function ProductStickyActionBar({
               </div>
 
               {/* Proposal-C Option Controls (Metallic Swatches + Segmented Bars + Wrapping Pills) */}
-              <div className="flex flex-col gap-5 px-4 py-4 sm:px-5">
+              <div className="flex flex-col gap-5 px-4 pt-4 pb-6 sm:px-5">
                 {selectableOptionGroups.map((group) => {
                   const currentVal = selection[group.id] ?? ''
                   const currentLabel =
@@ -248,7 +248,7 @@ export function ProductStickyActionBar({
                       </legend>
 
                       {isColor ? (
-                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-3.5 px-1 py-1">
                           {group.values.map((opt) => {
                             const isSelected = currentVal === opt.value
                             const available = checkAvailable(group.id, opt.value)

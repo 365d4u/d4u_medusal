@@ -1160,10 +1160,10 @@ export function ProductDetailClient({
       {/* Right Column (~42%): Proposal C Conversion Hierarchy */}
       <div
         id="pdp-buy-box"
-        className="lg:col-span-5 lg:sticky lg:top-[146px] scroll-mt-[146px] space-y-5"
+        className="lg:col-span-5 lg:sticky lg:top-[146px] scroll-mt-[146px] flex flex-col gap-5"
       >
         {/* 1. Eyebrow & Honest Review / Ask Atelier Anchor + Title + Price */}
-        <div className="space-y-3">
+        <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-3">
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
               {eyebrowLabel}
@@ -1282,7 +1282,7 @@ export function ProductDetailClient({
 
         {/* 4. Purchase / Custom Quote Controls */}
         {product.isCustomQuote ? (
-          <div className="space-y-4">
+          <div className="flex flex-col gap-4">
             <p className="m-0 text-[13.5px] text-[#595959] leading-[1.6]">
               Every bespoke commission is individually quoted based on your letters
               or logo, dimensions, metal purity (925 Sterling Silver or 14K/18K
@@ -1308,7 +1308,7 @@ export function ProductDetailClient({
               </p>
             ) : null}
 
-            <div className="rounded-xl border border-[#ece9e2] bg-[#f7f6f3] p-4 space-y-3">
+            <div className="rounded-xl border border-[#ece9e2] bg-[#f7f6f3] p-4 flex flex-col gap-3">
               <p className="m-0 text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
                 Direct Concierge Channels
               </p>
@@ -1349,37 +1349,42 @@ export function ProductDetailClient({
             </div>
           </div>
         ) : (
-          <div className="space-y-5">
+          <div className="flex flex-col gap-6">
             {/* Refined Variant Option Matrix */}
-            {product.optionGroups.map((group) => {
-              const currentVal = selection[group.id] ?? ''
-              const currentLabel =
-                group.values.find((v) => v.value === currentVal)?.label ??
-                currentVal
-              const isColor = isColorOptionGroup(group.title, group.values)
-              const useSegmented = shouldUseSegmentedOptionBar(group)
+            {product.optionGroups.length > 0 ? (
+              <div
+                data-pdp-option-groups="true"
+                className="flex flex-col gap-5"
+              >
+                {product.optionGroups.map((group) => {
+                  const currentVal = selection[group.id] ?? ''
+                  const currentLabel =
+                    group.values.find((v) => v.value === currentVal)?.label ??
+                    currentVal
+                  const isColor = isColorOptionGroup(group.title, group.values)
+                  const useSegmented = shouldUseSegmentedOptionBar(group)
 
-              return (
-                <fieldset
-                  key={group.id}
-                  className="border-0 m-0 p-0 space-y-2.5"
-                >
-                  <legend className="flex items-center gap-1.5 text-[13px] text-[#595959] p-0">
-                    <span className="font-medium">
-                      {isColor || !useSegmented ? `${group.title}:` : group.title}
-                    </span>
-                    {isColor || !useSegmented ? (
-                      <span
-                        data-pdp-selected-option-label={group.id}
-                        className="font-semibold text-[#111111]"
-                      >
-                        {currentLabel}
-                      </span>
-                    ) : null}
-                  </legend>
+                  return (
+                    <fieldset
+                      key={group.id}
+                      className="border-0 m-0 p-0"
+                    >
+                      <legend className="mb-2.5 flex items-center gap-1.5 text-[13px] text-[#595959] p-0">
+                        <span className="font-medium">
+                          {isColor || !useSegmented ? `${group.title}:` : group.title}
+                        </span>
+                        {isColor || !useSegmented ? (
+                          <span
+                            data-pdp-selected-option-label={group.id}
+                            className="font-semibold text-[#111111]"
+                          >
+                            {currentLabel}
+                          </span>
+                        ) : null}
+                      </legend>
 
-                  {isColor ? (
-                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                      {isColor ? (
+                        <div className="flex flex-wrap items-center gap-3.5 px-1 py-1">
                       {group.values.map((opt) => {
                         const isSelected = currentVal === opt.value
                         const available = isOptionValueAvailable(
@@ -1498,12 +1503,18 @@ export function ProductDetailClient({
                       })}
                     </div>
                   )}
-                </fieldset>
-              )
-            })}
+                    </fieldset>
+                  )
+                })}
+              </div>
+            ) : null}
 
             {/* 5. Primary Action Row: Quantity Stepper + Obsidian Add to Bag Pill + Circular Wishlist */}
-            <div className="space-y-3 pt-0.5">
+            <div
+              className={`flex flex-col gap-3 ${
+                product.optionGroups.length > 0 ? 'pt-1' : ''
+              }`}
+            >
               <div ref={primaryCtaRef} className="flex items-center gap-2 sm:gap-2.5">
                 <div
                   aria-label="Quantity"

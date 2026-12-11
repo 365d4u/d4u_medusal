@@ -380,4 +380,38 @@ describe('Item 139: Pricing invariants & Proposal C structural guarantees', () =
       )
     }
   })
+
+  it('Item 142: enforces flex-gap vertical rhythm (no Tailwind v4 space-y + m-0 fieldset collapse) and swatch ring clearance', () => {
+    const webRoot = path.resolve(import.meta.dirname, '..')
+    const detailSrc = readFileSync(
+      path.join(webRoot, 'src/components/pdp/ProductDetailClient.tsx'),
+      'utf8'
+    )
+    const stickySrc = readFileSync(
+      path.join(webRoot, 'src/components/pdp/ProductStickyActionBar.tsx'),
+      'utf8'
+    )
+
+    assert.ok(
+      detailSrc.includes('data-pdp-option-groups="true"'),
+      'ProductDetailClient.tsx must wrap option groups in a dedicated flex-col gap container'
+    )
+    assert.ok(
+      detailSrc.includes('flex flex-wrap items-center gap-3.5 px-1 py-1'),
+      'ProductDetailClient.tsx color swatch row must provide px-1 py-1 outer-ring breathing room'
+    )
+    assert.equal(
+      detailSrc.includes('border-0 m-0 p-0 space-y-2.5'),
+      false,
+      'ProductDetailClient.tsx must not rely on space-y-* on m-0 fieldsets (Tailwind v4 margin collapse)'
+    )
+    assert.ok(
+      stickySrc.includes('flex flex-col gap-5 px-4 pt-4 pb-6 sm:px-5'),
+      'ProductStickyActionBar.tsx popover body must reserve pb-6 bottom breathing room above footer divider'
+    )
+    assert.ok(
+      stickySrc.includes('flex flex-wrap items-center gap-3.5 px-1 py-1'),
+      'ProductStickyActionBar.tsx popover swatch row must provide px-1 py-1 outer-ring breathing room'
+    )
+  })
 })
