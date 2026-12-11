@@ -132,6 +132,71 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
     }
   })
 
+  it('renders a single unified brand ownership & official channels bottom bar in SiteFooter.tsx', () => {
+    const footerSource = fs.readFileSync(SITE_FOOTER_PATH, 'utf8')
+
+    assert.equal(
+      footerSource.includes('Official Store of Custom365D'),
+      true,
+      'SiteFooter.tsx must identify 365D4U as Official Store of Custom365D'
+    )
+    assert.equal(
+      footerSource.includes('365d4u.com & custom365d.com'),
+      true,
+      'SiteFooter.tsx must convey 365d4u.com & custom365d.com brand unity'
+    )
+    assert.equal(
+      footerSource.includes('Masterpiece Innovation Design Co., Limited'),
+      true,
+      'SiteFooter.tsx must retain legal operating entity Masterpiece Innovation Design Co., Limited'
+    )
+    assert.equal(
+      footerSource.includes('@custom365d'),
+      true,
+      'SiteFooter.tsx must display flagship Instagram handle @custom365d'
+    )
+    assert.equal(
+      footerSource.includes('href="https://www.instagram.com/custom365d/"'),
+      true,
+      'SiteFooter.tsx must link @custom365d to official Instagram profile'
+    )
+    assert.equal(
+      footerSource.includes('support@custom365d.com'),
+      true,
+      'SiteFooter.tsx must display support@custom365d.com'
+    )
+    assert.equal(
+      footerSource.includes('href="mailto:support@custom365d.com"'),
+      true,
+      'SiteFooter.tsx must link support@custom365d.com via mailto:'
+    )
+    assert.equal(
+      footerSource.includes('href="/privacy-policy"'),
+      true,
+      'SiteFooter.tsx bottom bar must link to /privacy-policy'
+    )
+    assert.equal(
+      footerSource.includes('href="/terms-conditions"'),
+      true,
+      'SiteFooter.tsx bottom bar must link to /terms-conditions'
+    )
+    assert.equal(
+      footerSource.includes('Official Website: https://'),
+      false,
+      'SiteFooter.tsx must not contain legacy robotic Official Website: https:// copy'
+    )
+    assert.equal(
+      footerSource.includes('All rights reserved.'),
+      false,
+      'SiteFooter.tsx must not contain the redundant separate All rights reserved copyright block'
+    )
+    assert.equal(
+      footerSource.includes('backdrop-blur'),
+      false,
+      'SiteFooter.tsx must use strictly solid surfaces with zero backdrop-blur'
+    )
+  })
+
   it('configures permanent (308) legacy redirects in next.config.ts', async () => {
     assert.equal(typeof nextConfig.redirects, 'function')
     const configured = await nextConfig.redirects!()
