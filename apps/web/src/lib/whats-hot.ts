@@ -1,0 +1,231 @@
+import type { CatalogProductCard } from './storefront-api.ts'
+
+export interface WhatsHotTabItem {
+  id: string
+  key: string
+  label: string
+  moreHref: string
+}
+
+export interface WhatsHotMicroTag {
+  label: string
+  tone: 'flash' | 'muted'
+}
+
+export type WhatsHotPriceDisplay =
+  | {
+      kind: 'priced'
+      primaryText: string
+      compareAtText: string | null
+      isSale: boolean
+    }
+  | {
+      kind: 'custom_quote'
+      primaryText: 'Custom Quote'
+      compareAtText: null
+      isSale: false
+    }
+  | {
+      kind: 'unavailable'
+      primaryText: 'Unavailable'
+      compareAtText: null
+      isSale: false
+    }
+
+const TAB_SLUG_MICRO_TAGS: Record<string, string> = {
+  'new-arrival-2026': 'NEW ARRIVAL',
+  lady: 'FOR HER',
+  'under-500': 'UNDER $500',
+  'best-sellers': 'BEST SELLER',
+  'flash-sale': 'FLASH DROP',
+}
+
+/**
+ * Cleans legacy CMS hot-tag display labels (e.g. "New Arrival 2026!!" -> "New Arrival 2026",
+ * "under $500" -> "Under $500") while leaving intentional casing like "For HER" intact.
+ */
+export function formatWhatsHotTabLabel(rawLabel: string): string {
+  const trimmed = rawLabel.trim().replace(/!+$/g, '').trim()
+  if (!trimmed) return ''
+  if (/^[a-z]/.test(trimmed)) {
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+  }
+  return trimmed
+}
+
+/**
+ * Derives a truthful micro-eyebrow tag strictly from real product state and the
+ * currently selected What's Hot tab — never fabricates badges or fake discounts.
+ */
+export function deriveWhatsHotMicroTag(
+  product: Pick<
+    CatalogProductCard,
+    | 'isFlashSale'
+    | 'sale'
+    | 'discountPercent'
+    | 'requiresQuote'
+    | 'isReadyToShip'
+    | 'badge'
+    | 'primaryTag'
+  >,
+  activeTab: Pick<WhatsHotTabItem, 'key' | 'label'> | null
+): WhatsHotMicroTag {
+  const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
+  const discount =
+    typeof product.discountPercent === 'number' &&
+    Number.isFinite(product.discountPercent) &&
+    product.discountPercent >= 1
+      ? Math.round(product.discountPercent)
+      : null
+
+  if (isSaleActive) {
+    if (discount !== null) {
+      return { label: `FLASH -${discount}%`, tone: 'flash' }
+    }
+    if (product.sale?.label) {
+      const cleaned = formatWhatsHotTabLabel(product.sale.label)
+      if (cleaned) {
+        return { label: cleaned.toUpperCase(), tone: 'flash' }
+      }
+    }
+    return {
+      label: product.sale?.isLive ? 'LIVE OFFER' : 'FLASH DROP',
+      tone: 'flash',
+    }
+  }
+
+  if (discount !== null && discount >= 5) {
+    return { label: `SAVE ${discount}%`, tone: 'flash' }
+  }
+
+  if (product.requiresQuote) {
+    return { label: 'BESPOKE', tone: 'muted' }
+  }
+
+  const tabSlug = activeTab?.key.trim().toLowerCase() ?? ''
+  if (tabSlug && TAB_SLUG_MICRO_TAGS[tabSlug]) {
+    return { label: TAB_SLUG_MICRO_TAGS[tabSlug], tone: 'muted' }
+  }
+
+  if (activeTab?.label) {
+    const cleanedTab = formatWhatsHotTabLabel(activeTab.label)
+    if (cleanedTab) {
+      return { label: cleanedTab.toUpperCase(), tone: 'muted' }
+    }
+  }
+
+  if (product.isReadyToShip) {
+    return { label: 'READY TO SHIP', tone: 'muted' }
+  }
+
+  if (product.badge) {
+    const cleanedBadge = formatWhatsHotTabLabel(product.badge)
+    if (cleanedBadge) {
+      return { label: cleanedBadge.toUpperCase(), tone: 'muted' }
+    }
+  }
+
+  if (product.primaryTag?.name) {
+    const cleanedTag = formatWhatsHotTabLabel(product.primaryTag.name)
+    if (cleanedTag) {
+      return { label: cleanedTag.toUpperCase(), tone: 'muted' }
+    }
+  }
+
+  return { label: 'FEATURED', tone: 'muted' }
+}
+
+function formatCatalogMoney(amount: number, currencyCode: string): string {
+  const currency = /^[A-Z]{3}$/.test(currencyCode.toUpperCase())
+    ? currencyCode.toUpperCase()
+    : 'USD'
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount)
+  } catch {
+    return `$${amount.toFixed(2)}`
+  }
+}
+
+function parseNonNegativePrice(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? value : null
+  }
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const num = Number(trimmed)
+  return Number.isFinite(num) && num >= 0 ? num : null
+}
+
+/**
+ * Enforces strict storefront pricing invariants for What's Hot cards:
+ * - requiresQuote === true -> "Custom Quote"
+ * - requiresQuote === false && price === null -> "Unavailable"
+ * - price === 0 / "0" / "0.00" -> "$0.00" (valid non-null zero price)
+ * - sale compareAtPrice strictly greater than effective price -> strikethrough
+ */
+export function resolveWhatsHotPriceDisplay(
+  product: Pick<
+    CatalogProductCard,
+    | 'requiresQuote'
+    | 'price'
+    | 'compareAtPrice'
+    | 'currencyCode'
+    | 'hasFromPrefix'
+    | 'isFlashSale'
+    | 'sale'
+  >
+): WhatsHotPriceDisplay {
+  if (product.requiresQuote) {
+    return {
+      kind: 'custom_quote',
+      primaryText: 'Custom Quote',
+      compareAtText: null,
+      isSale: false,
+    }
+  }
+
+  const parsedPrice = parseNonNegativePrice(product.price)
+  if (parsedPrice === null) {
+    return {
+      kind: 'unavailable',
+      primaryText: 'Unavailable',
+      compareAtText: null,
+      isSale: false,
+    }
+  }
+
+  const formattedPrice = formatCatalogMoney(parsedPrice, product.currencyCode || 'USD')
+  const primaryText = product.hasFromPrefix ? `From ${formattedPrice}` : formattedPrice
+
+  const parsedCompareAt = parseNonNegativePrice(product.compareAtPrice)
+  const compareAtText =
+    parsedCompareAt !== null && parsedCompareAt > parsedPrice + 0.005
+      ? formatCatalogMoney(parsedCompareAt, product.currencyCode || 'USD')
+      : null
+
+  const isSale = Boolean(
+    product.isFlashSale || product.sale?.active || compareAtText !== null
+  )
+
+  return {
+    kind: 'priced',
+    primaryText,
+    compareAtText,
+    isSale,
+  }
+}
+
+export function resolveWhatsHotViewAllHref(
+  activeTab: Pick<WhatsHotTabItem, 'key' | 'moreHref'> | null,
+  defaultHref: string
+): string {
+  if (activeTab?.moreHref) return activeTab.moreHref
+  if (activeTab?.key) return `/shop?tag=${encodeURIComponent(activeTab.key)}`
+  return defaultHref || '/shop'
+}

@@ -11,6 +11,7 @@ import {
 } from '@/components/storefront/ProductShelfCarousel'
 import { VerifiedReviewsIsland } from '@/components/storefront/VerifiedReviewsIsland'
 import { VideoShowcaseSection } from '@/components/storefront/VideoShowcaseSection'
+import { WhatsHotShowcase } from '@/components/storefront/WhatsHotShowcase'
 import { fetchHomepageData } from '@/lib/storefront-api'
 
 export const dynamic = 'force-dynamic'
@@ -93,14 +94,12 @@ export default async function StorefrontHomePage() {
         priorityImages
       />
 
-      {/* 5. What's Hot (Interactive Hot Tag Tabs) */}
+      {/* 5. What's Hot (Proposal B: Warm-Stone Flagship Showcase Band) */}
       {hotTagTabs.length > 0 ? (
-        <ProductShelfCarousel
-          title="What's Hot"
-          defaultMoreHref={hotTagTabs[0]?.moreHref || '/shop'}
-          initialProducts={data.initialHotTagProducts}
+        <WhatsHotShowcase
           tabs={hotTagTabs}
-          shelfKind="tag"
+          initialProducts={data.initialHotTagProducts}
+          defaultMoreHref={hotTagTabs[0]?.moreHref || '/shop'}
         />
       ) : null}
 
