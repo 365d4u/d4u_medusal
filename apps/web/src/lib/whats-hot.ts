@@ -68,7 +68,8 @@ export function deriveWhatsHotMicroTag(
     | 'badge'
     | 'primaryTag'
   >,
-  activeTab: Pick<WhatsHotTabItem, 'key' | 'label'> | null
+  activeTab: Pick<WhatsHotTabItem, 'key' | 'label'> | null,
+  fallbackLabel?: string | null
 ): WhatsHotMicroTag {
   const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
   const discount =
@@ -111,6 +112,13 @@ export function deriveWhatsHotMicroTag(
     const cleanedTab = formatWhatsHotTabLabel(activeTab.label)
     if (cleanedTab) {
       return { label: cleanedTab.toUpperCase(), tone: 'muted' }
+    }
+  }
+
+  if (fallbackLabel) {
+    const cleanedFallback = formatWhatsHotTabLabel(fallbackLabel)
+    if (cleanedFallback) {
+      return { label: cleanedFallback.toUpperCase(), tone: 'muted' }
     }
   }
 
@@ -223,9 +231,13 @@ export function resolveWhatsHotPriceDisplay(
 
 export function resolveWhatsHotViewAllHref(
   activeTab: Pick<WhatsHotTabItem, 'key' | 'moreHref'> | null,
-  defaultHref: string
+  defaultHref: string,
+  shelfKind: 'tag' | 'collection' = 'tag'
 ): string {
   if (activeTab?.moreHref) return activeTab.moreHref
-  if (activeTab?.key) return `/shop?tag=${encodeURIComponent(activeTab.key)}`
+  if (activeTab?.key) {
+    const param = shelfKind === 'collection' ? 'collection' : 'tag'
+    return `/shop?${param}=${encodeURIComponent(activeTab.key)}`
+  }
   return defaultHref || '/shop'
 }

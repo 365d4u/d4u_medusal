@@ -32,20 +32,29 @@ function ReviewsSkeleton() {
   return (
     <section
       aria-hidden="true"
-      className="w-full py-[40px] md:py-[60px] bg-[#f8f9fa]"
+      className="w-full bg-white border-t border-[#ECE9E2] py-10 sm:py-14"
     >
-      <div className="max-w-[1200px] mx-auto px-[20px]">
-        <div className="h-9 w-52 rounded bg-[#e5e7eb] mb-[30px]" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[20px]">
-          {Array.from({ length: 4 }).map((_, idx) => (
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-5">
+        <div className="mb-7 sm:mb-8">
+          <div className="h-3 w-28 rounded bg-[#ECE9E2] mb-2" />
+          <div className="h-8 w-52 rounded bg-[#ECE9E2]" />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-[18px]">
+          {Array.from({ length: 3 }).map((_, idx) => (
             <div
               key={idx}
-              className="rounded-[12px] bg-white p-[25px] shadow-[0_4px_20px_rgba(0,0,0,0.08)]"
+              className="rounded-2xl bg-[#F7F6F3] border border-[#ECE9E2] p-6 flex flex-col justify-between min-h-[220px]"
             >
-              <div className="aspect-square rounded-[8px] bg-[#f3f4f6] mb-[15px]" />
-              <div className="h-3.5 w-3/4 rounded bg-[#f3f4f6] mb-2" />
-              <div className="h-3 w-full rounded bg-[#f3f4f6] mb-1.5" />
-              <div className="h-3 w-2/3 rounded bg-[#f3f4f6]" />
+              <div>
+                <div className="h-3.5 w-28 rounded bg-[#E5E2DC] mb-4" />
+                <div className="h-3.5 w-full rounded bg-[#E5E2DC] mb-2" />
+                <div className="h-3.5 w-5/6 rounded bg-[#E5E2DC] mb-2" />
+                <div className="h-3.5 w-2/3 rounded bg-[#E5E2DC]" />
+              </div>
+              <div className="pt-4 mt-4 border-t border-[#E5E2DC] flex items-center justify-between">
+                <div className="h-3.5 w-24 rounded bg-[#E5E2DC]" />
+                <div className="h-3 w-16 rounded bg-[#E5E2DC]" />
+              </div>
             </div>
           ))}
         </div>
@@ -86,15 +95,18 @@ export default async function StorefrontHomePage() {
         products={data.liveSaleProducts}
       />
 
-      {/* 4. Fresh Drops */}
+      {/* 4. Fresh Drops (Unified Pure-White Editorial Showcase) */}
       <ProductShelfCarousel
+        sectionKey="fresh-drops"
+        eyebrow="JUST LANDED"
         title="Fresh Drops"
-        defaultMoreHref="/shop"
+        defaultMoreHref="/shop?feed=fresh"
         initialProducts={data.freshDrops}
+        fallbackMicroTag="NEW ARRIVAL"
         priorityImages
       />
 
-      {/* 5. What's Hot (Proposal B: Warm-Stone Flagship Showcase Band) */}
+      {/* 5. What's Hot (Unified Pure-White Editorial Showcase) */}
       {hotTagTabs.length > 0 ? (
         <WhatsHotShowcase
           tabs={hotTagTabs}
@@ -103,14 +115,17 @@ export default async function StorefrontHomePage() {
         />
       ) : null}
 
-      {/* 6. Collections (Interactive Collection Tabs) */}
+      {/* 6. Collections (Unified Pure-White Editorial Showcase with Single-Row Pill Rail) */}
       {collectionTabs.length > 0 ? (
         <ProductShelfCarousel
+          sectionKey="collections"
+          eyebrow="SIGNATURE STYLES"
           title="Collections"
           defaultMoreHref={collectionTabs[0]?.moreHref || '/shop'}
           initialProducts={data.initialCollectionProducts}
           tabs={collectionTabs}
           shelfKind="collection"
+          showTopDivider
         />
       ) : null}
 

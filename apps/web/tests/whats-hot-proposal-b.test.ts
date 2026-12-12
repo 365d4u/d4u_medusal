@@ -9,16 +9,17 @@ import {
   resolveWhatsHotViewAllHref,
 } from '../src/lib/whats-hot.ts'
 
-describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () => {
-  it('cleans hot-tag display labels cleanly while preserving Medusa tag slugs', () => {
+describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & invariants', () => {
+  it('cleans hot-tag and collection display labels cleanly while preserving Medusa slugs', () => {
     assert.equal(formatWhatsHotTabLabel('New Arrival 2026!!'), 'New Arrival 2026')
     assert.equal(formatWhatsHotTabLabel('For HER'), 'For HER')
     assert.equal(formatWhatsHotTabLabel('under $500'), 'Under $500')
+    assert.equal(formatWhatsHotTabLabel('3D Twine'), '3D Twine')
     assert.equal(formatWhatsHotTabLabel('  Flash Drop!!! '), 'Flash Drop')
     assert.equal(formatWhatsHotTabLabel('   '), '')
   })
 
-  it('derives truthful micro-tags from real product state and active tab fallback', () => {
+  it('derives truthful micro-tags across Fresh Drops, What\'s Hot, and Collections', () => {
     // Flash sale with real discount % -> rose-red FLASH -51%
     const flashCard = deriveWhatsHotMicroTag(
       {
@@ -49,7 +50,7 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
     )
     assert.deepEqual(liveOfferCard, { label: 'HOLIDAY DROP', tone: 'flash' })
 
-    // Bespoke / requiresQuote -> muted BESPOKE
+    // Bespoke / requiresQuote -> muted BESPOKE (even on Fresh Drops or Collections)
     const bespokeCard = deriveWhatsHotMicroTag(
       {
         isFlashSale: false,
@@ -60,11 +61,12 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
         badge: null,
         primaryTag: null,
       },
-      { key: 'new-arrival-2026', label: 'New Arrival 2026!!' }
+      null,
+      'NEW ARRIVAL'
     )
     assert.deepEqual(bespokeCard, { label: 'BESPOKE', tone: 'muted' })
 
-    // Active tab fallbacks for standard priced items
+    // Standard priced item across Fresh Drops, What's Hot tabs, and Collection tabs
     const baseStandard = {
       isFlashSale: false,
       sale: null,
@@ -74,6 +76,10 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
       badge: null,
       primaryTag: null,
     }
+    assert.deepEqual(
+      deriveWhatsHotMicroTag(baseStandard, null, 'NEW ARRIVAL'),
+      { label: 'NEW ARRIVAL', tone: 'muted' }
+    )
     assert.deepEqual(
       deriveWhatsHotMicroTag(baseStandard, {
         key: 'new-arrival-2026',
@@ -89,16 +95,17 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
       deriveWhatsHotMicroTag(baseStandard, { key: 'under-500', label: 'under $500' }),
       { label: 'UNDER $500', tone: 'muted' }
     )
-
-    // Unknown tab falls back cleanly to cleaned tab label (never hardcoded fake badge)
     assert.deepEqual(
-      deriveWhatsHotMicroTag(baseStandard, { key: 'custom-tag', label: 'Atelier Picks!' }),
-      { label: 'ATELIER PICKS', tone: 'muted' }
+      deriveWhatsHotMicroTag(baseStandard, { key: '3d-twine', label: '3D Twine' }),
+      { label: '3D TWINE', tone: 'muted' }
+    )
+    assert.deepEqual(
+      deriveWhatsHotMicroTag(baseStandard, { key: 'cursive', label: 'Cursive' }),
+      { label: 'CURSIVE', tone: 'muted' }
     )
   })
 
   it('enforces strict pricing invariants: Custom Quote, Unavailable, $0.00, and sale strikethrough', () => {
-    // 1. requires_quote: true -> Custom Quote (even if stray price present)
     const quote = resolveWhatsHotPriceDisplay({
       requiresQuote: true,
       price: '100.00',
@@ -115,7 +122,6 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
       isSale: false,
     })
 
-    // 2. requires_quote: false && from_price === null -> Unavailable (NEVER Custom Quote)
     const unavailable = resolveWhatsHotPriceDisplay({
       requiresQuote: false,
       price: null,
@@ -133,7 +139,6 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
     })
     assert.notEqual(unavailable.primaryText, 'Custom Quote')
 
-    // 3. from_price === 0 -> "$0.00" (valid non-null zero price)
     const zeroPrice = resolveWhatsHotPriceDisplay({
       requiresQuote: false,
       price: '0',
@@ -150,7 +155,6 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
       isSale: false,
     })
 
-    // 4. Sale price + compare-at strikethrough
     const salePrice = resolveWhatsHotPriceDisplay({
       requiresQuote: false,
       price: '290.00',
@@ -167,7 +171,6 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
       isSale: true,
     })
 
-    // 5. Equal compare-at price must NOT show strikethrough
     const noDiscount = resolveWhatsHotPriceDisplay({
       requiresQuote: false,
       price: '390.00',
@@ -185,77 +188,174 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
     })
   })
 
-  it('resolves View All href cleanly to active tag slug query', () => {
+  it('resolves View All href cleanly for Fresh Drops, What\'s Hot tags, and Collections', () => {
+    assert.equal(
+      resolveWhatsHotViewAllHref(null, '/shop?feed=fresh'),
+      '/shop?feed=fresh'
+    )
     assert.equal(
       resolveWhatsHotViewAllHref(
         { key: 'new-arrival-2026', moreHref: '/shop?tag=new-arrival-2026' },
-        '/shop'
+        '/shop',
+        'tag'
       ),
       '/shop?tag=new-arrival-2026'
     )
     assert.equal(
-      resolveWhatsHotViewAllHref({ key: 'lady', moreHref: '' }, '/shop'),
+      resolveWhatsHotViewAllHref({ key: 'lady', moreHref: '' }, '/shop', 'tag'),
       '/shop?tag=lady'
     )
-    assert.equal(resolveWhatsHotViewAllHref(null, '/shop'), '/shop')
+    assert.equal(
+      resolveWhatsHotViewAllHref(
+        { key: '3d-twine', moreHref: '' },
+        '/shop',
+        'collection'
+      ),
+      '/shop?collection=3d-twine'
+    )
   })
 
-  it('enforces Proposal B structural guarantees, solid surfaces (zero backdrop-blur), and Item 156 zero-white-flash hover redline', () => {
+  it('enforces unified pure-white canvas, shared 4:5 card, zero backdrop-blur, hover redline, and Customer Says mojibake guard across all 4 sections', () => {
     const webRoot = path.resolve(import.meta.dirname, '..')
-    const showcaseSrc = readFileSync(
-      path.join(webRoot, 'src/components/storefront/WhatsHotShowcase.tsx'),
-      'utf8'
-    )
-    const helperSrc = readFileSync(
-      path.join(webRoot, 'src/lib/whats-hot.ts'),
-      'utf8'
-    )
-    const homePageSrc = readFileSync(
-      path.join(webRoot, 'src/app/page.tsx'),
-      'utf8'
-    )
-
+    const read = (relPath: string) => readFileSync(path.join(webRoot, relPath), 'utf8')
     const stripComments = (src: string) =>
       src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
-    const cleanShowcase = stripComments(showcaseSrc)
 
-    // Proposal B markers & warm-stone band tokens
-    assert.ok(cleanShowcase.includes('data-home-whats-hot="proposal-b"'))
-    assert.ok(cleanShowcase.includes('bg-[#F7F6F3]'))
-    assert.ok(cleanShowcase.includes('border-y border-[#ECE9E2]'))
-    assert.ok(cleanShowcase.includes('FEATURED SELECTION'))
-    assert.ok(cleanShowcase.includes('aspect-[4/5]'))
-    assert.ok(cleanShowcase.includes('View All'))
-    assert.ok(cleanShowcase.includes('/shop/api/catalog-shelf?kind=tag&key='))
+    const headerSrc = read('src/components/storefront/EditorialSectionHeader.tsx')
+    const cardSrc = read('src/components/storefront/EditorialShowcaseCard.tsx')
+    const shelfSrc = read('src/components/storefront/ProductShelfCarousel.tsx')
+    const whatsHotSrc = read('src/components/storefront/WhatsHotShowcase.tsx')
+    const reviewsSrc = read('src/components/storefront/VerifiedReviewsGallery.tsx')
+    const helperSrc = read('src/lib/whats-hot.ts')
+    const homePageSrc = read('src/app/page.tsx')
 
-    // Solid surfaces redline: ZERO backdrop-blur / glassmorphism
-    assert.doesNotMatch(
-      cleanShowcase,
-      /backdrop-blur|backdrop-filter/i,
-      'WhatsHotShowcase must use solid surfaces only — zero backdrop-blur'
-    )
+    const cleanHeader = stripComments(headerSrc)
+    const cleanCard = stripComments(cardSrc)
+    const cleanShelf = stripComments(shelfSrc)
+    const cleanWhatsHot = stripComments(whatsHotSrc)
+    const cleanReviews = stripComments(reviewsSrc)
+    const cleanHome = stripComments(homePageSrc)
 
-    // Item 156 hover redline: base image permanently opacity-100, readiness-gated hover image
-    assert.doesNotMatch(
-      cleanShowcase,
-      /group-hover:opacity-0/,
-      'WhatsHotShowcase must never fade out base image with group-hover:opacity-0'
+    // 1. CANVAS REDLINE: All 4 sections share pure-white bg-white canvas — NO full-bleed tinted section bands!
+    assert.match(
+      cleanWhatsHot,
+      /<section[\s\S]*?data-home-unified-section="whats-hot"[\s\S]*?className="w-full bg-white border-t border-\[#ECE9E2\] py-10 sm:py-14"/
     )
     assert.doesNotMatch(
-      cleanShowcase,
-      /md:opacity-0/,
-      'WhatsHotShowcase must never fade out base image with md:opacity-0'
+      cleanWhatsHot,
+      /<section[^>]*bg-\[#F7F6F3\]/,
+      'What\'s Hot outer section must NEVER use bg-[#F7F6F3] — must be pure white bg-white'
     )
-    assert.ok(cleanShowcase.includes('opacity-100'))
-    assert.ok(cleanShowcase.includes('img.complete') && cleanShowcase.includes('img.naturalWidth > 0'))
-    assert.ok(cleanShowcase.includes('onLoad='))
-    assert.ok(cleanShowcase.includes('onError='))
-    assert.ok(cleanShowcase.includes('data-hover-image="true"'))
-    assert.ok(cleanShowcase.includes('md:group-hover:scale-[1.03]'))
+    assert.match(
+      cleanShelf,
+      /<section[\s\S]*?data-home-unified-section=\{sectionKey\}[\s\S]*?w-full bg-white py-10 sm:py-14/
+    )
+    assert.match(
+      cleanReviews,
+      /<section[\s\S]*?data-home-unified-section="customer-says"[\s\S]*?className="w-full bg-white border-t border-\[#ECE9E2\] py-10 sm:py-14"/
+    )
+    assert.doesNotMatch(
+      cleanReviews,
+      /bg-\[#f8f9fa\]/i,
+      'Customer Says must use pure white bg-white canvas, not #f8f9fa'
+    )
+    assert.doesNotMatch(
+      cleanHome,
+      /bg-\[#f8f9fa\]/i,
+      'ReviewsSkeleton on homepage must match pure white bg-white canvas'
+    )
 
-    // Zero auth session probes
+    // 2. Shared EditorialSectionHeader + unified View All + circular arrows across all 4 sections
+    assert.ok(cleanShelf.includes('<EditorialSectionHeader'))
+    assert.ok(cleanWhatsHot.includes('<EditorialSectionHeader'))
+    assert.ok(cleanReviews.includes('<EditorialSectionHeader'))
+    assert.ok(cleanHeader.includes("viewAllLabel = 'View All'"))
+    assert.ok(cleanHeader.includes('h-9 w-9 rounded-full bg-white border border-[#E5E2DC]'))
+    assert.doesNotMatch(cleanShelf, /View More/)
+    assert.doesNotMatch(cleanReviews, /View More/)
+
+    // 3. Exact eyebrows & titles wired on homepage
+    assert.ok(cleanHome.includes('sectionKey="fresh-drops"'))
+    assert.ok(cleanHome.includes('eyebrow="JUST LANDED"'))
+    assert.ok(cleanHome.includes('title="Fresh Drops"'))
+    assert.ok(cleanHome.includes('defaultMoreHref="/shop?feed=fresh"'))
+    assert.ok(cleanHome.includes('<WhatsHotShowcase'))
+    assert.ok(cleanWhatsHot.includes('eyebrow="FEATURED SELECTION"'))
+    assert.ok(cleanHome.includes('sectionKey="collections"'))
+    assert.ok(cleanHome.includes('eyebrow="SIGNATURE STYLES"'))
+    assert.ok(cleanHome.includes('title="Collections"'))
+    assert.ok(cleanReviews.includes('eyebrow="VERIFIED CLIENTS"'))
+    assert.ok(cleanReviews.includes('title="Customer Says"'))
+
+    // 4. Shared 4:5 EditorialShowcaseCard across Fresh Drops, What's Hot, and Collections
+    assert.ok(cleanShelf.includes('<EditorialShowcaseCard'))
+    assert.ok(cleanWhatsHot.includes('<EditorialShowcaseCard'))
+    assert.ok(cleanCard.includes('aspect-[4/5]'))
+    assert.ok(cleanCard.includes('lg:w-[calc((100%-54px)/4)]'))
+    assert.ok(cleanCard.includes('lg:gap-[18px]'))
+
+    // 5. Matching solid segmented pill rail on BOTH What's Hot and Collections (single-row flex-nowrap!)
     for (const [label, src] of [
-      ['WhatsHotShowcase.tsx', showcaseSrc],
+      ['WhatsHotShowcase.tsx', cleanWhatsHot],
+      ['ProductShelfCarousel.tsx', cleanShelf],
+    ] as const) {
+      assert.ok(
+        src.includes('rounded-full bg-[#F7F6F3] border border-[#E5E2DC] p-1'),
+        `${label} must use the unified #F7F6F3 solid pill rail`
+      )
+      assert.ok(src.includes('bg-[#111111] text-white font-medium'))
+      assert.ok(src.includes('flex-nowrap'))
+      assert.ok(src.includes('overflow-x-auto'))
+      assert.equal(src.includes('md:flex-wrap'), false)
+    }
+
+    // 6. STYLE REDLINE: Strictly solid surfaces — ZERO backdrop-blur / glassmorphism
+    for (const [label, src] of [
+      ['EditorialSectionHeader.tsx', cleanHeader],
+      ['EditorialShowcaseCard.tsx', cleanCard],
+      ['ProductShelfCarousel.tsx', cleanShelf],
+      ['WhatsHotShowcase.tsx', cleanWhatsHot],
+      ['VerifiedReviewsGallery.tsx', cleanReviews],
+    ] as const) {
+      assert.doesNotMatch(
+        src,
+        /backdrop-blur|backdrop-filter/i,
+        `${label} must use solid surfaces only — zero backdrop-blur`
+      )
+    }
+
+    // 7. Item 156 hover redline on shared EditorialShowcaseCard
+    assert.doesNotMatch(
+      cleanCard,
+      /group-hover:opacity-0/,
+      'EditorialShowcaseCard must never fade out base image with group-hover:opacity-0'
+    )
+    assert.doesNotMatch(
+      cleanCard,
+      /md:opacity-0/,
+      'EditorialShowcaseCard must never fade out base image with md:opacity-0'
+    )
+    assert.ok(cleanCard.includes('opacity-100'))
+    assert.ok(cleanCard.includes('img.complete') && cleanCard.includes('img.naturalWidth > 0'))
+    assert.ok(cleanCard.includes('onLoad='))
+    assert.ok(cleanCard.includes('onError='))
+    assert.ok(cleanCard.includes('data-hover-image="true"'))
+    assert.ok(cleanCard.includes('md:group-hover:scale-[1.03]'))
+
+    // 8. Customer Says editorial cards + WP ???? mojibake filter + /customer-says navigation
+    assert.ok(cleanReviews.includes('rounded-2xl bg-[#F7F6F3] border border-[#ECE9E2]'))
+    assert.ok(cleanReviews.includes('Verified Client'))
+    assert.ok(cleanReviews.includes('href="/customer-says"'))
+    assert.ok(cleanReviews.includes('\\?{3,}'))
+    assert.ok(cleanReviews.includes('\\uFFFD'))
+
+    // 9. Zero /account/api/auth/session probes
+    for (const [label, src] of [
+      ['EditorialSectionHeader.tsx', headerSrc],
+      ['EditorialShowcaseCard.tsx', cardSrc],
+      ['ProductShelfCarousel.tsx', shelfSrc],
+      ['WhatsHotShowcase.tsx', whatsHotSrc],
+      ['VerifiedReviewsGallery.tsx', reviewsSrc],
       ['whats-hot.ts', helperSrc],
     ] as const) {
       assert.equal(
@@ -264,10 +364,5 @@ describe('Item 157: Homepage What\'s Hot Proposal B helpers & invariants', () =>
         `${label} must NEVER probe /account/api/auth/session`
       )
     }
-
-    // Homepage wires WhatsHotShowcase ONLY for What's Hot while preserving Fresh Drops & Collections
-    assert.ok(homePageSrc.includes('<WhatsHotShowcase'))
-    assert.ok(homePageSrc.includes('title="Fresh Drops"'))
-    assert.ok(homePageSrc.includes('title="Collections"'))
   })
 })

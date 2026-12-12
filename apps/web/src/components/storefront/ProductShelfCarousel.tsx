@@ -1,9 +1,17 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import Link from 'next/link'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CatalogProductCard } from '@/lib/storefront-api'
-import { ProductCard } from './ProductCard'
+import {
+  formatWhatsHotTabLabel,
+  resolveWhatsHotViewAllHref,
+} from '@/lib/whats-hot'
+import { EditorialSectionHeader } from './EditorialSectionHeader'
+import {
+  EDITORIAL_TRACK_GAP_CLASSES,
+  EditorialShowcaseCard,
+  EditorialShowcaseCardSkeleton,
+} from './EditorialShowcaseCard'
 
 export interface ShelfTabItem {
   id: string
@@ -13,27 +21,37 @@ export interface ShelfTabItem {
 }
 
 export interface ProductShelfCarouselProps {
+  sectionKey: 'fresh-drops' | 'collections'
+  eyebrow: string
   title: string
   defaultMoreHref: string
   initialProducts: CatalogProductCard[]
   tabs?: ShelfTabItem[]
   shelfKind?: 'tag' | 'collection'
+  fallbackMicroTag?: string | null
   priorityImages?: boolean
+  showTopDivider?: boolean
 }
 
 /**
- * 1:1 faithful replica of the original `.tags` horizontal product shelves:
- * - "Fresh Drops" (no tabs, right-aligned desktop scroll arrows)
- * - "What's Hot" (interactive Hot Tag pills + desktop scroll arrows)
- * - "Collections" (interactive Collection pills + desktop scroll arrows)
+ * Unified Pure-White Editorial Product Shelf for homepage `Fresh Drops` and `Collections`:
+ * - Pure white #FFFFFF full-width canvas with optional #ECE9E2 top hairline
+ * - Shared EditorialSectionHeader (eyebrow, DM Sans title, View All ->, circular < > arrows)
+ * - Optional single-row horizontally scrollable pill rail matching What's Hot (#F7F6F3 track,
+ *   #E5E2DC hairline, solid #111 active pill)
+ * - Shared tall 4:5 EditorialShowcaseCard with Item 156 zero-white-flash hover swap
  */
 export function ProductShelfCarousel({
+  sectionKey,
+  eyebrow,
   title,
   defaultMoreHref,
   initialProducts,
   tabs = [],
   shelfKind,
+  fallbackMicroTag = null,
   priorityImages = false,
+  showTopDivider = false,
 }: ProductShelfCarouselProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const cacheRef = useRef<Record<string, CatalogProductCard[]>>({})
@@ -53,13 +71,13 @@ export function ProductShelfCarousel({
     }
   }, [firstTab?.key, initialProducts])
 
-  const updateArrowStates = () => {
+  const updateArrowStates = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
     const maxScroll = el.scrollWidth - el.clientWidth
     setCanLeft(el.scrollLeft > 1)
     setCanRight(maxScroll > 1 && el.scrollLeft < maxScroll - 1)
-  }
+  }, [])
 
   useEffect(() => {
     updateArrowStates()
@@ -69,7 +87,7 @@ export function ProductShelfCarousel({
       clearTimeout(t)
       window.removeEventListener('resize', updateArrowStates)
     }
-  }, [products])
+  }, [products, updateArrowStates])
 
   const handleSelectTab = async (tab: ShelfTabItem) => {
     if (!shelfKind || tab.key === activeTabKey) return
@@ -81,6 +99,7 @@ export function ProductShelfCarousel({
     const cached = cacheRef.current[tab.key]
     if (cached) {
       setProducts(cached)
+      setLoading(false)
       return
     }
 
@@ -113,13 +132,23 @@ export function ProductShelfCarousel({
   const handleScroll = (dir: -1 | 1) => {
     const el = scrollRef.current
     if (!el) return
-    const firstCard = el.querySelector<HTMLElement>('a')
-    const distance = firstCard ? (firstCard.offsetWidth + 30) * 4 : el.clientWidth
+    const firstCard = el.querySelector<HTMLElement>(
+      `[data-editorial-card="${sectionKey}"]`
+    )
+    const gap = window.innerWidth >= 1024 ? 18 : window.innerWidth >= 640 ? 16 : 14
+    const cardsPerStep = window.innerWidth >= 1024 ? 4 : window.innerWidth >= 768 ? 3 : 1
+    const distance = firstCard
+      ? (firstCard.offsetWidth + gap) * cardsPerStep
+      : el.clientWidth
     el.scrollBy({ left: dir * distance, behavior: 'smooth' })
   }
 
   const activeTab = tabs.find((t) => t.key === activeTabKey) ?? firstTab
-  const moreHref = activeTab?.moreHref ?? defaultMoreHref
+  const viewAllHref = resolveWhatsHotViewAllHref(
+    activeTab,
+    defaultMoreHref,
+    shelfKind === 'collection' ? 'collection' : 'tag'
+  )
 
   if (!loading && products.length === 0 && tabs.length === 0) {
     return null
@@ -128,125 +157,92 @@ export function ProductShelfCarousel({
   return (
     <section
       aria-label={title}
-      className="pt-[20px] md:pt-0 pb-0"
+      data-home-unified-section={sectionKey}
+      className={`w-full bg-white py-10 sm:py-14 ${
+        showTopDivider ? 'border-t border-[#ECE9E2]' : ''
+      }`}
     >
-      <div className="max-w-[1200px] mx-auto px-[20px]">
-        {/* Header Row: Title + Pill View More -> */}
-        <div className="mt-[20px] md:mt-[40px] mb-[20px] md:mb-[40px] flex items-center justify-between gap-[20px]">
-          <h2 className="m-0 text-[24px] md:text-[32px] font-semibold text-[#333333] leading-[1.2] text-left">
-            {title}
-          </h2>
-          <Link
-            href={moreHref}
-            prefetch={false}
-            className="inline-flex items-center gap-[8px] rounded-[25px] border-2 border-[#333333] bg-white px-[18px] py-[9px] md:px-[24px] md:py-[12px] text-[13px] md:text-[14px] font-medium text-[#333333] no-underline transition-all duration-300 hover:bg-[#333333] hover:text-white hover:-translate-y-[2px] hover:shadow-[0_4px_12px_rgba(0,0,0,0.15)] whitespace-nowrap"
-          >
-            View More →
-          </Link>
-        </div>
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-5">
+        <EditorialSectionHeader
+          eyebrow={eyebrow}
+          title={title}
+          sectionKey={sectionKey}
+          viewAllHref={viewAllHref}
+          onPrev={() => handleScroll(-1)}
+          onNext={() => handleScroll(1)}
+          canPrev={canLeft}
+          canNext={canRight}
+          prevAriaLabel={`Scroll ${title} left`}
+          nextAriaLabel={`Scroll ${title} right`}
+          marginClassName={tabs.length > 0 ? 'mb-5 sm:mb-6' : 'mb-7 sm:mb-8'}
+        />
 
-        {/* Controls Row: Single-Row Tag/Collection Pills aligned with Desktop Scroll Arrows */}
-        <div
-          className={`flex items-center gap-4 mb-[24px] md:mb-[36px] ${
-            tabs.length > 0 ? 'justify-between' : 'justify-end'
-          }`}
-        >
-          {tabs.length > 0 ? (
-            <div className="relative flex-1 min-w-0">
-              <div
-                role="tablist"
-                aria-label={`${title} filters`}
-                data-shelf-tabs={shelfKind ?? 'default'}
-                className="flex flex-nowrap items-center gap-[8px] md:gap-[10px] overflow-x-auto no-scrollbar py-[2px] pr-6 md:pr-4"
-              >
-                {tabs.map((tab) => {
-                  const isActive = tab.key === activeTabKey
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      onClick={() => handleSelectTab(tab)}
-                      className={`rounded-full border-0 px-[15px] py-[8px] md:px-[18px] md:py-[9px] text-[13px] md:text-[13.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
-                        isActive
-                          ? 'bg-[#111111] text-white'
-                          : 'bg-[#f4f4f5] text-[#333333] hover:bg-[#e8e8eb] hover:text-[#111111]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  )
-                })}
-              </div>
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute right-0 top-0 bottom-0 w-6 bg-gradient-to-l from-white to-transparent"
-              />
+        {/* Single-Row Horizontally Scrollable Pill Rail (exact What's Hot pill surface) */}
+        {tabs.length > 0 ? (
+          <div className="mb-6 sm:mb-7 min-w-0 max-w-full overflow-x-auto no-scrollbar">
+            <div
+              role="tablist"
+              aria-label={`${title} filters`}
+              data-shelf-tabs={shelfKind ?? 'default'}
+              className="inline-flex flex-nowrap items-center rounded-full bg-[#F7F6F3] border border-[#E5E2DC] p-1 whitespace-nowrap"
+            >
+              {tabs.map((tab) => {
+                const isActive = tab.key === activeTabKey
+                const displayLabel = formatWhatsHotTabLabel(tab.label)
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    data-shelf-tab={tab.key}
+                    onClick={() => handleSelectTab(tab)}
+                    className={`rounded-full px-4 sm:px-5 py-2 text-[13px] whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1 ${
+                      isActive
+                        ? 'bg-[#111111] text-white font-medium'
+                        : 'bg-transparent text-[#525252] font-normal hover:text-[#111111]'
+                    }`}
+                  >
+                    {displayLabel}
+                  </button>
+                )
+              })}
             </div>
-          ) : null}
-
-          <div className="hidden md:flex items-center gap-[10px] shrink-0">
-            <button
-              type="button"
-              onClick={() => handleScroll(-1)}
-              disabled={!canLeft}
-              aria-label={`Scroll ${title} left`}
-              className="w-[44px] h-[44px] rounded-full border-2 border-[#e0e0e0] bg-white text-[#666666] flex items-center justify-center cursor-pointer transition-all duration-300 hover:border-[#333333] hover:text-[#333333] hover:-translate-y-[2px] hover:shadow-[0_4px_12px_rgba(0,0,0,0.1)] disabled:opacity-30 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none"
-            >
-              <svg fill="none" height="24" viewBox="0 0 24 24" width="24">
-                <path
-                  d="M15 18L9 12L15 6"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleScroll(1)}
-              disabled={!canRight}
-              aria-label={`Scroll ${title} right`}
-              className="w-[44px] h-[44px] rounded-full border-2 border-[#e0e0e0] bg-white text-[#666666] flex items-center justify-center cursor-pointer transition-all duration-300 hover:border-[#333333] hover:text-[#333333] hover:-translate-y-[2px] hover:shadow-[0_4px_12px_rgba(0,0,0,0.1)] disabled:opacity-30 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none"
-            >
-              <svg fill="none" height="24" viewBox="0 0 24 24" width="24">
-                <path
-                  d="M9 18L15 12L9 6"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </button>
           </div>
-        </div>
-      </div>
+        ) : null}
 
-      {/* Horizontal Product Track (4 crisp cards visible on desktop, swipeable on mobile) */}
-      <div className="max-w-[1200px] mx-auto px-[20px]">
+        {/* Horizontal 4:5 Editorial Product Track */}
         <div
           ref={scrollRef}
           onScroll={updateArrowStates}
-          className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory md:snap-none"
+          aria-busy={loading}
+          data-editorial-track={sectionKey}
+          className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none"
         >
-          {loading ? (
-            <div className="w-full py-[60px] text-center text-[16px] text-[#666666]">
-              Loading products...
+          {loading && products.length === 0 ? (
+            <div className={EDITORIAL_TRACK_GAP_CLASSES}>
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <EditorialShowcaseCardSkeleton key={idx} />
+              ))}
             </div>
-          ) : products.length === 0 ? (
-            <div className="w-full py-[48px] text-center text-[15px] text-[#666666]">
-              No products found.
+          ) : !loading && products.length === 0 ? (
+            <div className="w-full rounded-2xl bg-white border border-[#E5E2DC] py-14 text-center text-[14px] text-[#525252]">
+              No products found in this collection.
             </div>
           ) : (
-            <div className="flex gap-[15px] md:gap-[30px]">
+            <div
+              className={`${EDITORIAL_TRACK_GAP_CLASSES} transition-opacity duration-200 ${
+                loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+              }`}
+            >
               {products.map((product, idx) => (
-                <ProductCard
+                <EditorialShowcaseCard
                   key={product.id}
                   product={product}
+                  activeTab={activeTab}
+                  fallbackMicroTag={fallbackMicroTag}
                   priority={priorityImages || idx < 4}
+                  sectionKey={sectionKey}
                 />
               ))}
             </div>
