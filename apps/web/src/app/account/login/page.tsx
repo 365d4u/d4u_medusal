@@ -3,7 +3,10 @@ import type { Metadata } from 'next'
 import { AccountLoginClient } from '@/components/account/AccountLoginClient'
 import { LoginAtelierShell } from '@/components/account/LoginAtelierShell'
 import { resolveRuntimeGoogleClientId } from '@/lib/google-auth-config'
-import { resolveLoginShowcaseImage } from '@/lib/login-showcase'
+import {
+  resolveLoginBackLink,
+  resolveLoginShowcaseImage,
+} from '@/lib/login-showcase'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,14 +18,29 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export default async function AccountLoginPage() {
+export default async function AccountLoginPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ next?: string | string[] }>
+}) {
+  const [resolvedSearchParams, showcaseImageUrl] = await Promise.all([
+    searchParams ?? Promise.resolve(undefined),
+    resolveLoginShowcaseImage(),
+  ])
   const googleClientId = resolveRuntimeGoogleClientId()
-  const showcaseImageUrl = await resolveLoginShowcaseImage()
+  const rawNext =
+    typeof resolvedSearchParams?.next === 'string'
+      ? resolvedSearchParams.next
+      : null
+  const fallbackBackLink = resolveLoginBackLink(rawNext)
 
   return (
     <Suspense
       fallback={
-        <LoginAtelierShell showcaseImageUrl={showcaseImageUrl}>
+        <LoginAtelierShell
+          showcaseImageUrl={showcaseImageUrl}
+          backLink={fallbackBackLink}
+        >
           <div role="status" className="py-12 text-center space-y-3">
             <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0D0D0D] animate-spin" />
             <p className="text-xs text-[#595959]">Preparing sign-in…</p>

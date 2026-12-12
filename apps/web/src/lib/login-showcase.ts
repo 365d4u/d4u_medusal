@@ -1,5 +1,53 @@
+import { sanitizeAccountNextPath } from './account-api.ts'
 import { fetchProductDetailByHandle } from './catalog-api.ts'
 import { toSafeImageUrl } from './media-url.ts'
+
+export interface LoginBackLink {
+  href: string
+  label: string
+}
+
+const DEFAULT_LOGIN_BACK_LINK: LoginBackLink = {
+  href: '/',
+  label: 'Back to Store',
+}
+
+const SAFE_PRODUCT_BACK_PATH = /^\/product\/[A-Za-z0-9._-]{1,160}$/
+
+/**
+ * Returns `true` strictly for the standalone full-viewport `/account/login`
+ * luxury Atelier experience where storefront `SiteHeader` and `SiteFooter`
+ * chrome are suppressed. Every other route preserves full storefront chrome.
+ */
+export function isStandaloneAuthPath(
+  pathname: string | null | undefined
+): boolean {
+  return pathname === '/account/login'
+}
+
+/**
+ * Resolves the context-aware back link on the standalone `/account/login` page
+ * strictly through `sanitizeAccountNextPath` so open redirects are impossible:
+ * - `/checkout` or `/account/checkout-resume` -> `{ href: '/checkout', label: 'Back to Checkout' }`
+ * - Safe `/product/<handle>` (stripping any `?wishlist=pending`) -> `{ href: '/product/<handle>', label: 'Back to Piece' }`
+ * - Everything else (including unsafe/external URLs) -> `{ href: '/', label: 'Back to Store' }`
+ */
+export function resolveLoginBackLink(
+  nextParam: string | null | undefined
+): LoginBackLink {
+  const sanitized = sanitizeAccountNextPath(nextParam, '')
+  if (!sanitized) {
+    return DEFAULT_LOGIN_BACK_LINK
+  }
+  if (sanitized === '/account/checkout-resume') {
+    return { href: '/checkout', label: 'Back to Checkout' }
+  }
+  const pathnameOnly = sanitized.split('?')[0] ?? ''
+  if (SAFE_PRODUCT_BACK_PATH.test(pathnameOnly)) {
+    return { href: pathnameOnly, label: 'Back to Piece' }
+  }
+  return DEFAULT_LOGIN_BACK_LINK
+}
 
 export const LOGIN_SHOWCASE_PRODUCT_HANDLE =
   '1-5-inch-fully-iced-360-cross-pendant'

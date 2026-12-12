@@ -1346,37 +1346,39 @@ export function EmailFirstAuthCard({
         </form>
       ) : null}
 
-      <div
-        data-testid="login-trust-strip"
-        className="mt-6 border-t border-[#ece9e2] pt-5 text-center space-y-1.5 text-[12px] text-[#737373]"
-      >
-        <p className="m-0 leading-relaxed">
-          Need assistance? Contact{' '}
-          <a
-            href="mailto:support@custom365d.com"
-            className="font-medium text-[#111] hover:underline underline-offset-2 whitespace-nowrap"
-          >
-            support@custom365d.com
-          </a>
-        </p>
-        <p className="m-0 leading-relaxed">
-          By continuing, you agree to our{' '}
-          <Link
-            href="/terms-conditions"
-            className="font-medium text-[#111] hover:underline underline-offset-2"
-          >
-            Terms
-          </Link>{' '}
-          and{' '}
-          <Link
-            href="/privacy-policy"
-            className="font-medium text-[#111] hover:underline underline-offset-2"
-          >
-            Privacy Policy
-          </Link>
-          .
-        </p>
-      </div>
+      {!isFrameless ? (
+        <div
+          data-testid="login-trust-strip"
+          className="mt-6 border-t border-[#ece9e2] pt-5 text-center space-y-1.5 text-[12px] text-[#737373]"
+        >
+          <p className="m-0 leading-relaxed">
+            Need assistance? Contact{' '}
+            <a
+              href="mailto:support@custom365d.com"
+              className="font-medium text-[#111] hover:underline underline-offset-2 whitespace-nowrap"
+            >
+              support@custom365d.com
+            </a>
+          </p>
+          <p className="m-0 leading-relaxed">
+            By continuing, you agree to our{' '}
+            <Link
+              href="/terms-conditions"
+              className="font-medium text-[#111] hover:underline underline-offset-2"
+            >
+              Terms
+            </Link>{' '}
+            and{' '}
+            <Link
+              href="/privacy-policy"
+              className="font-medium text-[#111] hover:underline underline-offset-2"
+            >
+              Privacy Policy
+            </Link>
+            .
+          </p>
+        </div>
+      ) : null}
     </>
   )
 

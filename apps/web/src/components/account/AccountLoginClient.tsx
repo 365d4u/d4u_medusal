@@ -7,6 +7,7 @@ import {
   sanitizeAccountNextPath,
   type AccountCustomerProfile,
 } from '@/lib/account-api'
+import { resolveLoginBackLink } from '@/lib/login-showcase'
 import { EmailFirstAuthCard } from './EmailFirstAuthCard'
 import { LoginAtelierShell } from './LoginAtelierShell'
 
@@ -24,6 +25,7 @@ export function AccountLoginClient({
   const rawNext = searchParams.get('next')
   const rawNotice = searchParams.get('reason')
   const safeNext = sanitizeAccountNextPath(rawNext, '/account')
+  const backLink = resolveLoginBackLink(rawNext)
 
   const [checkingSession, setCheckingSession] = useState(true)
   const redirectedRef = useRef(false)
@@ -71,7 +73,10 @@ export function AccountLoginClient({
   }
 
   return (
-    <LoginAtelierShell showcaseImageUrl={showcaseImageUrl}>
+    <LoginAtelierShell
+      showcaseImageUrl={showcaseImageUrl}
+      backLink={backLink}
+    >
       {checkingSession ? (
         <div
           role="status"

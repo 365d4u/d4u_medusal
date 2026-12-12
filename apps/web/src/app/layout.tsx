@@ -1,7 +1,6 @@
 import type { Metadata } from 'next'
 import { CartProvider } from '@/components/cart/CartProvider'
-import { SiteFooter } from '@/components/layout/SiteFooter'
-import { SiteHeader } from '@/components/layout/SiteHeader'
+import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
 import {
   fetchNavCategoryTree,
   fetchTopAnnouncements,
@@ -35,13 +34,13 @@ export default async function RootLayout({
     <html lang="en">
       <body className="min-h-screen flex flex-col bg-white text-[#111111] antialiased">
         <CartProvider>
-          <SiteHeader
+          <StorefrontChrome
             announcement={announcements[0]}
             announcements={announcements}
             navItems={navItems}
-          />
-          <div className="flex-1 flex flex-col">{children}</div>
-          <SiteFooter />
+          >
+            {children}
+          </StorefrontChrome>
         </CartProvider>
       </body>
     </html>

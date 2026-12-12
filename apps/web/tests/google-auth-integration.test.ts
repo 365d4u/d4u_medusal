@@ -15,7 +15,9 @@ import {
   sanitizeGoogleClientId,
 } from '../src/lib/google-auth-config.ts'
 import {
+  isStandaloneAuthPath,
   LOGIN_SHOWCASE_FALLBACK_IMAGE,
+  resolveLoginBackLink,
   selectLoginShowcaseImage,
 } from '../src/lib/login-showcase.ts'
 
@@ -440,5 +442,184 @@ describe('Item 149: Clean Luxury Concierge & Legal Footer on Login Page', () => 
     assert.match(cardSrc, /By continuing, you agree to our/)
     assert.match(cardSrc, /<Link[\s\S]{0,160}href="\/terms-conditions"/)
     assert.match(cardSrc, /<Link[\s\S]{0,160}href="\/privacy-policy"/)
+  })
+})
+
+describe('Item 155: Standalone Full-Viewport (100dvh) Luxury Atelier Login Shell', () => {
+  it('suppresses storefront chrome strictly on /account/login and preserves it on all other routes', () => {
+    assert.equal(isStandaloneAuthPath('/account/login'), true)
+
+    const nonStandalonePaths = [
+      '/',
+      '/shop',
+      '/product-category/chains',
+      '/product/1-5-inch-fully-iced-360-cross-pendant',
+      '/cart',
+      '/checkout',
+      '/pay',
+      '/pay/return',
+      '/account',
+      '/account/profile',
+      '/account/orders',
+      '/account/custom-orders',
+      '/account/wishlist',
+      '/account/addresses',
+      '/account/checkout-resume',
+      '/account/login/extra',
+      '/account/login/',
+      '',
+      null,
+      undefined,
+    ]
+    for (const candidate of nonStandalonePaths) {
+      assert.equal(
+        isStandaloneAuthPath(candidate),
+        false,
+        `Expected isStandaloneAuthPath(${JSON.stringify(candidate)}) to be false`
+      )
+    }
+  })
+
+  it('resolves context-aware smart back links cleanly and rejects all open-redirect attempts', () => {
+    // Default back to store
+    assert.deepEqual(resolveLoginBackLink(undefined), {
+      href: '/',
+      label: 'Back to Store',
+    })
+    assert.deepEqual(resolveLoginBackLink(null), {
+      href: '/',
+      label: 'Back to Store',
+    })
+    assert.deepEqual(resolveLoginBackLink(''), {
+      href: '/',
+      label: 'Back to Store',
+    })
+    assert.deepEqual(resolveLoginBackLink('/account'), {
+      href: '/',
+      label: 'Back to Store',
+    })
+    assert.deepEqual(resolveLoginBackLink('/account/orders'), {
+      href: '/',
+      label: 'Back to Store',
+    })
+
+    // Checkout flows
+    assert.deepEqual(resolveLoginBackLink('/checkout'), {
+      href: '/checkout',
+      label: 'Back to Checkout',
+    })
+    assert.deepEqual(resolveLoginBackLink('/account/checkout-resume'), {
+      href: '/checkout',
+      label: 'Back to Checkout',
+    })
+
+    // Safe product paths (with or without wishlist=pending query)
+    assert.deepEqual(
+      resolveLoginBackLink('/product/1-5-inch-fully-iced-360-cross-pendant'),
+      {
+        href: '/product/1-5-inch-fully-iced-360-cross-pendant',
+        label: 'Back to Piece',
+      }
+    )
+    assert.deepEqual(
+      resolveLoginBackLink(
+        '/product/1-5-inch-fully-iced-360-cross-pendant?wishlist=pending'
+      ),
+      {
+        href: '/product/1-5-inch-fully-iced-360-cross-pendant',
+        label: 'Back to Piece',
+      }
+    )
+
+    // Open-redirect and unsafe path rejections
+    const unsafeNextParams = [
+      'https://evil.com',
+      'https://evil.com/checkout',
+      '//evil.com',
+      '//evil.com/product/cross',
+      '/account/api/auth/google',
+      '/account/api/auth/session',
+      '/product/../../etc/passwd',
+      '/product/cross?evil=1',
+      'javascript:alert(1)',
+      '/\\evil.com',
+    ]
+    for (const unsafe of unsafeNextParams) {
+      assert.deepEqual(
+        resolveLoginBackLink(unsafe),
+        { href: '/', label: 'Back to Store' },
+        `Expected unsafe next param ${JSON.stringify(unsafe)} to fall back to /`
+      )
+    }
+  })
+
+  it('wires StorefrontChrome cleanly in layout.tsx and enforces zero backdrop-blur & zero HttpOnly across standalone login files', () => {
+    const layoutSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/layout.tsx'),
+      'utf8'
+    )
+    const chromeSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/layout/StorefrontChrome.tsx'),
+      'utf8'
+    )
+    const shellSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/LoginAtelierShell.tsx'),
+      'utf8'
+    )
+    const clientSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/AccountLoginClient.tsx'),
+      'utf8'
+    )
+    const cardSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/EmailFirstAuthCard.tsx'),
+      'utf8'
+    )
+    const pageSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/account/login/page.tsx'),
+      'utf8'
+    )
+
+    // Layout wraps StorefrontChrome inside CartProvider
+    assert.match(layoutSrc, /<CartProvider>[\s\S]*<StorefrontChrome/)
+    assert.match(chromeSrc, /usePathname\(\)/)
+    assert.match(chromeSrc, /isStandaloneAuthPath\(pathname\)/)
+    assert.match(chromeSrc, /<main id="main-content" className="min-h-dvh/)
+    assert.match(chromeSrc, /<SiteHeader/)
+    assert.match(chromeSrc, /<SiteFooter \/>/)
+
+    // Standalone 100dvh Atelier shell markers
+    assert.match(shellSrc, /data-login-standalone="true"/)
+    assert.match(shellSrc, /min-h-dvh/)
+    assert.match(shellSrc, /data-testid="login-brand-logo"/)
+    assert.match(shellSrc, /aria-label="365D4U Home"/)
+    assert.match(shellSrc, /data-testid="login-back-link"/)
+    assert.match(shellSrc, /data-testid="login-compliance-bar"/)
+    assert.match(shellSrc, /© 2026 365D4U · Custom365D/)
+    assert.match(shellSrc, /href="mailto:support@custom365d\.com"/)
+    assert.match(shellSrc, /href="\/privacy-policy"/)
+    assert.match(shellSrc, /href="\/terms-conditions"/)
+
+    // Zero duplicate legal strip in frameless mode while card mode remains self-contained
+    assert.match(cardSrc, /\{!isFrameless \? \([\s\S]{0,80}data-testid="login-trust-strip"/)
+
+    // Redlines: ZERO backdrop-blur and ZERO HttpOnly across all standalone login files
+    for (const [name, src] of [
+      ['StorefrontChrome.tsx', chromeSrc],
+      ['LoginAtelierShell.tsx', shellSrc],
+      ['AccountLoginClient.tsx', clientSrc],
+      ['EmailFirstAuthCard.tsx', cardSrc],
+      ['page.tsx', pageSrc],
+    ] as const) {
+      assert.equal(
+        src.includes('backdrop-blur'),
+        false,
+        `${name} must not use backdrop-blur / glassmorphism`
+      )
+      assert.equal(
+        /httponly/i.test(src),
+        false,
+        `${name} must not contain developer jargon "HttpOnly"`
+      )
+    }
   })
 })
