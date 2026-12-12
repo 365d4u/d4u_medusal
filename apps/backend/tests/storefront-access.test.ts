@@ -41,7 +41,7 @@ test('verified single guest upgrades in place and subsequent guest order leaves 
 
 test('cart metadata blocks reserved keys and stores cleaned attribution',()=>{
   const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
-  for(const key of ['d4u_ledger_authority','order_kind','custom_order_id','d4u_custom_secret','source','legacy_id',
+  for(const key of ['d4u_ledger_authority','order_kind','custom_order_id','d4u_custom_secret','d4u_cart_merge_pending','d4u_cart_merge_into','source','legacy_id',
     'is_invoice','invoice_id','INVOICE_CURRENCY','no_ocean_limit','woo_compat','source_type','is_crm_order','is_respond_order'])
     protectCartMetadata({body:{metadata:{[key]:true}}} as any,res,()=>assert.fail())
   assert.equal(res.code,400);assert.deepEqual(res.body,{code:'INVALID_INPUT'})
@@ -72,16 +72,17 @@ test('guest resetting a password becomes the same registered customer and can bi
   process.env.DATABASE_URL=url
   t.after(()=>{if (previous===undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL=previous})
   const lock=new URL(url); lock.searchParams.set('application_name','d4u_storefront_locks')
-  t.mock.method(database(lock.href),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
-  const cart:any={id:'guest-cart',customer_id:null}
+  const cart:any={id:'guest-cart',customer_id:null,sales_channel_id:'sc_main'}
+  t.mock.method(database(lock.href),'connect',async()=>({query:async(sql)=>({rows:sql.includes('WHERE c.id=$1')?[cart]:[]}),release(){}}))
   const req:any={params:{id:cart.id},headers:{authorization:'Bearer '+session.access_token},auth_context:claims,queryConfig:{fields:['customer_id']},
-    scope:{resolve(name){return name==='query'?{graph:async()=>({data:[cart]})}:{run:async(workflow,{input})=>{
+    publishable_key_context:{sales_channel_ids:['sc_main']},
+    scope:{resolve(name){return name==='query'?{graph:async({entity})=>({data:[entity==='customer'?user:cart]})}:{run:async(workflow,{input})=>{
       assert.equal(workflow,transferCartCustomerWorkflowId)
       assert.equal(input.customer_id,user.id)
       cart.customer=user
       cart.customer_id=input.customer_id
     }}}}}
-  const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
+  const res:any={setHeader(){},status(n){this.code=n;return this},json(b){this.body=b}}
   await transfer(req,res)
   assert.equal(res.code,200)
   assert.equal(res.body.cart.customer_id,user.id)
@@ -92,19 +93,21 @@ test('a signed-in customer claims a guest-email cart once and cannot claim anoth
   const url='postgres://cart-access-fixture'
   process.env.DATABASE_URL=url
   const lock=new URL(url);lock.searchParams.set('application_name','d4u_storefront_locks')
-  t.mock.method(database(lock.href),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
   const registered={id:'alice',email:'buyer@example.test',has_account:true}
   const guest={id:'guest',email:registered.email,has_account:false}
-  let cart={id:'cart',email:guest.email,customer_id:guest.id,customer:guest},calls=0
+  let cart={id:'cart',email:guest.email,customer_id:guest.id,customer:guest,sales_channel_id:'sc_main'},calls=0
+  t.mock.method(database(lock.href),'connect',async()=>({query:async(sql)=>({
+    rows:sql.includes('WHERE c.id=$1')?[{...cart,has_account:cart.customer.has_account}]:[],
+  }),release(){}}))
   const req:any={headers:{authorization:'Bearer fixture'},params:{id:'cart'},auth_context:{actor_id:registered.id,actor_type:'customer'},scope:{
-    resolve(key){return key==='query'?{graph:async()=>({data:[cart]})}:{run:async(workflow,{input})=>{
+    resolve(key){return key==='query'?{graph:async({entity,filters})=>({data:[entity==='customer'?{...registered,id:filters.id}:cart]})}:{run:async(workflow,{input})=>{
       assert.equal(workflow,transferCartCustomerWorkflowId)
       assert.deepEqual([input.id,input.customer_id],[cart.id,registered.id])
       calls++
       cart={...cart,customer_id:registered.id,customer:registered}
     }}}},
-    queryConfig:{fields:['id','email','customer_id']}}
-  const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
+    queryConfig:{fields:['id','email','customer_id']},publishable_key_context:{sales_channel_ids:['sc_main']}}
+  const res:any={setHeader(){},status(n){this.code=n;return this},json(b){this.body=b}}
   let passed=false
   await validateCartBearer({headers:{}} as any,res,()=>{passed=true})
   assert.ok(passed)
@@ -115,7 +118,7 @@ test('a signed-in customer claims a guest-email cart once and cannot claim anoth
     assert.equal(calls,1)
   }
   req.auth_context.actor_id='bob'
-  await transfer(req,res);assert.equal(res.code,403);assert.equal(res.body.code,'CART_OWNERSHIP_CONFLICT');assert.equal(calls,1)
+  await transfer(req,res);assert.equal(res.code,409);assert.equal(res.body.code,'CART_OWNERSHIP_CONFLICT');assert.equal(calls,1)
 })
 test('CRM credentials are rejected at every checkout route with private headers',()=>{
   for(const path of ['','/chk_opaque','/chk_opaque/complete']){

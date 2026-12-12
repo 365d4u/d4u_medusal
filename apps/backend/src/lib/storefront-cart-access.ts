@@ -19,7 +19,7 @@ export async function validateCartBearer(req: MedusaRequest, res: MedusaResponse
 export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
   const metadata = (req.body as { metadata?: Record<string,unknown> })?.metadata
   if (!metadata) return next()
-  if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order)$|^(?:d4u_custom_|invoice_)/i.test(k))) {
+  if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order)$|^(?:d4u_custom_|d4u_cart_merge_|invoice_)/i.test(k))) {
     res.status(400).json({code:'INVALID_INPUT'})
     return
   }
@@ -61,17 +61,24 @@ export async function verifyCartCreationChannel(req: MedusaRequest, res: MedusaR
 }
 
 export async function cartAccessError(req: MedusaRequest, id: string, db: Connection = database(process.env.DATABASE_URL!)) {
-  const {rows:[cart]} = await db.query(`SELECT c.sales_channel_id,c.customer_id,u.has_account FROM cart c
-    LEFT JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL WHERE c.id=$1 AND c.deleted_at IS NULL`,[id])
+  const bind = req.method==='POST' && /^\/store\/carts\/[^/]+\/customer\/?$/i.test(req.originalUrl.split('?')[0])
+  const {rows:[cart]} = await db.query(`SELECT c.sales_channel_id,c.customer_id,c.deleted_at,u.has_account,
+      c.metadata ? 'd4u_cart_merge_pending' AS pending FROM cart c
+    LEFT JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL WHERE c.id=$1
+    AND (c.deleted_at IS NULL OR c.metadata ? 'd4u_cart_merge_into')`,[id])
   const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids
   if (!cart?.sales_channel_id || !channels?.includes(cart.sales_channel_id) ||
       (cart.customer_id && cart.has_account == null)) return [404,'CART_NOT_FOUND'] as const
+  // A stale read queued during sign-in must not erase the new cart cookie.
+  // Only the bind endpoint can resolve a retired ID, after checking ownership.
+  if (cart.deleted_at && !bind) return [404,'CART_RETIRED'] as const
   if (cart.has_account) {
     const actor = (req as AuthenticatedMedusaRequest).auth_context
     if (!/^Bearer\s+\S+/i.test(req.headers.authorization ?? '') || actor?.actor_type !== 'customer' || !actor.actor_id)
       return [401,'AUTHENTICATION_REQUIRED'] as const
-    if (actor.actor_id !== cart.customer_id) return [403,'CART_OWNERSHIP_CONFLICT'] as const
+    if (actor.actor_id !== cart.customer_id) return [bind ? 409 : 403,'CART_OWNERSHIP_CONFLICT'] as const
   }
+  if (cart.pending && !bind) return [409,'CART_REFRESH_REQUIRED'] as const
   const body = req.body as {sales_channel_id?: string | null; variant_id?:string}
   if (body && Object.hasOwn(body,'sales_channel_id') && cart.sales_channel_id !== body.sales_channel_id)
     return [409,'CART_SALES_CHANNEL_MISMATCH'] as const

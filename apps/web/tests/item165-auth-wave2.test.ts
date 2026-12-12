@@ -32,10 +32,13 @@ import {
 } from '../src/lib/cart-api.ts'
 import {
   CART_COOKIE_NAME,
+  CHECKOUT_COOKIE_NAME,
   handleCartBind,
+  handleCartGet,
   handleCheckoutAddress,
   handleCheckoutShippingPost,
   resetCartCatalogContextCacheForTests,
+  readSignedCartCookie,
   signStorefrontCookieValue,
   type CartCookiePayload,
 } from '../src/lib/cart-checkout-bff.ts'
@@ -143,6 +146,115 @@ function sampleRawCart(cartId = 'cart_item165') {
     promotions: [],
   }
 }
+
+describe('Item 172 · member shopping bag', () => {
+  const nowMs = Date.parse('2026-12-12T12:00:00Z')
+  const local = makeSignedCartCookie('cart_local', nowMs)
+  const url = 'https://www.365d4u.com/account/api/cart/bind'
+  function request(cookie: string) {
+    return new Request(url, {
+      method: 'POST', body: '{}',
+      headers: { Cookie: cookie, Origin: 'https://www.365d4u.com', 'Content-Type': 'application/json' },
+    })
+  }
+  for (const merge of [true, false]) {
+    it(merge ? 'switches the signed cookie and returns the merge summary' : 'restores on a new device without a local cookie', async () => {
+      resetBffRefreshStateForTests()
+      const calls: string[] = []
+      const cart = { ...sampleRawCart('cart_member'), metadata: { private: 'never forward' } }
+      const summary = {
+        added_items: [], incremented_items: [], dropped_items: [],
+        clamped_items: [{ item_id: 'li_1', variant_id: 'var_1', requested_quantity: 3, quantity: 1, reason: 'stock' }],
+      }
+      const req = request(`${REFRESH_COOKIE_NAME}=rt_member; ${DEVICE_ID_COOKIE_NAME}=dev_1234567890abcdef123456${merge ? '; ' + local : ''}`)
+      const res = await handleCartBind(req, {
+        env: TEST_ENV, nowMs: () => nowMs,
+        fetchImpl: async (input, init) => {
+          const path = new URL(String(input)).pathname
+          calls.push(init?.method + ' ' + path)
+          if (path === '/store/account/auth/refresh') return jsonResp({
+            access_token: 'at_member', refresh_token: 'rt_member_fresh', expires_in: 900,
+            refresh_expires_at: '2027-01-11T12:00:00.000Z',
+            customer: { id: 'cus_165', email: 'client@example.com' },
+          })
+          assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer at_member')
+          assert.equal(init?.body, merge ? '{}' : undefined)
+          return jsonResp({ cart_id: cart.id, cart, ...(merge && {
+            merged: true, merged_from_cart_id: 'cart_local', merge_summary: summary,
+          }) })
+        },
+      })
+      assert.equal(res.status, 200)
+      assert.deepEqual(calls, ['POST /store/account/auth/refresh', merge
+        ? 'POST /store/carts/cart_local/customer' : 'GET /store/customers/me/active-cart'])
+      const body = await res.json()
+      assert.equal(body.cart_id, 'cart_member')
+      assert.equal(body.cart.id, 'cart_member')
+      assert.equal(body.cart.metadata, undefined)
+      assert.equal(body.bound, true)
+      assert.equal(body.merged, merge)
+      assert.deepEqual(body.merge_summary, merge ? summary : undefined)
+      const cookies = getSetCookies(res)
+      assert.equal(cookies.filter(c => c.startsWith(REFRESH_COOKIE_NAME + '=')).length, 1)
+      assert.ok(cookies.some(c => c.startsWith(CHECKOUT_COOKIE_NAME + '=') && c.includes('Max-Age=0')))
+      const signed = cookies.find(c => c.startsWith(CART_COOKIE_NAME + '='))!
+      assert.match(signed, /HttpOnly/)
+      const saved = readSignedCartCookie(request(signed.split(';')[0]), TEST_SECRET, nowMs).payload
+      assert.equal(saved?.cart_id, 'cart_member')
+      assert.equal(saved?.sales_channel_id, 'sc_default')
+      assert.equal(saved?.attempt_epoch, 0)
+    })
+  }
+
+  it('keeps a missing member bag empty and rejects invalid or conflicting bindings', async () => {
+    const opts = { env: TEST_ENV, nowMs: () => nowMs }
+    const auth = ACCESS_COOKIE_NAME + '=token'
+    const empty = await handleCartBind(request(auth), {
+      ...opts, fetchImpl: async () => jsonResp({ cart_id: null, cart: null }),
+    })
+    assert.deepEqual(await empty.json(), { cart_id: null, cart: null, merged: false, bound: false })
+    assert.equal(getSetCookies(empty).length, 0)
+    const invalid = await handleCartBind(request(auth), {
+      ...opts, fetchImpl: async () => jsonResp({ cart_id: 'cart_wrong', cart: sampleRawCart() }),
+    })
+    assert.equal(invalid.status, 502)
+    assert.equal(getSetCookies(invalid).length, 0)
+    const conflict = await handleCartBind(request(auth + '; ' + local), {
+      ...opts, fetchImpl: async () => jsonResp({ code: 'CART_OWNERSHIP_CONFLICT' }, 409),
+    })
+    assert.equal(conflict.status, 409)
+    assert.equal((await conflict.json()).code, 'CART_OWNERSHIP_CONFLICT')
+    for (const name of [CART_COOKIE_NAME, CHECKOUT_COOKIE_NAME]) {
+      assert.ok(getSetCookies(conflict).some(c => c.startsWith(name + '=') && c.includes('Max-Age=0')))
+    }
+  })
+
+  it('never asks for a session or active cart on public bag hydration or unauthenticated bind', async () => {
+    const calls: string[] = []
+    const opts = { env: TEST_ENV, fetchImpl: async (input: RequestInfo | URL) => {
+      calls.push(String(input))
+      return jsonResp({}, 500)
+    } }
+    assert.equal((await handleCartGet(new Request('https://www.365d4u.com/account/api/cart'), opts)).status, 200)
+    assert.equal((await handleCartBind(request(''), opts)).status, 401)
+    assert.deepEqual(calls, [])
+    const provider = readFileSync(path.join(WEB_ROOT, 'src/components/cart/CartProvider.tsx'), 'utf8')
+    assert.doesNotMatch(provider, /fetchAccountSession|\/account\/api\/auth\/session|bindCartToAccount/)
+    assert.match(provider, /pathname\?\.startsWith\('\/pay\/'\)/)
+  })
+
+  it('does not erase a newly issued cookie when an earlier cart read finishes after the merge', async () => {
+    const stale = new Request('https://www.365d4u.com/account/api/cart', {
+      headers: { Cookie: ACCESS_COOKIE_NAME + '=token; ' + local },
+    })
+    const response = await handleCartGet(stale, {
+      env: TEST_ENV, nowMs: () => nowMs,
+      fetchImpl: async () => jsonResp({ code: 'CART_RETIRED' }, 404),
+    })
+    assert.deepEqual(await response.json(), { cart: null })
+    assert.equal(getSetCookies(response).length, 0)
+  })
+})
 
 describe('Item 165 Wave 2 · P1-3: Request-scoped Auth Context reuses refreshed credentials across multi-step BFF calls', () => {
   it('calls backend auth/refresh strictly ONCE during multi-step handleCartBind even when elapsed time exceeds 15s grace window', async () => {
@@ -533,28 +645,29 @@ describe('Item 165 Wave 2 · P1-5: Preserve guest cart on login redirect and att
     assert.equal(shouldClearCartOnAccountLoginRedirect('already_signed_out'), true)
   })
 
-  it('attaches existing local cart once after login, skips redundant calls when bag is empty or checkout-resume, and handles conflict safely', async () => {
+  it('restores or attaches once after login, defers checkout-resume, and handles conflict safely', async () => {
     const fakeCart = { id: 'cart_guest_1', item_count: 1 } as unknown as StorefrontCartView
 
-    // 1. No local bag -> zero bind calls
+    // 1. No local bag -> restore directly from the signed-in member endpoint
     let bindCalls = 0
+    let restored: StorefrontCartView | null = null
     const noBag = await attachLocalCartAfterLogin({
-      hasLocalCart: false,
       nextPath: '/account',
       bindCart: async () => {
         bindCalls += 1
         return { cart: fakeCart, bound: true }
       },
-      setCartDirect: () => {},
-      refreshCart: async () => null,
+      setCartDirect: (cart) => { restored = cart },
+      refreshCart: async () => assert.fail('unnecessary second read'),
       clearCartLocal: () => {},
     })
-    assert.deepEqual(noBag, { attempted: false, bound: false })
-    assert.equal(bindCalls, 0)
+    assert.deepEqual(noBag, { attempted: true, bound: true })
+    assert.equal(bindCalls, 1)
+    assert.equal(restored, fakeCart)
+    bindCalls = 0
 
     // 2. Going to /account/checkout-resume -> defers to dedicated resume flow
     const deferred = await attachLocalCartAfterLogin({
-      hasLocalCart: true,
       nextPath: '/account/checkout-resume',
       bindCart: async () => {
         bindCalls += 1
@@ -570,7 +683,6 @@ describe('Item 165 Wave 2 · P1-5: Preserve guest cart on login redirect and att
     // 3. Guest has local bag and returns to /account -> binds once and applies cart directly
     let appliedCart: StorefrontCartView | null = null
     const bound = await attachLocalCartAfterLogin({
-      hasLocalCart: true,
       nextPath: '/account',
       bindCart: async () => {
         bindCalls += 1
@@ -589,10 +701,9 @@ describe('Item 165 Wave 2 · P1-5: Preserve guest cart on login redirect and att
     // 4. CART_OWNERSHIP_CONFLICT clears local cart cleanly
     let cleared = false
     const conflict = await attachLocalCartAfterLogin({
-      hasLocalCart: true,
       nextPath: '/account/orders',
       bindCart: async () => {
-        throw new StoreApiError(403, 'CART_OWNERSHIP_CONFLICT', 'Owned by another account')
+        throw new StoreApiError(409, 'CART_OWNERSHIP_CONFLICT', 'Owned by another account')
       },
       setCartDirect: () => {},
       refreshCart: async () => null,

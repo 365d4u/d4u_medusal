@@ -12,7 +12,7 @@ import { StoreApiError } from '@/lib/store-api'
 
 export function CheckoutResumeClient() {
   const router = useRouter()
-  const { setCartDirect, refreshCart, clearCartLocal } = useCart()
+  const { setCartDirect, getSessionEpoch, clearCartLocal } = useCart()
   const startedRef = useRef(false)
 
   const [conflictError, setConflictError] = useState<string | null>(null)
@@ -39,12 +39,9 @@ export function CheckoutResumeClient() {
 
     void (async () => {
       try {
+        const epoch = getSessionEpoch()
         const res = await bindCartToAccount()
-        if (res.cart) {
-          setCartDirect(res.cart)
-        } else {
-          await refreshCart()
-        }
+        setCartDirect(res.cart, epoch)
         router.replace('/checkout')
       } catch (err) {
         if (err instanceof StoreApiError && err.status === 401) {
@@ -55,13 +52,14 @@ export function CheckoutResumeClient() {
           err instanceof StoreApiError &&
           err.code === 'CART_OWNERSHIP_CONFLICT'
         ) {
+          clearCartLocal()
           setConflictError(describeCheckoutError(err))
           return
         }
         setFatalError(describeCheckoutError(err))
       }
     })()
-  }, [router, setCartDirect, refreshCart])
+  }, [router, setCartDirect, getSessionEpoch, clearCartLocal])
 
   if (conflictError) {
     return (

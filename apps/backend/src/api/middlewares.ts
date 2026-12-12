@@ -78,6 +78,11 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
+  // Prefix middleware runs before the native /customers/me authentication
+  // guard, so even an unauthenticated response stays private.
+  { matcher: '/store/customers/me/active-cart', middlewares: [
+    privateAccountHeaders,authenticate('customer',['bearer']),protectSessionProjection,
+  ] },
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },

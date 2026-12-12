@@ -4,6 +4,7 @@ import {
   StoreApiError,
 } from './store-api.ts'
 import type { AttributionV1 } from './attribution.ts'
+import type { CartBindResponse } from '../../../../packages/contracts/src/storefront.ts'
 import type {
   CheckoutAction,
   CheckoutOrderSummary,
@@ -321,10 +322,13 @@ export function createDirectCartSetter(
   }
 }
 
+type CartBinding = (CartBindResponse<StorefrontCartView> & { bound: true }) |
+  { cart_id: null; cart: null; bound: false; merged: false }
+
 export async function bindCartToAccount(
   fetchImpl?: typeof fetch
-): Promise<{ cart: StorefrontCartView | null; bound: boolean }> {
-  return cartBffRequest<{ cart: StorefrontCartView | null; bound: boolean }>(
+): Promise<CartBinding> {
+  return cartBffRequest<CartBinding>(
     '/account/api/cart/bind',
     {
       method: 'POST',
@@ -335,7 +339,6 @@ export async function bindCartToAccount(
 }
 
 export interface PostLoginCartSyncDeps {
-  hasLocalCart: boolean
   nextPath: string
   bindCart?: () => Promise<{ cart: StorefrontCartView | null; bound: boolean }>
   setCartDirect: (cart: StorefrontCartView | null) => void
@@ -344,28 +347,22 @@ export interface PostLoginCartSyncDeps {
 }
 
 /**
- * Safely attaches an existing anonymous shopping bag to the newly authenticated
- * customer before navigating away from `/account/login`.
- * - Makes ZERO network calls when there is no local bag or when `/account/checkout-resume`
- *   will run the dedicated interactive bind + conflict flow immediately after redirect.
+ * The BFF reads the signed cookie and either attaches or restores the bag.
+ * Checkout resume owns its interactive bind and conflict flow.
  * - Clears local state cleanly on `CART_OWNERSHIP_CONFLICT` and falls back to `refreshCart()`
  *   on transient errors so login navigation never stalls.
  */
 export async function attachLocalCartAfterLogin(
   deps: PostLoginCartSyncDeps
 ): Promise<{ attempted: boolean; bound: boolean; conflict?: boolean }> {
-  if (!deps.hasLocalCart || deps.nextPath === '/account/checkout-resume') {
+  if (deps.nextPath.split(/[?#]/)[0] === '/account/checkout-resume') {
     return { attempted: false, bound: false }
   }
 
   const bindFn = deps.bindCart ?? (() => bindCartToAccount())
   try {
     const res = await bindFn()
-    if (res.cart) {
-      deps.setCartDirect(res.cart)
-    } else {
-      await deps.refreshCart()
-    }
+    deps.setCartDirect(res.cart)
     return { attempted: true, bound: Boolean(res.bound) }
   } catch (err) {
     if (err instanceof StoreApiError && err.code === 'CART_OWNERSHIP_CONFLICT') {

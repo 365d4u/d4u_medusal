@@ -325,7 +325,7 @@ export function CheckoutPageClient() {
 
   // Idempotent authenticated cart binding on /checkout mount/sign-in (even when a guest email
   // already populated `cart.customer_id`!). Latches `autoBoundCartIdRef` ONLY after success
-  // or terminal `403 CART_OWNERSHIP_CONFLICT` / `401 SESSION_REVOKED` so transient errors retry.
+  // or terminal `CART_OWNERSHIP_CONFLICT` / `401 SESSION_REVOKED` so transient errors retry.
   useEffect(() => {
     if (!signedIn || !cart?.id) return
     const targetCartId = cart.id
@@ -343,7 +343,7 @@ export function CheckoutPageClient() {
       try {
         const bound = await bindCartToAccount()
         if (cancelled || getSessionEpoch() !== epoch) return
-        autoBoundCartIdRef.current = targetCartId
+        autoBoundCartIdRef.current = bound.cart?.id ?? targetCartId
         if (bound.cart) {
           setCartDirect(bound.cart, epoch)
         }
@@ -633,7 +633,7 @@ export function CheckoutPageClient() {
       if (signedIn && autoBoundCartIdRef.current !== cart.id) {
         const bound = await bindCartToAccount()
         if (sessionChanged(epoch)) return
-        autoBoundCartIdRef.current = cart.id
+        autoBoundCartIdRef.current = bound.cart?.id ?? cart.id
         if (bound.cart) {
           setCartDirect(bound.cart, epoch)
           activeCartRevision = bound.cart.cart_revision

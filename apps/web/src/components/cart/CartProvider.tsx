@@ -142,7 +142,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // Reset hydration state and refresh bag cleanly whenever customer auth changes (same-tab or cross-tab).
   useEffect(() => {
     return subscribeSessionChanges(() => {
+      clearEpochRef.current += 1
       hydratedRef.current = false
+      setCart(null)
       if (pathname === '/pay' || pathname?.startsWith('/pay/')) {
         return
       }
@@ -166,6 +168,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     next => {
       clearEpochRef.current += 1
       setCart(next)
+      setError(null)
       hydratedRef.current = true
     }
   ), [getSessionEpoch])

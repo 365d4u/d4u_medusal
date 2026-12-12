@@ -1690,7 +1690,7 @@ function isCartOwnershipConflict(
   body: Record<string, unknown>
 ): boolean {
   return (
-    status === 403 &&
+    (status === 403 || status === 409) &&
     typeof body.code === 'string' &&
     body.code.trim() === 'CART_OWNERSHIP_CONFLICT'
   )
@@ -1726,7 +1726,7 @@ async function fetchRawCart(
       status: res.status,
       body: res.body,
       authSetCookies: res.authSetCookies,
-      clearCartCookie: res.status === 404 || staleAccountBound || ownershipConflict,
+      clearCartCookie: (res.status === 404 && res.body.code !== 'CART_RETIRED') || staleAccountBound || ownershipConflict,
       staleAccountBound,
       ownershipConflict,
     }
@@ -1920,7 +1920,7 @@ export async function handleCartGet(
           status: 200,
           setCookies: [
             ...fetched.authSetCookies,
-            ...buildClearCartAndCheckoutHeaders(secure),
+            ...(fetched.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
           ],
         }
       )
@@ -2796,18 +2796,7 @@ export async function handleCartBind(
   }
 
   const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
-  if (!parsedCartCookie.payload) {
-    return jsonBffResponse(
-      { cart: null, bound: false },
-      {
-        status: 200,
-        setCookies: parsedCartCookie.present
-          ? buildClearCartAndCheckoutHeaders(secure)
-          : [],
-      }
-    )
-  }
-  const cartId = parsedCartCookie.payload.cart_id
+  const cartId = parsedCartCookie.payload?.cart_id
 
   const scopedOptions: BffRuntimeOptions = {
     ...options,
@@ -2816,12 +2805,14 @@ export async function handleCartBind(
 
   const bindRes = await callMedusaStore(request, {
     ...scopedOptions,
-    method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}/customer`,
-    body: {},
+    method: cartId ? 'POST' : 'GET',
+    path: cartId
+      ? `/store/carts/${encodeURIComponent(cartId)}/customer`
+      : '/store/customers/me/active-cart',
+    ...(cartId ? { body: {} } : {}),
     authMode: 'required',
   })
-  let authSetCookies = [...bindRes.authSetCookies]
+  let authSetCookies = bindRes.authSetCookies
   if (!bindRes.ok) {
     if (isConfirmedSessionRevocation(request, bindRes.status, bindRes.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2840,27 +2831,73 @@ export async function handleCartBind(
     )
   }
 
-  const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-  authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
-  if (!finalCart.ok) {
-    if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-      return buildSessionRevokedResponse(secure)
-    }
+  const result = bindRes.body
+  if (!cartId && result.cart_id === null && result.cart === null) {
     return jsonBffResponse(
-      normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
+      { cart_id: null, cart: null, bound: false, merged: false },
       {
-        status: finalCart.status,
+        status: 200,
         setCookies: [
           ...authSetCookies,
-          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
+          ...(parsedCartCookie.present ? buildClearCartAndCheckoutHeaders(secure) : []),
         ],
       }
     )
   }
 
+  // Older deployments returned only { cart }. Keep the legacy projection
+  // fetch on the same refresh context until all backends return cart_id.
+  let raw = result.cart as Record<string, unknown> | undefined
+  if (cartId && result.cart_id === undefined) {
+    const legacy = await fetchRawCart(request, cartId, scopedOptions)
+    if (!legacy.ok) {
+      if (isConfirmedSessionRevocation(request, legacy.status, legacy.body)) {
+        return buildSessionRevokedResponse(secure)
+      }
+      return jsonBffResponse(
+        normalizeErrorPayload(legacy.body, legacy.status, 'Unable to refresh shopping bag.'),
+        { status: legacy.status, setCookies: [
+          ...legacy.authSetCookies,
+          ...(legacy.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
+        ] }
+      )
+    }
+    raw = legacy.cart
+    authSetCookies = legacy.authSetCookies
+  }
+  const canonicalId = result.cart_id === undefined ? cartId : result.cart_id
+  if (
+    typeof canonicalId !== 'string' || !/^[A-Za-z0-9_-]{4,128}$/.test(canonicalId) ||
+    !raw || raw.id !== canonicalId || raw.completed_at || raw.deleted_at ||
+    typeof raw.sales_channel_id !== 'string' || !SAFE_SALES_CHANNEL_PATTERN.test(raw.sales_channel_id) ||
+    !Array.isArray(raw.items)
+  ) {
+    return jsonBffResponse(
+      { code: 'INVALID_CART_RESPONSE', message: 'Unable to load shopping bag.' },
+      { status: 502, setCookies: authSetCookies }
+    )
+  }
+  const setCookies = [...authSetCookies]
+  if (canonicalId !== cartId) {
+    setCookies.push(buildSetSignedCookieHeader(CART_COOKIE_NAME, {
+      cart_id: canonicalId,
+      sales_channel_id: raw.sales_channel_id,
+      attempt_epoch: 0,
+      updated_at: new Date(nowMs).toISOString(),
+      ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
+    } satisfies CartCookiePayload, { maxAge: CART_COOKIE_MAX_AGE_SECONDS, secure, secret }))
+    setCookies.push(buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }))
+  }
   return jsonBffResponse(
-    { cart: projectStorefrontCart(finalCart.cart), bound: true },
-    { status: 200, setCookies: authSetCookies }
+    {
+      cart_id: canonicalId,
+      cart: projectStorefrontCart(raw),
+      bound: true,
+      merged: result.merged === true,
+      merged_from_cart_id: result.merged_from_cart_id ?? null,
+      merge_summary: result.merge_summary,
+    },
+    { status: 200, setCookies }
   )
 }
 

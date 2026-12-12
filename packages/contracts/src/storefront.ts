@@ -66,6 +66,33 @@ export interface CatalogProductDetail extends CatalogProductCard {
 }
 export type CatalogProductDetailResponse = {product: CatalogProductDetail; region: CatalogRegion} | {redirect_to: string}
 
+export interface ActiveCartQuery { sales_channel_id?: string }
+export type ActiveCartResponse<Cart = Record<string,unknown>> =
+  | { cart_id: string; cart: Cart }
+  | { cart_id: null; cart: null }
+
+export interface CartMergeItem {
+  item_id: string
+  variant_id: string
+  quantity: number
+}
+export interface CartMergeSummary {
+  /** New lines and increments report only the quantity accepted from the guest cart. */
+  added_items: CartMergeItem[]
+  incremented_items: CartMergeItem[]
+  clamped_items: (CartMergeItem & { requested_quantity: number; reason: 'stock' | 'sale' | 'order_limit' })[]
+  dropped_items: { item_id: string; variant_id: string | null; quantity: number; reason: 'unavailable' | 'stock' | 'sale' | 'order_limit' }[]
+}
+/** Always adopt cart_id. A merge retains the member cart and retires the guest cart.
+ * Retrying a retired guest ID as its owner returns the same cart with merged=false. */
+export interface CartBindResponse<Cart = Record<string,unknown>> {
+  cart_id: string
+  cart: Cart
+  merged: boolean
+  merged_from_cart_id?: string | null
+  merge_summary?: CartMergeSummary
+}
+
 export interface StorefrontCheckoutAttemptInput {
   cart_id: string
   provider_id: string
@@ -115,6 +142,10 @@ function integer(value: unknown, key: string, min: number, max: number) {
   const n = Number(value)
   if (!Number.isInteger(n) || n < min || n > max) invalid(key)
   return n
+}
+export function parseActiveCartQuery(value: unknown): ActiveCartQuery {
+  const r = record(value,['sales_channel_id'])
+  return r.sales_channel_id === undefined ? {} : {sales_channel_id:string(r.sales_channel_id,'sales_channel_id')}
 }
 export function parseCatalogProductsQuery(value: unknown): CatalogProductsQuery {
   const keys = ['q','category_id','collection_id','legacy_collection','tag','region_id'] as const

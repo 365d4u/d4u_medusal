@@ -30,7 +30,7 @@ export function AccountLoginClient({
 }: AccountLoginClientProps = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { cart, setCartDirect, refreshCart, clearCartLocal } = useCart()
+  const { setCartDirect, refreshCart, clearCartLocal, getSessionEpoch } = useCart()
   const rawNext = readLoginReturnParam(searchParams)
   const rawReason = searchParams.get('reason')
   const hasReasonParam = searchParams.has('reason')
@@ -44,8 +44,6 @@ export function AccountLoginClient({
   )
   const [checkingSession, setCheckingSession] = useState(true)
   const redirectedRef = useRef(false)
-  const cartRef = useRef(cart)
-  cartRef.current = cart
 
   useEffect(() => {
     if (!hasReasonParam) return
@@ -97,10 +95,10 @@ export function AccountLoginClient({
   const handleAuthenticated = async (_customer: AccountCustomerProfile) => {
     if (redirectedRef.current) return
     redirectedRef.current = true
+    const epoch = getSessionEpoch()
     await attachLocalCartAfterLogin({
-      hasLocalCart: Boolean(cartRef.current?.id),
       nextPath: safeNext,
-      setCartDirect,
+      setCartDirect: (cart) => setCartDirect(cart, epoch),
       refreshCart,
       clearCartLocal,
     })

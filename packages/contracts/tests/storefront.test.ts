@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
+import { parseActiveCartQuery,parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
+
+test('active cart accepts only a single optional sales channel and never an owner or projection',()=>{
+  assert.deepEqual(parseActiveCartQuery({}),{})
+  assert.deepEqual(parseActiveCartQuery({sales_channel_id:'sc_a'}),{sales_channel_id:'sc_a'})
+  for (const value of [{customer_id:'other'},{fields:'*'},{sales_channel_id:['sc_a']},{sales_channel_id:' '}])
+    assert.throws(()=>parseActiveCartQuery(value))
+})
 
 test('catalog query is bounded, strict and preserves the six sorts and three feeds',()=>{
   assert.deepEqual(parseCatalogProductsQuery({}),{limit:24,offset:0})

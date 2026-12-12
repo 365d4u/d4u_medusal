@@ -41,7 +41,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
   await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY, deleted_at timestamptz);
     CREATE TABLE customer(id text PRIMARY KEY,has_account boolean,deleted_at timestamptz);
-    CREATE TABLE cart(id text PRIMARY KEY,customer_id text,sales_channel_id text,deleted_at timestamptz);
+    CREATE TABLE cart(id text PRIMARY KEY,customer_id text,sales_channel_id text,deleted_at timestamptz,metadata jsonb);
     CREATE TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz);
     INSERT INTO customer VALUES ('cus_a',true,null),('guest',false,null);
     INSERT INTO cart VALUES ('test-cart','cus_a','sc_primary',null),('guest-cart','guest','sc_primary',null),
@@ -141,6 +141,11 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const cart = await request('/store/carts/test-cart?fields=*customer.email', 200, 'cus_a')
   assert.equal(cart.cart.customer.email, 'a@example.test')
   await t.test('all native cart routes enforce registered ownership and key channel, including indirect lookups', async()=>{
+    assert.equal((await request('/store/carts/test-cart/customer',409,'cus_b',{})).code,'CART_OWNERSHIP_CONFLICT')
+    const active = await fetch(base+'/store/customers/me/active-cart',{headers:{'x-publishable-api-key':'pk_test'}})
+    assert.equal(active.status,401)
+    assert.match(active.headers.get('cache-control') ?? '',/private, no-store/)
+    await active.body?.cancel()
     const endpoints: [string,string,Row?][] = [
       ['GET','/store/carts/test-cart'],['POST','/store/carts/test-cart',{}],
       ['POST','/store/carts/test-cart/line-items',{variant_id:'var',quantity:1}],
