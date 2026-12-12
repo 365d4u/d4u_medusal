@@ -11,6 +11,7 @@ import {
   resolveReviewMediaKind,
   resolveReviewRatingDisplay,
 } from '@/lib/customer-says'
+import { EditorialCarouselEdgeNav } from './EditorialCarouselEdgeNav'
 import { EditorialSectionHeader } from './EditorialSectionHeader'
 import { SafeMediaImage } from './SafeMediaImage'
 
@@ -166,7 +167,8 @@ function ViewportAutoPlayVideo({
 /**
  * Proposal A — Classic Buyer-Show White Card `Customer Says` section:
  * - Pure white #FFFFFF full-width canvas & #ECE9E2 top hairline matching Fresh Drops / What's Hot / Collections
- * - Shared EditorialSectionHeader (`VERIFIED CLIENTS` / `Customer Says` + `View All ->` + circular `< >`)
+ * - Shared EditorialSectionHeader (`VERIFIED CLIENTS` / `Customer Says` + clean `View All ->`)
+ * - Shared solid-white EditorialCarouselEdgeNav flanking the 4-column desktop review rail
  * - 4-column desktop (`lg:`) framed white cards (#FFFFFF, 1px solid #ECE9E2, rounded-[14px], p-4)
  * - Top 1:1 buyer photo/video frame (`aspect-square rounded-[10px]`), viewport-aware muted video autoplay,
  *   solid obsidian play badge, and full-screen split lightbox (solid bg-black/80 scrim, zero backdrop-blur)
@@ -230,110 +232,119 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
           headingId="customer-says-heading"
           sectionKey="customer-says"
           viewAllHref="/customer-says"
-          onPrev={() => handleScroll(-1)}
-          onNext={() => handleScroll(1)}
-          canPrev={canLeft}
-          canNext={canRight}
-          prevAriaLabel="Scroll Customer Says left"
-          nextAriaLabel="Scroll Customer Says right"
         />
 
         <div
-          ref={scrollRef}
-          onScroll={updateArrowStates}
-          data-editorial-track="customer-says"
-          className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none py-1 -my-1"
+          data-editorial-rail="customer-says"
+          className="relative group/rail"
         >
-          <div className="flex gap-3.5 sm:gap-4 lg:gap-5 items-stretch">
-            {cleanReviews.map((review) => {
-              const relDate = formatRelativeReviewDate(review.reviewDate)
-              const displayTitle = resolveReviewDisplayTitle(
-                review.title,
-                review.reviewerName
-              )
-              const mediaKind = resolveReviewMediaKind(review)
-              const hasMedia = mediaKind !== 'none'
+          <EditorialCarouselEdgeNav
+            sectionKey="customer-says"
+            onPrev={() => handleScroll(-1)}
+            onNext={() => handleScroll(1)}
+            canPrev={canLeft}
+            canNext={canRight}
+            prevAriaLabel="Scroll Customer Says left"
+            nextAriaLabel="Scroll Customer Says right"
+          />
 
-              return (
-                <article
-                  key={review.id}
-                  data-customer-says-card="true"
-                  data-review-media-type={mediaKind}
-                  className="shrink-0 snap-start w-[72vw] min-w-[244px] max-w-[276px] sm:w-[calc((100%-16px)/2)] sm:min-w-0 sm:max-w-none md:w-[calc((100%-32px)/2.5)] lg:w-[calc((100%-60px)/4)] rounded-[14px] bg-white border border-[#ECE9E2] p-4 flex flex-col hover:border-[#D9D4CA] hover:-translate-y-0.5 transition-all duration-200"
-                >
-                  {hasMedia ? (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedReview(review)}
-                      data-review-media-trigger="true"
-                      aria-label={
-                        mediaKind === 'video'
-                          ? `Play review video by ${review.reviewerName}`
-                          : `Inspect review photo by ${review.reviewerName}`
-                      }
-                      className="group/media block w-full p-0 mb-3.5 border-0 bg-transparent text-left cursor-pointer rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
-                    >
-                      <div className="aspect-square w-full rounded-[10px] overflow-hidden bg-[#F7F6F3] relative">
-                        {mediaKind === 'image' ? (
-                          <SafeMediaImage
-                            src={review.mediaUrl}
-                            alt={`Customer review photo by ${review.reviewerName}`}
-                            loading="lazy"
-                            className="w-full h-full object-cover block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
-                          />
-                        ) : (
-                          <>
-                            <ViewportAutoPlayVideo
+          <div
+            ref={scrollRef}
+            onScroll={updateArrowStates}
+            data-editorial-track="customer-says"
+            className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none py-1 -my-1"
+          >
+            <div className="flex gap-3.5 sm:gap-4 lg:gap-5 items-stretch">
+              {cleanReviews.map((review) => {
+                const relDate = formatRelativeReviewDate(review.reviewDate)
+                const displayTitle = resolveReviewDisplayTitle(
+                  review.title,
+                  review.reviewerName
+                )
+                const mediaKind = resolveReviewMediaKind(review)
+                const hasMedia = mediaKind !== 'none'
+
+                return (
+                  <article
+                    key={review.id}
+                    data-customer-says-card="true"
+                    data-review-media-type={mediaKind}
+                    className="shrink-0 snap-start w-[72vw] min-w-[244px] max-w-[276px] sm:w-[calc((100%-16px)/2)] sm:min-w-0 sm:max-w-none md:w-[calc((100%-32px)/2.5)] lg:w-[calc((100%-60px)/4)] rounded-[14px] bg-white border border-[#ECE9E2] p-4 flex flex-col hover:border-[#D9D4CA] hover:-translate-y-0.5 transition-all duration-200"
+                  >
+                    {hasMedia ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedReview(review)}
+                        data-review-media-trigger="true"
+                        aria-label={
+                          mediaKind === 'video'
+                            ? `Play review video by ${review.reviewerName}`
+                            : `Inspect review photo by ${review.reviewerName}`
+                        }
+                        className="group/media block w-full p-0 mb-3.5 border-0 bg-transparent text-left cursor-pointer rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                      >
+                        <div className="aspect-square w-full rounded-[10px] overflow-hidden bg-[#F7F6F3] relative">
+                          {mediaKind === 'image' ? (
+                            <SafeMediaImage
                               src={review.mediaUrl}
-                              poster={review.previewImageUrl ?? undefined}
-                              ariaLabel={`Customer review video by ${review.reviewerName}`}
+                              alt={`Customer review photo by ${review.reviewerName}`}
+                              loading="lazy"
+                              className="w-full h-full object-cover block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
                             />
-                            <span
-                              aria-hidden="true"
-                              data-review-video-badge="true"
-                              className="pointer-events-none absolute bottom-2.5 right-2.5 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#111111] text-white"
-                            >
-                              <svg
-                                viewBox="0 0 16 16"
-                                fill="currentColor"
-                                className="w-3 h-3 translate-x-[1px]"
+                          ) : (
+                            <>
+                              <ViewportAutoPlayVideo
+                                src={review.mediaUrl}
+                                poster={review.previewImageUrl ?? undefined}
+                                ariaLabel={`Customer review video by ${review.reviewerName}`}
+                              />
+                              <span
+                                aria-hidden="true"
+                                data-review-video-badge="true"
+                                className="pointer-events-none absolute bottom-2.5 right-2.5 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#111111] text-white"
                               >
-                                <path d="M4 2.75a.75.75 0 011.14-.64l8.25 5.25a.75.75 0 010 1.28l-8.25 5.25A.75.75 0 014 13.25V2.75z" />
-                              </svg>
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </button>
-                  ) : null}
-
-                  <div className="mb-4">
-                    <ReviewRatingRow rating={review.rating} />
-
-                    {displayTitle ? (
-                      <h3 className="m-0 mb-1.5 text-[14px] font-semibold text-[#111111] leading-snug line-clamp-1">
-                        {displayTitle}
-                      </h3>
+                                <svg
+                                  viewBox="0 0 16 16"
+                                  fill="currentColor"
+                                  className="w-3 h-3 translate-x-[1px]"
+                                >
+                                  <path d="M4 2.75a.75.75 0 011.14-.64l8.25 5.25a.75.75 0 010 1.28l-8.25 5.25A.75.75 0 014 13.25V2.75z" />
+                                </svg>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </button>
                     ) : null}
 
-                    <p className="m-0 text-[13.5px] leading-[1.6] text-[#333333] line-clamp-3">
-                      {review.content}
-                    </p>
-                  </div>
+                    <div className="mb-4">
+                      <ReviewRatingRow rating={review.rating} />
 
-                  <div className="border-t border-[#ECE9E2] pt-3.5 mt-auto flex items-center justify-between gap-2.5">
-                    <span className="text-[13px] font-semibold text-[#111111] truncate">
-                      {review.reviewerName}
-                    </span>
-                    {relDate ? (
-                      <span className="text-[11.5px] text-[#737373] shrink-0 tabular-nums">
-                        {relDate}
+                      {displayTitle ? (
+                        <h3 className="m-0 mb-1.5 text-[14px] font-semibold text-[#111111] leading-snug line-clamp-1">
+                          {displayTitle}
+                        </h3>
+                      ) : null}
+
+                      <p className="m-0 text-[13.5px] leading-[1.6] text-[#333333] line-clamp-3">
+                        {review.content}
+                      </p>
+                    </div>
+
+                    <div className="border-t border-[#ECE9E2] pt-3.5 mt-auto flex items-center justify-between gap-2.5">
+                      <span className="text-[13px] font-semibold text-[#111111] truncate">
+                        {review.reviewerName}
                       </span>
-                    ) : null}
-                  </div>
-                </article>
-              )
-            })}
+                      {relDate ? (
+                        <span className="text-[11.5px] text-[#737373] shrink-0 tabular-nums">
+                          {relDate}
+                        </span>
+                      ) : null}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
           </div>
         </div>
       </div>

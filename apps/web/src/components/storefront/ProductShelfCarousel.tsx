@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { resolveWhatsHotViewAllHref } from '@/lib/whats-hot'
+import { EditorialCarouselEdgeNav } from './EditorialCarouselEdgeNav'
 import { EditorialSectionHeader } from './EditorialSectionHeader'
 import { EditorialTabRail } from './EditorialTabRail'
 import {
@@ -34,7 +35,8 @@ export interface ProductShelfCarouselProps {
 /**
  * Unified Pure-White Editorial Product Shelf for homepage `Fresh Drops` and `Collections`:
  * - Pure white #FFFFFF full-width canvas with optional #ECE9E2 top hairline
- * - Shared EditorialSectionHeader (eyebrow, DM Sans title, View All ->, circular < > arrows)
+ * - Shared EditorialSectionHeader (eyebrow, DM Sans title, clean View All ->)
+ * - Shared EditorialCarouselEdgeNav (solid-white circular < > arrows flanking the card rail)
  * - Optional single-row horizontally scrollable pill rail matching What's Hot (#F7F6F3 track,
  *   #E5E2DC hairline, solid #111 active pill)
  * - Shared tall 4:5 EditorialShowcaseCard with Item 156 zero-white-flash hover swap
@@ -166,12 +168,6 @@ export function ProductShelfCarousel({
           title={title}
           sectionKey={sectionKey}
           viewAllHref={viewAllHref}
-          onPrev={() => handleScroll(-1)}
-          onNext={() => handleScroll(1)}
-          canPrev={canLeft}
-          canNext={canRight}
-          prevAriaLabel={`Scroll ${title} left`}
-          nextAriaLabel={`Scroll ${title} right`}
           marginClassName={tabs.length > 0 ? 'mb-5 sm:mb-6' : 'mb-7 sm:mb-8'}
         />
 
@@ -185,42 +181,57 @@ export function ProductShelfCarousel({
           shelfKind={shelfKind}
         />
 
-        {/* Horizontal 4:5 Editorial Product Track */}
+        {/* Horizontal 4:5 Editorial Product Track + Solid Edge Navigation */}
         <div
-          ref={scrollRef}
-          onScroll={updateArrowStates}
-          aria-busy={loading}
-          data-editorial-track={sectionKey}
-          className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none"
+          data-editorial-rail={sectionKey}
+          className="relative group/rail"
         >
-          {loading && products.length === 0 ? (
-            <div className={EDITORIAL_TRACK_GAP_CLASSES}>
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <EditorialShowcaseCardSkeleton key={idx} />
-              ))}
-            </div>
-          ) : !loading && products.length === 0 ? (
-            <div className="w-full rounded-2xl bg-white border border-[#E5E2DC] py-14 text-center text-[14px] text-[#525252]">
-              No products found in this collection.
-            </div>
-          ) : (
-            <div
-              className={`${EDITORIAL_TRACK_GAP_CLASSES} transition-opacity duration-200 ${
-                loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
-              }`}
-            >
-              {products.map((product, idx) => (
-                <EditorialShowcaseCard
-                  key={product.id}
-                  product={product}
-                  activeTab={activeTab}
-                  fallbackMicroTag={fallbackMicroTag}
-                  priority={priorityImages || idx < 4}
-                  sectionKey={sectionKey}
-                />
-              ))}
-            </div>
-          )}
+          <EditorialCarouselEdgeNav
+            sectionKey={sectionKey}
+            onPrev={() => handleScroll(-1)}
+            onNext={() => handleScroll(1)}
+            canPrev={canLeft}
+            canNext={canRight}
+            prevAriaLabel={`Scroll ${title} left`}
+            nextAriaLabel={`Scroll ${title} right`}
+          />
+
+          <div
+            ref={scrollRef}
+            onScroll={updateArrowStates}
+            aria-busy={loading}
+            data-editorial-track={sectionKey}
+            className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none"
+          >
+            {loading && products.length === 0 ? (
+              <div className={EDITORIAL_TRACK_GAP_CLASSES}>
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <EditorialShowcaseCardSkeleton key={idx} />
+                ))}
+              </div>
+            ) : !loading && products.length === 0 ? (
+              <div className="w-full rounded-2xl bg-white border border-[#E5E2DC] py-14 text-center text-[14px] text-[#525252]">
+                No products found in this collection.
+              </div>
+            ) : (
+              <div
+                className={`${EDITORIAL_TRACK_GAP_CLASSES} transition-opacity duration-200 ${
+                  loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                }`}
+              >
+                {products.map((product, idx) => (
+                  <EditorialShowcaseCard
+                    key={product.id}
+                    product={product}
+                    activeTab={activeTab}
+                    fallbackMicroTag={fallbackMicroTag}
+                    priority={priorityImages || idx < 4}
+                    sectionKey={sectionKey}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </section>

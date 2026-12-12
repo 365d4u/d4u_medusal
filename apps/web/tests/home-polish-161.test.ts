@@ -222,4 +222,56 @@ describe('Item 161: Unified two-row EditorialTabRail & Customer Says Proposal A 
     assert.ok(homeSrc.includes('lg:grid-cols-4 gap-5'))
     assert.ok(homeSrc.includes('rounded-[14px] bg-white border border-[#ECE9E2] p-4'))
   })
+
+  it('keeps all 4 homepage showcase headers arrow-free and places solid edge nav arrows on each card rail', () => {
+    const headerSrc = readClean('src/components/storefront/EditorialSectionHeader.tsx')
+    const edgeNavSrc = readClean('src/components/storefront/EditorialCarouselEdgeNav.tsx')
+    const shelfSrc = readClean('src/components/storefront/ProductShelfCarousel.tsx')
+    const whatsHotSrc = readClean('src/components/storefront/WhatsHotShowcase.tsx')
+    const reviewsSrc = readClean('src/components/storefront/VerifiedReviewsGallery.tsx')
+
+    // EditorialSectionHeader renders only eyebrow + title + View All -> (0 pagination buttons)
+    assert.equal(headerSrc.includes('<button'), false)
+    assert.equal(headerSrc.includes('onPrev'), false)
+    assert.equal(headerSrc.includes('onNext'), false)
+    assert.equal(headerSrc.includes('data-editorial-prev'), false)
+    assert.equal(headerSrc.includes('data-editorial-next'), false)
+    assert.doesNotMatch(headerSrc, /backdrop-blur|backdrop-filter/i)
+
+    // EditorialCarouselEdgeNav renders solid-white circular buttons flanking the rail with zero backdrop-blur
+    assert.ok(edgeNavSrc.includes('h-10 w-10 rounded-full bg-white text-[#111111] border border-[#E5E2DC]'))
+    assert.ok(edgeNavSrc.includes('hover:border-[#111111] hover:bg-[#111111] hover:text-white'))
+    assert.ok(edgeNavSrc.includes('hidden md:flex'))
+    assert.ok(edgeNavSrc.includes('opacity-0 invisible pointer-events-none'))
+    assert.ok(edgeNavSrc.includes('event.stopPropagation()'))
+    assert.ok(edgeNavSrc.includes('data-editorial-prev={sectionKey}'))
+    assert.ok(edgeNavSrc.includes('data-editorial-next={sectionKey}'))
+    assert.doesNotMatch(edgeNavSrc, /backdrop-blur|backdrop-filter/i)
+
+    // All 4 homepage showcase rails (Fresh Drops & Collections via ProductShelfCarousel,
+    // What's Hot, and Customer Says) wrap their scroll track in relative group/rail and mount EditorialCarouselEdgeNav
+    for (const [label, src] of [
+      ['ProductShelfCarousel.tsx', shelfSrc],
+      ['WhatsHotShowcase.tsx', whatsHotSrc],
+      ['VerifiedReviewsGallery.tsx', reviewsSrc],
+    ] as const) {
+      assert.ok(
+        src.includes("import { EditorialCarouselEdgeNav } from './EditorialCarouselEdgeNav'"),
+        `${label} must import EditorialCarouselEdgeNav`
+      )
+      assert.ok(
+        src.includes('className="relative group/rail"'),
+        `${label} must wrap its card track in relative group/rail`
+      )
+      const railIdx = src.indexOf('data-editorial-rail=')
+      const edgeNavIdx = src.indexOf('<EditorialCarouselEdgeNav')
+      const trackIdx = src.indexOf('data-editorial-track=')
+      assert.ok(railIdx >= 0, `${label} must declare data-editorial-rail`)
+      assert.ok(
+        edgeNavIdx > railIdx && trackIdx > edgeNavIdx,
+        `${label} must mount EditorialCarouselEdgeNav inside the rail wrapper alongside the card track`
+      )
+      assert.doesNotMatch(src, /backdrop-blur|backdrop-filter/i)
+    }
+  })
 })

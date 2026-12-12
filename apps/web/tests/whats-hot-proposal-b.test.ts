@@ -222,6 +222,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
       src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
 
     const headerSrc = read('src/components/storefront/EditorialSectionHeader.tsx')
+    const edgeNavSrc = read('src/components/storefront/EditorialCarouselEdgeNav.tsx')
     const tabRailSrc = read('src/components/storefront/EditorialTabRail.tsx')
     const cardSrc = read('src/components/storefront/EditorialShowcaseCard.tsx')
     const shelfSrc = read('src/components/storefront/ProductShelfCarousel.tsx')
@@ -232,6 +233,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     const homePageSrc = read('src/app/page.tsx')
 
     const cleanHeader = stripComments(headerSrc)
+    const cleanEdgeNav = stripComments(edgeNavSrc)
     const cleanTabRail = stripComments(tabRailSrc)
     const cleanCard = stripComments(cardSrc)
     const cleanShelf = stripComments(shelfSrc)
@@ -269,15 +271,23 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
       'ReviewsSkeleton on homepage must match pure white bg-white canvas'
     )
 
-    // 2. Shared EditorialSectionHeader + unified View All + circular arrows across all 4 sections
-    //    Header row is strictly two-sided (no inline centerSlot squeezing row 1)
+    // 2. Shared EditorialSectionHeader (View All only, zero nav buttons) + shared
+    //    EditorialCarouselEdgeNav flanking all 4 card rails
     assert.ok(cleanShelf.includes('<EditorialSectionHeader'))
     assert.ok(cleanWhatsHot.includes('<EditorialSectionHeader'))
     assert.ok(cleanReviews.includes('<EditorialSectionHeader'))
     assert.equal(cleanHeader.includes('centerSlot'), false)
     assert.equal(cleanWhatsHot.includes('centerSlot'), false)
     assert.ok(cleanHeader.includes("viewAllLabel = 'View All'"))
-    assert.ok(cleanHeader.includes('h-9 w-9 rounded-full bg-white border border-[#E5E2DC]'))
+    assert.equal(cleanHeader.includes('<button'), false)
+    assert.equal(cleanHeader.includes('data-editorial-prev'), false)
+    assert.equal(cleanHeader.includes('data-editorial-next'), false)
+    assert.ok(cleanEdgeNav.includes('h-10 w-10 rounded-full bg-white text-[#111111] border border-[#E5E2DC]'))
+    assert.ok(cleanEdgeNav.includes('hidden md:flex'))
+    assert.ok(cleanEdgeNav.includes('event.stopPropagation()'))
+    assert.ok(cleanShelf.includes('<EditorialCarouselEdgeNav'))
+    assert.ok(cleanWhatsHot.includes('<EditorialCarouselEdgeNav'))
+    assert.ok(cleanReviews.includes('<EditorialCarouselEdgeNav'))
     assert.doesNotMatch(cleanShelf, /View More/)
     assert.doesNotMatch(cleanReviews, /View More/)
 
@@ -331,6 +341,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     // 6. STYLE REDLINE: Strictly solid surfaces — ZERO backdrop-blur / glassmorphism
     for (const [label, src] of [
       ['EditorialSectionHeader.tsx', cleanHeader],
+      ['EditorialCarouselEdgeNav.tsx', cleanEdgeNav],
       ['EditorialTabRail.tsx', cleanTabRail],
       ['EditorialShowcaseCard.tsx', cleanCard],
       ['ProductShelfCarousel.tsx', cleanShelf],
@@ -396,6 +407,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     // 9. Zero /account/api/auth/session probes
     for (const [label, src] of [
       ['EditorialSectionHeader.tsx', headerSrc],
+      ['EditorialCarouselEdgeNav.tsx', edgeNavSrc],
       ['EditorialTabRail.tsx', tabRailSrc],
       ['EditorialShowcaseCard.tsx', cardSrc],
       ['ProductShelfCarousel.tsx', shelfSrc],

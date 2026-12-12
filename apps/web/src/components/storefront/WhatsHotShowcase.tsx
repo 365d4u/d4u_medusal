@@ -6,6 +6,7 @@ import {
   resolveWhatsHotViewAllHref,
   type WhatsHotTabItem,
 } from '@/lib/whats-hot'
+import { EditorialCarouselEdgeNav } from './EditorialCarouselEdgeNav'
 import { EditorialSectionHeader } from './EditorialSectionHeader'
 import { EditorialTabRail } from './EditorialTabRail'
 import {
@@ -24,9 +25,9 @@ export interface WhatsHotShowcaseProps {
  * Unified Pure-White Editorial Showcase for homepage "What's Hot":
  * - Pure white #FFFFFF full-width canvas with #ECE9E2 top hairline
  * - Solid surfaces only (zero backdrop-blur / glassmorphism)
- * - Editorial header row (`FEATURED SELECTION` / `What's Hot` + `View All ->` + circular arrows)
+ * - Editorial header row (`FEATURED SELECTION` / `What's Hot` + clean `View All ->`)
  * - Dedicated second-row `EditorialTabRail` (shared with `Collections`, single-row horizontal scroll)
- * - Shared tall 4:5 EditorialShowcaseCard with truthful micro-tags and Item 156 hover redline
+ * - Shared solid-white `EditorialCarouselEdgeNav` flanking the 4:5 EditorialShowcaseCard track
  */
 export function WhatsHotShowcase({
   tabs,
@@ -140,12 +141,6 @@ export function WhatsHotShowcase({
           title="What's Hot"
           sectionKey="whats-hot"
           viewAllHref={viewAllHref}
-          onPrev={() => handleScroll(-1)}
-          onNext={() => handleScroll(1)}
-          canPrev={canLeft}
-          canNext={canRight}
-          prevAriaLabel="Scroll What's Hot left"
-          nextAriaLabel="Scroll What's Hot right"
           marginClassName={tabs.length > 0 ? 'mb-5 sm:mb-6' : 'mb-7 sm:mb-8'}
         />
 
@@ -158,42 +153,57 @@ export function WhatsHotShowcase({
           shelfKind="tag"
         />
 
-        {/* Horizontal 4:5 Editorial Card Track */}
+        {/* Horizontal 4:5 Editorial Card Track + Solid Edge Navigation */}
         <div
-          ref={scrollRef}
-          onScroll={updateArrowStates}
-          aria-busy={loading}
-          data-whats-hot-track="true"
-          data-editorial-track="whats-hot"
-          className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none"
+          data-editorial-rail="whats-hot"
+          className="relative group/rail"
         >
-          {loading && products.length === 0 ? (
-            <div className={EDITORIAL_TRACK_GAP_CLASSES}>
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <EditorialShowcaseCardSkeleton key={idx} />
-              ))}
-            </div>
-          ) : !loading && products.length === 0 ? (
-            <div className="w-full rounded-2xl bg-white border border-[#E5E2DC] py-14 text-center text-[14px] text-[#525252]">
-              No products found in this selection.
-            </div>
-          ) : (
-            <div
-              className={`${EDITORIAL_TRACK_GAP_CLASSES} transition-opacity duration-200 ${
-                loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
-              }`}
-            >
-              {products.map((product, idx) => (
-                <EditorialShowcaseCard
-                  key={product.id}
-                  product={product}
-                  activeTab={activeTab}
-                  priority={idx < 4}
-                  sectionKey="whats-hot"
-                />
-              ))}
-            </div>
-          )}
+          <EditorialCarouselEdgeNav
+            sectionKey="whats-hot"
+            onPrev={() => handleScroll(-1)}
+            onNext={() => handleScroll(1)}
+            canPrev={canLeft}
+            canNext={canRight}
+            prevAriaLabel="Scroll What's Hot left"
+            nextAriaLabel="Scroll What's Hot right"
+          />
+
+          <div
+            ref={scrollRef}
+            onScroll={updateArrowStates}
+            aria-busy={loading}
+            data-whats-hot-track="true"
+            data-editorial-track="whats-hot"
+            className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none"
+          >
+            {loading && products.length === 0 ? (
+              <div className={EDITORIAL_TRACK_GAP_CLASSES}>
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <EditorialShowcaseCardSkeleton key={idx} />
+                ))}
+              </div>
+            ) : !loading && products.length === 0 ? (
+              <div className="w-full rounded-2xl bg-white border border-[#E5E2DC] py-14 text-center text-[14px] text-[#525252]">
+                No products found in this selection.
+              </div>
+            ) : (
+              <div
+                className={`${EDITORIAL_TRACK_GAP_CLASSES} transition-opacity duration-200 ${
+                  loading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                }`}
+              >
+                {products.map((product, idx) => (
+                  <EditorialShowcaseCard
+                    key={product.id}
+                    product={product}
+                    activeTab={activeTab}
+                    priority={idx < 4}
+                    sectionKey="whats-hot"
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </section>
