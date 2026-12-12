@@ -27,13 +27,18 @@ import {
 } from '@/lib/google-auth-flow'
 import { StoreApiError } from '@/lib/store-api'
 import { sanitizeGoogleClientId } from '@/lib/google-auth-config'
+import {
+  shouldDisplayAuthCardNotice,
+  type AuthCardStep,
+  type LoginNoticeVariant,
+} from '@/lib/login-notice'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { PasswordRequirementsChecklist } from './PasswordRequirementsChecklist'
 
-type AuthStep = 'email' | 'otp' | 'password' | 'reset' | 'google_verify'
+type AuthStep = AuthCardStep
 type OtpPurpose = 'login' | 'password_reset'
 type GoogleButtonState = 'idle' | 'loading' | 'ready' | 'unavailable'
 
@@ -86,6 +91,8 @@ declare global {
 export interface EmailFirstAuthCardProps {
   onAuthenticated: (customer: AccountCustomerProfile) => void
   notice?: string | null
+  noticeVariant?: LoginNoticeVariant
+  onDismissNotice?: () => void
   title?: string
   subtitle?: string
   compact?: boolean
@@ -234,6 +241,8 @@ function makeCooldownKey(email: string, purpose: OtpPurpose): string {
 export function EmailFirstAuthCard({
   onAuthenticated,
   notice,
+  noticeVariant = 'warning',
+  onDismissNotice,
   title = 'Sign in or create an account',
   subtitle = 'Enter your email address to receive a one-time 6-digit verification code—no password required.',
   compact = false,
@@ -249,6 +258,9 @@ export function EmailFirstAuthCard({
 
   const [step, setStep] = useState<AuthStep>(() =>
     initialMode === 'reset' ? 'reset' : 'email'
+  )
+  const [noticeDismissed, setNoticeDismissed] = useState(
+    () => initialMode !== 'email'
   )
   const [resetEmailEditable, setResetEmailEditable] = useState(
     () => initialMode === 'reset'
@@ -289,6 +301,19 @@ export function EmailFirstAuthCard({
   const googleContainerRef = useRef<HTMLDivElement | null>(null)
   const onAuthenticatedRef = useRef(onAuthenticated)
   onAuthenticatedRef.current = onAuthenticated
+  const onDismissNoticeRef = useRef(onDismissNotice)
+  onDismissNoticeRef.current = onDismissNotice
+
+  const dismissNotice = useCallback(() => {
+    setNoticeDismissed(true)
+    onDismissNoticeRef.current?.()
+  }, [])
+
+  useEffect(() => {
+    if (step !== 'email') {
+      dismissNotice()
+    }
+  }, [step, dismissNotice])
 
   useEffect(() => {
     mountedRef.current = true
@@ -379,6 +404,7 @@ export function EmailFirstAuthCard({
       if (!credential.trim() || !challengeToken.trim() || !mountedRef.current) {
         return
       }
+      dismissNotice()
       setGoogleSubmitting(true)
       setError(null)
       setInfoBanner(null)
@@ -428,7 +454,7 @@ export function EmailFirstAuthCard({
         }
       }
     },
-    []
+    [dismissNotice]
   )
 
   // Lazily load official Google Identity Services ONLY when a Google Client ID is configured,
@@ -510,6 +536,7 @@ export function EmailFirstAuthCard({
     if (!resolvedGoogleClientId || googleState === 'loading' || googleSubmitting) {
       return
     }
+    dismissNotice()
     resetGoogleIdentityServicesLoader()
     setGoogleState('loading')
     setGoogleRetryAttempt((prev) => prev + 1)
@@ -600,6 +627,7 @@ export function EmailFirstAuthCard({
   const handleContinueEmail = async (e: FormEvent) => {
     e.preventDefault()
     if (submitting || resending) return
+    dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
 
     if (loginCooldownSeconds > 0) {
@@ -622,6 +650,7 @@ export function EmailFirstAuthCard({
 
   const handleDirectPasswordFromEmail = () => {
     if (submitting || googleSubmitting) return
+    dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
     setError(null)
     setInfoBanner(null)
@@ -631,6 +660,7 @@ export function EmailFirstAuthCard({
 
   const handleDirectCodeFromEmail = () => {
     if (submitting || googleSubmitting) return
+    dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
     setError(null)
     setInfoBanner(
@@ -781,6 +811,7 @@ export function EmailFirstAuthCard({
 
   const handleSwitchToReset = () => {
     if (submitting || resending || googleSubmitting) return
+    dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
 
     setResetEmailEditable(false)
@@ -842,6 +873,12 @@ export function EmailFirstAuthCard({
     }
   }
 
+  const showNotice = shouldDisplayAuthCardNotice({
+    step,
+    notice,
+    dismissed: noticeDismissed,
+  })
+
   const inputHeightClass = isFrameless ? 'h-12 rounded-xl px-4' : ''
   const primaryCtaClass = isFrameless
     ? 'h-12 rounded-full bg-[#0D0D0D] hover:bg-[#262626] text-[15px] py-0'
@@ -891,7 +928,11 @@ export function EmailFirstAuthCard({
         </p>
       </div>
 
-      {notice ? <Alert variant="warning">{notice}</Alert> : null}
+      {showNotice && notice ? (
+        <div data-testid="auth-notice" data-notice-variant={noticeVariant}>
+          <Alert variant={noticeVariant}>{notice}</Alert>
+        </div>
+      ) : null}
       {infoBanner ? <Alert variant="info">{infoBanner}</Alert> : null}
       {error ? <Alert variant="danger">{error}</Alert> : null}
 
@@ -922,6 +963,7 @@ export function EmailFirstAuthCard({
                   <div
                     ref={googleContainerRef}
                     data-testid="google-gis-container"
+                    onClick={dismissNotice}
                     className="w-full flex justify-center min-h-[44px]"
                   />
                   {googleSubmitting ? (

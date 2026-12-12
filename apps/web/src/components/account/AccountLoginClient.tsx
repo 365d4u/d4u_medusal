@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   fetchAccountSession,
@@ -9,6 +9,11 @@ import {
   type AccountCustomerProfile,
 } from '@/lib/account-api'
 import { attachLocalCartAfterLogin } from '@/lib/cart-api'
+import {
+  resolveLoginNotice,
+  stripLoginReasonFromUrl,
+  type LoginNotice,
+} from '@/lib/login-notice'
 import { resolveLoginBackLink } from '@/lib/login-showcase'
 import { useCart } from '@/components/cart/CartProvider'
 import { EmailFirstAuthCard } from './EmailFirstAuthCard'
@@ -27,27 +32,43 @@ export function AccountLoginClient({
   const searchParams = useSearchParams()
   const { cart, setCartDirect, refreshCart, clearCartLocal } = useCart()
   const rawNext = readLoginReturnParam(searchParams)
-  const rawNotice = searchParams.get('reason')
+  const rawReason = searchParams.get('reason')
+  const hasReasonParam = searchParams.has('reason')
   const rawMode = searchParams.get('mode')
   const initialMode = rawMode === 'reset' ? 'reset' : 'email'
   const safeNext = sanitizeAccountNextPath(rawNext, '/account')
   const backLink = resolveLoginBackLink(rawNext)
 
+  const [loginNotice, setLoginNotice] = useState<LoginNotice | null>(() =>
+    resolveLoginNotice(rawReason)
+  )
   const [checkingSession, setCheckingSession] = useState(true)
   const redirectedRef = useRef(false)
   const cartRef = useRef(cart)
   cartRef.current = cart
 
-  const notice =
-    rawNotice === 'expired'
-      ? 'Your session has expired. Please sign in again to continue.'
-      : rawNotice === 'signed_out'
-        ? 'You have signed out cleanly.'
-        : rawNotice === 'already_signed_out'
-          ? 'No active session was found on this browser. Local session data is cleared, and remote session revocation could not be confirmed.'
-          : rawNotice === 'local_only'
-            ? 'Signed out on this browser, though remote session revocation could not be confirmed.'
-            : null
+  useEffect(() => {
+    if (!hasReasonParam) return
+    const resolved = resolveLoginNotice(rawReason)
+    if (resolved) {
+      setLoginNotice((prev) =>
+        prev &&
+        prev.message === resolved.message &&
+        prev.variant === resolved.variant
+          ? prev
+          : resolved
+      )
+    }
+    if (typeof window === 'undefined') return
+    const cleanedUrl = stripLoginReasonFromUrl(window.location.href)
+    if (cleanedUrl) {
+      window.history.replaceState(window.history.state, '', cleanedUrl)
+    }
+  }, [hasReasonParam, rawReason])
+
+  const handleDismissNotice = useCallback(() => {
+    setLoginNotice(null)
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -105,7 +126,9 @@ export function AccountLoginClient({
           variant="frameless"
           subtitle="Access custom order milestones, saved pieces, and insured checkout."
           onAuthenticated={(customer) => void handleAuthenticated(customer)}
-          notice={notice}
+          notice={loginNotice?.message ?? null}
+          noticeVariant={loginNotice?.variant ?? 'warning'}
+          onDismissNotice={handleDismissNotice}
           googleClientId={googleClientId}
           initialMode={initialMode}
         />
