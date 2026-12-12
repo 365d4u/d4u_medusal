@@ -623,3 +623,79 @@ describe('Item 155: Standalone Full-Viewport (100dvh) Luxury Atelier Login Shell
     }
   })
 })
+
+describe('Item 158: Official HD 365D4U Transparent Brand Logo & Favicon', () => {
+  it('ships valid high-resolution transparent dark/light PNG brand assets and 512x512 app icon', () => {
+    const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+    for (const relPath of [
+      'public/brand/logo-365d4u-dark.png',
+      'public/brand/logo-365d4u-light.png',
+      'src/app/icon.png',
+    ]) {
+      const buf = readFileSync(path.join(WEB_ROOT, relPath))
+      assert.ok(buf.length > 2000, `${relPath} must be a non-empty PNG asset`)
+      assert.deepEqual(
+        buf.subarray(0, 8),
+        PNG_MAGIC,
+        `${relPath} must have a valid PNG signature`
+      )
+    }
+  })
+
+  it('wires unified BrandLogo across LoginAtelierShell and SiteHeader with zero plain-text fake logo or filter hacks', () => {
+    const brandLogoSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/layout/BrandLogo.tsx'),
+      'utf8'
+    )
+    const shellSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/LoginAtelierShell.tsx'),
+      'utf8'
+    )
+    const headerSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/layout/SiteHeader.tsx'),
+      'utf8'
+    )
+    const layoutSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/layout.tsx'),
+      'utf8'
+    )
+
+    // Unified BrandLogo uses dedicated transparent PNGs without CSS invert/brightness hacks
+    assert.match(brandLogoSrc, /\/brand\/logo-365d4u-dark\.png/)
+    assert.match(brandLogoSrc, /\/brand\/logo-365d4u-light\.png/)
+    assert.match(brandLogoSrc, /object-contain/)
+    assert.equal(brandLogoSrc.includes('brightness-0'), false)
+    assert.equal(brandLogoSrc.includes('backdrop-blur'), false)
+
+    // LoginAtelierShell renders official light BrandLogo and removes fake plain-text 365 / D4U spans
+    assert.match(shellSrc, /import \{ BrandLogo \} from '@\/components\/layout\/BrandLogo'/)
+    assert.match(shellSrc, /<BrandLogo[\s\S]{0,120}tone="light"/)
+    assert.equal(
+      />\s*365\s*<\/span>/.test(shellSrc),
+      false,
+      'LoginAtelierShell must not render plain-text fake 365 logo'
+    )
+    assert.equal(
+      />\s*D4U\s*<\/span>/.test(shellSrc),
+      false,
+      'LoginAtelierShell must not render plain-text fake D4U logo'
+    )
+
+    // SiteHeader uses unified dark BrandLogo (both main header and mobile drawer)
+    assert.match(headerSrc, /import \{ BrandLogo \} from '@\/components\/layout\/BrandLogo'/)
+    assert.match(headerSrc, /<BrandLogo[\s\S]{0,120}tone="dark"/)
+    assert.equal(
+      headerSrc.includes('20251118-135140-1.png'),
+      false,
+      'SiteHeader should reference unified local HD BrandLogo instead of legacy external PNG'
+    )
+
+    // Root layout delegates favicon cleanly to src/app/icon.png instead of stale 32x32 remote URL
+    assert.equal(
+      layoutSrc.includes('cropped-20241018-115813-32x32.png'),
+      false,
+      'layout.tsx must not point icons.icon to stale 32x32 remote favicon'
+    )
+  })
+})

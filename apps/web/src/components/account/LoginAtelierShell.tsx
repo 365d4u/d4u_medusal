@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, CheckCircle2, Heart, ShieldCheck } from 'lucide-react'
+import { BrandLogo } from '@/components/layout/BrandLogo'
 import {
   LOGIN_SHOWCASE_ALT,
   LOGIN_SHOWCASE_FALLBACK_IMAGE,
@@ -40,7 +41,7 @@ export interface LoginAtelierShellProps {
 /**
  * Standalone full-viewport (`100dvh`) Luxury Atelier 52/48 Split Shell for `/account/login`.
  * - Desktop (`>= lg`): Edge-to-edge full-viewport 52% obsidian velvet jewelry studio showcase
- *   (with pure-white stacked `365 / D4U` monogram top-left and editorial vault privileges
+ *   (with crisp pure-white official `365D4U` graphic logo top-left and editorial vault privileges
  *   bottom-left) + 48% pure solid white auth workspace (with smart back-link top-right and
  *   whisper-quiet compliance bar at the bottom).
  * - Mobile & Tablet (`< lg`): Compact obsidian brand bar + blended jewelry accent strip (~164px)
@@ -83,25 +84,23 @@ export function LoginAtelierShell({
         aria-label="365D4U Private Client Atelier Showcase"
         className="relative overflow-hidden bg-[#0B0B0D] lg:min-h-dvh flex flex-col justify-between"
       >
-        {/* Top-left Brand Anchor: compact horizontal 365D4U on mobile, crisp stacked 365 / D4U monogram on desktop */}
-        <div className="relative z-20 bg-[#0B0B0D] lg:bg-transparent border-b border-white/10 lg:border-b-0 px-5 pt-4 pb-3 lg:px-10 xl:px-14 lg:pt-8 xl:pt-10 lg:pb-0 flex items-center">
+        {/* Top-left Official 365D4U Graphic Brand Mark in crisp pure white on obsidian */}
+        <div className="relative z-20 bg-[#0B0B0D] lg:bg-transparent border-b border-white/10 lg:border-b-0 px-5 py-[9px] lg:px-10 xl:px-14 lg:pt-8 xl:pt-10 lg:pb-0 flex items-center">
           <Link
             href="/"
             aria-label="365D4U Home"
             data-testid="login-brand-logo"
-            className="inline-flex flex-row items-baseline gap-0.5 lg:flex-col lg:items-start lg:gap-0 text-white no-underline hover:opacity-80 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#C8A96A]"
+            className="inline-flex items-center no-underline hover:opacity-80 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#C8A96A]"
           >
-            <span className="text-[15px] lg:text-[21px] font-bold tracking-[0.2em] lg:tracking-[0.22em] leading-none lg:leading-[1.04] text-white">
-              365
-            </span>
-            <span className="text-[15px] lg:text-[21px] font-bold tracking-[0.2em] lg:tracking-[0.17em] leading-none lg:leading-[1.04] text-white">
-              D4U
-            </span>
+            <BrandLogo
+              tone="light"
+              className="h-[30px] lg:h-[42px]"
+            />
           </Link>
         </div>
 
         {/* Full-bleed Studio Jewelry Photograph framed seamlessly into #0B0B0D */}
-        <div className="absolute top-[44px] bottom-0 right-0 w-[48%] sm:w-[44%] lg:inset-x-0 lg:top-0 lg:bottom-[14%] lg:w-full">
+        <div className="absolute top-[49px] bottom-0 right-0 w-[48%] sm:w-[44%] lg:inset-x-0 lg:top-0 lg:bottom-[14%] lg:w-full">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={safeImageUrl}
@@ -116,7 +115,7 @@ export function LoginAtelierShell({
         {/* Mobile/Tablet horizontal & edge fades from obsidian left into studio photo right */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-[44px] inset-x-0 bottom-0 lg:hidden"
+          className="pointer-events-none absolute top-[49px] inset-x-0 bottom-0 lg:hidden"
           style={{
             background:
               'linear-gradient(90deg, #0B0B0D 0%, #0B0B0D 48%, rgba(11,11,13,0.78) 62%, rgba(11,11,13,0.12) 84%, rgba(11,11,13,0.28) 100%)',
@@ -124,7 +123,7 @@ export function LoginAtelierShell({
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-[44px] inset-x-0 bottom-0 lg:hidden"
+          className="pointer-events-none absolute top-[49px] inset-x-0 bottom-0 lg:hidden"
           style={{
             background:
               'linear-gradient(180deg, rgba(11,11,13,0.3) 0%, rgba(11,11,13,0) 24%, rgba(11,11,13,0) 74%, rgba(11,11,13,0.5) 100%)',

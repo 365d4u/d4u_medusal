@@ -14,9 +14,6 @@ export const metadata: Metadata = {
   },
   description:
     'Custom fine jewelry crafted to order — VVS moissanite & 14K/18K gold chains, custom pendants, signature designs, and insured worldwide delivery.',
-  icons: {
-    icon: 'https://img.3654u.top/c365/2025/09/cropped-20241018-115813-32x32.png',
-  },
   referrer: 'strict-origin-when-cross-origin',
 }
 

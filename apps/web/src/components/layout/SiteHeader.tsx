@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Search, X } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
+import { BrandLogo } from '@/components/layout/BrandLogo'
 import { Drawer } from '@/components/ui/Drawer'
 import {
   DESKTOP_NAV_MIN_WIDTH,
@@ -20,9 +21,6 @@ import {
   type NavSubItem,
   type TopAnnouncement,
 } from '@/lib/storefront-api'
-
-const BRAND_LOGO_URL =
-  'https://img.3654u.top/c365/2025/09/20251118-135140-1.png'
 
 const QUICK_SEARCH_TERMS = [
   'Cuban Chain',
@@ -301,15 +299,9 @@ export function SiteHeader({
                 onClick={closeMenuImmediately}
                 className="flex h-[50px] w-[50px] lg:h-[64px] lg:w-[64px] xl:h-[80px] xl:w-[80px] items-center justify-center lg:justify-start"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={BRAND_LOGO_URL}
-                  alt="365D4U"
-                  width={50}
-                  height={50}
-                  fetchPriority="high"
-                  decoding="async"
-                  className="h-[50px] w-[50px] object-cover block"
+                <BrandLogo
+                  tone="dark"
+                  className="h-[38px] lg:h-[42px]"
                 />
               </Link>
             </div>
@@ -669,13 +661,11 @@ export function SiteHeader({
       >
         <div className="flex flex-1 flex-col overflow-y-auto pt-[20px] pb-[48px]">
           <div className="flex items-center justify-between px-[25px] pb-[10px]">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={BRAND_LOGO_URL}
+            <BrandLogo
+              tone="dark"
               alt="Custom 365D"
-              width={40}
-              height={40}
-              className="h-[40px] w-[40px] object-cover"
+              priority={false}
+              className="h-[32px]"
             />
             <button
               type="button"
