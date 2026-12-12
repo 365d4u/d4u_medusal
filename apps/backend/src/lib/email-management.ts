@@ -1,5 +1,7 @@
 import {bad,contentRecord,managementDb} from './store-management'
 import {invoiceEmailTemplate} from './invoice-email-template'
+import {mailEscape} from './mail-escape'
+export {mailEscape}
 export const EMAIL_DEFAULTS:any={
  invoice:{name:'Invoice / payment link',enabled:true,subject:'Invoice #{{ORDER_ID}}',html:invoiceEmailTemplate,trigger:'Explicit invoice Email field; unpaid invoice only',recipient:'Invoice Email'},
  invoice_copy:{name:'Invoice sent - internal copy',enabled:true,subject:'We sent your invoice #{{ORDER_ID}}',html:'<p>Invoice #{{ORDER_ID}} was sent to {{EMAIL}} for {{AMOUNT}}.</p>{{CONTENT}}',trigger:'After customer invoice email is accepted',recipient:'Existing environment-specific invoice copy address'},
@@ -24,7 +26,6 @@ export function validateTemplates(input:any){
   return {id:t.id,enabled:base.enabled,subject:t.subject,html:t.html}
  })
 }
-export const mailEscape=(v:any)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
 export function renderMailTemplate(template:any,values:any,content=''){
  const replace=(s:string,html:boolean)=>s.replace(/\{\{([A-Z_]+)\}\}/g,(_:string,k:string)=>k==='CONTENT'?(html?content:''):html?mailEscape(values[k]):String(values[k]??''))
  return {subject:replace(template.subject,false),html:replace(template.html,true)}
