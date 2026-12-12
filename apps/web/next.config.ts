@@ -90,6 +90,57 @@ const nextConfig: NextConfig = {
         destination: '/shop?feed=live',
         permanent: true,
       },
+      // Legacy and intuitive customer authentication / account aliases (HTTP 308)
+      {
+        source: '/login',
+        destination: '/account/login',
+        permanent: true,
+      },
+      {
+        source: '/register',
+        destination: '/account/login',
+        permanent: true,
+      },
+      {
+        source: '/account/register',
+        destination: '/account/login',
+        permanent: true,
+      },
+      {
+        source: '/my-account',
+        destination: '/account',
+        permanent: true,
+      },
+      {
+        source: '/forgot-password',
+        destination: '/account/login?mode=reset',
+        permanent: true,
+      },
+      {
+        source: '/account/forgot-password',
+        destination: '/account/login?mode=reset',
+        permanent: true,
+      },
+      {
+        source: '/reset-password',
+        destination: '/account/login?mode=reset',
+        permanent: true,
+      },
+      {
+        source: '/account/reset-password',
+        destination: '/account/login?mode=reset',
+        permanent: true,
+      },
+      {
+        source: '/account/security',
+        destination: '/account/profile',
+        permanent: true,
+      },
+      {
+        source: '/wishlist',
+        destination: '/account/wishlist',
+        permanent: true,
+      },
     ]
   },
   async headers() {

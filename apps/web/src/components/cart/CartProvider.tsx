@@ -29,7 +29,7 @@ import {
   updateCartItemQuantity,
   type StorefrontCartView,
 } from '@/lib/cart-api'
-import { StoreApiError } from '@/lib/store-api'
+import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
@@ -139,6 +139,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
     void refreshCart()
   }, [pathname, refreshCart])
 
+  // Reset hydration state and refresh bag cleanly whenever customer auth changes (same-tab or cross-tab).
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      hydratedRef.current = false
+      if (pathname === '/pay' || pathname?.startsWith('/pay/')) {
+        return
+      }
+      void refreshCart()
+    })
+  }, [pathname, refreshCart])
+
   const openDrawer = useCallback(() => {
     setDrawerOpen(true)
     if (!hydratedRef.current) {
@@ -153,6 +164,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     getSessionEpoch,
     () => mountedRef.current,
     next => {
+      clearEpochRef.current += 1
       setCart(next)
       hydratedRef.current = true
     }
@@ -160,6 +172,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const clearCartLocal = useCallback(() => {
     clearEpochRef.current += 1
+    hydratedRef.current = false
     setCart(null)
     setError(null)
   }, [])

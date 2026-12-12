@@ -29,7 +29,8 @@ import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import {
-  consumePendingWishlistIntent,
+  clearPendingWishlistIntent,
+  replayPendingWishlistSave,
   savePendingWishlistIntent,
   toggleAccountWishlist,
 } from '@/lib/account-api'
@@ -200,28 +201,32 @@ export function ProductDetailClient({
   }, [selectedVariant, product.media])
 
   // Complete pending wishlist save ONLY when explicitly returning from `/account/login?next=/product/<handle>?wishlist=pending`
+  // Uses idempotent `action: "save"` and clears the pending intent ONLY after server confirmation.
   useEffect(() => {
     if (resumedIntentRef.current) return
     if (searchParams.get('wishlist') !== 'pending') return
-    const intent = consumePendingWishlistIntent(product.id)
-    if (!intent) return
     resumedIntentRef.current = true
     setWishlistBusy(true)
     void (async () => {
       try {
-        const res = await toggleAccountWishlist(product.id)
-        const nowSaved = Array.isArray(res.ids) && res.ids.includes(product.id)
-        setSavedInWishlist(nowSaved)
-        setWishlistMessage(
-          nowSaved
-            ? 'Saved to your 365D4U wishlist.'
-            : 'Removed from your wishlist.'
-        )
-        router.replace(`/product/${encodeURIComponent(product.handle)}`, {
-          scroll: false,
-        })
-      } catch {
-        setWishlistMessage('Please sign in to save this piece to your wishlist.')
+        const res = await replayPendingWishlistSave(product.id)
+        if (!res.replayed) return
+        if (res.ok) {
+          setSavedInWishlist(res.saved)
+          setWishlistMessage('Saved to your 365D4U wishlist.')
+          router.replace(`/product/${encodeURIComponent(product.handle)}`, {
+            scroll: false,
+          })
+          return
+        }
+        resumedIntentRef.current = false
+        if (res.error instanceof StoreApiError && res.error.status === 401) {
+          setWishlistMessage('Please sign in to save this piece to your wishlist.')
+        } else {
+          setWishlistMessage(
+            'Unable to save this piece right now. Please tap the heart icon to try again.'
+          )
+        }
       } finally {
         setWishlistBusy(false)
       }
@@ -255,7 +260,11 @@ export function ProductDetailClient({
     setWishlistMessage(null)
     try {
       const res = await toggleAccountWishlist(product.id)
-      const nowSaved = Array.isArray(res.ids) && res.ids.includes(product.id)
+      clearPendingWishlistIntent(product.id)
+      const nowSaved =
+        typeof res.saved === 'boolean'
+          ? res.saved
+          : Array.isArray(res.ids) && res.ids.includes(product.id)
       setSavedInWishlist(nowSaved)
       setWishlistMessage(
         nowSaved ? 'Saved to your wishlist.' : 'Removed from your wishlist.'

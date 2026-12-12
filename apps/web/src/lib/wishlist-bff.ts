@@ -66,7 +66,7 @@ export async function handleWishlistGet(
 /**
  * `POST /account/api/wishlist`:
  * Strict same-origin CSRF + JSON allowlist accepting either:
- * - `{ product_id: string }` (toggle save/unsave)
+ * - `{ product_id: string, action?: "save" | "remove" | "toggle" }`
  * - `{ action: "share" }` (create 7-day share link `{ token, expires_at }`)
  */
 export async function handleWishlistPost(
@@ -86,7 +86,7 @@ export async function handleWishlistPost(
   const hasProductId = product_id !== undefined
   const hasAction = action !== undefined
 
-  if (hasProductId === hasAction) {
+  if (!hasProductId && !hasAction) {
     return jsonBffResponse(
       {
         code: 'INVALID_INPUT',
@@ -98,7 +98,7 @@ export async function handleWishlistPost(
 
   let upstreamBody: Record<string, unknown>
 
-  if (hasAction) {
+  if (!hasProductId) {
     if (action !== 'share') {
       return jsonBffResponse(
         { code: 'INVALID_INPUT', message: 'Unsupported wishlist action.' },
@@ -112,7 +112,18 @@ export async function handleWishlistPost(
       'product_id'
     )
     if (!validId.ok) return validId.response
-    upstreamBody = { product_id: validId.value }
+
+    if (hasAction) {
+      if (action !== 'save' && action !== 'remove' && action !== 'toggle') {
+        return jsonBffResponse(
+          { code: 'INVALID_INPUT', message: 'Unsupported wishlist action.' },
+          { status: 400 }
+        )
+      }
+      upstreamBody = { product_id: validId.value, action }
+    } else {
+      upstreamBody = { product_id: validId.value }
+    }
   }
 
   const result = await executeAuthenticatedMedusa(request, {

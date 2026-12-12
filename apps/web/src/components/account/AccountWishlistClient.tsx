@@ -1,20 +1,25 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Check, Copy, Share2, Trash2 } from 'lucide-react'
-import { AccountShell } from './AccountShell'
+import { AccountShell, type AccountShellContext } from './AccountShell'
 import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { ProductCard } from '@/components/storefront/ProductCard'
 import {
   createAccountWishlistShare,
   fetchAccountWishlist,
-  toggleAccountWishlist,
+  updateAccountWishlist,
   type AccountWishlistResponse,
 } from '@/lib/account-api'
+import { StoreApiError } from '@/lib/store-api'
 import { formatDateTime } from '@/lib/format'
 
-export function AccountWishlistClient() {
+const WISHLIST_LOGIN_REDIRECT = '/account/login?next=%2Faccount%2Fwishlist'
+
+function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
+  const router = useRouter()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [products, setProducts] = useState<AccountWishlistResponse['products']>([])
@@ -25,15 +30,29 @@ export function AccountWishlistClient() {
   const [shareExpiresAt, setShareExpiresAt] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
+  const handleUnauthorized = (err: unknown): boolean => {
+    if (err instanceof StoreApiError && err.status === 401) {
+      router.replace(WISHLIST_LOGIN_REDIRECT)
+      return true
+    }
+    return false
+  }
+
   useEffect(() => {
     let active = true
+    setLoading(true)
+    setError(null)
     void (async () => {
       try {
         const res = await fetchAccountWishlist()
         if (!active) return
         setProducts(Array.isArray(res.products) ? res.products : [])
-      } catch {
+      } catch (err) {
         if (!active) return
+        if (err instanceof StoreApiError && err.status === 401) {
+          router.replace(WISHLIST_LOGIN_REDIRECT)
+          return
+        }
         setError('Unable to load your saved items right now. Please refresh.')
       } finally {
         if (active) setLoading(false)
@@ -42,17 +61,18 @@ export function AccountWishlistClient() {
     return () => {
       active = false
     }
-  }, [])
+  }, [ctx.customer.id, router])
 
   const handleRemove = async (productId: string) => {
     if (removingId) return
     setRemovingId(productId)
     setError(null)
     try {
-      await toggleAccountWishlist(productId)
+      await updateAccountWishlist(productId, 'remove')
       setProducts((prev) => prev.filter((p) => p.id !== productId))
       setShareUrl(null)
-    } catch {
+    } catch (err) {
+      if (handleUnauthorized(err)) return
       setError('Unable to remove item right now. Please try again.')
     } finally {
       setRemovingId(null)
@@ -70,7 +90,8 @@ export function AccountWishlistClient() {
         typeof window !== 'undefined' ? window.location.origin : 'https://www.365d4u.com'
       setShareUrl(`${origin}/share-collection?token=${encodeURIComponent(res.token)}`)
       setShareExpiresAt(new Date(res.expires_at).toISOString())
-    } catch {
+    } catch (err) {
+      if (handleUnauthorized(err)) return
       setError('Unable to create a shareable link right now. Please try again.')
     } finally {
       setSharing(false)
@@ -89,8 +110,6 @@ export function AccountWishlistClient() {
   }
 
   return (
-    <AccountShell activeTab="wishlist">
-      {() => (
         <div className="space-y-6">
           <div className="border-b border-[#E5E5E5] pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div className="space-y-1.5">
@@ -243,7 +262,13 @@ export function AccountWishlistClient() {
             </div>
           )}
         </div>
-      )}
+  )
+}
+
+export function AccountWishlistClient() {
+  return (
+    <AccountShell activeTab="wishlist">
+      {(ctx) => <AccountWishlistContent ctx={ctx} />}
     </AccountShell>
   )
 }

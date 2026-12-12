@@ -108,7 +108,6 @@ describe('unified Phase 4B BFF account login (zero WordPress branch, zero browse
               unpaid_balance_cents: 50000,
             },
           },
-          migrated_legacy_password: true,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
@@ -120,7 +119,6 @@ describe('unified Phase 4B BFF account login (zero WordPress branch, zero browse
     )
     assert.equal(result.authenticated, true)
     assert.equal(result.customer.email, 'client@example.com')
-    assert.equal(result.migrated_legacy_password, true)
     assert.equal(calledUrls.length, 1)
     assert.equal(calledUrls[0], '/account/api/auth/password/login')
     assert.equal(capturedInit?.credentials, 'same-origin')

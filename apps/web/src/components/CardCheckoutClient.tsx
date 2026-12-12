@@ -25,10 +25,10 @@ import {
   isOceanProvider,
   resolvePaymentCardItemTitle,
   savePaymentContext,
-  SESSION_CHANGE_EVENT,
   shouldClearCardAttemptOnConflict,
   StoreApiError,
   submitOceanCheckoutForm,
+  subscribeSessionChanges,
   validateBillingAddressFields,
   type BillingAddressInput,
   type BillingValidationErrors,
@@ -179,15 +179,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   }, [loadCard])
 
   useEffect(() => {
-    const handleSessionChange = () => {
-      // Clear entered billing PII immediately on global sign-out or account switch.
+    return subscribeSessionChanges(() => {
+      // Clear entered billing PII immediately on global sign-out or account switch (same-tab or cross-tab).
       setBilling({ ...DEFAULT_BILLING })
       setBillingErrors({})
-    }
-    window.addEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
-    return () => {
-      window.removeEventListener(SESSION_CHANGE_EVENT, handleSessionChange)
-    }
+    })
   }, [])
 
   useEffect(() => {

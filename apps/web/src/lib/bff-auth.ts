@@ -62,6 +62,15 @@ export const BFF_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'X-Content-Type-Options': 'nosniff',
 }
 
+export interface RequestAuthContext {
+  accessToken: string | null
+  refreshToken: string | null
+  deviceId: string | null
+  didRefresh: boolean
+  sessionCleared: boolean
+  setCookies: string[]
+}
+
 export interface BffRuntimeOptions {
   fetchImpl?: typeof fetch
   env?: Record<string, string | undefined>
@@ -69,6 +78,7 @@ export interface BffRuntimeOptions {
   timeoutMs?: number
   maxInFlightRefreshes?: number
   maxResponseBytes?: number
+  authContext?: RequestAuthContext
 }
 
 export interface BffUpstreamConfig {
@@ -83,7 +93,6 @@ export interface AuthTokenBundle {
   expires_in?: number
   refresh_expires_at: string
   customer?: unknown
-  migrated_legacy_password?: boolean
 }
 
 export interface ParsedAuthCookies {
@@ -280,6 +289,32 @@ export function resolveBffUpstreamConfig(
   }
 }
 
+export function mergeSetCookieHeaders(
+  ...cookieLists: ReadonlyArray<readonly string[] | undefined>
+): string[] {
+  const byName = new Map<string, string>()
+  const unkeyed: string[] = []
+  for (const list of cookieLists) {
+    if (!list) continue
+    for (const header of list) {
+      if (!header) continue
+      const eqIdx = header.indexOf('=')
+      if (eqIdx <= 0) {
+        unkeyed.push(header)
+        continue
+      }
+      const name = header.slice(0, eqIdx).trim()
+      if (!name) {
+        unkeyed.push(header)
+        continue
+      }
+      byName.delete(name)
+      byName.set(name, header)
+    }
+  }
+  return [...byName.values(), ...unkeyed]
+}
+
 export function jsonBffResponse(
   body: unknown,
   options: {
@@ -294,7 +329,7 @@ export function jsonBffResponse(
     ...(options.extraHeaders ?? {}),
   })
   if (options.setCookies) {
-    for (const cookie of options.setCookies) {
+    for (const cookie of mergeSetCookieHeaders(options.setCookies)) {
       headers.append('Set-Cookie', cookie)
     }
   }
@@ -628,6 +663,23 @@ export function readAuthCookies(request: Request): ParsedAuthCookies {
   return { accessToken, refreshToken, deviceId }
 }
 
+/**
+ * Creates a mutable request-scoped authentication context initialized from the
+ * incoming request's HttpOnly cookies so multi-step BFF handlers reuse freshly
+ * rotated access/refresh tokens and emit Set-Cookie headers exactly once.
+ */
+export function createRequestAuthContext(request: Request): RequestAuthContext {
+  const cookies = readAuthCookies(request)
+  return {
+    accessToken: cookies.accessToken,
+    refreshToken: cookies.refreshToken,
+    deviceId: cookies.deviceId,
+    didRefresh: false,
+    sessionCleared: false,
+    setCookies: [],
+  }
+}
+
 function parseExactHttpOrigin(
   rawUrl: string,
   options: { requireHttps?: boolean } = {}
@@ -955,14 +1007,10 @@ export function stripTokenFields<T>(value: T): T {
 export function sanitizeAuthSuccessPayload(upstreamBody: Record<string, unknown>): {
   authenticated: true
   customer: unknown
-  migrated_legacy_password?: true
 } {
   return {
     authenticated: true,
     customer: upstreamBody.customer ?? null,
-    ...(upstreamBody.migrated_legacy_password === true
-      ? { migrated_legacy_password: true as const }
-      : {}),
   }
 }
 
@@ -1265,39 +1313,37 @@ export async function executeAuthenticatedMedusa(
   const fetchImpl = options.fetchImpl ?? fetch
   const { backendUrl, publishableKey } = configResult.config
 
-  const cookies = readAuthCookies(request)
-  let currentAccessToken = cookies.accessToken
-  let currentRefreshToken = cookies.refreshToken
-  let currentDeviceId = cookies.deviceId
-  let didRefresh = false
-  let setCookies: string[] = []
+  const authContext = options.authContext ?? createRequestAuthContext(request)
 
-  if (!currentAccessToken && !currentRefreshToken) {
+  if (!authContext.accessToken && !authContext.refreshToken) {
     return {
       status: 401,
       body: {
         code: 'AUTH_REQUIRED',
         message: 'Please sign in to continue.',
       },
-      setCookies: [],
+      setCookies: [...authContext.setCookies],
       retryAfter: null,
     }
   }
 
   const performRefresh = async (): Promise<ProxyAuthenticatedRawResult | null> => {
-    if (!currentRefreshToken) {
+    if (!authContext.refreshToken) {
+      authContext.accessToken = null
+      authContext.sessionCleared = true
+      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
       return {
         status: 401,
         body: {
           code: 'AUTH_REQUIRED',
           message: 'Please sign in to continue.',
         },
-        setCookies: buildClearSessionAndCommerceCookieHeaders({ secure }),
+        setCookies: [...authContext.setCookies],
         retryAfter: null,
       }
     }
 
-    didRefresh = true
+    authContext.didRefresh = true
     const refreshTimeoutMs =
       typeof options.timeoutMs === 'number' &&
       Number.isFinite(options.timeoutMs) &&
@@ -1306,8 +1352,8 @@ export async function executeAuthenticatedMedusa(
         : UPSTREAM_FETCH_TIMEOUT_MS
 
     const refreshed = await refreshWithSingleFlight(
-      currentRefreshToken,
-      currentDeviceId,
+      authContext.refreshToken,
+      authContext.deviceId,
       request,
       {
         ...options,
@@ -1317,30 +1363,34 @@ export async function executeAuthenticatedMedusa(
     )
 
     if (!refreshed.ok) {
+      if (refreshed.clearCookies) {
+        authContext.accessToken = null
+        authContext.refreshToken = null
+        authContext.sessionCleared = true
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      }
       return {
         status: refreshed.status,
         body: {
           code: refreshed.code,
           message: refreshed.message,
         },
-        setCookies: refreshed.clearCookies
-          ? buildClearSessionAndCommerceCookieHeaders({ secure })
-          : [],
+        setCookies: refreshed.clearCookies ? [...authContext.setCookies] : [...authContext.setCookies],
         retryAfter: refreshed.retryAfter ?? null,
       }
     }
 
-    currentAccessToken = refreshed.access_token
-    currentRefreshToken = refreshed.refresh_token
-    currentDeviceId = refreshed.device_id
-    setCookies = buildAuthSetCookieHeaders(refreshed, {
+    authContext.accessToken = refreshed.access_token
+    authContext.refreshToken = refreshed.refresh_token
+    authContext.deviceId = refreshed.device_id
+    authContext.setCookies = buildAuthSetCookieHeaders(refreshed, {
       secure,
       nowMs: nowFn(),
     })
     return null
   }
 
-  if (!currentAccessToken && currentRefreshToken) {
+  if (!authContext.accessToken && authContext.refreshToken && !authContext.didRefresh) {
     const failure = await performRefresh()
     if (failure) return failure
   }
@@ -1348,14 +1398,14 @@ export async function executeAuthenticatedMedusa(
   const callUpstream = async () => {
     const resolvedBody = options.buildBody
       ? options.buildBody({
-          refreshToken: currentRefreshToken,
-          deviceId: currentDeviceId,
+          refreshToken: authContext.refreshToken,
+          deviceId: authContext.deviceId,
         })
       : options.body
 
     const headers = buildForwardedClientHeaders(request, {
       'x-publishable-api-key': publishableKey,
-      Authorization: `Bearer ${currentAccessToken}`,
+      Authorization: `Bearer ${authContext.accessToken}`,
       ...(options.method === 'POST' || options.method === 'PATCH'
         ? { 'Content-Type': 'application/json' }
         : {}),
@@ -1395,8 +1445,8 @@ export async function executeAuthenticatedMedusa(
     // bodies, or unknown/MFA 401s) as expired access tokens.
     if (
       isSessionAuth401(result.status, result.body) &&
-      !didRefresh &&
-      currentRefreshToken
+      !authContext.didRefresh &&
+      authContext.refreshToken
     ) {
       const failure = await performRefresh()
       if (failure) return failure
@@ -1404,15 +1454,18 @@ export async function executeAuthenticatedMedusa(
     }
 
     if (isSessionAuth401(result.status, result.body)) {
-      if (!currentRefreshToken || didRefresh) {
-        setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      if (!authContext.refreshToken || authContext.didRefresh) {
+        authContext.accessToken = null
+        authContext.refreshToken = null
+        authContext.sessionCleared = true
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
       }
     }
 
     return {
       status: result.status,
       body: result.body,
-      setCookies,
+      setCookies: [...authContext.setCookies],
       retryAfter: result.retryAfter,
     }
   } catch (err) {
@@ -1423,7 +1476,7 @@ export async function executeAuthenticatedMedusa(
           code: 'UPSTREAM_TIMEOUT',
           message: 'Store service timed out. Please try again.',
         },
-        setCookies,
+        setCookies: [...authContext.setCookies],
         retryAfter: null,
       }
     }
@@ -1434,7 +1487,7 @@ export async function executeAuthenticatedMedusa(
           code: 'INVALID_UPSTREAM_RESPONSE',
           message: 'Upstream response exceeded size limit.',
         },
-        setCookies,
+        setCookies: [...authContext.setCookies],
         retryAfter: null,
       }
     }
@@ -1444,7 +1497,7 @@ export async function executeAuthenticatedMedusa(
         code: 'ACCOUNT_UNAVAILABLE',
         message: 'Unable to reach the store service right now.',
       },
-      setCookies,
+      setCookies: [...authContext.setCookies],
       retryAfter: null,
     }
   }
@@ -1654,9 +1707,27 @@ export async function handlePublicAuthIssue(
 
 export const GOOGLE_AUTH_ALLOWED_FIELDS = [
   'id_token',
+  'challenge_token',
   'code',
   'device_label',
 ] as const
+
+/**
+ * Shared handler for POST /account/api/auth/google/challenge.
+ * Validates same-origin CSRF + JSON content type and requests a fresh single-use
+ * `{ nonce, challenge_token, expires_in_seconds }` bundle from Medusa with `no-store`.
+ */
+export async function handleBffGoogleChallenge(
+  request: Request,
+  runtime: BffRuntimeOptions = {}
+): Promise<Response> {
+  return handlePublicAuthForward(
+    request,
+    '/store/account/auth/google/challenge',
+    [],
+    runtime
+  )
+}
 
 /**
  * Shared handler for POST /account/api/auth/google.

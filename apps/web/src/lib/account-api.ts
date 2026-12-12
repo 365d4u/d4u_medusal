@@ -131,7 +131,19 @@ export interface AccountSessionResponse {
 export interface AccountAuthSuccessResponse {
   authenticated: true
   customer: AccountCustomerProfile
-  migrated_legacy_password?: true
+}
+
+export interface GoogleAuthChallenge {
+  nonce: string
+  challenge_token: string
+  expires_in_seconds: number
+}
+
+export type WishlistAction = 'save' | 'remove' | 'toggle'
+
+export interface AccountWishlistMutationResponse {
+  ids: string[]
+  saved?: boolean
 }
 
 export interface AccountPasswordUpdateResponse {
@@ -281,14 +293,67 @@ export function validateAccountPassword(value: string): PasswordValidationResult
   }
 }
 
+const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
+  '/account',
+  '/account/profile',
+  '/account/addresses',
+  '/account/orders',
+  '/account/custom-orders',
+  '/account/wishlist',
+  '/account/checkout-resume',
+])
+
+const ALLOWED_EXACT_STOREFRONT_PATHS = new Set(['/cart', '/shop'])
+
 /**
- * Strict same-origin return-path allowlist for `/account/login?next=...`.
- * Allows ONLY:
- * - `/account` (and its subpaths, excluding `/account/login` and `/account/api/*`)
+ * Extracts the raw return path parameter from login search params, supporting
+ * `next`, `redirect`, and `returnTo` aliases in priority order.
+ */
+export function readLoginReturnParam(
+  params:
+    | { get: (name: string) => string | null }
+    | Record<string, string | string[] | undefined>
+    | null
+    | undefined
+): string | null {
+  if (!params) return null
+  const keys = ['next', 'redirect', 'returnTo'] as const
+  if (typeof (params as { get?: unknown }).get === 'function') {
+    const getter = params as { get: (name: string) => string | null }
+    for (const key of keys) {
+      const value = getter.get(key)
+      if (typeof value === 'string' && value.trim()) {
+        return value
+      }
+    }
+    return null
+  }
+  const record = params as Record<string, string | string[] | undefined>
+  for (const key of keys) {
+    const raw = record[key]
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw
+    }
+    if (Array.isArray(raw)) {
+      const first = raw.find((item) => typeof item === 'string' && item.trim())
+      if (first) return first
+    }
+  }
+  return null
+}
+
+/**
+ * Strict same-origin return-path allowlist for `/account/login?next=...` (and `redirect`/`returnTo`).
+ * Allows ONLY real existing storefront and account routes:
+ * - `/account`, `/account/profile`, `/account/addresses`, `/account/orders`,
+ *   `/account/custom-orders`, `/account/custom-orders/<id>`, `/account/wishlist`,
+ *   `/account/checkout-resume`
  * - exact `/checkout` (mapped to `/account/checkout-resume` so guest cart binding runs cleanly)
+ * - `/cart`, `/shop`
  * - `/pay/return` (optional `?resume=1`)
  * - `/product/<handle>` (optional `?wishlist=pending`)
- * Rejects protocol-relative URLs, external URLs, `javascript:`, backslashes, control chars, and `..`.
+ * Rejects non-existent account paths (e.g. `/account/security`, `/account/register`),
+ * protocol-relative URLs, external URLs, `javascript:`, backslashes, control chars, fragments, and `..`.
  */
 export function sanitizeAccountNextPath(
   raw: string | null | undefined,
@@ -301,6 +366,7 @@ export function sanitizeAccountNextPath(
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
     trimmed.includes('\\') ||
+    trimmed.includes('#') ||
     /[\u0000-\u001f\u007f]/u.test(trimmed)
   ) {
     return fallback
@@ -317,7 +383,7 @@ export function sanitizeAccountNextPath(
     return fallback
   }
 
-  if (parsed.origin !== 'https://account.local') {
+  if (parsed.origin !== 'https://account.local' || parsed.hash !== '') {
     return fallback
   }
 
@@ -327,12 +393,12 @@ export function sanitizeAccountNextPath(
   }
 
   const isAllowedAccountPath =
-    pathname === '/account' ||
-    (pathname.startsWith('/account/') &&
-      pathname !== '/account/login' &&
-      !pathname.startsWith('/account/login/') &&
-      pathname !== '/account/api' &&
-      !pathname.startsWith('/account/api/'))
+    parsed.search === '' &&
+    (ALLOWED_EXACT_ACCOUNT_PATHS.has(pathname) ||
+      /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname))
+
+  const isAllowedStorefrontPath =
+    parsed.search === '' && ALLOWED_EXACT_STOREFRONT_PATHS.has(pathname)
 
   const isAllowedPayReturnPath =
     pathname === '/pay/return' &&
@@ -342,11 +408,33 @@ export function sanitizeAccountNextPath(
     /^\/product\/[A-Za-z0-9._-]{1,160}$/.test(pathname) &&
     (parsed.search === '' || parsed.search === '?wishlist=pending')
 
-  if (!isAllowedAccountPath && !isAllowedPayReturnPath && !isAllowedProductPath) {
+  if (
+    !isAllowedAccountPath &&
+    !isAllowedStorefrontPath &&
+    !isAllowedPayReturnPath &&
+    !isAllowedProductPath
+  ) {
     return fallback
   }
 
   return `${pathname}${parsed.search}`
+}
+
+export type AccountLoginRedirectReason =
+  | 'expired'
+  | 'signed_out'
+  | 'local_only'
+  | 'already_signed_out'
+
+/**
+ * Only clear the browser's local shopping bag on login redirect when a signed-in
+ * session was explicitly signed out or remotely revoked. Ordinary unauthenticated
+ * guests visiting a protected `/account/*` route must keep their anonymous bag.
+ */
+export function shouldClearCartOnAccountLoginRedirect(
+  reason?: AccountLoginRedirectReason
+): boolean {
+  return Boolean(reason)
 }
 
 export function describeAccountError(error: unknown): string {
@@ -354,9 +442,9 @@ export function describeAccountError(error: unknown): string {
     if (error.status === 429 || error.code === 'RATE_LIMITED') {
       const waitHint =
         typeof error.retryAfterSeconds === 'number' && error.retryAfterSeconds > 0
-          ? ` Please wait ${error.retryAfterSeconds} second${error.retryAfterSeconds === 1 ? '' : 's'} and try again.`
-          : ' Please wait a moment and try again.'
-      return `Too many attempts.${waitHint}`
+          ? ` Please wait ${error.retryAfterSeconds} second${error.retryAfterSeconds === 1 ? '' : 's'} before trying again.`
+          : ' Please wait a moment before trying again.'
+      return `Too many requests.${waitHint}`
     }
 
     switch (error.code) {
@@ -366,6 +454,8 @@ export function describeAccountError(error: unknown): string {
         return 'That 6-digit verification code is invalid or has expired. Please request a new code.'
       case 'EMAIL_DELIVERY_UNAVAILABLE':
         return 'Verification email delivery is temporarily unavailable. Please try again shortly or contact support@custom365d.com.'
+      case 'INVALID_GOOGLE_CHALLENGE':
+        return 'Your Google sign-in attempt expired. Please click Continue with Google to try again.'
       case 'INVALID_GOOGLE_TOKEN':
         return 'We could not verify your Google sign-in. Please try again or continue with an email code.'
       case 'GOOGLE_AUTH_UNAVAILABLE':
@@ -474,9 +564,15 @@ async function bffRequest<T>(
       typeof parsed.message === 'string' && parsed.message.trim()
         ? parsed.message
         : `Request failed with status ${response.status}`
+    const bodyRetryAfter =
+      typeof parsed.retry_after_seconds === 'number' &&
+      Number.isFinite(parsed.retry_after_seconds) &&
+      parsed.retry_after_seconds > 0
+        ? Math.ceil(parsed.retry_after_seconds)
+        : undefined
     const retryAfterSeconds =
       response.status === 429
-        ? parseRetryAfterSeconds(response.headers?.get?.('Retry-After'))
+        ? (bodyRetryAfter ?? parseRetryAfterSeconds(response.headers?.get?.('Retry-After')))
         : undefined
     throw new StoreApiError(
       response.status,
@@ -603,14 +699,31 @@ export async function resetAccountPassword(
   return result
 }
 
+export async function requestGoogleAuthChallenge(
+  fetchImpl?: typeof fetch
+): Promise<GoogleAuthChallenge> {
+  return bffRequest<GoogleAuthChallenge>('/account/api/auth/google/challenge', {
+    method: 'POST',
+    body: {},
+    fetchImpl,
+  })
+}
+
 export async function loginWithGoogleIdToken(
-  payload: { id_token: string; code?: string; device_label?: string },
+  payload: {
+    id_token: string
+    challenge_token?: string
+    code?: string
+    device_label?: string
+  },
   fetchImpl?: typeof fetch
 ): Promise<AccountAuthSuccessResponse> {
   const deviceLabel = payload.device_label ?? getClientDeviceLabel()
   const cleanCode = payload.code ? normalizeOtpCode(payload.code) : ''
+  const cleanChallengeToken = payload.challenge_token?.trim() || ''
   const body: Record<string, unknown> = {
     id_token: payload.id_token,
+    ...(cleanChallengeToken ? { challenge_token: cleanChallengeToken } : {}),
     ...(cleanCode ? { code: cleanCode } : {}),
     ...(deviceLabel ? { device_label: deviceLabel } : {}),
   }
@@ -1094,13 +1207,41 @@ export async function fetchAccountWishlist(
   })
 }
 
+export async function updateAccountWishlist(
+  productId: string,
+  action: WishlistAction = 'toggle',
+  fetchImpl?: typeof fetch
+): Promise<AccountWishlistMutationResponse> {
+  return bffRequest<AccountWishlistMutationResponse>('/account/api/wishlist', {
+    method: 'POST',
+    body: {
+      product_id: productId.trim(),
+      action,
+    },
+    fetchImpl,
+  })
+}
+
 export async function toggleAccountWishlist(
   productId: string,
-  fetchImpl?: typeof fetch
-): Promise<{ ids: string[] }> {
-  return bffRequest<{ ids: string[] }>('/account/api/wishlist', {
+  fetchImplOrOptions?:
+    | typeof fetch
+    | { action?: WishlistAction; fetchImpl?: typeof fetch }
+): Promise<AccountWishlistMutationResponse> {
+  const fetchImpl =
+    typeof fetchImplOrOptions === 'function'
+      ? fetchImplOrOptions
+      : fetchImplOrOptions?.fetchImpl
+  const action =
+    typeof fetchImplOrOptions === 'object' && fetchImplOrOptions?.action
+      ? fetchImplOrOptions.action
+      : undefined
+  return bffRequest<AccountWishlistMutationResponse>('/account/api/wishlist', {
     method: 'POST',
-    body: { product_id: productId.trim() },
+    body: {
+      product_id: productId.trim(),
+      ...(action ? { action } : {}),
+    },
     fetchImpl,
   })
 }
@@ -1122,10 +1263,32 @@ export interface PendingWishlistIntent {
   returnTo: string
 }
 
-export function savePendingWishlistIntent(intent: PendingWishlistIntent): void {
-  if (typeof window === 'undefined') return
+interface PendingWishlistStorageLike {
+  getItem: (key: string) => string | null
+  setItem: (key: string, value: string) => void
+  removeItem: (key: string) => void
+}
+
+function resolveWishlistStorage(
+  storage?: PendingWishlistStorageLike | null
+): PendingWishlistStorageLike | null {
+  if (storage !== undefined) return storage
+  if (typeof window === 'undefined') return null
   try {
-    window.sessionStorage.setItem(
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+export function savePendingWishlistIntent(
+  intent: PendingWishlistIntent,
+  storage?: PendingWishlistStorageLike | null
+): void {
+  const target = resolveWishlistStorage(storage)
+  if (!target) return
+  try {
+    target.setItem(
       PENDING_WISHLIST_STORAGE_KEY,
       JSON.stringify({
         productId: intent.productId,
@@ -1137,12 +1300,14 @@ export function savePendingWishlistIntent(intent: PendingWishlistIntent): void {
   }
 }
 
-export function consumePendingWishlistIntent(
-  expectedProductId: string
+export function peekPendingWishlistIntent(
+  expectedProductId: string,
+  storage?: PendingWishlistStorageLike | null
 ): PendingWishlistIntent | null {
-  if (typeof window === 'undefined') return null
+  const target = resolveWishlistStorage(storage)
+  if (!target) return null
   try {
-    const raw = window.sessionStorage.getItem(PENDING_WISHLIST_STORAGE_KEY)
+    const raw = target.getItem(PENDING_WISHLIST_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<PendingWishlistIntent>
     if (
@@ -1150,7 +1315,6 @@ export function consumePendingWishlistIntent(
       parsed.productId === expectedProductId &&
       typeof parsed?.returnTo === 'string'
     ) {
-      window.sessionStorage.removeItem(PENDING_WISHLIST_STORAGE_KEY)
       return {
         productId: parsed.productId,
         returnTo: parsed.returnTo,
@@ -1159,5 +1323,78 @@ export function consumePendingWishlistIntent(
     return null
   } catch {
     return null
+  }
+}
+
+export function clearPendingWishlistIntent(
+  expectedProductId?: string,
+  storage?: PendingWishlistStorageLike | null
+): void {
+  const target = resolveWishlistStorage(storage)
+  if (!target) return
+  try {
+    if (expectedProductId) {
+      const existing = peekPendingWishlistIntent(expectedProductId, target)
+      if (!existing) return
+    }
+    target.removeItem(PENDING_WISHLIST_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function consumePendingWishlistIntent(
+  expectedProductId: string,
+  storage?: PendingWishlistStorageLike | null
+): PendingWishlistIntent | null {
+  const existing = peekPendingWishlistIntent(expectedProductId, storage)
+  if (!existing) return null
+  clearPendingWishlistIntent(expectedProductId, storage)
+  return existing
+}
+
+/**
+ * Replays a pending wishlist intent after login using idempotent `action: "save"`.
+ * Preserves the stored intent on failure so network/session hiccups can be retried cleanly,
+ * and clears it ONLY after the server confirms success.
+ */
+export async function replayPendingWishlistSave(
+  expectedProductId: string,
+  options: {
+    storage?: PendingWishlistStorageLike | null
+    fetchImpl?: typeof fetch
+  } = {}
+): Promise<
+  | { replayed: false }
+  | { replayed: true; ok: true; ids: string[]; saved: boolean }
+  | { replayed: true; ok: false; error: unknown }
+> {
+  const intent = peekPendingWishlistIntent(expectedProductId, options.storage)
+  if (!intent) {
+    return { replayed: false }
+  }
+  try {
+    const res = await updateAccountWishlist(
+      intent.productId,
+      'save',
+      options.fetchImpl
+    )
+    clearPendingWishlistIntent(intent.productId, options.storage)
+    const saved =
+      typeof res.saved === 'boolean'
+        ? res.saved
+        : Array.isArray(res.ids) && res.ids.includes(intent.productId)
+    return {
+      replayed: true,
+      ok: true,
+      ids: Array.isArray(res.ids) ? res.ids : [],
+      saved,
+    }
+  } catch (error) {
+    return {
+      replayed: true,
+      ok: false,
+      error,
+    }
   }
 }

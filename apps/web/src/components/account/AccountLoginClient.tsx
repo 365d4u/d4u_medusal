@@ -4,10 +4,13 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   fetchAccountSession,
+  readLoginReturnParam,
   sanitizeAccountNextPath,
   type AccountCustomerProfile,
 } from '@/lib/account-api'
+import { attachLocalCartAfterLogin } from '@/lib/cart-api'
 import { resolveLoginBackLink } from '@/lib/login-showcase'
+import { useCart } from '@/components/cart/CartProvider'
 import { EmailFirstAuthCard } from './EmailFirstAuthCard'
 import { LoginAtelierShell } from './LoginAtelierShell'
 
@@ -22,13 +25,18 @@ export function AccountLoginClient({
 }: AccountLoginClientProps = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const rawNext = searchParams.get('next')
+  const { cart, setCartDirect, refreshCart, clearCartLocal } = useCart()
+  const rawNext = readLoginReturnParam(searchParams)
   const rawNotice = searchParams.get('reason')
+  const rawMode = searchParams.get('mode')
+  const initialMode = rawMode === 'reset' ? 'reset' : 'email'
   const safeNext = sanitizeAccountNextPath(rawNext, '/account')
   const backLink = resolveLoginBackLink(rawNext)
 
   const [checkingSession, setCheckingSession] = useState(true)
   const redirectedRef = useRef(false)
+  const cartRef = useRef(cart)
+  cartRef.current = cart
 
   const notice =
     rawNotice === 'expired'
@@ -65,9 +73,16 @@ export function AccountLoginClient({
     }
   }, [router, safeNext])
 
-  const handleAuthenticated = (_customer: AccountCustomerProfile) => {
+  const handleAuthenticated = async (_customer: AccountCustomerProfile) => {
     if (redirectedRef.current) return
     redirectedRef.current = true
+    await attachLocalCartAfterLogin({
+      hasLocalCart: Boolean(cartRef.current?.id),
+      nextPath: safeNext,
+      setCartDirect,
+      refreshCart,
+      clearCartLocal,
+    })
     router.replace(safeNext)
     router.refresh()
   }
@@ -89,9 +104,10 @@ export function AccountLoginClient({
         <EmailFirstAuthCard
           variant="frameless"
           subtitle="Access custom order milestones, saved pieces, and insured checkout."
-          onAuthenticated={handleAuthenticated}
+          onAuthenticated={(customer) => void handleAuthenticated(customer)}
           notice={notice}
           googleClientId={googleClientId}
+          initialMode={initialMode}
         />
       )}
     </LoginAtelierShell>

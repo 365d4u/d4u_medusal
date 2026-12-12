@@ -2,6 +2,7 @@ import { Suspense } from 'react'
 import type { Metadata } from 'next'
 import { AccountLoginClient } from '@/components/account/AccountLoginClient'
 import { LoginAtelierShell } from '@/components/account/LoginAtelierShell'
+import { readLoginReturnParam } from '@/lib/account-api'
 import { resolveRuntimeGoogleClientId } from '@/lib/google-auth-config'
 import {
   resolveLoginBackLink,
@@ -21,17 +22,19 @@ export const metadata: Metadata = {
 export default async function AccountLoginPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ next?: string | string[] }>
+  searchParams?: Promise<{
+    next?: string | string[]
+    redirect?: string | string[]
+    returnTo?: string | string[]
+    mode?: string | string[]
+  }>
 }) {
   const [resolvedSearchParams, showcaseImageUrl] = await Promise.all([
     searchParams ?? Promise.resolve(undefined),
     resolveLoginShowcaseImage(),
   ])
   const googleClientId = resolveRuntimeGoogleClientId()
-  const rawNext =
-    typeof resolvedSearchParams?.next === 'string'
-      ? resolvedSearchParams.next
-      : null
+  const rawNext = readLoginReturnParam(resolvedSearchParams)
   const fallbackBackLink = resolveLoginBackLink(rawNext)
 
   return (

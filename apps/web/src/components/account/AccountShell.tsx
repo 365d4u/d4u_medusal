@@ -14,8 +14,11 @@ import {
   describeAccountError,
   fetchAccountSession,
   logoutAccount,
+  shouldClearCartOnAccountLoginRedirect,
   type AccountCustomerProfile,
+  type AccountLoginRedirectReason,
 } from '@/lib/account-api'
+import { subscribeSessionChanges } from '@/lib/store-api'
 import { useCart } from '@/components/cart/CartProvider'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
@@ -30,11 +33,7 @@ export type AccountTabKey =
   | 'addresses'
   | 'profile'
 
-export type AccountLoginRedirectReason =
-  | 'expired'
-  | 'signed_out'
-  | 'local_only'
-  | 'already_signed_out'
+export type { AccountLoginRedirectReason }
 
 export interface AccountShellContext {
   customer: AccountCustomerProfile
@@ -155,6 +154,8 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   const mountedRef = useRef(true)
   const redirectingRef = useRef(false)
+  const hadAuthenticatedSessionRef = useRef(false)
+  const refreshingRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -167,7 +168,9 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     (reason?: AccountLoginRedirectReason) => {
       if (redirectingRef.current) return
       redirectingRef.current = true
-      clearCartLocal()
+      if (shouldClearCartOnAccountLoginRedirect(reason)) {
+        clearCartLocal()
+      }
       const params = new URLSearchParams()
       if (pathname && pathname.startsWith('/account') && pathname !== '/account/login') {
         params.set('next', pathname)
@@ -182,16 +185,28 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   )
 
   const refreshSession = useCallback(async (): Promise<AccountCustomerProfile | null> => {
+    if (refreshingRef.current) return null
+    refreshingRef.current = true
     setSessionError(null)
     try {
       const res = await fetchAccountSession()
       if (!mountedRef.current) return null
       if (!res.authenticated || !res.customer) {
+        const lostActiveSession = hadAuthenticatedSessionRef.current
+        hadAuthenticatedSessionRef.current = false
         setCustomer(null)
-        clearCartLocal()
-        redirectToLogin(res.revoked ? 'expired' : undefined)
+        const redirectReason: AccountLoginRedirectReason | undefined = res.revoked
+          ? 'expired'
+          : lostActiveSession
+            ? 'signed_out'
+            : undefined
+        if (shouldClearCartOnAccountLoginRedirect(redirectReason)) {
+          clearCartLocal()
+        }
+        redirectToLogin(redirectReason)
         return null
       }
+      hadAuthenticatedSessionRef.current = true
       setCustomer(res.customer)
       return res.customer
     } catch (err) {
@@ -199,6 +214,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       setSessionError(describeAccountError(err))
       return null
     } finally {
+      refreshingRef.current = false
       if (mountedRef.current) {
         setLoading(false)
       }
@@ -207,6 +223,28 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   useEffect(() => {
     void refreshSession()
+  }, [refreshSession])
+
+  // Sync account identity across tabs (BroadcastChannel / storage signal) and on tab focus/visibility.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+    const triggerRefresh = () => {
+      if (!mountedRef.current || redirectingRef.current) return
+      void refreshSession()
+    }
+    const unsubscribe = subscribeSessionChanges(triggerRefresh)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerRefresh()
+      }
+    }
+    window.addEventListener('focus', triggerRefresh)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('focus', triggerRefresh)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [refreshSession])
 
   const handleSignOut = async () => {

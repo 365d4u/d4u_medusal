@@ -608,20 +608,20 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         </form>
       </Card>
 
-      {/* 3. Active Sessions & Devices */}
+      {/* 3. Active Sessions */}
       <Card padding="lg" className="space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E5E5E5] pb-4">
           <div>
             <h2 className="font-serif-luxury text-xl font-semibold text-[#0D0D0D]">
-              Devices &amp; Sessions
+              Active Sessions
             </h2>
             <p className="text-xs text-[#595959] mt-0.5">
-              Sessions are protected by HttpOnly rotating cookies with a 30-day maximum lifetime.
+              Active sessions remain signed in for up to 30 days unless you sign out.
             </p>
           </div>
           <Badge variant="dark" className="tabular-nums">
             {customer.active_session_count} Active{' '}
-            {customer.active_session_count === 1 ? 'Device' : 'Devices'}
+            {customer.active_session_count === 1 ? 'Session' : 'Sessions'}
           </Badge>
         </div>
 

@@ -483,6 +483,8 @@ export interface PendingPaymentContext {
 }
 
 export const SESSION_CHANGE_EVENT = 'd4u-session-changed'
+export const SESSION_SYNC_CHANNEL_NAME = 'd4u-auth-session-sync'
+export const SESSION_SYNC_STORAGE_KEY = 'd4u_auth_session_signal_v1'
 
 const LEGACY_CUSTOMER_TOKEN_KEY = 'd4u_custom_customer_jwt'
 const LEGACY_CUSTOMER_EMAIL_KEY = 'd4u_custom_customer_email'
@@ -518,12 +520,81 @@ function defaultSessionStorage(): StorageLike | null {
   }
 }
 
-export function notifySessionChanged(): void {
+export function notifySessionChanged(reason?: string): void {
   if (typeof window === 'undefined') return
+  const ts = Date.now()
+  const signal = `${ts}:${reason || 'change'}`
   try {
-    window.dispatchEvent(new CustomEvent(SESSION_CHANGE_EVENT))
+    window.dispatchEvent(new CustomEvent(SESSION_CHANGE_EVENT, { detail: { ts, reason: reason || 'change' } }))
   } catch {
     // Ignore environments without CustomEvent support.
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(SESSION_SYNC_CHANNEL_NAME)
+      channel.postMessage({ ts, signal })
+      channel.close()
+    }
+  } catch {
+    // Ignore BroadcastChannel errors (e.g. restricted browsing contexts).
+  }
+  try {
+    window.localStorage?.setItem(SESSION_SYNC_STORAGE_KEY, signal)
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
+/**
+ * Subscribes to both same-tab and cross-tab authentication session state changes
+ * (sign-in, account switch, or sign-out). Receives signal-only notifications
+ * (never credentials) via `BroadcastChannel` with a `localStorage` fallback.
+ */
+export function subscribeSessionChanges(onChange: () => void): () => void {
+  if (typeof window === 'undefined') {
+    return () => {}
+  }
+
+  let lastRemoteSignal: string | null = null
+  const handleRemoteSignal = (signal: string | null) => {
+    if (signal && signal === lastRemoteSignal) return
+    lastRemoteSignal = signal
+    onChange()
+  }
+
+  const handleLocalEvent = () => {
+    onChange()
+  }
+
+  const handleStorageEvent = (event: StorageEvent) => {
+    if (event.key !== SESSION_SYNC_STORAGE_KEY) return
+    handleRemoteSignal(typeof event.newValue === 'string' ? event.newValue : null)
+  }
+
+  window.addEventListener(SESSION_CHANGE_EVENT, handleLocalEvent)
+  window.addEventListener('storage', handleStorageEvent)
+
+  let channel: BroadcastChannel | null = null
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(SESSION_SYNC_CHANNEL_NAME)
+      channel.onmessage = (event: MessageEvent) => {
+        const data = event.data as { signal?: unknown } | null | undefined
+        handleRemoteSignal(typeof data?.signal === 'string' ? data.signal : null)
+      }
+    }
+  } catch {
+    channel = null
+  }
+
+  return () => {
+    window.removeEventListener(SESSION_CHANGE_EVENT, handleLocalEvent)
+    window.removeEventListener('storage', handleStorageEvent)
+    try {
+      channel?.close()
+    } catch {
+      // Ignore close errors.
+    }
   }
 }
 
@@ -1399,6 +1470,7 @@ async function storeRequest<T>(
   const response = await fetchImpl(url, {
     method,
     headers,
+    credentials: 'omit',
     cache: 'no-store',
     ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
   })
