@@ -1,6 +1,8 @@
 import { createHmac, randomUUID } from 'node:crypto'
+import type { Connection } from '../customization/store'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { medusaAccount } from '../../adapters/medusa-account'
+import { googleChallenge, issueGoogleChallenge } from './google-challenge'
 import { verifyGoogleToken } from '../../adapters/google-id-token'
 import { accountMailer } from '../../adapters/account-email'
 import { database } from '../payment-shared/security'
@@ -26,14 +28,15 @@ export interface AccountDependencies {
 export function accountService({ db, native, secret, mailer, google }: AccountDependencies) {
   const drain = (batchSize: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize)
   const scheduleDrain = () => scheduleOutboxDrain(db,drain)
-  async function verify(work: AccountWork,email: string,purpose: AccountOtpPurpose,code: string, beforeConsume?: () => Promise<void>) {
+  async function verify<T>(work: AccountWork,email: string,purpose: AccountOtpPurpose,code: string, beforeConsume: (tx: Connection) => Promise<T>) {
     const accepted = await work.transaction(tx => consumeOtp(tx,secret,email,purpose,code,beforeConsume))
     if (!accepted) throw invalidCode()
+    return accepted.value
   }
   async function requestMail(email: string,purpose: AccountOtpPurpose,ip: string,customerId?: string,deadline = Date.now() + synchronousMailTimeout) {
     const message = await db.run(async work => {
       await work.lock('email:'+email)
-      if (customerId && await native.hasPassword(customerId)) throw new AccountError(409,'PASSWORD_ALREADY_SET')
+      if (customerId && await native.hasPassword(customerId,email)) throw new AccountError(409,'PASSWORD_ALREADY_SET')
       return work.transaction(tx => issueOtp(tx,secret,email,purpose,ip))
     })
     scheduleMailCleanup(db,message.expiryDelay)
@@ -42,12 +45,12 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
     return otpReceipt(purpose)
   }
   async function writePassword(work: AccountWork,id: string,email: string,password: string) {
-    // Retirement survives a crash between the native provider commit and verification bookkeeping.
-    await work.query(`INSERT INTO d4u_customer_credential_state(customer_id,wp_password_retired_at) VALUES($1,now())
-      ON CONFLICT(customer_id) DO UPDATE SET wp_password_retired_at=coalesce(d4u_customer_credential_state.wp_password_retired_at,now()),
-      updated_at=now()`,[id])
+    // Medusa commits separately. Never restore a consumed proof or an old
+    // session on an uncertain outcome. A fresh mailbox reset can always retry.
     await native.writePassword(id,email,password)
-    await markPasswordVerified(work,id)
+    // Idempotent after a lost acknowledgement of the ledger update.
+    try { await markPasswordVerified(work,id) }
+    catch { await markPasswordVerified(work,id) }
   }
   async function owner<T>(id: string, run: (work: AccountWork) => Promise<T>) {
     return db.run(async work => { await work.lock('customer:' + id); return run(work) })
@@ -68,16 +71,6 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
       scheduleReceiptCleanup(db,0)
       scheduleMailCleanup(db,0)
     },
-    async checkWordpressLogin(email: string) {
-      return db.run(async work => {
-        const customer = await native.find(email)
-        if (!customer) return
-        await work.lock('customer:'+customer.id)
-        const state = await credentialState(work,customer.id)
-        if (state?.wp_password_retired_at || (await native.passwordProviders(customer.id)).some(p => p.provider === 'customer-emailpass'))
-          throw invalidCredentials()
-      })
-    },
     checkAccess: (claims: AccountClaims, refresh = false) => db.run(work => checkAccess(work,native,claims,refresh)),
     requestOtp(input: Input<'requestOtp'>, ip: string) {
       return requestMail(input.email,input.purpose ?? 'login',ip)
@@ -95,51 +88,63 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
     login(input: Input<'login'>) {
       return db.run(async work => {
         await work.lock('email:' + input.email)
-        const customer = await native.find(input.email)
+        const customer = await native.find(input.email).catch(error => {
+          if (error instanceof AccountError && error.code === 'IDENTITY_CONFLICT') return undefined
+          throw error
+        })
+        if (customer) await work.lock('customer:' + customer.id)
+        await native.verifyPassword(customer?.id,input.email,input.password)
         if (!customer) throw invalidCredentials()
-        await work.lock('customer:' + customer.id)
-        const state = await credentialState(work,customer.id)
-        const { migrated } = await native.verifyPassword(customer.id,input.email,input.password,Boolean(state?.wp_password_retired_at))
-        if (migrated) {
-          await native.assertNoMfa(customer.id)
-          await writePassword(work,customer.id,input.email,input.password)
-        }
-        const response = await work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
-        return migrated ? { ...response, migrated_legacy_password: true } : response
+        return work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
       })
     },
     reset(input: Input<'reset'>) {
       return db.run(async work => {
-        await work.lock('email:' + input.email)
-        const customer = await native.find(input.email)
-        if (!customer) throw invalidCode()
-        await work.lock('customer:' + customer.id)
-        await verify(work,input.email,'password_reset',input.code,() => native.assertNoMfa(customer.id))
-        await work.transaction(tx => revokeCustomer(tx,customer.id,'password_reset'))
-        await writePassword(work,customer.id,input.email,input.new_password)
-        return work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
+        const {email,code,new_password} = input
+        await work.lock('email:' + email)
+        const id = await verify(work,email,'password_reset',code,async tx => {
+          // Never resolve an owner before proof. Revocation and OTP consumption
+          // commit together, so any preflight or ledger failure is retryable.
+          const owner = await native.find(email)
+          if (!owner) throw invalidCode()
+          await work.lock('customer:' + owner.id)
+          await native.assertNoMfa(owner.id)
+          const claimed = await native.ensure(email,undefined,owner.id)
+          if (claimed.id !== owner.id || !claimed.has_account) throw new AccountError(409,'IDENTITY_CONFLICT')
+          await revokeCustomer(tx,owner.id,'password_reset')
+          return owner.id
+        })
+        await writePassword(work,id,email,new_password)
+        return work.transaction(tx => newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id)))
       })
     },
+    googleChallenge: () => db.run(issueGoogleChallenge),
     async google(input: Input<'google'>) {
-      const { subject,email,email_authoritative } = await google(input.id_token)
+      const claims = await google(input.id_token)
+      const { subject,email,email_authoritative } = claims
       return db.run(async work => {
+        const challenge = await googleChallenge(work,input,claims)
         await work.lock('google:' + subject)
         const { rows } = await work.query(`SELECT customer_id FROM d4u_customer_auth_identity
           WHERE provider='google' AND provider_subject=$1 AND deleted_at IS NULL`, [subject])
         let id: string = rows[0]?.customer_id
-        if (!id) {
+        if (!id || challenge?.pending) {
           await work.lock('email:' + email)
-          if (!email_authoritative) {
-            if (!input.code) throw new AccountError(409,'GOOGLE_EMAIL_VERIFICATION_REQUIRED')
+          if (!email_authoritative || challenge?.pending) {
+            if (!input.code) {
+              await challenge?.bindOtp()
+              throw new AccountError(409,'GOOGLE_EMAIL_VERIFICATION_REQUIRED')
+            }
             await verify(work,email,'login',input.code,() => preflightMailbox(work,email))
           } else await preflightMailbox(work,email)
-          id = (await native.ensure(email)).id
+          if (!id) id = (await native.ensure(email)).id
         }
         await work.lock('customer:' + id)
         if (rows.length) await native.assertNoMfa(id)
         if (!rows.length || (email_authoritative && (await native.get(id)).email?.toLowerCase() === email))
           await verifyMailbox(work,native,id)
         return work.transaction(async tx => {
+          await challenge?.consume(tx)
           if (!rows.length) await tx.query(`INSERT INTO d4u_customer_auth_identity(id,customer_id,provider,provider_subject,email_normalized)
             VALUES($1,$2,'google',$3,$4)`, [randomUUID(),id,subject,email])
           return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id))
@@ -168,7 +173,7 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
       const email = (await native.get(id)).email.toLowerCase()
       return requestMail(email,'set_password',ip,id,deadline)
     },
-    async changePassword(id: string, input: Input<'changePassword'>, family?: unknown, limit?: (email: string) => void) {
+    async changePassword(id: string, input: Input<'changePassword'>, family?: unknown, limit?: (email: string) => Promise<void>) {
       const customer = await native.get(id)
       const email = customer.email.toLowerCase()
       return db.run(async work => {
@@ -184,21 +189,22 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
             [id,tokenHash(input.keep_refresh_token)])
           if (!family || rows[0]?.family_id === family) keep = rows[0]?.family_id
         }
-        if (await native.hasPassword(id)) {
+        let count: number
+        if (await native.hasPassword(id,email)) {
           if (!input.current_password || input.code) throw invalidCredentials()
-          limit?.(email)
-          const state = await credentialState(work,id)
-          const { migrated } = await native.verifyPassword(id,email,input.current_password,Boolean(state?.wp_password_retired_at))
-          if (migrated) await native.assertNoMfa(id)
-          // An old unverified registrant cannot establish mailbox ownership merely by changing their own password.
-          if (!migrated && state?.password_verified_source !== 'account_verified') {
+          await limit?.(email)
+          await native.verifyPassword(id,email,input.current_password)
+          // A legacy native registration alone does not prove mailbox ownership.
+          if ((await credentialState(work,id))?.password_verified_source !== 'account_verified')
             throw new AccountError(403,'PASSWORD_EMAIL_VERIFICATION_REQUIRED')
-          }
+          count = await work.transaction(tx => revokeCustomer(tx,id,'password_changed',keep))
         } else {
           if (!input.code || input.current_password) throw invalidCode()
-          await verify(work,email,'set_password',input.code,() => native.assertNoMfa(id))
+          count = await verify(work,email,'set_password',input.code,async tx => {
+            await native.assertNoMfa(id)
+            return revokeCustomer(tx,id,'password_changed',keep)
+          })
         }
-        const count = await work.transaction(tx => revokeCustomer(tx,id,'password_changed',keep))
         await writePassword(work,id,email,input.new_password)
         return { ok: true, revoked_count: count }
       })

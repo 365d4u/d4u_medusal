@@ -24,16 +24,19 @@ async function deliver(send: OtpSender, message: Delivery, deadline: number) {
   } finally { clearTimeout(timer) }
 }
 
-async function finish(tx: Connection, id: string, attempt: number, success: boolean) {
+async function finish(tx: Connection, id: string, attempt: number, outcome: 'sent' | 'skipped' | 'failed') {
   const { rows } = await tx.query(`UPDATE d4u_customer_auth_mail_outbox SET
-    status=CASE WHEN expires_at<=now() THEN 'expired' WHEN $3 THEN 'sent'
+    status=CASE WHEN expires_at<=now() THEN 'expired' WHEN $3 <> 'failed' THEN $3
       WHEN purpose='password_reset' AND attempts<max_attempts THEN 'pending' ELSE 'failed' END,
-    payload_ciphertext=CASE WHEN NOT $3 AND expires_at>now() AND purpose='password_reset' AND attempts<max_attempts THEN payload_ciphertext END,
-    last_error_code=CASE WHEN NOT $3 THEN 'DELIVERY_UNAVAILABLE' END, sent_at=CASE WHEN $3 THEN now() END,
+    payload_ciphertext=CASE WHEN $3='failed' AND expires_at>now() AND purpose='password_reset' AND attempts<max_attempts THEN payload_ciphertext END,
+    last_error_code=CASE WHEN $3='failed' THEN 'DELIVERY_UNAVAILABLE' END, sent_at=CASE WHEN $3='sent' AND expires_at>now() THEN now() END,
     next_retry_at=now() + interval '5 seconds'*power(2,attempts-1), updated_at=now()
-    WHERE id=$1 AND status='sending' AND attempts=$2 RETURNING status`,[id,attempt,success])
+    WHERE id=$1 AND status='sending' AND attempts=$2 RETURNING status`,[id,attempt,outcome])
   if (rows[0]?.status === 'failed') {
-    await tx.query('UPDATE d4u_customer_auth_otp SET consumed_at=now(),deleted_at=now() WHERE id=$1',[id])
+    // Preserve the reset cooldown even on terminal SMTP failure, matching a
+    // skipped recipient. Synchronous sends still release failed challenges.
+    await tx.query(`UPDATE d4u_customer_auth_otp SET consumed_at=now(),
+      deleted_at=CASE WHEN purpose<>'password_reset' THEN now() END WHERE id=$1`,[id])
   }
 }
 
@@ -41,7 +44,7 @@ export async function sendImmediate(db: AccountDatabase, mailer: () => OtpSender
   let success = false
   try { await deliver(mailer(),message,deadline); success = true }
   catch { /* Store a fixed delivery outcome. */ }
-  await db.run(work => work.transaction(tx => finish(tx,message.id,1,success)))
+  await db.run(work => work.transaction(tx => finish(tx,message.id,1,success ? 'sent' : 'failed')))
   if (!success) throw unavailable()
 }
 
@@ -116,15 +119,15 @@ export async function drainAuthMailOutbox(db: AccountDatabase, secret: string, m
       UPDATE d4u_customer_auth_mail_outbox m SET status='sending',attempts=attempts+1,updated_at=now(),next_retry_at=now()+interval '1 minute'
       FROM candidate c WHERE m.id=c.id RETURNING m.*`)).rows[0])
     if (!row) break
-    let success = false
+    let outcome: 'sent' | 'skipped' | 'failed' = 'failed'
     try {
       if (await exists(row.email_normalized)) {
         const { code } = open<{code:string}>(secret,'mail:'+row.id,row.payload_ciphertext)
         await deliver(mailer(),{ id: row.id, purpose: 'password_reset', email: row.email_normalized, code },Date.now()+20_000)
-      }
-      success = true
+        outcome = 'sent'
+      } else outcome = 'skipped'
     } catch { /* The lease and attempt number fence concurrent dispatchers. */ }
-    await db.run(work => work.transaction(tx => finish(tx,row.id,row.attempts,success)))
+    await db.run(work => work.transaction(tx => finish(tx,row.id,row.attempts,outcome)))
     processed++
   }
   return processed

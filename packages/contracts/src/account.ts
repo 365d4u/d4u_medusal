@@ -8,6 +8,7 @@ export interface AccountCustomerProfile {
   first_name: string | null
   last_name: string | null
   phone: string | null
+  /** Only the native customer-emailpass credential for this mailbox counts. */
   has_password: boolean
   linked_providers: AccountProvider[]
   active_session_count: number
@@ -25,7 +26,35 @@ export interface AccountAuthResponse {
   refresh_expires_at: string
   expires_in: number
   customer: AccountCustomerProfile
-  migrated_legacy_password?: boolean
+}
+/** HTTP 401 for every unverified password rejection, regardless of mailbox state. */
+export const accountInvalidCredentials = {
+  code: 'INVALID_CREDENTIALS',
+  message: 'Invalid email or password.',
+} as const
+export interface AccountRateLimited {
+  code: 'RATE_LIMITED'
+  /** HTTP 429, also returned as the Retry-After header in seconds. */
+  retry_after_seconds: number
+}
+/** POST /store/account/auth/google/challenge with {}. Pass nonce verbatim to GIS. */
+export interface GoogleChallenge {
+  nonce: string
+  challenge_token: string
+  expires_in_seconds: number
+}
+export type GoogleChallengeError =
+  | { code: 'INVALID_GOOGLE_CHALLENGE' } // 401. Start a new GIS flow.
+  | { code: 'GOOGLE_EMAIL_VERIFICATION_REQUIRED' } // 409. Request a login OTP.
+export type WishlistAction = 'toggle' | 'save' | 'remove'
+export interface WishlistUpdate {
+  product_id: string
+  /** Omission toggles for older clients. Replay a pending save with 'save'. */
+  action?: WishlistAction
+}
+export interface WishlistResult {
+  ids: string[]
+  saved: boolean
 }
 export interface AccountStandardOrderSummary {
   id: string
@@ -79,6 +108,8 @@ const password: Parser<string> = (v, f) => typeof v === 'string' && v.length && 
 const bool: Parser<boolean> = (v, f) => typeof v === 'boolean' ? v : invalid(f)
 const code = string(6, /^\d{6}$/)
 const token = string(128, /^[A-Za-z0-9_-]+$/)
+const wishlistAction: Parser<WishlistAction> = (v, f) =>
+  v === 'toggle' || v === 'save' || v === 'remove' ? v : invalid(f)
 const phone = string(40, /^[+0-9(). xX#-]+$/)
 const name = string(100, /^[\p{L}\p{M} .’'‐‑-]+$/u)
 const deviceFields = { device_label: string(120), device_id: string(128) }
@@ -121,7 +152,16 @@ export const accountInput = {
   verifyOtp: object({ ...identity, code }, { ...names, ...deviceFields }),
   login: object({ ...identity, password }, { ...deviceFields }),
   reset: object({ ...identity, code, new_password: accountNewPassword }, { ...deviceFields }),
-  google: object({ id_token: string(16384) }, { ...deviceFields, code }),
+  googleChallenge: object({}, {}),
+  /**
+   * Web must submit challenge_token. Native clients should use the same raw nonce
+   * flow. Only explicitly allowed native audiences may omit it on nonce-less tokens.
+   * On 409, resubmit the identical id_token + challenge_token with the six-digit
+   * login OTP in code before the original challenge expires. Single use on success.
+   */
+  google: object({ id_token: string(16384) }, { ...deviceFields, code, challenge_token: string(43, /^[A-Za-z0-9_-]{43}$/) }),
+  wishlist: object({ product_id: string(128, /^[A-Za-z0-9_-]+$/) }, { action: wishlistAction }),
+  wishlistShare: object({ action: string(5, /^share$/) }, {}),
   refresh: object({ refresh_token: token }, { device_id: deviceFields.device_id }),
   logout: object({}, { refresh_token: token, all_devices: bool, current_device: bool }),
   empty: object({}, {}),

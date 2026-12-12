@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { decode } from 'jsonwebtoken'
+import type { AccountClaims } from '../src/modules/customer-account/sessions'
 import { accountService } from '../src/modules/customer-account/account'
 import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
@@ -32,7 +34,7 @@ test('verified single guest upgrades in place and subsequent guest order leaves 
   assert.equal((await s.google({id_token:'first'})).customer.id,user.id)
   assert.equal(guest.has_account,false)
   f.users.push({...user,id:'duplicate'})
-  await assert.rejects(s.login({email,password:'AccountPass123'}),{status:409,code:'IDENTITY_CONFLICT'})
+  await assert.rejects(s.login({email,password:'AccountPass123'}),{status:401,code:'INVALID_CREDENTIALS'})
   f.users.splice(0,f.users.length,guest,{...guest,id:'other-guest'})
   await assert.rejects(f.deps.native.ensure(email),{status:409,code:'IDENTITY_CONFLICT'})
 })
@@ -48,6 +50,44 @@ test('cart metadata blocks reserved keys and stores cleaned attribution',()=>{
   protectCartMetadata(req,res,()=>{passed=true});assert.ok(passed)
   assert.deepEqual(req.body.metadata,{d4u_attribution_v1:{last_touch:{utm_id:'ab'}},other:'original'})
 })
+test('guest resetting a password becomes the same registered customer and can bind a cart with the new bearer',async t=>{
+  const {pg}=await fixture()
+  t.after(()=>pg.close())
+  const f=await accountFixture(pg,'test'), service=accountService(f.deps)
+  const user=f.users[0], email=user.email
+  assert.equal(user.has_account,false)
+  await service.requestOtp({email,purpose:'password_reset'},'local')
+  await service.drainAuthMailOutbox()
+  const session=await service.reset({email,code:f.messages.at(-1)!.code,new_password:'FreshPass123'})
+  const claims=decode(session.access_token) as AccountClaims
+  assert.equal(f.users.length,1)
+  assert.equal(user.has_account,true)
+  assert.equal(claims.actor_id,user.id)
+  assert.equal(await f.deps.native.identityCustomer(claims.auth_identity_id!),user.id)
+  await service.checkAccess(claims)
+  assert.equal((await service.profile(user.id)).has_password,true)
+  assert.equal((await service.login({email,password:'FreshPass123'})).customer.id,user.id)
+  const url='postgres://guest-reset-fixture'
+  const previous=process.env.DATABASE_URL
+  process.env.DATABASE_URL=url
+  t.after(()=>{if (previous===undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL=previous})
+  const lock=new URL(url); lock.searchParams.set('application_name','d4u_storefront_locks')
+  t.mock.method(database(lock.href),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
+  const cart:any={id:'guest-cart',customer_id:null}
+  const req:any={params:{id:cart.id},headers:{authorization:'Bearer '+session.access_token},auth_context:claims,queryConfig:{fields:['customer_id']},
+    scope:{resolve(name){return name==='query'?{graph:async()=>({data:[cart]})}:{run:async(workflow,{input})=>{
+      assert.equal(workflow,transferCartCustomerWorkflowId)
+      assert.equal(input.customer_id,user.id)
+      cart.customer=user
+      cart.customer_id=input.customer_id
+    }}}}}
+  const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
+  await transfer(req,res)
+  assert.equal(res.code,200)
+  assert.equal(res.body.cart.customer_id,user.id)
+  assert.equal(res.body.cart.customer.has_account,true)
+})
+
 test('a signed-in customer claims a guest-email cart once and cannot claim another registered customer’s cart',async t=>{
   const url='postgres://cart-access-fixture'
   process.env.DATABASE_URL=url

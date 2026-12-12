@@ -1,43 +1,23 @@
 import fs from "node:fs"
 import path from "node:path"
 import { Pool } from "pg"
-import type { ExecArgs, IAuthModuleService } from "@medusajs/framework/types"
+import type { ExecArgs } from "@medusajs/framework/types"
 import { Modules, ContainerRegistrationKeys } from "@medusajs/framework/utils"
-import { medusaAccount } from '../adapters/medusa-account'
-import { accountDatabase, type AccountWork } from "../modules/customer-account/database"
-import { credentialState } from "../modules/customer-account/credentials"
+import { accountDatabase } from "../modules/customer-account/database"
 import { database } from "../modules/payment-shared/security"
 import { LEGACY_CONTENT } from "../modules/legacy-content"
 
-// The import and account writers use the same normalized email/customer lock order.
-export async function importHistoricalPassword(work: AccountWork, native: ReturnType<typeof medusaAccount>,
-  auth: Pick<IAuthModuleService,'listProviderIdentities'|'createAuthIdentities'>, id: string, email: string, passwordHash: string) {
-  await work.lock('email:'+email)
-  await work.lock('customer:'+id)
-  const state = await credentialState(work,id)
-  if (state?.wp_password_retired_at) return
-  const linked = await native.passwordProviders(id)
-  if (linked.some(p => p.provider === 'customer-emailpass')) return
-  const existing = await auth.listProviderIdentities({provider:'wordpress',entity_id:email},{ take: 1 })
-  if (existing.length && !linked.some(p => p.id === existing[0].id)) throw new Error('Historical credential ownership conflict')
-  if (!existing.length) await auth.createAuthIdentities({app_metadata:{customer_id:id},provider_identities:[
-    {provider:'wordpress',entity_id:email,provider_metadata:{password_hash:passwordHash}},
-  ]})
-  await work.query(`INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source) VALUES($1,'wp_imported')
-    ON CONFLICT(customer_id) DO UPDATE SET password_verified_source='wp_imported',updated_at=now()
-    WHERE d4u_customer_credential_state.password_verified_source='none'`,[id])
-}
-
+// Historical customer files may contain password_hash. Never import that
+// credential into Medusa. Existing WordPress identities remain archival only.
 export default async function importHistory({container}:ExecArgs){
   if(!process.env.WORDPRESS_HISTORY_DIR)throw new Error("WORDPRESS_HISTORY_DIR required")
   const read=(file:string)=>JSON.parse(fs.readFileSync(path.join(process.env.WORDPRESS_HISTORY_DIR!,file+".json"),"utf8"))
-  const customers=container.resolve(Modules.CUSTOMER),auth=container.resolve(Modules.AUTH)
+  const customers=container.resolve(Modules.CUSTOMER)
   const logger=container.resolve(ContainerRegistrationKeys.LOGGER),content:any=container.resolve(LEGACY_CONTENT)
   const meta:Record<string,any>={}
   for(const m of read("customer_meta"))(meta[m.user_id]||={})[m.key]=m.value
   const mapping:Record<string,string>={}
   const accounts = accountDatabase(database(process.env.DATABASE_URL!))
-  const native = medusaAccount(container)
   let count=0
   for(const c of read("customers")){
     const email=c.email.trim().toLowerCase(),m=meta[c.id]||{}
@@ -54,7 +34,6 @@ export default async function importHistory({container}:ExecArgs){
         customer=await customers.createCustomers({email,first_name:m.first_name||m.billing_first_name||"",last_name:m.last_name||m.billing_last_name||"",phone:m.billing_phone||null,has_account:true,addresses,metadata:{legacy_id:c.id,source:"wordpress",registered_at:c.registered_at}})
       }
       mapping[c.id]=customer.id
-      await importHistoricalPassword(work,native,auth,customer.id,email,c.password_hash)
     })
     if(++count%500===0)logger.info(`Migrated ${count} customer accounts`)
   }

@@ -12,7 +12,6 @@ import nodemailer, { type SMTPTransportOptions } from 'nodemailer'
 import { accountMailer } from '../src/adapters/account-email'
 import { issueOtp } from '../src/modules/customer-account/otp'
 import { decode } from 'jsonwebtoken'
-import { importHistoricalPassword } from '../src/scripts/import-history'
 import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
 import { accountService } from '../src/modules/customer-account/account'
@@ -67,25 +66,23 @@ test('verified mailbox takes over an unverified native password and revokes prev
   assert.equal((await service.login({email,password:'SafePass123'})).customer.id,id)
 })
 
-test('verified mailbox preserves imported credentials and leaves a passwordless preorder alone',async t=>{
+test('historical hashes remain archived through OTP login, first password and subsequent changes',async t=>{
   const { f,service,mailbox,state } = await setup(t)
   assert.equal((await mailbox(f.users[0].email)).customer.has_password,false)
-  await f.wordpress('import@wp.test','OldPass123')
-  const wp = await mailbox('import@wp.test')
-  assert.equal((await state(wp.customer.id)).password_verified_source,'wp_imported')
-  assert.ok(wp.customer.has_password)
-  const migrated = await service.login({email:'import@wp.test',password:'OldPass123'})
-  assert.ok(migrated.migrated_legacy_password)
-  assert.ok((await state(wp.customer.id)).wp_password_retired_at)
-  await service.changePassword(wp.customer.id,{current_password:'OldPass123',new_password:'NativePass123'})
-  const restore = () => f.deps.db.run(work => importHistoricalPassword(work,f.deps.native,f.auth as any,wp.customer.id,'import@wp.test','retired'))
-  await restore()
-  assert.equal(f.providers.some(p=>p.provider==='wordpress' && p.entity_id==='import@wp.test'),false)
-  await assert.rejects(service.login({email:'import@wp.test',password:'OldPass123'}),{code:'INVALID_CREDENTIALS'})
-  await service.login({email:'import@wp.test',password:'NativePass123'})
-  await f.deps.native.removePasswordProviders((await f.deps.native.passwordProviders(wp.customer.id)).map(p=>p.id))
-  await restore()
-  assert.equal(f.providers.some(p=>p.entity_id==='import@wp.test'),false)
+  const email = 'import@wp.test'
+  await f.wordpress(email,'OldPass123')
+  const archived = structuredClone(f.providers[0])
+  await assert.rejects(service.login({email,password:'OldPass123'}),{status:401,code:'INVALID_CREDENTIALS'})
+  const wp = await mailbox(email)
+  assert.equal(wp.customer.has_password,false)
+  await service.passwordOtp(wp.customer.id,'local')
+  await service.changePassword(wp.customer.id,{code:f.messages.at(-1)!.code,new_password:'Verified123'})
+  assert.equal((await service.login({email,password:'Verified123'})).customer.has_password,true)
+  assert.equal((await state(wp.customer.id)).password_verified_source,'account_verified')
+  await service.changePassword(wp.customer.id,{current_password:'Verified123',new_password:'NativePass123'})
+  await assert.rejects(service.login({email,password:'OldPass123'}),{code:'INVALID_CREDENTIALS'})
+  assert.equal((await service.login({email,password:'NativePass123'})).customer.id,wp.customer.id)
+  assert.deepEqual(f.providers[0],archived)
 })
 
 test('a stored wp_imported source cannot vouch for a native password, even alongside a genuine import',async t=>{
@@ -102,17 +99,17 @@ test('a stored wp_imported source cannot vouch for a native password, even along
   await mailbox(email)
   assert.deepEqual((await f.deps.native.passwordProviders(customer.id)).map(p=>p.provider),['wordpress'])
   const takeover = await state(customer.id)
-  assert.equal(takeover.password_verified_source,'wp_imported')
+  assert.equal(takeover.password_verified_source,'account_verified')
   const claims = {actor_type:'customer',actor_id:customer.id,auth_identity_id:wp.auth_identity_id,
     iat:Math.floor(new Date(takeover.tokens_revoked_before).getTime()/1000)+1}
   await assert.rejects(service.checkAccess({...claims,auth_provider:'customer-emailpass'}),{code:'SESSION_REVOKED'})
-  await service.checkAccess({...claims,auth_provider:'wordpress'})
+  await assert.rejects(service.checkAccess({...claims,auth_provider:'wordpress'}),{code:'SESSION_REVOKED'})
   await assert.rejects(service.checkAccess(decode(old.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
   await assert.rejects(service.login({email,password:'OldNative123'}),{status:401})
-  assert.ok((await service.login({email,password:'Imported123'})).migrated_legacy_password)
+  await assert.rejects(service.login({email,password:'Imported123'}),{code:'INVALID_CREDENTIALS'})
 })
 
-test('mailbox verification removes a tombstoned WordPress provider left by an interrupted password update',async t=>{
+test('mailbox verification ignores a tombstoned WordPress provider left by an interrupted password update',async t=>{
   const { f,service,mailbox,pg,state } = await setup(t)
   const email = 'retired@wp.test'
   await f.wordpress(email,'Retired123')
@@ -126,8 +123,8 @@ test('mailbox verification removes a tombstoned WordPress provider left by an in
     await assert.rejects(service.checkAccess({...claims,actor_id:''},true),{status:401,code:'SESSION_REVOKED'})
   }
   assert.equal((await mailbox(email)).customer.has_password,false)
-  assert.deepEqual(await f.deps.native.passwordProviders(id),[])
-  assert.equal((await state(id)).password_verified_source,'account_verified')
+  assert.deepEqual((await f.deps.native.passwordProviders(id)).map(p=>p.provider),['wordpress'])
+  assert.equal((await state(id)).password_verified_source,'wp_imported')
 })
 
 test('MFA preserves the OTP, native password, sessions and Google binding on mailbox login or first linking',async t=>{
@@ -140,7 +137,7 @@ test('MFA preserves the OTP, native password, sessions and Google binding on mai
   const before = await state(id)
   const providers = structuredClone(f.providers)
   const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
-  const thirdParty = accountService({...f.deps,google:async()=>({subject:'other',email,email_authoritative:false,hosted_domain:null})})
+  const thirdParty = accountService({...f.deps,google:async()=>({subject:'other',email,allow_nonce_less_native:true,email_authoritative:false,hosted_domain:null})})
   for (const attempt of [() => service.verifyOtp({email,code}), () => service.google({id_token:'first'}),
     () => thirdParty.google({id_token:'third',code})]) {
     await assert.rejects(attempt(),{status:403,code:'MFA_REQUIRED'})
@@ -226,6 +223,9 @@ test('durable outbox delivers outside checked-out connections, fences retries an
   }
   const exhausted=await row("SELECT * FROM d4u_customer_auth_mail_outbox WHERE purpose='password_reset' AND status='failed'")
   assert.ok(exhausted.attempts===3 && exhausted.payload_ciphertext===null && exhausted.last_error_code==='DELIVERY_UNAVAILABLE')
+  // A terminal reset failure must not reveal mailbox existence by releasing
+  // its anonymous resend cooldown earlier than a skipped delivery.
+  await assert.rejects(queueReset(email),{status:429,code:'RATE_LIMITED'})
   await queueReset('expired@local.test')
   await pg.query("UPDATE d4u_customer_auth_mail_outbox SET expires_at=now() WHERE status='pending'")
   await restarted.drainAuthMailOutbox()
@@ -252,10 +252,11 @@ test('reset wakes a single dispatcher after commit and returns the receipt while
     assert.equal((await row("SELECT status FROM d4u_customer_auth_mail_outbox WHERE email_normalized=$1",[second])).status,'pending')
   } finally { release() }
   for (let i=0;i<100;i++) {
-    if ((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='sent'")).n === 3) break
+    if ((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status IN ('sent','skipped')")).n === 3) break
     await wait(10)
   }
-  assert.equal((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='sent' AND payload_ciphertext IS NULL")).n,3)
+  assert.equal((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='sent' AND payload_ciphertext IS NULL AND sent_at IS NOT NULL")).n,2)
+  assert.equal((await row("SELECT count(*) AS n FROM d4u_customer_auth_mail_outbox WHERE status='skipped' AND payload_ciphertext IS NULL AND sent_at IS NULL")).n,1)
   assert.equal(sends,2)
 })
 

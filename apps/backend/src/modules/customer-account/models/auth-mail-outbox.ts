@@ -4,7 +4,7 @@ import { Check, Entity, Index, PrimaryKey, Property } from '@medusajs/framework/
 @Index({ name: 'idx_customer_mail_due', properties: ['status', 'next_retry_at'] })
 @Index({ name: 'idx_customer_mail_expiry', properties: ['expires_at'] })
 @Check({ name: 'chk_customer_mail_purpose', expression: "purpose IN ('login','password_reset','set_password')" })
-@Check({ name: 'chk_customer_mail_status', expression: "status IN ('pending','sending','sent','failed','expired')" })
+@Check({ name: 'chk_customer_mail_status', expression: "status IN ('pending','sending','sent','failed','expired','skipped')" })
 export default class AuthMailOutbox {
   @PrimaryKey({ columnType: 'text' })
   id!: string

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
 import { Client } from 'pg'
 import { randomUUID } from 'node:crypto'
+import { Migration20261212200000 as V10 } from '../src/modules/customer-account/migrations/Migration20261212200000'
 import { accountSchemaV8 } from '../src/modules/customer-account/schema-v8'
 import { Migration20261210210000 as V8 } from '../src/modules/customer-account/migrations/Migration20261210210000'
 import { Migration20261210170000 as V7 } from '../src/modules/customer-account/migrations/Migration20261210170000'
@@ -42,6 +43,18 @@ async function verify(db: Connection) {
   try {
     for (const sql of [...accountSchemaV7,...accountSchemaV8]) await lite.query(sql)
     assert.deepEqual(await catalog(lite),baseline)
+    await apply('up',V10)
+    const v10 = await catalog(db)
+    await db.query("INSERT INTO d4u_customer_google_challenge(token_hash,nonce_hash,expires_at) VALUES ('t','n',now())")
+    await db.query("INSERT INTO d4u_customer_auth_mail_outbox(id,purpose,email_normalized,status,expires_at) VALUES ('skip','password_reset','none','skipped',now())")
+    await apply('up',V10)
+    await apply('down',V10)
+    assert.deepEqual(await catalog(db),baseline)
+    await apply('up',V10)
+    assert.deepEqual(await catalog(db),v10)
+    assert.equal((await db.query("SELECT nonce_hash FROM d4u_customer_google_challenge WHERE token_hash='t'")).rows[0].nonce_hash,'n')
+    assert.equal((await db.query("SELECT status FROM d4u_customer_auth_mail_outbox WHERE id='skip'")).rows[0].status,'skipped')
+    await apply('down',V10)
     await lite.query('CREATE SCHEMA model')
     await lite.query('SET search_path TO model')
     for (const table of snapshot.tables) {
@@ -56,7 +69,7 @@ async function verify(db: Connection) {
         else await lite.query('CREATE INDEX '+idx.keyName+' ON '+table.name+keys)
       }
     }
-    assert.deepEqual(await catalog(lite),baseline,'Generated Medusa model and V8 migration catalogs differ')
+    assert.deepEqual(await catalog(lite),v10,'Generated Medusa model and V10 migration catalogs differ')
   } finally { await lite.close() }
   await db.query("INSERT INTO d4u_customer_auth_identity(id,customer_id,provider,provider_subject,email_normalized) VALUES ('i','c','google','s','e')")
   await db.query("INSERT INTO d4u_customer_auth_otp(id,email_normalized,purpose,code_hash,expires_at,consumed_at) VALUES ('o','e','login','hash',now(),now())")
@@ -78,7 +91,7 @@ async function verify(db: Connection) {
   assert.equal((await db.query("SELECT to_regclass('d4u_customer_v7_rollback') AS archive")).rows[0].archive,null)
   console.log('V7 and V8 catalog and data round trip:',baseline.columns.length,'columns,',baseline.indexes.length,'indexes,',baseline.checks.length,'constraints.')
 }
-test('incremental V7 and V8 migrations preserve credentials, tombstones, revocation state and exact catalog on up/down/up',async t=>{
+test('incremental V7, V8 and V10 migrations preserve credentials, tombstones, revocation state and exact catalog on up/down/up',async t=>{
   const url = process.env.ACCOUNT_TEST_PG_URL
   if (!url) {
     const db = new PGlite()

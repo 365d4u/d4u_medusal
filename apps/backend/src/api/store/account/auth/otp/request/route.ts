@@ -1,5 +1,5 @@
-import { accountEndpoint, otpIp } from '../../../../../../lib/account-http'
+import { accountEndpoint, limitAccountIp } from '../../../../../../lib/account-http'
 import { accountInput } from '../../../../../../shared/contracts'
 
 export const AUTHENTICATE = false
-export const POST = accountEndpoint((s,r) => s.requestOtp(accountInput.requestOtp(r.body),otpIp(r)))
+export const POST = accountEndpoint(async (s,r) => s.requestOtp(accountInput.requestOtp(r.body),await limitAccountIp(r,'request')))

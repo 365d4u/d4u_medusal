@@ -1,5 +1,8 @@
-import { accountEndpoint } from '../../../../../lib/account-http'
+import { accountEndpoint, limitAccountIp } from '../../../../../lib/account-http'
 import { accountInput } from '../../../../../shared/contracts'
 
 export const AUTHENTICATE = false
-export const POST = accountEndpoint((s,r) => s.google(accountInput.google(r.body)))
+export const POST = accountEndpoint(async (s,r) => {
+  await limitAccountIp(r,'google')
+  return s.google(accountInput.google(r.body))
+})

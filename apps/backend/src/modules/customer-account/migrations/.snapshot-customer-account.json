@@ -475,8 +475,8 @@
       "checks": [
         {
           "name": "chk_customer_mail_status",
-          "expression": "status IN ('pending','sending','sent','failed','expired')",
-          "definition": "check ((status IN ('pending','sending','sent','failed','expired')))"
+          "expression": "status IN ('pending','sending','sent','failed','expired','skipped')",
+          "definition": "check ((status IN ('pending','sending','sent','failed','expired','skipped')))"
         },
         {
           "name": "chk_customer_mail_purpose",
@@ -1159,6 +1159,117 @@
           "keyName": "d4u_customer_refresh_session_pkey",
           "columnNames": [
             "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "primary": true,
+          "unique": true
+        }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "nativeEnums": {}
+    },
+    {
+      "columns": {
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "nonce_hash": {
+          "name": "nonce_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "pending_id_token_hash": {
+          "name": "pending_id_token_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        }
+      },
+      "name": "d4u_customer_google_challenge",
+      "schema": "public",
+      "indexes": [
+        {
+          "keyName": "idx_customer_google_expiry",
+          "columnNames": [
+            "expires_at"
+          ],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "keyName": "d4u_customer_google_challenge_pkey",
+          "columnNames": [
+            "token_hash"
           ],
           "composite": false,
           "constraint": true,

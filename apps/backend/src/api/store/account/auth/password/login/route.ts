@@ -2,8 +2,8 @@ import { accountEndpoint, limitPassword } from '../../../../../../lib/account-ht
 import { accountInput } from '../../../../../../shared/contracts'
 
 export const AUTHENTICATE = false
-export const POST = accountEndpoint((s,r) => {
+export const POST = accountEndpoint(async (s,r) => {
   const input = accountInput.login(r.body)
-  limitPassword(r,input.email)
+  await limitPassword(r,input.email)
   return s.login(input)
 })

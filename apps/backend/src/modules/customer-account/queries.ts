@@ -17,7 +17,7 @@ export async function profile(db: Connection, native: ReturnType<typeof medusaAc
     ARRAY(SELECT DISTINCT provider FROM d4u_customer_auth_identity WHERE customer_id=$1 AND deleted_at IS NULL ORDER BY provider) AS providers
     FROM owned`, [id])
   return { id,email,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
-    has_password: await native.hasPassword(id), linked_providers: summary.providers,active_session_count: Number(summary.sessions),
+    has_password: await native.hasPassword(id,email), linked_providers: summary.providers,active_session_count: Number(summary.sessions),
     custom_orders_summary: { active_count: Number(summary.active_count),pending_review_count: Number(summary.pending_review_count),
       unpaid_balances_by_currency: summary.balances,
       ...(summary.balances.length <= 1 && { unpaid_balance_cents: summary.balances[0]?.amount_cents ?? 0 }) } }

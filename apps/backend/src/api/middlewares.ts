@@ -1,12 +1,17 @@
 import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectManagedCheckout, protectSessionProjection } from '../lib/storefront-cart-access'
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
-import { limitNativePasswordByEmail, validateAccountAccess, validateWordpressLogin } from '../lib/account-http'
+import { limitNativePasswordByEmail, validateAccountAccess, rejectWordpressLogin } from '../lib/account-http'
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 
+const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
+  res.setHeader('Cache-Control','private, no-store, max-age=0')
+  res.setHeader('Pragma','no-cache')
+  next()
+}
 const privateStoreHeaders: express.RequestHandler = (_req, res, next) => {
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Referrer-Policy','no-referrer')
@@ -32,7 +37,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/checkout/attempts', method: 'POST', middlewares: [validateCartBearer] },
   { matcher: /^\/store\/carts(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectCartMetadata] },
   { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail] },
-  { matcher: '/auth/customer/wordpress', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail,validateWordpressLogin] },
+  { matcher: '/auth/customer/wordpress', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail,rejectWordpressLogin] },
   // Only the server-side history importer can establish WordPress provenance.
   { matcher: /^\/store\/customers(?:\/me)?\/?$/i, method: 'POST', middlewares: [
     (req,res,next) => {
@@ -72,7 +77,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/payment-collections/:id/payment-sessions', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
   { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
-  { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' } },
+  { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { generateJwtToken, Modules } from '@medusajs/framework/utils'
 import type { IAuthModuleService, ICustomerModuleService, MedusaContainer } from '@medusajs/framework/types'
 import { createCustomerAddressesWorkflow, updateCustomerAddressesWorkflow } from '@medusajs/medusa/core-flows'
@@ -7,7 +7,6 @@ import { AccountError, invalidCredentials } from '../modules/customer-account/er
 import type { AccountAddress, accountInput } from '../shared/contracts'
 
 const native = 'customer-emailpass'
-const legacy = 'wordpress'
 export const accessSeconds = 900
 
 export function medusaAccount(scope: MedusaContainer) {
@@ -31,7 +30,8 @@ export function medusaAccount(scope: MedusaContainer) {
   async function jwt(id: string, session: { d4u_session_id: string; d4u_family_id: string; d4u_session_version: number }) {
     const rows = await bound(id)
     await assertNoMfa(id,rows)
-    const identity = rows[0] ?? await auth.createAuthIdentities({ app_metadata: { customer_id: id } })
+    const identity = rows.find(i => i.provider_identities?.some(p => p.provider === native)) ??
+      rows[0] ?? await auth.createAuthIdentities({ app_metadata: { customer_id: id } })
     const http = scope.resolve('configModule').projectConfig.http
     // Only the account refresh endpoint can extend these tokens. Medusa's
     // generic token exchange requires an auth_provider claim.
@@ -39,19 +39,24 @@ export function medusaAccount(scope: MedusaContainer) {
       app_metadata: { customer_id: id, ...session, d4u_account_access: true }, user_metadata: {}, d4u_account_access: true, jti: randomUUID() },
     { secret: http.jwtSecret, jwtOptions: http.jwtOptions, expiresIn: accessSeconds })
   }
-  async function hasPassword(id: string) {
-    return (await passwordProviders(id)).some(p => (p.provider === native && Boolean(p.provider_metadata?.password)) ||
-      (p.provider === legacy && Boolean(p.provider_metadata?.password_hash)))
+  async function hasPassword(id: string, email: string) {
+    return (await passwordProviders(id)).some(p => {
+      const hash = p.provider_metadata?.password
+      if (p.provider !== native || p.entity_id !== email.trim().toLowerCase() || typeof hash !== 'string') return false
+      // scrypt-kdf stores a 96-byte envelope with a SHA-256 header checksum.
+      // Empty or malformed provider rows must not force a current-password prompt.
+      if (hash.length !== 128) return false
+      const kdf = Buffer.from(hash,'base64')
+      return kdf.length === 96 && kdf.subarray(0,7).equals(Buffer.from('scrypt\0')) &&
+        createHash('sha256').update(kdf.subarray(0,48)).digest().subarray(0,16).equals(kdf.subarray(48,64))
+    })
   }
-  async function verifyPassword(id: string, email: string, password: string, wpRetired: boolean) {
-    const providers = await passwordProviders(id)
-    const provider = providers.some(p => p.provider === native) ? native : legacy
-    if (provider === legacy && wpRetired) throw invalidCredentials()
-
-    const result = await auth.authenticate(provider, { body: { email, password } })
-    if (!result.success || result.authIdentity?.app_metadata?.customer_id !== id) throw invalidCredentials()
-    if (result.mfaChallenge || result.location) throw invalidCredentials()
-    return { migrated: provider === legacy }
+  async function verifyPassword(id: string | undefined, email: string, password: string) {
+    // Medusa emailpass runs its configured scrypt dummy verification for both a
+    // missing identity and a missing password. Never skip it or try another provider.
+    const result = await auth.authenticate(native,{ body: { email, password } })
+    if (!id || !result.success || result.authIdentity?.app_metadata?.customer_id !== id ||
+        result.mfaChallenge || result.location) throw invalidCredentials()
   }
   async function writePassword(id: string, email: string, password: string) {
     const rows = await bound(id)
@@ -69,12 +74,8 @@ export function medusaAccount(scope: MedusaContainer) {
       await auth.createAuthIdentities({ app_metadata: { customer_id: id },
         provider_identities: [{ provider: native, entity_id: email }] })
     }
-    // Disable the old credential before the independent native password commit.
-    // A partial provider failure can then only require another verified reset.
-    const old = linked.filter(p => p.provider === legacy).map(p => p.id)
-    if (old.length) await auth.deleteProviderIdentities(old)
     const result = await auth.updateProvider(native,{ entity_id: email, password })
-    if (!result.success) throw new AccountError(503,'IDENTITY_UNAVAILABLE')
+    if (!result.success || result.authIdentity?.app_metadata?.customer_id !== id) throw new AccountError(503,'IDENTITY_UNAVAILABLE')
   }
 
   async function address(id: string, addressId: string) {
@@ -100,6 +101,18 @@ export function medusaAccount(scope: MedusaContainer) {
       is_default_shipping: row.is_default_shipping,
     }
   }
+  async function find(email: string) {
+    try { return await customerByEmail(customers,email) }
+    catch (error) { return mailboxFailure(error) }
+  }
+  function mailboxFailure(error: unknown): never {
+    if (error instanceof AmbiguousCustomerEmail) {
+      scope.resolve('logger').warn('Ambiguous customer mailbox')
+      throw new AccountError(409,'IDENTITY_CONFLICT')
+    }
+    throw error
+  }
+
   return {
     jwt, hasPassword, verifyPassword, writePassword, assertNoMfa, passwordProviders,
     removePasswordProviders: (providerIds: string[]) => auth.deleteProviderIdentities(providerIds),
@@ -108,26 +121,25 @@ export function medusaAccount(scope: MedusaContainer) {
       const id = identity?.app_metadata?.customer_id
       return typeof id === 'string' ? id : undefined
     },
-    async hasActiveProvider(identityId: string, provider: string | undefined, wordpressRetired: boolean) {
+    async hasActiveProvider(identityId: string, provider: string | undefined) {
       const rows = await auth.listProviderIdentities({ auth_identity_id: identityId, ...(provider && { provider }) },
         { take: provider ? 1 : null, select: ['provider'] })
-      return rows.some(row => row.provider !== legacy || !wordpressRetired)
+      return rows.some(row => row.provider !== 'wordpress')
     },
-    async find(email: string) {
-      try { return await customerByEmail(customers,email) }
-      catch (error) {
-        if (error instanceof AmbiguousCustomerEmail) throw new AccountError(409,'IDENTITY_CONFLICT')
-        throw error
-      }
-    },
+    find,
     get: (id: string) => customers.retrieveCustomer(id),
-    async exists(email: string) { return Boolean((await customers.listCustomers({ email }, { take: 1 })).length) },
-    async ensure(email: string, names?: { first_name?: string; last_name?: string }) {
-      const { id } = await resolveOrEnsureCustomer(customers,{ customer_email: email }).catch(error => {
-        if (error instanceof AmbiguousCustomerEmail) throw new AccountError(409,'IDENTITY_CONFLICT')
-        throw error
-      })
+    async exists(email: string) {
+      // Match the case-insensitive ownership lookup, including duplicate rows.
+      const rows = await customers.listCustomers({ q:email },{ take:null })
+      return rows.some(c => !c.deleted_at && c.email?.trim().toLowerCase() === email)
+    },
+    async ensure(email: string, names?: { first_name?: string; last_name?: string }, expectedId?: string) {
+      const match = expectedId ? await find(email) :
+        await resolveOrEnsureCustomer(customers,{customer_email:email}).catch(mailboxFailure)
+      if (!match || (expectedId && match.id !== expectedId)) throw new AccountError(409,'IDENTITY_CONFLICT')
+      const { id } = match
       const customer = await customers.retrieveCustomer(id)
+      if (customer.email?.trim().toLowerCase() !== email) throw new AccountError(409,'IDENTITY_CONFLICT')
       const changes = {
         ...(!customer.has_account && { has_account: true }),
         ...(!customer.first_name && names?.first_name && { first_name: names.first_name }),

@@ -146,10 +146,10 @@ export async function checkAccess(db: Connection, native: Native, claims: Accoun
   const id = claims.actor_id || (identity ? await native.identityCustomer(identity) : undefined)
   const meta = claims.app_metadata
   const accountAccess = meta?.d4u_account_access === true || claims.d4u_account_access === true
-  const state = id ? (await db.query(`SELECT session_version, wp_password_retired_at, extract(epoch FROM tokens_revoked_before) AS cutoff
+  const state = id ? (await db.query(`SELECT session_version, extract(epoch FROM tokens_revoked_before) AS cutoff
     FROM d4u_customer_credential_state WHERE customer_id=$1`,[id])).rows[0] : undefined
   if (refresh || !accountAccess) {
-    if (!identity || !await native.hasActiveProvider(identity,claims.auth_provider,Boolean(state?.wp_password_retired_at))) throw revoked()
+    if (!identity || !await native.hasActiveProvider(identity,claims.auth_provider)) throw revoked()
   }
   if (!id) return
   if (accountAccess) {

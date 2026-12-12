@@ -2,6 +2,23 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { accountEmail, accountInput, accountNewPassword } from '../src/account'
 
+test('GIS uses an opaque challenge and an optional login OTP. Wishlist changes are explicit', () => {
+  assert.deepEqual(accountInput.googleChallenge({}),{})
+  assert.throws(() => accountInput.googleChallenge({nonce:'custom'}))
+  const body = {id_token:'signed',challenge_token:'a'.repeat(43),code:'001234'}
+  assert.deepEqual(accountInput.google(body),body)
+  for (const challenge_token of [null,42,'','x'.repeat(44),' '.repeat(43),'+'.repeat(43)])
+    assert.throws(() => accountInput.google({...body,challenge_token}))
+  assert.throws(() => accountInput.google({...body,nonce:'custom'}))
+  const product_id = 'prod_123'
+  assert.deepEqual(accountInput.wishlist({product_id}),{product_id})
+  for (const action of ['save','remove','toggle']) assert.deepEqual(accountInput.wishlist({product_id,action}),{product_id,action})
+  for (const input of [{action:'save'},{product_id,action:'share'},{product_id,action:'other'},{product_id:'/'}, {product_id:12}])
+    assert.throws(() => accountInput.wishlist(input))
+  assert.deepEqual(accountInput.wishlistShare({action:'share'}),{action:'share'})
+  assert.throws(() => accountInput.wishlistShare({action:'share',product_id}))
+})
+
 test('account contracts permit one normalized mailbox, a scoped purpose and exact credential values', () => {
   assert.equal(accountEmail(' A+B@Example.Test '),'a+b@example.test')
   for (const email of ['x@y.test,z@r.test','a@b.test\r\nBcc: x@y.test','A <a@b.test>','a'.repeat(250)+'@x.test'])

@@ -79,11 +79,19 @@ export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now
     const audience = Array.isArray(p.aud) ? p.aud : [p.aud]
     if (!audience.some(a => allowed.includes(a)) || (audience.length > 1 && !p.azp) ||
         (p.azp !== undefined && !allowed.includes(p.azp))) throw invalid()
+    if (p.nonce !== undefined && (typeof p.nonce !== 'string' || !p.nonce || p.nonce.length > 256)) throw invalid()
+    // The native exception is opt-in, using only signed, single-client claims.
+    // Never trust a client-provided platform field, Origin or user agent.
+    const nativeClients = process.env.GOOGLE_NATIVE_NONCELESS_CLIENT_IDS?.split(',').map(id => id.trim()) ?? []
+    const native = process.env.GOOGLE_REQUIRE_CHALLENGE !== 'true' && !p.nonce &&
+      typeof p.aud === 'string' && nativeClients.includes(p.aud) && (!p.azp || p.azp === p.aud)
     try {
       const email = accountEmail(p.email)
       const domain = email.split('@')[1]
       const hosted_domain = typeof p.hd === 'string' && p.hd.length ? p.hd.toLowerCase() : null
       return { subject: p.sub as string, email, hosted_domain,
+        ...(typeof p.nonce === 'string' && { nonce: p.nonce }),
+        ...(native && { allow_nonce_less_native:true }),
         email_authoritative: domain === 'gmail.com' || domain === 'googlemail.com' || domain === hosted_domain }
     } catch { throw invalid() }
   }

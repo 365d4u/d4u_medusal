@@ -56,7 +56,7 @@ export default async function probe({ container }: { container: MedusaContainer 
   const importId = 73
   let code = ''
   const service = accountService({ db,native,secret:'isolated-otp-key', mailer: () => async (_to,_purpose,c) => { code = c },
-    google: async () => ({ email,subject: email, hosted_domain:'example.test',email_authoritative:true }) })
+    google: async () => ({ email,subject: email, hosted_domain:'example.test',allow_nonce_less_native:true,email_authoritative:true }) })
   if (process.env.ACCOUNT_TEST_ROTATION_CHILD === '1') {
     const input = once(process,'message')
     process.send!('ready')
@@ -92,33 +92,32 @@ export default async function probe({ container }: { container: MedusaContainer 
       await writeFile(join(history,name+'.json'),'[]')
     await reimport()
   } catch (error) { await rm(history,{recursive:true}); throw error }
-  const [wp] = await auth.listProviderIdentities({provider:'wordpress',entity_id:email})
-  const migrated = await service.login({email,password:oldPassword})
-  assert.equal(migrated.migrated_legacy_password,true)
-  assert.equal(migrated.customer.has_password,true)
   assert.equal((await auth.listProviderIdentities({entity_id:email,provider:'wordpress'})).length,0)
-  assert.equal((await auth.authenticate('customer-emailpass',{body:{email,password:oldPassword}})).success,true)
-  await assert.rejects(service.checkAccess({actor_id:owner.id,actor_type:'customer',auth_provider:'wordpress',
-    auth_identity_id:wp.auth_identity_id!,iat:Math.floor(Date.now()/1000)},true),{code:'SESSION_REVOKED'})
-  const phone=await service.login({email,password:oldPassword,device_id:'phone'})
+  await assert.rejects(service.login({email,password:oldPassword}),{code:'INVALID_CREDENTIALS'})
+  assert.equal((await service.profile(owner.id)).has_password,false)
+  await service.passwordOtp(owner.id,'loopback')
+  await service.changePassword(owner.id,{code,new_password:'FirstNative123'})
+  const original = await service.login({email,password:'FirstNative123'})
+  assert.equal(original.customer.has_password,true)
+  const phone=await service.login({email,password:'FirstNative123',device_id:'phone'})
   const replay=await raceTwoProcesses(service,phone)
   const claims=decode(phone.access_token) as AccountClaims
   const legacy={actor_type:'customer',actor_id:owner.id,iat:Math.floor(Date.now()/1000)}
   const [kept] = await Promise.all([
     service.refresh({refresh_token:replay.refresh_token,device_id:'phone'}),
-    service.changePassword(owner.id,{current_password:oldPassword,new_password:'Native1234',keep_current_device:true,
+    service.changePassword(owner.id,{current_password:'FirstNative123',new_password:'Native1234',keep_current_device:true,
       keep_refresh_token:phone.refresh_token},claims.app_metadata!.d4u_family_id),
   ])
   await service.checkAccess(claims)
   await service.checkAccess(decode(kept.access_token) as AccountClaims)
-  await assert.rejects(service.checkAccess(decode(migrated.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
+  await assert.rejects(service.checkAccess(decode(original.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
   await assert.rejects(service.checkAccess(legacy),{code:'SESSION_REVOKED'})
   try {
     await reimport()
     assert.equal((await auth.listProviderIdentities({entity_id:email,provider:'wordpress'})).length,0)
     await assert.rejects(service.login({email,password:oldPassword}),{code:'INVALID_CREDENTIALS'})
   } finally { await rm(history,{recursive:true}) }
-  await assert.rejects(service.refresh({refresh_token:migrated.refresh_token}),{code:'SESSION_REVOKED'})
+  await assert.rejects(service.refresh({refresh_token:original.refresh_token}),{code:'SESSION_REVOKED'})
   await service.login({email,password:'Native1234'})
   const other = await customer.createCustomers({email:randomUUID()+'@example.test'})
   const a = await service.createAddress(owner.id,{city:'Toronto',province:'ON',country_code:'CA',address_1:'Street',is_default_shipping:true})

@@ -19,7 +19,11 @@ export function crmScope(method: string, path: string) {
 
 export function crmIntegrationAccess(req, res, next) {
   if (/^\/store\/(?:account|checkout\/attempts)(?:[/?]|$)/i.test(req.originalUrl)) {
-    res.setHeader('Cache-Control', 'no-store')
+    // Cover early CRM rejections before the account route middleware runs.
+    if (/^\/store\/account(?:[/?]|$)/i.test(req.originalUrl)) {
+      res.setHeader('Cache-Control','private, no-store, max-age=0')
+      res.setHeader('Pragma','no-cache')
+    } else res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('X-Content-Type-Options', 'nosniff')
   }

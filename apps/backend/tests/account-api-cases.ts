@@ -19,12 +19,14 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const res = await fetch(base + path,{method,headers:{'content-type':'application/json','x-publishable-api-key':'pk_test',
       ...(bearer && {authorization:'Bearer '+bearer}),...headers},body:body && JSON.stringify(body)})
     if (path.startsWith(prefix)) {
-      assert.equal(res.headers.get('cache-control'),'no-store')
+      assert.equal(res.headers.get('cache-control'),'private, no-store, max-age=0')
+      assert.equal(res.headers.get('pragma'),'no-cache')
       assert.equal(res.headers.get('referrer-policy'),'no-referrer')
       assert.equal(res.headers.get('x-content-type-options'),'nosniff')
     }
     if(status===429) assert.ok(Number(res.headers.get('retry-after'))>0)
     const result = await res.json() as Row
+    if (status===429) assert.deepEqual({...result},{code:'RATE_LIMITED',retry_after_seconds:Number(res.headers.get('retry-after'))})
     assert.equal(res.status,status,method+' '+path+' '+JSON.stringify(result.code ?? result.message))
     return result
   }
@@ -67,7 +69,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     for(const key of ['','machine']) {
       const r=await fetch(base+prefix+'/auth/refresh',{method:'POST',headers:{'x-d4u-integration-key':key}})
       assert.equal(r.status,403)
-      assert.equal(r.headers.get('cache-control'),'no-store')
+      assert.equal(r.headers.get('cache-control'),'private, no-store, max-age=0')
       assert.equal((await r.json() as Row).code,'CRM_SCOPE_FORBIDDEN')
     }
     for (const path of ['/store/customers','/store/customers/me']) {
@@ -130,7 +132,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
   await t.test('third-party Google requires mailbox proof for both new and existing subjects',async()=>{
     const original=f.deps.google
     let address=email
-    f.deps.google=async()=>({email:address,subject:'third-party',hosted_domain:null,email_authoritative:false})
+    f.deps.google=async()=>({email:address,subject:'third-party',hosted_domain:null,allow_nonce_less_native:true,email_authoritative:false})
     try {
       for (const target of ['unclaimed@outlook.com',email]) {
         address=target
@@ -221,21 +223,62 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.deepEqual(await auth('password/login',401,{email,password:'Changed123'}),unknown)
     await auth('password/login',200,{email,password:'ResetPass123'})
   })
-  await t.test('imported WP credentials migrate once through real WP verification and Medusa scrypt',async()=>{
+  await t.test('WP-only customer signs in by OTP and sets a first native password',async()=>{
     const wp='wp@account.test', password='Legacy 12345'
     await f.wordpress(wp,password)
-    assert.deepEqual(await auth('password/login',401,{email:wp,password:'wrong'}),{code:'INVALID_CREDENTIALS'})
-    const oldId=f.providers.find(p=>p.provider==='wordpress' && p.entity_id===wp)!.auth_identity_id
-    const migrated=await auth('password/login',200,{email:wp,password})
-    const legacy=sign({actor_type:'customer',actor_id:migrated.customer.id,auth_identity_id:oldId,auth_provider:'wordpress'},secret)
+    const archived=structuredClone(f.providers.find(p=>p.provider==='wordpress' && p.entity_id===wp)!)
+    const denied={code:'INVALID_CREDENTIALS',message:'Invalid email or password.'}
+    for (const value of ['wrong',password]) assert.deepEqual(await auth('password/login',401,{email:wp,password:value}),denied)
+    assert.deepEqual(await request('/auth/customer/wordpress',401,{email:wp,password}),denied)
+    assert.deepEqual(await request('/auth/customer/wordpress?email=WP%40ACCOUNT.TEST',401),denied)
+    await auth('otp/request',200,{email:wp})
+    const owner=await auth('otp/verify',200,{email:wp,code:f.messages.at(-1)!.code})
+    const legacy=sign({actor_type:'customer',actor_id:owner.customer.id,auth_identity_id:archived.auth_identity_id,auth_provider:'wordpress'},secret)
     assert.deepEqual(await request('/auth/token/refresh',401,{},legacy),{code:'SESSION_REVOKED'})
-    assert.equal(migrated.migrated_legacy_password,true)
-    assert.deepEqual(await request('/auth/customer/wordpress',401,{email:wp,password}),{code:'INVALID_CREDENTIALS'})
-    assert.deepEqual(await request('/auth/customer/wordpress?email=WP%40ACCOUNT.TEST',401),{code:'INVALID_CREDENTIALS'})
-    assert.equal(f.providers.some(p=>p.provider==='wordpress' && p.entity_id===wp),false)
+    assert.equal(owner.customer.has_password,false)
+    assert.equal((await api('/profile',200,undefined,owner.access_token)).has_password,false)
+    await api('/password/otp',200,{},owner.access_token)
+    assert.equal(f.messages.at(-1)!.purpose,'set_password')
+    await api('/password',200,{code:f.messages.at(-1)!.code,new_password:'NewNative123'},owner.access_token)
+    assert.deepEqual(f.providers.find(p=>p.id===archived.id),archived)
     const native=f.providers.find(p=>p.provider==='customer-emailpass' && p.entity_id===wp)!
     assert.equal(Buffer.from(native.provider_metadata.password,'base64').subarray(0,6).toString(),'scrypt')
-    assert.equal((await auth('password/login',200,{email:wp,password})).migrated_legacy_password,undefined)
+    assert.equal((await auth('password/login',200,{email:wp,password:'NewNative123'})).customer.has_password,true)
+    assert.deepEqual(await auth('password/login',401,{email:wp,password}),denied)
+  })
+  await t.test('Web GIS requires a signed nonce, binds the 409 continuation and refuses reuse',async()=>{
+    const original=f.deps.google
+    const address='thirdparty@outside.test'
+    const challenge=await auth('google/challenge',200,{})
+    assert.equal(challenge.expires_in_seconds,300)
+    const body={id_token:'same',challenge_token:challenge.challenge_token}
+    f.deps.google=async()=>({email:address,subject:'web-sub',nonce:challenge.nonce,hosted_domain:null,email_authoritative:false})
+    try {
+      const invalid={code:'INVALID_GOOGLE_CHALLENGE'}
+      assert.deepEqual(await auth('google',401,{id_token:'same'}),invalid)
+      assert.deepEqual(await auth('google',409,body),{code:'GOOGLE_EMAIL_VERIFICATION_REQUIRED'})
+      assert.deepEqual(await auth('google',401,body),invalid)
+      await auth('otp/request',200,{email:address})
+      const code=f.messages.at(-1)!.code
+      assert.deepEqual(await auth('google',401,{...body,id_token:'different',code}),invalid)
+      assert.deepEqual(await auth('google',401,{...body,code:code==='000000'?'111111':'000000'}),{code:'INVALID_OR_EXPIRED_CODE'})
+      assert.equal((await auth('google',200,{...body,code})).customer.email,address)
+      assert.deepEqual(await auth('google',401,{...body,code}),invalid)
+      await auth('otp/verify',401,{email:address,code})
+    } finally { f.deps.google=original }
+  })
+  await t.test('ambiguous mailboxes have the same anonymous password and reset responses as missing mailboxes',async()=>{
+    const duplicate='duplicate@account.test', unknown='not-present@account.test'
+    f.users.push(...['one','two'].map(id=>({id,email:duplicate,has_account:true})))
+    const receipts: Row[]=[]
+    for (const email of [duplicate,unknown]) {
+      assert.deepEqual(await auth('password/login',401,{email,password:'anything'}),{code:'INVALID_CREDENTIALS',message:'Invalid email or password.'})
+      receipts.push(await auth('otp/request',200,{email,purpose:'password_reset'}))
+      await accountService(f.deps).drainAuthMailOutbox()
+      const code=f.messages.find(m=>m.email===email)?.code==='000000'?'111111':'000000'
+      assert.deepEqual(await auth('password/reset',401,{email,code,new_password:'Password123'}),{code:'INVALID_OR_EXPIRED_CODE'})
+    }
+    assert.deepEqual(receipts[0],receipts[1])
   })
   await t.test('mailbox takeover immediately rejects late native tokens even after the new password is installed',async t=>{
     const user=await f.deps.native.ensure('takeover@account.test')
@@ -357,16 +400,17 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     }
   })
   await t.test('native GET and POST, account login and password change share eight attempts per canonical email',async()=>{
-    await f.wordpress('limit@account.test','Known pass123')
+    const member=await f.deps.native.ensure('limit@account.test')
+    await f.deps.native.writePassword(member.id,member.email,'Known pass123')
     const limited=await auth('password/login',200,{email:'limit@account.test',password:'Known pass123'})
     for(let i=0;i<3;i++) await request('/auth/customer/customer-emailpass',401,{email:' LIMIT@Account.Test ',password:'wrong'})
     for(let i=0;i<3;i++) await auth('password/login',401,{email:'limit@account.test',password:'wrong'})
     await api('/password',401,{current_password:'wrong',new_password:'New-pass123'},limited.access_token)
-    assert.deepEqual(await api('/password',429,{current_password:'wrong',new_password:'New-pass123'},limited.access_token),{code:'RATE_LIMITED'})
-    assert.deepEqual(await auth('password/login',429,{email:'limit@account.test',password:'wrong'}),{code:'RATE_LIMITED'})
+    await api('/password',429,{current_password:'wrong',new_password:'New-pass123'},limited.access_token)
+    await auth('password/login',429,{email:'limit@account.test',password:'wrong'})
     for (const provider of ['wordpress','customer-emailpass']) {
-      assert.deepEqual(await request('/auth/customer/'+provider+'?email=%20LIMIT%40ACCOUNT.TEST%20',429),{code:'RATE_LIMITED'})
-      assert.deepEqual(await request('/auth/customer/'+provider,429,{email:'LIMIT@ACCOUNT.TEST',password:'wrong'}),{code:'RATE_LIMITED'})
+      await request('/auth/customer/'+provider+'?email=%20LIMIT%40ACCOUNT.TEST%20',429)
+      await request('/auth/customer/'+provider,429,{email:'LIMIT@ACCOUNT.TEST',password:'wrong'})
     }
   })
   await t.test('direct account login and password change retain the shared IP limit across different emails',async()=>{
@@ -381,7 +425,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
       if(res.status===429) break
       assert.equal(res.status,401)
     }
-    assert.deepEqual(await auth('password/login',429,{email:user.email,password:'KnownPass123'}),{code:'RATE_LIMITED'})
-    assert.deepEqual(await api('/password',429,{current_password:'wrong',new_password:'NewPass123'},signedIn.access_token),{code:'RATE_LIMITED'})
+    await auth('password/login',429,{email:user.email,password:'KnownPass123'})
+    await api('/password',429,{current_password:'wrong',new_password:'NewPass123'},signedIn.access_token)
   })
 }

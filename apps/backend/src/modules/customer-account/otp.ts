@@ -37,19 +37,20 @@ export async function issueOtp(db: Connection, secret: string, email: string, pu
 }
 
 // Return a verdict so an invalid attempt is committed before HTTP returns 401.
-export async function consumeOtp(db: Connection, secret: string, email: string, purpose: AccountOtpPurpose, code: string, beforeConsume?: () => Promise<void>) {
+export async function consumeOtp<T>(db: Connection, secret: string, email: string, purpose: AccountOtpPurpose, code: string, beforeConsume: (tx: Connection) => Promise<T>) {
   const { rows: [row] } = await db.query(`SELECT id,code_hash FROM d4u_customer_auth_otp
     WHERE email_normalized=$1 AND purpose=$2 AND consumed_at IS NULL AND expires_at>clock_timestamp()
     AND attempt_count<max_attempts AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [email,purpose])
   const actual = mac(secret,(row?.id ?? '') + ':' + code)
   const expected = row ? Buffer.from(row.code_hash, 'hex') : Buffer.alloc(32)
   const matches = expected.length === actual.length && timingSafeEqual(expected,actual)
-  if (!row) return false
+  if (!row) return false as const
   if (matches) {
-    await beforeConsume?.()
+    const value = await beforeConsume(db)
     await db.query('UPDATE d4u_customer_auth_otp SET consumed_at=now() WHERE id=$1', [row.id])
+    return { value }
   }
-  else await db.query(`UPDATE d4u_customer_auth_otp SET attempt_count=attempt_count+1,
+  await db.query(`UPDATE d4u_customer_auth_otp SET attempt_count=attempt_count+1,
     consumed_at=CASE WHEN attempt_count+1>=max_attempts THEN now() END WHERE id=$1`, [row.id])
-  return matches
+  return false as const
 }

@@ -8,11 +8,16 @@ import { medusaAccount } from '../src/adapters/medusa-account'
 import type { Row } from '../src/modules/customization/store'
 import type { PGlite } from '@electric-sql/pglite'
 import type { AccountDependencies } from '../src/modules/customer-account/account'
+import { Migration20261212200000 as V10 } from '../src/modules/customer-account/migrations/Migration20261212200000'
 import { accountSchemaV8 } from '../src/modules/customer-account/schema-v8'
 import { accountSchemaV7 } from '../src/modules/customer-account/schema-v7'
 
 export async function accountFixture(pg: PGlite, secret: string, initialize = true) {
-  if (initialize) for (const sql of [...accountSchemaV7,...accountSchemaV8]) await pg.query(sql)
+  if (initialize) {
+    const migration = new V10(null!,null!)
+    await migration.up()
+    for (const sql of [...accountSchemaV7,...accountSchemaV8,...migration.getQueries()]) await pg.query(String(sql))
+  }
   const users: Row[] = [{id:'cus_account',email:'pre@account.test',metadata:{private:1},has_account:false}]
   const identities: Row[] = []
   const providers: Row[] = []
@@ -79,7 +84,7 @@ export async function accountFixture(pg: PGlite, secret: string, initialize = tr
     native,secret:'fixture-otp-only',
     db:{run:run=>run({query:pg.query.bind(pg),lock:async()=>{},transaction:fn=>pg.transaction(fn)})},
     mailer:()=>async (email,purpose,code)=>{messages.push({email,purpose,code})},
-    google:async token=>({hosted_domain:'account.test',email_authoritative:true,subject:'subject',email:token==='second'?'changed@account.test':'pre@account.test'}),
+    google:async token=>({hosted_domain:'account.test',allow_nonce_less_native:true,email_authoritative:true,subject:'subject',email:token==='second'?'changed@account.test':'pre@account.test'}),
   }
   async function wordpress(email: string,password: string) {
     const customer = await customers.createCustomers({email,has_account:true})
@@ -87,5 +92,5 @@ export async function accountFixture(pg: PGlite, secret: string, initialize = tr
     const password_hash = '$wp'+await hash(createHmac('sha384','wp-sha384').update(password).digest('base64'),4)
     await auth.createProviderIdentities({provider:'wordpress',entity_id:email,auth_identity_id:identity.id,provider_metadata:{password_hash}})
   }
-  return {deps,users,providers,messages,wordpress,addresses,auth}
+  return {deps,users,providers,messages,wordpress,addresses,auth,emailpass}
 }
