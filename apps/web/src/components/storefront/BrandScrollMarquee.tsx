@@ -21,14 +21,14 @@ export function BrandScrollMarquee() {
       aria-label="Setting Craftsmanship Styles"
       className="w-full max-w-[2800px] mx-auto my-[18px] md:my-[24px] overflow-hidden bg-[#f8f9fa] py-[18px] md:py-[24px]"
     >
-      <div className="w-full overflow-hidden">
+      <div className="w-full">
         <div className="d4u-brand-marquee flex items-center gap-[40px] md:gap-[60px]">
           {REPEATED_SETS.map((setIdx) =>
             SETTING_BRAND_ICONS.map((icon, iconIdx) => (
               <div
                 key={`${setIdx}-${iconIdx}`}
                 aria-hidden={setIdx > 0}
-                className="shrink-0 flex items-center justify-center"
+                className="shrink-0 flex items-center justify-center px-[4px] py-[4px]"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -36,7 +36,7 @@ export function BrandScrollMarquee() {
                   alt={setIdx === 0 ? icon.alt : ''}
                   loading="eager"
                   decoding="async"
-                  className="h-[60px] md:h-[80px] w-auto object-contain transition-transform duration-300 hover:scale-105 block"
+                  className="h-[60px] md:h-[80px] w-auto object-contain block transform-gpu backface-hidden transition-transform duration-300 ease-out hover:scale-[1.03]"
                 />
               </div>
             ))

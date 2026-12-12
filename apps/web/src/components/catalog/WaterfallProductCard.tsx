@@ -106,9 +106,29 @@ export function WaterfallProductCard({
 
   // Hover image state keyed by URL + hover state keyed by product ID
   const [failedHoverSrc, setFailedHoverSrc] = useState<string | null>(null)
+  const [warmedHoverSrc, setWarmedHoverSrc] = useState<string | null>(null)
   const [loadedHoverSrc, setLoadedHoverSrc] = useState<string | null>(null)
   const [hoveredProductId, setHoveredProductId] = useState<string | null>(null)
   const isCardHovered = hoveredProductId === product.id
+
+  const markHoverReady = useCallback(
+    (url: string, img: HTMLImageElement | null) => {
+      if (!img || img.getAttribute('src') !== url || img.naturalWidth <= 0) {
+        return
+      }
+      const commitReady = () => {
+        if (hoverImgRef.current?.getAttribute('src') === url) {
+          setLoadedHoverSrc((prev) => (prev === url ? prev : url))
+        }
+      }
+      if (typeof img.decode === 'function') {
+        img.decode().then(commitReady, commitReady)
+      } else {
+        commitReady()
+      }
+    },
+    []
+  )
 
   // Video state tagged with product.id so switching a recycled slot to a new product
   // immediately unmounts the previous <video> and drops isFrameReady to false on frame 0.
@@ -166,7 +186,12 @@ export function WaterfallProductCard({
       failedHoverSrc !== product.hoverImage
         ? product.hoverImage
         : null
-    if (!hoverUrl) return
+    if (
+      !hoverUrl ||
+      (warmedHoverSrc !== hoverUrl && loadedHoverSrc !== hoverUrl)
+    ) {
+      return
+    }
     const img = hoverImgRef.current
     if (
       img &&
@@ -174,9 +199,17 @@ export function WaterfallProductCard({
       img.naturalWidth > 0 &&
       img.getAttribute('src') === hoverUrl
     ) {
-      setLoadedHoverSrc(hoverUrl)
+      markHoverReady(hoverUrl, img)
     }
-  }, [hasVideo, product.image, product.hoverImage, failedHoverSrc])
+  }, [
+    hasVideo,
+    product.image,
+    product.hoverImage,
+    failedHoverSrc,
+    warmedHoverSrc,
+    loadedHoverSrc,
+    markHoverReady,
+  ])
 
   // Register video cards with the shared dual-zone IntersectionObserver coordinator.
   // Cleanup runs immediately whenever product.id changes on a recycled slot.
@@ -282,9 +315,22 @@ export function WaterfallProductCard({
     failedHoverSrc !== product.hoverImage
       ? product.hoverImage
       : null
-  const hasHoverSwap = Boolean(hoverImageUrl)
+  const shouldMountHover = Boolean(
+    hoverImageUrl &&
+      (warmedHoverSrc === hoverImageUrl || loadedHoverSrc === hoverImageUrl)
+  )
   const isHoverImageReady =
     hoverImageUrl !== null && loadedHoverSrc === hoverImageUrl
+
+  const activateHover = useCallback(() => {
+    setHoveredProductId(product.id)
+    if (hoverImageUrl) {
+      setWarmedHoverSrc(hoverImageUrl)
+    }
+    if (hasVideo && coordinator) {
+      coordinator.setCardHovered(product.id, true)
+    }
+  }, [product.id, hoverImageUrl, hasVideo, coordinator])
 
   const isQuoteOnly = product.requiresQuote
   const formattedPrice =
@@ -308,13 +354,11 @@ export function WaterfallProductCard({
           contain: 'layout style paint' as const,
         }
 
+  // Poster stays permanently opacity-100 once ready (NEVER fades out on hover,
+  // eliminating any light `#f4f2ee` background flash during crossfade or network load)
   const posterClassName = !isPosterReady
-    ? 'w-full h-full object-cover block opacity-0 transition-none'
-    : hasHoverSwap
-      ? `w-full h-full object-cover block transition-opacity duration-200 ease-out ${
-          isCardHovered && isHoverImageReady ? 'md:opacity-0' : 'opacity-100'
-        }`
-      : 'w-full h-full object-cover block opacity-100 transition-[opacity,transform] duration-200 ease-out md:group-hover:scale-[1.02]'
+    ? 'w-full h-full object-cover block opacity-0 transition-none backface-hidden'
+    : 'w-full h-full object-cover block opacity-100 transition-opacity duration-200 ease-out backface-hidden'
 
   return (
     <Link
@@ -323,11 +367,10 @@ export function WaterfallProductCard({
       prefetch={false}
       data-waterfall-card={product.id}
       data-has-video={hasVideo ? 'true' : 'false'}
-      onMouseEnter={() => {
-        setHoveredProductId(product.id)
-        if (hasVideo && coordinator) {
-          coordinator.setCardHovered(product.id, true)
-        }
+      data-has-hover-image={hoverImageUrl ? 'true' : undefined}
+      onMouseEnter={activateHover}
+      onMouseMove={() => {
+        if (!isCardHovered) activateHover()
       }}
       onMouseLeave={() => {
         setHoveredProductId((prev) => (prev === product.id ? null : prev))
@@ -335,11 +378,16 @@ export function WaterfallProductCard({
           coordinator.setCardHovered(product.id, false)
         }
       }}
+      onFocus={() => {
+        if (hoverImageUrl) {
+          setWarmedHoverSrc(hoverImageUrl)
+        }
+      }}
       className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
     >
       <div
         style={mediaFrameStyle}
-        className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px]"
+        className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
       >
         {pillLabel ? (
           <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/88 text-white backdrop-blur-[3px] px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
@@ -378,81 +426,79 @@ export function WaterfallProductCard({
           </span>
         ) : null}
 
-        {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          ref={posterImgRef}
-          src={resolvedPosterSrc}
-          alt={product.title}
-          loading={priority ? 'eager' : 'lazy'}
-          fetchPriority={priority ? 'high' : 'auto'}
-          decoding="async"
-          onLoad={handlePosterLoad}
-          onError={handlePosterError}
-          className={posterClassName}
-        />
-
-        {/* Smooth hover image swap for photo-only cards */}
-        {hoverImageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
+        <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
+          {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            ref={hoverImgRef}
-            src={hoverImageUrl}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
+            ref={posterImgRef}
+            src={resolvedPosterSrc}
+            alt={product.title}
+            loading={priority ? 'eager' : 'lazy'}
+            fetchPriority={priority ? 'high' : 'auto'}
             decoding="async"
-            data-hover-image="true"
-            onLoad={(event) => {
-              if (event.currentTarget.getAttribute('src') === hoverImageUrl) {
-                setLoadedHoverSrc(hoverImageUrl)
-              }
-            }}
-            onError={() => {
-              setFailedHoverSrc(hoverImageUrl)
-            }}
-            className={`pointer-events-none absolute inset-0 w-full h-full object-cover block transition-all duration-300 ease-out ${
-              isCardHovered && isHoverImageReady
-                ? 'md:opacity-100 md:scale-[1.02] opacity-0'
-                : 'opacity-0'
-            }`}
+            onLoad={handlePosterLoad}
+            onError={handlePosterError}
+            className={posterClassName}
           />
-        ) : null}
 
-        {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
-        {shouldMountVideo && videoUrl && activeVideoKey ? (
-          <video
-            ref={bindVideoRef}
-            muted
-            playsInline
-            loop
-            preload="none"
-            disablePictureInPicture
-            disableRemotePlayback
-            aria-hidden="true"
-            tabIndex={-1}
-            onPlaying={() => {
-              setReadyVideoKey(activeVideoKey)
-              setPlayingVideoKey(activeVideoKey)
-            }}
-            onPause={() => {
-              setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-            }}
-            onEmptied={() => {
-              setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-              setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-            }}
-            onError={() => {
-              setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-              setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-              setFailedVideoKey(activeVideoKey)
-              releaseVideoElement(videoElRef.current)
-            }}
-            className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ease-out ${
-              isFrameReady ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
-        ) : null}
+          {/* Smooth ready-gated hover image overlay for photo-only cards */}
+          {shouldMountHover && hoverImageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              ref={hoverImgRef}
+              src={hoverImageUrl}
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              decoding="async"
+              data-hover-image="true"
+              onLoad={(event) => {
+                markHoverReady(hoverImageUrl, event.currentTarget)
+              }}
+              onError={() => {
+                setFailedHoverSrc(hoverImageUrl)
+              }}
+              className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : null}
+
+          {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
+          {shouldMountVideo && videoUrl && activeVideoKey ? (
+            <video
+              ref={bindVideoRef}
+              muted
+              playsInline
+              loop
+              preload="none"
+              disablePictureInPicture
+              disableRemotePlayback
+              aria-hidden="true"
+              tabIndex={-1}
+              onPlaying={() => {
+                setReadyVideoKey(activeVideoKey)
+                setPlayingVideoKey(activeVideoKey)
+              }}
+              onPause={() => {
+                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              }}
+              onEmptied={() => {
+                setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              }}
+              onError={() => {
+                setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                setFailedVideoKey(activeVideoKey)
+                releaseVideoElement(videoElRef.current)
+              }}
+              className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
+                isFrameReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : null}
+        </div>
       </div>
 
       {/* Deterministic fixed-height editorial footer (zero post-mount height mutation) */}

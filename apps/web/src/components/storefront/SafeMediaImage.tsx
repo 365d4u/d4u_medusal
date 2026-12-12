@@ -28,7 +28,8 @@ export function SafeMediaImage({
   'aria-hidden': ariaHidden,
   'data-hover-image': dataHoverImage,
 }: SafeMediaImageProps) {
-  const [failed, setFailed] = useState(false)
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const failed = Boolean(src && failedSrc === src)
   if (failed && hideOnError) return null
   const resolvedSrc = !failed && src ? src : PLACEHOLDER_JEWELRY_IMAGE
 
@@ -43,7 +44,7 @@ export function SafeMediaImage({
       aria-hidden={ariaHidden}
       data-hover-image={dataHoverImage}
       onError={() => {
-        if (!failed) setFailed(true)
+        if (src && failedSrc !== src) setFailedSrc(src)
       }}
       className={className}
     />

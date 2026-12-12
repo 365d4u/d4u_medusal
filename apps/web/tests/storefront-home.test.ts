@@ -891,3 +891,94 @@ describe('Step 2B-1 v2.1 de-WP-ification: Step 2A catalog projection, Custom Quo
     assert.ok(serviceSrc.includes('Concierge Service &amp; Guaranteed Care'))
   })
 })
+
+describe('Item 156: Zero hover white-flash on product cards & zero hover clipping on BrandScrollMarquee', () => {
+  it('never fades out the base image on hover and gates hover_image reveal on load readiness in ProductCard and WaterfallProductCard', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const [productCardSrc, waterfallCardSrc] = await Promise.all([
+      readFile(
+        new URL('../src/components/storefront/ProductCard.tsx', import.meta.url),
+        'utf8'
+      ),
+      readFile(
+        new URL('../src/components/catalog/WaterfallProductCard.tsx', import.meta.url),
+        'utf8'
+      ),
+    ])
+
+    // Strip comments so assertions verify executable JSX/className code
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
+    const cleanProductCard = stripComments(productCardSrc)
+    const cleanWaterfallCard = stripComments(waterfallCardSrc)
+
+    for (const [label, src] of [
+      ['ProductCard.tsx', cleanProductCard],
+      ['WaterfallProductCard.tsx', cleanWaterfallCard],
+    ] as const) {
+      // Rule A: NEVER fade out the base image on hover (root cause of light background bleed-through flash)
+      assert.doesNotMatch(
+        src,
+        /group-hover:opacity-0/,
+        `${label} must never apply group-hover:opacity-0 to base images`
+      )
+      assert.doesNotMatch(
+        src,
+        /md:opacity-0/,
+        `${label} must never fade out the base image with md:opacity-0 on hover`
+      )
+
+      // Rule B: Gate hover_image reveal on real image readiness (complete + naturalWidth + onLoad)
+      assert.ok(
+        src.includes('img.complete') && src.includes('img.naturalWidth > 0'),
+        `${label} must verify img.complete && img.naturalWidth > 0 before revealing hover image`
+      )
+      assert.ok(
+        src.includes('onLoad='),
+        `${label} must wire onLoad readiness handler for hover image`
+      )
+      assert.ok(
+        src.includes('onError='),
+        `${label} must wire onError guard so broken hover images never reveal`
+      )
+      assert.ok(
+        src.includes('data-hover-image="true"'),
+        `${label} must retain data-hover-image="true" on the secondary hover image`
+      )
+
+      // Rule C: GPU-composited matching hover zoom with backface-hidden & isolate
+      assert.ok(
+        src.includes('transform-gpu') &&
+          src.includes('backface-hidden') &&
+          src.includes('md:group-hover:scale-[1.04]'),
+        `${label} must apply GPU-composited backface-hidden matching hover scale`
+      )
+      assert.ok(
+        src.includes('isolate'),
+        `${label} media container must isolate compositing to prevent Safari rounded-corner flicker`
+      )
+    }
+
+    // Preserve WaterfallProductCard slot-recycling ghost-flash guard & video decoder release
+    assert.ok(cleanWaterfallCard.includes('!isPosterReady'))
+    assert.ok(cleanWaterfallCard.includes('releaseVideoElement'))
+  })
+
+  it('keeps BrandScrollMarquee hover scale inside padded clipping section so CHANDELIER labels never clip', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const marqueeSrc = await readFile(
+      new URL('../src/components/storefront/BrandScrollMarquee.tsx', import.meta.url),
+      'utf8'
+    )
+
+    // Outer <section> owns both overflow-hidden AND generous vertical padding
+    assert.match(marqueeSrc, /<section[\s\S]*?overflow-hidden[\s\S]*?py-\[18px\]\s+md:py-\[24px\]/)
+    // Inner track wrapper must NOT have a zero-padding overflow-hidden box that slices scaled icon labels
+    assert.doesNotMatch(marqueeSrc, /<div\s+className="w-full overflow-hidden">/)
+    // Icons use object-contain + GPU-composited subtle hover scale
+    assert.ok(marqueeSrc.includes('Chandelier Setting'))
+    assert.ok(marqueeSrc.includes('object-contain'))
+    assert.ok(marqueeSrc.includes('transform-gpu'))
+    assert.ok(marqueeSrc.includes('backface-hidden'))
+  })
+})

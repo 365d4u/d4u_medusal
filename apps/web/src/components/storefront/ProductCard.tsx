@@ -1,6 +1,18 @@
+'use client'
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import Link from 'next/link'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { SafeMediaImage } from './SafeMediaImage'
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface ProductCardProps {
   product: CatalogProductCard
@@ -27,7 +39,8 @@ function formatCatalogMoney(amount: string, currencyCode: string): string {
 /**
  * Refined 1:1 homepage product card powered by Step 2A `/store/catalog/products`:
  * - Rounded 12px card with square studio photo (`70vw` max 300px mobile, 250px desktop)
- * - Smooth desktop hover crossfade to `hoverImage` (or subtle scale when single image)
+ * - Zero-flash desktop hover zoom + ready-gated `hoverImage` overlay (base photo stays
+ *   strictly `opacity-100` underneath so light `#f5f5f5` background never bleeds through)
  * - Restrained luxury top-left micro-badge (no legacy WP orange text or notched ribbon)
  * - Honest `tabular-nums` major-unit pricing or quiet `Custom Quote` (zero Deposit strings)
  */
@@ -36,6 +49,12 @@ export function ProductCard({
   priority = false,
   layout = 'carousel',
 }: ProductCardProps) {
+  const hoverImgRef = useRef<HTMLImageElement | null>(null)
+  const [hoveredProductId, setHoveredProductId] = useState<string | null>(null)
+  const [warmedHoverSrc, setWarmedHoverSrc] = useState<string | null>(null)
+  const [loadedHoverSrc, setLoadedHoverSrc] = useState<string | null>(null)
+  const [failedHoverSrc, setFailedHoverSrc] = useState<string | null>(null)
+
   const pillLabel =
     product.sale?.label ||
     product.badge ||
@@ -43,9 +62,61 @@ export function ProductCard({
     product.primaryTag?.name ||
     null
 
-  const hasHoverSwap = Boolean(
-    product.image && product.hoverImage && product.hoverImage !== product.image
+  const hoverImageUrl =
+    product.image &&
+    product.hoverImage &&
+    product.hoverImage !== product.image &&
+    failedHoverSrc !== product.hoverImage
+      ? product.hoverImage
+      : null
+  const isCardHovered = hoveredProductId === product.id
+  const shouldMountHover = Boolean(
+    hoverImageUrl &&
+      (warmedHoverSrc === hoverImageUrl || loadedHoverSrc === hoverImageUrl)
   )
+  const isHoverImgLoaded = Boolean(
+    hoverImageUrl && loadedHoverSrc === hoverImageUrl
+  )
+
+  const markHoverReady = useCallback(
+    (url: string, img: HTMLImageElement | null) => {
+      if (!img || img.getAttribute('src') !== url || img.naturalWidth <= 0) {
+        return
+      }
+      const commitReady = () => {
+        if (hoverImgRef.current?.getAttribute('src') === url) {
+          setLoadedHoverSrc((prev) => (prev === url ? prev : url))
+        }
+      }
+      if (typeof img.decode === 'function') {
+        img.decode().then(commitReady, commitReady)
+      } else {
+        commitReady()
+      }
+    },
+    []
+  )
+
+  useIsomorphicLayoutEffect(() => {
+    if (!shouldMountHover || !hoverImageUrl) return
+    const img = hoverImgRef.current
+    if (
+      img &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      img.getAttribute('src') === hoverImageUrl
+    ) {
+      markHoverReady(hoverImageUrl, img)
+    }
+  }, [shouldMountHover, hoverImageUrl, markHoverReady])
+
+  const activateHover = useCallback(() => {
+    setHoveredProductId(product.id)
+    if (hoverImageUrl) {
+      setWarmedHoverSrc(hoverImageUrl)
+    }
+  }, [product.id, hoverImageUrl])
+
   const isQuoteOnly = product.requiresQuote
   const formattedPrice =
     !isQuoteOnly && product.price
@@ -71,37 +142,61 @@ export function ProductCard({
     <Link
       href={product.href}
       prefetch={false}
+      data-has-hover-image={hoverImageUrl ? 'true' : undefined}
+      onMouseEnter={activateHover}
+      onMouseMove={() => {
+        if (!isCardHovered) activateHover()
+      }}
+      onMouseLeave={() => {
+        setHoveredProductId((prev) => (prev === product.id ? null : prev))
+      }}
+      onFocus={() => {
+        if (hoverImageUrl) {
+          setWarmedHoverSrc(hoverImageUrl)
+        }
+      }}
       className={`group relative block bg-white rounded-[12px] overflow-hidden text-inherit no-underline ${linkLayoutClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2`}
     >
-      <div className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px]`}>
+      <div
+        className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px] isolate`}
+      >
         {pillLabel ? (
           <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/90 text-white backdrop-blur-[2px] px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
             {pillLabel}
           </span>
         ) : null}
 
-        <SafeMediaImage
-          src={product.image}
-          alt={product.title}
-          loading={priority ? 'eager' : 'lazy'}
-          className={
-            hasHoverSwap
-              ? 'w-full h-full object-cover block transition-opacity duration-300 ease-out md:group-hover:opacity-0'
-              : 'w-full h-full object-cover block transition-transform duration-300 ease-out md:group-hover:scale-[1.02]'
-          }
-        />
-
-        {hasHoverSwap && product.hoverImage ? (
+        <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
           <SafeMediaImage
-            src={product.hoverImage}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
-            hideOnError
-            data-hover-image="true"
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover block opacity-0 transition-all duration-300 ease-out md:group-hover:opacity-100 md:group-hover:scale-[1.02]"
+            src={product.image}
+            alt={product.title}
+            loading={priority ? 'eager' : 'lazy'}
+            fetchPriority={priority ? 'high' : 'auto'}
+            className="w-full h-full object-cover block opacity-100 backface-hidden"
           />
-        ) : null}
+
+          {shouldMountHover && hoverImageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              ref={hoverImgRef}
+              src={hoverImageUrl}
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              decoding="async"
+              data-hover-image="true"
+              onLoad={(event) => {
+                markHoverReady(hoverImageUrl, event.currentTarget)
+              }}
+              onError={() => {
+                setFailedHoverSrc(hoverImageUrl)
+              }}
+              className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : null}
+        </div>
       </div>
 
       <div className="pt-[12px] pb-[15px] md:pb-[20px]">
