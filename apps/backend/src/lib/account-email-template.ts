@@ -1,6 +1,17 @@
 import type { AccountOtpPurpose } from '../shared/contracts'
 import { mailEscape as esc } from './mail-escape'
 
+const DEFAULT_EMAIL_BRAND_LOGO_LIGHT_URL = 'https://img.3654u.top/c365/brand/logo-365d4u-light.png'
+
+function emailBrandLogoLightUrl() {
+  const value = process.env.EMAIL_BRAND_LOGO_LIGHT_URL
+  // Require an explicit HTTPS authority without userinfo before URL parsing can normalize it.
+  if (!value || !/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value) || /[\s\x00-\x1f\x7f\\<>"']/.test(value)) {
+    return DEFAULT_EMAIL_BRAND_LOGO_LIGHT_URL
+  }
+  return URL.parse(value)?.href ?? DEFAULT_EMAIL_BRAND_LOGO_LIGHT_URL
+}
+
 const copy: Record<AccountOtpPurpose, {
   codeName: string
   action: string
@@ -93,21 +104,18 @@ export function renderAccountEmail(purpose: AccountOtpPurpose, code: string) {
       <!--[if mso]><table role="presentation" width="520" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="otp-card" bgcolor="#FFFFFF" style="max-width:520px;margin:0 auto;background-color:#FFFFFF;border:1px solid #ECE9E2;border-radius:14px;border-collapse:separate;">
         <tr><td class="otp-header" bgcolor="#0B0B0D" style="background-color:#0B0B0D;border-radius:13px 13px 0 0;padding:20px 22px;">
-          <div class="gmail-screen"><div class="gmail-difference">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-              <tr>
-                <td align="left" valign="middle">
-                  <table role="presentation" cellpadding="0" cellspacing="0" border="0" aria-label="365D4U">
-                    <tr><td align="center" class="otp-white" style="font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:18px;mso-line-height-rule:exactly;font-weight:900;letter-spacing:-1.4px;padding-right:1px;color:#FFFFFF;">365</td></tr>
-                    <tr><td align="center" class="otp-white" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:12px;mso-line-height-rule:exactly;font-weight:500;letter-spacing:2.8px;padding-left:2px;color:#FFFFFF;">D4U</td></tr>
-                  </table>
-                </td>
-                <td align="right" valign="middle">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            <tr>
+              <td align="left" valign="middle">
+                <img src="${esc(emailBrandLogoLightUrl())}" alt="365D4U" width="36" height="33" style="display:block;border:0;outline:none;text-decoration:none;width:36px;height:33px;color:#ffffff;font-size:16px;font-weight:700;letter-spacing:0.06em;line-height:33px;">
+              </td>
+              <td align="right" valign="middle">
+                <div class="gmail-screen"><div class="gmail-difference">
                   <span style="display:inline-block;border:1px solid #27272A;border-radius:999px;padding:4px 9px;font-family:Arial,Helvetica,sans-serif;font-size:9.5px;line-height:13px;font-weight:700;letter-spacing:0.16em;color:#A1A1AA;">PRIVATE CLIENT</span>
-                </td>
-              </tr>
-            </table>
-          </div></div>
+                </div></div>
+              </td>
+            </tr>
+          </table>
         </td></tr>
         <tr><td align="left" style="padding:22px 22px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;">
           <h1 class="otp-white" style="margin:0 0 8px;font-size:22px;line-height:28px;letter-spacing:-0.02em;font-weight:700;color:#111111;text-wrap:balance;">${esc(heading)}</h1>

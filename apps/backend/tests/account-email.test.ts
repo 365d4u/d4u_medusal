@@ -36,9 +36,18 @@ const scenarios = [
 const brand = '365D4U | Custom365D · Masterpiece Innovation Design Co., Limited.'
 const help = '365d4u.com & custom365d.com are the same brand · Need help? support@custom365d.com'
 const expiry = 'Expires in 10 minutes · Single-use code'
+const defaultLogoUrl = 'https://img.3654u.top/c365/brand/logo-365d4u-light.png'
+
+function setEnv(t: TestContext, key: string, value?: string) {
+  const previous = process.env[key]
+  if (value === undefined) delete process.env[key]
+  else process.env[key] = value
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+}
 
 for (const scenario of scenarios) {
-  test(`${scenario.purpose} uses the same OTP, purpose and safety copy in both email parts`, () => {
+  test(`${scenario.purpose} uses the same OTP, purpose and safety copy in both email parts`, t => {
+    setEnv(t, 'EMAIL_BRAND_LOGO_LIGHT_URL')
     const { subject, text, html } = renderAccountEmail(scenario.purpose, '008705')
     assert.equal(subject, scenario.subject)
     assert.equal(text, [
@@ -47,6 +56,8 @@ for (const scenario of scenarios) {
     const preview = html.match(/<body[^>]*>\s*<div[^>]*display:none[^>]*>([^<]+)<\/div>/)?.[1]
     assert.equal(preview?.replace(/[\u200C\u00A0]+$/, ''), scenario.preview)
     assert.ok(preview?.includes('\u200C'))
+    assert.ok(html.includes(`<img src="${defaultLogoUrl}" alt="365D4U" width="36" height="33"`))
+    assert.doesNotMatch(html, />\s*(?:365|D4U)\s*<\/td>/i)
     assert.ok(html.includes(`>${scenario.heading}</h1>`))
     assert.ok(html.includes(scenario.intro))
     assert.ok(html.includes(scenario.note))
@@ -59,7 +70,7 @@ for (const scenario of scenarios) {
   })
 }
 
-test('obsidian email keeps a text-only logo and a single copyable code in light and dark layouts', () => {
+test('obsidian email aligns the white logo with the badge and keeps a single copyable code in light and dark layouts', () => {
   const { html } = renderAccountEmail('login', '385239')
   assert.match(html, /<meta name="color-scheme" content="light dark">/)
   assert.match(html, /<meta name="supported-color-schemes" content="light dark">/)
@@ -69,10 +80,33 @@ test('obsidian email keeps a text-only logo and a single copyable code in light 
     assert.ok(html.includes(color))
   }
   assert.match(html, /<table[^>]+max-width:520px/)
-  assert.match(html, /<td[^>]+bgcolor="#0B0B0D"[^>]*>[\s\S]*?>365<\/td>[\s\S]*?>D4U<\/td>/)
-  assert.ok(html.includes('PRIVATE CLIENT'))
+  assert.match(html, /<td[^>]+bgcolor="#0B0B0D"[^>]*>[\s\S]*?<td align="left" valign="middle">\s*<img\b[^>]*>\s*<\/td>\s*<td align="right" valign="middle">[\s\S]*?>PRIVATE CLIENT<\/span>/)
+  const logos = html.match(/<img\b[^>]*>/gi) ?? []
+  assert.equal(logos.length, 1)
+  assert.ok(logos[0].includes('style="display:block;border:0;outline:none;text-decoration:none;width:36px;height:33px;color:#ffffff;font-size:16px;font-weight:700;letter-spacing:0.06em;line-height:33px;"'))
   assert.match(html, /<div[^>]+font-size:34px[^>]+font-variant-numeric:tabular-nums[^>]+letter-spacing:0\.24em[^>]*>385239<\/div>/)
-  assert.doesNotMatch(html, /<(?:img|svg|script|link)\b|\bsrc=|cid:|url\(|https?:\/\//i)
+  assert.doesNotMatch(html.replace(logos[0], ''), /<(?:svg|script|link)\b|\bsrc=|cid:|url\(|https?:\/\//i)
+})
+
+test('logo override accepts credential-free HTTPS and escapes query parameters in the image source', t => {
+  setEnv(t, 'EMAIL_BRAND_LOGO_LIGHT_URL', 'https://cdn.example.test/logo.png?v=2&variant=light')
+  const { html } = renderAccountEmail('login', '385239')
+  assert.ok(html.includes('<img src="https://cdn.example.test/logo.png?v=2&amp;variant=light"'))
+})
+
+test('empty, malformed, credentialed or unsafe logo overrides fall back to the official image', t => {
+  setEnv(t, 'EMAIL_BRAND_LOGO_LIGHT_URL')
+  const expected = renderAccountEmail('login', '385239').html
+  for (const value of [
+    '', '   ', 'javascript:alert(1)', 'http://cdn.example.test/logo.png', 'https:cdn.example.test/logo.png',
+    'https:///cdn.example.test/logo.png', 'https://cdn.example.test:bad/logo.png',
+    'https://user@cdn.example.test/logo.png', 'https://user:pass@cdn.example.test/logo.png',
+    'https://cdn.example.test/logo.png"onerror="alert(1)', "https://cdn.example.test/logo'.png",
+    'https://cdn.example.test/\nlogo.png', 'https://cdn.example.test\\logo.png',
+  ]) {
+    process.env.EMAIL_BRAND_LOGO_LIGHT_URL = value
+    assert.equal(renderAccountEmail('login', '385239').html, expected, value)
+  }
 })
 
 test('mail HTML escapes special characters and rejects malformed codes and unknown purposes before interpolation', () => {
@@ -93,11 +127,7 @@ function configureSmtp(t: TestContext) {
   const env = {
     PAID_SMTP_HOST: 'smtp.invalid', PAID_SMTP_USER: 'test', PAID_SMTP_PASSWORD: 'test', PAID_SMTP_FROM: 'sender@example.test',
   }
-  for (const [key, value] of Object.entries(env)) {
-    const previous = process.env[key]
-    process.env[key] = value
-    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
-  }
+  for (const [key, value] of Object.entries(env)) setEnv(t, key, value)
 }
 
 test('accountMailer composes UTF-8 multipart/alternative without attachments for all purposes', async t => {
@@ -124,9 +154,11 @@ test('accountMailer composes UTF-8 multipart/alternative without attachments for
       from: { name: '365D4U', address: 'sender@example.test' }, to: { name: '', address: recipient },
     })
     const raw = (await stream.sendMail(message)).message.toString()
-    assert.match(raw, /^Content-Type: multipart\/alternative;/im)
+    assert.deepEqual(raw.match(/^Content-Type: [^;\r\n]+/gim), [
+      'Content-Type: multipart/alternative', 'Content-Type: text/plain', 'Content-Type: text/html',
+    ])
     assert.match(raw, /^Content-Type: text\/plain; charset=utf-8[\s\S]*^Content-Type: text\/html; charset=utf-8/im)
-    assert.doesNotMatch(raw, /^Content-(?:Disposition: attachment|Type: (?:image|multipart\/mixed))/im)
+    assert.doesNotMatch(raw, /^Content-(?:Disposition|ID):|cid:/im)
   }
   assert.equal(close.mock.callCount(), scenarios.length)
 })
