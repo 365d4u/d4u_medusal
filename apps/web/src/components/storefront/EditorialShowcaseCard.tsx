@@ -15,6 +15,8 @@ import {
   type WhatsHotTabItem,
 } from '@/lib/whats-hot'
 import { SafeMediaImage } from './SafeMediaImage'
+import { CardNavigationFeedback } from './CardNavigationFeedback'
+import { useIntentPrefetch } from './useIntentPrefetch'
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
@@ -103,12 +105,17 @@ export function EditorialShowcaseCard({
     }
   }, [shouldMountHover, hoverImageUrl, markHoverReady])
 
+  const { onHoverStart, onHoverEnd, onFocusPrefetch } = useIntentPrefetch(
+    product.href
+  )
+
   const activateHover = useCallback(() => {
     setHoveredProductId(product.id)
     if (hoverImageUrl) {
       setWarmedHoverSrc(hoverImageUrl)
     }
-  }, [product.id, hoverImageUrl])
+    onHoverStart()
+  }, [product.id, hoverImageUrl, onHoverStart])
 
   const microTag = deriveWhatsHotMicroTag(product, activeTab, fallbackMicroTag)
   const priceDisplay = resolveWhatsHotPriceDisplay(product)
@@ -126,14 +133,17 @@ export function EditorialShowcaseCard({
       }}
       onMouseLeave={() => {
         setHoveredProductId((prev) => (prev === product.id ? null : prev))
+        onHoverEnd()
       }}
       onFocus={() => {
         if (hoverImageUrl) {
           setWarmedHoverSrc(hoverImageUrl)
         }
+        onFocusPrefetch()
       }}
-      className={`group ${EDITORIAL_CARD_WIDTH_CLASSES} rounded-2xl bg-white border border-[#E5E2DC] overflow-hidden flex flex-col text-inherit no-underline transition-colors duration-200 hover:border-[#C9C4BA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white`}
+      className={`group relative ${EDITORIAL_CARD_WIDTH_CLASSES} rounded-2xl bg-white border border-[#E5E2DC] overflow-hidden flex flex-col text-inherit no-underline transition-[color,border-color,transform] duration-200 hover:border-[#C9C4BA] active:scale-[0.992] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white`}
     >
+      <CardNavigationFeedback />
       <div
         data-editorial-media={sectionKey}
         data-whats-hot-media={sectionKey === 'whats-hot' ? 'true' : undefined}

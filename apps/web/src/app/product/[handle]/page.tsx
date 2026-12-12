@@ -3,16 +3,22 @@ import type { Metadata } from 'next'
 import { headers } from 'next/headers'
 import Link from 'next/link'
 import { notFound, permanentRedirect } from 'next/navigation'
+import {
+  ProductDiscussionCountAnchor,
+  ProductDiscussionSection,
+  ProductDiscussionSkeleton,
+  ProductPoliciesSection,
+  ProductPoliciesSkeleton,
+} from '@/components/pdp/ProductDeferredSections'
 import { ProductDetailClient } from '@/components/pdp/ProductDetailClient'
-import { ProductDiscussionClient } from '@/components/pdp/ProductDiscussionClient'
-import { ProductPoliciesAccordion } from '@/components/pdp/ProductPoliciesAccordion'
 import { readCartSalesChannelFromCookieHeader } from '@/lib/cart-checkout-bff'
 import {
-  fetchGlobalPolicies,
-  fetchProductDetailByHandle,
-  fetchProductDiscussion,
+  createEmptyGlobalPolicies,
+  fetchGlobalPoliciesDetailed,
+  fetchProductDiscussionDetailed,
   serializeJsonLd,
 } from '@/lib/catalog-api'
+import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,7 +31,8 @@ export async function generateMetadata({
   params,
 }: ProductPageProps): Promise<Metadata> {
   const { handle } = await params
-  const resolution = await fetchProductDetailByHandle(handle)
+  // Anonymous canonical lookup shared via module-level React.cache() with Page
+  const resolution = await loadCachedProductDetail(handle, null)
   if (resolution.kind !== 'match') {
     return { title: 'Product | 365D4U' }
   }
@@ -56,6 +63,14 @@ export default async function ProductDetailPage({
   params,
   searchParams,
 }: ProductPageProps) {
+  // Start global policies fetch early (independent of product ID, cached 300s).
+  // Attach defensive `.catch` so 404/308/error short-circuits never leak unhandled rejections.
+  const policiesPromise = fetchGlobalPoliciesDetailed().catch(() => ({
+    ok: false as const,
+    policies: createEmptyGlobalPolicies(),
+    status: 503,
+  }))
+
   const [{ handle }, rawSearch, reqHeaders] = await Promise.all([
     params,
     searchParams,
@@ -65,9 +80,9 @@ export default async function ProductDetailPage({
     reqHeaders.get('cookie')
   )
 
-  const resolution = await fetchProductDetailByHandle(handle, {
-    cartSalesChannelId,
-  })
+  // Top-level await waits ONLY for channel-scoped product detail so 404 / 308 and
+  // above-the-fold hero + JSON-LD are never blocked by policies or `no-store` discussion.
+  const resolution = await loadCachedProductDetail(handle, cartSalesChannelId)
   if (resolution.kind === 'redirect') {
     permanentRedirect(resolution.destination)
   }
@@ -114,17 +129,32 @@ export default async function ProductDetailPage({
     rawDiscPage && /^\d+$/.test(rawDiscPage)
       ? Math.max(1, Number.parseInt(rawDiscPage, 10))
       : 1
+  const rawWishlist = Array.isArray(rawSearch.wishlist)
+    ? rawSearch.wishlist[0]
+    : rawSearch.wishlist
+  const wishlistPending = rawWishlist === 'pending'
 
-  const discussionIds = [product.id, ...(product.legacyId ? [product.legacyId] : [])]
+  const discussionIds = [
+    product.id,
+    ...(product.legacyId ? [product.legacyId] : []),
+  ]
 
-  const [policies, discussion] = await Promise.all([
-    fetchGlobalPolicies(),
-    fetchProductDiscussion({
-      productIds: discussionIds,
-      page: discussionPageNum,
-      perPage: 10,
-    }),
-  ])
+  // Kick off ONE shared `no-store` discussion promise consumed by both the zero-CLS
+  // top Q&A count slot and the deferred Discussion section below the fold.
+  const discussionPromise = fetchProductDiscussionDetailed({
+    productIds: discussionIds,
+    page: discussionPageNum,
+    perPage: 10,
+  }).catch(() => ({
+    ok: false as const,
+    page: {
+      threads: [],
+      total: 0,
+      currentPage: discussionPageNum,
+      maxPages: 0,
+    },
+    status: 503,
+  }))
 
   const primaryCategory = product.categories[0] ?? null
   const primaryImage = product.media.find((m) => m.type === 'image')?.url
@@ -213,27 +243,46 @@ export default async function ProductDetailPage({
       </div>
 
       <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-20 sm:pt-7">
-        {/* Main Gallery + Purchase / Custom Quote Panel */}
-        <Suspense
-          fallback={
-            <div className="min-h-[480px] rounded-[16px] bg-[#f7f6f3] animate-pulse" />
+        {/* Main Gallery + Purchase / Custom Quote Panel (Streams immediately without waiting on policies/discussion) */}
+        <ProductDetailClient
+          product={product}
+          wishlistPending={wishlistPending}
+          discussionAnchorSlot={
+            <Suspense
+              fallback={
+                <a
+                  href="#questions-discussion"
+                  data-pdp-qa-anchor="fallback"
+                  className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
+                >
+                  Ask Atelier
+                </a>
+              }
+            >
+              <ProductDiscussionCountAnchor
+                discussionPromise={discussionPromise}
+              />
+            </Suspense>
           }
-        >
-          <ProductDetailClient
+        />
+
+        {/* Deferred Specifications & Global Policies Accordions */}
+        <Suspense fallback={<ProductPoliciesSkeleton />}>
+          <ProductPoliciesSection
             product={product}
-            discussionCount={discussion.total}
+            policiesPromise={policiesPromise}
           />
         </Suspense>
 
-        {/* Specifications & Global Policies Accordions */}
-        <ProductPoliciesAccordion product={product} policies={policies} />
-
-        {/* Honest Questions & Discussion Thread (NOT Star Ratings) */}
-        <ProductDiscussionClient
-          productId={product.id}
-          productHandle={product.handle}
-          initialPage={discussion}
-        />
+        {/* Deferred Honest Questions & Discussion Thread (NOT Star Ratings, strictly no-store) */}
+        <Suspense fallback={<ProductDiscussionSkeleton />}>
+          <ProductDiscussionSection
+            productId={product.id}
+            productHandle={product.handle}
+            discussionPageNum={discussionPageNum}
+            discussionPromise={discussionPromise}
+          />
+        </Suspense>
       </div>
     </main>
   )

@@ -2150,6 +2150,18 @@ export function projectCanonicalProductDetail(
   }
 }
 
+export function normalizeProductHandleKey(rawHandle: string): string {
+  return typeof rawHandle === 'string' ? rawHandle.trim() : ''
+}
+
+export function normalizeCartSalesChannelKey(
+  rawChannelId: string | null | undefined
+): string | null {
+  if (typeof rawChannelId !== 'string') return null
+  const trimmed = rawChannelId.trim()
+  return trimmed && SAFE_SALES_CHANNEL_ID.test(trimmed) ? trimmed : null
+}
+
 /**
  * Loads canonical product detail from Wave 1 `GET /store/catalog/products/:handle`
  * (optionally forwarding `?cart_sales_channel_id=` when the shopper has an active cart).
@@ -2165,17 +2177,14 @@ export async function fetchProductDetailByHandle(
     maxResponseBytes?: number
   } = {}
 ): Promise<ProductDetailResolution> {
-  const handle = rawHandle.trim()
+  const handle = normalizeProductHandleKey(rawHandle)
   if (!SAFE_PRODUCT_HANDLE.test(handle)) {
     return { kind: 'not_found' }
   }
 
   const qs = new URLSearchParams()
-  const cartChannel =
-    typeof options.cartSalesChannelId === 'string'
-      ? options.cartSalesChannelId.trim()
-      : ''
-  if (cartChannel && SAFE_SALES_CHANNEL_ID.test(cartChannel)) {
+  const cartChannel = normalizeCartSalesChannelKey(options.cartSalesChannelId)
+  if (cartChannel) {
     qs.set('cart_sales_channel_id', cartChannel)
   }
   const querySuffix = qs.toString() ? `?${qs.toString()}` : ''
@@ -2247,16 +2256,22 @@ export async function fetchProductDetailByHandle(
   return { kind: 'match', product: projected }
 }
 
-/**
- * Fetches and safely sanitizes global storefront policies for PDP accordions.
- */
-export async function fetchGlobalPolicies(
-  options: StorefrontFetchOptions = {}
-): Promise<GlobalPoliciesView> {
-  const raw = await fetchStoreJson('/store/legacy?action=global_policies', {
-    ...options,
-    revalidate: 300,
-  })
+export function createEmptyGlobalPolicies(): GlobalPoliciesView {
+  return {
+    processStandard: [],
+    processCustom: [],
+    shipping: [],
+    refundReturns: [],
+    faqs: [],
+    readyToShipFaqs: [],
+  }
+}
+
+export type GlobalPoliciesFetchResult =
+  | { ok: true; policies: GlobalPoliciesView }
+  | { ok: false; policies: GlobalPoliciesView; status: number; message?: string }
+
+function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
   const rec = asRecord(raw) ?? {}
 
   const parseFaqList = (list: unknown): PolicyFaqItem[] => {
@@ -2284,6 +2299,41 @@ export async function fetchGlobalPolicies(
     faqs: parseFaqList(faqsRec?.items ?? rec.faqs),
     readyToShipFaqs: parseFaqList(readyRec?.faqs),
   }
+}
+
+/**
+ * Fetches global storefront policies (`revalidate: 300`) with explicit ok/error status
+ * so deferred PDP Suspense boundaries can gracefully degrade on upstream failure.
+ */
+export async function fetchGlobalPoliciesDetailed(
+  options: StorefrontFetchOptions = {}
+): Promise<GlobalPoliciesFetchResult> {
+  const res = await fetchStoreJsonDetailed('/store/legacy?action=global_policies', {
+    ...options,
+    revalidate: 300,
+  })
+  if (!res.ok) {
+    return {
+      ok: false,
+      policies: createEmptyGlobalPolicies(),
+      status: res.status,
+      message: res.message,
+    }
+  }
+  return {
+    ok: true,
+    policies: parseGlobalPoliciesPayload(res.data),
+  }
+}
+
+/**
+ * Fetches and safely sanitizes global storefront policies for PDP accordions.
+ */
+export async function fetchGlobalPolicies(
+  options: StorefrontFetchOptions = {}
+): Promise<GlobalPoliciesView> {
+  const result = await fetchGlobalPoliciesDetailed(options)
+  return result.policies
 }
 
 function projectPublicMediaList(rawMedia: unknown): PublicMediaAttachment[] {
@@ -2412,6 +2462,75 @@ function projectDiscussionNode(
   }
 }
 
+export type ProductDiscussionFetchResult =
+  | { ok: true; page: ProductDiscussionPage }
+  | { ok: false; page: ProductDiscussionPage; status: number; message?: string }
+
+/**
+ * Fetches PDP Questions & Discussion threads (`action=product_reviews`, strictly `no-store`)
+ * with explicit ok/error status for deferred Suspense streaming and graceful fallback.
+ */
+export async function fetchProductDiscussionDetailed(
+  params: {
+    productIds: string[]
+    page?: number
+    perPage?: number
+  },
+  options: StorefrontFetchOptions = {}
+): Promise<ProductDiscussionFetchResult> {
+  const cleanIds = params.productIds
+    .map((id) => id.trim())
+    .filter((id) => SAFE_PRODUCT_ID.test(id))
+    .slice(0, 20)
+
+  const page = Math.max(1, Math.floor(params.page ?? 1))
+  const perPage = Math.max(1, Math.min(50, Math.floor(params.perPage ?? 10)))
+
+  if (cleanIds.length === 0) {
+    return {
+      ok: true,
+      page: { threads: [], total: 0, currentPage: page, maxPages: 0 },
+    }
+  }
+
+  const qs = new URLSearchParams({
+    action: 'product_reviews',
+    product_id: cleanIds.join(','),
+    page: String(page),
+    per_page: String(perPage),
+  })
+
+  const res = await fetchStoreJsonDetailed(`/store/legacy?${qs.toString()}`, {
+    ...options,
+    noStore: true,
+  })
+  if (!res.ok) {
+    return {
+      ok: false,
+      page: { threads: [], total: 0, currentPage: page, maxPages: 0 },
+      status: res.status,
+      message: res.message,
+    }
+  }
+
+  const rec = asRecord(res.data)
+  const list = Array.isArray(rec?.reviews) ? rec.reviews : []
+
+  const threads = list
+    .map((item) => projectDiscussionNode(item, 0))
+    .filter((c): c is ProductDiscussionComment => c !== null)
+
+  return {
+    ok: true,
+    page: {
+      threads,
+      total: parseNonNegInt(rec?.total) ?? threads.length,
+      currentPage: parseNonNegInt(rec?.current_page) ?? page,
+      maxPages: parseNonNegInt(rec?.max_pages) ?? (threads.length > 0 ? 1 : 0),
+    },
+  }
+}
+
 /**
  * Fetches PDP Questions & Discussion threads (`action=product_reviews`) up to depth 10,
  * respecting `max_pages` pagination and stripping all private email/IP fields.
@@ -2424,42 +2543,8 @@ export async function fetchProductDiscussion(
   },
   options: StorefrontFetchOptions = {}
 ): Promise<ProductDiscussionPage> {
-  const cleanIds = params.productIds
-    .map((id) => id.trim())
-    .filter((id) => SAFE_PRODUCT_ID.test(id))
-    .slice(0, 20)
-
-  if (cleanIds.length === 0) {
-    return { threads: [], total: 0, currentPage: 1, maxPages: 0 }
-  }
-
-  const page = Math.max(1, Math.floor(params.page ?? 1))
-  const perPage = Math.max(1, Math.min(50, Math.floor(params.perPage ?? 10)))
-
-  const qs = new URLSearchParams({
-    action: 'product_reviews',
-    product_id: cleanIds.join(','),
-    page: String(page),
-    per_page: String(perPage),
-  })
-
-  const raw = await fetchStoreJson(`/store/legacy?${qs.toString()}`, {
-    ...options,
-    noStore: true,
-  })
-  const rec = asRecord(raw)
-  const list = Array.isArray(rec?.reviews) ? rec.reviews : []
-
-  const threads = list
-    .map((item) => projectDiscussionNode(item, 0))
-    .filter((c): c is ProductDiscussionComment => c !== null)
-
-  return {
-    threads,
-    total: parseNonNegInt(rec?.total) ?? threads.length,
-    currentPage: parseNonNegInt(rec?.current_page) ?? page,
-    maxPages: parseNonNegInt(rec?.max_pages) ?? (threads.length > 0 ? 1 : 0),
-  }
+  const result = await fetchProductDiscussionDetailed(params, options)
+  return result.page
 }
 
 /**

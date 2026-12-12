@@ -10,6 +10,8 @@ import {
 import Link from 'next/link'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { SafeMediaImage } from './SafeMediaImage'
+import { CardNavigationFeedback } from './CardNavigationFeedback'
+import { useIntentPrefetch } from './useIntentPrefetch'
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
@@ -110,12 +112,17 @@ export function ProductCard({
     }
   }, [shouldMountHover, hoverImageUrl, markHoverReady])
 
+  const { onHoverStart, onHoverEnd, onFocusPrefetch } = useIntentPrefetch(
+    product.href
+  )
+
   const activateHover = useCallback(() => {
     setHoveredProductId(product.id)
     if (hoverImageUrl) {
       setWarmedHoverSrc(hoverImageUrl)
     }
-  }, [product.id, hoverImageUrl])
+    onHoverStart()
+  }, [product.id, hoverImageUrl, onHoverStart])
 
   const isQuoteOnly = product.requiresQuote
   const formattedPrice =
@@ -149,19 +156,22 @@ export function ProductCard({
       }}
       onMouseLeave={() => {
         setHoveredProductId((prev) => (prev === product.id ? null : prev))
+        onHoverEnd()
       }}
       onFocus={() => {
         if (hoverImageUrl) {
           setWarmedHoverSrc(hoverImageUrl)
         }
+        onFocusPrefetch()
       }}
-      className={`group relative block bg-white rounded-[12px] overflow-hidden text-inherit no-underline ${linkLayoutClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2`}
+      className={`group relative block bg-white rounded-[12px] overflow-hidden text-inherit no-underline transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 ${linkLayoutClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2`}
     >
+      <CardNavigationFeedback />
       <div
         className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px] isolate`}
       >
         {pillLabel ? (
-          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/90 text-white backdrop-blur-[2px] px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
+          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
             {pillLabel}
           </span>
         ) : null}

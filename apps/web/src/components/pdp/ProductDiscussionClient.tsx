@@ -19,6 +19,7 @@ export interface ProductDiscussionClientProps {
   productId: string
   productHandle: string
   initialPage: ProductDiscussionPage
+  loadError?: boolean
 }
 
 function formatDateLabel(raw: string | null): string {
@@ -41,6 +42,7 @@ export function ProductDiscussionClient({
   productId,
   productHandle,
   initialPage,
+  loadError = false,
 }: ProductDiscussionClientProps) {
   const [replyTarget, setReplyTarget] = useState<{
     id: string
@@ -247,14 +249,34 @@ export function ProductDiscussionClient({
             options.
           </p>
         </div>
-        <p className="m-0 text-[13px] text-[#666666] tabular-nums">
-          {initialPage.total}{' '}
-          {initialPage.total === 1 ? 'message' : 'messages'}
-        </p>
+        {!loadError ? (
+          <p className="m-0 text-[13px] text-[#666666] tabular-nums">
+            {initialPage.total}{' '}
+            {initialPage.total === 1 ? 'message' : 'messages'}
+          </p>
+        ) : null}
       </div>
 
       {/* Existing Discussion Threads */}
-      {initialPage.threads.length > 0 ? (
+      {loadError ? (
+        <div
+          role="status"
+          data-pdp-discussion-degraded="true"
+          className="rounded-[14px] border border-[#ece9e2] bg-[#f7f6f3] px-6 py-7 text-center"
+        >
+          <MessageSquare
+            className="mx-auto h-6 w-6 text-[#737373] mb-2"
+            strokeWidth={1.6}
+          />
+          <p className="m-0 text-[14px] font-medium text-[#111111]">
+            Questions &amp; discussion threads are temporarily unavailable.
+          </p>
+          <p className="m-0 mt-1 text-[13px] text-[#666666]">
+            Please refresh to retry loading previous messages, or submit a new question
+            below.
+          </p>
+        </div>
+      ) : initialPage.threads.length > 0 ? (
         <div className="space-y-4">
           {initialPage.threads.map((thread) => renderComment(thread, 0))}
 

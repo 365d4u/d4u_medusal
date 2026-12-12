@@ -1,8 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useRouter } from 'next/navigation'
 import {
   ChevronLeft,
   ChevronRight,
@@ -69,7 +69,9 @@ export interface ProductReviewSummary {
 export interface ProductDetailClientProps {
   product: ProductDetailView
   discussionCount?: number
+  discussionAnchorSlot?: ReactNode
   reviewSummary?: ProductReviewSummary | null
+  wishlistPending?: boolean
 }
 
 function findMatchingVariant(
@@ -135,10 +137,11 @@ function clampSwipeDragOffset(dx: number, containerWidth: number): number {
 export function ProductDetailClient({
   product,
   discussionCount = 0,
+  discussionAnchorSlot,
   reviewSummary = null,
+  wishlistPending = false,
 }: ProductDetailClientProps) {
   const router = useRouter()
-  const searchParams = useSearchParams()
   const { addItem, drawerOpen: cartDrawerOpen } = useCart()
 
   // Gallery state
@@ -204,7 +207,7 @@ export function ProductDetailClient({
   // Uses idempotent `action: "save"` and clears the pending intent ONLY after server confirmation.
   useEffect(() => {
     if (resumedIntentRef.current) return
-    if (searchParams.get('wishlist') !== 'pending') return
+    if (!wishlistPending) return
     resumedIntentRef.current = true
     setWishlistBusy(true)
     void (async () => {
@@ -231,7 +234,7 @@ export function ProductDetailClient({
         setWishlistBusy(false)
       }
     })()
-  }, [product.id, product.handle, router, searchParams])
+  }, [product.id, product.handle, router, wishlistPending])
 
   const handleOptionSelect = (optionId: string, value: string) => {
     const candidateSelection = { ...selection, [optionId]: value }
@@ -325,7 +328,7 @@ export function ProductDetailClient({
     return true
   }, [])
 
-  const handleScrollToAtelier = (event: React.MouseEvent<HTMLAnchorElement>) => {
+  const handleScrollToAtelier = (event: React.MouseEvent<HTMLElement>) => {
     if (scrollToAtelierSection()) {
       event.preventDefault()
     }
@@ -1028,14 +1031,14 @@ export function ProductDetailClient({
               data-pdp-stage-control="true"
               onClick={() => setZoomOpen(true)}
               aria-label="Open fullscreen gallery"
-              className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#111111]/72 px-3 py-1.5 text-[12px] font-medium text-white shadow-sm backdrop-blur-md hover:bg-[#111111]/90 transition-colors cursor-pointer"
+              className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#2a2927] bg-[#111111] px-3 py-1.5 text-[12px] font-medium text-white shadow-sm hover:bg-[#262626] transition-colors cursor-pointer"
             >
               <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Expand</span>
             </button>
           ) : activeMedia ? (
             <span
-              className={`pointer-events-none absolute bottom-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#111111]/72 px-3 py-1.5 text-[12px] font-medium tracking-[0.01em] text-white shadow-sm backdrop-blur-md transition-opacity duration-200 ${
+              className={`pointer-events-none absolute bottom-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#2a2927] bg-[#111111] px-3 py-1.5 text-[12px] font-medium tracking-[0.01em] text-white shadow-sm transition-opacity duration-200 ${
                 inlineZoomActive ? 'opacity-25' : 'opacity-95'
               }`}
             >
@@ -1045,12 +1048,12 @@ export function ProductDetailClient({
             </span>
           ) : null}
 
-          {/* Frosted Dark Counter Pill */}
+          {/* Solid Dark Counter Pill */}
           {gallerySlides.length > 1 ? (
             <span
               data-pdp-main-slide-counter="true"
               aria-live="polite"
-              className={`pointer-events-none absolute left-3.5 z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111]/72 px-3 py-1.5 text-[12px] font-medium tracking-[0.04em] text-white tabular-nums shadow-sm backdrop-blur-md transition-opacity duration-200 ${
+              className={`pointer-events-none absolute left-3.5 z-10 inline-flex items-center rounded-full border border-[#2a2927] bg-[#111111] px-3 py-1.5 text-[12px] font-medium tracking-[0.04em] text-white tabular-nums shadow-sm transition-opacity duration-200 ${
                 activeMedia?.type === 'video' ? 'bottom-14' : 'bottom-3.5'
               } ${inlineZoomActive ? 'opacity-25' : 'opacity-95'}`}
             >
@@ -1068,7 +1071,7 @@ export function ProductDetailClient({
                 aria-label="Previous product media"
                 onMouseEnter={resetInlineZoom}
                 onClick={() => handleStepSlide(-1)}
-                className="absolute left-3 top-1/2 z-10 -translate-y-1/2 inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-black/10 bg-white/85 text-[#111111] shadow-sm backdrop-blur-sm transition-all hover:bg-white opacity-90 lg:opacity-0 lg:group-hover/stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                className="absolute left-3 top-1/2 z-10 -translate-y-1/2 inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#ece9e2] bg-white text-[#111111] shadow-sm transition-all hover:border-[#111111] opacity-95 lg:opacity-0 lg:group-hover/stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
               >
                 <ChevronLeft className="h-4.5 w-4.5" strokeWidth={1.8} />
               </button>
@@ -1079,7 +1082,7 @@ export function ProductDetailClient({
                 aria-label="Next product media"
                 onMouseEnter={resetInlineZoom}
                 onClick={() => handleStepSlide(1)}
-                className="absolute right-3 top-1/2 z-10 -translate-y-1/2 inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-black/10 bg-white/85 text-[#111111] shadow-sm backdrop-blur-sm transition-all hover:bg-white opacity-90 lg:opacity-0 lg:group-hover/stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                className="absolute right-3 top-1/2 z-10 -translate-y-1/2 inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#ece9e2] bg-white text-[#111111] shadow-sm transition-all hover:border-[#111111] opacity-95 lg:opacity-0 lg:group-hover/stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
               >
                 <ChevronRight className="h-4.5 w-4.5" strokeWidth={1.8} />
               </button>
@@ -1088,19 +1091,19 @@ export function ProductDetailClient({
 
           {/* Top-Left Stage Badge (Blush-Rose Discount Badge per Proposal C) */}
           {product.isCustomQuote ? (
-            <span className="pointer-events-none absolute top-3.5 left-3.5 z-10 inline-flex items-center gap-1.5 rounded-full bg-[#111111]/88 px-3.5 py-1.5 text-[11.5px] font-medium tracking-[0.03em] text-white backdrop-blur-xs">
+            <span className="pointer-events-none absolute top-3.5 left-3.5 z-10 inline-flex items-center gap-1.5 rounded-full bg-[#111111] px-3.5 py-1.5 text-[11.5px] font-medium tracking-[0.03em] text-white">
               <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Bespoke · Made to Order</span>
             </span>
           ) : priceState.kind === 'priced' &&
             (priceState.discountPercent || product.isFlashSale) ? (
-            <span className="pointer-events-none absolute top-3.5 left-3.5 z-10 inline-flex items-center rounded-full border border-[#f5d0d3]/90 bg-[#fae8e8]/95 px-3 py-1 text-[12px] font-semibold tracking-[0.01em] text-[#b42336] shadow-2xs backdrop-blur-xs">
+            <span className="pointer-events-none absolute top-3.5 left-3.5 z-10 inline-flex items-center rounded-full border border-[#f5d0d3] bg-[#fae8e8] px-3 py-1 text-[12px] font-semibold tracking-[0.01em] text-[#b42336] shadow-2xs">
               {priceState.discountPercent
                 ? `Save ${priceState.discountPercent}%`
                 : 'Flash Offer'}
             </span>
           ) : product.isReadyToShip ? (
-            <span className="pointer-events-none absolute top-3.5 left-3.5 z-10 inline-flex items-center rounded-full bg-[#111111]/88 px-3.5 py-1.5 text-[11.5px] font-medium tracking-[0.03em] text-white backdrop-blur-xs">
+            <span className="pointer-events-none absolute top-3.5 left-3.5 z-10 inline-flex items-center rounded-full bg-[#111111] px-3.5 py-1.5 text-[11.5px] font-medium tracking-[0.03em] text-white">
               Ready to Ship
             </span>
           ) : null}
@@ -1146,8 +1149,8 @@ export function ProductDetailClient({
                         alt={item.alt}
                         className="h-full w-full object-cover block"
                       />
-                      <span className="absolute inset-0 flex items-center justify-center bg-black/28">
-                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs">
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/30">
+                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#111111] text-white">
                           <Play className="h-3.5 w-3.5 fill-white ml-0.5" />
                         </span>
                       </span>
@@ -1173,7 +1176,7 @@ export function ProductDetailClient({
       >
         {/* 1. Eyebrow & Honest Review / Ask Atelier Anchor + Title + Price */}
         <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3 min-h-[18px]">
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
               {eyebrowLabel}
             </p>
@@ -1181,7 +1184,7 @@ export function ProductDetailClient({
               <a
                 href="#questions-discussion"
                 onClick={handleScrollToAtelier}
-                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#111111] no-underline hover:opacity-75 transition-opacity shrink-0"
+                className="inline-flex h-[18px] items-center gap-1 text-[12.5px] leading-[18px] font-medium text-[#111111] no-underline hover:opacity-75 transition-opacity shrink-0"
               >
                 <Star className="h-3.5 w-3.5 fill-[#c9a96e] text-[#c9a96e]" />
                 <span className="tabular-nums">
@@ -1192,11 +1195,26 @@ export function ProductDetailClient({
                   {reviewSummary.count === 1 ? 'review' : 'reviews'})
                 </span>
               </a>
+            ) : discussionAnchorSlot ? (
+              <span
+                data-pdp-qa-anchor-slot="true"
+                onClick={(event) => {
+                  if (
+                    event.target instanceof Element &&
+                    event.target.closest('a[href="#questions-discussion"]')
+                  ) {
+                    handleScrollToAtelier(event)
+                  }
+                }}
+                className="inline-flex h-[18px] items-center justify-end shrink-0"
+              >
+                {discussionAnchorSlot}
+              </span>
             ) : (
               <a
                 href="#questions-discussion"
                 onClick={handleScrollToAtelier}
-                className="text-[12px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
+                className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
               >
                 {discussionCount > 0
                   ? `${discussionCount} Q&A · Ask Atelier`

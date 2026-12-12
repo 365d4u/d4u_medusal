@@ -16,6 +16,8 @@ import {
   type WaterfallAspectRatio,
 } from '@/lib/waterfall-layout'
 import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
+import { CardNavigationFeedback } from '@/components/storefront/CardNavigationFeedback'
+import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
 
 export interface WaterfallProductCardProps {
   product: CatalogProductCard
@@ -322,6 +324,10 @@ export function WaterfallProductCard({
   const isHoverImageReady =
     hoverImageUrl !== null && loadedHoverSrc === hoverImageUrl
 
+  const { onHoverStart, onHoverEnd, onFocusPrefetch } = useIntentPrefetch(
+    product.href
+  )
+
   const activateHover = useCallback(() => {
     setHoveredProductId(product.id)
     if (hoverImageUrl) {
@@ -330,7 +336,8 @@ export function WaterfallProductCard({
     if (hasVideo && coordinator) {
       coordinator.setCardHovered(product.id, true)
     }
-  }, [product.id, hoverImageUrl, hasVideo, coordinator])
+    onHoverStart()
+  }, [product.id, hoverImageUrl, hasVideo, coordinator, onHoverStart])
 
   const isQuoteOnly = product.requiresQuote
   const formattedPrice =
@@ -377,20 +384,23 @@ export function WaterfallProductCard({
         if (hasVideo && coordinator) {
           coordinator.setCardHovered(product.id, false)
         }
+        onHoverEnd()
       }}
       onFocus={() => {
         if (hoverImageUrl) {
           setWarmedHoverSrc(hoverImageUrl)
         }
+        onFocusPrefetch()
       }}
-      className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+      className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit no-underline transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
     >
+      <CardNavigationFeedback />
       <div
         style={mediaFrameStyle}
         className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
       >
         {pillLabel ? (
-          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111]/88 text-white backdrop-blur-[3px] px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
             {pillLabel}
           </span>
         ) : null}
@@ -399,8 +409,8 @@ export function WaterfallProductCard({
         {hasVideo && failedVideoKey !== activeVideoKey ? (
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111]/55 text-white backdrop-blur-[4px] transition-all duration-300 ${
-              isPlaying ? 'h-[22px] px-2 gap-1 opacity-75' : 'h-[24px] w-[24px] opacity-90'
+            className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
+              isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
             }`}
           >
             {isPlaying ? (
