@@ -39,21 +39,22 @@ function ReviewsSkeleton() {
           <div className="h-3 w-28 rounded bg-[#ECE9E2] mb-2" />
           <div className="h-8 w-52 rounded bg-[#ECE9E2]" />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-[18px]">
-          {Array.from({ length: 3 }).map((_, idx) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          {Array.from({ length: 4 }).map((_, idx) => (
             <div
               key={idx}
-              className="rounded-2xl bg-[#F7F6F3] border border-[#ECE9E2] p-6 flex flex-col justify-between min-h-[220px]"
+              className="rounded-[14px] bg-white border border-[#ECE9E2] p-4 flex flex-col justify-between"
             >
               <div>
-                <div className="h-3.5 w-28 rounded bg-[#E5E2DC] mb-4" />
-                <div className="h-3.5 w-full rounded bg-[#E5E2DC] mb-2" />
-                <div className="h-3.5 w-5/6 rounded bg-[#E5E2DC] mb-2" />
-                <div className="h-3.5 w-2/3 rounded bg-[#E5E2DC]" />
+                <div className="aspect-square w-full rounded-[10px] bg-[#F7F6F3] mb-3.5" />
+                <div className="h-3 w-28 rounded bg-[#ECE9E2] mb-3" />
+                <div className="h-3.5 w-full rounded bg-[#ECE9E2] mb-2" />
+                <div className="h-3.5 w-5/6 rounded bg-[#ECE9E2] mb-2" />
+                <div className="h-3.5 w-2/3 rounded bg-[#ECE9E2]" />
               </div>
-              <div className="pt-4 mt-4 border-t border-[#E5E2DC] flex items-center justify-between">
-                <div className="h-3.5 w-24 rounded bg-[#E5E2DC]" />
-                <div className="h-3 w-16 rounded bg-[#E5E2DC]" />
+              <div className="pt-3.5 mt-4 border-t border-[#ECE9E2] flex items-center justify-between">
+                <div className="h-3.5 w-24 rounded bg-[#ECE9E2]" />
+                <div className="h-3 w-16 rounded bg-[#ECE9E2]" />
               </div>
             </div>
           ))}

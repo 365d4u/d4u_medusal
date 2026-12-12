@@ -1190,12 +1190,18 @@ export function projectHomeReviews(raw: unknown): VerifiedReviewItem[] {
     })
   }
 
-  // Prioritize clean real-photo/video verified reviews, then rated reviews, preserving recency order
+  // Prioritize real-photo & poster-backed video verified reviews first, then un-postered videos, then rated reviews
   const ranked = projected
     .map((review, index) => ({
       review,
       index,
-      mediaScore: review.mediaType !== 'none' ? 2 : 0,
+      mediaScore:
+        review.mediaType === 'image' ||
+        (review.mediaType === 'video' && Boolean(review.previewImageUrl))
+          ? 3
+          : review.mediaType === 'video'
+            ? 2
+            : 0,
       ratingScore: review.rating !== null ? 1 : 0,
     }))
     .sort((a, b) => {

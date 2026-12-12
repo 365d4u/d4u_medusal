@@ -2,11 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CatalogProductCard } from '@/lib/storefront-api'
-import {
-  formatWhatsHotTabLabel,
-  resolveWhatsHotViewAllHref,
-} from '@/lib/whats-hot'
+import { resolveWhatsHotViewAllHref } from '@/lib/whats-hot'
 import { EditorialSectionHeader } from './EditorialSectionHeader'
+import { EditorialTabRail } from './EditorialTabRail'
 import {
   EDITORIAL_TRACK_GAP_CLASSES,
   EditorialShowcaseCard,
@@ -177,39 +175,15 @@ export function ProductShelfCarousel({
           marginClassName={tabs.length > 0 ? 'mb-5 sm:mb-6' : 'mb-7 sm:mb-8'}
         />
 
-        {/* Single-Row Horizontally Scrollable Pill Rail (exact What's Hot pill surface) */}
-        {tabs.length > 0 ? (
-          <div className="mb-6 sm:mb-7 min-w-0 max-w-full overflow-x-auto no-scrollbar">
-            <div
-              role="tablist"
-              aria-label={`${title} filters`}
-              data-shelf-tabs={shelfKind ?? 'default'}
-              className="inline-flex flex-nowrap items-center rounded-full bg-[#F7F6F3] border border-[#E5E2DC] p-1 whitespace-nowrap"
-            >
-              {tabs.map((tab) => {
-                const isActive = tab.key === activeTabKey
-                const displayLabel = formatWhatsHotTabLabel(tab.label)
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    data-shelf-tab={tab.key}
-                    onClick={() => handleSelectTab(tab)}
-                    className={`rounded-full px-4 sm:px-5 py-2 text-[13px] whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1 ${
-                      isActive
-                        ? 'bg-[#111111] text-white font-medium'
-                        : 'bg-transparent text-[#525252] font-normal hover:text-[#111111]'
-                    }`}
-                  >
-                    {displayLabel}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
+        {/* Shared Single-Row Horizontally Scrollable Pill Rail */}
+        <EditorialTabRail
+          sectionKey={sectionKey}
+          ariaLabel={`${title} filters`}
+          tabs={tabs}
+          activeTabKey={activeTabKey}
+          onSelect={handleSelectTab}
+          shelfKind={shelfKind}
+        />
 
         {/* Horizontal 4:5 Editorial Product Track */}
         <div

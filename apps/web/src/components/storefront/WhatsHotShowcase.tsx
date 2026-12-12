@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
-  formatWhatsHotTabLabel,
   resolveWhatsHotViewAllHref,
   type WhatsHotTabItem,
 } from '@/lib/whats-hot'
 import { EditorialSectionHeader } from './EditorialSectionHeader'
+import { EditorialTabRail } from './EditorialTabRail'
 import {
   EDITORIAL_TRACK_GAP_CLASSES,
   EditorialShowcaseCard,
@@ -24,8 +24,8 @@ export interface WhatsHotShowcaseProps {
  * Unified Pure-White Editorial Showcase for homepage "What's Hot":
  * - Pure white #FFFFFF full-width canvas with #ECE9E2 top hairline
  * - Solid surfaces only (zero backdrop-blur / glassmorphism)
- * - Editorial header row with centered solid warm-stone (#F7F6F3) segmented pill switcher,
- *   "View All ->" link, and solid-white circular prev/next scroll controls
+ * - Editorial header row (`FEATURED SELECTION` / `What's Hot` + `View All ->` + circular arrows)
+ * - Dedicated second-row `EditorialTabRail` (shared with `Collections`, single-row horizontal scroll)
  * - Shared tall 4:5 EditorialShowcaseCard with truthful micro-tags and Item 156 hover redline
  */
 export function WhatsHotShowcase({
@@ -146,40 +146,16 @@ export function WhatsHotShowcase({
           canNext={canRight}
           prevAriaLabel="Scroll What's Hot left"
           nextAriaLabel="Scroll What's Hot right"
-          centerSlot={
-            tabs.length > 0 ? (
-              <div className="min-w-0 max-w-full overflow-x-auto no-scrollbar">
-                <div
-                  role="tablist"
-                  aria-label="What's Hot filters"
-                  data-whats-hot-tabs="true"
-                  className="inline-flex flex-nowrap items-center rounded-full bg-[#F7F6F3] border border-[#E5E2DC] p-1 whitespace-nowrap"
-                >
-                  {tabs.map((tab) => {
-                    const isActive = tab.key === activeTabKey
-                    const displayLabel = formatWhatsHotTabLabel(tab.label)
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        data-whats-hot-tab={tab.key}
-                        onClick={() => handleSelectTab(tab)}
-                        className={`rounded-full px-4 sm:px-5 py-2 text-[13px] whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1 ${
-                          isActive
-                            ? 'bg-[#111111] text-white font-medium'
-                            : 'bg-transparent text-[#525252] font-normal hover:text-[#111111]'
-                        }`}
-                      >
-                        {displayLabel}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            ) : undefined
-          }
+          marginClassName={tabs.length > 0 ? 'mb-5 sm:mb-6' : 'mb-7 sm:mb-8'}
+        />
+
+        <EditorialTabRail
+          sectionKey="whats-hot"
+          ariaLabel="What's Hot filters"
+          tabs={tabs}
+          activeTabKey={activeTabKey}
+          onSelect={handleSelectTab}
+          shelfKind="tag"
         />
 
         {/* Horizontal 4:5 Editorial Card Track */}

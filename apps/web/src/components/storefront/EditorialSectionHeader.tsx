@@ -1,6 +1,5 @@
 'use client'
 
-import type { ReactNode } from 'react'
 import Link from 'next/link'
 
 export interface EditorialSectionHeaderProps {
@@ -9,7 +8,6 @@ export interface EditorialSectionHeaderProps {
   headingId?: string
   viewAllHref: string
   viewAllLabel?: string
-  centerSlot?: ReactNode
   onPrev: () => void
   onNext: () => void
   canPrev: boolean
@@ -23,6 +21,8 @@ export interface EditorialSectionHeaderProps {
 /**
  * Shared architectural section header for all 4 unified pure-white homepage showcase
  * sections (`Fresh Drops`, `What's Hot`, `Collections`, `Customer Says`).
+ * Fixed single-row contract: Left eyebrow + title, Right `View All ->` + circular `< >`
+ * controls so all 4 sections share 100% identical header baseline, height, and typography.
  * Strictly solid surfaces — zero backdrop-blur / glassmorphism.
  */
 export function EditorialSectionHeader({
@@ -31,7 +31,6 @@ export function EditorialSectionHeader({
   headingId,
   viewAllHref,
   viewAllLabel = 'View All',
-  centerSlot,
   onPrev,
   onNext,
   canPrev,
@@ -41,18 +40,10 @@ export function EditorialSectionHeader({
   sectionKey,
   marginClassName = 'mb-7 sm:mb-8',
 }: EditorialSectionHeaderProps) {
-  const layoutClass = centerSlot
-    ? 'flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4'
-    : 'flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4'
-
-  const controlsAlignClass = centerSlot
-    ? 'flex items-center justify-between lg:justify-end gap-4 shrink-0'
-    : 'flex items-center justify-between sm:justify-end gap-4 shrink-0'
-
   return (
     <div
       data-editorial-header={sectionKey}
-      className={`${layoutClass} ${marginClassName}`}
+      className={`flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4 ${marginClassName}`}
     >
       {/* Left: Muted uppercase eyebrow + crisp bold DM Sans title */}
       <div className="shrink-0">
@@ -67,11 +58,8 @@ export function EditorialSectionHeader({
         </h2>
       </div>
 
-      {/* Optional Center Slot (e.g., What's Hot solid segmented pill switcher) */}
-      {centerSlot ?? null}
-
       {/* Right: Unified View All -> link + solid-white circular prev/next arrows */}
-      <div className={controlsAlignClass}>
+      <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
         <Link
           href={viewAllHref}
           prefetch={false}

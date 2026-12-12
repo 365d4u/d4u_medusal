@@ -222,18 +222,22 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
       src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
 
     const headerSrc = read('src/components/storefront/EditorialSectionHeader.tsx')
+    const tabRailSrc = read('src/components/storefront/EditorialTabRail.tsx')
     const cardSrc = read('src/components/storefront/EditorialShowcaseCard.tsx')
     const shelfSrc = read('src/components/storefront/ProductShelfCarousel.tsx')
     const whatsHotSrc = read('src/components/storefront/WhatsHotShowcase.tsx')
     const reviewsSrc = read('src/components/storefront/VerifiedReviewsGallery.tsx')
+    const reviewsHelperSrc = read('src/lib/customer-says.ts')
     const helperSrc = read('src/lib/whats-hot.ts')
     const homePageSrc = read('src/app/page.tsx')
 
     const cleanHeader = stripComments(headerSrc)
+    const cleanTabRail = stripComments(tabRailSrc)
     const cleanCard = stripComments(cardSrc)
     const cleanShelf = stripComments(shelfSrc)
     const cleanWhatsHot = stripComments(whatsHotSrc)
     const cleanReviews = stripComments(reviewsSrc)
+    const cleanReviewsHelper = stripComments(reviewsHelperSrc)
     const cleanHome = stripComments(homePageSrc)
 
     // 1. CANVAS REDLINE: All 4 sections share pure-white bg-white canvas — NO full-bleed tinted section bands!
@@ -266,9 +270,12 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     )
 
     // 2. Shared EditorialSectionHeader + unified View All + circular arrows across all 4 sections
+    //    Header row is strictly two-sided (no inline centerSlot squeezing row 1)
     assert.ok(cleanShelf.includes('<EditorialSectionHeader'))
     assert.ok(cleanWhatsHot.includes('<EditorialSectionHeader'))
     assert.ok(cleanReviews.includes('<EditorialSectionHeader'))
+    assert.equal(cleanHeader.includes('centerSlot'), false)
+    assert.equal(cleanWhatsHot.includes('centerSlot'), false)
     assert.ok(cleanHeader.includes("viewAllLabel = 'View All'"))
     assert.ok(cleanHeader.includes('h-9 w-9 rounded-full bg-white border border-[#E5E2DC]'))
     assert.doesNotMatch(cleanShelf, /View More/)
@@ -294,24 +301,37 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     assert.ok(cleanCard.includes('lg:w-[calc((100%-54px)/4)]'))
     assert.ok(cleanCard.includes('lg:gap-[18px]'))
 
-    // 5. Matching solid segmented pill rail on BOTH What's Hot and Collections (single-row flex-nowrap!)
+    // 5. Item 161: Unified two-row EditorialTabRail shared by BOTH What's Hot and Collections
+    //    (standalone second row below EditorialSectionHeader, single-row horizontal scroll, zero wrapping)
     for (const [label, src] of [
       ['WhatsHotShowcase.tsx', cleanWhatsHot],
       ['ProductShelfCarousel.tsx', cleanShelf],
     ] as const) {
-      assert.ok(
-        src.includes('rounded-full bg-[#F7F6F3] border border-[#E5E2DC] p-1'),
-        `${label} must use the unified #F7F6F3 solid pill rail`
-      )
-      assert.ok(src.includes('bg-[#111111] text-white font-medium'))
-      assert.ok(src.includes('flex-nowrap'))
-      assert.ok(src.includes('overflow-x-auto'))
+      const headerIdx = src.indexOf('<EditorialSectionHeader')
+      const railIdx = src.indexOf('<EditorialTabRail')
+      assert.ok(headerIdx >= 0, `${label} must render EditorialSectionHeader`)
+      assert.ok(railIdx > headerIdx, `${label} must render EditorialTabRail on a second row after EditorialSectionHeader`)
       assert.equal(src.includes('md:flex-wrap'), false)
     }
+    assert.ok(
+      cleanTabRail.includes('bg-[#F7F6F3] border border-[#ECE9E2] rounded-full p-1'),
+      'EditorialTabRail must use solid warm-stone #F7F6F3 track with #ECE9E2 hairline'
+    )
+    assert.ok(cleanTabRail.includes('inline-flex'))
+    assert.ok(cleanTabRail.includes('flex-nowrap'))
+    assert.ok(cleanTabRail.includes('max-w-full'))
+    assert.ok(cleanTabRail.includes('overflow-x-auto'))
+    assert.ok(cleanTabRail.includes('no-scrollbar'))
+    assert.ok(cleanTabRail.includes('bg-[#111111] text-white font-medium'))
+    assert.ok(cleanTabRail.includes('text-[#525252]'))
+    assert.ok(cleanTabRail.includes('hover:text-[#111111]'))
+    assert.ok(cleanTabRail.includes('whitespace-nowrap shrink-0'))
+    assert.equal(cleanTabRail.includes('flex-wrap'), false)
 
     // 6. STYLE REDLINE: Strictly solid surfaces — ZERO backdrop-blur / glassmorphism
     for (const [label, src] of [
       ['EditorialSectionHeader.tsx', cleanHeader],
+      ['EditorialTabRail.tsx', cleanTabRail],
       ['EditorialShowcaseCard.tsx', cleanCard],
       ['ProductShelfCarousel.tsx', cleanShelf],
       ['WhatsHotShowcase.tsx', cleanWhatsHot],
@@ -342,16 +362,41 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     assert.ok(cleanCard.includes('data-hover-image="true"'))
     assert.ok(cleanCard.includes('md:group-hover:scale-[1.03]'))
 
-    // 8. Customer Says editorial cards + WP ???? mojibake filter + /customer-says navigation
-    assert.ok(cleanReviews.includes('rounded-2xl bg-[#F7F6F3] border border-[#ECE9E2]'))
-    assert.ok(cleanReviews.includes('Verified Client'))
-    assert.ok(cleanReviews.includes('href="/customer-says"'))
-    assert.ok(cleanReviews.includes('\\?{3,}'))
-    assert.ok(cleanReviews.includes('\\uFFFD'))
+    // 8. Item 161: Customer Says Proposal A 4-column framed white cards + 1:1 buyer media
+    //    + viewport video autoplay + honest stars/unrated fallback + solid split lightbox
+    assert.ok(cleanReviews.includes('data-customer-says-variant="proposal-a"'))
+    assert.ok(cleanReviews.includes('lg:w-[calc((100%-60px)/4)]'))
+    assert.ok(cleanReviews.includes('lg:gap-5'))
+    assert.ok(
+      cleanReviews.includes('rounded-[14px] bg-white border border-[#ECE9E2] p-4')
+    )
+    assert.ok(cleanReviews.includes('hover:border-[#D9D4CA] hover:-translate-y-0.5'))
+    assert.ok(cleanReviews.includes('aspect-square'))
+    assert.ok(cleanReviews.includes('rounded-[10px]'))
+    assert.ok(cleanReviews.includes('<SafeMediaImage'))
+    assert.ok(cleanReviews.includes('IntersectionObserver'))
+    assert.ok(cleanReviews.includes('playsInline'))
+    assert.ok(cleanReviews.includes('bg-[#111111] text-white'))
+    assert.ok(cleanReviews.includes('text-[#B6955A]'))
+    assert.ok(cleanReviews.includes('text-[#E5E2DB]'))
+    assert.ok(cleanReviewsHelper.includes('VERIFIED CLIENT'))
+    assert.ok(cleanReviews.includes("data-review-rating={hasStars ? String(filledCount) : 'unrated'}"))
+    assert.ok(cleanReviews.includes('line-clamp-3'))
+    assert.equal(cleanReviews.includes('&ldquo;'), false)
+    assert.ok(cleanReviews.includes('viewAllHref="/customer-says"'))
+    assert.ok(cleanReviewsHelper.includes('\\?{3,}'))
+    assert.ok(cleanReviewsHelper.includes('\\uFFFD'))
+    // Solid lightbox scrim (bg-black/80, zero backdrop-blur) + close button + Radix Dialog Esc/overlay dismissal
+    assert.ok(cleanReviews.includes('Dialog.Root'))
+    assert.ok(cleanReviews.includes('bg-black/80'))
+    assert.ok(cleanReviews.includes('data-review-lightbox="true"'))
+    assert.ok(cleanReviews.includes('data-review-lightbox-close="true"'))
+    assert.equal(cleanReviews.includes('<Drawer'), false)
 
     // 9. Zero /account/api/auth/session probes
     for (const [label, src] of [
       ['EditorialSectionHeader.tsx', headerSrc],
+      ['EditorialTabRail.tsx', tabRailSrc],
       ['EditorialShowcaseCard.tsx', cardSrc],
       ['ProductShelfCarousel.tsx', shelfSrc],
       ['WhatsHotShowcase.tsx', whatsHotSrc],

@@ -870,9 +870,10 @@ describe('Step 2B-1 v2.1 de-WP-ification: Step 2A catalog projection, Custom Quo
     const { readFile } = await import('node:fs/promises')
     const baseDir = new URL('../src/components/storefront/', import.meta.url)
 
-    const [productCardSrc, shelfSrc, serviceSrc] = await Promise.all([
+    const [productCardSrc, shelfSrc, tabRailSrc, serviceSrc] = await Promise.all([
       readFile(new URL('ProductCard.tsx', baseDir), 'utf8'),
       readFile(new URL('ProductShelfCarousel.tsx', baseDir), 'utf8'),
+      readFile(new URL('EditorialTabRail.tsx', baseDir), 'utf8'),
       readFile(new URL('OurServiceSection.tsx', baseDir), 'utf8'),
     ])
 
@@ -881,8 +882,10 @@ describe('Step 2B-1 v2.1 de-WP-ification: Step 2A catalog projection, Custom Quo
     assert.ok(productCardSrc.includes('tabular-nums'))
     assert.ok(productCardSrc.includes('data-hover-image'))
 
-    assert.ok(shelfSrc.includes('flex-nowrap'))
-    assert.ok(shelfSrc.includes('overflow-x-auto'))
+    assert.ok(shelfSrc.includes('<EditorialTabRail'))
+    assert.ok(tabRailSrc.includes('flex-nowrap'))
+    assert.ok(tabRailSrc.includes('overflow-x-auto'))
+    assert.equal(tabRailSrc.includes('md:flex-wrap'), false)
     assert.equal(shelfSrc.includes('md:flex-wrap'), false)
 
     assert.equal(/[💎⚙️🤝]/u.test(serviceSrc), false)
