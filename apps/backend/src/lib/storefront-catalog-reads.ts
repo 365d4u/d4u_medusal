@@ -11,9 +11,28 @@ export async function catalogRegion(db: Pool, id?: string) {
   return region
 }
 
+export async function allowedSalesChannels(db: Pool, channels: string[]) {
+  const {rows} = await db.query<{id:string}>(`SELECT id FROM sales_channel
+    WHERE id=ANY($1::text[]) AND deleted_at IS NULL AND NOT is_disabled ORDER BY created_at,id`,[channels])
+  return rows.map(row=>row.id)
+}
+
 // Imported product metadata also contains descriptions, galleries and entire
-// legacy variant arrays. Only project the keys the listing actually consumes.
-export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery, handle?: string, preferred?: string) {
+// legacy variant arrays. Share the card projection across listing and detail.
+const cardColumns = `p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,visible.channel_ids,
+    jsonb_build_object('is_ready_to_ship',m.is_ready_to_ship,'requires_quote',m.requires_quote,
+      'menu_order',m.menu_order,'total_sales',m.total_sales,
+      'video',m.video,'video_width',m.video_width,'video_height',m.video_height,
+      'legacy',to_jsonb(l) || jsonb_build_object('gallery_images',CASE WHEN jsonb_typeof(m.legacy->'gallery_images')='array'
+        THEN jsonb_path_query_array(m.legacy->'gallery_images','$[*] ? (@.type == "video")') END)) AS metadata,
+    coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom`
+
+const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,
+      requires_quote jsonb,menu_order jsonb,total_sales jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
+    LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,total_sales jsonb,favorites_count jsonb,
+      is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true`
+
+export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery) {
   const { rows } = await db.query(`WITH RECURSIVE ${highCustomTree}, subtree(id) AS (
     SELECT id FROM product_category WHERE id=$2 AND deleted_at IS NULL AND is_active AND NOT is_internal
     UNION SELECT c.id FROM product_category c JOIN subtree s ON c.parent_category_id=s.id
@@ -23,25 +42,14 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     WHERE sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled
     GROUP BY sc.product_id
   )
-  SELECT p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,visible.channel_ids,
-    CASE WHEN $9=ANY(visible.channel_ids) THEN $9 END AS preferred_channel_id,
-    CASE WHEN $9=ANY(visible.channel_ids) THEN $9 ELSE visible.channel_ids[1] END AS sales_channel_id,
-    jsonb_build_object('is_ready_to_ship',m.is_ready_to_ship,'requires_quote',m.requires_quote,
-      'menu_order',m.menu_order,'total_sales',m.total_sales,
-      'video',m.video,'video_width',m.video_width,'video_height',m.video_height,
-      'legacy',to_jsonb(l) || jsonb_build_object('gallery_images',CASE WHEN jsonb_typeof(m.legacy->'gallery_images')='array'
-        THEN jsonb_path_query_array(m.legacy->'gallery_images','$[*] ? (@.type == "video")') END)) AS metadata,
-    coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom
+  SELECT ${cardColumns},visible.channel_ids[1] AS sales_channel_id
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
       bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
       JOIN product_category c ON c.id=pc.product_category_id WHERE pc.product_id=p.id AND c.deleted_at IS NULL) categories ON true
-    LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,
-      requires_quote jsonb,menu_order jsonb,total_sales jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
-    LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,total_sales jsonb,favorites_count jsonb,
-      is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
+    ${cardMetadata}
   WHERE p.deleted_at IS NULL AND p.status='published'
-    AND ($7::text[] IS NULL OR p.id=ANY($7::text[])) AND ($8::text IS NULL OR p.handle=$8)
+    AND ($7::text[] IS NULL OR p.id=ANY($7::text[]))
     AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM product_category_product pc JOIN subtree s
       ON s.id=pc.product_category_id WHERE pc.product_id=p.id))
     AND ($3::text IS NULL OR p.collection_id=$3)
@@ -54,8 +62,55 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
       OR p.id IN (SELECT v.product_id FROM product_variant v
         WHERE v.deleted_at IS NULL AND strpos(lower(v.sku),lower($6))>0))`,
     [channels,input.category_id ?? null,input.collection_id ?? null,input.legacy_collection ?? null,input.tag ?? null,input.q ?? null,
-      input.ids ?? null,handle ?? null,preferred ?? null])
+      input.ids ?? null])
   return rows
+}
+
+// Start at the unique live handle. The lateral aggregates only visit this
+// product's channels and categories. Walk active parents (including internal
+// nodes) to detect high-custom, using UNION to terminate on imported cycles.
+export async function productDetail(db: Pool, channels: string[], handle: string, preferred?: string) {
+  const {rows:[product]} = await db.query(`SELECT ${cardColumns},
+    CASE WHEN $3::text=ANY(visible.channel_ids) THEN $3 END AS preferred_channel_id,
+    CASE WHEN $3::text=ANY(visible.channel_ids) THEN $3 ELSE visible.channel_ids[1] END AS sales_channel_id,
+    p.description,coalesce(p.metadata->>'specifications',p.metadata#>>'{legacy,specifications}') AS specifications,
+    p.metadata#>'{legacy,gallery_images}' AS gallery,p.metadata#>>'{legacy,image}' AS legacy_image,
+    p.metadata#>>'{legacy,video}' AS video,
+    ARRAY(SELECT i.url FROM image i WHERE i.product_id=p.id AND i.deleted_at IS NULL ORDER BY i.rank,i.id) AS images,
+    ARRAY(SELECT jsonb_build_object('id',o.id,'title',o.title,'values',ARRAY(
+      SELECT DISTINCT val.value FROM product_variant v JOIN product_variant_option vo ON vo.variant_id=v.id
+      JOIN product_option_value val ON val.id=vo.option_value_id AND val.deleted_at IS NULL
+      WHERE v.product_id=p.id AND v.deleted_at IS NULL AND val.option_id=o.id ORDER BY val.value))
+      FROM product_product_option po JOIN product_option o ON o.id=po.product_option_id AND o.deleted_at IS NULL
+      WHERE po.product_id=p.id AND po.deleted_at IS NULL ORDER BY po.created_at,o.id) AS options,
+    categories.items AS categories,
+    ARRAY(SELECT jsonb_build_object('id',t.id,'value',t.value) FROM product_tags pt JOIN product_tag t ON t.id=pt.product_tag_id
+      WHERE pt.product_id=p.id AND t.deleted_at IS NULL ORDER BY t.value,t.id) AS tags
+  FROM (SELECT id,title,subtitle,handle,thumbnail,created_at,description,metadata FROM product
+    WHERE handle=$2 AND status='published' AND deleted_at IS NULL LIMIT 1) p
+  JOIN LATERAL (
+    SELECT array_agg(c.id ORDER BY c.created_at,c.id) AS channel_ids
+    FROM product_sales_channel sc JOIN sales_channel c ON c.id=sc.sales_channel_id
+    WHERE sc.product_id=p.id AND sc.sales_channel_id=ANY($1::text[])
+      AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled
+  ) visible ON visible.channel_ids IS NOT NULL
+  CROSS JOIN LATERAL (
+    WITH RECURSIVE direct AS (
+      SELECT c.id,c.parent_category_id,c.handle,c.name,c.rank,c.is_internal FROM product_category_product pc
+      JOIN product_category c ON c.id=pc.product_category_id
+      WHERE pc.product_id=p.id AND c.deleted_at IS NULL AND c.is_active
+    ), ancestors AS (
+      SELECT id,parent_category_id,handle FROM direct
+      UNION SELECT c.id,c.parent_category_id,c.handle FROM product_category c JOIN ancestors a ON c.id=a.parent_category_id
+      WHERE c.deleted_at IS NULL AND c.is_active
+    )
+    SELECT EXISTS(SELECT 1 FROM ancestors WHERE handle='high-custom') AS is_high_custom,
+      array_agg(handle) AS handles,
+      ARRAY(SELECT jsonb_build_object('id',id,'name',name,'handle',handle) FROM direct WHERE NOT is_internal ORDER BY rank,id) AS items
+    FROM direct WHERE NOT is_internal
+  ) categories
+  ${cardMetadata}`,[channels,handle,preferred ?? null])
+  return product
 }
 
 export async function variantCampaigns(db: Pool, productIds: string[]) {

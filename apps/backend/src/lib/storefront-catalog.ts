@@ -175,15 +175,9 @@ async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate
   const variants = rows.filter(v=>v.price_set_id && standardVariant(v,byProduct.get(v.product_id)))
   const priceSets = Array.from(new Set<string>(variants.map(v=>v.price_set_id).filter(Boolean)))
   const managed = variants.filter(v=>v.manage_inventory && !v.allow_backorder && v.metadata?.source_stock_status !== 'outofstock').map(v=>v.id)
-  const [prices,stock] = await Promise.all([
-    priceSets.length ? scope.resolve<IPricingModuleService>(Modules.PRICING).calculatePrices({id:priceSets},{context:{region_id:region.id,currency_code:region.currency_code}}) : [],
-    stockedVariants(db,managed,channels),
-  ])
-  const byPriceSet = new Map(prices.map(p=>[p.id,p] as const))
   const grouped = new Map<string,any[]>()
   const limited = new Set<string>()
   for (const v of variants) {
-    v.calculated_price = byPriceSet.get(v.price_set_id)
     const list = grouped.get(v.product_id) ?? []
     list.push(v)
     grouped.set(v.product_id,list)
@@ -191,7 +185,14 @@ async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate
     const own = v.metadata?.catalog_pricing?.sale ?? v.metadata?.sale
     if ((campaign ?? own)?.enabled && (priceAmount(campaign?.total) != null || priceAmount(own?.total) != null)) limited.add(v.product_id)
   }
-  const holds = limited.size ? await saleHoldUsage(db,Array.from(limited)) : []
+  // Quota membership depends on the SKU and campaign, not the price result.
+  const [prices,stock,holds] = await Promise.all([
+    priceSets.length ? scope.resolve<IPricingModuleService>(Modules.PRICING).calculatePrices({id:priceSets},{context:{region_id:region.id,currency_code:region.currency_code}}) : [],
+    stockedVariants(db,managed,channels),
+    limited.size ? saleHoldUsage(db,Array.from(limited)) : [],
+  ])
+  const byPriceSet = new Map(prices.map(p=>[p.id,p] as const))
+  for (const v of variants) v.calculated_price = byPriceSet.get(v.price_set_id)
   for (const e of entries) {
     e.card = productCard(e,grouped.get(e.id) ?? [],holds.filter(h=>h.product_id===e.id),region.currency_code,now,stock,detail)
   }
@@ -203,7 +204,7 @@ async function hydrate(scope: MedusaContainer, db: Pool, entries: Candidate[], c
     e.card = productCard(e,[],[],region.currency_code,now)
     return false
   })
-  // Two product batches, each with at most two concurrent prices/stock reads.
+  // Bound concurrent batches, including those that need stock and sale holds.
   const size = 250
   for (let i=0; i<entries.length; i+=2*size) {
     const work = [hydrateBatch(scope,db,entries.slice(i,i+size),channels,region,now)]
@@ -296,8 +297,10 @@ export async function storefrontCatalog(scope: MedusaContainer, channels: string
 }
 
 export async function detailCard(scope: MedusaContainer, db: Pool, header: any, channels: string[], region: Region) {
-  const entry = candidate({...header,region_id:region.id})
-  const [images] = await Promise.all([hoverImages(db,[entry.id]),loadRatings(db,[entry]),
+  // The detail images already have hoverImages' rank/id order. productCard
+  // selects the first non-empty, non-cover URL before gallery normalization.
+  const entry = candidate({...header,region_id:region.id,images:header.images.map(url=>({url}))})
+  await Promise.all([loadRatings(db,[entry]),
     hydrateBatch(scope,db,[entry],channels,region,Date.now(),true)])
-  return {...entry.card!,hover_image:images.get(entry.id) ?? null,rating_avg:entry.rating,review_count:entry.reviewCount,variants:entry.variants}
+  return {...entry.card!,rating_avg:entry.rating,review_count:entry.reviewCount,variants:entry.variants}
 }

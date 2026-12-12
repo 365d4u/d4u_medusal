@@ -71,7 +71,33 @@ export function validAdminMediaUrl(value: unknown, env: NodeJS.ProcessEnv = proc
   return false
  }
 }
-export async function publicReviews(kind:'reviews'|'product-reviews'='reviews'){const data=await contentRecord(kind);return (data?.reviews||[]).filter((r:any)=>!r.status||r.status==='approved').map(({reviewer_email,email,ip_address,...r}:any)=>r)}
+function publicReview({reviewer_email,email,ip_address,...review}: any) {
+  return review
+}
+
+export async function publicReviews(kind:'reviews'|'product-reviews'='reviews') {
+  const data = await contentRecord(kind)
+  return (data?.reviews || []).filter((r:any)=>!r.status || r.status==='approved').map(publicReview)
+}
+
+export async function publicProductReviews(ids: string[]) {
+  // Retain direct matches even for imports without a native product. Legacy
+  // reviews with a falsy status are public, as in publicReviews above.
+  const {rows} = await managementDb().query(`WITH matches AS (
+    SELECT id,metadata->'legacy'->>'id' AS legacy_id FROM product
+    WHERE deleted_at IS NULL AND (id=ANY($1::text[]) OR metadata->'legacy'->>'id'=ANY($1::text[]))
+  ), aliases(id) AS (
+    SELECT unnest($1::text[]) UNION SELECT id FROM matches UNION SELECT coalesce(legacy_id,'') FROM matches
+  )
+  SELECT review FROM d4u_content_record
+    CROSS JOIN LATERAL jsonb_array_elements(nullif(payload->'reviews','null')) WITH ORDINALITY AS r(review,position)
+  WHERE key='product-reviews' AND deleted_at IS NULL
+    AND review->>'product_id' IN (SELECT id FROM aliases)
+    AND (review->'status' IS NULL OR review->'status' IN ('null','false','0','""','"approved"'))
+  ORDER BY position`,[ids])
+  // Keep the original order for tied dates/ratings and every reply for root paging.
+  return rows.map(({review})=>publicReview(review))
+}
 export async function reviewOptions(product=false){return await contentRecord('settings:'+(product?'product-reviews':'reviews'))||{revision:0,require_approval:false,blocked_words:product?[]:['fake','scam','scammer','fraud','spam']}}
 export function validateReviewOptions(input:any,product=false){
  if(typeof input.require_approval!=='boolean'||!Array.isArray(input.blocked_words)||input.blocked_words.length>200||input.blocked_words.some((w:any)=>typeof w!=='string'||w.length>100))throw bad('Invalid review moderation settings.')

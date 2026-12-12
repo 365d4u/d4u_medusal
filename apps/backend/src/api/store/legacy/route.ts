@@ -2,7 +2,7 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
-import {publicReviews,managementDb} from '../../../lib/store-management'
+import {publicProductReviews,publicReviews} from '../../../lib/store-management'
 import {catalogPresentation,freshDrops,homepageReviews} from '../../../lib/catalog-pricing'
 
 let cachedCatalog: any[] | undefined
@@ -17,19 +17,14 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     return res.json(await getContent(action) || {})
   }
   if (["reviews","product_reviews"].includes(action)) {
-    const data: any = await getContent("reviews") || { reviews: [] }
     const size = Math.max(1, Math.min(100, Number(req.query.per_page) || 10))
     const page = Math.max(1, Number(req.query.page) || 1)
-    let reviews=await publicReviews(action==='product_reviews'?'product-reviews':'reviews')
+    let reviews = action === 'product_reviews'
+      ? await publicProductReviews(String(req.query.product_id || '').split(',').slice(0,20))
+      : await publicReviews()
     if(action==='reviews'&&req.query.context==='home'){
       const selected=homepageReviews(reviews);res.setHeader('Cache-Control','no-store')
       return res.json({reviews:selected,total:selected.length,current_page:1,max_pages:1,per_page:10})
-    }
-    if(action==='product_reviews'){
-      const ids=String(req.query.product_id||'').split(',').slice(0,20)
-      const aliases=await managementDb().query(`SELECT id,metadata->'legacy'->>'id' AS legacy_id FROM product WHERE deleted_at IS NULL AND (id=ANY($1::text[]) OR metadata->'legacy'->>'id'=ANY($1::text[]))`,[ids])
-      for(const p of aliases.rows)ids.push(p.id,String(p.legacy_id||''))
-      reviews=reviews.filter(r=>ids.includes(String(r.product_id)))
     }
     if(req.query.rating_filter)reviews=reviews.filter(r=>Number(r.rating)===Number(req.query.rating_filter))
     reviews.sort((a,b)=>req.query.sort_by==='rating_desc'?Number(b.rating)-Number(a.rating):req.query.sort_by==='rating_asc'?Number(a.rating)-Number(b.rating):String(b.review_date).localeCompare(String(a.review_date)))

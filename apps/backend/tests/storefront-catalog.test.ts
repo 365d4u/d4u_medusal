@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { catalogPage, storefrontCatalog } from '../src/lib/storefront-catalog'
+import { clearStorefrontContextCache } from '../src/lib/storefront-context-cache'
 import { database } from '../src/modules/payment-shared/security'
 import { parseCatalogProductsQuery } from '../src/shared/contracts'
 import { PGlite } from '@electric-sql/pglite'
@@ -74,6 +75,7 @@ test('native products ignore orphan reviews and sort finite ranks ahead of inval
 })
 
 async function catalogFixture(t, size: number, real = false) {
+  clearStorefrontContextCache()
   const isolated = real ? await storefrontPostgres(t) : null
   const pg = isolated ? {query:isolated.pool.query.bind(isolated.pool),exec:(sql:string)=>isolated.pool.query(sql)} : new PGlite()
   if (pg instanceof PGlite) t.after(()=>pg.close())
@@ -85,7 +87,7 @@ async function catalogFixture(t, size: number, real = false) {
   const query = t.mock.method(database(url),'query',(sql,args)=>{
     if (sql.includes('FROM product_variant v LEFT JOIN product_variant_price_set')) reads.variants.push(...args[0])
     if (sql.includes('WITH per_item')) reads.stock.push(...args[0])
-    if (sql.includes('FROM image i')) reads.images.push(...args[0])
+    if (sql.includes('DISTINCT ON (i.product_id)')) reads.images.push(...args[0])
     if (sql.includes("key='product-reviews'")) reads.reviews.push(...args[0])
     if (sql.includes('AS variant_reserved')) reads.holds.push(...args[0])
     return pg.query(sql,args)
@@ -144,8 +146,117 @@ async function catalogFixture(t, size: number, real = false) {
     for (const ids of Object.values(reads)) ids.length=0
     return (await storefrontCatalog(scope,channels,parseCatalogProductsQuery(input)))!
   }
-  return {pg,reads,scope,get,amounts,queries:query.mock}
+  async function detail(handle='p1',channels=['A'],params={},key='pk_test') {
+    const before = query.mock.callCount()
+    const res:any = {code:200,status(code){this.code=code;return this},json(data){this.data=data}}
+    await detailRoute({scope,params:{handle},query:params,publishable_key_context:{key,sales_channel_ids:channels}} as any,res)
+    return {code:res.code,data:res.data,sql:query.mock.callCount()-before}
+  }
+  return {pg,reads,scope,get,detail,amounts,queries:query.mock}
 }
+
+test('detail derives the exact listing hover URL in its one product read and keeps price sets live',async t=>{
+  const {pg,reads,get,detail,amounts} = await catalogFixture(t,4)
+  await pg.exec(`UPDATE product_variant SET manage_inventory=false;
+    UPDATE product SET thumbnail=null WHERE id='p2';
+    INSERT INTO image VALUES ('z','p1','z-last',2,null),('a','p1','first',2,null),('b','p1','thumb',1,null),
+      ('c','p1','removed',0,now()),('d','p1','',0,null),('e','p1',null,0,null),('f','p1','thumb',0,null),
+      ('g','p1','first',3,null),('h','p2','no-cover',null,null),('i','p3','thumb',1,null);
+    INSERT INTO product_variant VALUES ('extra','p1','FULL','Full','{}',false,false,null),
+      ('dep','p1','ITEM-FIRST-DEPOSIT','Custom','{}',false,false,null);
+    INSERT INTO price_set VALUES('override',null),('deposit',null);
+    INSERT INTO product_variant_price_set VALUES('extra','override',null),('dep','deposit',null);
+    INSERT INTO price VALUES('override','usd',1,null),('set-vp1','usd',2,null)`)
+  amounts.set('set-vp1',[20,35])
+  amounts.set('override',[65,65])
+  amounts.set('deposit',[1,1])
+  const {products} = await get()
+  reads.images.length = reads.prices.length = 0
+  for (const [index,expected] of ['first','no-cover',null,null].entries()) {
+    const handle = 'p'+(index+1)
+    const {data:{product},sql} = await detail(handle)
+    // Cold context adds two SQL reads to product, reviews and variants.
+    assert.equal(sql,index===0 ? 5 : 3)
+    assert.equal(product.hover_image,expected)
+    for (const [field,value] of Object.entries(products.find(p=>p.handle===handle)!)) assert.deepEqual(product[field],value,field)
+    if (index===0) assert.deepEqual(product.variants.map(v=>[v.id,v.price,v.compare_at_price]),
+      [['vp1','20.00','35.00'],['extra','65.00',null]])
+  }
+  assert.deepEqual(reads.images,[])
+  assert.equal(reads.prices.includes('deposit'),false)
+  assert.deepEqual(reads.holds,[])
+  amounts.set('set-vp1',[85,85])
+  assert.equal((await detail()).data.product.from_price,'65.00')
+})
+
+test('detail walks active ancestors including internal nodes and rechecks visibility for aliases and handles',async t=>{
+  const {pg,reads,detail} = await catalogFixture(t,1)
+  await pg.exec(`UPDATE product SET metadata='{"legacy":{"original_url":"/product/old/"}}';
+    INSERT INTO product_category VALUES ('hc',null,true,false,null,'high-custom'),
+      ('private','hc',true,true,null,'hidden'),('leaf','private',true,false,null,'leaf'),
+      ('cycle','cycle',true,false,null,'cycle');
+    INSERT INTO product_category_product VALUES ('p1','leaf'),('p1','cycle')`)
+  const quote = await detail()
+  assert.equal(quote.sql,5)
+  assert.deepEqual(quote.data.product.category_handles,['cycle','leaf'])
+  assert.equal(quote.data.product.requires_quote,true)
+  assert.deepEqual(quote.data.product.variants,[])
+  assert.deepEqual([reads.prices,reads.holds,reads.stock],[[],[],[]])
+  await pg.exec("UPDATE product_category SET is_active=false WHERE id='private'")
+  assert.equal((await detail()).data.product.requires_quote,false)
+  assert.deepEqual(await detail('old'),{code:200,data:{redirect_to:'/product/p1'},sql:2})
+  assert.deepEqual(await detail('unknown'),{code:404,data:{code:'PRODUCT_NOT_FOUND'},sql:2})
+  assert.equal((await detail('p1',[])).code,403)
+  assert.equal((await detail('p1',['B'])).code,404)
+  assert.equal((await detail('old',['B'])).code,404)
+  await pg.exec("UPDATE sales_channel SET is_disabled=true WHERE id='A'")
+  for (const handle of ['p1','old']) {
+    assert.deepEqual(await detail(handle),{code:404,data:{code:'CATALOG_CONTEXT_NOT_FOUND'},sql:2})
+  }
+  await pg.exec("UPDATE sales_channel SET is_disabled=false; UPDATE product SET status='draft'")
+  for (const handle of ['p1','old']) assert.equal((await detail(handle)).code,404)
+})
+
+test('limited detail starts stock and sale holds during pricing and never pools two cart channels',async t=>{
+  const {pg,scope,detail,reads} = await catalogFixture(t,1)
+  const sale = {enabled:true,price:25,total:3}
+  await pg.query('UPDATE product SET metadata=$1',[{legacy:{seckill:sale}}])
+  await pg.exec(`INSERT INTO sales_channel VALUES ('sc_first',null,false,'2020-01-01'),('sc_second',null,false,'2020-01-02');
+    INSERT INTO product_sales_channel VALUES ('p1','sc_first',null),('p1','sc_second',null);
+    INSERT INTO sales_channel_stock_location VALUES ('sc_first','L1',null),('sc_second','L2',null);
+    INSERT INTO product_variant_inventory_item VALUES ('link','vp1','item',2,null);
+    INSERT INTO inventory_item VALUES ('item',null);
+    INSERT INTO inventory_level VALUES ('item','L1',1,0,null),('item','L2',1,0,null)`)
+  const pricing = scope.resolve('pricing')
+  scope.resolve = ()=>({calculatePrices:async (...args)=>{
+    assert.deepEqual([reads.stock,reads.holds],[[],[]])
+    await Promise.resolve()
+    assert.deepEqual([reads.stock,reads.holds],[['vp1'],['p1']])
+    return pricing.calculatePrices(...args)
+  }})
+  const channels = ['sc_second','sc_first']
+  const first = await detail('p1',channels)
+  assert.equal(first.sql,7)
+  assert.equal(first.data.product.in_stock,false)
+  assert.equal(first.data.product.sales_channel_id,'sc_first')
+  scope.resolve = ()=>pricing
+  await pg.exec("UPDATE inventory_level SET stocked_quantity=2 WHERE location_id='L2'")
+  const auto = await detail('p1',channels)
+  assert.equal(auto.sql,5)
+  assert.equal(auto.data.product.sales_channel_id,'sc_second')
+  assert.equal(auto.data.product.sale.remaining,3)
+  await pg.query(`INSERT INTO d4u_catalog_sale_hold VALUES ('a','p1','vp1','cart',$1,2,'held',now()+interval '1 hour',null)`,[saleVersion({},sale)])
+  for (const [preferred,available] of [['sc_first',false],['sc_second',true]] as const) {
+    const {data:{product},sql} = await detail('p1',[...channels].reverse(),{cart_sales_channel_id:preferred})
+    assert.equal(sql,5)
+    assert.equal(product.sales_channel_id,preferred)
+    assert.equal(product.in_stock,available)
+    assert.equal(product.variants[0].in_stock,available)
+    assert.equal(product.variants[0].sale.remaining,1)
+  }
+  await pg.exec('UPDATE d4u_catalog_sale_hold SET quantity=3')
+  assert.deepEqual((await detail('p1',channels)).data.product.variants,[])
+})
 
 test('published PK channel union, visible subtree and collection scope over 2,000 products',async t=>{
   const {pg,scope,reads,get}=await catalogFixture(t,2010)

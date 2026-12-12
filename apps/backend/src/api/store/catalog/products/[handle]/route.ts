@@ -10,8 +10,9 @@ export async function GET(req: MedusaStoreRequest, res: MedusaResponse) {
     return res.status(400).json({code:'INVALID_INPUT'})
   const handle = req.params.handle
   if (!handle || handle.length>255 || /[\/\\?#\x00-\x1f\x7f]/.test(handle)) return res.status(404).json({code:'PRODUCT_NOT_FOUND'})
-  const context = await catalogContext(channels)
+  const context = await catalogContext(channels,{publishableKey:req.publishable_key_context.key})
   if (!context) return res.status(404).json({code:'CATALOG_CONTEXT_NOT_FOUND'})
   const detail = await catalogDetail(req.scope,context,handle,preferred as string | undefined)
+  if (detail && 'code' in detail) return res.status(404).json(detail)
   return detail ? res.json(detail) : res.status(404).json({code:'PRODUCT_NOT_FOUND'})
 }
