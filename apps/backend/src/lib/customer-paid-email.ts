@@ -1,4 +1,7 @@
-import { mailEscape } from './email-management'
+import {
+  amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
+  emailMoney, emailNote, paymentBadge, paymentConfirmed, secureEmailUrl,
+} from './brand-email-layout'
 import { validInvoiceEmail } from './invoice-note'
 import { orderPdf } from './order-pdf'
 
@@ -19,18 +22,66 @@ export function customerPaidEmailEligible(order:any,payment:any,env:NodeJS.Proce
     && order.status!=='canceled' && Number(order.total)>0
     && (order.payment_collections||[]).reduce((sum:number,c:any)=>sum+Number(c.captured_amount||0),0)>=Number(order.total)
 }
-export function customerPaidEmail(order:any,method:string) {
-  const esc=mailEscape,currency=String(order.currency_code).toUpperCase()
-  const money=(value:any)=>`${Number(value||0).toFixed(2)} ${currency}`
-  const products=(order.items||[]).map((item:any)=>({title:String(item.title||item.product_title||'Item'),quantity:Number(item.quantity),total:item.total??Number(item.unit_price)*Number(item.quantity)}))
-  const address=(a:any)=>a?[`${a.first_name||''} ${a.last_name||''}`.trim(),a.company,a.address_1,a.address_2,[a.city,a.province,a.postal_code].filter(Boolean).join(', '),String(a.country_code||'').toUpperCase()].filter(Boolean).join('\n'):''
-  const billing=address(order.billing_address),shipping=address(order.shipping_address)
-  const payment=({ 'ppcp-gateway':'PayPal',oceancreditcardonepage:'Debit or Credit Card',oceanapplepay:'Apple Pay' } as any)[method]||method
-  const greeting=order.billing_address?.first_name?`Hi ${order.billing_address.first_name},`:'Hi,'
-  const subject='Your 365D4U order has been received!'
-  const html=`<div style="background:#f7f7f7;padding:24px;font-family:Arial,sans-serif;color:#333"><div style="max-width:600px;margin:auto;background:white"><div style="padding:28px;background:#7f54b3;color:white"><h1 style="margin:0;font-size:26px">Thank you for your order</h1></div><div style="padding:28px"><p>${esc(greeting)}</p><p>Just to let you know — we've received your payment, and your order is now being processed.</p><h2>Order #${esc(order.display_id)}</h2><table style="border-collapse:collapse;width:100%" cellpadding="10" border="1"><thead><tr><th align="left">Product</th><th>Quantity</th><th>Total</th></tr></thead><tbody>${products.map(i=>`<tr><td>${esc(i.title)}</td><td>${esc(i.quantity)}</td><td>${esc(money(i.total))}</td></tr>`).join('')}</tbody><tfoot><tr><th colspan="2" align="left">Payment method</th><td>${esc(payment)}</td></tr><tr><th colspan="2" align="left">Total</th><td>${esc(money(order.total))}</td></tr></tfoot></table>${billing?`<h3>Billing address</h3><p>${esc(billing).replace(/\n/g,'<br>')}<br>${esc(order.email)}</p>`:''}${shipping?`<h3>Shipping address</h3><p>${esc(shipping).replace(/\n/g,'<br>')}</p>`:''}<p>Thanks for shopping with 365D4U!</p></div></div></div>`
-  return {subject,html,text:`${greeting}\nThank you for your order. We've received your payment, and your order is now being processed.\nOrder #${order.display_id}\n${products.map(i=>`${i.title} × ${i.quantity}: ${money(i.total)}`).join('\n')}\nPayment method: ${payment}\nTotal: ${money(order.total)}\n${billing?'Billing address:\n'+billing+'\n':''}${shipping?'Shipping address:\n'+shipping+'\n':''}Thanks for shopping with 365D4U!`}
+
+const paymentNames: Record<string, string> = {
+  'ppcp-gateway': 'PayPal',
+  oceancreditcardonepage: 'Credit or Debit Card',
+  oceanapplepay: 'Apple Pay',
 }
+
+function formatAddress(address: any) {
+  if (!address) return ''
+  return [
+    [address.first_name, address.last_name].filter(Boolean).join(' '),
+    address.company, address.address_1, address.address_2,
+    [address.city, address.province, address.postal_code].filter(Boolean).join(', '),
+    String(address.country_code || '').toUpperCase(),
+  ].filter(Boolean).join('\n').trim()
+}
+
+export function customerPaidEmail(order: any, method: string) {
+  const currency = String(order.currency_code).toUpperCase()
+  const money = (value: number) => emailMoney(Number(value || 0).toFixed(2), currency)
+  const products = (order.items || []).map((item: any) => ({
+    title: String(item.title || item.product_title || 'Item'),
+    quantity: Number(item.quantity),
+    amount: money(item.total ?? Number(item.unit_price) * Number(item.quantity)),
+  }))
+  const shipping = formatAddress(order.shipping_address)
+  const billing = formatAddress(order.billing_address)
+  const addresses = [
+    { title: 'Shipping address', details: shipping },
+    { title: 'Billing address', details: billing ? [billing, order.email].filter(Boolean).join('\n') : '' },
+  ].filter(address => address.details)
+  const firstName = String(order.billing_address?.first_name || '').trim()
+  const greeting = firstName ? `Hi ${firstName},` : 'Hi,'
+  const payment = paymentNames[method] || method
+  const total = money(order.total)
+  const heading = 'Thank you for your order'
+  const intro = `${greeting}\nWe received your payment for Order #${order.display_id} via ${payment}. We’re now processing your order.`
+  const receipt = 'Your official PDF receipt is attached for your records.'
+  const origin = secureEmailUrl(process.env.STOREFRONT_URL)?.origin
+  const account = origin && origin + '/account'
+  const action = 'View Order in My Account'
+  const html = brandEmailLayout({
+    heading, badge: 'ORDER RECEIPT',
+    preheader: `Payment confirmed for Order #${order.display_id}. Your PDF receipt is attached.`,
+    bodyHtml: [
+      paymentBadge(), emailIntro(heading, intro), amountCard('Total Paid', total),
+      ...products.map(item => detailCard({ title: item.title, details: `Qty ${item.quantity}`, amount: item.amount })),
+      ...addresses.map(detailCard), emailNote(receipt),
+      account ? emailButton(action, account) : '',
+    ].join('\n'),
+  })
+  const text = [
+    paymentConfirmed, heading, '', intro, '', `Total Paid  ${total}`, '',
+    ...products.map(item => `${item.title} × ${item.quantity}  ${item.amount}`),
+    ...addresses.map(address => `\n${address.title}\n${address.details}`),
+    '', receipt, ...(account ? ['', action, account] : []), '', brandFooterText,
+  ].join('\n')
+  return { subject: 'Your 365D4U order has been received!', html, text }
+}
+
 export async function customerPaidAttachment(order:any) {
   // Customer-facing snapshot only; never pass staff notes or internal metadata.
   const {display_id,created_at,email,currency_code,total,items,billing_address,shipping_address}=order

@@ -75,12 +75,12 @@ test('Committed payment snapshots send escaped customer mail once and isolate fa
   assert.equal(snapshot.paid_at, '2026-10-01T01:00:00.000Z')
   const mail = messages[0]
   for (const body of [mail.text, mail.html]) {
-    assert.ok(body.includes('Payment received at ' + snapshot.paid_at))
-    assert.ok(body.includes('Paid as of this payment: USD 123.45 / USD 1535.00'))
+    assert.ok(body.includes('Oct 1, 2026 · 01:00 UTC'))
+    assert.ok(body.includes('Paid $123.45 / $1535.00'))
   }
   assert.deepEqual(mail.to, { address: order.customer_email })
   assert.equal(mail.from.name, '365D4U')
-  for (const part of ['365D4U', order.order_no, '&lt;Ring &amp; &quot;gold&quot;&gt;', 'USD 123.45', 'USD 1535.00',
+  for (const part of ['365D4U', order.order_no, '&lt;Ring &amp; &quot;gold&quot;&gt;', '$123.45 USD', '$1535.00',
     'Stage 1', env.CUSTOM_STOREFRONT_URL + '/account/custom-orders/' + order.id]) assert.ok(mail.html.includes(part), part)
   assert.doesNotMatch(mail.html, /<Ring/)
   assert.doesNotMatch(JSON.stringify(mail), /internal-workshop|Cash register|test-password/)
@@ -154,7 +154,9 @@ test('Card rollback creates no deliveries; a settled card produces one email wit
     async sendMail(mail: Row) { html = mail.html; return { accepted: [a.customer_email] } }, close() {} }) })
   assert.equal(mq.published.length, settled)
   assert.equal((await getEmail()).status, 'delivered')
-  for (const no of [a.order_no,b.order_no,'USD 10.02','Payment received at ' + originalPaidAt]) assert.ok(html.includes(no))
+  const paidDay = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(originalPaidAt))
+  for (const part of [a.order_no, b.order_no, '$10.02 USD', `${paidDay} · ${originalPaidAt.slice(11, 16)} UTC`])
+    assert.ok(html.includes(part), part)
   for (const privateValue of [batch.access_token, c.order_no, 'ocean_over_limit', '/payment-cards/']) assert.ok(!html.includes(privateValue))
 })
 

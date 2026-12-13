@@ -15,7 +15,7 @@ test('Invoice mail escapes customer text and requires the matching unified payme
  const origin='https://testmedusa.365d4u.com',path=invoicePayPath({display_id:200001,token:'d'.repeat(64)})
  const invoice={display_id:200001,payment_url:origin+path,amount:1,items:[{title:'<img src=x>',quantity:2}],customer_note:'first@example.com\n<script>alert(1)</script>'}
  const mail=renderInvoiceEmail(invoice,origin)
- assert.equal(mail.subject,'Invoice #200001');assert.match(mail.html,/Complete your purchase/);assert.ok(mail.html.includes(invoice.payment_url));assert.match(mail.html,/first@example.com<br>&lt;script&gt;/);assert.doesNotMatch(mail.html,/<script>|<img src=x>|\{\{/)
+ assert.equal(mail.subject,'Invoice #200001');assert.match(mail.html,/Complete your payment/);assert.ok(mail.html.includes(invoice.payment_url));assert.match(mail.html,/first@example.com<br>&lt;script&gt;/);assert.doesNotMatch(mail.html,/<script>|<img src=x>|\{\{/)
  assert.ok(mail.text.includes(invoice.payment_url))
  for(const payment_url of ['https://other.invalid'+path,origin+'/payit/200001/mo_abc1234',origin+path+'?redirect=/','https://user@testmedusa.365d4u.com'+path])
    assert.throws(()=>renderInvoiceEmail({...invoice,payment_url},origin))

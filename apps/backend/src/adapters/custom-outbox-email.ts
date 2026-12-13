@@ -1,4 +1,8 @@
-import { formatCentsToMajorString } from '../shared/contracts'
+import { formatCentsToMajorString, formatCentsUsd } from '../shared/contracts'
+import {
+  amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
+  emailMoney, emailNote, paymentBadge, paymentConfirmed,
+} from '../lib/brand-email-layout'
 import { validInvoiceEmail } from '../lib/invoice-note'
 import { paidSmtpSettings } from '../lib/paid-smtp'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
@@ -13,32 +17,63 @@ export interface ReceiptItem {
   stage: number
 }
 export interface ReceiptEmail {
-  paid_at: string
+  paid_at?: string | null
   recipient: string
   currency_code: string
   items: ReceiptItem[]
 }
 
-function escapeHtml(text: string) {
-  return text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+const stages = [
+  'Awaiting Stage 1', 'Stage 1 · Concept Sketch', 'Stage 2 · 3D Design',
+  'Stage 3 · Production', 'Stage 4 · Final Delivery',
+]
+
+function receiptDate(paidAt: ReceiptEmail['paid_at']) {
+  // Older durable snapshots predate paid_at. Never substitute the delivery time.
+  if (!paidAt) return ''
+  const date = new Date(paidAt)
+  if (!Number.isFinite(date.getTime())) return ''
+  const day = date.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })
+  return `${day} · ${date.toISOString().slice(11, 16)} UTC`
 }
 
 export function receiptMail(receipt: ReceiptEmail, origin: string) {
-  const amount = (cents: number) => receipt.currency_code.toUpperCase() + ' ' + formatCentsToMajorString(cents)
-  const lines = receipt.items.map(item => {
-    const url = origin + '/account/custom-orders/' + encodeURIComponent(item.order_id)
-    const stage = item.stage ? 'Stage ' + item.stage : 'Awaiting stage 1'
-    const details = [item.order_no, item.label, 'Payment received: ' + amount(item.amount_cents),
-      'Paid as of this payment: ' + amount(item.total_paid_cents) + ' / ' + amount(item.grand_total_cents), stage]
-    return { text: [...details, url].join('\n'), html: '<p>' + details.map(escapeHtml).join('<br>') +
-      '<br><a href="' + escapeHtml(url) + '">View your custom order</a></p>' }
+  const currency = receipt.currency_code.toUpperCase()
+  const money = (cents: number) => emailMoney(formatCentsToMajorString(cents), currency)
+  const progressMoney = currency === 'USD' ? formatCentsUsd : money
+  const total = money(receipt.items.reduce((sum, item) => sum + item.amount_cents, 0))
+  const ordersUrl = origin + '/account/custom-orders'
+  const orders = receipt.items.map(item => {
+    const progressUrl = ordersUrl + '/' + encodeURIComponent(item.order_id)
+    const stage = stages[item.stage] ?? stages[0]
+    const progress = `Paid ${progressMoney(item.total_paid_cents)} / ${progressMoney(item.grand_total_cents)}`
+    const amount = money(item.amount_cents)
+    const title = `Order #${item.order_no}`
+    const details = [item.label, stage, progress].join('\n')
+    return {
+      progressUrl,
+      html: detailCard({ title, amount, details, progressUrl }),
+      text: [title, item.label, `This payment  ${amount}`, stage, progress, 'View Order Progress', progressUrl].join('\n'),
+    }
   })
-  const total = amount(receipt.items.reduce((sum, item) => sum + item.amount_cents, 0))
-  // Older durable snapshots predate paid_at. Never substitute the delivery time.
-  const received = receipt.paid_at ? 'Payment received at ' + receipt.paid_at : 'Payment received'
-  return { subject: '365D4U custom order payment received',
-    text: '365D4U — ' + received + ' · ' + total + '\n\n' + lines.map(item => item.text).join('\n\n'),
-    html: '<h1>365D4U</h1><h2>' + escapeHtml(received) + ' · ' + escapeHtml(total) + '</h2>' + lines.map(item => item.html).join('') }
+  const heading = 'Custom payment received'
+  const received = receiptDate(receipt.paid_at)
+  const action = 'Track 4-Stage Progress'
+  const url = orders.length === 1 ? orders[0].progressUrl : ordersUrl
+  const note = 'Your payment goes toward your physical jewelry. Concept sketches and 3D design previews are included at no extra cost.'
+  const html = brandEmailLayout({
+    heading, badge: 'CUSTOM STUDIO',
+    preheader: `We received ${total} toward your custom jewelry. Follow the progress of your order.`,
+    bodyHtml: [
+      paymentBadge(), emailIntro(heading, received), amountCard('Amount Settled', total),
+      ...orders.map(order => order.html), emailButton(action, url), emailNote(note),
+    ].join('\n'),
+  })
+  const text = [
+    paymentConfirmed, heading, ...(received ? [received] : []), `Amount Settled  ${total}`, '',
+    orders.map(order => order.text).join('\n\n'), '', action, url, '', note, '', brandFooterText,
+  ].join('\n')
+  return { subject: '365D4U custom order payment received', html, text }
 }
 
 export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTransport = require('nodemailer').createTransport) {
