@@ -111,11 +111,11 @@ export async function ordersById(db: Connection, ids: string[], lock = false) {
   // Historical unconfirmed revisions could overwrite the mutable price. Resolve
   // after acquiring the row lock, including tombstones, without rewriting history.
   const revisions = await db.query(`SELECT DISTINCT ON (custom_order_id) custom_order_id,
-    revision_no,customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL AS confirmed,
+    revision_no,customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL AND snapshot_json->>'voided_at' IS NULL AS confirmed,
     new_product_total_cents,new_shipping_fee_cents,prev_product_total_cents,prev_shipping_fee_cents,snapshot_json
     FROM d4u_custom_quote_revision WHERE custom_order_id=ANY($1::text[])
-    ORDER BY custom_order_id,(customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL) DESC,
-      CASE WHEN customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL THEN -revision_no ELSE revision_no END`,[ids])
+    ORDER BY custom_order_id,(customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL AND snapshot_json->>'voided_at' IS NULL) DESC,
+      CASE WHEN customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL AND snapshot_json->>'voided_at' IS NULL THEN -revision_no ELSE revision_no END`,[ids])
   const effective = new Map(revisions.rows.map(r=>[r.custom_order_id,r]))
   for (const o of rows) {
     const r = effective.get(o.id)

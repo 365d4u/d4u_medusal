@@ -83,6 +83,15 @@ export async function requireOrdinary(db: Connection,ids: string[]) {
     conflict('Order requires reconciliation')
 }
 
+function nativeMinor(value: unknown,digits:number) {
+  const match=/^(\d+)(?:\.(\d+))?$/.exec(String(value))
+  if (!match || !Number.isInteger(digits) || digits<0 || digits>12 || /[1-9]/.test((match[2]??'').slice(digits)))
+    conflict('Invalid payment precision')
+  const amount=Number(match[1]+(match[2]??'').slice(0,digits).padEnd(digits,'0'))
+  if (!Number.isSafeInteger(amount) || amount<=0) conflict('Invalid payment amount')
+  return amount
+}
+
 // Raw Medusa writes keep their normal auth and workflow. They must not turn a
 // physical anchor into a second sales ledger or ship against stale approval.
 export async function guardNativeOperation(db: Connection,path: string,body: Row,lock?: (id:string)=>Promise<void>) {
@@ -91,19 +100,40 @@ export async function guardNativeOperation(db: Connection,path: string,body: Row
   for (const id of ids) await lock?.(id)
   await requireOrdinary(db,ids)
   if (family==='fulfillments') conflict('Use the order fulfillment workflow')
+  const charge=(family==='payments' && operation==='capture') ||
+    (family==='payment-collections' && ['mark-as-paid','payment-sessions'].includes(operation)) ||
+    (family==='orders' && operation==='payment-sessions')
   const action=family==='payments' && operation==='refund' ? 'refund' :
     family!=='orders' ? null : operation==='fulfillments' ?
       !pack ? 'fulfill' : path.endsWith('/shipments') ? 'ship' : path.endsWith('/mark-as-delivered') ? 'complete' : null
       : operation==='cancel' ? 'cancel' : null
-  if (!action) return
+  if (!action && !charge) return
   for (const id of ids) {
     const row=await authoritativeOrder(db,id,internalAccess)
-    if (!summary(row,internalAccess).allowed_actions.includes(action)) conflict('Blocked order operation')
+    if (charge) {
+      const due=Number(row.total)-Number(row.net)
+      if (!row.priced || row.order_status!=='active' || row.refund_status!=='none' || due<=0 ||
+        row.reasons.some((r:string)=>r!=='INVOICE_MANUAL')) conflict('Payment requires review')
+      if (family==='payments') {
+        const {rows}=await db.query(`SELECT p.amount-coalesce(sum(c.amount),0) AS remaining FROM payment p
+          LEFT JOIN capture c ON c.payment_id=p.id AND c.deleted_at IS NULL
+          WHERE p.id=$1 AND p.deleted_at IS NULL AND p.canceled_at IS NULL AND p.captured_at IS NULL
+            AND lower(p.currency_code)=$2 GROUP BY p.id`,[target,row.currency_code])
+        if (rows.length!==1) conflict('Payment is not authorized')
+        const remaining=nativeMinor(rows[0].remaining,row.minor_digits)
+        const amount=body.amount===undefined?remaining:nativeMinor(body.amount,row.minor_digits)
+        if (amount>Math.min(due,remaining)) conflict('Capture exceeds authorized balance')
+      } else if (operation==='mark-as-paid' && (row.open_authorization || Number(row.net)>0)) {
+        conflict('Existing payment requires review')
+      }
+      continue
+    }
+    if (!action || !summary(row,internalAccess).allowed_actions.includes(action)) conflict('Blocked order operation')
     if (action==='refund') {
       await requireCapture(db,id,target)
       const payment=row.allocations?.find((p:Row)=>p.allocation_id===target)
       const available=payment && Number(payment.captured_minor)-Number(payment.refunded_minor)-Number(payment.reserved_minor)
-      const amount=body.amount===undefined ? available : Number(body.amount)*Number(row.scale)
+      const amount=body.amount===undefined ? available : nativeMinor(body.amount,row.minor_digits)
       if (!available || !Number.isSafeInteger(amount) || amount<=0 || amount>available) conflict('Invalid refund amount')
     }
     if (action==='fulfill') {

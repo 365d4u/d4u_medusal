@@ -145,14 +145,25 @@ function jsonArray(expression: string) {
 export const customLedger = (exceptIntent = false) => `
 revisions AS (
   SELECT q.custom_order_id,q.revision_no,q.deleted_at,q.updated_at,
-    (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL) AS confirmed,
+    (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL
+      AND q.snapshot_json->>'voided_at' IS NULL) AS confirmed,
+    q.customer_agreed IS DISTINCT FROM (q.agreed_at IS NOT NULL)
+      OR (q.customer_agreed AND q.snapshot_json->>'voided_at' IS NOT NULL)
+      OR q.snapshot_json->>'revision_id' IS DISTINCT FROM q.id
+      OR q.snapshot_json->>'custom_order_id' IS DISTINCT FROM q.custom_order_id
+      OR q.snapshot_json->>'revision_no' IS DISTINCT FROM q.revision_no::text
+      OR q.snapshot_json->>'customer_acknowledged' IS DISTINCT FROM q.customer_agreed::text
+      OR q.snapshot_json->>'previous_product_total_cents' IS DISTINCT FROM q.prev_product_total_cents::text
+      OR q.snapshot_json->>'previous_shipping_fee_cents' IS DISTINCT FROM q.prev_shipping_fee_cents::text
+      OR q.snapshot_json->>'new_product_total_cents' IS DISTINCT FROM q.new_product_total_cents::text
+      OR q.snapshot_json->>'new_shipping_fee_cents' IS DISTINCT FROM q.new_shipping_fee_cents::text AS inconsistent,
     q.deleted_at IS NULL AND NOT q.customer_agreed AND q.agreed_at IS NULL
       AND q.snapshot_json->>'voided_at' IS NULL AS pending,
     q.prev_product_total_cents,q.new_product_total_cents,q.prev_shipping_fee_cents,q.new_shipping_fee_cents,
     q.snapshot_json->'new_thresholds'->'stages' AS new_stages,
     q.snapshot_json->'previous_thresholds'->'stages' AS previous_stages,
     row_number() OVER (PARTITION BY q.custom_order_id ORDER BY
-      (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL) DESC,
+      (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL AND q.snapshot_json->>'voided_at' IS NULL) DESC,
       q.revision_no DESC) AS confirmed_rank
   FROM scoped b JOIN d4u_custom_quote_revision q ON q.custom_order_id=b.custom_id
 ),
@@ -172,7 +183,9 @@ quotes AS (
     max(revision_no) FILTER (WHERE pending) AS pending_no,
     max(new_product_total_cents) FILTER (WHERE pending) AS proposed_product,
     max(new_shipping_fee_cents) FILTER (WHERE pending) AS proposed_shipping,
-    count(*)<>max(revision_no) OR bool_or(deleted_at IS NOT NULL) OR count(*) FILTER (WHERE pending)>1 AS gap,
+    count(*)<>max(revision_no) OR bool_or(deleted_at IS NOT NULL OR inconsistent)
+      OR count(*) FILTER (WHERE pending)>1
+      OR coalesce(max(revision_no) FILTER (WHERE pending) < max(revision_no),false) AS gap,
     max(greatest(updated_at,deleted_at)) AS updated_at
   FROM revisions GROUP BY custom_order_id
 ),

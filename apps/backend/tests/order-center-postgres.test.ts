@@ -106,6 +106,9 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     for (const [amount,prior] of [[399,0],[300,99]]) {
       if (prior) await attempt(prior)
       const before = await detail(order.id)
+      assert.ok(!before.allowed_actions.includes('cancel'))
+      await guardNativeOperation(db,'/admin/payments/'+auth.id+'/capture',{amount})
+      await assert.rejects(guardNativeOperation(db,'/admin/payments/'+auth.id+'/capture',{amount:amount+1}),{httpStatus:409})
       assert.equal(before.amounts.net_minor,prior*100)
       assert.equal(before.payment_status,prior ? 'partial' : 'unpaid')
       let window: Row | undefined
@@ -136,6 +139,10 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     const [allocation] = (await detail(order.id)).finance.allocations
     assert.equal(allocation.basis,'payment')
     assert.equal(allocation.capture_refundable_minor,null)
+    assert.ok(!(await detail(order.id)).allowed_actions.includes('refund'))
+    await assert.rejects(guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:1}),{httpStatus:409})
+    await assert.rejects(act(order.id,{action:'refund',allocation_id:auth.id,currency_code:'usd',amount_minor:1,reason:'test'}),
+      {httpStatus:409})
   })
   await t.test('provider success followed by native refund rollback cannot hide behind an older refund',async () => {
     const {result:order} = await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
@@ -263,6 +270,8 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal((await page(view.id)).totals[0].net_minor,11000)
     assert.equal((await report(view.id)).status,'partially_refunded')
     await guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:10})
+    await guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:0.29})
+    await assert.rejects(guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:0.291}),{httpStatus:409})
     await assert.rejects(guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:111}),{httpStatus:409})
     const billRefund={action:'refund',allocation_id:auth.id,currency_code:'usd',amount_minor:1000,reason:'Return',
       version:bill.version,idempotency_key:randomUUID()}

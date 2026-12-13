@@ -26,6 +26,7 @@ export async function createCombinedPaymentCard(rt: CustomizationRuntime, { acto
       const customer = await resolveCrmCustomer(rt, tx, audit, { customer_id: customerId, customer_email: body.customer_email })
       await bindCrmCustomer(tx, audit, customer.id)
     }
+    for (const o of orders) await tx.checkOrder?.(o,'pay')
     const live = await snapshots(rt, tx, orders, customerId)
     const req = assertCreateCombinedPaymentCardRequest({ ...body, customer_email: body.customer_email ?? orders[0]?.customer_email,
       currency_code: body.currency_code ?? orders[0]?.currency_code, created_by_staff_id: employee.id,

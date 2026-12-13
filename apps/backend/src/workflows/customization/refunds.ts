@@ -70,6 +70,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
         provider = tranche.provider
         currency = tranche.currency_code
         if (currency!==order.currency_code) conflict('Refund currency mismatch')
+        if (provider!=='manual_recorded' && !tranche.provider_payment_id) conflict('Missing original payment reference')
         const linked = (await tx.query(`SELECT id FROM d4u_custom_payment_intent WHERE status='settled'
           AND payment_provider=$1 AND provider_payment_id=$2
           AND (custom_order_id=$3 OR payment_card_id=$4) AND deleted_at IS NULL`, [provider, tranche.provider_payment_id, id, tranche.payment_card_id])).rows[0]
@@ -81,6 +82,12 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
         currency = intent!.currency_code
       }
       if (origin && offline) conflict('Refund this capture through its payment gateway')
+      if (offline) {
+        const family=refundProviderFamily(provider)
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['refund',family,offline])])
+        if ((await tx.query('SELECT 1 FROM d4u_custom_refund WHERE provider_family=$1 AND provider_refund_id=$2',
+          [family,offline])).rows.length) conflict('Refund reference already posted')
+      }
       if (!origin && !offline) throw new CustomizationError(422, 'REFUND_EVIDENCE_REQUIRED', 'Provide the audited merchant refund or offline transfer reference')
       refund = await insert<Refund>(tx, 'refund', { id: newId('rf'), refund_no: newId('d4u_rf'), custom_order_id: order?.id ?? null,
         tranche_id: trancheId, payment_intent_id: origin?.id ?? null, idempotency_key: key, amount_cents: amount,

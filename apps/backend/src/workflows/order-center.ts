@@ -172,6 +172,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
   if (external && !replay) {
     const custom=row.order_kind==='custom'
     const runtime=boundRuntime(rt,key)
+    let validating=false
     try {
       if (custom && cmd.action==='cancel') {
         await rt.acl.cancelMedusaOrder(id)
@@ -187,6 +188,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
         if (refund.status==='pending') receipt.status='pending'
         if (refund.status==='failed') conflict('Refund failed')
       } else {
+        validating=true
         const current=await authoritativeOrder(rt.reader,id,access)
         if (current.busy_id!==key || current.address_digest!==row.address_digest ||
           current.native_version!==row.native_version || current.custom_version!==row.custom_version)
@@ -196,6 +198,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
         if (projection.version!==cmd.version || !projection.allowed_actions.includes(cmd.action)) conflict('Order action blocked')
         validateAmount(current,cmd)
         await validateNative(rt.reader,current,cmd)
+        validating=false
         receipt.resource_id=await applyNative(scope,current,cmd,actor.id,key)
         if (cmd.action==='refund') {
           const observed=await recoverOrderEffect(rt.reader,current,key,cmd)
@@ -206,6 +209,15 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
     } catch (error) {
       const rejected=custom && ['pay','refund'].includes(cmd.action) &&
         (error instanceof CustomizationError || error instanceof ContractValidationError) && error.httpStatus<500
+      if (validating) {
+        // The native workflow was never called. Release only our unissued
+        // package reservation and keep the rejected request in the audit.
+        await rt.transaction(async tx=>{
+          await tx.query('DELETE FROM d4u_order_task WHERE order_id=$1 AND cause=$2',[id,key])
+          await finish(tx,receipt,'rejected')
+        })
+        throw error
+      }
       await finish(rt.reader,receipt,rejected?'rejected':'uncertain')
       if (rejected) throw error
       pending()

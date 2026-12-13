@@ -56,6 +56,10 @@ test('server actions reconcile approved differences, allocations, authority and 
     const before=await detail(id)
     assert.equal(before.finance.refundable_minor,100000)
     assert.equal(before.finance.approved_difference_minor,30000)
+    await pg.query('UPDATE d4u_custom_quote_revision SET prev_product_total_cents=200000 WHERE custom_order_id=$1 AND revision_no=1',[o.id])
+    assert.equal((await detail(id)).finance.approved_difference_minor,0)
+    assert.ok(!(await detail(id)).allowed_actions.includes('refund'))
+    await pg.query('UPDATE d4u_custom_quote_revision SET prev_product_total_cents=100000 WHERE custom_order_id=$1 AND revision_no=1',[o.id])
     const valid=refund(first.tranche_id,30000)
     await assert.rejects(act(id,valid,clerk),{httpStatus:403})
     await assert.rejects(act(id,{...valid,amount_minor:30001}),{httpStatus:409})
@@ -67,6 +71,8 @@ test('server actions reconcile approved differences, allocations, authority and 
     assert.deepEqual(await execute(id,cmd),receipt)
     await assert.rejects(execute(id,cmd,clerk),{httpStatus:403})
     assert.equal((await detail(id)).finance.approved_difference_minor,0)
+    assert.equal((await detail(id)).amounts.net_minor,70000)
+    await assert.rejects(act(id,valid),{httpStatus:409})
     assert.equal((await detail(id)).amounts.net_minor,70000)
   })
   await t.test('two card legs, wrong allocation and one 40 adjustment leave net 760',async()=>{
@@ -86,6 +92,24 @@ test('server actions reconcile approved differences, allocations, authority and 
     assert.deepEqual(await execute(id,cmd),await execute(id,cmd))
     assert.equal((await detail(id)).amounts.net_minor+other.amounts.net_minor,76000)
     assert.equal((await detail(id,customer)).finance,undefined)
+  })
+  await t.test('a verified late receipt with a conflicting native owner remains unallocated',async()=>{
+    const o=await draft({product_total_cents:100000,shipping_fee_cents:0})
+    const id=(await pay(o.id,10000,'initial')).medusa_order_id!
+    await linkPromotions(pg)
+    const psp=protocolFixture()
+    delete rt.gateway
+    rt.intentGateway=psp.gateway
+    const receipt=await act(id,{action:'pay',payment_provider:'paypal_ppcp',currency_code:'usd',amount_minor:10000},customer)
+    const checkout=receipt.checkout as Row
+    await pg.query('UPDATE "order" SET customer_id=$2 WHERE id=$1',[id,'conflicting-owner'])
+    await assert.rejects(confirmCustomWebhook(rt,'paypal',checkout.intent_no,psp.paypalNotice(checkout.session.order_id)),
+      {code:'UNALLOCATED_NEEDS_REFUND'})
+    const evidence=await pg.query<Row>('SELECT status,provider_payment_id FROM d4u_custom_payment_intent WHERE id=$1',[checkout.id])
+    assert.ok(evidence.rows[0].provider_payment_id)
+    assert.equal(evidence.rows[0].status,'unallocated_needs_refund')
+    const ledger=await pg.query<Row>('SELECT paid_total_cents FROM d4u_custom_order WHERE id=$1',[o.id])
+    assert.equal(ledger.rows[0].paid_total_cents,10000)
   })
   await t.test('session replay, approved review, verified callback and unknown refund retain original evidence',async()=>{
     const o=await draft({product_total_cents:100000,shipping_fee_cents:0})

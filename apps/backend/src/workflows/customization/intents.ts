@@ -261,14 +261,14 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
     if (card.customer_id !== i.customer_id || card.currency_code !== i.currency_code) conflict('Payment card ownership or currency changed')
     const req = cardRequest(card, { ...fields, selected_order_ids: i.selected_order_ids_json, amount_overrides_cents: i.amount_overrides_json })
     const prepared = await prepareCard(rt, tx, card, req, policy, true, capturedAt, true)
-    if (!capturedAt) for (const o of prepared.orders)
-      if (i.selected_order_ids_json.includes(o.id)) await tx.checkOrder?.(o,'capture',undefined,i.id)
+    for (const o of prepared.orders)
+      if (i.selected_order_ids_json.includes(o.id)) await tx.checkOrder?.(o,capturedAt?'post_capture':'capture',undefined,i.id)
     if (prepared.plan.total_charged_cents !== i.amount_cents) conflict('Payment card allocations changed')
     return { kind: 'card' as const, card, req, prepared }
   }
   const order = await getOrder(tx, i.custom_order_id!, true)
   owned(order, actor)
-  if (!capturedAt) await tx.checkOrder?.(order,'capture',i.amount_cents,i.id)
+  await tx.checkOrder?.(order,capturedAt?'post_capture':'capture',i.amount_cents,i.id)
   await validateSingle(rt, tx, order, fields, policy)
   return { kind: 'order' as const, order, actor, payment: paymentInput(order, { ...fields, paid_at: at }) }
 }

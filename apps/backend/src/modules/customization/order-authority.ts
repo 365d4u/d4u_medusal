@@ -27,8 +27,16 @@ export async function checkCustomOrder(db: Connection,order: CustomOrder,action:
   if (order.status==='draft' && !order.medusa_order_id) return
   if (!order.medusa_order_id) conflict('Missing native order')
   const row=await authoritativeOrder(db,order.medusa_order_id,internalAccess,exceptIntent)
-  if (row.custom_id!==order.id || !row.valid_owner || !row.priced || (row.busy_id && row.busy_id!==ownAction))
+  if (row.custom_id!==order.id || !row.valid_owner || !row.priced || row.bad_currency)
     conflict('Order requires reconciliation')
+  // The provider has already captured this principal. Never authorize a new
+  // withdrawal here, or use the checkout's old version as an allocation test.
+  if (action==='post_capture') {
+    if (row.order_status!=='active' || row.custom_status!=='active' || row.reasons.includes('NATIVE_CONFLICT'))
+      conflict('Captured payment requires allocation review')
+    return
+  }
+  if (row.busy_id && row.busy_id!==ownAction) conflict('Order requires reconciliation')
   if (row.busy_id===ownAction) row.busy_id=null
   if (action==='refund') {
     if (row.reserved>0 || row.uncertain || row.reasons.some((r:string)=>r!=='OVERPAID' && r!=='BALANCE_REVIEW'))

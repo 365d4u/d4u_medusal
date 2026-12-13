@@ -357,7 +357,7 @@ test('Phase 2A historical online receipts still replay after enabling the intent
   await assert.rejects(createPaymentIntent(rt,{id:a.id,actor:buyer,body}),{httpStatus:409})
   const manual = { amount_cents:100, tranche_id:saved.tranche_id, idempotency_key:'portal', reason:'Merchant portal adjustment', offline_reference:'bank-ref' }
   assert.equal((await refundOrder(rt,{id:a.id,actor:finance,body:manual})).status,'succeeded')
-  await assert.rejects(refundOrder(rt,{id:a.id,actor:finance,body:{...manual,idempotency_key:'duplicate'}}),{code:'23505'})
+  await assert.rejects(refundOrder(rt,{id:a.id,actor:finance,body:{...manual,idempotency_key:'duplicate'}}),{code:'PAYMENT_CONFLICT',httpStatus:409})
   assert.equal((await getOrder(pg,a.id)).refunded_total_cents,100)
 })
 
@@ -768,7 +768,7 @@ test('Refund evidence is unique within a provider family across buttons and inde
     const order = await draft(), tranche = await pay(order.id,100,provider,{payment_provider:provider,provider_transaction_id:'tx-'+provider})
     const refund = refundOrder(rt,{id:order.id,actor:finance,body:{idempotency_key:'refund',amount_cents:100,
       tranche_id:tranche.tranche_id,offline_reference:'duplicate-number',reason:'Merchant receipt'}})
-    if (!expected) { await assert.rejects(refund,{code:'23505'}); continue }
+    if (!expected) { await assert.rejects(refund,{code:'PAYMENT_CONFLICT',httpStatus:409}); continue }
     const r = await refund
     assert.equal(r.status,'succeeded')
     assert.equal((await pg.query<Row>('SELECT provider_family FROM d4u_custom_refund WHERE id=$1',[r.id])).rows[0].provider_family,expected)
