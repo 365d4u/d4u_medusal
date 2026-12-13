@@ -97,6 +97,8 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   const clean=path.split('?')[0].replace(/\/+$/,'')
   if (method==='GET' && /^\/admin\/order-center\/orders(?:\/[^/]+)?$/.test(clean))
     return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
+  if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))
+    return grant.pages.includes('custom-orders')
   if (method==='GET' && clean==='/admin/payment-reconciliation/anomalies') return financeGrant(grant)
   if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
     return financeGrant(grant)

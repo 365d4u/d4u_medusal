@@ -14,7 +14,13 @@ import { recordOceanNotice } from '../src/modules/payment-shared/native-receipts
 import { listAdminOrders, orderReportCTE } from '../src/lib/admin-order-report'
 import { createInvoice, invoiceRecord } from '../src/lib/invoices'
 import { readOrderCenter } from '../src/modules/customization/order-center'
-import { ORDER_FILTERS, parseOrderQuery } from '../src/shared/contracts'
+import { executeOrderCommand } from '../src/workflows/order-center'
+import { createCustomDraft, addCustomArtifact } from '../src/workflows/customization/orders'
+import { recordCustomPayment } from '../src/workflows/customization/payments'
+import { customizationRuntime } from '../src/adapters/medusa-customization-acl'
+import { admin, finance } from './customization-fixture'
+import { internalAccess } from '../src/modules/customization/order-authority'
+import { createDefaultGenericJewelryAnchor, parseOrderQuery } from '../src/shared/contracts'
 import type { Row } from '../src/modules/customization/store'
 
 // Opt in only on a freshly migrated disposable PG17 instance. Never load
@@ -51,7 +57,19 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
   await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
     VALUES ($1,'store',$2,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=excluded.payload`,
     [randomUUID(),JSON.stringify(store)])
-  const access = {customerId:null,kinds:[...ORDER_FILTERS.order_kind],finance:true}
+  const access = internalAccess
+  const runtime=customizationRuntime(scope)
+  runtime.acl.resolvePhysicalAnchorSku=async()=>createDefaultGenericJewelryAnchor({
+    physical_product_id:'prod_local',physical_variant_id:'variant_local'})
+  const address={first_name:'Local',last_name:'Test',address_1:'10 Example',city:'Seattle',province:'WA',
+    country_code:'us',postal_code:'98101',phone:'5550100'}
+  const apply=(id:string,body:Row)=>executeOrderCommand(runtime,scope,admin,access,id,body)
+  const act=async(id:string,fields:Row)=>apply(id,{version:(await detail(id)).version,idempotency_key:randomUUID(),...fields})
+  const record=(amount_minor:number)=>({action:'record_payment',amount_minor,currency_code:'usd',reference:randomUUID(),reason:'Test'})
+  const draft=async()=>createCustomDraft(runtime,{actor:admin,body:{title:'Local',product_total_cents:200000,
+    shipping_fee_cents:5000,customer_email:randomUUID()+'@example.test'}})
+  const deposit=(id:string,key=randomUUID())=>recordCustomPayment(runtime,{id,actor:finance,body:{
+    idempotency_key:key,amount_cents:10000,note:'Local'}})
   const detail = async (id: string) => {
     const result = await readOrderCenter(db,access,parseOrderQuery({}),id)
     assert.ok('order' in result)
@@ -237,11 +255,130 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(bill.finance.refundable_minor,11000)
     assert.equal((await page(view.id)).totals[0].net_minor,11000)
     assert.equal((await report(view.id)).status,'partially_refunded')
-    await refundPaymentWorkflow(scope).run({input:{...input,amount:10,idempotency_key:randomUUID()}})
+    const billRefund={action:'refund',allocation_id:auth.id,currency_code:'usd',amount_minor:1000,reason:'Return',
+      version:bill.version,idempotency_key:randomUUID()}
+    const receipt=await apply(view.id,billRefund)
+    assert.deepEqual(await apply(view.id,billRefund),receipt)
+    await assert.rejects(act(view.id,{action:'verify_address'}),{httpStatus:409})
     const next = await detail(view.id)
     assert.equal(next.amounts.total_minor,10000)
     assert.equal(next.amounts.refunded_minor,5000)
     assert.equal(next.finance.refundable_minor,10000)
     assert.equal((await page(view.id)).totals[0].net_minor,10000)
+  })
+  await t.test('native promotion recovery and real custom address review, quote, shipment and refund exclusion',async()=>{
+    const o=await draft()
+    // Simulate a worker dying after the public order service committed but before the first tranche.
+    const anchor=await scope.resolve(Modules.ORDER).createOrders({customer_id:o.customer_id,currency_code:'usd',
+      metadata:{custom_order_id:o.id},items:[{title:'Local',quantity:1,requires_shipping:true,unit_price:2000}]})
+    const key=randomUUID()
+    const first=await deposit(o.id,key)
+    const id=first.medusa_order_id!
+    assert.equal(id,anchor.id)
+    assert.equal((await deposit(o.id,key)).medusa_order_id,id)
+    assert.equal((await db.query('SELECT id FROM "order" WHERE metadata->>\'custom_order_id\'=$1 AND deleted_at IS NULL',[o.id])).rows.length,1)
+    assert.equal((await detail(id)).amounts.net_minor,10000)
+    const same={...record(40000),version:(await detail(id)).version,idempotency_key:randomUUID()}
+    const results=await Promise.all([apply(id,same),apply(id,same)])
+    assert.deepEqual(results[0],results[1])
+    await assert.rejects(apply(id,{...same,idempotency_key:randomUUID()}),{code:'ORDER_VERSION_CONFLICT'})
+    await act(id,{action:'propose_quote',product_minor:220000,shipping_minor:5000,reason:'size'})
+    await assert.rejects(act(id,record(1)),{httpStatus:409})
+    await act(id,{action:'confirm_quote',revision:1,evidence:'accepted'})
+    await act(id,record(70000))
+    await act(id,record(105000))
+    for (const stage of [1,2,3]) await addCustomArtifact(runtime,{actor:admin,id:o.id,body:{stage,kind:'other',
+      url:'https://example.test/local',review:{decision:'approved',evidence_note:'test'}}})
+    assert.equal((await detail(id)).fulfillment_status,'ready_to_ship')
+    await act(id,{action:'propose_quote',product_minor:230000,shipping_minor:5000,reason:'extra'})
+    await act(id,{action:'confirm_quote',revision:2,evidence:'accepted'})
+    assert.equal((await detail(id)).custom_stage,4)
+    await act(id,record(10000))
+    assert.equal((await detail(id)).amounts.net_minor,235000)
+    assert.equal((await db.query("SELECT * FROM d4u_order_task WHERE order_id=$1 AND kind='production'",[id])).rows.length,1)
+    const ship={action:'ship',carrier:'Test',tracking_number:'TEST'}
+    await assert.rejects(act(id,ship),{httpStatus:409})
+    await act(id,{action:'set_address',address})
+    await act(id,{action:'verify_address'})
+    assert.ok((await detail(id)).allowed_actions.includes('ship'))
+    await act(id,{action:'set_address',address:{...address,city:'Updated'}})
+    await assert.rejects(act(id,ship),{httpStatus:409})
+    await act(id,{action:'verify_address'})
+    const version=(await detail(id)).version
+    const refund={action:'refund',allocation_id:first.tranche_id,amount_minor:1,currency_code:'usd',reason:'Return',
+      offline_reference:randomUUID()}
+    const race=await Promise.allSettled([ship,refund].map(cmd=>apply(id,{...cmd,version,idempotency_key:randomUUID()})))
+    assert.equal(race.filter(r=>r.status==='fulfilled').length,1)
+    const after=await detail(id)
+    if (race[0].status==='fulfilled') {
+      assert.equal(after.amounts.net_minor,235000)
+      assert.equal(after.fulfillment_status,'shipped')
+      await act(id,{action:'complete'})
+    } else assert.equal(after.amounts.net_minor,234999)
+    await assert.rejects(act(id,ship),{httpStatus:409})
+  })
+  await t.test('$399 paid order uses native reservations, two packages, two shipments and two deliveries',async()=>{
+    const fulfillment=scope.resolve(Modules.FULFILLMENT)
+    const inventory=scope.resolve(Modules.INVENTORY)
+    const uid=randomUUID()
+    const location=await scope.resolve(Modules.STOCK_LOCATION).createStockLocations({name:uid})
+    const profile=await fulfillment.createShippingProfiles({name:uid,type:'default'})
+    const set=await fulfillment.createFulfillmentSets({name:uid,type:'shipping',service_zones:[
+      {name:uid,geo_zones:[{type:'country',country_code:'us'}]}]})
+    const [zone]=await fulfillment.listServiceZones({name:uid})
+    const option=await fulfillment.createShippingOptions({name:uid,provider_id:'manual_manual',service_zone_id:zone.id,
+      shipping_profile_id:profile.id,price_type:'flat',type:{code:uid,label:'Local',description:'Local'}})
+    const {result:order}=await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
+      shipping_address:address,shipping_methods:[{shipping_option_id:option.id,name:'Local',amount:0}],
+      items:[{title:'Pair',quantity:2,unit_price:199.5,requires_shipping:true}]}})
+    const id=order.id
+    const {items}=await scope.resolve(Modules.ORDER).retrieveOrder(id,{relations:['items']})
+    const line=items![0].id
+    const {result:[collection]}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:id,amount:399}})
+    const auth=await authorize(collection.id,399)
+    const fulfill={action:'fulfill',package_id:'one',location_id:location.id,items:[{id:line,quantity:1}]}
+    await assert.rejects(act(id,fulfill),{httpStatus:409})
+    await capturePaymentWorkflow(scope).run({input:{payment_id:auth.id,amount:399}})
+    await assert.rejects(act(id,fulfill),{httpStatus:409})
+    await act(id,{action:'verify_address'})
+    await assert.rejects(act(id,fulfill),{httpStatus:409})
+    const stock=await inventory.createInventoryItems({sku:uid,requires_shipping:true})
+    const level={inventory_item_id:stock.id,location_id:location.id}
+    await inventory.createInventoryLevels({...level,stocked_quantity:2})
+    await inventory.createReservationItems({...level,line_item_id:line,quantity:2})
+    await assert.rejects(act(id,fulfill),{httpStatus:409})
+    await inventory.adjustInventory(stock.id,location.id,1)
+    await assert.rejects(act(id,{...fulfill,items:[{id:line,quantity:3}]}),{httpStatus:409})
+    for(const package_id of ['one','two']) {
+      const command={...fulfill,package_id,version:(await detail(id)).version,idempotency_key:randomUUID()}
+      const receipt=await apply(id,command)
+      assert.deepEqual(await apply(id,command),receipt)
+      await assert.rejects(act(id,{...fulfill,package_id}),{httpStatus:409})
+      const fulfillment_id=receipt.resource_id
+      const ship={action:'ship',carrier:'Local',tracking_number:package_id,fulfillment_id}
+      await act(id,ship)
+      await assert.rejects(act(id,ship),{httpStatus:409})
+      await act(id,{action:'complete',fulfillment_id})
+      const after=await detail(id)
+      assert.equal(after.fulfillment_status,package_id==='one'?'partially_delivered':'delivered')
+      assert.equal(after.risk_status,'clear')
+      assert.equal(after.amounts.net_minor,39900)
+    }
+    const [remaining]=await inventory.listInventoryLevels(level)
+    assert.equal(Number(remaining.stocked_quantity),1)
+    assert.equal(Number(remaining.reserved_quantity),0)
+  })
+  await t.test('independent connections cannot cancel and collect against the same snapshot',async()=>{
+    const o=await draft()
+    const first=await deposit(o.id)
+    const id=first.medusa_order_id!
+    const version=(await detail(id)).version
+    const cancel={action:'cancel',reason:'requested',version,idempotency_key:randomUUID()}
+    const race=await Promise.allSettled([apply(id,cancel),apply(id,{...record(100),version,idempotency_key:randomUUID()})])
+    assert.equal(race.filter(r=>r.status==='fulfilled').length,1)
+    const after=await detail(id)
+    assert.ok(after.order_status==='cancelled' && after.amounts.net_minor===10000 ||
+      after.order_status==='active' && after.amounts.net_minor===10100)
+    if (race[0].status==='fulfilled') assert.deepEqual(await apply(id,cancel),race[0].value)
   })
 })

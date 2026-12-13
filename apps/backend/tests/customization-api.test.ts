@@ -28,7 +28,7 @@ import type { Row } from '../src/modules/customization/store'
 import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
 
 test('Medusa file router serves all custom order endpoints with live staff grants, bearer ownership and token-only payment cards', async t => {
-  const { rt, pg } = await fixture()
+  const { rt, pg, draft: commandDraft, pay: commandDeposit } = await fixture()
   t.after(() => pg.close())
   await migrateV9(pg,'up')
   const url = 'postgres://phase2a-access-fixture', secret = 'test-customization-auth'
@@ -806,8 +806,45 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     }
   })
 
+  const commandOrder=await commandDraft({product_total_cents:200000,shipping_fee_cents:5000})
+  const first=await commandDeposit(commandOrder.id,10000,'oc-first')
   await nativeReadFixture(pg)
   await linkPromotions(pg)
+  await t.test('order actions require authenticated ownership and live staff capabilities, replay before version check',async()=>{
+    const path='/order-center/orders/'+first.medusa_order_id
+    const admin='/admin'+path,store='/store'+path
+    const {order}=await request(admin,200,'employee')
+    assert.equal(order.amounts.total_minor,205000)
+    const payment={idempotency_key:'next',action:'record_payment',amount_minor:40000,currency_code:'usd',
+      reference:'bank-2',reason:'deposit',version:order.version}
+    await request(store+'/actions',401,undefined,payment)
+    await request(store+'/actions',404,'cus_b',payment)
+    await request(store+'/actions',403,'cus_a',payment)
+    await request(admin+'/actions',403,'employee',payment)
+    await request(admin+'/actions',403,'viewer',payment)
+    await request(admin+'/actions',403,'admin',payment,'POST',false,{'x-d4u-integration-key':'mixed-credential-fixture'})
+    await request(admin+'/actions',400,'finance',{...payment,approved:true})
+    await request(admin+'/actions',409,'finance',{...payment,amount_minor:200000})
+    const applied=await request(admin+'/actions',200,'finance',payment)
+    assert.deepEqual(await request(admin+'/actions',200,'finance',payment),applied)
+    await request(admin+'/actions',409,'finance',{...payment,amount_minor:1})
+    await request(admin+'/actions',409,'finance',{...payment,idempotency_key:'stale'})
+    const paid=(await request(store,200,'cus_a')).order
+    assert.equal(paid.amounts.net_minor,50000)
+    await request(admin+'/actions',200,'employee',{action:'propose_quote',product_minor:220000,shipping_minor:5000,
+      version:paid.version,reason:'resize',idempotency_key:'offer'})
+    const pending=(await request(store,200,'cus_a')).order
+    assert.equal(pending.amounts.total_minor,205000)
+    assert.ok(!pending.allowed_actions.includes('pay'))
+    assert.equal(pending.custom.pending_quote.product_minor,220000)
+    const confirm={action:'confirm_quote',revision:1,idempotency_key:'confirm',version:pending.version}
+    await request(store+'/actions',404,'cus_b',confirm)
+    await request(admin+'/actions',409,'employee',confirm)
+    const receipt=await request(store+'/actions',200,'cus_a',confirm)
+    assert.deepEqual(await request(store+'/actions',200,'cus_a',confirm),receipt)
+    assert.equal((await request(store,200,'cus_a')).order.amounts.total_minor,225000)
+    assert.doesNotMatch(JSON.stringify(receipt),/example.test|bank-2|secret|address|finance/)
+  })
   await t.test('order center router enforces bearer ownership and employee scopes before counting', async () => {
     const storePath = '/store/order-center/orders', adminPath = '/admin/order-center/orders'
     await request(storePath,401)
