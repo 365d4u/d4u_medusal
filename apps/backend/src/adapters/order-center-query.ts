@@ -76,6 +76,17 @@ scoped AS (
 )`
 
 const facts = `
+-- Medusa carries credit lines into the current version, but its summary
+-- reports only this revision's change against the previous order total.
+invoice_history AS (
+  SELECT b.id,
+    CASE WHEN count(*) FILTER (WHERE s.version=1)=1 THEN
+      max(${decimal("s.totals->>'original_order_total'")}) FILTER (WHERE s.version=1) END AS first_total,
+    CASE WHEN count(*) FILTER (WHERE s.version=b.native_version-1)=1 THEN
+      max(${decimal("s.totals->>'current_order_total'")}) FILTER (WHERE s.version=b.native_version-1) END AS previous_total
+  FROM scoped b JOIN order_summary s ON s.order_id=b.id AND s.version IN (1,b.native_version-1) AND s.deleted_at IS NULL
+  WHERE b.order_kind='invoice' GROUP BY b.id
+),
 invoice_credits AS (
   SELECT b.id,sum(l.amount) AS amount,max(l.updated_at) AS updated_at,
     bool_or(l.reference IS DISTINCT FROM 'payment_collection'
@@ -157,9 +168,11 @@ facts AS (
       CASE WHEN b.order_kind='invoice' THEN 'INVOICE_MANUAL' END,
       CASE WHEN b.order_kind='invoice' AND (b.bad_invoice OR b.invoice_total IS NULL OR b.invoice_collection IS NULL
         OR b.invoice_collection IS DISTINCT FROM pc.single_collection OR b.invoice_total IS DISTINCT FROM pc.amount
-        OR b.invoice_total IS DISTINCT FROM b.original_total OR b.native_total IS DISTINCT FROM b.original_total-b.credit_total
-        OR b.credit_total IS DISTINCT FROM coalesce(credit.amount,0) OR credit.invalid OR tx.invalid
-        OR b.summary_refunded IS DISTINCT FROM coalesce(tx.amount,0) OR b.credit_total>b.summary_refunded
+        OR b.invoice_total IS DISTINCT FROM history.first_total
+        OR (b.native_version>1 AND b.original_total IS DISTINCT FROM history.previous_total)
+        OR b.native_total IS DISTINCT FROM b.original_total-b.credit_total
+        OR b.native_total IS DISTINCT FROM b.invoice_total-coalesce(credit.amount,0) OR credit.invalid OR tx.invalid
+        OR b.summary_refunded IS DISTINCT FROM coalesce(tx.amount,0) OR credit.amount>b.summary_refunded
         OR b.summary_refunded*b.scale IS DISTINCT FROM coalesce(p.refunded,0))
         THEN 'INVOICE_MISMATCH' END,
       CASE WHEN b.order_kind='custom' AND ((b.native_status='canceled')<>(b.custom_status='cancelled')
@@ -184,6 +197,7 @@ facts AS (
     ],NULL) AS issues
   FROM scoped b LEFT JOIN cash p ON p.id=b.id LEFT JOIN collection_totals pc ON pc.id=b.id
   LEFT JOIN invoice_credits credit ON credit.id=b.id LEFT JOIN invoice_refunds tx ON tx.id=b.id
+  LEFT JOIN invoice_history history ON history.id=b.id
   LEFT JOIN native_evidence e ON e.id=b.id LEFT JOIN shipping f ON f.id=b.id
   LEFT JOIN line_progress lines ON lines.id=b.id
   LEFT JOIN quotes q ON q.custom_order_id=b.custom_id LEFT JOIN reviews a ON a.id=b.id
