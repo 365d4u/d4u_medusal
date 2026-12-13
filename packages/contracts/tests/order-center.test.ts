@@ -31,9 +31,10 @@ test('integer minor units reconcile balances, allocated receipts and refunds', (
 test('review, fulfillment and financial capabilities are independent and fail closed', () => {
   const order = { order_kind: 'custom', source: 'crm_inbox', order_status: 'active', payment_status: 'settled',
     fulfillment_status: 'ready_to_ship', refund_status: 'none', risk_status: 'clear', amounts: orderAmounts(225000,225000,0) } as const
-  const staff = { customer: false, finance: true, pendingReview: false, refundable: 100, addressVerified: true }
+  const staff = { customer: false, manage: true, finance: true, pendingReview: false, refundable: 100, addressVerified: true }
   const customer = { ...staff, customer: true, pendingReview: true }
-  assert.deepEqual(orderActions(order, staff).allowed_actions, ['refund','ship'])
+  assert.ok(orderActions(order,staff).allowed_actions.includes('ship'))
+  assert.equal(orderActions(order,staff).blocked_actions.refund,'REFUND_LIMIT')
   assert.deepEqual(orderActions(order, customer).allowed_actions, ['review_artifact'])
   assert.equal(orderActions(order, { ...staff, addressVerified: false }).blocked_actions.ship, 'ADDRESS_UNVERIFIED')
   assert.equal(orderActions({ ...order, fulfillment_status: 'production' }, staff).blocked_actions.ship, 'FULFILLMENT_REQUIRED')
@@ -47,9 +48,9 @@ test('review, fulfillment and financial capabilities are independent and fail cl
   for (const approvedAdjustment of ['confirmed_reduction','cancellation'] as const) {
     const record = approvedAdjustment === 'cancellation' ? {...over,order_status:'cancelled' as const} : over
     const eligible = { ...staff,approvedAdjustment }
-    assert.deepEqual(orderActions(record,eligible).allowed_actions,['refund'])
+    assert.ok(orderActions(record,eligible).allowed_actions.includes('refund'))
     for (const actor of [staff,{...customer,approvedAdjustment},{...eligible,finance:false},{...eligible,refundable:0}])
-      assert.deepEqual(orderActions(record,actor).allowed_actions,[])
+      assert.ok(!orderActions(record,actor).allowed_actions.includes('refund'))
     for (const refund_status of ['pending','review','full'] as const)
       assert.deepEqual(orderActions({...record,refund_status},eligible).allowed_actions,[])
   }

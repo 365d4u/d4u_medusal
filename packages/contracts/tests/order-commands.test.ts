@@ -41,3 +41,36 @@ test('partial shipments require cleared balance, verified address and employee a
   for(const override of [{addressVerified:false},{nativeAdmin:false},{customer:true},{busy:true}])
     assert.ok(!orderActions(order,{...actor,...override}).allowed_actions.includes('fulfill'))
 })
+
+test('a credit does not retire units, partial refunds allow delivery of shipped packages only',()=>{
+  const order={order_kind:'standard',source:'storefront',order_status:'active',payment_status:'settled',
+    fulfillment_status:'partially_shipped',risk_status:'clear'} as const
+  const actor={customer:false,finance:true,pendingReview:false,nativeAdmin:true,addressVerified:true,
+    refundable:0,hasRemaining:true,hasUnshipped:true,hasUndelivered:true}
+  for(const refund_status of ['full','partial'] as const) {
+    const credit=refund_status==='full'?39900:19950
+    const refunded={...order,refund_status,amounts:orderAmounts(39900-credit,39900,credit)}
+    const {blocked_actions}=orderActions(refunded,actor)
+    assert.equal(blocked_actions.fulfill,'REVIEW_REQUIRED')
+    assert.equal(blocked_actions.ship,'REVIEW_REQUIRED')
+    assert.equal(blocked_actions.complete,refund_status==='full'?'REVIEW_REQUIRED':undefined)
+    assert.ok(!orderActions(refunded,{...actor,hasUndelivered:false}).allowed_actions.includes('complete'))
+    assert.equal(orderActions(refunded,{...actor,addressVerified:false}).blocked_actions.complete,blocked_actions.complete)
+  }
+})
+
+test('custom review and shipment require management, refund and collection require distinct authority',()=>{
+  const order={order_kind:'custom',source:'crm_inbox',order_status:'active',payment_status:'settled',refund_status:'partial',
+    fulfillment_status:'ready_to_ship',risk_status:'clear',amounts:orderAmounts(70000,100000,30000)} as const
+  const actor={customer:false,finance:true,pendingReview:true,manage:false,addressVerified:true,productionApproved:true,refundable:70000}
+  const denied=orderActions(order,actor)
+  assert.deepEqual(denied.allowed_actions,[])
+  assert.ok(Object.values(denied.blocked_actions).every(reason=>reason==='FORBIDDEN'))
+  assert.equal(orderActions(order,{...actor,manage:true}).blocked_actions.refund,'REFUND_LIMIT')
+  const raised={...order,payment_status:'partial' as const,amounts:orderAmounts(80000,100000,30000)}
+  for (const reductionsOnly of [true,false]) {
+    const staff={...actor,manage:true,reductionsOnly}
+    assert.equal(orderActions(raised,staff).allowed_actions.includes('record_payment'),reductionsOnly)
+    assert.equal(orderActions(raised,{...staff,customer:true}).allowed_actions.includes('pay'),reductionsOnly)
+  }
+})
