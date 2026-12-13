@@ -186,6 +186,9 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.query("INSERT INTO product_sales_channel VALUES($1,'sc_primary',null)",[productId])
     await pg.query("INSERT INTO product_variant VALUES($1,$2,$3,'{}',null,$4)",[variantId,title,productId,sku])
     await pg.query("INSERT INTO cart_line_item VALUES('test-cart',$1,$2,null,1,$3)",[productId,variantId,price])
+    const lockUrl = new URL(url)
+    lockUrl.searchParams.set('application_name','d4u_storefront_locks')
+    t.mock.method(database(lockUrl.href),'connect',async()=>({query,release(){}}))
     const rejectNative = async () => {
       await assert.rejects(assertCatalogSession(url,'native-session'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
       for (const [path,body] of [['/store/carts/test-cart/complete',{}],['/store/payment-collections/collection/payment-sessions',{provider_id:'pp_test'}]] as const)
@@ -206,9 +209,6 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       if (input.entity==='order_cart') return {data:[]}
       return graph(input)
     })
-    const lockUrl = new URL(url)
-    lockUrl.searchParams.set('application_name','d4u_storefront_locks')
-    t.mock.method(database(lockUrl.href),'connect',async()=>({query,release(){}}))
     process.env.COOKIE_SECRET=secret
     process.env.CUSTOM_STOREFRONT_URL=origin
     t.after(()=>{

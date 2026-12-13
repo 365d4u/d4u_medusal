@@ -224,9 +224,7 @@ describe('Item 172 · member shopping bag', () => {
     })
     assert.equal(conflict.status, 409)
     assert.equal((await conflict.json()).code, 'CART_OWNERSHIP_CONFLICT')
-    for (const name of [CART_COOKIE_NAME, CHECKOUT_COOKIE_NAME]) {
-      assert.ok(getSetCookies(conflict).some(c => c.startsWith(name + '=') && c.includes('Max-Age=0')))
-    }
+    assert.deepEqual(getSetCookies(conflict), [], '409 leaves the local choice to the customer')
   })
 
   it('never asks for a session or active cart on public bag hydration or unauthenticated bind', async () => {
@@ -251,7 +249,8 @@ describe('Item 172 · member shopping bag', () => {
       env: TEST_ENV, nowMs: () => nowMs,
       fetchImpl: async () => jsonResp({ code: 'CART_RETIRED' }, 404),
     })
-    assert.deepEqual(await response.json(), { cart: null })
+    assert.equal(response.status, 404)
+    assert.equal((await response.json()).code, 'CART_RETIRED')
     assert.equal(getSetCookies(response).length, 0)
   })
 })
@@ -1170,12 +1169,14 @@ describe('Item 165 Wave 2 · P2: 308 redirects, strict return paths, cross-tab s
       assert.equal(notifications, 1)
       assert.equal(postedMessages.length, 1)
       const storedSignal = storageValues.get(SESSION_SYNC_STORAGE_KEY)
-      assert.ok(storedSignal && storedSignal.endsWith(':login'))
+      assert.ok(storedSignal)
+      assert.deepEqual(JSON.parse(storedSignal), postedMessages[0])
+      assert.deepEqual(Object.keys(JSON.parse(storedSignal)).sort(), ['eventId', 'senderId'])
       assert.equal(/access_token|refresh_token|bearer|jwt/i.test(storedSignal), false)
 
       // Simulate storage event from another tab
       for (const fn of listeners.get('storage') ?? []) {
-        fn({ key: SESSION_SYNC_STORAGE_KEY, newValue: `${Date.now() + 1}:logout` })
+        fn({ key: SESSION_SYNC_STORAGE_KEY, newValue: JSON.stringify({ senderId: 'other', eventId: 'logout' }) })
       }
       assert.equal(notifications, 2)
 

@@ -29,7 +29,7 @@ import {
   updateCartItemQuantity,
   type StorefrontCartView,
 } from '@/lib/cart-api'
-import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
+import { StoreApiError, subscribeCartSync, subscribeSessionChanges } from '@/lib/store-api'
 import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
@@ -43,6 +43,7 @@ export interface CartContextValue {
   openDrawer: () => void
   clearError: () => void
   getSessionEpoch: () => number
+  beginCartWrite: () => number
   setCartDirect: (cart: StorefrontCartView | null, expectedEpoch?: number) => void
   refreshCart: () => Promise<StorefrontCartView | null>
   addItem: (
@@ -77,9 +78,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const hydratedRef = useRef(false)
-  const clearEpochRef = useRef(0)
+  const sessionEpochRef = useRef(0)
+  const cartReadSeqRef = useRef(0)
   const mountedRef = useRef(true)
-  const getSessionEpoch = useCallback(() => clearEpochRef.current, [])
+  const getSessionEpoch = useCallback(() => sessionEpochRef.current, [])
+  const beginCartWrite = useCallback(() => {
+    // A write supersedes any outstanding read, including its loading/error state.
+    cartReadSeqRef.current += 1
+    setLoading(false)
+    return sessionEpochRef.current
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -98,317 +106,144 @@ export function CartProvider({ children }: { children: ReactNode }) {
     captureBrowserAttribution(window.location.pathname, window.location.search)
   }, [pathname])
 
-  const refreshCart = useCallback(async (): Promise<StorefrontCartView | null> => {
-    const capturedEpoch = clearEpochRef.current
-    setLoading(true)
-    try {
-      const res = await fetchCart()
-      if (clearEpochRef.current !== capturedEpoch) {
-        return null
-      }
-      setCart(res.cart)
-      setError(null)
-      hydratedRef.current = true
-      return res.cart
-    } catch (err) {
-      if (clearEpochRef.current !== capturedEpoch) {
-        return null
-      }
-      if (
-        err instanceof StoreApiError &&
-        (err.code === 'SESSION_REVOKED' ||
-          err.code === 'CART_OWNERSHIP_CONFLICT' ||
-          err.code === 'AUTHENTICATION_REQUIRED')
-      ) {
-        clearEpochRef.current += 1
-        setCart(null)
-      }
-      setError(describeCheckoutError(err))
-      return null
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  // Hydrate bag once on non-`/pay` routes (fast-path <1ms `{ cart: null }` with zero upstream calls if no cart cookie).
-  // Strictly never probes the customer auth session endpoint.
-  useEffect(() => {
-    if (hydratedRef.current) return
-    if (pathname === '/pay' || pathname?.startsWith('/pay/')) return
-    hydratedRef.current = true
-    void refreshCart()
-  }, [pathname, refreshCart])
-
-  // Reset hydration state and refresh bag cleanly whenever customer auth changes (same-tab or cross-tab).
-  useEffect(() => {
-    return subscribeSessionChanges(() => {
-      clearEpochRef.current += 1
-      hydratedRef.current = false
-      setCart(null)
-      if (pathname === '/pay' || pathname?.startsWith('/pay/')) {
-        return
-      }
-      void refreshCart()
-    })
-  }, [pathname, refreshCart])
-
-  const openDrawer = useCallback(() => {
-    setDrawerOpen(true)
-    if (!hydratedRef.current) {
-      hydratedRef.current = true
-      void refreshCart()
-    }
-  }, [refreshCart])
-
-  const clearError = useCallback(() => setError(null), [])
-
   const setCartDirect = useMemo(() => createDirectCartSetter(
     getSessionEpoch,
     () => mountedRef.current,
     next => {
-      clearEpochRef.current += 1
+      beginCartWrite()
       setCart(next)
       setError(null)
       hydratedRef.current = true
     }
-  ), [getSessionEpoch])
+  ), [beginCartWrite, getSessionEpoch])
 
   const clearCartLocal = useCallback(() => {
-    clearEpochRef.current += 1
+    sessionEpochRef.current += 1
+    setCartDirect(null)
     hydratedRef.current = false
-    setCart(null)
-    setError(null)
-  }, [])
+    setMutating(false)
+  }, [setCartDirect])
+
+  const handleCartError = useCallback((err: unknown) => {
+    if (err instanceof StoreApiError) {
+      if (err.code === 'SESSION_REVOKED') clearCartLocal()
+      else if (err.code === 'CART_OWNERSHIP_CONFLICT' || err.code === 'AUTHENTICATION_REQUIRED') {
+        setCartDirect(null)
+      }
+    }
+    const message = describeCheckoutError(err)
+    setError(message)
+    return message
+  }, [clearCartLocal, setCartDirect])
+
+  const refreshCart = useCallback(async (): Promise<StorefrontCartView | null> => {
+    const seq = ++cartReadSeqRef.current
+    const current = () => mountedRef.current && cartReadSeqRef.current === seq
+    hydratedRef.current = true
+    setLoading(true)
+    try {
+      const res = await fetchCart()
+      if (!current()) return null
+      setCart(res.cart)
+      setError(null)
+      return res.cart
+    } catch (err) {
+      if (current()) handleCartError(err)
+      return null
+    } finally {
+      if (current()) setLoading(false)
+    }
+  }, [handleCartError])
+
+  // Never hydrate the bag on token-only payment routes.
+  const privatePayment = pathname === '/pay' || pathname?.startsWith('/pay/')
+  useEffect(() => {
+    if (!hydratedRef.current && !privatePayment) void refreshCart()
+  }, [pathname, privatePayment, refreshCart])
+
+  useEffect(() => {
+    // Invalidate immediately. Reading here can race a login still binding
+    // the old cookie. A successful bind publishes the cart signal below.
+    const unsubscribeSession = subscribeSessionChanges(clearCartLocal)
+    const unsubscribeCart = subscribeCartSync(local => {
+      // The sender already applied the bind response. Other tabs now have
+      // the final HttpOnly cookie and must supersede any pre-bind GET.
+      if (local) return
+      hydratedRef.current = false
+      if (!privatePayment) void refreshCart()
+    })
+    return () => {
+      unsubscribeSession()
+      unsubscribeCart()
+    }
+  }, [privatePayment, refreshCart, clearCartLocal])
+
+  const openDrawer = useCallback(() => {
+    setDrawerOpen(true)
+    if (!hydratedRef.current && !privatePayment) void refreshCart()
+  }, [privatePayment, refreshCart])
+
+  const clearError = useCallback(() => setError(null), [])
 
   const resetCart = useCallback(async () => {
-    clearEpochRef.current += 1
-    setCart(null)
-    setError(null)
+    clearCartLocal()
+    const epoch = getSessionEpoch()
     try {
       await clearCart()
     } catch {
-      // Clear local state regardless so UI recovers cleanly
+      // Clear local state regardless so UI recovers cleanly.
     }
-    clearEpochRef.current += 1
-    setCart(null)
-    setError(null)
-  }, [])
+    setCartDirect(null, epoch)
+  }, [clearCartLocal, getSessionEpoch, setCartDirect])
 
-  const addItem = useCallback(
-    async (
-      variantId: string,
-      quantity: number,
-      options?: { salesChannelId?: string | null; productHandle?: string | null }
-    ) => {
-      const capturedEpoch = clearEpochRef.current
-      setMutating(true)
-      setError(null)
-      try {
-        const attribution = readBrowserAttribution()
-        const res = await addCartItem({
-          variant_id: variantId,
-          quantity,
-          attribution,
-          sales_channel_id: options?.salesChannelId ?? undefined,
-          product_handle: options?.productHandle ?? undefined,
-        })
-        if (clearEpochRef.current !== capturedEpoch) {
-          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-        }
-        setCart(res.cart)
-        hydratedRef.current = true
-        setDrawerOpen(true)
-        return { ok: true as const, cart: res.cart }
-      } catch (err) {
-        if (clearEpochRef.current !== capturedEpoch) {
-          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-        }
-        if (err instanceof StoreApiError && err.cartMutated === true) {
-          const reconciled = await reconcileCommittedCartMutation('add', refreshCart)
-          if (clearEpochRef.current !== capturedEpoch) {
-            return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-          }
-          setError(reconciled.notice)
-          if (reconciled.cart) {
-            setDrawerOpen(true)
-            return { ok: true as const, cart: reconciled.cart }
-          }
-          return { ok: false as const, error: reconciled.notice }
-        }
-        if (
-          err instanceof StoreApiError &&
-          (err.code === 'SESSION_REVOKED' ||
-            err.code === 'CART_OWNERSHIP_CONFLICT' ||
-            err.code === 'AUTHENTICATION_REQUIRED')
-        ) {
-          clearEpochRef.current += 1
-          setCart(null)
-        }
-        const msg = describeCheckoutError(err)
-        setError(msg)
-        return { ok: false as const, error: msg }
-      } finally {
-        setMutating(false)
-      }
-    },
-    [refreshCart]
-  )
-
-  const updateItemQuantity = useCallback(
-    async (lineId: string, quantity: number) => {
-      const capturedEpoch = clearEpochRef.current
-      setMutating(true)
-      setError(null)
-      try {
-        const res = await updateCartItemQuantity(lineId, quantity)
-        if (clearEpochRef.current !== capturedEpoch) {
-          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-        }
-        setCart(res.cart)
-        return { ok: true as const, cart: res.cart }
-      } catch (err) {
-        if (clearEpochRef.current !== capturedEpoch) {
-          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-        }
-        if (err instanceof StoreApiError && err.cartMutated === true) {
-          const reconciled = await reconcileCommittedCartMutation('update', refreshCart)
-          if (clearEpochRef.current !== capturedEpoch) {
-            return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-          }
-          setError(reconciled.notice)
-          if (reconciled.cart) {
-            return { ok: true as const, cart: reconciled.cart }
-          }
-          return { ok: false as const, error: reconciled.notice }
-        }
-        if (
-          err instanceof StoreApiError &&
-          (err.code === 'SESSION_REVOKED' ||
-            err.code === 'CART_OWNERSHIP_CONFLICT' ||
-            err.code === 'AUTHENTICATION_REQUIRED')
-        ) {
-          clearEpochRef.current += 1
-          setCart(null)
-        }
-        const msg = describeCheckoutError(err)
-        setError(msg)
-        return { ok: false as const, error: msg }
-      } finally {
-        setMutating(false)
-      }
-    },
-    [refreshCart]
-  )
-
-  const removeItem = useCallback(
-    async (lineId: string) => {
-      const capturedEpoch = clearEpochRef.current
-      setMutating(true)
-      setError(null)
-      try {
-        const res = await removeCartItem(lineId)
-        if (clearEpochRef.current !== capturedEpoch) {
-          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-        }
-        setCart(res.cart)
-        return { ok: true as const, cart: res.cart }
-      } catch (err) {
-        if (clearEpochRef.current !== capturedEpoch) {
-          return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-        }
-        if (err instanceof StoreApiError && err.cartMutated === true) {
-          const reconciled = await reconcileCommittedCartMutation('remove', refreshCart)
-          if (clearEpochRef.current !== capturedEpoch) {
-            return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-          }
-          setError(reconciled.notice)
-          if (reconciled.cart) {
-            return { ok: true as const, cart: reconciled.cart }
-          }
-          return { ok: false as const, error: reconciled.notice }
-        }
-        if (
-          err instanceof StoreApiError &&
-          (err.code === 'SESSION_REVOKED' ||
-            err.code === 'CART_OWNERSHIP_CONFLICT' ||
-            err.code === 'AUTHENTICATION_REQUIRED')
-        ) {
-          clearEpochRef.current += 1
-          setCart(null)
-        }
-        const msg = describeCheckoutError(err)
-        setError(msg)
-        return { ok: false as const, error: msg }
-      } finally {
-        setMutating(false)
-      }
-    },
-    [refreshCart]
-  )
-
-  const applyPromo = useCallback(async (code: string) => {
-    const capturedEpoch = clearEpochRef.current
+  const mutate = useCallback(async (
+    action: 'add' | 'update' | 'remove' | 'promo',
+    write: () => Promise<{ cart: StorefrontCartView }>
+  ) => {
+    const epoch = beginCartWrite()
+    const changed = () => !mountedRef.current || getSessionEpoch() !== epoch
+    const interrupted = { ok: false as const, error: 'Your session changed. Please reload your bag.' }
     setMutating(true)
     setError(null)
     try {
-      const res = await applyCartPromoCode(code)
-      if (clearEpochRef.current !== capturedEpoch) {
-        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-      }
-      setCart(res.cart)
-      return { ok: true as const, cart: res.cart }
+      const { cart } = await write()
+      if (changed()) return interrupted
+      setCartDirect(cart, epoch)
+      if (action === 'add') setDrawerOpen(true)
+      return { ok: true as const, cart }
     } catch (err) {
-      if (clearEpochRef.current !== capturedEpoch) {
-        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
+      if (changed()) return interrupted
+      if (action !== 'promo' && err instanceof StoreApiError && err.cartMutated) {
+        const { cart, notice } = await reconcileCommittedCartMutation(action, refreshCart)
+        if (changed()) return interrupted
+        setError(notice)
+        if (!cart) return { ok: false as const, error: notice }
+        if (action === 'add') setDrawerOpen(true)
+        return { ok: true as const, cart }
       }
-      if (
-        err instanceof StoreApiError &&
-        (err.code === 'SESSION_REVOKED' ||
-          err.code === 'CART_OWNERSHIP_CONFLICT' ||
-          err.code === 'AUTHENTICATION_REQUIRED')
-      ) {
-        clearEpochRef.current += 1
-        setCart(null)
-      }
-      const msg = describeCheckoutError(err)
-      setError(msg)
-      return { ok: false as const, error: msg }
+      return { ok: false as const, error: handleCartError(err) }
     } finally {
-      setMutating(false)
+      if (!changed()) setMutating(false)
     }
-  }, [])
+  }, [beginCartWrite, getSessionEpoch, handleCartError, refreshCart, setCartDirect])
 
-  const removePromo = useCallback(async (code: string) => {
-    const capturedEpoch = clearEpochRef.current
-    setMutating(true)
-    setError(null)
-    try {
-      const res = await removeCartPromoCode(code)
-      if (clearEpochRef.current !== capturedEpoch) {
-        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-      }
-      setCart(res.cart)
-      return { ok: true as const, cart: res.cart }
-    } catch (err) {
-      if (clearEpochRef.current !== capturedEpoch) {
-        return { ok: false as const, error: 'Your session changed. Please reload your bag.' }
-      }
-      if (
-        err instanceof StoreApiError &&
-        (err.code === 'SESSION_REVOKED' ||
-          err.code === 'CART_OWNERSHIP_CONFLICT' ||
-          err.code === 'AUTHENTICATION_REQUIRED')
-      ) {
-        clearEpochRef.current += 1
-        setCart(null)
-      }
-      const msg = describeCheckoutError(err)
-      setError(msg)
-      return { ok: false as const, error: msg }
-    } finally {
-      setMutating(false)
-    }
-  }, [])
+  const addItem = useCallback<CartContextValue['addItem']>((variantId, quantity, options) =>
+    mutate('add', () => addCartItem({
+      variant_id: variantId,
+      quantity,
+      attribution: readBrowserAttribution(),
+      sales_channel_id: options?.salesChannelId ?? undefined,
+      product_handle: options?.productHandle ?? undefined,
+    })), [mutate])
+
+  const updateItemQuantity = useCallback<CartContextValue['updateItemQuantity']>((lineId, quantity) =>
+    mutate('update', () => updateCartItemQuantity(lineId, quantity)), [mutate])
+  const removeItem = useCallback((lineId: string) =>
+    mutate('remove', () => removeCartItem(lineId)), [mutate])
+  const applyPromo = useCallback((code: string) =>
+    mutate('promo', () => applyCartPromoCode(code)), [mutate])
+  const removePromo = useCallback((code: string) =>
+    mutate('promo', () => removeCartPromoCode(code)), [mutate])
 
   const itemCount = cart?.item_count ?? 0
 
@@ -424,6 +259,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       openDrawer,
       clearError,
       getSessionEpoch,
+      beginCartWrite,
       setCartDirect,
       refreshCart,
       addItem,
@@ -444,6 +280,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       openDrawer,
       clearError,
       getSessionEpoch,
+      beginCartWrite,
       setCartDirect,
       refreshCart,
       addItem,

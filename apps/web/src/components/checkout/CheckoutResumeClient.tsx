@@ -8,12 +8,17 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useCart } from '@/components/cart/CartProvider'
 import { bindCartToAccount, clearCart, describeCheckoutError } from '@/lib/cart-api'
-import { StoreApiError } from '@/lib/store-api'
+import { notifyCartSynced, StoreApiError } from '@/lib/store-api'
 
 export function CheckoutResumeClient() {
   const router = useRouter()
-  const { setCartDirect, getSessionEpoch, clearCartLocal } = useCart()
+  const { setCartDirect, beginCartWrite, getSessionEpoch, clearCartLocal } = useCart()
   const startedRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const [conflictError, setConflictError] = useState<string | null>(null)
   const [resettingBag, setResettingBag] = useState(false)
@@ -21,14 +26,16 @@ export function CheckoutResumeClient() {
 
   const handleStartFreshBag = async () => {
     if (resettingBag) return
+    const epoch = beginCartWrite()
     setResettingBag(true)
     try {
       await clearCart()
     } catch {
       // Clear local state and proceed to /shop even if cookie was already cleared
     } finally {
-      clearCartLocal()
       setResettingBag(false)
+      if (!mountedRef.current || getSessionEpoch() !== epoch) return
+      clearCartLocal()
       router.push('/shop')
     }
   }
@@ -38,12 +45,21 @@ export function CheckoutResumeClient() {
     startedRef.current = true
 
     void (async () => {
+      const epoch = beginCartWrite()
+      const interrupted = () => {
+        if (!mountedRef.current) return true
+        if (getSessionEpoch() === epoch) return false
+        setFatalError('Your account changed. Please review your shopping bag before continuing.')
+        return true
+      }
       try {
-        const epoch = getSessionEpoch()
         const res = await bindCartToAccount()
+        if (interrupted()) return
         setCartDirect(res.cart, epoch)
+        notifyCartSynced()
         router.replace('/checkout')
       } catch (err) {
+        if (interrupted()) return
         if (err instanceof StoreApiError && err.status === 401) {
           router.replace('/account/login?next=%2Faccount%2Fcheckout-resume')
           return
@@ -59,7 +75,7 @@ export function CheckoutResumeClient() {
         setFatalError(describeCheckoutError(err))
       }
     })()
-  }, [router, setCartDirect, getSessionEpoch, clearCartLocal])
+  }, [router, setCartDirect, beginCartWrite, getSessionEpoch, clearCartLocal])
 
   if (conflictError) {
     return (

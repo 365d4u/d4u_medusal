@@ -6,6 +6,7 @@ import {
   isSecureCookieRequest,
   isSessionAuth401,
   jsonBffResponse,
+  mergeSetCookieHeaders,
   MAX_UPSTREAM_PROXY_RESPONSE_BYTES,
   parseCookieHeader,
   readAllowedJsonBody,
@@ -939,24 +940,20 @@ export function readSignedReceiptCookie(
 
 // --- Upstream Medusa Request Helpers (Guest + Optional Verified Customer Bearer) ---
 
-interface MedusaCallOptions extends BffRuntimeOptions {
+type MedusaCallOptions = BffRuntimeOptions & {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   path: string
   body?: unknown
   extraHeaders?: Record<string, string>
-  /**
-   * 'none': never forward customer cookies or refresh.
-   * 'optional': forward verified customer bearer ONLY when d4u_cust_* cookies exist.
-   * 'required': require authenticated customer (401 AUTH_REQUIRED when guest).
-   */
-  authMode?: 'none' | 'optional' | 'required'
-}
+} & (
+  | { authMode: 'none' }
+  | { authMode: 'optional' | 'required'; authContext: RequestAuthContext }
+)
 
 interface MedusaCallResult {
   status: number
   ok: boolean
   body: Record<string, unknown>
-  authSetCookies: string[]
   retryAfter: string | null
 }
 
@@ -1041,21 +1038,17 @@ async function callMedusaStore(
         code: 'BFF_CONFIG_UNAVAILABLE',
         message: 'Store API publishable key is not configured.',
       },
-      authSetCookies: [],
       retryAfter: null,
     }
   }
 
   const { backendUrl, publishableKey } = configResult.config
   const fetchImpl = options.fetchImpl ?? fetch
-  const authMode = options.authMode ?? 'optional'
+  const authMode = options.authMode
   const secure = isSecureCookieRequest(request, options.env)
   const nowFn = options.nowMs ?? Date.now
 
-  const authContext: RequestAuthContext | null =
-    authMode !== 'none'
-      ? (options.authContext ?? createRequestAuthContext(request))
-      : null
+  const authContext = authMode === 'none' ? null : options.authContext
 
   if (
     authContext &&
@@ -1070,7 +1063,6 @@ async function callMedusaStore(
         code: 'AUTH_REQUIRED',
         message: 'Please sign in to continue.',
       },
-      authSetCookies: [...authContext.setCookies],
       retryAfter: null,
     }
   }
@@ -1088,7 +1080,6 @@ async function callMedusaStore(
           code: 'SESSION_REVOKED',
           message: 'Your session has expired. Please sign in again.',
         },
-        authSetCookies: [...authContext.setCookies],
         retryAfter: null,
       }
     }
@@ -1113,7 +1104,6 @@ async function callMedusaStore(
           code: refreshed.code,
           message: refreshed.message,
         },
-        authSetCookies: [...authContext.setCookies],
         retryAfter: refreshed.retryAfter ?? null,
       }
     }
@@ -1197,7 +1187,6 @@ async function callMedusaStore(
               ? res.body.message.trim()
               : 'Your session has expired. Please sign in again.',
         },
-        authSetCookies: [...authContext.setCookies],
         retryAfter: res.headers.get('retry-after'),
       }
     }
@@ -1206,11 +1195,9 @@ async function callMedusaStore(
       status: res.status,
       ok: res.ok,
       body: res.body,
-      authSetCookies: authContext ? [...authContext.setCookies] : [],
       retryAfter: res.headers.get('retry-after'),
     }
   } catch (err) {
-    const currentSetCookies = authContext ? [...authContext.setCookies] : []
     const msg = err instanceof Error ? err.message : ''
     if (msg === 'UPSTREAM_TIMEOUT') {
       return {
@@ -1220,7 +1207,6 @@ async function callMedusaStore(
           code: 'UPSTREAM_TIMEOUT',
           message: 'Store service timed out. Please try again.',
         },
-        authSetCookies: currentSetCookies,
         retryAfter: null,
       }
     }
@@ -1232,7 +1218,6 @@ async function callMedusaStore(
           code: 'INVALID_UPSTREAM_RESPONSE',
           message: 'Store service response exceeded size limit.',
         },
-        authSetCookies: currentSetCookies,
         retryAfter: null,
       }
     }
@@ -1243,7 +1228,6 @@ async function callMedusaStore(
         code: 'STORE_UNAVAILABLE',
         message: 'Store service is temporarily unavailable. Please try again.',
       },
-      authSetCookies: currentSetCookies,
       retryAfter: null,
     }
   }
@@ -1685,48 +1669,163 @@ function isStaleAccountCartError(
   return !auth.accessToken && !auth.refreshToken
 }
 
-function isCartOwnershipConflict(
+function isStaleCartForbidden(
   status: number,
   body: Record<string, unknown>
 ): boolean {
   return (
-    (status === 403 || status === 409) &&
+    status === 403 &&
     typeof body.code === 'string' &&
     body.code.trim() === 'CART_OWNERSHIP_CONFLICT'
   )
 }
 
+interface CartRequestOptions extends BffRuntimeOptions {
+  authContext: RequestAuthContext
+  recoveryAttempted: boolean
+  targetId?: string
+  cartCookies: string[]
+}
+
+// Finalize once, including validation failures and anonymous catalog errors.
+// Revocation clears both auth and commerce cookies and always wins over rotation.
+async function runCartRequest(
+  request: Request,
+  options: BffRuntimeOptions,
+  run: (scope: CartRequestOptions) => Promise<Response>
+): Promise<Response> {
+  const authContext = options.authContext ?? createRequestAuthContext(request)
+  const scope: CartRequestOptions = { ...options, authContext, recoveryAttempted: false, cartCookies: [] }
+  let response: Response
+  try {
+    response = await run(scope)
+  } catch (error) {
+    // Even an unusable projection after a committed rotation needs a response.
+    if (!authContext.setCookies.length && !scope.cartCookies.length) throw error
+    response = jsonBffResponse(
+      { code: 'INVALID_UPSTREAM_RESPONSE', message: 'Please reload your shopping bag and try again.' },
+      { status: 502 }
+    )
+  }
+  const headers = response.headers
+  const cookies = authContext.sessionCleared
+    ? mergeSetCookieHeaders(scope.cartCookies, headers.getSetCookie(), authContext.setCookies)
+    : mergeSetCookieHeaders(scope.cartCookies, authContext.setCookies, headers.getSetCookie())
+  headers.delete('Set-Cookie')
+  for (const cookie of cookies) headers.append('Set-Cookie', cookie)
+  return response
+}
+
+function cartEndpoint(handler: (request: Request, scope: CartRequestOptions) => Promise<Response>) {
+  return (request: Request, options: BffRuntimeOptions = {}) =>
+    runCartRequest(request, options, scope => handler(request, scope))
+}
+
+function validatedBinding(id: unknown, raw: unknown) {
+  const cart = raw as Record<string, unknown> | undefined
+  if (
+    typeof id !== 'string' || !/^[A-Za-z0-9_-]{4,128}$/.test(id) ||
+    !cart || cart.id !== id || cart.completed_at || cart.deleted_at ||
+    typeof cart.sales_channel_id !== 'string' || !SAFE_SALES_CHANNEL_PATTERN.test(cart.sales_channel_id) ||
+    !Array.isArray(cart.items)
+  ) return null
+  return { id, channel: cart.sales_channel_id, cart, items: cart.items }
+}
+
+function switchCartCookies(request: Request, options: CartRequestOptions, id: string, channel: string) {
+  const secret = resolveCookieSigningSecret(request, options.env)!
+  const secure = isSecureCookieRequest(request, options.env)
+  const nowMs = (options.nowMs ?? Date.now)()
+  return [
+    buildSetSignedCookieHeader(CART_COOKIE_NAME, {
+      cart_id: id,
+      sales_channel_id: channel,
+      attempt_epoch: 0,
+      updated_at: new Date(nowMs).toISOString(),
+      ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
+    } satisfies CartCookiePayload, { maxAge: CART_COOKIE_MAX_AGE_SECONDS, secure, secret }),
+    buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
+  ]
+}
+
+function isRetired(res: MedusaCallResult) {
+  return res.status === 404 && res.body.code === 'CART_RETIRED'
+}
+
+// Only these two explicit pre-workflow rejections are safe to retry. Never
+// replay payment, a network failure or the mutation preceding a failed refresh.
+async function callCartStore(
+  request: Request,
+  scope: CartRequestOptions,
+  originalId: string,
+  call: Pick<MedusaCallOptions, 'method' | 'path' | 'body'>
+): Promise<MedusaCallResult> {
+  const id = scope.targetId ?? originalId
+  const send = (cartId: string) => callMedusaStore(request, {
+    ...scope,
+    ...call,
+    path: call.path === '/shipping-options'
+      ? `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`
+      : `/store/carts/${encodeURIComponent(cartId)}${call.path}`,
+    authMode: 'optional',
+  })
+  const result = await send(id)
+  if (!isRetired(result) && !(result.status === 409 && result.body.code === 'CART_REFRESH_REQUIRED')) {
+    return result
+  }
+  if (isRetired(result)) scope.cartCookies = []
+  if (scope.recoveryAttempted || !scope.authContext.accessToken) return result
+  scope.recoveryAttempted = true
+  const bound = await callMedusaStore(request, {
+    ...scope, method: 'POST', path: `/store/carts/${encodeURIComponent(id)}/customer`,
+    body: {}, authMode: 'required',
+  })
+  if (!bound.ok) return bound
+  const target = validatedBinding(bound.body.cart_id, bound.body.cart)
+  if (!target || (isRetired(result) && target.id === id)) {
+    return { ok: false, status: 502, body: { code: 'INVALID_CART_RESPONSE' }, retryAfter: null }
+  }
+  scope.targetId = target.id
+  if (target.id !== id) scope.cartCookies = switchCartCookies(request, scope, target.id, target.channel)
+
+  // Bind projects the authoritative cart and finishes any pending refresh.
+  if ((call.method === 'GET' && call.path.startsWith('?fields=')) || call.path === '/refresh') return bound
+  const line = call.path.match(/^\/line-items\/(.+)$/)
+  if (line && !target.items.some(item => item?.id === decodeURIComponent(line[1]))) {
+    return { ok: false, status: 404, body: { code: 'LINE_ITEM_NOT_FOUND' }, retryAfter: null }
+  }
+  const retried = await send(target.id)
+  if (isRetired(retried)) scope.cartCookies = []
+  return retried
+}
+
 async function fetchRawCart(
   request: Request,
   cartId: string,
-  options: BffRuntimeOptions
+  options: CartRequestOptions
 ): Promise<
-  | { ok: true; cart: Record<string, unknown>; authSetCookies: string[] }
+  | { ok: true; cart: Record<string, unknown> }
   | {
       ok: false
       status: number
       body: Record<string, unknown>
-      authSetCookies: string[]
       clearCartCookie: boolean
       staleAccountBound: boolean
       ownershipConflict: boolean
     }
 > {
-  const res = await callMedusaStore(request, {
-    ...options,
+  const res = await callCartStore(request, options, cartId, {
     method: 'GET',
-    path: `/store/carts/${encodeURIComponent(cartId)}?fields=${CART_FETCH_FIELDS}`,
-    authMode: 'optional',
+    path: `?fields=${CART_FETCH_FIELDS}`,
   })
   if (!res.ok) {
     const staleAccountBound = isStaleAccountCartError(request, res.status, res.body)
-    const ownershipConflict = isCartOwnershipConflict(res.status, res.body)
+    const ownershipConflict = isStaleCartForbidden(res.status, res.body)
     return {
       ok: false,
       status: res.status,
       body: res.body,
-      authSetCookies: res.authSetCookies,
-      clearCartCookie: (res.status === 404 && res.body.code !== 'CART_RETIRED') || staleAccountBound || ownershipConflict,
+      clearCartCookie: (res.status === 404 && res.body.code === 'CART_NOT_FOUND' && !options.recoveryAttempted) || staleAccountBound || ownershipConflict,
       staleAccountBound,
       ownershipConflict,
     }
@@ -1735,18 +1834,23 @@ async function fetchRawCart(
     res.body.cart && typeof res.body.cart === 'object'
       ? (res.body.cart as Record<string, unknown>)
       : null
-  if (!cartObj || cartObj.completed_at) {
+  if (!cartObj || cartObj.id !== (options.targetId ?? cartId)) {
+    return {
+      ok: false, status: 502, body: { code: 'INVALID_CART_RESPONSE' },
+      clearCartCookie: false, staleAccountBound: false, ownershipConflict: false,
+    }
+  }
+  if (cartObj.completed_at) {
     return {
       ok: false,
       status: 404,
       body: { code: 'CART_NOT_FOUND', message: 'Shopping bag is no longer active.' },
-      authSetCookies: res.authSetCookies,
       clearCartCookie: true,
       staleAccountBound: false,
       ownershipConflict: false,
     }
   }
-  return { ok: true, cart: cartObj, authSetCookies: res.authSetCookies }
+  return { ok: true, cart: cartObj }
 }
 
 function projectShippingOptions(
@@ -1876,10 +1980,7 @@ function normalizeErrorPayload(
 
 // --- 1. GET & DELETE /account/api/cart ---
 
-export async function handleCartGet(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCartGet = cartEndpoint(async (request, options) => {
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
 
@@ -1903,25 +2004,17 @@ export async function handleCartGet(
     )
   }
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
-  const fetched = await fetchRawCart(request, parsedCartCookie.payload.cart_id, scopedOptions)
+  const fetched = await fetchRawCart(request, parsedCartCookie.payload.cart_id, options)
   if (!fetched.ok) {
     if (isConfirmedSessionRevocation(request, fetched.status, fetched.body)) {
       return buildSessionRevokedResponse(secure)
     }
-    if (fetched.status === 404 || fetched.staleAccountBound) {
+    if ((fetched.status === 404 && !options.recoveryAttempted) || fetched.staleAccountBound) {
       return jsonBffResponse(
         { cart: null },
         {
           status: 200,
-          setCookies: [
-            ...fetched.authSetCookies,
-            ...(fetched.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
-          ],
+          setCookies: fetched.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [],
         }
       )
     }
@@ -1930,15 +2023,15 @@ export async function handleCartGet(
       : []
     return jsonBffResponse(
       normalizeErrorPayload(fetched.body, fetched.status, 'Unable to load shopping bag.'),
-      { status: fetched.status, setCookies: [...fetched.authSetCookies, ...extraClear] }
+      { status: fetched.status, setCookies: extraClear }
     )
   }
 
   return jsonBffResponse(
     { cart: projectStorefrontCart(fetched.cart) },
-    { status: 200, setCookies: fetched.authSetCookies }
+    { status: 200 }
   )
-}
+})
 
 export async function handleCartDelete(
   request: Request,
@@ -1965,10 +2058,7 @@ export async function handleCartDelete(
 
 // --- 2. POST /account/api/cart/items ---
 
-export async function handleCartAddItem(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCartAddItem = cartEndpoint(async (request, options) => {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
     env: options.env,
@@ -2044,24 +2134,17 @@ export async function handleCartAddItem(
   const existingCookie = readSignedCartCookie(request, secret, nowMs)
   let cartId = existingCookie.payload?.cart_id ?? null
   let cartSalesChannelId = existingCookie.payload?.sales_channel_id ?? null
-  let authSetCookies: string[] = []
   let regionCountries: RegionCountryOption[] = []
   let createdNewCart = false
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
   // Verify existing cart is still active (not completed/deleted) before adding
   if (cartId) {
-    const probe = await fetchRawCart(request, cartId, scopedOptions)
-    authSetCookies = [...authSetCookies, ...probe.authSetCookies]
+    const probe = await fetchRawCart(request, cartId, options)
     if (!probe.ok) {
       if (isConfirmedSessionRevocation(request, probe.status, probe.body)) {
         return buildSessionRevokedResponse(secure)
       }
-      if (probe.status === 404) {
+      if (probe.status === 404 && probe.body.code === 'CART_NOT_FOUND' && !options.recoveryAttempted) {
         cartId = null
         cartSalesChannelId = null
       } else if (probe.staleAccountBound || probe.ownershipConflict) {
@@ -2075,13 +2158,13 @@ export async function handleCartAddItem(
           ),
           {
             status: probe.status,
-            setCookies: [...authSetCookies, ...buildClearCartAndCheckoutHeaders(secure)],
+            setCookies: buildClearCartAndCheckoutHeaders(secure),
           }
         )
       } else {
         return jsonBffResponse(
           normalizeErrorPayload(probe.body, probe.status, 'Unable to access shopping bag.'),
-          { status: probe.status, setCookies: authSetCookies }
+          { status: probe.status }
         )
       }
     } else {
@@ -2102,7 +2185,7 @@ export async function handleCartAddItem(
             message:
               'This piece is fulfilled through a different storefront channel than your current shopping bag. Please complete or clear your current bag first.',
           },
-          { status: 409, setCookies: authSetCookies }
+          { status: 409 }
         )
       }
     }
@@ -2121,7 +2204,7 @@ export async function handleCartAddItem(
           code: 'CART_SALES_CHANNEL_MISMATCH',
           message: 'Selected product channel is not enabled for this storefront.',
         },
-        { status: 409, setCookies: authSetCookies }
+        { status: 409 }
       )
     }
 
@@ -2157,30 +2240,29 @@ export async function handleCartAddItem(
         : {}),
     }
     const created = await callMedusaStore(request, {
-      ...scopedOptions,
+      ...options,
       method: 'POST',
       path: '/store/carts',
       body: createPayload,
       authMode: 'optional',
     })
-    authSetCookies = [...authSetCookies, ...created.authSetCookies]
     if (!created.ok) {
       if (isConfirmedSessionRevocation(request, created.status, created.body)) {
         return buildSessionRevokedResponse(secure)
       }
       return jsonBffResponse(
         normalizeErrorPayload(created.body, created.status, 'Unable to create shopping bag.'),
-        { status: created.status, setCookies: authSetCookies }
+        { status: created.status }
       )
     }
     const createdCart =
       created.body.cart && typeof created.body.cart === 'object'
         ? (created.body.cart as Record<string, unknown>)
         : null
-    if (!createdCart || typeof createdCart.id !== 'string') {
+    if (!createdCart || typeof createdCart.id !== 'string' || !/^[A-Za-z0-9_-]{4,128}$/.test(createdCart.id)) {
       return jsonBffResponse(
         { code: 'INVALID_UPSTREAM_RESPONSE', message: 'Created cart is missing an ID.' },
-        { status: 502, setCookies: authSetCookies }
+        { status: 502 }
       )
     }
     cartId = createdCart.id
@@ -2192,61 +2274,40 @@ export async function handleCartAddItem(
     createdNewCart = true
   }
 
-  const preservedAttemptEpoch = createdNewCart
-    ? 0
-    : getCartAttemptEpoch(existingCookie.payload)
-
-  const buildCartCookie = (channelId: string | null) =>
-    buildSetSignedCookieHeader(
-      CART_COOKIE_NAME,
-      {
-        cart_id: cartId!,
-        ...(channelId ? { sales_channel_id: channelId } : {}),
-        attempt_epoch: preservedAttemptEpoch,
-        updated_at: new Date(nowMs).toISOString(),
-        ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
-      } satisfies CartCookiePayload,
-      { maxAge: CART_COOKIE_MAX_AGE_SECONDS, secure, secret }
-    )
-
-  const addRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const addRes = await callCartStore(request, options, cartId, {
     method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}/line-items`,
+    path: '/line-items',
     body: {
       variant_id: variantIdCheck.value,
       quantity: qtyRaw,
     },
-    authMode: 'optional',
   })
-  authSetCookies = [...authSetCookies, ...addRes.authSetCookies]
   if (!addRes.ok) {
     if (isConfirmedSessionRevocation(request, addRes.status, addRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
       !createdNewCart &&
-      (isCartOwnershipConflict(addRes.status, addRes.body) ||
+      (isStaleCartForbidden(addRes.status, addRes.body) ||
         isStaleAccountCartError(request, addRes.status, addRes.body))
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
     return jsonBffResponse(
       normalizeErrorPayload(addRes.body, addRes.status, 'Unable to add item to bag.'),
-      { status: addRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: addRes.status, setCookies: extraClear }
     )
   }
 
-  // Mutation is committed: ALWAYS persist the new cart cookie even if refresh/readback fails!
-  const committedCartCookie = buildCartCookie(cartSalesChannelId)
+  // A late response on an existing bag must not overwrite a concurrent bind.
+  if (createdNewCart && (!options.targetId || options.targetId === cartId) && cartSalesChannelId) {
+    options.cartCookies = switchCartCookies(request, options, cartId, cartSalesChannelId)
+  }
 
-  const refreshRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const refreshRes = await callCartStore(request, options, cartId, {
     method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}/refresh`,
+    path: '/refresh',
     body: {},
-    authMode: 'optional',
   })
-  authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
   if (!refreshRes.ok) {
     if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2262,13 +2323,11 @@ export async function handleCartAddItem(
       },
       {
         status: refreshRes.status,
-        setCookies: [...authSetCookies, committedCartCookie],
       }
     )
   }
 
-  const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-  authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
+  const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2284,25 +2343,12 @@ export async function handleCartAddItem(
       },
       {
         status: finalCart.status,
-        setCookies: [...authSetCookies, committedCartCookie],
       }
     )
   }
 
-  const finalChannel =
-    typeof finalCart.cart.sales_channel_id === 'string' &&
-    SAFE_SALES_CHANNEL_PATTERN.test(finalCart.cart.sales_channel_id.trim())
-      ? finalCart.cart.sales_channel_id.trim()
-      : cartSalesChannelId
-
-  return jsonBffResponse(
-    { cart: projectStorefrontCart(finalCart.cart, regionCountries) },
-    {
-      status: 200,
-      setCookies: [...authSetCookies, buildCartCookie(finalChannel)],
-    }
-  )
-}
+  return jsonBffResponse({ cart: projectStorefrontCart(finalCart.cart, regionCountries) })
+})
 
 // --- 3. PATCH & DELETE /account/api/cart/items/[lineId] ---
 
@@ -2310,6 +2356,14 @@ export async function handleCartUpdateItem(
   request: Request,
   params: { lineId?: string },
   options: BffRuntimeOptions = {}
+): Promise<Response> {
+  return runCartRequest(request, options, scope => handleCartUpdateItemScoped(request, params, scope))
+}
+
+async function handleCartUpdateItemScoped(
+  request: Request,
+  params: { lineId?: string },
+  options: CartRequestOptions
 ): Promise<Response> {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
@@ -2355,12 +2409,7 @@ export async function handleCartUpdateItem(
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
-  const currentCart = await fetchRawCart(request, cartId, scopedOptions)
+  const currentCart = await fetchRawCart(request, cartId, options)
   if (!currentCart.ok) {
     if (isConfirmedSessionRevocation(request, currentCart.status, currentCart.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2369,12 +2418,7 @@ export async function handleCartUpdateItem(
       normalizeErrorPayload(currentCart.body, currentCart.status, 'Shopping bag not found.'),
       {
         status: currentCart.status,
-        setCookies: [
-          ...currentCart.authSetCookies,
-          ...(currentCart.clearCartCookie
-            ? buildClearCartAndCheckoutHeaders(secure)
-            : []),
-        ],
+        setCookies: currentCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [],
       }
     )
   }
@@ -2391,56 +2435,47 @@ export async function handleCartUpdateItem(
   if (!ownsLine) {
     return jsonBffResponse(
       { code: 'LINE_ITEM_NOT_FOUND', message: 'That item is no longer in your shopping bag.' },
-      { status: 404, setCookies: currentCart.authSetCookies }
+      { status: 404 }
     )
   }
 
-  let authSetCookies = [...currentCart.authSetCookies]
   const mutRes =
     qtyRaw === 0
-      ? await callMedusaStore(request, {
-          ...scopedOptions,
+      ? await callCartStore(request, options, cartId, {
           method: 'DELETE',
-          path: `/store/carts/${encodeURIComponent(cartId)}/line-items/${encodeURIComponent(lineIdCheck.value)}`,
-          authMode: 'optional',
+          path: `/line-items/${encodeURIComponent(lineIdCheck.value)}`,
         })
-      : await callMedusaStore(request, {
-          ...scopedOptions,
+      : await callCartStore(request, options, cartId, {
           method: 'POST',
-          path: `/store/carts/${encodeURIComponent(cartId)}/line-items/${encodeURIComponent(lineIdCheck.value)}`,
+          path: `/line-items/${encodeURIComponent(lineIdCheck.value)}`,
           body: { quantity: qtyRaw },
-          authMode: 'optional',
         })
-  authSetCookies = [...authSetCookies, ...mutRes.authSetCookies]
   if (!mutRes.ok) {
     if (isConfirmedSessionRevocation(request, mutRes.status, mutRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(mutRes.status, mutRes.body) ||
+      isStaleCartForbidden(mutRes.status, mutRes.body) ||
       isStaleAccountCartError(request, mutRes.status, mutRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
     return jsonBffResponse(
       normalizeErrorPayload(mutRes.body, mutRes.status, 'Unable to update item quantity.'),
-      { status: mutRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: mutRes.status, setCookies: extraClear }
     )
   }
 
-  const refreshRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const refreshRes = await callCartStore(request, options, cartId, {
     method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}/refresh`,
+    path: '/refresh',
     body: {},
-    authMode: 'optional',
   })
-  authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
   if (!refreshRes.ok) {
     if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(refreshRes.status, refreshRes.body) ||
+      isStaleCartForbidden(refreshRes.status, refreshRes.body) ||
       isStaleAccountCartError(request, refreshRes.status, refreshRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
@@ -2453,12 +2488,11 @@ export async function handleCartUpdateItem(
         ),
         cart_mutated: true,
       },
-      { status: refreshRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: refreshRes.status, setCookies: extraClear }
     )
   }
 
-  const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-  authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
+  const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2470,17 +2504,14 @@ export async function handleCartUpdateItem(
       },
       {
         status: finalCart.status,
-        setCookies: [
-          ...authSetCookies,
-          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
-        ],
+        setCookies: finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [],
       }
     )
   }
 
   return jsonBffResponse(
     { cart: projectStorefrontCart(finalCart.cart) },
-    { status: 200, setCookies: authSetCookies }
+    { status: 200 }
   )
 }
 
@@ -2488,6 +2519,14 @@ export async function handleCartDeleteItem(
   request: Request,
   params: { lineId?: string },
   options: BffRuntimeOptions = {}
+): Promise<Response> {
+  return runCartRequest(request, options, scope => handleCartDeleteItemScoped(request, params, scope))
+}
+
+async function handleCartDeleteItemScoped(
+  request: Request,
+  params: { lineId?: string },
+  options: CartRequestOptions
 ): Promise<Response> {
   const csrfError = validateMutationRequest(request, {
     requireJson: false,
@@ -2517,12 +2556,7 @@ export async function handleCartDeleteItem(
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
-  const currentCart = await fetchRawCart(request, cartId, scopedOptions)
+  const currentCart = await fetchRawCart(request, cartId, options)
   if (!currentCart.ok) {
     if (isConfirmedSessionRevocation(request, currentCart.status, currentCart.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2531,12 +2565,7 @@ export async function handleCartDeleteItem(
       normalizeErrorPayload(currentCart.body, currentCart.status, 'Shopping bag not found.'),
       {
         status: currentCart.status,
-        setCookies: [
-          ...currentCart.authSetCookies,
-          ...(currentCart.clearCartCookie
-            ? buildClearCartAndCheckoutHeaders(secure)
-            : []),
-        ],
+        setCookies: currentCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [],
       }
     )
   }
@@ -2553,47 +2582,40 @@ export async function handleCartDeleteItem(
   if (!ownsLine) {
     return jsonBffResponse(
       { code: 'LINE_ITEM_NOT_FOUND', message: 'That item is no longer in your shopping bag.' },
-      { status: 404, setCookies: currentCart.authSetCookies }
+      { status: 404 }
     )
   }
 
-  let authSetCookies = [...currentCart.authSetCookies]
-  const delRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const delRes = await callCartStore(request, options, cartId, {
     method: 'DELETE',
-    path: `/store/carts/${encodeURIComponent(cartId)}/line-items/${encodeURIComponent(lineIdCheck.value)}`,
-    authMode: 'optional',
+    path: `/line-items/${encodeURIComponent(lineIdCheck.value)}`,
   })
-  authSetCookies = [...authSetCookies, ...delRes.authSetCookies]
   if (!delRes.ok) {
     if (isConfirmedSessionRevocation(request, delRes.status, delRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(delRes.status, delRes.body) ||
+      isStaleCartForbidden(delRes.status, delRes.body) ||
       isStaleAccountCartError(request, delRes.status, delRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
     return jsonBffResponse(
       normalizeErrorPayload(delRes.body, delRes.status, 'Unable to remove item from bag.'),
-      { status: delRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: delRes.status, setCookies: extraClear }
     )
   }
 
-  const refreshRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const refreshRes = await callCartStore(request, options, cartId, {
     method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}/refresh`,
+    path: '/refresh',
     body: {},
-    authMode: 'optional',
   })
-  authSetCookies = [...authSetCookies, ...refreshRes.authSetCookies]
   if (!refreshRes.ok) {
     if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(refreshRes.status, refreshRes.body) ||
+      isStaleCartForbidden(refreshRes.status, refreshRes.body) ||
       isStaleAccountCartError(request, refreshRes.status, refreshRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
@@ -2606,12 +2628,11 @@ export async function handleCartDeleteItem(
         ),
         cart_mutated: true,
       },
-      { status: refreshRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: refreshRes.status, setCookies: extraClear }
     )
   }
 
-  const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-  authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
+  const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2623,17 +2644,14 @@ export async function handleCartDeleteItem(
       },
       {
         status: finalCart.status,
-        setCookies: [
-          ...authSetCookies,
-          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
-        ],
+        setCookies: finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [],
       }
     )
   }
 
   return jsonBffResponse(
     { cart: projectStorefrontCart(finalCart.cart) },
-    { status: 200, setCookies: authSetCookies }
+    { status: 200 }
   )
 }
 
@@ -2643,6 +2661,14 @@ async function handleCartPromotionMutation(
   request: Request,
   action: 'add' | 'remove',
   options: BffRuntimeOptions = {}
+): Promise<Response> {
+  return runCartRequest(request, options, scope => handleCartPromotionMutationScoped(request, action, scope))
+}
+
+async function handleCartPromotionMutationScoped(
+  request: Request,
+  action: 'add' | 'remove',
+  options: CartRequestOptions
 ): Promise<Response> {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
@@ -2681,25 +2707,17 @@ async function handleCartPromotionMutation(
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
-  const promoRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const promoRes = await callCartStore(request, options, cartId, {
     method: action === 'add' ? 'POST' : 'DELETE',
-    path: `/store/carts/${encodeURIComponent(cartId)}/promotions`,
+    path: '/promotions',
     body: { promo_codes: [rawCode] },
-    authMode: 'optional',
   })
-  let authSetCookies = [...promoRes.authSetCookies]
   if (!promoRes.ok) {
     if (isConfirmedSessionRevocation(request, promoRes.status, promoRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(promoRes.status, promoRes.body) ||
+      isStaleCartForbidden(promoRes.status, promoRes.body) ||
       isStaleAccountCartError(request, promoRes.status, promoRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
@@ -2711,12 +2729,11 @@ async function handleCartPromotionMutation(
           ? 'That promo code is invalid or cannot be applied.'
           : 'Unable to remove promo code.'
       ),
-      { status: promoRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: promoRes.status, setCookies: extraClear }
     )
   }
 
-  const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-  authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
+  const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
       return buildSessionRevokedResponse(secure)
@@ -2725,10 +2742,7 @@ async function handleCartPromotionMutation(
       normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
       {
         status: finalCart.status,
-        setCookies: [
-          ...authSetCookies,
-          ...(finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
-        ],
+        setCookies: finalCart.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [],
       }
     )
   }
@@ -2745,12 +2759,12 @@ async function handleCartPromotionMutation(
           message: 'That promo code is invalid or does not apply to your bag.',
           cart: projected,
         },
-        { status: 400, setCookies: authSetCookies }
+        { status: 400 }
       )
     }
   }
 
-  return jsonBffResponse({ cart: projected }, { status: 200, setCookies: authSetCookies })
+  return jsonBffResponse({ cart: projected }, { status: 200 })
 }
 
 export async function handleCartAddPromotion(
@@ -2769,10 +2783,7 @@ export async function handleCartRemovePromotion(
 
 // --- 5. POST /account/api/cart/bind (Authenticated-Only) ---
 
-export async function handleCartBind(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCartBind = cartEndpoint(async (request, options) => {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
     env: options.env,
@@ -2798,27 +2809,25 @@ export async function handleCartBind(
   const parsedCartCookie = readSignedCartCookie(request, secret, nowMs)
   const cartId = parsedCartCookie.payload?.cart_id
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
-  const bindRes = await callMedusaStore(request, {
-    ...scopedOptions,
-    method: cartId ? 'POST' : 'GET',
-    path: cartId
-      ? `/store/carts/${encodeURIComponent(cartId)}/customer`
-      : '/store/customers/me/active-cart',
-    ...(cartId ? { body: {} } : {}),
-    authMode: 'required',
+  const activeCart = () => callMedusaStore(request, {
+    ...options, method: 'GET', path: '/store/customers/me/active-cart', authMode: 'required',
   })
-  let authSetCookies = bindRes.authSetCookies
+  let restoring = !cartId
+  options.recoveryAttempted = true
+  let bindRes = cartId ? await callMedusaStore(request, {
+    ...options, method: 'POST', path: `/store/carts/${encodeURIComponent(cartId)}/customer`,
+    body: {}, authMode: 'required',
+  }) : await activeCart()
+  if (cartId && bindRes.status === 404 && bindRes.body.code === 'CART_NOT_FOUND') {
+    restoring = true
+    bindRes = await activeCart()
+  }
   if (!bindRes.ok) {
     if (isConfirmedSessionRevocation(request, bindRes.status, bindRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      bindRes.status === 404 || isCartOwnershipConflict(bindRes.status, bindRes.body)
+      isStaleCartForbidden(bindRes.status, bindRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
     return jsonBffResponse(
@@ -2827,20 +2836,17 @@ export async function handleCartBind(
         bindRes.status,
         'Unable to attach this shopping bag to your account.'
       ),
-      { status: bindRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: bindRes.status, setCookies: extraClear }
     )
   }
 
   const result = bindRes.body
-  if (!cartId && result.cart_id === null && result.cart === null) {
+  if (restoring && result.cart_id === null && result.cart === null) {
     return jsonBffResponse(
       { cart_id: null, cart: null, bound: false, merged: false },
       {
         status: 200,
-        setCookies: [
-          ...authSetCookies,
-          ...(parsedCartCookie.present ? buildClearCartAndCheckoutHeaders(secure) : []),
-        ],
+        setCookies: parsedCartCookie.present ? buildClearCartAndCheckoutHeaders(secure) : [],
       }
     )
   }
@@ -2848,58 +2854,41 @@ export async function handleCartBind(
   // Older deployments returned only { cart }. Keep the legacy projection
   // fetch on the same refresh context until all backends return cart_id.
   let raw = result.cart as Record<string, unknown> | undefined
-  if (cartId && result.cart_id === undefined) {
-    const legacy = await fetchRawCart(request, cartId, scopedOptions)
+  if (!restoring && cartId && result.cart_id === undefined) {
+    const legacy = await fetchRawCart(request, cartId, options)
     if (!legacy.ok) {
       if (isConfirmedSessionRevocation(request, legacy.status, legacy.body)) {
         return buildSessionRevokedResponse(secure)
       }
       return jsonBffResponse(
         normalizeErrorPayload(legacy.body, legacy.status, 'Unable to refresh shopping bag.'),
-        { status: legacy.status, setCookies: [
-          ...legacy.authSetCookies,
-          ...(legacy.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : []),
-        ] }
+        { status: legacy.status, setCookies: legacy.clearCartCookie ? buildClearCartAndCheckoutHeaders(secure) : [] }
       )
     }
     raw = legacy.cart
-    authSetCookies = legacy.authSetCookies
   }
-  const canonicalId = result.cart_id === undefined ? cartId : result.cart_id
-  if (
-    typeof canonicalId !== 'string' || !/^[A-Za-z0-9_-]{4,128}$/.test(canonicalId) ||
-    !raw || raw.id !== canonicalId || raw.completed_at || raw.deleted_at ||
-    typeof raw.sales_channel_id !== 'string' || !SAFE_SALES_CHANNEL_PATTERN.test(raw.sales_channel_id) ||
-    !Array.isArray(raw.items)
-  ) {
+  const target = validatedBinding(!restoring && result.cart_id === undefined ? cartId : result.cart_id, raw)
+  if (!target) {
     return jsonBffResponse(
       { code: 'INVALID_CART_RESPONSE', message: 'Unable to load shopping bag.' },
-      { status: 502, setCookies: authSetCookies }
+      { status: 502 }
     )
   }
-  const setCookies = [...authSetCookies]
-  if (canonicalId !== cartId) {
-    setCookies.push(buildSetSignedCookieHeader(CART_COOKIE_NAME, {
-      cart_id: canonicalId,
-      sales_channel_id: raw.sales_channel_id,
-      attempt_epoch: 0,
-      updated_at: new Date(nowMs).toISOString(),
-      ...buildCookieTimestamps(CART_COOKIE_MAX_AGE_SECONDS, nowMs),
-    } satisfies CartCookiePayload, { maxAge: CART_COOKIE_MAX_AGE_SECONDS, secure, secret }))
-    setCookies.push(buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }))
+  if (target.id !== cartId) {
+    options.cartCookies = switchCartCookies(request, options, target.id, target.channel)
   }
   return jsonBffResponse(
     {
-      cart_id: canonicalId,
-      cart: projectStorefrontCart(raw),
+      cart_id: target.id,
+      cart: projectStorefrontCart(target.cart),
       bound: true,
       merged: result.merged === true,
       merged_from_cart_id: result.merged_from_cart_id ?? null,
       merge_summary: result.merge_summary,
     },
-    { status: 200, setCookies }
+    { status: 200 }
   )
-}
+})
 
 // --- 6. POST /account/api/checkout/address ---
 
@@ -2995,10 +2984,7 @@ function validateCheckoutAddressInput(
   }
 }
 
-export async function handleCheckoutAddress(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
     env: options.env,
@@ -3102,31 +3088,23 @@ export async function handleCheckoutAddress(
       : {}),
   }
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
-  const updateRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const updateRes = await callCartStore(request, options, cartId, {
     method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}?fields=${CART_FETCH_FIELDS}`,
+    path: `?fields=${CART_FETCH_FIELDS}`,
     body: updateBody,
-    authMode: 'optional',
   })
-  let authSetCookies = [...updateRes.authSetCookies]
   if (!updateRes.ok) {
     if (isConfirmedSessionRevocation(request, updateRes.status, updateRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(updateRes.status, updateRes.body) ||
+      isStaleCartForbidden(updateRes.status, updateRes.body) ||
       isStaleAccountCartError(request, updateRes.status, updateRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
     return jsonBffResponse(
       normalizeErrorPayload(updateRes.body, updateRes.status, 'Unable to save checkout address.'),
-      { status: updateRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: updateRes.status, setCookies: extraClear }
     )
   }
 
@@ -3135,28 +3113,21 @@ export async function handleCheckoutAddress(
       ? (updateRes.body.cart as Record<string, unknown>)
       : null
 
-  const shippingRes = await callMedusaStore(request, {
-    ...scopedOptions,
-    method: 'GET',
-    path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
-    authMode: 'optional',
-  })
+  const shippingRes = await callCartStore(request, options, cartId, { method: 'GET', path: '/shipping-options' })
   if (!shippingRes.ok && isConfirmedSessionRevocation(request, shippingRes.status, shippingRes.body)) {
     return buildSessionRevokedResponse(secure)
   }
-  authSetCookies = [...authSetCookies, ...shippingRes.authSetCookies]
 
-  let cartForProjection = returnedCart
+  let cartForProjection = options.targetId && returnedCart?.id !== options.targetId ? null : returnedCart
   if (!cartForProjection) {
-    const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-    authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
+    const finalCart = await fetchRawCart(request, cartId, options)
     if (!finalCart.ok) {
       if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
         return buildSessionRevokedResponse(secure)
       }
       return jsonBffResponse(
         normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-        { status: finalCart.status, setCookies: authSetCookies }
+        { status: finalCart.status }
       )
     }
     cartForProjection = finalCart.cart
@@ -3178,16 +3149,13 @@ export async function handleCheckoutAddress(
       cart: projectedCart,
       shipping_options: shippingOptions,
     },
-    { status: 200, setCookies: authSetCookies }
+    { status: 200 }
   )
-}
+})
 
 // --- 7. GET & POST /account/api/checkout/shipping ---
 
-export async function handleCheckoutShippingGet(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCheckoutShippingGet = cartEndpoint(async (request, options) => {
   const secret = resolveCookieSigningSecret(request, options.env)
   if (!secret) return cookieSecretUnavailableResponse()
   const secure = isSecureCookieRequest(request, options.env)
@@ -3207,24 +3175,19 @@ export async function handleCheckoutShippingGet(
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  const res = await callMedusaStore(request, {
-    ...options,
-    method: 'GET',
-    path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
-    authMode: 'optional',
-  })
+  const res = await callCartStore(request, options, cartId, { method: 'GET', path: '/shipping-options' })
   if (!res.ok) {
     if (isConfirmedSessionRevocation(request, res.status, res.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(res.status, res.body) ||
+      isStaleCartForbidden(res.status, res.body) ||
       isStaleAccountCartError(request, res.status, res.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
     return jsonBffResponse(
       normalizeErrorPayload(res.body, res.status, 'Unable to load shipping options.'),
-      { status: res.status, setCookies: [...res.authSetCookies, ...extraClear] }
+      { status: res.status, setCookies: extraClear }
     )
   }
 
@@ -3232,14 +3195,11 @@ export async function handleCheckoutShippingGet(
     {
       shipping_options: projectShippingOptions(res.body.shipping_options, 'usd'),
     },
-    { status: 200, setCookies: res.authSetCookies }
+    { status: 200 }
   )
-}
+})
 
-export async function handleCheckoutShippingPost(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCheckoutShippingPost = cartEndpoint(async (request, options) => {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
     env: options.env,
@@ -3276,25 +3236,14 @@ export async function handleCheckoutShippingPost(
   }
   const cartId = parsedCartCookie.payload.cart_id
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
   // Re-verify option_id exists in the current filtered shipping options list (forwarding customer bearer!)
-  const optionsRes = await callMedusaStore(request, {
-    ...scopedOptions,
-    method: 'GET',
-    path: `/store/shipping-options?cart_id=${encodeURIComponent(cartId)}`,
-    authMode: 'optional',
-  })
-  let authSetCookies = [...optionsRes.authSetCookies]
+  const optionsRes = await callCartStore(request, options, cartId, { method: 'GET', path: '/shipping-options' })
   if (!optionsRes.ok) {
     if (isConfirmedSessionRevocation(request, optionsRes.status, optionsRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(optionsRes.status, optionsRes.body) ||
+      isStaleCartForbidden(optionsRes.status, optionsRes.body) ||
       isStaleAccountCartError(request, optionsRes.status, optionsRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
@@ -3304,7 +3253,7 @@ export async function handleCheckoutShippingPost(
         optionsRes.status,
         'Unable to verify shipping options.'
       ),
-      { status: optionsRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: optionsRes.status, setCookies: extraClear }
     )
   }
   const currentOptions = projectShippingOptions(
@@ -3318,24 +3267,21 @@ export async function handleCheckoutShippingPost(
         message: 'Selected delivery option is no longer available. Please choose another method.',
         shipping_options: currentOptions,
       },
-      { status: 409, setCookies: authSetCookies }
+      { status: 409 }
     )
   }
 
-  const addShipRes = await callMedusaStore(request, {
-    ...scopedOptions,
+  const addShipRes = await callCartStore(request, options, cartId, {
     method: 'POST',
-    path: `/store/carts/${encodeURIComponent(cartId)}/shipping-methods?fields=${CART_FETCH_FIELDS}`,
+    path: `/shipping-methods?fields=${CART_FETCH_FIELDS}`,
     body: { option_id: optionIdCheck.value },
-    authMode: 'optional',
   })
-  authSetCookies = [...authSetCookies, ...addShipRes.authSetCookies]
   if (!addShipRes.ok) {
     if (isConfirmedSessionRevocation(request, addShipRes.status, addShipRes.body)) {
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(addShipRes.status, addShipRes.body) ||
+      isStaleCartForbidden(addShipRes.status, addShipRes.body) ||
       isStaleAccountCartError(request, addShipRes.status, addShipRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
@@ -3345,7 +3291,7 @@ export async function handleCheckoutShippingPost(
         addShipRes.status,
         'Unable to select shipping method.'
       ),
-      { status: addShipRes.status, setCookies: [...authSetCookies, ...extraClear] }
+      { status: addShipRes.status, setCookies: extraClear }
     )
   }
 
@@ -3354,15 +3300,14 @@ export async function handleCheckoutShippingPost(
       ? (addShipRes.body.cart as Record<string, unknown>)
       : null
   if (!cartForProjection) {
-    const finalCart = await fetchRawCart(request, cartId, scopedOptions)
-    authSetCookies = [...authSetCookies, ...finalCart.authSetCookies]
+    const finalCart = await fetchRawCart(request, cartId, options)
     if (!finalCart.ok) {
       if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
         return buildSessionRevokedResponse(secure)
       }
       return jsonBffResponse(
         normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
-        { status: finalCart.status, setCookies: authSetCookies }
+        { status: finalCart.status }
       )
     }
     cartForProjection = finalCart.cart
@@ -3373,9 +3318,9 @@ export async function handleCheckoutShippingPost(
       cart: projectStorefrontCart(cartForProjection),
       shipping_options: currentOptions,
     },
-    { status: 200, setCookies: authSetCookies }
+    { status: 200 }
   )
-}
+})
 
 // --- 8. GET /account/api/checkout/payment-methods ---
 
@@ -3715,10 +3660,7 @@ export async function handleCheckoutPreparePost(
   )
 }
 
-export async function handleCheckoutPaymentPost(
-  request: Request,
-  options: BffRuntimeOptions = {}
-): Promise<Response> {
+export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) => {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
     env: options.env,
@@ -3774,14 +3716,9 @@ export async function handleCheckoutPaymentPost(
     )
   }
 
-  const scopedOptions: BffRuntimeOptions = {
-    ...options,
-    authContext: options.authContext ?? createRequestAuthContext(request),
-  }
-
   const capabilityToken = existingChk.capability_token
   const postAttempt = (binding: CheckoutBinding) => callMedusaStore(request, {
-    ...scopedOptions,
+    ...options,
     method: 'POST',
     path: '/store/checkout/attempts',
     body: {
@@ -3799,7 +3736,6 @@ export async function handleCheckoutPaymentPost(
 
   let binding: CheckoutBinding = existingChk
   let attemptRes = await postAttempt(binding)
-  let authSetCookies = attemptRes.authSetCookies
   if (
     !existingChk.attempt_ref &&
     attemptRes.status === 409 &&
@@ -3807,7 +3743,6 @@ export async function handleCheckoutPaymentPost(
   ) {
     for (const prior of existingChk.prior_bindings ?? []) {
       const replay = await postAttempt(prior)
-      if (replay.authSetCookies.length) authSetCookies = replay.authSetCookies
       if (replay.status === 404 && replay.body.code === 'ATTEMPT_NOT_FOUND') continue
       if (replay.status === 409 && (
         replay.body.code === 'CHECKOUT_ALREADY_IN_PROGRESS' ||
@@ -3825,7 +3760,7 @@ export async function handleCheckoutPaymentPost(
       return buildSessionRevokedResponse(secure)
     }
     const extraClear =
-      isCartOwnershipConflict(attemptRes.status, attemptRes.body) ||
+      isStaleCartForbidden(attemptRes.status, attemptRes.body) ||
       isStaleAccountCartError(request, attemptRes.status, attemptRes.body)
         ? buildClearCartAndCheckoutHeaders(secure)
         : []
@@ -3837,7 +3772,7 @@ export async function handleCheckoutPaymentPost(
       ),
       {
         status: attemptRes.status,
-        setCookies: [...authSetCookies, ...extraClear],
+        setCookies: extraClear,
       }
     )
   }
@@ -3860,12 +3795,12 @@ export async function handleCheckoutPaymentPost(
       },
       {
         status: 502,
-        setCookies: authSetCookies,
+
       }
     )
   }
 
-  const setCookies = [...authSetCookies]
+  const setCookies: string[] = []
   if (view.state === 'completed' && view.order) {
     setCookies.push(
       buildSetSignedCookieHeader(
@@ -3917,7 +3852,7 @@ export async function handleCheckoutPaymentPost(
     status: 200,
     setCookies,
   })
-}
+})
 
 // --- 10. GET /account/api/checkout/status & POST /account/api/checkout/complete ---
 

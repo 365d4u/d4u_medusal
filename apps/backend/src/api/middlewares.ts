@@ -1,4 +1,4 @@
-import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectManagedCheckout, protectSessionProjection } from '../lib/storefront-cart-access'
+import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectSessionProjection } from '../lib/storefront-cart-access'
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
 import { limitNativePasswordByEmail, validateAccountAccess, rejectWordpressLogin } from '../lib/account-http'
@@ -73,9 +73,8 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/(?!(?:custom-orders|payment-cards|account)(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
   { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
   { matcher: /^\/store\/(?:carts|payment-collections|orders)(?:\/.*)?$/i, middlewares:[protectSessionProjection] },
-  { matcher: '/store/carts/:id/complete', method:'POST', middlewares:[protectManagedCheckout] },
-  { matcher: '/store/payment-collections/:id/payment-sessions', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
-  { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection'),protectManagedCheckout] },
+  { matcher: '/store/payment-collections/:id/payment-sessions', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection')] },
+  { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection')] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
   // Prefix middleware runs before the native /customers/me authentication

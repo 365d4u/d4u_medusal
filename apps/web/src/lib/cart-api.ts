@@ -1,5 +1,6 @@
 import {
   describeStoreError,
+  notifyCartSynced,
   parseRetryAfterSeconds,
   StoreApiError,
 } from './store-api.ts'
@@ -95,6 +96,11 @@ export function isSafePayPalRedirectUrl(rawUrl: string): boolean {
 export function describeCheckoutError(error: unknown): string {
   if (error instanceof StoreApiError) {
     switch (error.code) {
+      case 'CART_RETIRED':
+      case 'CART_REFRESH_REQUIRED':
+      case 'CART_BUSY':
+      case 'INVALID_CART_RESPONSE':
+        return 'We could not update your shopping bag. Please reload it and try again.'
       case 'CART_CHANGED':
         return 'Your shopping bag or shipping total changed. We refreshed your quote — please review and continue.'
       case 'CHECKOUT_NOT_PREPARED':
@@ -340,10 +346,11 @@ export async function bindCartToAccount(
 
 export interface PostLoginCartSyncDeps {
   nextPath: string
+  sessionChanged?: () => boolean
   bindCart?: () => Promise<{ cart: StorefrontCartView | null; bound: boolean }>
   setCartDirect: (cart: StorefrontCartView | null) => void
   refreshCart: () => Promise<StorefrontCartView | null>
-  clearCartLocal: () => void
+  clearCartLocal: (reason: 'conflict' | 'revoked') => void
 }
 
 /**
@@ -362,15 +369,23 @@ export async function attachLocalCartAfterLogin(
   const bindFn = deps.bindCart ?? (() => bindCartToAccount())
   try {
     const res = await bindFn()
+    if (deps.sessionChanged?.()) return { attempted: true, bound: false }
     deps.setCartDirect(res.cart)
+    notifyCartSynced()
     return { attempted: true, bound: Boolean(res.bound) }
   } catch (err) {
+    if (deps.sessionChanged?.()) return { attempted: true, bound: false }
+    if (err instanceof StoreApiError && err.code === 'SESSION_REVOKED') {
+      deps.clearCartLocal('revoked')
+      return { attempted: true, bound: false }
+    }
     if (err instanceof StoreApiError && err.code === 'CART_OWNERSHIP_CONFLICT') {
-      deps.clearCartLocal()
+      deps.clearCartLocal('conflict')
       return { attempted: true, bound: false, conflict: true }
     }
     try {
-      await deps.refreshCart()
+      const restored = await deps.refreshCart()
+      if (restored && !deps.sessionChanged?.()) notifyCartSynced()
     } catch {
       // Best-effort refresh only; never block post-login redirect.
     }

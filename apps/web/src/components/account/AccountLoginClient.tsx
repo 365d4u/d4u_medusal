@@ -30,7 +30,7 @@ export function AccountLoginClient({
 }: AccountLoginClientProps = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { setCartDirect, refreshCart, clearCartLocal, getSessionEpoch } = useCart()
+  const { setCartDirect, refreshCart, clearCartLocal, beginCartWrite, getSessionEpoch } = useCart()
   const rawNext = readLoginReturnParam(searchParams)
   const rawReason = searchParams.get('reason')
   const hasReasonParam = searchParams.has('reason')
@@ -70,10 +70,11 @@ export function AccountLoginClient({
 
   useEffect(() => {
     let active = true
+    const epoch = getSessionEpoch()
     void (async () => {
       try {
         const session = await fetchAccountSession()
-        if (!active) return
+        if (!active || epoch !== getSessionEpoch()) return
         if (session.authenticated && session.customer) {
           redirectedRef.current = true
           router.replace(safeNext)
@@ -90,18 +91,24 @@ export function AccountLoginClient({
     return () => {
       active = false
     }
-  }, [router, safeNext])
+  }, [getSessionEpoch, router, safeNext])
 
   const handleAuthenticated = async (_customer: AccountCustomerProfile) => {
     if (redirectedRef.current) return
     redirectedRef.current = true
-    const epoch = getSessionEpoch()
+    const epoch = beginCartWrite()
+    const sessionChanged = () => getSessionEpoch() !== epoch
     await attachLocalCartAfterLogin({
       nextPath: safeNext,
+      sessionChanged,
       setCartDirect: (cart) => setCartDirect(cart, epoch),
       refreshCart,
-      clearCartLocal,
+      clearCartLocal: reason => reason === 'conflict' ? setCartDirect(null, epoch) : clearCartLocal(),
     })
+    if (sessionChanged()) {
+      redirectedRef.current = false
+      return
+    }
     router.replace(safeNext)
     router.refresh()
   }

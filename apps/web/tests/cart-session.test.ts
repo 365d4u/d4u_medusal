@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test, type TestContext } from 'node:test'
+import { setImmediate as tick } from 'node:timers/promises'
+import ts from 'typescript'
+import * as api from '../src/lib/cart-api.ts'
+import * as store from '../src/lib/store-api.ts'
+import * as format from '../src/lib/format.ts'
+import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
+import type { CartContextValue } from '../src/components/cart/CartProvider'
+
+const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', country_code: 'US', phone: '123' }
+const bag = (id: string, selected = false) => projectStorefrontCart({
+  id, email: 'buyer@example.test', currency_code: 'usd', total: 10, shipping_address: address,
+  items: [{ id: 'line', variant_id: 'variant', title: 'Ring', quantity: 1, unit_price: 10, total: 10 }],
+  shipping_methods: selected ? [{ id: 'method', shipping_option_id: 'ship', name: 'Post', amount: 0 }] : [],
+})
+const member = bag('cart_member', true)
+const local = bag('cart_local', true)
+
+// Run the actual TSX callbacks with deterministic hooks. The node test runner
+// has no DOM. Preserve refs and dependency changes across explicit renders.
+function component(t: TestContext, name: string, modules: Record<string, unknown>) {
+  const source = readFileSync(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'element',
+    jsxFragmentFactory: 'fragment',
+  } })
+  let index = 0
+  const slots: any[] = []
+  const effects: (() => void)[] = []
+  const memo = (create: () => unknown, deps: unknown[]) => {
+    const i = index++
+    if (!slots[i] || deps.some((value, j) => slots[i].deps[j] !== value)) {
+      slots[i] = { deps, value: create() }
+    }
+    return slots[i].value
+  }
+  const hooks = {
+    createContext: () => ({ Provider: 'Provider' }),
+    useState(initial: unknown) {
+      const i = index++
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
+      return [slots[i], (next: any) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
+    },
+    useRef: (current: unknown) => memo(() => ({ current }), []),
+    useMemo: memo,
+    useCallback: (fn: unknown, deps: unknown[]) => memo(() => fn, deps),
+    useEffect(run: () => void | (() => void), deps: unknown[]) {
+      const i = index
+      const old = slots[i]
+      memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
+    },
+  }
+  t.after(() => { for (const slot of slots) slot?.cleanup?.() })
+  const imports: Record<string, unknown> = {
+    react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
+    '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
+  }
+  const exports: Record<string, Function> = {}
+  const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
+  new Function('require', 'exports', 'element', 'fragment', outputText)(
+    (key: string) => imports[key] ?? {}, exports, element, 'fragment'
+  )
+  return () => {
+    index = 0
+    const tree = exports[name.split('/').at(-1)!]({})
+    for (const run of effects.splice(0)) run()
+    return tree
+  }
+}
+
+function find(tree: any, matches: (node: any) => boolean): any {
+  if (!tree || typeof tree !== 'object') return
+  if (!Array.isArray(tree) && matches(tree)) return tree
+  for (const child of Array.isArray(tree) ? tree : tree.children ?? []) {
+    const result = find(child, matches)
+    if (result) return result
+  }
+}
+
+function browser(t: TestContext) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const stored = new Map<string, string>()
+  const tab = Object.assign(new EventTarget(), {
+    location: { pathname: '/checkout' },
+    localStorage: { setItem: (key: string, value: string) => stored.set(key, value) },
+  })
+  const activate = () => Object.defineProperty(globalThis, 'window', { configurable: true, value: tab })
+  const replay = (key: string, value: string) => tab.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: value }))
+  activate()
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  })
+  return { activate, replay, stored }
+}
+
+function provider(t: TestContext, fetchCart: () => Promise<{ cart: api.StorefrontCartView | null }>, path = '/checkout') {
+  const render = component(t, 'cart/CartProvider', {
+    'next/navigation': { usePathname: () => path }, '@/lib/cart-api': { ...api, fetchCart },
+  })
+  const context = (): CartContextValue => render().props.value
+  context()
+  return context
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+for (const hasLocal of [false, true]) {
+  test('real BroadcastChannel delivers one identity change and one final bag after ' + (hasLocal ? 'merge' : 'restoration'), { timeout: 5000 }, async t => {
+    const sender = browser(t)
+    const old = deferred<{ cart: typeof local | null }>()
+    const current = provider(t, () => old.promise)
+    const peer = browser(t)
+    let reads = 0
+    const synced = deferred<void>()
+    const remote = provider(t, async () => {
+      if (++reads === 1) return { cart: hasLocal ? local : null }
+      synced.resolve()
+      return { cart: member }
+    })
+    const received = deferred<void>()
+    t.after(store.subscribeSessionChanges(() => received.resolve()))
+    await tick()
+    sender.activate()
+    store.notifySessionChanged('login')
+    const epoch = current().beginCartWrite()
+    assert.equal(epoch, 1)
+    const response = deferred<{ cart: typeof member; bound: boolean }>()
+    const pending = api.attachLocalCartAfterLogin({
+      ...current(), nextPath: '/account', bindCart: () => response.promise,
+      sessionChanged: () => current().getSessionEpoch() !== epoch,
+      setCartDirect: cart => current().setCartDirect(cart, epoch),
+    })
+    await received.promise
+    const signal = sender.stored.get(store.SESSION_SYNC_STORAGE_KEY)!
+    peer.replay(store.SESSION_SYNC_STORAGE_KEY, signal)
+    sender.replay(store.SESSION_SYNC_STORAGE_KEY, signal)
+    assert.deepEqual(Object.keys(JSON.parse(signal)).sort(), ['eventId', 'senderId'])
+    assert.equal(remote().getSessionEpoch(), 1)
+    assert.equal(current().getSessionEpoch(), 1)
+    response.resolve({ cart: member, bound: true })
+    await pending
+    await synced.promise
+    old.resolve({ cart: hasLocal ? local : null })
+    await tick()
+    for (const read of [current, remote]) {
+      assert.equal(read().getSessionEpoch(), 1)
+      assert.equal(read().cart?.id, member.id)
+      assert.equal(read().loading, false)
+    }
+    assert.equal(reads, 2)
+  })
+}
+
+test('storage and broadcast echoes remain deduplicated across interleaved events and a remote logout stops bind', { timeout: 5000 }, async t => {
+  const peer = browser(t)
+  const sender = browser(t)
+  const ctx = provider(t, async () => ({ cart: null }))
+  let cartSignals = 0
+  t.after(store.subscribeCartSync(() => cartSignals++))
+  const loggedOut = deferred<void>()
+  t.after(store.subscribeSessionChanges(() => { if (ctx().getSessionEpoch() === 2) loggedOut.resolve() }))
+  store.notifySessionChanged('login')
+  const login = sender.stored.get(store.SESSION_SYNC_STORAGE_KEY)!
+  const epoch = ctx().beginCartWrite()
+  const response = deferred<{ cart: typeof member; bound: boolean }>()
+  const pending = api.attachLocalCartAfterLogin({
+    ...ctx(), nextPath: '/account', bindCart: () => response.promise, sessionChanged: () => ctx().getSessionEpoch() !== epoch,
+  })
+  peer.activate()
+  store.notifySessionChanged('logout')
+  await loggedOut.promise
+  sender.activate()
+  sender.replay(store.SESSION_SYNC_STORAGE_KEY, peer.stored.get(store.SESSION_SYNC_STORAGE_KEY)!)
+  sender.replay(store.SESSION_SYNC_STORAGE_KEY, login)
+  response.resolve({ cart: member, bound: true })
+  await pending
+  assert.equal(ctx().getSessionEpoch(), 2)
+  assert.equal(ctx().cart, null)
+  assert.equal(cartSignals, 0)
+})
+
+test('an early empty GET cannot erase a direct bind result, and the newest GET wins', async t => {
+  browser(t)
+  const first = deferred<{ cart: typeof member | null }>()
+  const second = deferred<{ cart: typeof member | null }>()
+  const third = deferred<{ cart: typeof member | null }>()
+  const reads = [first, second, third]
+  const ctx = provider(t, () => reads.shift()!.promise)
+  const epoch = ctx().getSessionEpoch()
+  ctx().setCartDirect(member, epoch)
+  first.resolve({ cart: null })
+  await tick()
+  assert.equal(ctx().cart, member)
+  const prior = ctx().refreshCart()
+  const latest = ctx().refreshCart()
+  third.resolve({ cart: member })
+  await latest
+  second.resolve({ cart: local })
+  await prior
+  assert.equal(ctx().getSessionEpoch(), epoch)
+  assert.equal(ctx().cart, member)
+})
+
+for (const interrupted of [false, true]) {
+  test('checkout resume publishes the final bag and navigates only while current (interrupted ' + interrupted + ')', async t => {
+    browser(t)
+    const ctx = provider(t, async () => ({ cart: local }))
+    const response = deferred<{ cart: typeof member }>()
+    const events: string[] = []
+    const router = { replace: (path: string) => events.push(path) }
+    t.after(store.subscribeCartSync(() => events.push(ctx().cart!.id)))
+    const render = component(t, 'checkout/CheckoutResumeClient', {
+      '@/components/cart/CartProvider': { useCart: ctx },
+      'next/navigation': { useRouter: () => router },
+      '@/lib/cart-api': { ...api, bindCartToAccount: () => response.promise },
+    })
+    render()
+    if (interrupted) store.notifySessionChanged('logout')
+    response.resolve({ cart: member })
+    await tick()
+    assert.deepEqual(events, interrupted ? [] : [member.id, '/checkout'])
+    assert.equal(ctx().cart, interrupted ? null : member)
+    assert.equal(ctx().getSessionEpoch(), interrupted ? 1 : 0)
+  })
+}
+
+test('token-only payment pages ignore cart synchronization without hydration', async t => {
+  browser(t)
+  let reads = 0
+  const state = provider(t, async () => { reads++; return { cart: null } }, '/pay/token')
+  store.notifySessionChanged()
+  store.notifyCartSynced()
+  state().openDrawer()
+  await tick()
+  assert.equal(reads, 0)
+})
+
+async function checkout(t: TestContext, overrides: Record<string, unknown> = {}, saved = true) {
+  browser(t)
+  const initial = saved ? local : bag('cart_local')
+  const ctx = provider(t, async () => ({ cart: initial }))
+  const calls: string[] = []
+  const options = [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd' }]
+  const router = { replace: (path: string) => calls.push(path) }
+  const render = component(t, 'checkout/CheckoutPageClient', {
+    '@/components/cart/CartProvider': { useCart: ctx },
+    'next/navigation': { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
+    '@/lib/account-api': {
+      fetchAccountAddresses: async () => ({ addresses: [] }),
+      createAccountAddress: async () => { calls.push('sync'); return { address: { id: 'new', ...address } } },
+      ...overrides,
+    },
+    '@/lib/cart-api': {
+      ...api, fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
+      fetchCheckoutShippingOptions: async () => ({ shipping_options: options }),
+      bindCartToAccount: async () => ({ cart: initial }),
+      saveCheckoutAddress: async () => { calls.push('address'); return { cart: bag('cart_local'), shipping_options: options } },
+      selectCheckoutShippingOption: async (id: string) => { calls.push(id); return { cart: local, shipping_options: options } },
+      prepareCheckoutPayment: async (input: any) => { calls.push('prepare-' + input.cart_revision) },
+      createCheckoutPayment: async (input: any) => {
+        calls.push('pay-' + input.cart_revision)
+        return { state: 'completed', order: { id: 'order' } }
+      },
+      ...overrides,
+    },
+  })
+  render()
+  await tick()
+  render()
+  await tick()
+  const pay = () => find(render(), n => n.props['data-testid'] === 'checkout-pay-button')
+  const save = async (sync: boolean) => {
+    if (sync) find(render(), n => n.props.type === 'checkbox' && !n.props.checked).props.onChange({ target: { checked: true } })
+    await find(render(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  }
+  return { ctx, render, pay, save, calls }
+}
+
+for (const sync of [false, true]) {
+  test('address submission selects the only delivery method and enables payment (save to account ' + sync + ')', async t => {
+    const { save, calls, ctx, pay } = await checkout(t, {}, false)
+    assert.equal(pay().props.disabled, true)
+    await save(sync)
+    assert.deepEqual(calls, sync ? ['address', 'sync', 'ship'] : ['address', 'ship'])
+    assert.equal(ctx().cart?.shipping_methods[0].shipping_option_id, 'ship')
+    assert.equal(pay().props.disabled, false)
+    assert.equal(ctx().getSessionEpoch(), 0)
+  })
+}
+
+for (const outcome of ['success', 'error', 'logout']) {
+  test('first payment click after a transient bind failure handles ' + outcome, async t => {
+    let binds = 0
+    const { pay, render, calls, ctx } = await checkout(t, {
+      bindCartToAccount: async () => {
+        if (++binds === 1) throw new Error('temporarily unavailable')
+        return { cart: member }
+      },
+      ...(outcome === 'error' && { createCheckoutPayment: async () => { throw new store.StoreApiError(409, 'PROVIDER_UNAVAILABLE', 'internal') } }),
+      ...(outcome === 'logout' && { prepareCheckoutPayment: async () => store.notifySessionChanged('logout') }),
+    })
+    assert.equal(binds, 1)
+    pay().props.onClick()
+    await tick()
+    assert.equal(binds, 2)
+    if (outcome === 'success') {
+      assert.deepEqual(calls, ['prepare-' + member.cart_revision, 'pay-' + member.cart_revision, '/checkout/success'])
+    } else if (outcome === 'error') {
+      assert.deepEqual(calls, ['prepare-' + member.cart_revision])
+      assert.ok(find(render(), n => n.children.some((child: unknown) => child === api.describeCheckoutError(new store.StoreApiError(409, 'PROVIDER_UNAVAILABLE', '')))))
+    } else {
+      assert.deepEqual(calls, [])
+      assert.equal(ctx().cart, null)
+    }
+  })
+}
+
+test('logout during address synchronization cancels automatic shipping', async t => {
+  const { save, calls, ctx } = await checkout(t, { createAccountAddress: async () => {
+    store.notifySessionChanged('logout')
+    return { address }
+  } }, false)
+  await save(true)
+  assert.deepEqual(calls, ['address'])
+  assert.equal(ctx().cart, null)
+})

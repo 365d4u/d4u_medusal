@@ -1,3 +1,4 @@
+import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
@@ -92,9 +93,7 @@ export function requireCartAccess(source: 'path' | 'query' | 'body' | 'collectio
     try {
       let id: unknown
       if (source === 'collection') {
-        const {rows} = await database(process.env.DATABASE_URL!).query(
-          'SELECT cart_id FROM cart_payment_collection WHERE payment_collection_id=$1 AND deleted_at IS NULL',[req.params.id])
-        id = rows[0]?.cart_id
+        id = await collectionCart(database(process.env.DATABASE_URL!), req.params.id)
       } else if (source === 'path') id = req.params.id
       else id = (source === 'query' ? req.query : req.body as Record<string,unknown>)?.cart_id
       if (id === undefined && source !== 'path') return next()
@@ -128,18 +127,52 @@ export function mergeCartAttribution(previous: Partial<Record<keyof AttributionV
 
 // Storefront-managed sessions can only be replaced or completed through the
 // capability-bearing facade. Verified gateway webhooks call native workflows directly.
-export async function protectManagedCheckout(req: MedusaRequest, res: MedusaResponse, next: (err?:unknown)=>void) {
-  const key = req.params.id
-  const byCart = /^\/store\/carts\//i.test(req.path)
-  try {
-    const {rows} = await database(process.env.DATABASE_URL!).query(`SELECT 1 FROM d4u_storefront_checkout_attempt
-      WHERE ${byCart ? 'cart_id' : 'payment_collection_id'}=$1 AND deleted_at IS NULL AND state NOT IN ('declined','cancelled') LIMIT 1`,[key])
-    if (rows.length) { res.status(409).json({code:'USE_CHECKOUT_ATTEMPT'}); return }
-    if (!await standardCartItemsEligible(database(process.env.DATABASE_URL!),key,byCart ? 'cart' : 'collection')) {
-      res.status(409).json({code:'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'}); return
+async function managedCheckoutError(db: Connection, key: string, source: 'cart' | 'collection') {
+  const {rows} = await db.query(`SELECT 1 FROM d4u_storefront_checkout_attempt
+    WHERE ${source === 'cart' ? 'cart_id' : 'payment_collection_id'}=$1 AND deleted_at IS NULL AND state NOT IN ('declined','cancelled') LIMIT 1`,[key])
+  if (rows.length) return 'USE_CHECKOUT_ATTEMPT'
+  if (!await standardCartItemsEligible(db,key,source)) return 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'
+}
+
+async function collectionCart(db: Connection, id: string): Promise<string | undefined> {
+  const {rows} = await db.query(
+    'SELECT cart_id FROM cart_payment_collection WHERE payment_collection_id=$1 AND deleted_at IS NULL',[id])
+  return rows[0]?.cart_id
+}
+
+// Express next() does not await the route, and a disconnected client can close
+// before a workflow commits. Hold the lock around the handler promise itself.
+// Single-cart writers never enter the member -> source -> target bind path.
+export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends MedusaResponse<any>>(
+  write: (req: Req, res: Res, db: Connection) => Promise<unknown>,
+  source: 'path' | 'complete' | 'body' | 'collection' = 'path'
+) {
+  return async (req: Req, res: Res) => {
+    const id = source === 'collection' ? await collectionCart(database(process.env.DATABASE_URL!),req.params.id)
+      : source === 'body' ? req.body?.cart_id : req.params.id
+    const execute = async (db: Connection) => {
+      if (source === 'collection' && await collectionCart(db,req.params.id) !== id)
+        return res.status(409).json({code:'CART_CHANGED'})
+      if (id) {
+        const error = await cartAccessError(req,id,db)
+        if (error) return res.status(error[0]).json({code:error[1]})
+      }
+      if (source === 'complete' || source === 'collection') {
+        const code = await managedCheckoutError(db,req.params.id,source === 'complete' ? 'cart' : 'collection')
+        if (code) return res.status(409).json({code})
+      }
+      return write(req,res,db)
     }
-    next()
-  } catch(err) { next(err) }
+    // Invoice payment collections have no associated cart.
+    if (!id && source === 'collection') return execute(database(process.env.DATABASE_URL!))
+    if (typeof id !== 'string' || !id) return res.status(400).json({code:'INVALID_INPUT'})
+    try {
+      return await withCartLock(id,execute)
+    } catch (error) {
+      if (error instanceof CheckoutError) return res.status(error.status).json({code:error.code})
+      throw error
+    }
+  }
 }
 
 // Native projections can include the signed fields. Keep those available to

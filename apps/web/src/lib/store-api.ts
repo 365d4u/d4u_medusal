@@ -520,82 +520,103 @@ function defaultSessionStorage(): StorageLike | null {
   }
 }
 
-export function notifySessionChanged(reason?: string): void {
+const sessionTopic = {
+  event: SESSION_CHANGE_EVENT, channel: SESSION_SYNC_CHANNEL_NAME, storage: SESSION_SYNC_STORAGE_KEY,
+}
+const cartTopic = {
+  event: 'd4u-cart-synced', channel: 'd4u-cart-sync', storage: 'd4u_cart_signal_v1',
+}
+type ChangeTopic = typeof sessionTopic
+type ChangeSignal = { senderId: string; eventId: string }
+const senders = new WeakMap<Window, string>()
+
+function signalId() {
+  // randomUUID requires a secure context. getRandomValues also works over HTTP.
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+}
+
+function senderId(tab: Window) {
+  const existing = senders.get(tab)
+  if (existing) return existing
+  const id = signalId()
+  senders.set(tab, id)
+  return id
+}
+
+function notifyChange(topic: ChangeTopic) {
   if (typeof window === 'undefined') return
-  const ts = Date.now()
-  const signal = `${ts}:${reason || 'change'}`
+  const signal: ChangeSignal = { senderId: senderId(window), eventId: signalId() }
   try {
-    window.dispatchEvent(new CustomEvent(SESSION_CHANGE_EVENT, { detail: { ts, reason: reason || 'change' } }))
+    window.dispatchEvent(new CustomEvent(topic.event, { detail: signal }))
   } catch {
     // Ignore environments without CustomEvent support.
   }
   try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel(SESSION_SYNC_CHANNEL_NAME)
-      channel.postMessage({ ts, signal })
-      channel.close()
-    }
+    const channel = new BroadcastChannel(topic.channel)
+    try { channel.postMessage(signal) } finally { channel.close() }
   } catch {
-    // Ignore BroadcastChannel errors (e.g. restricted browsing contexts).
+    // Storage remains available when BroadcastChannel is restricted.
   }
   try {
-    window.localStorage?.setItem(SESSION_SYNC_STORAGE_KEY, signal)
+    window.localStorage?.setItem(topic.storage, JSON.stringify(signal))
   } catch {
-    // Ignore storage quota or private-mode restrictions.
+    // Private browsing may block storage.
   }
 }
 
-/**
- * Subscribes to both same-tab and cross-tab authentication session state changes
- * (sign-in, account switch, or sign-out). Receives signal-only notifications
- * (never credentials) via `BroadcastChannel` with a `localStorage` fallback.
- */
-export function subscribeSessionChanges(onChange: () => void): () => void {
-  if (typeof window === 'undefined') {
-    return () => {}
+function subscribeChange(topic: ChangeTopic, onChange: (local: boolean) => void) {
+  if (typeof window === 'undefined') return () => {}
+  const tab = window
+  const ownId = senderId(tab)
+  // Storage and BroadcastChannel can arrive in different orders. Remember all
+  // deliveries for this subscription, including synchronous local dispatch.
+  const delivered = new Set<string>()
+  const deliver = (data: unknown, local: boolean) => {
+    const signal = data as Partial<ChangeSignal> | null
+    if (!signal || typeof signal.eventId !== 'string' || typeof signal.senderId !== 'string') return
+    if (!local && signal.senderId === ownId) return
+    if (delivered.has(signal.eventId)) return
+    delivered.add(signal.eventId)
+    onChange(local)
   }
-
-  let lastRemoteSignal: string | null = null
-  const handleRemoteSignal = (signal: string | null) => {
-    if (signal && signal === lastRemoteSignal) return
-    lastRemoteSignal = signal
-    onChange()
+  const handleLocal = (event: Event) => deliver((event as CustomEvent).detail, true)
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key !== topic.storage || !event.newValue) return
+    let signal: unknown
+    try { signal = JSON.parse(event.newValue) } catch { return }
+    deliver(signal, false)
   }
-
-  const handleLocalEvent = () => {
-    onChange()
-  }
-
-  const handleStorageEvent = (event: StorageEvent) => {
-    if (event.key !== SESSION_SYNC_STORAGE_KEY) return
-    handleRemoteSignal(typeof event.newValue === 'string' ? event.newValue : null)
-  }
-
-  window.addEventListener(SESSION_CHANGE_EVENT, handleLocalEvent)
-  window.addEventListener('storage', handleStorageEvent)
-
-  let channel: BroadcastChannel | null = null
+  tab.addEventListener(topic.event, handleLocal)
+  tab.addEventListener('storage', handleStorage)
+  let channel: BroadcastChannel | undefined
   try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      channel = new BroadcastChannel(SESSION_SYNC_CHANNEL_NAME)
-      channel.onmessage = (event: MessageEvent) => {
-        const data = event.data as { signal?: unknown } | null | undefined
-        handleRemoteSignal(typeof data?.signal === 'string' ? data.signal : null)
-      }
-    }
+    channel = new BroadcastChannel(topic.channel)
+    channel.onmessage = event => deliver(event.data, false)
   } catch {
-    channel = null
+    // Storage events still work.
   }
-
   return () => {
-    window.removeEventListener(SESSION_CHANGE_EVENT, handleLocalEvent)
-    window.removeEventListener('storage', handleStorageEvent)
-    try {
-      channel?.close()
-    } catch {
-      // Ignore close errors.
-    }
+    tab.removeEventListener(topic.event, handleLocal)
+    tab.removeEventListener('storage', handleStorage)
+    channel?.close()
   }
+}
+
+// Do not put credentials, account identifiers or cart contents on either bus.
+export function notifySessionChanged(_reason?: string) {
+  notifyChange(sessionTopic)
+}
+
+export function subscribeSessionChanges(onChange: () => void) {
+  return subscribeChange(sessionTopic, onChange)
+}
+
+export function notifyCartSynced() {
+  notifyChange(cartTopic)
+}
+
+export function subscribeCartSync(onChange: (local: boolean) => void) {
+  return subscribeChange(cartTopic, onChange)
 }
 
 function getBackendBaseUrl(): string {

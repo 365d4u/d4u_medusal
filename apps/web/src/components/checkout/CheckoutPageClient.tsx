@@ -55,7 +55,7 @@ import {
 } from '@/lib/cart-api'
 import { COUNTRY_OPTIONS } from '@/lib/countries'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
-import { StoreApiError } from '@/lib/store-api'
+import { notifyCartSynced, StoreApiError } from '@/lib/store-api'
 
 interface AddressFormState {
   first_name: string
@@ -148,6 +148,7 @@ export function CheckoutPageClient() {
     mutating: cartMutating,
     refreshCart,
     getSessionEpoch,
+    beginCartWrite,
     setCartDirect,
     clearCartLocal,
     applyPromo,
@@ -230,20 +231,22 @@ export function CheckoutPageClient() {
 
   const handleStartFreshBag = useCallback(async () => {
     if (resettingBag) return
+    const epoch = beginCartWrite()
     setResettingBag(true)
     try {
       await clearCart()
     } catch {
       // Clear local state regardless so shopper can immediately start fresh
     } finally {
+      setResettingBag(false)
+      if (!mountedRef.current || getSessionEpoch() !== epoch) return
       clearCartLocal()
       setOwnershipConflictError(null)
       setPaymentError(null)
       setActiveAttempt(null)
-      setResettingBag(false)
       router.push('/shop')
     }
-  }, [clearCartLocal, resettingBag, router])
+  }, [beginCartWrite, clearCartLocal, getSessionEpoch, resettingBag, router])
 
   // Initial load: fresh cart + live payment methods + optional saved addresses + Apple Pay capability
   useEffect(() => {
@@ -336,7 +339,7 @@ export function CheckoutPageClient() {
       return
     }
     let cancelled = false
-    const epoch = getSessionEpoch()
+    const epoch = beginCartWrite()
     autoBindInFlightCartIdRef.current = targetCartId
 
     void (async () => {
@@ -344,9 +347,8 @@ export function CheckoutPageClient() {
         const bound = await bindCartToAccount()
         if (cancelled || getSessionEpoch() !== epoch) return
         autoBoundCartIdRef.current = bound.cart?.id ?? targetCartId
-        if (bound.cart) {
-          setCartDirect(bound.cart, epoch)
-        }
+        setCartDirect(bound.cart, epoch)
+        notifyCartSynced()
       } catch (err) {
         if (cancelled || getSessionEpoch() !== epoch) return
         if (err instanceof StoreApiError) {
@@ -372,7 +374,7 @@ export function CheckoutPageClient() {
       cancelled = true
       autoBindInFlightCartIdRef.current = null
     }
-  }, [signedIn, cart?.id, cart?.cart_revision, getSessionEpoch, setCartDirect, handleSessionRevoked])
+  }, [signedIn, cart?.id, cart?.cart_revision, beginCartWrite, getSessionEpoch, setCartDirect, handleSessionRevoked])
 
   // Populate address form once from cart
   useEffect(() => {
@@ -470,7 +472,7 @@ export function CheckoutPageClient() {
   const handleSaveAddress = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (addressSaving) return
-    const epoch = getSessionEpoch()
+    const epoch = beginCartWrite()
     setAddressSaving(true)
     setAddressError(null)
     setAddressSavedMessage(null)
@@ -489,7 +491,7 @@ export function CheckoutPageClient() {
       if (sessionChanged(epoch)) return
       setCartDirect(res.cart, epoch)
       setShippingOptions(res.shipping_options)
-      setAddressSavedMessage('Address saved. Choose a delivery method below.')
+      setAddressSavedMessage('Address saved.')
 
       if (signedIn && saveAddressToAccount) {
         try {
@@ -518,11 +520,11 @@ export function CheckoutPageClient() {
             handleSessionRevoked()
             return
           }
-          // Non-fatal: checkout address is already saved on cart
+          setAddressSavedMessage('Address saved for this order. We could not save it to your account.')
         }
       }
 
-      // If exactly one shipping option is available and none selected yet, keep user choice explicit or preselect cleanly
+      // Select the only available delivery method when the bag has none.
       if (
         res.shipping_options.length === 1 &&
         res.cart.shipping_methods.length === 0
@@ -553,7 +555,7 @@ export function CheckoutPageClient() {
 
   const handleSelectShipping = async (optionId: string) => {
     if (shippingSelectingId) return
-    const epoch = getSessionEpoch()
+    const epoch = beginCartWrite()
     setShippingSelectingId(optionId)
     setShippingError(null)
     setPaymentError(null)
@@ -597,7 +599,9 @@ export function CheckoutPageClient() {
     if (!trimmed) return
     setPromoFeedback(null)
     setActiveAttempt(null)
+    const epoch = getSessionEpoch()
     const res = await applyPromo(trimmed)
+    if (sessionChanged(epoch)) return
     if (res.ok) {
       setPromoCode('')
       setPromoFeedback({
@@ -612,7 +616,9 @@ export function CheckoutPageClient() {
   const handleRemovePromo = async (code: string) => {
     setPromoFeedback(null)
     setActiveAttempt(null)
+    const epoch = getSessionEpoch()
     const res = await removePromo(code)
+    if (sessionChanged(epoch)) return
     if (!res.ok) {
       setPromoFeedback({ kind: 'error', text: res.error })
     }
@@ -620,7 +626,7 @@ export function CheckoutPageClient() {
 
   const handleInitiatePayment = async () => {
     if (!cart || !selectedProvider || !isDeliveryReady || paymentSubmitting) return
-    const epoch = getSessionEpoch()
+    const epoch = beginCartWrite()
     setPaymentSubmitting(true)
     setPaymentError(null)
     setPendingRecoveryHint(false)
@@ -634,10 +640,10 @@ export function CheckoutPageClient() {
         const bound = await bindCartToAccount()
         if (sessionChanged(epoch)) return
         autoBoundCartIdRef.current = bound.cart?.id ?? cart.id
-        if (bound.cart) {
-          setCartDirect(bound.cart, epoch)
-          activeCartRevision = bound.cart.cart_revision
-        }
+        setCartDirect(bound.cart, epoch)
+        notifyCartSynced()
+        if (!bound.cart) return
+        activeCartRevision = bound.cart.cart_revision
       }
 
       // Step 1: Acknowledge & persist HttpOnly recovery binding BEFORE upstream payment side effect
