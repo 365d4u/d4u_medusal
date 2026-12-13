@@ -259,23 +259,32 @@ custom_allocations AS (
 -- Expand only arrays for orders in scope. If selection is corrupt, use
 -- the server version map and the originating card, never the payer email.
 pending_intents AS (
-  SELECT i.custom_order_id,i.customer_id,i.updated_at,i.order_versions_json,
+  SELECT i.custom_order_id,coalesce(c.customer_id,i.customer_id) AS customer_id,i.updated_at,
+    CASE WHEN jsonb_typeof(i.order_versions_json)='object' THEN i.order_versions_json ELSE '{}'::jsonb END AS versions,
     ${jsonArray('i.selected_order_ids_json')} AS selected,${jsonArray('c.items_json')} AS items
   FROM d4u_custom_payment_intent i LEFT JOIN d4u_custom_payment_card c ON c.id=i.payment_card_id
   WHERE i.deleted_at IS NULL AND i.status IN ('pending_gateway','captured_pending_allocation','unallocated_needs_refund')
     AND (i.custom_order_id IN (SELECT custom_id FROM scoped WHERE custom_id IS NOT NULL)
-      OR i.customer_id IN (SELECT customer_id FROM scoped WHERE custom_id IS NOT NULL))
+      OR coalesce(c.customer_id,i.customer_id) IN (SELECT customer_id FROM scoped WHERE custom_id IS NOT NULL))
+),
+card_targets AS (
+  SELECT i.customer_id,v#>>'{}' AS id,i.updated_at FROM pending_intents i
+    CROSS JOIN LATERAL jsonb_array_elements(i.selected) v WHERE i.custom_order_id IS NULL AND jsonb_typeof(v)='string'
+  UNION ALL SELECT i.customer_id,k,i.updated_at FROM pending_intents i
+    CROSS JOIN LATERAL jsonb_object_keys(i.versions) k WHERE i.custom_order_id IS NULL
+  UNION ALL SELECT i.customer_id,b.custom_id,i.updated_at FROM pending_intents i
+    JOIN scoped b ON b.customer_id=i.customer_id AND b.custom_id IS NOT NULL
+    WHERE i.custom_order_id IS NULL AND i.versions='{}'
+      AND (i.selected='[]' OR EXISTS (SELECT 1 FROM jsonb_array_elements(i.selected) v
+        WHERE jsonb_typeof(v)<>'string' OR v#>>'{}'=''))
+      AND (i.items='[]' OR i.items @> jsonb_build_array(jsonb_build_object('custom_order_id',b.custom_id)))
 ),
 unresolved_intents AS (
-  SELECT b.custom_id AS id,max(i.updated_at) AS updated_at
-  FROM scoped b JOIN pending_intents i ON i.custom_order_id=b.custom_id OR
-    (i.custom_order_id IS NULL AND i.customer_id=b.customer_id AND (
-      i.selected ? b.custom_id OR i.order_versions_json ? b.custom_id
-      OR ((i.selected='[]' OR EXISTS (SELECT 1 FROM jsonb_array_elements(i.selected) v
-        WHERE jsonb_typeof(v)<>'string' OR v#>>'{}'=''))
-        AND (i.items @> jsonb_build_array(jsonb_build_object('custom_order_id',b.custom_id))
-          OR (i.items='[]' AND coalesce(i.order_versions_json,'{}')='{}')))))
-  WHERE b.custom_id IS NOT NULL GROUP BY b.custom_id
+  SELECT id,max(updated_at) AS updated_at FROM (
+    SELECT custom_order_id AS id,updated_at FROM pending_intents WHERE custom_order_id IS NOT NULL
+    UNION ALL SELECT t.id,t.updated_at FROM card_targets t
+      JOIN scoped b ON b.custom_id=t.id AND b.customer_id=t.customer_id
+  ) targets GROUP BY id
 )`
 
 export const allocations = `

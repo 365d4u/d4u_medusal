@@ -449,6 +449,7 @@ test('card selection, adjusted amounts and malformed intent JSON stay scoped to 
       assert.equal(result.amounts,null)
     }
     assert.equal((await detail(unrelated.id)).risk_status,'clear')
+    assert.equal((await detail(c.id)).risk_status,'clear')
     const other = {...buyer,customerId:'cus_b'}
     const list = await readOrderCenter(pg,other,parseOrderQuery({}))
     assert.ok('orders' in list)
@@ -458,4 +459,7 @@ test('card selection, adjusted amounts and malformed intent JSON stay scoped to 
     assert.ok('order' in standard)
     assert.equal(standard.order.payment_status,'settled')
   }
+  await pg.query("UPDATE d4u_custom_payment_intent SET order_versions_json='{}',selected_order_ids_json='{}' WHERE id=$1",[intent.id])
+  for (const member of [a,b,c]) assert.equal((await detail(member.id)).payment_status,'review')
+  assert.equal((await detail(unrelated.id)).risk_status,'clear')
 })
