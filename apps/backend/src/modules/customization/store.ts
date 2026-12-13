@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
+import type { CustomRefundAuthorization, CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
 import type { MedusaCustomizationAcl, CaptureVerifier, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 
 export type Row = Record<string, any>
@@ -42,7 +42,7 @@ export interface Connection {
 }
 export interface Transaction extends Connection {
   /** The production adapter verifies the native link and financial snapshot under the custom order lock. */
-  checkOrder?: (order: CustomOrder, action: string, amount?: number, exceptIntent?: string) => Promise<void>
+  checkOrder?: (order: CustomOrder, action: string, amount?: number, exceptIntent?: string) => Promise<void | CustomRefundAuthorization>
   promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
   eventSink: CustomDomainEventSink
 }
@@ -174,10 +174,12 @@ export async function insert<T extends Row = Row>(db: Connection, table: Table, 
 export async function update<T extends Row = Row>(db: Connection, table: Table, id: string, fields: Row) {
   const keys = Object.keys(fields)
   const version = table === 'order' || table === 'payment_card' || table === 'payment_intent' ? ', version = version + 1' : ''
+  const enteringProduction = table==='order' && fields.current_stage>=3 &&
+    !(await db.query('SELECT stage_started AND current_stage>=3 AS started FROM d4u_custom_order WHERE id=$1 FOR UPDATE',[id])).rows[0]?.started
   const result = (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
     updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
-  if (table==='order' && result?.medusa_order_id && result.stage_started && result.current_stage>=3 &&
-      result.status==='active' && fields.current_stage!==undefined) {
+  if (enteringProduction && result?.medusa_order_id && result.stage_started && result.current_stage>=3 &&
+      result.status==='active') {
     await db.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'production','unit',$2)
       ON CONFLICT DO NOTHING`,[result.medusa_order_id,id+':'+result.version])
   }

@@ -20,7 +20,11 @@ function refundable(row: Row) {
 
 export function differenceLimit(row: Row) {
   if (row.reasons.length !== 1 || row.reasons[0] !== 'OVERPAID' || !row.priced) return 0
-  if (row.custom_status === 'cancelled' && row.native_status === 'canceled') return refundable(row)
+  if (row.custom_status === 'cancelled' && row.native_status === 'canceled') {
+    const issued=integer(row.refunded)-integer(row.prior_refunds??0)
+    if (issued<0 || row.approved_refund==null) return 0
+    return Math.max(0,Math.min(refundable(row),integer(row.approved_refund)-issued-integer(row.reserved)))
+  }
   if (row.custom_status !== 'active' || !row.quote_revision || !row.approved_ceiling) return 0
   return approvedDifference(integer(row.total),integer(row.net),integer(row.reserved),Number(row.approved_ceiling))
 }
@@ -44,8 +48,11 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
     addressVerified: row.address_verified,hasAddress:!!row.address_digest,
     busy:!!row.busy_id,manage:access.manage,nativeAdmin:access.nativeAdmin,
     productionApproved:[1,2,3].every(stage=>row.approved.includes(stage)),
+    reductionsOnly:row.reductions_only===true,
+    canVoidQuote:row.valid_owner && row.custom_status==='active' && row.native_status==='pending',
     pendingQuote:!!row.pending_no && !row.gap,
-    approvedQuoteOnly:row.reasons.includes('QUOTE_REVIEW') && (!remainingReasons.length || priorAdjustment),
+    approvedQuoteOnly:row.reasons.includes('QUOTE_REVIEW') && (!remainingReasons.length || priorAdjustment) &&
+      (!Number(row.refunded) || row.reductions_only || Number(row.proposed_product)+Number(row.proposed_shipping)<=Number(row.net)),
     nativeCancel:!row.open_authorization,
     nativeRefund:row.single_capture && row.priced && !row.uncertain && Number(row.reserved)===0 &&
       row.order_status==='active' && row.reasons.every((r:string)=>r==='INVOICE_MANUAL'),
@@ -56,7 +63,7 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
     updated_at,states,row.reserved,row.reasons,row.custom_stage,row.quote_revision,row.pending_review,
     row.pending_no,row.proposed_product,row.proposed_shipping,row.approved_ceiling,row.approved,
     row.has_remaining,row.has_unshipped,row.has_undelivered,row.single_capture,row.open_authorization,
-    row.address_digest,row.address_verified,row.busy_id])).digest('hex')
+    row.address_digest,row.address_verified,row.busy_id,row.reductions_only])).digest('hex')
   return { order_id: row.id, order_no: row.order_no, currency_code: row.currency_code, minor_digits: row.minor_digits,
     ...states, ...actions, custom_stage: row.custom_stage, version, created_at: new Date(row.created_at).toISOString(), updated_at }
 }

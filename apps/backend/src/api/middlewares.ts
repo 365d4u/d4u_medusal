@@ -1,3 +1,5 @@
+import { authorize } from '@medusajs/framework/http'
+import { PolicyOperation } from '@medusajs/framework/utils'
 import { nativeOrderPaths, protectNativeOrders } from '../lib/native-order-boundary'
 import { consumeNativeNotice } from '../lib/native-payment-webhooks'
 import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectSessionProjection } from '../lib/storefront-cart-access'
@@ -90,6 +92,10 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
+  // Delegated refunds must retain the native route's RBAC policies.
+  { matcher: /^\/admin\/payments\/[^/]+\/refund\/?$/i, method:'POST', middlewares: [
+    authorize([{resource:'refund',operation:PolicyOperation.create},{resource:'order',operation:PolicyOperation.update}]),
+  ] },
   { matcher: nativeOrderPaths, middlewares: [protectNativeOrders] },
   { matcher: '/store/account/auth/logout', method: 'POST', middlewares: [
     (req, res, next) => {

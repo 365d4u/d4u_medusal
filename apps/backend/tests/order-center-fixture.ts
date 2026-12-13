@@ -29,7 +29,8 @@ export async function nativeReadFixture(pg: PGlite) {
       currency_code text DEFAULT 'usd',data jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz,captured_at timestamptz);
     CREATE TEMP TABLE capture(id text PRIMARY KEY,payment_id text,amount numeric,updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
-    CREATE TEMP TABLE refund(id text PRIMARY KEY,payment_id text,amount numeric,status text,idempotency_key text,
+    CREATE TEMP TABLE refund_reason(id text PRIMARY KEY,label text,code text);
+    CREATE TEMP TABLE refund(id text PRIMARY KEY,payment_id text,amount numeric,status text,idempotency_key text,refund_reason_id text,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TEMP TABLE order_fulfillment(order_id text,fulfillment_id text,deleted_at timestamptz);
     CREATE TEMP TABLE order_item(order_id text,quantity numeric,fulfilled_quantity numeric DEFAULT 0,

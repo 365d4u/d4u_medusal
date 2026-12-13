@@ -85,7 +85,8 @@ const facts = `
 action_history AS (
   SELECT b.id,max(h.updated_at) FILTER (WHERE h.state='applied') AS updated_at,
     bool_or(h.state='uncertain') AS uncertain_action,
-    max(h.id) FILTER (WHERE h.state IN ('running','uncertain')) AS busy_id,
+    max(h.id) FILTER (WHERE h.state IN ('running','uncertain')
+      OR h.action='refund' AND h.state='applied' AND h.result->>'status'='pending') AS busy_id,
     bool_or(h.action='verify_address' AND h.state='applied' AND h.address_digest=b.address_digest) AS address_verified
   FROM scoped b JOIN d4u_order_action h ON h.business_env=$1 AND h.order_id=b.id GROUP BY b.id
 ),
@@ -123,6 +124,22 @@ facts AS (
     pc.single_capture,pc.open_authorization,
     CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
     CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
+    b.order_kind='custom' AND p.refunded>0 AND NOT q.gap AND NOT EXISTS (
+      SELECT 1 FROM d4u_custom_refund r
+      LEFT JOIN revisions rev ON rev.custom_order_id=r.custom_order_id AND rev.confirmed AND NOT rev.inconsistent
+        AND rev.revision_no::text=r.metadata_json->'authorization'->>'revision'
+      WHERE r.custom_order_id=b.custom_id AND r.status='succeeded' AND (
+        r.metadata_json->'authorization'->>'purpose' IS DISTINCT FROM 'confirmed_reduction'
+        OR rev.revision_no IS NULL OR rev.revision_no>q.confirmed_no OR r.deleted_at IS NOT NULL
+        OR r.provider_refund_id IS NULL OR r.completed_at IS NULL OR r.amount_cents<=0
+        OR coalesce(${decimal("r.metadata_json->'authorization'->>'limit_minor'")},0)<r.amount_cents
+        OR rev.new_product_total_cents::numeric+rev.new_shipping_fee_cents+r.amount_cents>
+          greatest((SELECT max(h.new_product_total_cents::numeric+h.new_shipping_fee_cents) FROM revisions h
+            WHERE h.custom_order_id=r.custom_order_id AND h.confirmed AND h.revision_no<rev.revision_no),
+            (SELECT h.prev_product_total_cents::numeric+h.prev_shipping_fee_cents FROM revisions h
+            WHERE h.custom_order_id=r.custom_order_id AND h.revision_no=1))
+      )
+    ) AS reductions_only,
     q.approved_ceiling,q.pending_no,q.proposed_product,q.proposed_shipping,q.gap,
     coalesce(q.confirmed_no,0) AS quote_revision,q.confirmed_stages,coalesce(a.pending,false) AS pending_review,
     coalesce(a.approved,'{}') AS approved,
@@ -208,7 +225,7 @@ states AS (
       CASE WHEN bad_currency THEN 'CURRENCY_MISMATCH' END,CASE WHEN NOT priced THEN 'AMOUNT_UNAVAILABLE' END,
       CASE WHEN order_status='review' OR fulfillment_status='review' THEN 'STATE_REVIEW' END,
       CASE WHEN net>total THEN 'OVERPAID' END,
-      CASE WHEN net<total AND (refunded>0 OR order_status<>'active' OR fulfillment_status IN
+      CASE WHEN net<total AND ((refunded>0 AND reductions_only IS NOT TRUE) OR order_status<>'active' OR fulfillment_status IN
         ('delivered','shipped','partially_delivered','partially_shipped'))
         THEN 'BALANCE_REVIEW' END
     ],NULL) AS reasons
@@ -267,7 +284,7 @@ export function accountOrderQuery(customerId: string) {
   const params = factParams({ customerId, kinds: ['custom'], finance: false },{ order_status: 'active' })
   return { sql: orderFacts + `
     SELECT upper(currency_code) AS currency_code, count(*) AS active_count,
-      sum(CASE WHEN risk_status='clear' AND busy_id IS NULL AND refund_status='none' AND payment_status='partial'
+      sum(CASE WHEN risk_status='clear' AND busy_id IS NULL AND (refund_status='none' OR reductions_only) AND payment_status='partial'
         THEN total-net ELSE 0 END) AS amount_cents,
       (SELECT count(*) FROM d4u_custom_artifact a JOIN filtered b ON b.custom_id=a.custom_order_id
         WHERE a.review_status='pending_review' AND a.deleted_at IS NULL AND b.currency_code=f.currency_code

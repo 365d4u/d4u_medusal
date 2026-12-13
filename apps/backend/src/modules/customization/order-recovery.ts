@@ -4,7 +4,7 @@ import type { Connection, Row } from './store'
 // A durable claim may outlive a process or a lost COMMIT reply. Recovery is
 // evidence-only: no payment, provider, publication or fulfillment call is made.
 export async function recoverOrderEffect(db: Connection,row: Row,key: string,cmd: OrderCommand):
-  Promise<Pick<OrderCommandReceipt,'resource_id'|'status'>|undefined> {
+  Promise<Pick<OrderCommandReceipt,'resource_id'|'status'>|{status:'rejected';resource_id:string}|undefined> {
   const id=row.id
   switch (cmd.action) {
     case 'pay': {
@@ -16,18 +16,18 @@ export async function recoverOrderEffect(db: Connection,row: Row,key: string,cmd
       break
     }
     case 'refund': {
-      const custom=row.order_kind==='custom'
-      const {rows}=custom ? await db.query(`SELECT id,status FROM d4u_custom_refund WHERE custom_order_id=$1
-        AND idempotency_key=$2 AND tranche_id=$3 AND amount_cents=$4 AND currency_code=$5 AND deleted_at IS NULL`,
+      if (row.order_kind!=='custom' || !row.valid_owner) break
+      const {rows}=await db.query(`SELECT r.id,r.status FROM d4u_custom_refund r
+        JOIN d4u_custom_payment_tranche t ON t.id=r.tranche_id AND t.custom_order_id=r.custom_order_id
+        WHERE r.custom_order_id=$1 AND r.idempotency_key=$2 AND r.tranche_id=$3 AND r.amount_cents=$4
+          AND r.currency_code=$5 AND r.deleted_at IS NULL AND t.deleted_at IS NULL AND t.status='captured'
+          AND t.currency_code=r.currency_code AND t.provider=r.provider`,
         [row.custom_id,key,cmd.allocation_id,cmd.amount_minor,cmd.currency_code])
-        : await db.query(`SELECT p.id,r.status FROM order_payment_collection l
-          JOIN payment p ON p.payment_collection_id=l.payment_collection_id AND p.deleted_at IS NULL
-          JOIN refund r ON r.payment_id=p.id AND r.deleted_at IS NULL
-          WHERE l.order_id=$1 AND l.deleted_at IS NULL AND r.idempotency_key=$2 AND r.payment_id=$3
-          AND r.amount*$4::numeric=$5 AND lower(p.currency_code)=$6`,
-          [id,key,cmd.allocation_id,row.scale,cmd.amount_minor,cmd.currency_code])
-      if (rows.length===1 && ['succeeded','pending'].includes(rows[0].status))
-        return {status:rows[0].status==='succeeded'?'applied':'pending',resource_id:rows[0].id}
+      if (rows.length!==1) break
+      const {id:resource_id,status}=rows[0]
+      if (status==='failed') return {status:'rejected',resource_id}
+      if (status==='pending') return {status,resource_id}
+      if (status==='succeeded' && row.priced) return {status:'applied',resource_id}
       break
     }
     case 'fulfill':

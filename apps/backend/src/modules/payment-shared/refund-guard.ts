@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { accountDatabase } from '../customer-account/database'
 import { PayPalRefundDeclined } from '../paypal/client'
 import { database, sha256 } from './security'
@@ -15,6 +16,13 @@ interface Refund {
   previous: {id: string, amount: {value: string, currency_code: string}, status: string}[]
 }
 
+// Recovery can invoke Medusa's restore-by-key API, but must never authorize
+// a fresh provider request if the guard changes between the two reads.
+const restore = new AsyncLocalStorage<{key:string;id:string}>()
+export function restoreGuardedRefund<T>(key:string,id:string,run:()=>Promise<T>) {
+  return restore.run({key,id},run)
+}
+
 // Commit the reservation before network I/O. A crashed writer leaves an
 // in_progress row, which is also visible in the finance reconciliation queue.
 export async function guardedPayPalRefund(url: string, r: Refund, send: (requestId: string)=>Promise<any>) {
@@ -27,6 +35,9 @@ export async function guardedPayPalRefund(url: string, r: Refund, send: (request
     const {rows} = await db.query(`SELECT * FROM d4u_payment_refund_guard WHERE business_env=$1
       AND (capture_id=$2 OR request_key=$3) FOR UPDATE`,[env,r.capture,key])
     const same = rows.find(row=>row.request_key===key)
+    const expected=restore.getStore()
+    if (expected && (expected.key!==r.key || same?.status!=='succeeded' || same.psp_refund_id!==expected.id))
+      throw new Error('Refund evidence changed during restoration')
     if (same) {
       if (same.capture_id!==r.capture || same.session_id!==r.session || same.currency_code!==r.currency ||
           BigInt(same.amount_minor)!==amount) throw new Error('Refund idempotency conflict')

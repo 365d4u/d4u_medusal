@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { OrderAccess } from '../adapters/order-center-query'
+import { historicalRefundBasis, refundBasis, reconcileNativeRefund, type RefundOutcome } from '../adapters/order-refund-recovery'
 import { applyNative, validateNative } from '../adapters/order-center-native'
 import { ContractValidationError, parseOrderCommand, parseOrderId, type OrderCommand, type OrderCommandReceipt } from '../shared/contracts'
 import { businessEnvironment } from '../modules/payment-shared/environment'
@@ -101,15 +102,30 @@ interface Claim {
   row: Row
   replay: boolean
   external: boolean
-}
-async function finish(db: Connection,receipt: OrderCommandReceipt,state='applied') {
-  await db.query(`UPDATE d4u_order_action SET state=$2,resource_id=$3,result=$4,updated_at=clock_timestamp()
-    WHERE id=$1 AND state IN ('running','uncertain')`,[receipt.action_id,state,receipt.resource_id??null,state==='applied'?receipt:{...receipt,status:'pending'}])
+  rejected?: boolean
+  basis?: Row
 }
 
-async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess,id: string,cmd: OrderCommand): Promise<Claim> {
+async function finish(db: Connection,receipt: OrderCommandReceipt,outcome: RefundOutcome=receipt.status) {
+  const state=outcome==='pending'?'running':outcome
+  const result={...receipt,status:outcome==='applied'?'applied':'pending'} as OrderCommandReceipt
+  const params=[receipt.action_id,state,receipt.resource_id??null,result]
+  const {rows}=await db.query(`UPDATE d4u_order_action SET state=$2,resource_id=$3,
+      result=CASE WHEN $2 IN ('running','uncertain') THEN result||$4::jsonb ELSE $4::jsonb END,
+      updated_at=clock_timestamp()
+    WHERE id=$1 AND state IN ('running','uncertain') RETURNING state,result`,params)
+  // A recovery or the original executor may have published the terminal
+  // receipt first. Never return the loser's stale local observation.
+  const actual=rows[0]??(await db.query('SELECT state,result FROM d4u_order_action WHERE id=$1',[receipt.action_id])).rows[0]
+  if (!actual) pending()
+  if (actual.state==='applied') Object.assign(receipt,actual.result)
+  else receipt.status='pending'
+  return actual.state as string
+}
+
+async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess,id: string,cmd: OrderCommand,reasonId?: string): Promise<Claim> {
   const owner=[businessEnvironment(),actor.type,actor.id,cmd.idempotency_key]
-  const hash=digest([id,cmd])
+  const hash=digest(reasonId ? [id,cmd,reasonId] : [id,cmd])
   return rt.transaction(async tx=>{
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[digest(owner)])
     const prior=(await tx.query(`SELECT * FROM d4u_order_action WHERE business_env=$1 AND actor_type=$2
@@ -121,18 +137,31 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const row=await authoritativeOrder(tx,id,access)
     authorize(actor,access,row,cmd)
     if (prior) {
-      if (prior.state==='applied') return {receipt:prior.result,row,replay:true,external:false}
+      if (prior.state==='applied' && prior.result.status!=='pending') return {receipt:prior.result,row,replay:true,external:false}
       if (prior.state==='rejected') conflict('Original operation was rejected')
+      const {basis,...saved}=prior.result
+      if (prior.state==='applied' && saved.status==='pending') {
+        await tx.query("UPDATE d4u_order_action SET state='running' WHERE id=$1",[prior.id])
+      }
+      if (cmd.action==='refund' && row.order_kind!=='custom')
+        return {receipt:saved,row,replay:true,external:true,
+          basis:basis??await historicalRefundBasis(tx,row,cmd,prior.id)}
       const observed=await recoverOrderEffect(tx,row,prior.id,cmd)
       if (observed) {
-        const receipt={...prior.result,...observed}
-        await finish(tx,receipt)
-        return {receipt,row,replay:true,external:false}
+        const receipt={...saved,resource_id:observed.resource_id}
+        const state=await finish(tx,receipt,observed.status)
+        return {receipt,row,replay:true,external:false,rejected:state==='rejected'}
       }
-      // Custom cancellation is a conditional native projection of a committed fact.
-      if (prior.state==='uncertain' && cmd.action==='cancel' && row.custom_status==='cancelled' && row.valid_owner) {
-        await tx.query("UPDATE d4u_order_action SET state='running' WHERE id=$1",[prior.id])
-        return {receipt:{...prior.result,status:'applied'},row,replay:false,external:true}
+      // COMMIT may have succeeded before the process received its reply.
+      // Re-project only the exact, already committed cancellation.
+      if (cmd.action==='cancel' && row.order_kind==='custom' && row.custom_status==='cancelled' &&
+          row.valid_owner && row.native_status==='pending' && prior.resource_id===row.custom_id &&
+          prior.order_id===id && prior.action==='cancel' && row.busy_id===prior.id) {
+        const fact=await tx.query(`SELECT id FROM d4u_custom_order WHERE id=$1 AND medusa_order_id=$2
+          AND status='cancelled' AND cancelled_at IS NOT NULL AND deleted_at IS NULL
+          AND cancellation_summary_json->>'cancelled_by'=$3 AND cancellation_summary_json->>'reason'=$4`,
+          [row.custom_id,id,actor.id,cmd.reason])
+        if (fact.rows.length===1) return {receipt:{...saved,status:'applied'},row,replay:false,external:true}
       }
       pending()
     }
@@ -143,6 +172,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const custom=row.order_kind==='custom'
     const native=cmd.action==='set_address' || (!custom && cmd.action!=='verify_address')
     if (native) await validateNative(tx,row,cmd)
+    const basis=native && cmd.action==='refund' ? await refundBasis(tx,row,cmd,reasonId) : undefined
     const external=native || ['pay','refund','cancel'].includes(cmd.action)
     const key=newId('oca')
     const receipt: OrderCommandReceipt={action_id:key,order_id:id,previous_version:cmd.version,action:cmd.action,status:'applied'}
@@ -159,17 +189,78 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       action,previous_version,state,resource_id,address_digest,evidence_hash,result)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [...owner,key,id,hash,cmd.action,cmd.version,external?'running':'applied',receipt.resource_id??null,
-        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending'}:receipt])
-    return {receipt,row,replay:false,external}
+        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending',basis}:receipt])
+    return {receipt,row,replay:false,external,basis}
   })
 }
 
+// The durable claim fences other keys and native writers. This second lock
+// separates observation from repair, even across processes. It is scoped to
+// the actual workflow, independent of whether the caller is still connected.
+async function runNativeRefund(rt: CustomizationRuntime,scope: MedusaContainer,actor: Actor,access: OrderAccess,
+  cmd: Extract<OrderCommand,{action:'refund'}>,claim: Claim) {
+  const {receipt,row,basis,replay}=claim
+  const key=receipt.action_id
+  const outcome=await rt.transaction(async db=>{
+    if (!basis) pending()
+    // A replay can arrive between the durable COMMIT and the first workflow
+    // step. There is no effect to repair yet and no authority to issue one.
+    if (replay && !(await db.query('SELECT 1 FROM refund WHERE payment_id=$1 AND idempotency_key=$2',
+      [cmd.allocation_id,key])).rows.length) pending()
+    const {rows:[lock]}=await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',
+      ['oc:refund:'+key])
+    if (!lock.acquired) {
+      if (!replay || await reconcileNativeRefund(db,scope,row,key,cmd,basis,'observe')!=='pending') pending()
+      return 'running'
+    }
+    const {rows:[prior]}=await db.query('SELECT state,result FROM d4u_order_action WHERE id=$1',[key])
+    if (prior.state==='applied') {
+      Object.assign(receipt,prior.result)
+      return 'applied'
+    }
+    if (prior.state==='rejected') return 'rejected'
+    const current=await authoritativeOrder(db,row.id,access)
+    if (current.busy_id!==key || current.order_kind!==row.order_kind || current.order_kind==='custom') pending()
+    if (!replay) {
+      current.busy_id=null
+      const view=summary(current,access)
+      if (view.version!==cmd.version || !view.allowed_actions.includes('refund'))
+        return finish(rt.reader,receipt,'rejected')
+      validateAmount(current,cmd)
+      await validateNative(db,current,cmd)
+      try {
+        await applyNative(scope,current,cmd,actor.id,key,basis.reasonId)
+      } catch {
+        // The provider, transaction or credit may have committed. Observe
+        // without retrying any step until a separate authenticated replay.
+      }
+    }
+    receipt.resource_id=cmd.allocation_id
+    const observed=await reconcileNativeRefund(db,scope,current,key,cmd,basis,replay?'repair':'verify')
+      .catch(()=>'uncertain' as const)
+    if (observed==='applied') {
+      const after=await authoritativeOrder(db,row.id,access)
+      if (!after.priced || after.uncertain || Number(after.reserved)!==0 ||
+          Number(after.refunded)!==basis.refunded+cmd.amount_minor || Number(after.total)!==basis.total-basis.credit)
+        return finish(rt.reader,receipt,'uncertain')
+    }
+    return finish(rt.reader,receipt,observed)
+  })
+  if (outcome==='rejected') conflict('Original operation was rejected')
+  if (outcome==='uncertain') pending()
+  return receipt
+}
+
 export async function executeOrderCommand(rt: CustomizationRuntime,scope: MedusaContainer,actor: Actor,
-  access: OrderAccess,orderId: string,input: unknown,ip?: string): Promise<OrderCommandReceipt> {
+  access: OrderAccess,orderId: string,input: unknown,ip?: string,reasonId?: string): Promise<OrderCommandReceipt> {
   const id=parseOrderId(orderId)
   const cmd=parseOrderCommand(input)
   if (!actor.id.trim() || actor.type==='card') forbidden()
-  const {receipt,row,replay,external}=await reserve(rt,actor,access,id,cmd)
+  const claim=await reserve(rt,actor,access,id,cmd,reasonId)
+  if (claim.rejected) conflict('Original operation was rejected')
+  const {receipt,row,replay,external}=claim
+  if (external && cmd.action==='refund' && row.order_kind!=='custom')
+    return runNativeRefund(rt,scope,actor,access,cmd,claim)
   const key=receipt.action_id
   if (external && !replay) {
     const custom=row.order_kind==='custom'
@@ -202,11 +293,6 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
         await validateNative(rt.reader,current,cmd)
         validating=false
         receipt.resource_id=await applyNative(scope,current,cmd,actor.id,key)
-        if (cmd.action==='refund') {
-          const observed=await recoverOrderEffect(rt.reader,current,key,cmd)
-          if (!observed) pending()
-          receipt.status=observed.status
-        }
       }
     } catch (error) {
       const rejected=custom && ['pay','refund'].includes(cmd.action) &&
@@ -220,11 +306,24 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
         })
         throw error
       }
-      await finish(rt.reader,receipt,rejected?'rejected':'uncertain')
-      if (rejected) throw error
+      let outcome: RefundOutcome=rejected?'rejected':'uncertain'
+      if (custom && cmd.action==='refund') {
+        const current=await authoritativeOrder(rt.reader,id,access)
+        const observed=await recoverOrderEffect(rt.reader,current,key,cmd)
+        if (observed) {
+          receipt.resource_id=observed.resource_id
+          outcome=observed.status
+        }
+      }
+      const actual=await finish(rt.reader,receipt,outcome)
+      if (actual==='applied' || actual==='running') return receipt
+      if (actual==='rejected') {
+        if (rejected) throw error
+        conflict('Original operation was rejected')
+      }
       pending()
     }
-    await finish(rt.reader,receipt)
+    if (await finish(rt.reader,receipt)==='rejected') conflict('Original operation was rejected')
   }
   if (cmd.action==='pay' && receipt.resource_id) {
     const intent=await getIntent(rt.reader,receipt.resource_id)

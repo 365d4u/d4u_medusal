@@ -1,5 +1,5 @@
 import { orderCenterQuery, type OrderAccess } from '../../adapters/order-center-query'
-import { ContractValidationError } from '../../shared/contracts'
+import { ContractValidationError, type CustomRefundAuthorization } from '../../shared/contracts'
 import { differenceLimit, summary } from './order-center'
 import { conflict, type Connection, type CustomOrder, type Row } from './store'
 
@@ -14,7 +14,7 @@ export async function authoritativeOrder(db: Connection,id: string,access: Order
 }
 
 export function assertRefundLimit(row: Row,amount: number) {
-  const limit=row.order_status==='cancelled' || row.payment_status==='overpaid'
+  const limit=row.order_kind==='custom'
     ? differenceLimit(row) : Number(row.net)-Number(row.reserved)
   if (!row.priced || amount>limit || amount<=0) conflict('Refund exceeds approved amount')
 }
@@ -23,7 +23,7 @@ export function assertRefundLimit(row: Row,amount: number) {
 // hold the custom row lock. A verified receipt may still need posting after
 // closure and uses the existing captured/unallocated recovery workflow.
 export async function checkCustomOrder(db: Connection,order: CustomOrder,action: string,amount?: number,
-  exceptIntent?: string,ownAction?: string) {
+  exceptIntent?: string,ownAction?: string): Promise<void | CustomRefundAuthorization> {
   if (order.status==='draft' && !order.medusa_order_id) return
   if (!order.medusa_order_id) conflict('Missing native order')
   const row=await authoritativeOrder(db,order.medusa_order_id,internalAccess,exceptIntent)
@@ -38,18 +38,31 @@ export async function checkCustomOrder(db: Connection,order: CustomOrder,action:
   }
   if (row.busy_id && row.busy_id!==ownAction) conflict('Order requires reconciliation')
   if (row.busy_id===ownAction) row.busy_id=null
+  if (action==='quote_total') {
+    if (Number(amount)>Number(row.net) && (row.uncertain || Number(row.reserved)>0 ||
+      (Number(row.refunded)>0 && !row.reductions_only))) conflict('Quote requires refund review')
+    return
+  }
+  if (action==='after_sales') {
+    if (row.order_status!=='active' || row.custom_status!=='active' || row.risk_status!=='clear' ||
+        row.payment_status==='overpaid' || Number(amount)>Number(row.net)) conflict('After-sales approval unavailable')
+    return
+  }
   if (action==='refund') {
     if (row.reserved>0 || row.uncertain || row.reasons.some((r:string)=>r!=='OVERPAID' && r!=='BALANCE_REVIEW'))
       conflict('Refund requires reconciliation')
     assertRefundLimit(row,amount!)
-    return
+    const limit_minor=differenceLimit(row)
+    return row.order_status==='cancelled'
+      ? {purpose:'cancellation',retained_minor:Number(row.total),limit_minor}
+      : {purpose:'confirmed_reduction',revision:row.quote_revision,limit_minor}
   }
   if (action==='advance') {
     if (row.reasons.some((r:string)=>r!=='BALANCE_REVIEW')) conflict('Order requires reconciliation')
     return
   }
   if (action==='capture' || action==='record_payment' || action==='pay') {
-    if (row.risk_status!=='clear' || row.order_status!=='active' || row.refunded>0 || row.custom_status!=='active'
+    if (row.risk_status!=='clear' || row.order_status!=='active' || (row.refunded>0 && !row.reductions_only) || row.custom_status!=='active'
         || Number(row.total)-Number(row.net)<(amount??1)) conflict('Payment requires reconciliation')
     return
   }

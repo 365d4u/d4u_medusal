@@ -292,6 +292,16 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.query("UPDATE d4u_custom_threshold_policy SET active=true WHERE code='policy_a_cumulative'")
     delete rt.oceanPolicy
   })
+  await t.test('draft revisions reject pending proposals and accept confirmed replacements',async()=>{
+    const order=await request(admin,201,'employee',{title:'Draft',product_total_cents:150000,
+      customer_id:'cus_draft',customer_email:'draft@example.test'})
+    const path=admin+'/'+order.id+'/quote-revisions'
+    const proposal={new_product_total_cents:160000,revision_reason:'Size'}
+    await request(path,409,'employee',proposal)
+    await request(path,409,'employee',{...proposal,customer_acknowledged:true})
+    const ack=await request(path,200,'employee',{...proposal,customer_acknowledged:true,crm_message_ref:'CRM-1'})
+    assert.equal(ack.revision.revision_no,1)
+  })
   const forged = { actor: { id:'admin', is_superadmin:true }, staff_id:'fake', is_superadmin:true }
   const draft = await request(admin,201,'employee',{ title:'Ring', product_total_cents:150000, shipping_fee_cents: 3500,
     customer_id:'cus_a',customer_email:'a@example.test', specs:{engraving_text:'For you', main_stone:'Ruby'}, note:'private-workshop-note', ...forged })

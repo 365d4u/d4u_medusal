@@ -96,6 +96,7 @@ export async function reviseCustomQuote(rt: CustomizationRuntime, { id, actor, b
   const employee = staff(actor)
   return rt.transaction(async tx => {
     const o = await orderForChange(tx, id!, body.expected_version)
+    if (o.status==='draft' && body.customer_acknowledged!==true) conflict('Draft quotes require customer confirmation')
     await tx.checkOrder?.(o,'propose_quote')
     const { rows } = await tx.query(`SELECT coalesce(max(revision_no),0) AS revision,
       bool_or(NOT customer_agreed AND deleted_at IS NULL AND snapshot_json->>'voided_at' IS NULL) AS pending
@@ -105,6 +106,7 @@ export async function reviseCustomQuote(rt: CustomizationRuntime, { id, actor, b
       status: domainStatus(o), current_revision_no: rows[0].revision }, { ...body, revision_reason: body.revision_reason ?? body.reason,
       custom_order_id: o.id, revised_by_staff_id: employee.id } as ReviseCustomQuoteRequest, { revision_id: newId('rev') })
     const r = result.revision
+    await tx.checkOrder?.(o,'quote_total',r.new_product_total_cents+r.new_shipping_fee_cents)
     await insert(tx, 'quote_revision', { id: r.revision_id, custom_order_id: o.id, revision_no: r.revision_no,
       prev_product_total_cents: o.product_total_cents, new_product_total_cents: r.new_product_total_cents,
       prev_shipping_fee_cents: o.shipping_fee_cents, new_shipping_fee_cents: r.new_shipping_fee_cents,
@@ -152,6 +154,7 @@ export async function decideQuote(tx: Transaction,o: CustomOrder,actor: Actor,
     await update(tx,'order',o.id,{product_total_cents:o.product_total_cents,shipping_fee_cents:o.shipping_fee_cents,
       custom_stage_thresholds_json:o.custom_stage_thresholds_json})
   } else {
+    await tx.checkOrder?.(o,'quote_total',q.new_product_total_cents+q.new_shipping_fee_cents)
     const r={...q.snapshot_json,...audit,customer_acknowledged:true,confirmation_evidence:decision.evidence}
     if (r.new_product_total_cents!==q.new_product_total_cents || r.new_shipping_fee_cents!==q.new_shipping_fee_cents)
       conflict('Quote snapshot requires review')

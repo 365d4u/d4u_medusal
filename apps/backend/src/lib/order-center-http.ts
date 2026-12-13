@@ -11,7 +11,7 @@ import { currentStaffGrant, financeGrant, type StaffGrant } from './staff-access
 type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
 type Area = 'store' | 'admin'
 
-async function orderAccess(req: Request, area: Area): Promise<OrderAccess> {
+export async function orderAccess(req: Request, area: Area): Promise<OrderAccess> {
   if (crmPrincipal(req) || req.headers?.['x-d4u-integration-key'] !== undefined)
     throw new ContractValidationError('ORDER_ACCESS_DENIED', 'Order access denied')
   const ctx = req.auth_context

@@ -36,8 +36,17 @@ invoice_history AS (
 ),
 invoice_credits AS (
   SELECT b.id,sum(l.amount) AS amount,max(l.updated_at) AS updated_at,
-    bool_or(l.reference IS DISTINCT FROM 'payment_collection'
-      OR l.reference_id IS DISTINCT FROM b.invoice_collection OR l.amount<=0) AS invalid
+    -- Native refunds with a reason use its label/code instead of the
+    -- collection reference. Accept only a matching posted refund on this bill.
+    bool_or(l.amount<=0 OR ((l.reference IS DISTINCT FROM 'payment_collection'
+      OR l.reference_id IS DISTINCT FROM b.invoice_collection) AND NOT EXISTS (
+        SELECT 1 FROM payment p JOIN refund r ON r.payment_id=p.id AND r.status='succeeded' AND r.deleted_at IS NULL
+        JOIN refund_reason reason ON reason.id=r.refund_reason_id
+        JOIN order_transaction t ON t.order_id=b.id AND t.reference='refund' AND t.reference_id=r.id
+          AND t.deleted_at IS NULL AND t.amount=-r.amount AND t.version<=l.version
+        WHERE p.payment_collection_id=b.invoice_collection AND p.deleted_at IS NULL AND r.amount=l.amount
+          AND reason.label=l.reference AND reason.code=l.reference_id
+      ))) AS invalid
   FROM scoped b JOIN order_credit_line l ON l.order_id=b.id AND l.version=b.native_version AND l.deleted_at IS NULL
   WHERE b.order_kind='invoice' GROUP BY b.id
 ),

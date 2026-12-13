@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { executeOrderCommand } from '../src/workflows/order-center'
-import { capturePaymentIntent, confirmCustomWebhook } from '../src/workflows/customization/intents'
+import { capturePaymentIntent, createPaymentIntent, confirmCustomWebhook } from '../src/workflows/customization/intents'
 import { addCustomArtifact } from '../src/workflows/customization/orders'
 import { refundOrder } from '../src/workflows/customization/refunds'
 import { internalAccess, checkCustomOrder } from '../src/modules/customization/order-authority'
@@ -73,7 +73,62 @@ test('server actions reconcile approved differences, allocations, authority and 
     assert.equal((await detail(id)).finance.approved_difference_minor,0)
     assert.equal((await detail(id)).amounts.net_minor,70000)
     await assert.rejects(act(id,valid),{httpStatus:409})
+    await assert.rejects(act(id,refund(first.tranche_id,30000)),{httpStatus:409})
     assert.equal((await detail(id)).amounts.net_minor,70000)
+    assert.ok(!(await detail(id)).allowed_actions.includes('refund'))
+    const body={amount_cents:1,tranche_id:first.tranche_id,reason:'Adjustment',offline_reference:randomUUID(),idempotency_key:randomUUID()}
+    await assert.rejects(refundOrder(rt,{actor:finance,id:o.id,body}),{httpStatus:409})
+    const separate={...body,after_sales_reference:'case-1001'}
+    assert.equal((await refundOrder(rt,{actor:finance,id:o.id,body:separate})).status,'succeeded')
+    await assert.rejects(refundOrder(rt,{actor:finance,id:o.id,body:{...separate,
+      offline_reference:randomUUID(),idempotency_key:randomUUID()}}),{httpStatus:409})
+    await assert.rejects(quote(id,80000),{httpStatus:409})
+    assert.ok((await detail(id)).review_reasons.includes('BALANCE_REVIEW'))
+  })
+  for (const [amounts,next,due] of [[[10000],110000,20000],[[10000,20000],80000,10000],[[30000],80000,10000]] as const)
+    await t.test('reprice and collect after verified reductions '+amounts.join('+'),async()=>{
+      const o=await draft({product_total_cents:100000,shipping_fee_cents:0})
+      const paid=await pay(o.id,100000,randomUUID())
+      await linkPromotions(pg)
+      const id=paid.medusa_order_id!
+      for (const [i,price] of [60000,70000].entries()) {
+        await quote(id,price)
+        await confirm(id,i+1)
+      }
+      let approved=30000
+      for(const amount of amounts) {
+        const fields=refund(paid.tranche_id,amount)
+        await act(id,fields)
+        approved-=amount
+        assert.equal((await detail(id)).finance.approved_difference_minor,approved)
+        await assert.rejects(act(id,fields),{httpStatus:409})
+        await assert.rejects(act(id,refund(paid.tranche_id,approved+1)),{httpStatus:409})
+      }
+      await quote(id,next)
+      await confirm(id,3)
+      const snapshot=await detail(id)
+      assert.equal(snapshot.amounts.due_minor,due)
+      assert.ok(!snapshot.review_reasons.includes('BALANCE_REVIEW'))
+      assert.ok((await detail(id,customer)).allowed_actions.includes('pay'))
+      const command={action:'record_payment',currency_code:'usd',reference:randomUUID(),amount_minor:due,reason:'Upgraded'}
+      await assert.rejects(act(id,{...command,amount_minor:due+1}),{httpStatus:409})
+      await act(id,command)
+      assert.equal((await detail(id)).amounts.net_minor,next)
+    })
+
+  await t.test('unverified refunds block new debt and keep withdrawal of a valid proposal available',async()=>{
+    const o=await draft({product_total_cents:100000,shipping_fee_cents:0})
+    const paid=await pay(o.id,100000,randomUUID())
+    await linkPromotions(pg)
+    const id=paid.medusa_order_id!
+    await quote(id,70000)
+    await confirm(id,1)
+    await act(id,refund(paid.tranche_id,30000))
+    await quote(id,80000)
+    await pg.query("UPDATE d4u_custom_refund SET metadata_json=metadata_json-'authorization' WHERE custom_order_id=$1",[o.id])
+    await assert.rejects(confirm(id,2),{httpStatus:409})
+    await act(id,{action:'void_quote',revision:2,reason:'Review'},clerk)
+    await assert.rejects(quote(id,80000),{httpStatus:409})
   })
   await t.test('two card legs, wrong allocation and one 40 adjustment leave net 760',async()=>{
     const a=await draft({product_total_cents:70000,shipping_fee_cents:0})
@@ -147,5 +202,44 @@ test('server actions reconcile approved differences, allocations, authority and 
     assert.ok(!after.allowed_actions.includes('refund'))
     await assert.rejects(execute(id,{...request,version:after.version,idempotency_key:randomUUID()}),{httpStatus:409})
     assert.equal(psp.refunds.size,1)
+    assert.equal((await pg.query<Row>('SELECT state FROM d4u_order_action WHERE id=$1',[result.action_id])).rows[0].state,'running')
+    await assert.rejects(quote(id,110000),{httpStatus:409})
   })
+  for (const status of ['succeeded','failed'] as const)
+    await t.test('asynchronous card refund pending replays converge to '+status,async()=>{
+      const a=await draft({product_total_cents:70000,shipping_fee_cents:0})
+      const b=await draft({product_total_cents:10000,shipping_fee_cents:0})
+      const c=await card([{custom_order_id:a.id,amount_cents:70000},{custom_order_id:b.id,amount_cents:10000}])
+      const psp=protocolFixture()
+      rt.intentGateway=psp.gateway
+      const actor:Actor={type:'card',id:'token-holder'}
+      const intent=await createPaymentIntent(rt,{actor,id:c.access_token,ip:'192.0.2.1',
+        body:{payment_provider:'paypal_ppcp',idempotency_key:randomUUID()}})
+      await capturePaymentIntent(rt,{actor,id:intent.id,cardToken:c.access_token,body:{}})
+      await linkPromotions(pg)
+      const id='order_'+b.id
+      await quote(id,6000)
+      await confirm(id,1)
+      const allocation=(await detail(id)).finance.allocations[0].allocation_id
+      const cmd=await input(id,{action:'refund',allocation_id:allocation,currency_code:'usd',amount_minor:4000,reason:'Credit'})
+      psp.calls.pendingRefund=true
+      const pending=await execute(id,cmd)
+      assert.equal(pending.status,'pending')
+      assert.deepEqual(await execute(id,cmd),pending)
+      await assert.rejects(act(id,{...cmd,idempotency_key:randomUUID(),version:(await detail(id)).version}),{httpStatus:409})
+      const gatewayRefund=[...psp.refunds.values()][0]
+      gatewayRefund.status=status==='succeeded'?'COMPLETED':'FAILED'
+      const completed=await refundOrder(rt,{actor:finance,id:b.id,body:{tranche_id:allocation,amount_cents:4000,
+        reason:'Credit',idempotency_key:pending.action_id}})
+      assert.equal(completed.status,status)
+      for(let i=0;i<2;i++) {
+        if (status==='failed') await assert.rejects(execute(id,cmd),{httpStatus:409})
+        else assert.equal((await execute(id,cmd)).status,'applied')
+      }
+      assert.equal(psp.refunds.size,1)
+      const record=await pg.query<Row>('SELECT state FROM d4u_order_action WHERE id=$1',[pending.action_id])
+      assert.equal(record.rows[0].state,status==='failed'?'rejected':'applied')
+      assert.equal((await detail(id)).finance.reserved_minor,0)
+      assert.equal((await detail(id)).amounts.net_minor+(await detail('order_'+a.id)).amounts.net_minor,status==='succeeded'?76000:80000)
+    })
 })

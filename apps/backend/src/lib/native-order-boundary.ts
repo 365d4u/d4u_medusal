@@ -1,5 +1,13 @@
-import type { RequestHandler } from 'express'
-import { database } from '../modules/payment-shared/security'
+import { randomUUID } from 'node:crypto'
+import type { RequestHandler, Response } from 'express'
+import type { AuthenticatedMedusaRequest } from '@medusajs/framework/http'
+import { ContainerRegistrationKeys } from '@medusajs/framework/utils'
+import { customizationRuntime } from '../adapters/medusa-customization-acl'
+import { executeOrderCommand } from '../workflows/order-center'
+import { ContractValidationError } from '../shared/contracts'
+import { orderAccess } from './order-center-http'
+import { accountDatabase } from '../modules/customer-account/database'
+import { database, sha256 } from '../modules/payment-shared/security'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { conflict, CustomizationError, type Connection, type Row } from '../modules/customization/store'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
@@ -29,7 +37,8 @@ const foreign: Record<string,Source>={order_id:'orders',order_ids:'orders',order
   cart_id:'carts'}
 
 export async function resolveNativeTargets(db: Connection,path: string,body: Row) {
-  const [,area,kind,target,operation,pack]=path.split('/')
+  const [,area,kind,target,rawOperation,pack]=path.split('/')
+  const operation=rawOperation?.toLowerCase()
   const family=kind.toLowerCase()
   const refs=new Map<Source,Set<string>>()
   function add(source: Source,value: unknown) {
@@ -38,7 +47,7 @@ export async function resolveNativeTargets(db: Connection,path: string,body: Row
     refs.get(source)!.add(value)
   }
   const bulk=['batch','bulk'].includes(target?.toLowerCase())
-  if (target && !bulk && !(family==='orders' && target==='export')) {
+  if (target && !bulk && !(family==='orders' && target.toLowerCase()==='export')) {
     add(family==='draft-orders'?'orders':family as Source,target)
     if (operation==='fulfillments' && pack) add('fulfillments',pack)
   }
@@ -77,7 +86,8 @@ export async function requireOrdinary(db: Connection,ids: string[]) {
   const {rows}=await db.query(`SELECT o.id,o.metadata,
       EXISTS(SELECT 1 FROM d4u_custom_order c WHERE c.medusa_order_id=o.id) AS linked,
       EXISTS(SELECT 1 FROM d4u_order_action a WHERE a.order_id=o.id AND a.business_env=$2
-        AND a.state IN ('running','uncertain')) AS busy
+        AND (a.state IN ('running','uncertain')
+          OR a.action='refund' AND a.state='applied' AND a.result->>'status'='pending')) AS busy
     FROM "order" o WHERE o.id=ANY($1::text[]) AND o.deleted_at IS NULL`,[ids,businessEnvironment()])
   if (rows.length!==ids.length || rows.some(o=>o.busy || o.linked || isCustomNativeOrder(o.metadata)))
     conflict('Order requires reconciliation')
@@ -100,12 +110,13 @@ export async function guardNativeOperation(db: Connection,path: string,body: Row
   for (const id of ids) await lock?.(id)
   await requireOrdinary(db,ids)
   if (family==='fulfillments') conflict('Use the order fulfillment workflow')
+  const lowerPath=path.toLowerCase().replace(/\/+$/,'')
   const charge=(family==='payments' && operation==='capture') ||
     (family==='payment-collections' && ['mark-as-paid','payment-sessions'].includes(operation)) ||
     (family==='orders' && operation==='payment-sessions')
   const action=family==='payments' && operation==='refund' ? 'refund' :
     family!=='orders' ? null : operation==='fulfillments' ?
-      !pack ? 'fulfill' : path.endsWith('/shipments') ? 'ship' : path.endsWith('/mark-as-delivered') ? 'complete' : null
+      !pack ? 'fulfill' : lowerPath.endsWith('/shipments') ? 'ship' : lowerPath.endsWith('/mark-as-delivered') ? 'complete' : null
       : operation==='cancel' ? 'cancel' : null
   if (!action && !charge) return
   for (const id of ids) {
@@ -145,6 +156,49 @@ export async function guardNativeOperation(db: Connection,path: string,body: Row
   }
 }
 
+// Medusa's optional key is the public order command key. Never release a
+// claim or advance a refund from response events. This handler owns the
+// workflow promise even when the requesting socket has disappeared.
+async function delegateRefund(req: AuthenticatedMedusaRequest,res: Response,db: Connection,path: string) {
+  const body=(req.body??{}) as Row
+  const {ids,target}=await resolveNativeTargets(db,path,body)
+  if (!ids.length) return false
+  if (ids.length!==1 || Object.keys(body).some(k=>!['note','amount','idempotency_key','refund_reason_id'].includes(k)) ||
+      (body.amount!==undefined && typeof body.amount!=='number') ||
+      (body.note!==undefined && typeof body.note!=='string') ||
+      (body.refund_reason_id!==undefined && (typeof body.refund_reason_id!=='string' || !body.refund_reason_id)))
+    conflict('Invalid refund')
+  const access=await orderAccess(req,'admin')
+  const actorId=req.auth_context.actor_id
+  const row=await authoritativeOrder(db,ids[0],access)
+  if (row.order_kind==='custom' || !access.nativeAdmin) conflict('Invalid native refund')
+  const rawKey=body.idempotency_key===undefined ? randomUUID() : body.idempotency_key
+  if (typeof rawKey!=='string' || !rawKey.trim() || rawKey.length>255) conflict('Invalid refund key')
+  const key=/^[a-zA-Z0-9_.:-]{1,128}$/.test(rawKey)?rawKey:'native:'+sha256(rawKey)
+  const {rows:[prior]}=await db.query(`SELECT a.previous_version,r.amount FROM d4u_order_action a
+    LEFT JOIN refund r ON r.idempotency_key=a.id AND r.payment_id=$4
+    WHERE a.business_env=$1 AND a.actor_type='staff' AND a.actor_id=$2 AND a.request_key=$3`,
+    [businessEnvironment(),actorId,key,target])
+  const payment=row.allocations?.find((p:Row)=>p.allocation_id===target)
+  const amount=body.amount??prior?.amount
+  const amount_minor=amount===undefined || amount===null
+    ? payment && Number(payment.captured_minor)-Number(payment.refunded_minor)-Number(payment.reserved_minor)
+    : nativeMinor(amount,row.minor_digits)
+  const cmd={action:'refund',allocation_id:target,version:prior?.previous_version??summary(row,access).version,
+    idempotency_key:key,amount_minor,currency_code:row.currency_code,reason:body.note?.trim()||'Refund'}
+  res.setHeader('Idempotency-Key',key)
+  const receipt=await executeOrderCommand(customizationRuntime(req.scope),req.scope,
+    {type:'staff',id:actorId,role:'admin',is_superadmin:true},access,ids[0],cmd,req.ip,body.refund_reason_id)
+  if (!res.destroyed) {
+    const fields=req.queryConfig?.fields??['id','currency_code','amount','captured_at','payment_collection_id',
+      'payment_session_id','captures.id','captures.amount','refunds.id','refunds.amount','refunds.note',
+      'refunds.payment_id','refunds.refund_reason.label','refunds.refund_reason.code']
+    const {data}=await req.scope.resolve(ContainerRegistrationKeys.QUERY).graph({entity:'payment',fields,filters:{id:target}})
+    res.status(receipt.status==='pending'?202:200).json({payment:data[0]})
+  }
+  return true
+}
+
 export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
   if (!['POST','DELETE','PATCH','PUT'].includes(req.method)) return next()
   let path: string
@@ -155,33 +209,69 @@ export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
       return decoded
     }).join('/')
   } catch { res.status(400).json({code:'INVALID_ORDER_ACTION'}); return }
-  const client=await database(process.env.DATABASE_URL!).connect()
-  const held:string[]=[]
-  let released=false
-  async function release() {
-    if (released) return
-    released=true
+  const pool=database(process.env.DATABASE_URL!)
+  if (req.method==='POST' && /^\/admin\/payments\/[^/]+\/refund$/i.test(path)) {
     try {
-      for (const key of held) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[key])
-      client.release()
-    } catch { client.release(true) }
+      if (await delegateRefund(req as AuthenticatedMedusaRequest,res,pool,path)) return
+    } catch (error) {
+      if (res.destroyed) return
+      if ((error instanceof CustomizationError || error instanceof ContractValidationError) && error.httpStatus<500) {
+        const status=[401,403].includes(error.httpStatus)?error.httpStatus:409
+        res.status(status).json({code:status===409?'ORDER_ACTION_CONFLICT':'ORDER_ACCESS_DENIED'})
+      } else res.status(503).json({code:'ORDER_SOURCE_UNAVAILABLE'})
+      return
+    }
   }
   try {
-    await guardNativeOperation(client,path,req.body??{},async id=>{
-      const key='oc:'+id
-      const lock=await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired',[key])
-      if (!lock.rows[0].acquired) conflict('Order is busy')
-      held.push(key)
-    })
-    if (!held.length || res.destroyed) await release()
-    else {
-      res.once('finish',release)
-      res.once('close',release)
+    const claims=await accountDatabase(pool).run(work=>work.transaction(async db=>{
+      const ids:string[]=[]
+      await guardNativeOperation(db,path,req.body??{},async id=>{
+        const lock=await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
+        if (!lock.rows[0].acquired) conflict('Order is busy')
+        ids.push(id)
+      })
+      if (!ids.length || res.destroyed) return []
+      // Hold a durable slot for each member of a native write or batch.
+      // Only the claim transaction needs a pool connection, not the handler.
+      const actor=(req as AuthenticatedMedusaRequest).auth_context
+      const staff=path.toLowerCase().startsWith('/admin/')
+      const request=randomUUID()
+      const key=typeof req.body?.idempotency_key==='string'?req.body.idempotency_key:request
+      const hash=sha256(JSON.stringify([req.method,path,req.body]))
+      const {rows}=await db.query(`INSERT INTO d4u_order_action
+        (id,business_env,order_id,actor_type,actor_id,request_key,request_hash,action,previous_version,state)
+        SELECT 'ocn_'||$1||':'||o.id,$2,o.id,$3,$4,
+          CASE WHEN cardinality($7::text[])=1 THEN $5 ELSE $5||':'||o.id END,$6,'native_write',o.version::text,'running'
+        FROM "order" o WHERE o.id=ANY($7) AND o.deleted_at IS NULL RETURNING id`,
+        [request,businessEnvironment(),staff?'staff':'customer',actor?.actor_id||'anonymous:'+request,key,hash,ids])
+      if (rows.length!==ids.length) conflict('Native target changed')
+      return rows.map(r=>r.id)
+    }))
+    if (!claims.length) {
+      if (!res.destroyed) next()
+      return
     }
-    if (!res.destroyed) next()
+    async function settle(state:string) {
+      await pool.query(`UPDATE d4u_order_action SET state=$2,updated_at=clock_timestamp()
+        WHERE id=ANY($1) AND state='running' AND action='native_write'`,[claims,state])
+    }
+    if (res.destroyed) {
+      await settle('rejected') // The native handler has not started.
+      return
+    }
+    // Express next() returns before the async route settles. Its awaited
+    // handler (or error handler) calls end even after a socket close. If the
+    // process dies first, leave the durable slot for reconciliation.
+    const end=res.end.bind(res)
+    res.end=function(...args: Parameters<typeof end>) {
+      const state=res.statusCode>=500?'uncertain':res.statusCode>=400?'rejected':'applied'
+      void settle(state).then(()=>end(...args),()=>res.destroy())
+      return res
+    } as typeof res.end
+    next()
   } catch (error) {
-    await release()
-    if (error instanceof CustomizationError) res.status(409).json({code:'ORDER_ACTION_CONFLICT'})
+    if (error instanceof CustomizationError || (error as Row)?.code==='23505')
+      res.status(409).json({code:'ORDER_ACTION_CONFLICT'})
     else res.status(503).json({code:'ORDER_SOURCE_UNAVAILABLE'})
   }
 }

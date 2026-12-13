@@ -80,6 +80,14 @@ export interface OrderActions {
   blocked_actions: Partial<Record<OrderAction, OrderBlock>>
 }
 
+/** Created from the locked ledger. Only the specialist refund endpoint accepts
+ * an independent after-sales approval, via AfterSalesRefundEvidence. */
+export type CustomRefundAuthorization =
+  | { purpose: 'confirmed_reduction'; revision: number; limit_minor: number }
+  | { purpose: 'cancellation'; retained_minor: number; limit_minor: number }
+  | { purpose: 'after_sales'; reference: string }
+export interface AfterSalesRefundEvidence { after_sales_reference: string }
+
 /** Advice for existing workflows. Never grants write access. */
 export function orderActions(order: OrderStates & { amounts: OrderAmounts | null }, actor: {
   customer: boolean
@@ -91,6 +99,10 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   nativeAdmin?: boolean
   pendingQuote?: boolean
   approvedQuoteOnly?: boolean
+  /** Every historical refund is a posted reduction against a verified revision. */
+  reductionsOnly?: boolean
+  /** A structurally valid proposal can be withdrawn despite a financial hold. */
+  canVoidQuote?: boolean
   hasAddress?: boolean
   nativeRefund?: boolean
   nativeCancel?: boolean
@@ -123,24 +135,28 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
     order.fulfillment_status !== 'review' && ['none','partial'].includes(order.refund_status) &&
     ((order.order_status === 'active' && actor.approvedAdjustment === 'confirmed_reduction') ||
       (order.order_status === 'cancelled' && actor.approvedAdjustment === 'cancellation'))
+  const canCollect = order.refund_status === 'none' || (order.refund_status === 'partial' && actor.reductionsOnly === true)
   decide('pay', !actor.customer ? 'FORBIDDEN' : closed ??
-    (order.refund_status !== 'none' ? 'REVIEW_REQUIRED' : !order.amounts?.due_minor ? 'NO_BALANCE' : undefined))
-  decide('review_artifact', closed ?? (!actor.pendingReview ? 'NO_PENDING_REVIEW' : undefined))
+    (!canCollect ? 'REVIEW_REQUIRED' : !order.amounts?.due_minor ? 'NO_BALANCE' : undefined))
+  decide('review_artifact', !actor.customer && !manage ? 'FORBIDDEN' : closed ?? (!actor.pendingReview ? 'NO_PENDING_REVIEW' : undefined))
   const active = order.order_status === 'active'
   const nativeClear = !actor.busy && active && order.amounts && order.risk_status === 'clear'
-  const nativeShip = !native || !standard ? 'FORBIDDEN' : !nativeClear ? 'REVIEW_REQUIRED'
-    : order.payment_status !== 'settled' ? 'FINAL_PAYMENT_REQUIRED'
-    : !actor.addressVerified ? 'ADDRESS_UNVERIFIED' : undefined
+  const nativeDelivery = !native || !standard ? 'FORBIDDEN' : !nativeClear ? 'REVIEW_REQUIRED'
+    : !['none','partial'].includes(order.refund_status) ? 'REVIEW_REQUIRED'
+    : order.payment_status !== 'settled' ? 'FINAL_PAYMENT_REQUIRED' : undefined
+  const nativeShip = nativeDelivery ?? (order.refund_status !== 'none' ? 'REVIEW_REQUIRED'
+    : !actor.addressVerified ? 'ADDRESS_UNVERIFIED' : undefined)
   const quote = custom && active && actor.pendingQuote && actor.approvedQuoteOnly && !actor.busy
   decide('propose_quote', !custom || !manage ? 'FORBIDDEN'
     : adjustment && active && !shipped ? undefined : closed)
   decide('confirm_quote', !custom || (!actor.customer && !manage) ? 'FORBIDDEN' : quote ? undefined : 'REVIEW_REQUIRED')
-  decide('void_quote', !custom || !manage ? 'FORBIDDEN' : quote ? undefined : 'REVIEW_REQUIRED')
+  decide('void_quote', !custom || !manage ? 'FORBIDDEN'
+    : quote || (active && actor.pendingQuote && actor.canVoidQuote && !actor.busy) ? undefined : 'REVIEW_REQUIRED')
   decide('record_payment', !custom || !manage || !actor.finance ? 'FORBIDDEN' : closed ??
-    (order.refund_status !== 'none' ? 'REVIEW_REQUIRED' : !order.amounts?.due_minor ? 'NO_BALANCE' : undefined))
-  decide('refund', !actor.finance || actor.customer ? 'FORBIDDEN' :
-    (adjustment || (native && actor.nativeRefund && !actor.busy) ? undefined : blocked) ??
-    (actor.refundable > 0 ? undefined : 'REFUND_LIMIT'))
+    (!canCollect ? 'REVIEW_REQUIRED' : !order.amounts?.due_minor ? 'NO_BALANCE' : undefined))
+  decide('refund', !actor.finance || actor.customer || (custom && !manage) ? 'FORBIDDEN'
+    : !(adjustment || (!custom && native && actor.nativeRefund && !actor.busy)) ? blocked ?? 'REFUND_LIMIT'
+    : actor.refundable > 0 ? undefined : 'REFUND_LIMIT')
   // The existing staff cancellation workflow uses the stage-based retention.
   // A final-stage decision or any explicit refund override requires finance.
   decide('cancel', custom ? !manage || (order.fulfillment_status==='ready_to_ship' && !actor.finance) ? 'FORBIDDEN' : closed
@@ -150,14 +166,14 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   decide('verify_address', !(custom ? manage : standard && native) ? 'FORBIDDEN'
     : !nativeClear || (custom && shipped) || !actor.hasAddress ? 'REVIEW_REQUIRED' : undefined)
   decide('fulfill', nativeShip ?? (actor.hasRemaining ? undefined : 'FULFILLMENT_REQUIRED'))
-  decide('ship', custom ? actor.customer ? 'FORBIDDEN' : blocked ??
+  decide('ship', custom ? !manage ? 'FORBIDDEN' : blocked ??
     (order.payment_status !== 'settled' || order.amounts?.due_minor ? 'FINAL_PAYMENT_REQUIRED'
       : order.fulfillment_status !== 'ready_to_ship' || actor.productionApproved === false ? 'FULFILLMENT_REQUIRED'
       : !actor.addressVerified ? 'ADDRESS_UNVERIFIED' : undefined)
     : nativeShip ?? (actor.hasUnshipped ? undefined : 'FULFILLMENT_REQUIRED'))
   decide('complete', custom ? !manage ? 'FORBIDDEN' : blocked ??
     (order.fulfillment_status === 'shipped' ? undefined : 'FULFILLMENT_REQUIRED')
-    : nativeShip ?? (actor.hasUndelivered ? undefined : 'FULFILLMENT_REQUIRED'))
+    : nativeDelivery ?? (actor.hasUndelivered ? undefined : 'FULFILLMENT_REQUIRED'))
   return result
 }
 

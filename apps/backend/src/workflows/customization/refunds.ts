@@ -7,7 +7,7 @@ import { refundProviderFamily } from '../../modules/customization/refund-provide
 import { eligibleForRefundClosure, orderRefundableCents } from '../../modules/customization/refund-eligibility'
 import { conflict, CustomizationError, forbidden, staff, staffCapabilities, getOrder, insert, newId, notFound, requireFinance, resolveCustomOrderId, update,
   type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
-import { assertNonEmptyString } from '../../shared/contracts'
+import { assertNonEmptyString, type CustomRefundAuthorization } from '../../shared/contracts'
 import { getIntent, intentGateway } from './intents'
 import type { Command } from './orders'
 
@@ -39,6 +39,8 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
   const reason = assertNonEmptyString(body.reason, 'reason')
   const offline = body.offline_reference === undefined ? null : assertNonEmptyString(body.offline_reference, 'offline_reference')
   const lookupId = body.provider_refund_id === undefined ? null : assertNonEmptyString(body.provider_refund_id, 'provider_refund_id')
+  const approval = body.after_sales_reference === undefined ? null : assertNonEmptyString(body.after_sales_reference,'after_sales_reference')
+  if (approval && (target!=='order' || approval.length>256 || offline===approval)) conflict('Invalid after-sales approval')
   const amount = body.amount_cents
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new CustomizationError(400, 'INVALID_REFUND_AMOUNT', 'Expected positive integer cents')
   const trancheId = target === 'order' ? assertNonEmptyString(body.tranche_id, 'tranche_id') : null
@@ -53,6 +55,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
     if (refund) {
       if (refund.deleted_at || refund.reason !== reason || Number(refund.amount_cents) !== amount || refund.tranche_id !== trancheId ||
           refund.metadata_json.offline_reference !== offline) conflict('Refund idempotency key already used')
+      if ((refund.metadata_json.authorization?.reference??null)!==approval) conflict('Refund approval differs')
       if (lookupId && (!refund.provider.startsWith('paypal_') || offline || (refund.provider_refund_id && refund.provider_refund_id !== lookupId)))
         conflict('Refund reference differs from the saved request')
       if (refund.status !== 'pending' || Date.parse(refund.metadata_json.lease_until) > Date.now()) return { refund, execute: false }
@@ -60,8 +63,15 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
     } else {
       if (lookupId) conflict('Only an existing pending PayPal refund can be reconciled by reference')
       let provider: string, currency: string
+      let authorization: CustomRefundAuthorization | void = undefined
       if (order) {
-        await tx.checkOrder?.(order,'refund',amount)
+        authorization=await tx.checkOrder?.(order,approval?'after_sales':'refund',amount)
+        if (approval) {
+          if (order.status!=='active' || (await tx.query(`SELECT 1 FROM d4u_custom_refund
+            WHERE custom_order_id=$1 AND metadata_json->'authorization'->>'reference'=$2`,[id,approval])).rows.length)
+            conflict('After-sales approval unavailable')
+          authorization={purpose:'after_sales',reference:approval}
+        }
         const tranche = (await tx.query(`SELECT * FROM d4u_custom_payment_tranche
           WHERE id=$1 AND custom_order_id=$2 AND status='captured' AND deleted_at IS NULL`, [trancheId, id])).rows[0] ?? notFound()
         const pending = await total(tx, 'custom_order_id', order.id, true)
@@ -92,7 +102,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
       refund = await insert<Refund>(tx, 'refund', { id: newId('rf'), refund_no: newId('d4u_rf'), custom_order_id: order?.id ?? null,
         tranche_id: trancheId, payment_intent_id: origin?.id ?? null, idempotency_key: key, amount_cents: amount,
         raw_amount_cents: JSON.stringify({ value: String(amount), precision: 20 }), currency_code: currency,
-        provider, provider_family: refundProviderFamily(provider), provider_refund_id: offline, reason, actor_staff_id: actor.id, metadata_json: { offline_reference: offline } })
+        provider, provider_family: refundProviderFamily(provider), provider_refund_id: offline, reason, actor_staff_id: actor.id, metadata_json: { offline_reference: offline, authorization } })
     }
     refund = await leaseRefund(tx, refund, token)
     return { refund, origin, retry, execute: true }
@@ -131,7 +141,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     if (r.status !== 'pending' || r.metadata_json.lease_token !== reservation.metadata_json.lease_token) return publicRefund(r)
     const complete = result.status === 'succeeded'
     const refund = await update<Refund>(tx, 'refund', r.id, { status: result.status, provider_refund_id: result.id,
-      metadata_json: { offline_reference: offline }, completed_at: complete ? new Date().toISOString() : null,
+      metadata_json: { offline_reference: offline, authorization:r.metadata_json.authorization }, completed_at: complete ? new Date().toISOString() : null,
       failure_reason: result.failure_reason ?? unconfirmed ?? (result.status === 'failed' ? 'Gateway declined refund' : null) })
     if (complete && order) {
       if (amount > orderRefundableCents(order, 0)) conflict('Refund exceeds approved amount')

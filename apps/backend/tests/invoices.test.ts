@@ -73,7 +73,7 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
   await pg.exec(`CREATE TABLE "order"(id text,metadata jsonb,deleted_at timestamptz);
     INSERT INTO "order" VALUES ('order_inv_sd_1','{}',NULL);
     CREATE TABLE d4u_custom_order(medusa_order_id text);
-    CREATE TABLE d4u_order_action(order_id text,business_env text,state text)`)
+    CREATE TABLE d4u_order_action(order_id text,business_env text,state text,action text,result jsonb)`)
   await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);`)
   t.mock.method(pool, 'query', (sql: string, args?: any[]) => pg.query(sql, args))
   try {

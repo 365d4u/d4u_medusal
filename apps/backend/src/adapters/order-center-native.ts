@@ -2,6 +2,7 @@ import type { IOrderModuleService, MedusaContainer } from '@medusajs/framework/t
 import { Modules } from '@medusajs/framework/utils'
 import { cancelOrderWorkflow, createOrderFulfillmentWorkflow, createOrderShipmentWorkflow,
   markOrderFulfillmentAsDeliveredWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
+import { majorAmount } from './order-refund-recovery'
 import type { OrderCommand } from '../shared/contracts'
 import { conflict, type Connection, type Row } from '../modules/customization/store'
 
@@ -46,13 +47,13 @@ export async function requirePackage(db: Connection,id: string,fulfillmentId: st
   if (!fulfillmentId) conflict('Package required')
   const {rows}=await db.query(`SELECT f.id FROM order_fulfillment link
     JOIN fulfillment f ON f.id=link.fulfillment_id AND f.deleted_at IS NULL AND f.canceled_at IS NULL
-    JOIN "order" o ON o.id=link.order_id JOIN order_address a ON a.id=o.shipping_address_id AND a.deleted_at IS NULL
-    JOIN fulfillment_address d ON d.id=f.delivery_address_id AND d.deleted_at IS NULL
+    JOIN "order" o ON o.id=link.order_id LEFT JOIN order_address a ON a.id=o.shipping_address_id AND a.deleted_at IS NULL
+    LEFT JOIN fulfillment_address d ON d.id=f.delivery_address_id AND d.deleted_at IS NULL
     WHERE link.order_id=$1 AND f.id=$2 AND link.deleted_at IS NULL AND f.delivered_at IS NULL
-      AND (f.shipped_at IS NOT NULL)=$3 AND
+      AND (f.shipped_at IS NOT NULL)=$3 AND ($3 OR (a.id IS NOT NULL AND d.id IS NOT NULL AND
       (a.first_name,a.last_name,a.company,a.address_1,a.address_2,a.city,a.province,a.country_code,a.postal_code,a.phone)
       IS NOT DISTINCT FROM
-      (d.first_name,d.last_name,d.company,d.address_1,d.address_2,d.city,d.province,d.country_code,d.postal_code,d.phone)`,
+      (d.first_name,d.last_name,d.company,d.address_1,d.address_2,d.city,d.province,d.country_code,d.postal_code,d.phone)))`,
     [id,fulfillmentId,deliver])
   if (rows.length!==1) conflict('Package unavailable or address changed')
 }
@@ -71,7 +72,7 @@ export async function validateNative(db: Connection,row: Row,cmd: OrderCommand) 
   }
 }
 
-export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderCommand,staffId: string,key: string): Promise<string> {
+export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderCommand,staffId: string,key: string,reasonId?: string): Promise<string> {
   const common={order_id:row.id,created_by:staffId,no_notification:true}
   switch (cmd.action) {
     case 'set_address': {
@@ -80,11 +81,9 @@ export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderComm
       return row.id
     }
     case 'refund': {
-      const digits=Number(row.minor_digits)
-      const value=String(cmd.amount_minor).padStart(digits+1,'0')
-      const amount=digits ? value.slice(0,-digits)+'.'+value.slice(-digits) : value
+      const amount=majorAmount(cmd.amount_minor,row.minor_digits)
       await refundPaymentWorkflow(scope).run({input:{payment_id:cmd.allocation_id,amount,
-        created_by:staffId,note:cmd.reason,idempotency_key:key}})
+        created_by:staffId,note:cmd.reason,idempotency_key:key,refund_reason_id:reasonId}})
       return cmd.allocation_id
     }
     case 'fulfill': {

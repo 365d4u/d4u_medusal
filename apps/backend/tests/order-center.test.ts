@@ -12,7 +12,7 @@ import { clerk, finance, fixture } from './customization-fixture'
 import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import type { Row } from '../src/modules/customization/store'
 
-const staff: OrderAccess = { customerId: null, kinds: [...ORDER_FILTERS.order_kind], finance: true }
+const staff: OrderAccess = { customerId: null, kinds: [...ORDER_FILTERS.order_kind], finance: true, manage:true }
 const buyer: OrderAccess = { ...staff, customerId: 'cus_a', finance: false }
 
 test('order center reconciles workflows and native ledgers without duplicating orders or transactions', async t => {
@@ -204,8 +204,8 @@ test('order center reconciles workflows and native ledgers without duplicating o
     await reviseCustomQuote(rt,{ actor:clerk,id:b.id,body:{ new_product_total_cents:6000,customer_acknowledged:true,reason:'Credit' } })
     const over = await detail(bId)
     assert.equal(over.payment_status,'overpaid')
-    assert.deepEqual(over.allowed_actions,['refund'])
-    assert.deepEqual((await detail(bId,{...staff,finance:false})).allowed_actions,[])
+    assert.deepEqual(over.allowed_actions,['propose_quote','refund'])
+    assert.deepEqual((await detail(bId,{...staff,finance:false})).allowed_actions,['propose_quote'])
     assert.deepEqual((await detail(bId,buyer)).allowed_actions,[])
     const cmd = { id:b.id,actor:finance,body:{ amount_cents:4000,tranche_id:over.finance.allocations[0].allocation_id,
       idempotency_key:'return',reason:'Merchant adjustment',offline_reference:'portal' } }
@@ -273,7 +273,7 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(waiting.custom.stages[2].threshold_minor,125000)
     assert.equal(waiting.custom.stages[3].threshold_minor,235000)
     assert.ok(waiting.review_reasons.includes('QUOTE_REVIEW'))
-    assert.deepEqual(waiting.allowed_actions,[])
+    assert.deepEqual(waiting.allowed_actions,['confirm_quote','void_quote'])
     await pg.query('UPDATE "order" SET customer_id=$2 WHERE id=$1',[id,'cus_b'])
     for (const customerId of ['cus_a','cus_b'])
       assert.equal((await list({q:o.order_no},{...buyer,customerId})).count,0)
@@ -408,10 +408,10 @@ test('order center reconciles workflows and native ledgers without duplicating o
       await reviseCustomQuote(rt,{actor:clerk,id:custom.id,body:{
         new_product_total_cents:price,customer_acknowledged:true,reason:'Agreed'}})
       const row=await detail(key)
-      assert.deepEqual(row.allowed_actions,['refund'])
+      assert.deepEqual(row.allowed_actions,['propose_quote','refund'])
       assert.equal(row.finance.approved_difference_minor,100000-price)
       assert.equal(row.finance.refundable_minor,100000)
-      assert.deepEqual((await detail(key,{...staff,finance:false})).allowed_actions,[])
+      assert.deepEqual((await detail(key,{...staff,finance:false})).allowed_actions,['propose_quote'])
     }
   })
 

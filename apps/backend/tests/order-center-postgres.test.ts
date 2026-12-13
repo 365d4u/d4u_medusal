@@ -46,6 +46,10 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
   assert.equal(identity.name,'reads')
   assert.equal(identity.port,Number(url.port))
   assert.equal(Math.floor(identity.version/10000),17)
+  // Invoice audit normally comes from a separate operations script. Provision
+  // only the log sink for this disposable test, without installing triggers.
+  await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit (
+    invoice_number text,source text,operation text,actor text,actor_name_snapshot text,before_value jsonb,after_value jsonb)`)
   const directory = await mkdtemp(join(tmpdir(),'order-pg-'))
   t.after(() => rm(directory,{recursive:true,force:true}))
   await symlink(resolve('node_modules'),join(directory,'node_modules'),'dir')
@@ -93,6 +97,70 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     const auth = await payment.authorizePaymentSession(session.id,{})
     assert.ok(auth?.id)
     return {id:auth.id,session:session.id}
+  }
+  const provider=(payment as Row).paymentProviderService_
+  const orders=scope.resolve(Modules.ORDER)
+  function latch() {
+    let release!:()=>void
+    const wait=new Promise<void>(resolve=>{release=resolve})
+    return {wait,release}
+  }
+  async function paidOrder(invoice=true) {
+    const capture=randomUUID()
+    const amount=invoice?150:399
+    let id:string,collection:string
+    if (invoice) {
+      const view=await createInvoice(scope,{items:[{title:'Invoice',quantity:1,unit_price:amount}]},
+        'local',randomUUID(),{suppressEmail:true})
+      id=view.id
+      collection=(await invoiceRecord(String(view.display_id))).payment_collection_id
+    } else {
+      const {result:order}=await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
+        shipping_address:address,items:[{title:'Pair',quantity:2,unit_price:199.5,requires_shipping:true}]}})
+      id=order.id
+      const {result:[pc]}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:id,amount}})
+      collection=pc.id
+    }
+    const auth=await authorize(collection,amount)
+    const original=provider.capturePayment
+    try {
+      provider.capturePayment=async()=>({data:{capture_id:capture}})
+      await capturePaymentWorkflow(scope).run({input:{payment_id:auth.id,amount}})
+    } finally { provider.capturePayment=original }
+    const cmd={action:'refund',allocation_id:auth.id,currency_code:'usd',amount_minor:4000,reason:'Adjustment',
+      version:(await detail(id)).version,idempotency_key:randomUUID()}
+    return {id,auth,collection,capture,cmd,amount}
+  }
+  type Paid=Awaited<ReturnType<typeof paidOrder>>
+  async function effects({id,auth}:Paid) {
+    const {rows:[counts]}=await db.query(`SELECT
+      (SELECT count(*)::int FROM refund WHERE payment_id=$2 AND status='succeeded' AND deleted_at IS NULL) AS refunds,
+      (SELECT count(*)::int FROM order_transaction WHERE order_id=$1 AND reference='refund' AND deleted_at IS NULL) AS transactions,
+      (SELECT count(*)::int FROM order_credit_line l JOIN "order" o ON o.id=l.order_id AND o.version=l.version
+        WHERE o.id=$1 AND l.deleted_at IS NULL) AS credits`,[id,auth.id])
+    return [counts.refunds,counts.transactions,counts.credits]
+  }
+  async function state(p:Paid) {
+    return (await db.query('SELECT * FROM d4u_order_action WHERE order_id=$1 AND action=$2',[p.id,'refund'])).rows[0]
+  }
+  function guarded(p:Paid,status:string,interrupt=false) {
+    let sent=0,requests=0
+    const original=provider.refundPayment
+    const entered=latch(),resume=latch()
+    provider.refundPayment=async(_:string,args:Row)=>{
+      requests++
+      entered.release()
+      await resume.wait
+      if (status==='unknown') {sent++;throw new Error('lost provider response')}
+      await guardedPayPalRefund(url.href,{capture:p.capture,session:p.auth.session,currency:'USD',key:args.context.idempotency_key,
+        amount:'40.00',total:p.amount+'.00',fullyRefunded:false,previous:[]},async()=>{
+        sent++
+        return {id:randomUUID(),amount:{value:'40.00',currency_code:'USD'},status,capture_id:p.capture}
+      })
+      if (interrupt && requests===1) throw new Error('lost successful guard response')
+      return {data:{capture_id:p.capture}}
+    }
+    return {entered,resume,sent:()=>sent,restore:()=>{resume.release();provider.refundPayment=original}}
   }
   await t.test('unconfirmed insert, provider rollback, partial capture, final capture and replay',async () => {
     const {result:order} = await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
@@ -290,6 +358,113 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(next.finance.refundable_minor,10000)
     assert.equal((await page(view.id)).totals[0].net_minor,10000)
   })
+  for (const outcome of ['COMPLETED','FAILED','PENDING','unknown']) {
+    await t.test('concurrent pending replay cannot publish a terminal receipt before '+outcome,async()=>{
+      const p=await paidOrder()
+      const remote=guarded(p,outcome)
+      try {
+        const first=apply(p.id,p.cmd)
+        await Promise.race([remote.entered.wait,first.then(()=>assert.fail('not suspended'))])
+        const observed=await Promise.all([apply(p.id,p.cmd),apply(p.id,p.cmd)])
+        assert.ok(observed.every(r=>r.status==='pending'))
+        assert.equal((await state(p)).state,'running')
+        await assert.rejects(act(p.id,{...p.cmd,idempotency_key:randomUUID(),version:(await detail(p.id)).version}),{httpStatus:409})
+        remote.resume.release()
+        if (outcome==='COMPLETED') {
+          assert.equal((await first).status,'applied')
+          assert.deepEqual(await apply(p.id,p.cmd),await first)
+          assert.deepEqual(await effects(p),[1,1,1])
+        } else {
+          await assert.rejects(first,{httpStatus:409})
+          await assert.rejects(apply(p.id,p.cmd),{httpStatus:409})
+          assert.equal((await state(p)).state,outcome==='FAILED'?'rejected':'uncertain')
+          assert.deepEqual(await effects(p),[0,0,0])
+          if (outcome!=='FAILED') {
+            await assert.rejects(act(p.id,{...p.cmd,idempotency_key:randomUUID(),version:(await detail(p.id)).version}),{httpStatus:409})
+          }
+        }
+        assert.equal(remote.sent(),1)
+      } finally { remote.restore() }
+      if (outcome==='FAILED') {
+        const receipt=await act(p.id,{...p.cmd,idempotency_key:randomUUID(),version:(await detail(p.id)).version})
+        assert.equal(receipt.status,'applied')
+      }
+    })
+  }
+  await t.test('guarded success restores the exact tombstone, conflicting guards remain frozen',async()=>{
+    const p=await paidOrder()
+    const other=await paidOrder()
+    const remote=guarded(p,'COMPLETED',true)
+    remote.resume.release()
+    try {
+      await assert.rejects(apply(p.id,p.cmd),{httpStatus:409})
+      const {rows:[failed]}=await db.query('SELECT * FROM refund WHERE payment_id=$1',[p.auth.id])
+      assert.ok(failed.deleted_at)
+      for (const [column,wrong,correct] of [['currency_code','EUR','USD'],['session_id',other.auth.session,p.auth.session],
+        ['capture_id',other.capture,p.capture],['amount_minor',4001,4000],['business_env','other','test']]) {
+        const change=async(value:string|number)=>db.query(`UPDATE d4u_payment_refund_guard SET ${column}=$1
+          WHERE request_key=encode(sha256(convert_to($2,'UTF8')),'hex')`,[value,failed.idempotency_key])
+        await change(wrong)
+        await assert.rejects(apply(p.id,p.cmd),{httpStatus:409})
+        assert.deepEqual(await effects(p),[0,0,0])
+        await change(correct)
+      }
+      const receipt=await apply(p.id,p.cmd)
+      assert.equal(receipt.status,'applied')
+      assert.deepEqual(await apply(p.id,p.cmd),receipt)
+      assert.equal(remote.sent(),1)
+      assert.deepEqual(await effects(p),[1,1,1])
+      assert.deepEqual(await effects(other),[0,0,0])
+      assert.equal((await db.query('SELECT status FROM refund WHERE id=$1',[failed.id])).rows[0].status,'succeeded')
+    } finally { remote.restore() }
+  })
+  await t.test('legacy applied/pending receipt is fenced until the original key proves completion',async()=>{
+    const p=await paidOrder()
+    const completed=await apply(p.id,p.cmd)
+    await db.query("UPDATE d4u_order_action SET result=result||jsonb_build_object('status','pending') WHERE id=$1",
+      [completed.action_id])
+    assert.ok(!(await detail(p.id)).allowed_actions.includes('refund'))
+    await assert.rejects(guardNativeOperation(db,'/admin/payments/'+p.auth.id+'/refund',{amount:40}),{httpStatus:409})
+    assert.deepEqual(await apply(p.id,p.cmd),completed)
+    assert.deepEqual(await effects(p),[1,1,1])
+  })
+  for (const point of ['payment','transaction','credit','receipt']) {
+    await t.test('repair only missing local projections after '+point,async()=>{
+      const p=await paidOrder()
+      const remote=guarded(p,'COMPLETED')
+      const entered=latch(),resume=latch()
+      remote.resume.release()
+      const method=point==='credit'?'confirmOrderChange':'addOrderTransactions'
+      const original=orders[method]
+      async function interrupt():Promise<never> { entered.release();await resume.wait;throw new Error('Simulated process interruption') }
+      const interrupted={...runtime,reader:{...runtime.reader,query:(sql:string,params?:any[])=>
+        sql.startsWith('UPDATE d4u_order_action')?interrupt():runtime.reader.query(sql,params)}} as typeof runtime
+      if (point!=='receipt') (orders as Row)[method]=async(...args:any[])=>{
+        if (point!=='payment') await (original as Function).apply(orders,args)
+        await interrupt()
+      }
+      try {
+        const first=executeOrderCommand(point==='receipt'?interrupted:runtime,scope,admin,access,p.id,p.cmd)
+        await Promise.race([entered.wait,first.then(()=>assert.fail('interruption not reached'))])
+        await assert.rejects(apply(p.id,p.cmd),{httpStatus:409})
+        assert.equal((await state(p)).state,'running')
+        assert.deepEqual(await effects(p),[1,point==='payment'?0:1,['credit','receipt'].includes(point)?1:0])
+        resume.release()
+        await assert.rejects(first)
+        ;(orders as Row)[method]=original
+        const receipt=await apply(p.id,p.cmd)
+        assert.equal(receipt.status,'applied')
+        assert.deepEqual(await apply(p.id,p.cmd),receipt)
+        assert.deepEqual(await effects(p),[1,1,1])
+        assert.equal((await detail(p.id)).amounts.net_minor,11000)
+        assert.equal(remote.sent(),1)
+      } finally {
+        resume.release()
+        ;(orders as Row)[method]=original
+        remote.restore()
+      }
+    })
+  }
   await t.test('rolled-back ledger promotion retains only one inaccessible physical anchor, foreign anchors block retry',async()=>{
     const o=await draft()
     const key=randomUUID()
@@ -361,6 +536,14 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await act(id,record(10000))
     assert.equal((await detail(id)).amounts.net_minor,235000)
     assert.equal((await db.query("SELECT * FROM d4u_order_task WHERE order_id=$1 AND kind='production'",[id])).rows.length,1)
+    // A pre-upgrade started order has no task. No later update may re-dispatch it.
+    await db.query("DELETE FROM d4u_order_task WHERE order_id=$1 AND kind='production'",[id])
+    for (const revision of [3,4]) {
+      await act(id,{action:'propose_quote',product_minor:231000,shipping_minor:5000,reason:'Legacy'})
+      await act(id,revision===3?{action:'void_quote',revision,reason:'Replace'}:{action:'confirm_quote',revision,evidence:'OK'})
+    }
+    await act(id,record(1000))
+    assert.equal((await db.query("SELECT * FROM d4u_order_task WHERE order_id=$1 AND kind='production'",[id])).rows.length,0)
     const ship={action:'ship',carrier:'Test',tracking_number:'TEST'}
     await assert.rejects(act(id,ship),{httpStatus:409})
     await act(id,{action:'set_address',address})
@@ -378,13 +561,13 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(race.filter(r=>r.status==='fulfilled').length,1)
     const after=await detail(id)
     if (race[0].status==='fulfilled') {
-      assert.equal(after.amounts.net_minor,235000)
+      assert.equal(after.amounts.net_minor,236000)
       assert.equal(after.fulfillment_status,'shipped')
       await act(id,{action:'complete'})
-    } else assert.equal(after.amounts.net_minor,234999)
+    } else assert.equal(after.amounts.net_minor,235999)
     await assert.rejects(act(id,ship),{httpStatus:409})
   })
-  await t.test('$399 paid order uses native reservations, two packages, two shipments and two deliveries',async()=>{
+  async function stockedPair() {
     const fulfillment=scope.resolve(Modules.FULFILLMENT)
     const inventory=scope.resolve(Modules.INVENTORY)
     const uid=randomUUID()
@@ -419,6 +602,10 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await assert.rejects(guardNativeOperation(db,'/admin/orders/'+id+'/fulfillments',{...fulfill,delivery_address:{city:'elsewhere'}}),
       {httpStatus:409})
     await assert.rejects(act(id,{...fulfill,items:[{id:line,quantity:3}]}),{httpStatus:409})
+    return {id,auth,fulfill,inventory,level}
+  }
+  await t.test('$399 paid order uses native reservations, two packages, two shipments and two deliveries',async()=>{
+    const {id,fulfill,inventory,level}=await stockedPair()
     for(const package_id of ['one','two']) {
       const command={...fulfill,package_id,version:(await detail(id)).version,idempotency_key:randomUUID()}
       const receipt=await apply(id,command)
@@ -438,6 +625,53 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(Number(remaining.stocked_quantity),1)
     assert.equal(Number(remaining.reserved_quantity),0)
   })
+  await t.test('a full refund fences even completely untouched stock and reservations',async()=>{
+    const {id,auth,fulfill}=await stockedPair()
+    await act(id,{action:'refund',allocation_id:auth.id,amount_minor:39900,currency_code:'usd',reason:'All items'})
+    assert.equal((await detail(id)).refund_status,'full')
+    await assert.rejects(act(id,fulfill),{httpStatus:409})
+    await assert.rejects(guardNativeOperation(db,'/admin/orders/'+id+'/Fulfillments',fulfill),{httpStatus:409})
+    assert.equal((await detail(id)).fulfillment_status,'unfulfilled')
+  })
+  for(const scenario of ['full','partial','partial with packing','address change']) {
+    await t.test('two units and a shipped package after '+scenario,async()=>{
+      const {id,auth,fulfill}=await stockedPair()
+      const first=(await act(id,fulfill)).resource_id!
+      const ship=(fulfillment_id:string)=>({action:'ship',carrier:'Local',tracking_number:randomUUID(),fulfillment_id})
+      await act(id,ship(first))
+      const second={...fulfill,package_id:'next'}
+      const packed=scenario==='partial' ? undefined : (await act(id,second)).resource_id!
+      await orders.updateOrders(id,{shipping_address:{...address,city:'Boston'}})
+      await act(id,{action:'verify_address'})
+      const base='/admin/orders/'+id+'/fulfillments'
+      const complete={action:'complete',fulfillment_id:first}
+      if (packed) {
+        await assert.rejects(act(id,ship(packed)),{httpStatus:409})
+        await assert.rejects(guardNativeOperation(db,base+'/'+packed+'/shipments',{}),{httpStatus:409})
+      }
+      if (scenario!=='address change') {
+        const full=scenario==='full'
+        await act(id,{action:'refund',allocation_id:auth.id,amount_minor:full?39900:19950,currency_code:'usd',reason:'Return'})
+        const snapshot=await detail(id)
+        assert.equal(snapshot.refund_status,full?'full':'partial')
+        assert.equal(snapshot.blocked_actions.fulfill,'REVIEW_REQUIRED')
+        assert.equal(snapshot.blocked_actions.ship,'REVIEW_REQUIRED')
+        await assert.rejects(act(id,second),{httpStatus:409})
+        await assert.rejects(guardNativeOperation(db,base,second),{httpStatus:409})
+        await assert.rejects(act(id,ship(packed??first)),{httpStatus:409})
+        if (full) {
+          assert.equal(snapshot.blocked_actions.complete,'REVIEW_REQUIRED')
+          await assert.rejects(act(id,complete),{httpStatus:409})
+          await assert.rejects(guardNativeOperation(db,base+'/'+first+'/mark-as-delivered',{}),{httpStatus:409})
+          return
+        }
+      }
+      await guardNativeOperation(db,base+'/'+first+'/mark-as-delivered',{})
+      await act(id,complete)
+      assert.equal((await detail(id)).fulfillment_status,'partially_delivered')
+      await assert.rejects(act(id,complete),{httpStatus:409})
+    })
+  }
   await t.test('native cancellation interruption freezes new actions and retries only the same projection',async()=>{
     const o=await draft()
     const first=await deposit(o.id)
@@ -456,6 +690,47 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(cancelled.amounts.due_minor,0)
     assert.ok(cancelled.finance.approved_difference_minor<=10000)
   })
+  for (const point of ['before commit','before projection','after projection']) {
+    await t.test('custom cancellation survives lost reply '+point+' and simultaneous retries',async()=>{
+      const o=await draft()
+      const id=(await deposit(o.id)).medusa_order_id!
+      const cmd={action:'cancel',reason:'Closing',version:(await detail(id)).version,idempotency_key:randomUUID()}
+      const fail=()=>{throw new Error('lost commit reply')}
+      const interrupted={...runtime,transaction:async run=>{
+        const result=await runtime.transaction(async tx=>{
+          const value=await run(tx)
+          if (point==='before commit') fail()
+          return value
+        })
+        if (point==='before projection') fail()
+        return result
+      },reader:{...runtime.reader,query:(sql:string,params?:any[])=>
+        sql.startsWith('UPDATE d4u_order_action')?fail():runtime.reader.query(sql,params)}} as typeof runtime
+      await assert.rejects(executeOrderCommand(interrupted,scope,admin,access,id,cmd),/lost commit reply/)
+      const facts=async()=> (await db.query(`SELECT c.cancellation_summary_json AS approval,c.version,o.status,
+        (SELECT count(*)::int FROM d4u_custom_refund WHERE custom_order_id=c.id) AS refunds,
+        (SELECT state FROM d4u_order_action WHERE order_id=o.id AND action='cancel') AS action
+        FROM d4u_custom_order c JOIN "order" o ON o.id=c.medusa_order_id WHERE c.id=$1`,[o.id])).rows[0]
+      const before=await facts()
+      assert.equal(before.status,point==='after projection'?'canceled':'pending')
+      assert.equal(before.action,point==='before commit'?null:'running')
+      if (point!=='before commit') {
+        await assert.rejects(apply(id,{...cmd,reason:'Another reason'}),{httpStatus:409})
+        await assert.rejects(executeOrderCommand(runtime,scope,{...admin,id:'other'},access,id,cmd),{httpStatus:409})
+      }
+      const results=await Promise.all([apply(id,cmd),apply(id,cmd)])
+      assert.deepEqual(results[0],results[1])
+      assert.equal(results[0].status,'applied')
+      const after=await facts()
+      assert.equal(after.status,'canceled')
+      assert.equal(after.action,'applied')
+      assert.equal(after.refunds,0)
+      if (point!=='before commit') {
+        assert.deepEqual(after.approval,before.approval)
+        assert.equal(after.version,before.version)
+      }
+    })
+  }
   await t.test('mounted Medusa admin routes authenticate live grants and fence native writes on a promoted order',async sub=>{
     const user=await scope.resolve(Modules.USER).createUsers({email:randomUUID()+'@example.test'})
     const old=process.env.STAFF_ACCESS_ENABLED
@@ -468,7 +743,12 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     const router=express()
     const container=scope.createScope()
     container.register('customizationRuntime',asValue(runtime))
-    router.use((req:any,_res,next)=>{req.scope=container.createScope();next()})
+    let disconnected=latch()
+    router.use((req:any,res,next)=>{
+      req.scope=container.createScope()
+      if (req.headers['x-local-abort']) res.once('close',disconnected.release)
+      next()
+    })
     await loadApi({app:router,container:container as any,
       plugins:[{resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{}}]})
     const server=router.listen(0,'127.0.0.1')
@@ -482,6 +762,111 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       const data=await res.json() as Row
       assert.equal(res.status,status,path+' '+JSON.stringify(data))
       return data
+    }
+    await sub.test('a native write retains a durable slot until the handler finishes',async()=>{
+      const p=await paidOrder(false)
+      const entered=latch(),resume=latch()
+      const original=orders.updateOrders
+      orders.updateOrders=(async(...args:any[])=>{
+        entered.release()
+        await resume.wait
+        return (original as Function).apply(orders,args)
+      }) as typeof original
+      try {
+        const edit=request('/admin/orders/'+p.id,200,{email:'updated@example.test'})
+        await Promise.race([entered.wait,edit.then(()=>assert.fail('handler not entered'))])
+        const states=async()=> (await db.query("SELECT state FROM d4u_order_action WHERE order_id=$1 AND action='native_write'",[p.id])).rows
+        assert.deepEqual(await states(),[{state:'running'}])
+        await assert.rejects(apply(p.id,p.cmd),{httpStatus:409})
+        resume.release()
+        await edit
+        assert.deepEqual(await states(),[{state:'applied'}])
+        await assert.rejects(apply(p.id,p.cmd),{httpStatus:409})
+      } finally {resume.release();orders.updateOrders=original}
+    })
+    await sub.test('native Invoice reason is preserved and a replay cannot switch its evidence',async()=>{
+      const p=await paidOrder()
+      const reason=await payment.createRefundReasons({label:'Adjustment',code:randomUUID()})
+      const path='/admin/payments/'+p.auth.id+'/refund'
+      const body={amount:40,note:'Return',idempotency_key:randomUUID(),refund_reason_id:reason.id}
+      assert.equal((await request(path,200,body)).payment.id,p.auth.id)
+      await request(path,200,body)
+      await request(path,409,{...body,refund_reason_id:randomUUID()})
+      assert.deepEqual(await effects(p),[1,1,1])
+      assert.equal((await detail(p.id)).amounts.total_minor,11000)
+    })
+    await sub.test('mixed-case operations use the same mounted native gates',async()=>{
+      const p=await paidOrder(false)
+      const base='/admin/orders/'+p.id
+      for (const [route,body] of [
+        [base+'/Fulfillments',{items:[{id:'missing',quantity:1}],location_id:'missing'}],
+        [base+'/Cancel',{}],['/admin/payments/'+p.auth.id+'/Refund',{amount:999}],
+        ['/admin/payments/'+p.auth.id+'/Capture',{amount:1}],
+        ['/admin/payment-collections/'+p.collection+'/Mark-As-Paid',{order_id:p.id}],
+        [base+'/Payment-Sessions',{}],
+        [base+'/Fulfillments/unknown/Shipments',{items:[]}],
+        [base+'/Fulfillments/unknown/Mark-As-Delivered',{}],
+        ['/admin/orders/'+id+'/Cancel',{}],
+      ] as const) assert.equal((await request(route,409,body)).code,'ORDER_ACTION_CONFLICT',route)
+    })
+    for (const invoice of [true,false]) for (const keyed of [true,false]) for (const unknown of [true,false]) {
+      await sub.test('HTTP disconnect '+(invoice?'invoice':'standard')+(keyed?' shared key':' generated key')+
+        (unknown?' unknown then reconciled':' success'),async()=>{
+        const p=await paidOrder(invoice)
+        const native='/admin/payments/'+p.auth.id+'/refund',center='/admin/order-center/orders/'+p.id+'/actions'
+        const body={amount:40,note:p.cmd.reason,...keyed&&{idempotency_key:p.cmd.idempotency_key}}
+        const controller=new AbortController()
+        const entered=latch(),resume=latch()
+        disconnected=latch()
+        const remote=guarded(p,unknown?'PENDING':'COMPLETED')
+        const original=payment.refundPayment
+        payment.refundPayment=async(...args)=>{
+          entered.release()
+          await resume.wait
+          return original.apply(payment,args)
+        }
+        try {
+          const client=fetch(url+native,{method:'POST',headers:{authorization:'Bearer '+bearer,
+            'content-type':'application/json','x-local-abort':'yes'},body:JSON.stringify(body),signal:controller.signal})
+          await Promise.race([entered.wait,client.then(async r=>assert.fail('did not enter workflow '+r.status+' '+await r.text()))])
+          const action=await state(p)
+          assert.equal(action.state,'running')
+          if (keyed) assert.equal(action.request_key,p.cmd.idempotency_key)
+          await request(center,409,p.cmd)
+          controller.abort()
+          await assert.rejects(client,{name:'AbortError'})
+          await disconnected.wait
+          await request(center,409,p.cmd)
+          await request(center,409,{...p.cmd,idempotency_key:randomUUID()})
+          assert.deepEqual(await effects(p),[0,0,0])
+          resume.release()
+          await remote.entered.wait
+          const replay={...p.cmd,idempotency_key:action.request_key}
+          assert.equal((await request(center,202,replay)).receipt.status,'pending')
+          remote.resume.release()
+          for (let n=0;n<100 && (await state(p)).state==='running';n++)
+            await new Promise(resolve=>setTimeout(resolve,20))
+          assert.equal((await state(p)).state,unknown?'uncertain':'applied')
+          if (unknown) {
+            await request(center,409,replay)
+            await request(center,409,{...p.cmd,version:(await detail(p.id)).version,idempotency_key:randomUUID()})
+            assert.deepEqual(await effects(p),[0,0,0])
+            // Simulate a merchant reconciliation on the matching guard.
+            await db.query(`UPDATE d4u_payment_refund_guard SET status='succeeded'
+              WHERE business_env='test' AND capture_id=$1 AND status='pending_reconciliation'`,[p.capture])
+          }
+          assert.equal((await request(center,200,replay)).receipt.action_id,action.id)
+          if (!keyed) await request(center,409,p.cmd)
+          assert.equal((await request(native,200,{...body,idempotency_key:action.request_key})).payment.id,p.auth.id)
+          assert.equal(remote.sent(),1)
+          assert.deepEqual(await effects(p),[1,1,1])
+          assert.equal((await detail(p.id)).amounts.net_minor,(p.amount-40)*100)
+        } finally {
+          resume.release()
+          remote.restore()
+          payment.refundPayment=original
+        }
+      })
     }
     await request('/admin/orders/'+id+'/cancel',409,{})
     const path='/admin/order-center/orders/'+id
