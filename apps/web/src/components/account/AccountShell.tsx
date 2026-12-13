@@ -45,6 +45,7 @@ export interface AccountShellContext {
   setCustomer: (next: AccountCustomerProfile) => void
   refreshSession: () => Promise<AccountCustomerProfile | null>
   redirectToLogin: (reason?: AccountLoginRedirectReason) => void
+  signOutThisDevice?: () => Promise<void>
 }
 
 interface AccountShellProps {
@@ -161,6 +162,10 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   const mountedRef = useRef(true)
   const redirectingRef = useRef(false)
   const signingOutRef = useRef(false)
+  const pendingSignOutReverifyRef = useRef<null | 'passive' | 'session_change'>(null)
+  const shellIdentityVersionRef = useRef(0)
+  const activeCustomerIdRef = useRef<string | null>(null)
+  const signOutErrorCustomerIdRef = useRef<string | null>(null)
   const clearCartLocalRef = useRef(clearCartLocal)
   clearCartLocalRef.current = clearCartLocal
 
@@ -202,6 +207,19 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       isMounted: () => mountedRef.current,
       isRedirecting: () => redirectingRef.current,
       onCustomerChange: (next) => {
+        const nextId = next?.id ?? null
+        if (activeCustomerIdRef.current !== nextId) {
+          shellIdentityVersionRef.current += 1
+        }
+        if (
+          nextId &&
+          signOutErrorCustomerIdRef.current &&
+          nextId !== signOutErrorCustomerIdRef.current
+        ) {
+          signOutErrorCustomerIdRef.current = null
+          setSignOutError(null)
+        }
+        activeCustomerIdRef.current = nextId
         setCustomer(next)
       },
       onLoadingChange: (next) => {
@@ -237,11 +255,27 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
     const handleSessionSignal = () => {
-      if (!mountedRef.current || redirectingRef.current || signingOutRef.current) return
+      if (!mountedRef.current || redirectingRef.current) return
+      // Synchronously bump shell identity version and clear active customer so any
+      // pre-commit stale child PATCH callback is immediately rejected.
+      shellIdentityVersionRef.current += 1
+      activeCustomerIdRef.current = null
+      setCustomer(null)
+      if (signingOutRef.current) {
+        pendingSignOutReverifyRef.current = 'session_change'
+        sessionControllerRef.current?.invalidateInFlight()
+        return
+      }
       void sessionControllerRef.current?.handleSessionChanged()
     }
     const triggerPassiveRefresh = () => {
-      if (!mountedRef.current || redirectingRef.current || signingOutRef.current) return
+      if (!mountedRef.current || redirectingRef.current) return
+      if (signingOutRef.current) {
+        if (pendingSignOutReverifyRef.current === null) {
+          pendingSignOutReverifyRef.current = 'passive'
+        }
+        return
+      }
       void sessionControllerRef.current?.refresh()
     }
     const unsubscribe = subscribeSessionChanges(handleSessionSignal)
@@ -259,54 +293,90 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     }
   }, [])
 
-  const handleSignOut = async () => {
-    if (signingOut || signingOutRef.current) return
+  const handleSignOut = useCallback(async () => {
+    if (signingOutRef.current || redirectingRef.current) return
     signingOutRef.current = true
+    pendingSignOutReverifyRef.current = null
+    const initiatorCustomerId = activeCustomerIdRef.current
+    // Immediately hide private content, invalidate child callbacks, and invalidate in-flight reads.
+    shellIdentityVersionRef.current += 1
+    activeCustomerIdRef.current = null
     setSigningOut(true)
     setSignOutError(null)
+    sessionControllerRef.current?.beginSignOut()
+
+    let nextSignOutError: string | null = null
     try {
       const res = await logoutAccount({ all_devices: false })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || redirectingRef.current) return
       if (res.ok && res.remote_revoked) {
-        clearCartLocal()
-        redirectToLogin('signed_out')
+        clearCartLocalRef.current()
+        redirectToLoginRef.current('signed_out')
         return
       }
       if (res.ok && res.already_signed_out) {
-        clearCartLocal()
-        redirectToLogin('already_signed_out')
+        clearCartLocalRef.current()
+        redirectToLoginRef.current('already_signed_out')
         return
       }
       if (res.local_cleared) {
-        clearCartLocal()
-        redirectToLogin('local_only')
+        clearCartLocalRef.current()
+        redirectToLoginRef.current('local_only')
         return
       }
-      setSignOutError(
-        res.message || 'Unable to complete sign-out right now. Please try again.'
-      )
+      nextSignOutError =
+        'Unable to complete sign-out right now. Please try again.'
     } catch (err) {
-      if (!mountedRef.current) return
-      setSignOutError(describeAccountError(err))
+      if (!mountedRef.current || redirectingRef.current) return
+      nextSignOutError = describeAccountError(err)
     } finally {
       signingOutRef.current = false
+      const pendingSignal = pendingSignOutReverifyRef.current
+      pendingSignOutReverifyRef.current = null
       if (mountedRef.current) {
         setSigningOut(false)
       }
+      if (mountedRef.current && !redirectingRef.current) {
+        if (pendingSignal === 'session_change') {
+          signOutErrorCustomerIdRef.current = null
+          setSignOutError(null)
+          void sessionControllerRef.current?.handleSessionChanged()
+        } else {
+          signOutErrorCustomerIdRef.current = initiatorCustomerId
+          setSignOutError(nextSignOutError)
+          void sessionControllerRef.current?.refresh()
+        }
+      }
     }
-  }
+  }, [])
 
   const shellContext = useMemo<AccountShellContext | null>(() => {
     if (!customer) return null
+    const capturedVersion = shellIdentityVersionRef.current
+    const capturedCustomerId = customer.id
+    const updateCustomerForIdentity = (updated: AccountCustomerProfile) => {
+      if (
+        !mountedRef.current ||
+        redirectingRef.current ||
+        signingOutRef.current ||
+        shellIdentityVersionRef.current !== capturedVersion ||
+        updated.id !== capturedCustomerId ||
+        activeCustomerIdRef.current !== capturedCustomerId
+      ) {
+        return
+      }
+      setCustomer(updated)
+    }
     return {
       customer,
-      setCustomer,
+      setCustomer: updateCustomerForIdentity,
       refreshSession,
       redirectToLogin,
+      signOutThisDevice: handleSignOut,
     }
-  }, [customer, refreshSession, redirectToLogin])
+  }, [customer, refreshSession, redirectToLogin, handleSignOut])
 
-  if (loading || verifyingSession) {
+  if (loading || verifyingSession || signingOut) {
     return (
       <PageContainer>
         <div className="flex flex-col lg:flex-row gap-8">
@@ -317,14 +387,22 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
           <div className="flex-1 min-w-0">
             <Card
               padding="lg"
-              data-testid={verifyingSession ? 'account-session-verifying' : 'account-session-loading'}
+              data-testid={
+                signingOut
+                  ? 'account-session-signing-out'
+                  : verifyingSession
+                    ? 'account-session-verifying'
+                    : 'account-session-loading'
+              }
               className="text-center space-y-3"
             >
               <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
               <p className="text-xs text-[#595959]">
-                {verifyingSession
-                  ? 'Updating your account session…'
-                  : 'Loading your account…'}
+                {signingOut
+                  ? 'Signing out…'
+                  : verifyingSession
+                    ? 'Updating your account session…'
+                    : 'Loading your account…'}
               </p>
             </Card>
           </div>

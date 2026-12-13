@@ -8,7 +8,8 @@ export interface ShelfTabController<T> {
   seedTab: (tabKey: string, products: T[]) => void
   selectTab: (tabKey: string) => Promise<void>
   dispose: () => void
-  getState: () => ShelfTabState<T> & { requestSeq: number }
+  revive: () => void
+  getState: () => ShelfTabState<T> & { requestSeq: number; disposed: boolean }
 }
 
 /**
@@ -128,12 +129,17 @@ export function createShelfTabController<T>(options: {
       }
     },
 
+    revive() {
+      disposed = false
+    },
+
     getState() {
       return {
         activeTabKey,
         products,
         loading,
         requestSeq,
+        disposed,
       }
     },
   }

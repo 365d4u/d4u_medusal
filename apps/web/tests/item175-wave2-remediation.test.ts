@@ -451,6 +451,7 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
     })
 
     let activeCart: typeof cartA | null = cartA
+    let cartFetchCount = 0
     let addressFetchCount = 0
     const slowStaleAddrSave = deferred<{ cart: typeof cartA; shipping_options: any[] }>()
 
@@ -458,7 +459,10 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
       'next/navigation': { usePathname: () => '/checkout' },
       '@/lib/cart-api': {
         ...cartApi,
-        fetchCart: async () => ({ cart: activeCart }),
+        fetchCart: async () => {
+          cartFetchCount += 1
+          return { cart: activeCart }
+        },
       },
       './CartDrawer': { CartDrawer: 'CartDrawer' },
     }, env.registerCleanup)
@@ -512,17 +516,32 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
     const line1InputA = findNode(treeA, (n) => n.props.id === 'shipping-address-1')
     assert.equal(emailInputA?.props.value, 'alice@example.test')
     assert.equal(line1InputA?.props.value, '725 Fifth Avenue')
+    const fetchesBeforeSwitch = cartFetchCount
 
     // Start an in-flight address save for A
     const formA = findNode(treeA, (n) => n.type === 'form')
     const savePromise = formA.props.onSubmit({ preventDefault() {} })
 
-    // 2. Another tab switches A -> B!
+    // 2. Another tab switches A -> B! Checkout wipes state immediately and does NOT issue an early cart GET.
     activeCart = cartB
     storeApi.notifySessionChanged('switch_to_b')
-
-    // 3. Re-render immediately -> triggers identityCycle effect for B, A's drafts MUST be cleared!
     renderCheckout()
+    await tick()
+    assert.equal(
+      cartFetchCount,
+      fetchesBeforeSwitch,
+      'Cross-tab session change must NOT trigger an early cart GET before peer bind completes'
+    )
+    assert.equal(getCartCtx().cart, null, 'A cart must be cleared immediately on session switch')
+    assert.equal(addressFetchCount, 2, 'Must re-fetch saved addresses for B')
+
+    // 3. Peer login tab completes bind and publishes remote cart sync -> B cart loads cleanly with empty drafts!
+    env.tab.dispatchEvent(
+      Object.assign(new Event('storage'), {
+        key: 'd4u_cart_signal_v1',
+        newValue: JSON.stringify({ senderId: 'peer-login-tab', eventId: 'evt-cart-b-1' }),
+      })
+    )
     await tick()
     const treeB = renderCheckout()
 
@@ -530,7 +549,6 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
     const line1InputB = findNode(treeB, (n) => n.props.id === 'shipping-address-1')
     assert.equal(emailInputB?.props.value, '', 'A email draft must NEVER leak to B')
     assert.equal(line1InputB?.props.value, '', 'A street address draft must NEVER leak to B')
-    assert.equal(addressFetchCount, 2, 'Must re-fetch saved addresses for B')
 
     // 4. Stale in-flight saveCheckoutAddress from A settles late -> MUST be rejected!
     slowStaleAddrSave.resolve({

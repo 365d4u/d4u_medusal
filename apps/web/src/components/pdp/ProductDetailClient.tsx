@@ -29,8 +29,10 @@ import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import {
+  clearPendingWishlistIntent,
   executePdpWishlistClick,
   replayPendingWishlistSave,
+  resolvePdpWishlistClickAction,
   savePendingWishlistIntent,
 } from '@/lib/account-api'
 import {
@@ -264,6 +266,11 @@ export function ProductDetailClient({
 
   const handleWishlistClick = async () => {
     if (wishlistBusy) return
+    const { action: clickAction } = resolvePdpWishlistClickAction({
+      productId: product.id,
+      savedInWishlist,
+      wishlistPending: pendingUrlFlag,
+    })
     setWishlistBusy(true)
     setWishlistMessage(null)
     try {
@@ -290,6 +297,15 @@ export function ProductDetailClient({
       )
     } catch (err) {
       if (err instanceof StoreApiError && err.status === 401) {
+        if (clickAction === 'remove') {
+          clearPendingWishlistIntent(product.id)
+          const returnTo = `/product/${encodeURIComponent(product.handle)}`
+          setWishlistMessage(
+            'Your session expired. Please sign in again to remove this piece from your wishlist.'
+          )
+          router.push(`/account/login?next=${encodeURIComponent(returnTo)}&reason=expired`)
+          return
+        }
         const returnTo = `/product/${encodeURIComponent(product.handle)}?wishlist=pending`
         savePendingWishlistIntent({
           productId: product.id,

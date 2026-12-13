@@ -115,6 +115,21 @@ function hasCompleteShippingAddress(addr?: StorefrontCartAddress | null): boolea
   )
 }
 
+function buildShippingAddressKey(addr?: StorefrontCartAddress | null): string {
+  if (!addr) return ''
+  return [
+    addr.first_name ?? '',
+    addr.last_name ?? '',
+    addr.address_1 ?? '',
+    addr.address_2 ?? '',
+    addr.city ?? '',
+    addr.province ?? '',
+    addr.postal_code ?? '',
+    (addr.country_code ?? '').toUpperCase(),
+    addr.phone ?? '',
+  ].join('|')
+}
+
 function addressesDiffer(
   a?: StorefrontCartAddress | null,
   b?: StorefrontCartAddress | null
@@ -224,6 +239,8 @@ export function CheckoutPageClient() {
   const initializedFormCartIdRef = useRef<string | null>(null)
   const autoBoundCartIdRef = useRef<string | null>(null)
   const autoBindInFlightCartIdRef = useRef<string | null>(null)
+  const loadedShippingKeyRef = useRef<string | null>(null)
+  const shippingFetchInFlightKeyRef = useRef<string | null>(null)
 
   const clearCheckoutIdentityState = useCallback(() => {
     identityVersionRef.current += 1
@@ -232,6 +249,7 @@ export function CheckoutPageClient() {
     setSaveAddressToAccount(false)
     setAccountTransientError(null)
     setOwnershipConflictError(null)
+    setResettingBag(false)
     setEmail('')
     setShipping({ ...EMPTY_ADDRESS })
     setBilling({ ...EMPTY_ADDRESS })
@@ -243,6 +261,7 @@ export function CheckoutPageClient() {
     setShippingLoading(false)
     setShippingSelectingId(null)
     setShippingError(null)
+    setSelectedProvider(null)
     setPaymentSubmitting(false)
     setPaymentError(null)
     setPendingRecoveryHint(false)
@@ -252,6 +271,8 @@ export function CheckoutPageClient() {
     initializedFormCartIdRef.current = null
     autoBoundCartIdRef.current = null
     autoBindInFlightCartIdRef.current = null
+    loadedShippingKeyRef.current = null
+    shippingFetchInFlightKeyRef.current = null
   }, [])
 
   const handleSessionRevoked = useCallback(() => {
@@ -283,8 +304,8 @@ export function CheckoutPageClient() {
     } catch {
       // Clear local state regardless so shopper can immediately start fresh
     } finally {
-      setResettingBag(false)
       if (sessionChanged(epoch, identityVersion)) return
+      setResettingBag(false)
       clearCartLocal()
       setOwnershipConflictError(null)
       setPaymentError(null)
@@ -316,8 +337,17 @@ export function CheckoutPageClient() {
     }
   }, [])
 
-  // Identity-scoped load (initial mount + every cross-tab session change):
-  // fresh cart + shipping options + saved account addresses, strictly guarded by identity version & session epoch.
+  // Initial mount only: hydrate fresh cart once.
+  // Cross-tab account switches NEVER trigger an early refreshCart() here because a peer login tab
+  // may still be running handleCartBind(); issuing an early GET against an expired cart cookie
+  // could clear the freshly restored member cart cookie. Post-bind cart updates arrive via CartProvider's
+  // authoritative notifyCartSynced() listener.
+  useEffect(() => {
+    void refreshCart()
+  }, [refreshCart])
+
+  // Identity-scoped account address load (initial mount + every cross-tab session change),
+  // strictly guarded by identity version & session epoch.
   useEffect(() => {
     let cancelled = false
     const identityVersion = identityVersionRef.current
@@ -327,27 +357,6 @@ export function CheckoutPageClient() {
       !mountedRef.current ||
       identityVersionRef.current !== identityVersion ||
       getSessionEpoch() !== epoch
-
-    void (async () => {
-      const freshCart = await refreshCart()
-      if (isStale()) return
-      if (freshCart && hasCompleteShippingAddress(freshCart.shipping_address)) {
-        setShippingLoading(true)
-        try {
-          const shipRes = await fetchCheckoutShippingOptions()
-          if (isStale()) return
-          setShippingOptions(shipRes.shipping_options)
-        } catch (err) {
-          if (isStale()) return
-          if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
-            handleSessionRevoked()
-          }
-          // Otherwise user can re-save address to load options
-        } finally {
-          if (!isStale()) setShippingLoading(false)
-        }
-      }
-    })()
 
     void (async () => {
       try {
@@ -385,7 +394,59 @@ export function CheckoutPageClient() {
       }
     })()
     return () => { cancelled = true }
-  }, [identityCycle, getSessionEpoch, handleSessionRevoked, refreshCart])
+  }, [identityCycle, getSessionEpoch, handleSessionRevoked])
+
+  // Auto-load delivery options whenever the authoritative cart arrives (initial mount, post-bind
+  // cross-tab cart sync, or account bind merge) with a complete shipping address.
+  const shippingLoadKey =
+    cart &&
+    cart.items.length > 0 &&
+    hasCompleteShippingAddress(cart.shipping_address)
+      ? `${identityCycle}:${cart.id}:${buildShippingAddressKey(cart.shipping_address)}`
+      : null
+
+  useEffect(() => {
+    if (!shippingLoadKey) return
+    if (
+      loadedShippingKeyRef.current === shippingLoadKey ||
+      shippingFetchInFlightKeyRef.current === shippingLoadKey
+    ) {
+      return
+    }
+    let cancelled = false
+    const identityVersion = identityVersionRef.current
+    const epoch = getSessionEpoch()
+    const isStale = () => cancelled || sessionChanged(epoch, identityVersion)
+    shippingFetchInFlightKeyRef.current = shippingLoadKey
+    setShippingLoading(true)
+
+    void (async () => {
+      try {
+        const shipRes = await fetchCheckoutShippingOptions()
+        if (isStale()) return
+        loadedShippingKeyRef.current = shippingLoadKey
+        setShippingOptions(shipRes.shipping_options)
+      } catch (err) {
+        if (isStale()) return
+        if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
+          handleSessionRevoked()
+        }
+        // Otherwise user can re-save address to load options
+      } finally {
+        if (shippingFetchInFlightKeyRef.current === shippingLoadKey) {
+          shippingFetchInFlightKeyRef.current = null
+        }
+        if (!isStale()) setShippingLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      if (shippingFetchInFlightKeyRef.current === shippingLoadKey) {
+        shippingFetchInFlightKeyRef.current = null
+      }
+    }
+  }, [shippingLoadKey, getSessionEpoch, handleSessionRevoked, sessionChanged])
 
   // Idempotent authenticated cart binding on /checkout mount/sign-in (even when a guest email
   // already populated `cart.customer_id`!). Latches `autoBoundCartIdRef` ONLY after success
@@ -551,6 +612,9 @@ export function CheckoutPageClient() {
         attribution: readBrowserAttribution(),
       })
       if (sessionChanged(epoch, identityVersion)) return
+      if (res.cart.items.length > 0 && hasCompleteShippingAddress(res.cart.shipping_address)) {
+        loadedShippingKeyRef.current = `${identityCycle}:${res.cart.id}:${buildShippingAddressKey(res.cart.shipping_address)}`
+      }
       setCartDirect(res.cart, epoch)
       setShippingOptions(res.shipping_options)
       setAddressSavedMessage('Address saved.')
@@ -597,6 +661,12 @@ export function CheckoutPageClient() {
             res.shipping_options[0].id
           )
           if (sessionChanged(epoch, identityVersion)) return
+          if (
+            shipSelected.cart.items.length > 0 &&
+            hasCompleteShippingAddress(shipSelected.cart.shipping_address)
+          ) {
+            loadedShippingKeyRef.current = `${identityCycle}:${shipSelected.cart.id}:${buildShippingAddressKey(shipSelected.cart.shipping_address)}`
+          }
           setCartDirect(shipSelected.cart, epoch)
           setShippingOptions(shipSelected.shipping_options)
         } finally {
@@ -630,6 +700,9 @@ export function CheckoutPageClient() {
     try {
       const res = await selectCheckoutShippingOption(optionId)
       if (sessionChanged(epoch, identityVersion)) return
+      if (res.cart.items.length > 0 && hasCompleteShippingAddress(res.cart.shipping_address)) {
+        loadedShippingKeyRef.current = `${identityCycle}:${res.cart.id}:${buildShippingAddressKey(res.cart.shipping_address)}`
+      }
       setCartDirect(res.cart, epoch)
       setShippingOptions(res.shipping_options)
     } catch (err) {

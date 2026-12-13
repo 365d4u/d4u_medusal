@@ -847,6 +847,7 @@ export function EmailFirstAuthCard({
 
   const handleChangeEmail = () => {
     googleAttemptGuardRef.current?.invalidate()
+    setSubmitting(false)
     setGoogleSubmitting(false)
     setStep('email')
     setResetEmailEditable(false)
@@ -1468,8 +1469,9 @@ export function EmailFirstAuthCard({
             <button
               type="button"
               data-testid="google-verify-cancel"
+              disabled={submitting}
               onClick={handleChangeEmail}
-              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Use a different sign-in method
             </button>

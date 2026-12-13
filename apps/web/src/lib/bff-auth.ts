@@ -1485,7 +1485,7 @@ export async function executeAuthenticatedMedusa(
         status: 502,
         body: {
           code: 'INVALID_UPSTREAM_RESPONSE',
-          message: 'Upstream response exceeded size limit.',
+          message: 'The store service returned an invalid response. Please try again.',
         },
         setCookies: [...authContext.setCookies],
         retryAfter: null,
@@ -1904,9 +1904,7 @@ export async function handleAccountLogout(
           remote_revoked: false,
           code: 'SESSION_REVOKED',
           message:
-            typeof result.body.message === 'string' && result.body.message.trim()
-              ? result.body.message
-              : 'Your session expired before other devices could be signed out. Please sign in again and retry.',
+            'Your session expired before other devices could be signed out. Please sign in again and retry.',
         },
         { status: 401, setCookies: clearCookies }
       )
@@ -1921,6 +1919,22 @@ export async function handleAccountLogout(
             ? 502
             : result.status
 
+    const isUpstreamOrTransportFailure =
+      result.status === 200 || result.status >= 500 || errorStatus === 429
+
+    const friendlyAllDevicesErrorMessage =
+      errorStatus === 429
+        ? 'Too many sign-out requests right now. Please wait a moment and try again.'
+        : errorStatus === 504 || result.body.code === 'UPSTREAM_TIMEOUT'
+          ? 'Sign-out timed out before your other devices could be signed out. Your current session is still active—please try again.'
+          : errorStatus === 503 || result.body.code === 'ACCOUNT_UNAVAILABLE'
+            ? 'Our account service is temporarily unavailable. Your current session is still active—please try again in a moment.'
+            : !isUpstreamOrTransportFailure &&
+                typeof result.body.message === 'string' &&
+                result.body.message.trim()
+              ? result.body.message.trim()
+              : 'We couldn’t sign out your other devices right now. Your current session is still active—please try again.'
+
     return jsonBffResponse(
       {
         ok: false,
@@ -1932,10 +1946,7 @@ export async function handleAccountLogout(
             : typeof result.body.code === 'string' && result.body.code.trim()
               ? result.body.code.trim()
               : 'LOGOUT_REMOTE_FAILED',
-        message:
-          typeof result.body.message === 'string' && result.body.message.trim()
-            ? result.body.message
-            : 'Unable to revoke your other signed-in devices right now. Please try again.',
+        message: friendlyAllDevicesErrorMessage,
       },
       {
         status: errorStatus,

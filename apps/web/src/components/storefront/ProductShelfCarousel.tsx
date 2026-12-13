@@ -68,11 +68,23 @@ export function ProductShelfCarousel({
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(initialProducts.length > 4)
 
+  const firstTabKeyRef = useRef(firstTab?.key ?? '')
+  firstTabKeyRef.current = firstTab?.key ?? ''
+  const initialProductsRef = useRef(initialProducts)
+  initialProductsRef.current = initialProducts
+  const activeTabKeyRef = useRef(activeTabKey)
+  activeTabKeyRef.current = activeTabKey
+  const productsRef = useRef(products)
+  productsRef.current = products
+
   const controllerRef = useRef<ShelfTabController<CatalogProductCard> | null>(null)
-  if (!controllerRef.current) {
-    controllerRef.current = createShelfTabController<CatalogProductCard>({
-      initialTabKey: firstTab?.key ?? '',
-      initialProducts,
+
+  // Pair controller creation and disposal inside useEffect so React 19 Strict Mode
+  // double-mount (setup -> cleanup -> setup) always leaves a live controller.
+  useEffect(() => {
+    const controller = createShelfTabController<CatalogProductCard>({
+      initialTabKey: activeTabKeyRef.current || firstTabKeyRef.current,
+      initialProducts: productsRef.current,
       fetchTabProducts: async (tabKey, signal) => {
         const kind = shelfKindRef.current
         if (!kind) return []
@@ -94,7 +106,17 @@ export function ProductShelfCarousel({
         setLoading(next.loading)
       },
     })
-  }
+    if (firstTabKeyRef.current) {
+      controller.seedTab(firstTabKeyRef.current, initialProductsRef.current)
+    }
+    controllerRef.current = controller
+    return () => {
+      controller.dispose()
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
+      }
+    }
+  }, [])
 
   // Seed cache with SSR initial products
   useEffect(() => {
@@ -102,13 +124,6 @@ export function ProductShelfCarousel({
       controllerRef.current?.seedTab(firstTab.key, initialProducts)
     }
   }, [firstTab?.key, initialProducts])
-
-  useEffect(() => {
-    const controller = controllerRef.current
-    return () => {
-      controller?.dispose()
-    }
-  }, [])
 
   const updateArrowStates = useCallback(() => {
     const el = scrollRef.current

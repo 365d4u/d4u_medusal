@@ -20,8 +20,24 @@ import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 
+function describeAllDevicesSignOutFailure(res: {
+  status?: number
+  code?: string
+}): string {
+  if (res.status === 429) {
+    return 'Too many sign-out requests right now. Please wait a moment and try again.'
+  }
+  if (res.status === 504 || res.code === 'UPSTREAM_TIMEOUT') {
+    return 'Sign-out timed out before your other devices could be signed out. Your current session is still active—please try again.'
+  }
+  if (res.status === 503 || res.code === 'ACCOUNT_UNAVAILABLE') {
+    return 'Our account service is temporarily unavailable. Your current session is still active—please try again in a moment.'
+  }
+  return 'We couldn’t sign out your other devices right now. Your current session is still active—please try again.'
+}
+
 function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
-  const { customer, setCustomer, refreshSession, redirectToLogin } = ctx
+  const { customer, setCustomer, refreshSession, redirectToLogin, signOutThisDevice } = ctx
   const { clearCartLocal } = useCart()
 
   // Profile fields
@@ -58,19 +74,22 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
 
   const mountedRef = useRef(true)
   const activeCustomerIdRef = useRef(customer.id)
-  const actionSeqRef = useRef(0)
+  const identityVersionRef = useRef(0)
+  const profileSaveSeqRef = useRef(0)
+  const passwordOtpSeqRef = useRef(0)
+  const passwordUpdateSeqRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      actionSeqRef.current += 1
+      identityVersionRef.current += 1
     }
   }, [])
 
   useEffect(() => {
     activeCustomerIdRef.current = customer.id
-    actionSeqRef.current += 1
+    identityVersionRef.current += 1
     setFirstName(customer.first_name ?? '')
     setLastName(customer.last_name ?? '')
     setPhone(customer.phone ?? '')
@@ -142,26 +161,24 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       return
     }
 
-    const seq = ++actionSeqRef.current
+    const identityVersion = identityVersionRef.current
+    const seq = ++profileSaveSeqRef.current
     const requestCustomerId = activeCustomerIdRef.current
+    const isStale = () =>
+      !mountedRef.current ||
+      identityVersionRef.current !== identityVersion ||
+      profileSaveSeqRef.current !== seq ||
+      activeCustomerIdRef.current !== requestCustomerId
     setSavingProfile(true)
     try {
       const updated = await updateAccountProfile(payload)
-      if (
-        !mountedRef.current ||
-        actionSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== requestCustomerId
-      ) {
+      if (isStale()) {
         return
       }
       setCustomer(updated)
       setProfileSuccess('Profile details saved.')
     } catch (err) {
-      if (
-        !mountedRef.current ||
-        actionSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== requestCustomerId
-      ) {
+      if (isStale()) {
         return
       }
       if (err instanceof StoreApiError && err.status === 401) {
@@ -170,10 +187,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       }
       setProfileError(describeAccountError(err))
     } finally {
-      if (
-        mountedRef.current &&
-        activeCustomerIdRef.current === requestCustomerId
-      ) {
+      if (!isStale()) {
         setSavingProfile(false)
       }
     }
@@ -181,19 +195,21 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
 
   const handleSendSetPasswordOtp = async () => {
     if (sendingOtp || otpCooldown > 0) return
-    const seq = ++actionSeqRef.current
+    const identityVersion = identityVersionRef.current
+    const seq = ++passwordOtpSeqRef.current
     const requestCustomerId = activeCustomerIdRef.current
+    const isStale = () =>
+      !mountedRef.current ||
+      identityVersionRef.current !== identityVersion ||
+      passwordOtpSeqRef.current !== seq ||
+      activeCustomerIdRef.current !== requestCustomerId
     setSendingOtp(true)
     setPasswordError(null)
     setPasswordNeedsEmailVerification(false)
     setPasswordSuccess(null)
     try {
       const receipt = await requestSetPasswordOtp()
-      if (
-        !mountedRef.current ||
-        actionSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== requestCustomerId
-      ) {
+      if (isStale()) {
         return
       }
       setOtpSent(true)
@@ -202,11 +218,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         `We sent a 6-digit verification code to ${customer.email}.`
       )
     } catch (err) {
-      if (
-        !mountedRef.current ||
-        actionSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== requestCustomerId
-      ) {
+      if (isStale()) {
         return
       }
       if (err instanceof StoreApiError && err.status === 401) {
@@ -223,10 +235,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       }
       setPasswordError(describeAccountError(err))
     } finally {
-      if (
-        mountedRef.current &&
-        activeCustomerIdRef.current === requestCustomerId
-      ) {
+      if (!isStale()) {
         setSendingOtp(false)
       }
     }
@@ -265,8 +274,14 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       }
     }
 
-    const seq = ++actionSeqRef.current
+    const identityVersion = identityVersionRef.current
+    const seq = ++passwordUpdateSeqRef.current
     const requestCustomerId = activeCustomerIdRef.current
+    const isStale = () =>
+      !mountedRef.current ||
+      identityVersionRef.current !== identityVersion ||
+      passwordUpdateSeqRef.current !== seq ||
+      activeCustomerIdRef.current !== requestCustomerId
     setSavingPassword(true)
     try {
       const res = customer.has_password
@@ -278,11 +293,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
             code: normalizeOtpCode(setPasswordOtp),
             new_password: newPassword,
           })
-      if (
-        !mountedRef.current ||
-        actionSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== requestCustomerId
-      ) {
+      if (isStale()) {
         return
       }
 
@@ -304,11 +315,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       )
       await refreshSession()
     } catch (err) {
-      if (
-        !mountedRef.current ||
-        actionSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== requestCustomerId
-      ) {
+      if (isStale()) {
         return
       }
       if (err instanceof StoreApiError) {
@@ -344,10 +351,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
       }
       setPasswordError(describeAccountError(err))
     } finally {
-      if (
-        mountedRef.current &&
-        activeCustomerIdRef.current === requestCustomerId
-      ) {
+      if (!isStale()) {
         setSavingPassword(false)
       }
     }
@@ -355,6 +359,10 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
 
   const handleSignOutThisDevice = async () => {
     if (loggingOutThis || loggingOutAll) return
+    if (signOutThisDevice) {
+      await signOutThisDevice()
+      return
+    }
     const requestCustomerId = activeCustomerIdRef.current
     setLoggingOutThis(true)
     setSessionError(null)
@@ -383,9 +391,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         setLoggingOutThis(false)
         return
       }
-      setSessionError(
-        res.message || 'Unable to sign out right now. Please try again.'
-      )
+      setSessionError('Unable to sign out right now. Please try again.')
       setLoggingOutThis(false)
     } catch (err) {
       if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
@@ -417,10 +423,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         setLoggingOutAll(false)
         return
       }
-      setSessionError(
-        res.message ||
-          'We couldn’t sign out your other devices right now. Your current session is still active—please try again.'
-      )
+      setSessionError(describeAllDevicesSignOutFailure(res))
       setLoggingOutAll(false)
     } catch (err) {
       if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
