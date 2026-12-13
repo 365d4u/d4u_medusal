@@ -31,7 +31,9 @@ function authorize(actor: Actor,access: OrderAccess,row: Row,cmd: OrderCommand) 
   }
   if (actor.type!=='staff' || actor.crm || access.customerId!==null || cmd.action==='pay') forbidden()
   if (row.order_kind==='custom' ? !access.manage : !access.nativeAdmin || !actor.is_superadmin) forbidden()
-  if (['refund','record_payment','cancel'].includes(cmd.action) && (!access.finance || !staffCapabilities(actor).can_finance)) forbidden()
+  const needsFinance=['refund','record_payment'].includes(cmd.action) ||
+    (cmd.action==='cancel' && (row.order_kind!=='custom' || row.custom_stage===4))
+  if (needsFinance && (!access.finance || !staffCapabilities(actor).can_finance)) forbidden()
 }
 
 function validateAmount(row: Row,cmd: OrderCommand) {

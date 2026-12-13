@@ -141,7 +141,9 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   decide('refund', !actor.finance || actor.customer ? 'FORBIDDEN' :
     (adjustment || (native && actor.nativeRefund && !actor.busy) ? undefined : blocked) ??
     (actor.refundable > 0 ? undefined : 'REFUND_LIMIT'))
-  decide('cancel', custom ? !manage || !actor.finance ? 'FORBIDDEN' : closed
+  // The existing staff cancellation workflow uses the stage-based retention.
+  // A final-stage decision or any explicit refund override requires finance.
+  decide('cancel', custom ? !manage || (order.fulfillment_status==='ready_to_ship' && !actor.finance) ? 'FORBIDDEN' : closed
     : standard && native && nativeClear && actor.nativeCancel===true && order.payment_status === 'unpaid' && order.fulfillment_status === 'unfulfilled'
       ? undefined : 'NATIVE_WORKFLOW')
   decide('set_address', !custom || !manage ? 'FORBIDDEN' : closed)

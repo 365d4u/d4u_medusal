@@ -494,6 +494,22 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       {enabled:true,super_admin:false,pages:['custom-orders'],custom_order_role:'staff'}])
     await request(path+'/actions',403,cmd)
     assert.equal((await detail(id)).amounts.net_minor,50000)
+    const cancel={action:'cancel',version:(await detail(id)).version,idempotency_key:randomUUID(),reason:'Customer request'}
+    await request(path+'/actions',400,{...cancel,approved_refund_cents:50000})
+    await request(path+'/actions',200,cancel)
+    const stopped=await detail(id)
+    assert.equal(stopped.amounts.total_minor,10000)
+    assert.equal(stopped.finance.approved_difference_minor,40000)
+    const allocation=stopped.finance.allocations.find((a:Row)=>a.captured_minor===40000)
+    const refund={action:'refund',allocation_id:allocation.allocation_id,currency_code:'usd',amount_minor:40000,
+      reason:'Approved cancellation',offline_reference:randomUUID()}
+    await request(path+'/actions',403,{...refund,version:stopped.version,idempotency_key:randomUUID()})
+    await assert.rejects(act(id,{...refund,amount_minor:40001}),{httpStatus:409})
+    await act(id,refund)
+    const final=await detail(id)
+    assert.equal(final.amounts.net_minor,10000)
+    assert.equal(final.finance.approved_difference_minor,0)
+    assert.ok(!final.allowed_actions.includes('refund'))
   })
   await t.test('independent connections cannot cancel and collect against the same snapshot',async()=>{
     const o=await draft()
