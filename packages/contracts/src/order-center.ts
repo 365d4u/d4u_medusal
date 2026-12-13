@@ -8,7 +8,8 @@ export const ORDER_FILTERS = {
   order_status: ['active', 'cancelled', 'completed', 'review'],
   payment_status: ['unpaid', 'partial', 'settled', 'overpaid', 'review'],
   refund_status: ['none', 'pending', 'partial', 'full', 'review'],
-  fulfillment_status: ['unfulfilled', 'design', 'production', 'ready_to_ship', 'shipped', 'delivered', 'manual', 'review'],
+  fulfillment_status: ['unfulfilled', 'partially_fulfilled', 'fulfilled', 'partially_shipped', 'shipped',
+    'partially_delivered', 'delivered', 'design', 'production', 'ready_to_ship', 'manual', 'review'],
   risk_status: ['clear', 'review'],
 } as const
 
@@ -19,6 +20,12 @@ export type OrderQuery = Partial<OrderStates> & {
   currency_code?: string
   limit: number
   offset: number
+}
+
+export function parseOrderId(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128 || /[\s\x00-\x1f\x7f/\\]/.test(value))
+    throw new ContractValidationError('INVALID_ORDER_QUERY', 'Invalid order ID')
+  return value
 }
 
 export function parseOrderQuery(input: Record<string, unknown>): OrderQuery {
@@ -34,7 +41,7 @@ export function parseOrderQuery(input: Record<string, unknown>): OrderQuery {
         (key === 'limit' && !Number(value))) invalid()
       result[key] = Number(value)
     } else if (key === 'q') {
-      if (value.length > 128 || /[\x00-\x1f\x7f]/.test(value)) invalid()
+      if (value.length > 128 || /[\x00-\x1f\x7f]/.test(raw)) invalid()
       result.q = value
     } else if (key === 'currency_code') {
       if (!/^[a-z]{3}$/i.test(value)) invalid()
@@ -79,6 +86,8 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   pendingReview: boolean
   refundable: number
   addressVerified: boolean
+  /** Server verified the approved adjustment and found no other risk. */
+  approvedAdjustment?: 'confirmed_reduction' | 'cancellation'
 }): OrderActions {
   const result: OrderActions = { allowed_actions: [], blocked_actions: {} }
   function decide(action: OrderAction, reason?: OrderBlock) {
@@ -90,10 +99,17 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
     order.refund_status === 'pending' || order.payment_status === 'overpaid' ? 'REVIEW_REQUIRED'
     : order.order_status !== 'active' ? 'CLOSED'
     : order.order_kind !== 'custom' ? 'NATIVE_WORKFLOW' : undefined
-  decide('pay', !actor.customer ? 'FORBIDDEN' : blocked ??
+  const shipped = ['shipped','delivered','partially_shipped','partially_delivered'].includes(order.fulfillment_status)
+  const closed = shipped ? 'CLOSED' : blocked
+  const adjustment = order.order_kind === 'custom' && order.payment_status === 'overpaid' &&
+    order.amounts && order.amounts.overpaid_minor > 0 && order.risk_status === 'review' &&
+    order.fulfillment_status !== 'review' && ['none','partial'].includes(order.refund_status) &&
+    ((order.order_status === 'active' && actor.approvedAdjustment === 'confirmed_reduction') ||
+      (order.order_status === 'cancelled' && actor.approvedAdjustment === 'cancellation'))
+  decide('pay', !actor.customer ? 'FORBIDDEN' : closed ??
     (order.refund_status !== 'none' ? 'REVIEW_REQUIRED' : !order.amounts?.due_minor ? 'NO_BALANCE' : undefined))
-  decide('review_artifact', blocked ?? (!actor.pendingReview ? 'NO_PENDING_REVIEW' : undefined))
-  decide('refund', !actor.finance || actor.customer ? 'FORBIDDEN' : blocked ??
+  decide('review_artifact', closed ?? (!actor.pendingReview ? 'NO_PENDING_REVIEW' : undefined))
+  decide('refund', !actor.finance || actor.customer ? 'FORBIDDEN' : (adjustment ? undefined : blocked) ??
     (actor.refundable > 0 ? undefined : 'REFUND_LIMIT'))
   decide('ship', actor.customer ? 'FORBIDDEN' : blocked ??
     (order.payment_status !== 'settled' || order.amounts?.due_minor ? 'FINAL_PAYMENT_REQUIRED'
@@ -133,8 +149,12 @@ export interface OrderDetail extends OrderSummary {
 }
 export interface OrderFinance {
   reserved_minor: number
+  /** Aggregate headroom only. A native payment may include several captures. */
   refundable_minor: number
   allocations: {
+    basis: 'payment' | 'custom_tranche'
+    /** No per-capture authorization can be derived from a payment-level refund. */
+    capture_refundable_minor: null
     allocation_id: string
     captured_minor: number
     refunded_minor: number

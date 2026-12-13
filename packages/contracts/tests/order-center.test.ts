@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { orderActions, orderAmounts, orderEventId, parseOrderQuery, type OrderSummary } from '../src'
+import { orderActions, orderAmounts, orderEventId, parseOrderId, parseOrderQuery, type OrderSummary } from '../src'
 
 test('order filters are scalar and cannot inject owner, role, fields or SQL', () => {
   assert.deepEqual(parseOrderQuery({ q: ' CO-82 ', currency_code: 'USD', limit: '1', payment_status: 'partial' }),
@@ -8,6 +8,14 @@ test('order filters are scalar and cannot inject owner, role, fields or SQL', ()
   for (const input of [{ limit: '0' }, { limit: '101' }, { offset: '-1' }, { q: ['a'] }, { customer_id: 'other' },
     { finance: 'true' }, { fields: '*' }, { order_kind: 'draft' }, { source: 'wordpress' }, { constructor: 'x' }])
     assert.throws(() => parseOrderQuery(input), { code: 'INVALID_ORDER_QUERY', httpStatus: 400 })
+})
+
+test('partial fulfillment filters and invalid path identifiers', () => {
+  for (const status of ['partially_fulfilled','fulfilled','partially_shipped','partially_delivered'])
+    assert.equal(parseOrderQuery({ fulfillment_status: status }).fulfillment_status,status)
+  assert.equal(parseOrderId('order_01'),'order_01')
+  for (const id of [null,'',' ', 'ord\0bad','\r','ab\t','ord/1','\x7f','a'.repeat(129)])
+    assert.throws(()=>parseOrderId(id),{code:'INVALID_ORDER_QUERY',httpStatus:400})
 })
 
 test('integer minor units reconcile balances, allocated receipts and refunds', () => {
@@ -32,6 +40,19 @@ test('review, fulfillment and financial capabilities are independent and fail cl
   const partial = { ...order, amounts: orderAmounts(225000,120000,0), payment_status: 'partial' } as const
   assert.equal(orderActions(partial, staff).blocked_actions.ship, 'FINAL_PAYMENT_REQUIRED')
   assert.deepEqual(orderActions(partial, customer).allowed_actions, ['pay','review_artifact'])
+  for (const fulfillment_status of ['shipped','delivered'] as const)
+    for (const actor of [customer,{ ...staff,pendingReview:true }])
+      assert.equal(orderActions({...order,fulfillment_status},actor).blocked_actions.review_artifact,'CLOSED')
+  const over = { ...order,payment_status:'overpaid',risk_status:'review',amounts:orderAmounts(6000,10000,0) } as const
+  for (const approvedAdjustment of ['confirmed_reduction','cancellation'] as const) {
+    const record = approvedAdjustment === 'cancellation' ? {...over,order_status:'cancelled' as const} : over
+    const eligible = { ...staff,approvedAdjustment }
+    assert.deepEqual(orderActions(record,eligible).allowed_actions,['refund'])
+    for (const actor of [staff,{...customer,approvedAdjustment},{...eligible,finance:false},{...eligible,refundable:0}])
+      assert.deepEqual(orderActions(record,actor).allowed_actions,[])
+    for (const refund_status of ['pending','review','full'] as const)
+      assert.deepEqual(orderActions({...record,refund_status},eligible).allowed_actions,[])
+  }
   for (const change of [{ order_status: 'cancelled' }, { amounts: null }, { risk_status: 'review' },
     { refund_status: 'pending' }, { payment_status: 'review' }, { payment_status: 'overpaid' }] as Partial<OrderSummary>[]) {
     for (const actor of [staff, customer]) assert.deepEqual(orderActions({ ...partial, ...change }, actor).allowed_actions, [])

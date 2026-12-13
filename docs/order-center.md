@@ -19,6 +19,14 @@
 
 订单、支付、退款、履约和风险相互独立。差额仅用于对账，取消、在途、全退、异常和超收不能自动催款。定制已开工阶段依据原记录，后续门槛按模板及前序确认判断，发货仍需含运费结清、生产完成和地址核验。现有原生单缺少可信的地址核验凭证时返回 ADDRESS_UNVERIFIED。allowed_actions 和 blocked_actions 仅作当前身份的提示，写入须重新授权和校验。version 是不透明读取版本，定制详情另给原工作流的数值版本。原生动作由原生流程复核。
 
+## 对账和部分履约
+
+原生每个 payment collection 的已确认捕获合计须与有效 capture 明细相符。提供方未返回、部分金额对不上、原生与定制双记账等冲突优先进入 review。无法分清成功明细时整单金额为 null，不进入各币种合计和财务可退额。合法多次部分捕获仍计入实收。胜出会话被删除后保留同环境、可核对目标的交易证据，未匹配到原生入账前禁止再次收款。成功或待核 guard 按原请求逐笔匹配，未落账的成功证据先保留额度，不能冲销另一笔实退。
+
+财务分配的 basis 为 payment 或 custom_tranche。原生 refundable_minor 只表示整单或 payment 的余额上限。多次捕获后的原生退款缺少逐笔映射，capture_refundable_minor 始终为 null。不得把上限当作某一笔原扣款的退款授权。Invoice 核对原开票额、实际 collection 与当前版本贷项，净实收只减一次成功退款。组合卡按成交明细双向核对，任一项异常，整批待核。
+
+标品按当前有效行数量区分 partially_fulfilled、fulfilled、partially_shipped、shipped、partially_delivered、delivered。账户 active_count 保留定制账本 active 口径，不含 shipped，pending_review_count 只计可评审项。发货后不提示审图。只有经核实的已确认降价超收或取消核准待退，且无其他风险或保留时，才向有权财务提示 refund。该提示不触发任何交易。详情 ID 为空、超长、含空白、控制字符或路径分隔符时返回 400。
+
 ## 预留事件
 
 OrderCenterEvent 和 orderEventId 约定同一环境、订单、事件类型和致因跨通道同 ID。payment_recorded 以分摊 ID 去重。fully_paid 使用每次由欠款转结清时持久化的正整数 settlement_sequence，改价补齐后递增，重放沿用原序号。履约任务独立去重。本轮不发布新事件、不修改旧 outbox 或 order_paid。
