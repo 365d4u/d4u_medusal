@@ -305,6 +305,7 @@ export function EmailFirstAuthCard({
   const [googleSubmitting, setGoogleSubmitting] = useState(false)
 
   const mountedRef = useRef(true)
+  const authSubmitInFlightRef = useRef(false)
   const formColumnRef = useRef<HTMLDivElement | null>(null)
   const googleContainerRef = useRef<HTMLDivElement | null>(null)
   const googleAttemptGuardRef = useRef<GoogleAuthAttemptGuard | null>(null)
@@ -425,7 +426,12 @@ export function EmailFirstAuthCard({
 
   const handleGoogleCredential = useCallback(
     async (credential: string, challengeToken: string) => {
-      if (!credential.trim() || !challengeToken.trim() || !mountedRef.current) {
+      if (
+        !credential.trim() ||
+        !challengeToken.trim() ||
+        !mountedRef.current ||
+        authSubmitInFlightRef.current
+      ) {
         return
       }
       const guard = googleAttemptGuardRef.current
@@ -623,7 +629,7 @@ export function EmailFirstAuthCard({
 
   const handleContinueEmail = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting || resending) return
+    if (submitting || authSubmitInFlightRef.current || resending || googleSubmitting) return
     dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
 
@@ -652,7 +658,7 @@ export function EmailFirstAuthCard({
   }
 
   const handleDirectPasswordFromEmail = () => {
-    if (submitting || googleSubmitting) return
+    if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
     dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
     setError(null)
@@ -662,7 +668,7 @@ export function EmailFirstAuthCard({
   }
 
   const handleDirectCodeFromEmail = () => {
-    if (submitting || googleSubmitting) return
+    if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
     dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
     setError(null)
@@ -677,12 +683,13 @@ export function EmailFirstAuthCard({
 
   const handleVerifyOtp = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting) return
+    if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
     const cleanCode = normalizeOtpCode(otpCode)
     if (cleanCode.length !== 6) {
       setError('Please enter the complete 6-digit verification code.')
       return
     }
+    authSubmitInFlightRef.current = true
     setSubmitting(true)
     setError(null)
     try {
@@ -696,6 +703,7 @@ export function EmailFirstAuthCard({
       if (!mountedRef.current) return
       setError(describeAccountError(err))
     } finally {
+      authSubmitInFlightRef.current = false
       if (mountedRef.current) {
         setSubmitting(false)
       }
@@ -732,11 +740,12 @@ export function EmailFirstAuthCard({
 
   const handlePasswordLogin = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting) return
+    if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
     if (!password) {
       setError('Please enter your password.')
       return
     }
+    authSubmitInFlightRef.current = true
     setSubmitting(true)
     setError(null)
     try {
@@ -750,6 +759,7 @@ export function EmailFirstAuthCard({
       if (!mountedRef.current) return
       setError(describeAccountError(err))
     } finally {
+      authSubmitInFlightRef.current = false
       if (mountedRef.current) {
         setSubmitting(false)
       }
@@ -758,7 +768,7 @@ export function EmailFirstAuthCard({
 
   const handlePasswordReset = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting) return
+    if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
     if (!isValidAccountEmail(normalizedEmail)) {
       setError('Please enter a valid email address.')
       return
@@ -777,6 +787,7 @@ export function EmailFirstAuthCard({
       setError('New password and confirmation do not match.')
       return
     }
+    authSubmitInFlightRef.current = true
     setSubmitting(true)
     setError(null)
     try {
@@ -791,6 +802,7 @@ export function EmailFirstAuthCard({
       if (!mountedRef.current) return
       setError(describeAccountError(err))
     } finally {
+      authSubmitInFlightRef.current = false
       if (mountedRef.current) {
         setSubmitting(false)
       }
@@ -798,7 +810,7 @@ export function EmailFirstAuthCard({
   }
 
   const handleSwitchToReset = () => {
-    if (submitting || resending || googleSubmitting) return
+    if (submitting || authSubmitInFlightRef.current || resending || googleSubmitting) return
     dismissNotice()
     if (!requireValidEmailForStepSwitch()) return
 
@@ -815,7 +827,7 @@ export function EmailFirstAuthCard({
   }
 
   const handleSwitchToOtp = async () => {
-    if (submitting || resending) return
+    if (submitting || authSubmitInFlightRef.current || resending || googleSubmitting) return
     if (!requireValidEmailForStepSwitch()) return
 
     setError(null)
@@ -845,9 +857,8 @@ export function EmailFirstAuthCard({
     }
   }
 
-  const handleChangeEmail = () => {
+  const resetCardToEmailStep = () => {
     googleAttemptGuardRef.current?.invalidate()
-    setSubmitting(false)
     setGoogleSubmitting(false)
     setStep('email')
     setResetEmailEditable(false)
@@ -860,6 +871,17 @@ export function EmailFirstAuthCard({
     setConfirmPassword('')
     setError(null)
     setInfoBanner(null)
+  }
+
+  const handleChangeEmail = () => {
+    if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
+    resetCardToEmailStep()
+  }
+
+  const handleCancelGoogleVerify = () => {
+    if (authSubmitInFlightRef.current) return
+    setSubmitting(false)
+    resetCardToEmailStep()
   }
 
   const handleOtpPaste = (e: ClipboardEvent<HTMLInputElement>) => {
@@ -943,8 +965,9 @@ export function EmailFirstAuthCard({
           </span>
           <button
             type="button"
+            disabled={submitting || googleSubmitting}
             onClick={handleChangeEmail}
-            className="shrink-0 font-medium text-[#595959] underline underline-offset-4 hover:text-[#0D0D0D] cursor-pointer"
+            className="shrink-0 font-medium text-[#595959] underline underline-offset-4 hover:text-[#0D0D0D] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             Change
           </button>
@@ -1143,20 +1166,23 @@ export function EmailFirstAuthCard({
           <div className="pt-4 border-t border-[#E5E5E5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
             <button
               type="button"
+              disabled={submitting || googleSubmitting}
               onClick={() => {
+                if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
                 setError(null)
                 setInfoBanner(null)
                 setPassword('')
                 setStep('password')
               }}
-              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Sign in with password instead
             </button>
             <button
               type="button"
+              disabled={submitting || resending || googleSubmitting}
               onClick={handleSwitchToReset}
-              className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Forgot password?
             </button>
@@ -1211,15 +1237,17 @@ export function EmailFirstAuthCard({
           <div className="pt-4 border-t border-[#E5E5E5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
             <button
               type="button"
+              disabled={submitting || resending || googleSubmitting}
               onClick={() => void handleSwitchToOtp()}
-              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Use a 6-digit email code instead
             </button>
             <button
               type="button"
+              disabled={submitting || resending || googleSubmitting}
               onClick={handleSwitchToReset}
-              className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="text-[#737373] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Forgot password?
             </button>
@@ -1350,8 +1378,9 @@ export function EmailFirstAuthCard({
           <div className="pt-4 border-t border-[#E5E5E5] flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs">
             <button
               type="button"
+              disabled={submitting || googleSubmitting}
               onClick={handleChangeEmail}
-              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Back to sign in
             </button>
@@ -1360,8 +1389,9 @@ export function EmailFirstAuthCard({
             </span>
             <button
               type="button"
+              disabled={submitting || resending || googleSubmitting}
               onClick={() => void handleSwitchToOtp()}
-              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 cursor-pointer"
+              className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Use a 6-digit sign-in code instead
             </button>
@@ -1470,7 +1500,7 @@ export function EmailFirstAuthCard({
               type="button"
               data-testid="google-verify-cancel"
               disabled={submitting}
-              onClick={handleChangeEmail}
+              onClick={handleCancelGoogleVerify}
               className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Use a different sign-in method

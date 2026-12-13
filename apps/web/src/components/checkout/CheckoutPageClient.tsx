@@ -49,6 +49,7 @@ import {
   selectCheckoutShippingOption,
   type PublicCheckoutAttemptView,
   type StorefrontCartAddress,
+  type StorefrontCartView,
   type StorefrontPaymentMethodsResponse,
   type StorefrontProviderId,
   type StorefrontShippingOption,
@@ -241,9 +242,25 @@ export function CheckoutPageClient() {
   const autoBindInFlightCartIdRef = useRef<string | null>(null)
   const loadedShippingKeyRef = useRef<string | null>(null)
   const shippingFetchInFlightKeyRef = useRef<string | null>(null)
+  const shippingLoadSeqRef = useRef(0)
+
+  const claimLoadedShippingOptions = useCallback(
+    (nextCart: StorefrontCartView, options: StorefrontShippingOption[]) => {
+      shippingLoadSeqRef.current += 1
+      shippingFetchInFlightKeyRef.current = null
+      setShippingLoading(false)
+      loadedShippingKeyRef.current =
+        nextCart.items.length > 0 && hasCompleteShippingAddress(nextCart.shipping_address)
+          ? `${identityCycle}:${nextCart.id}:${buildShippingAddressKey(nextCart.shipping_address)}`
+          : null
+      setShippingOptions(options)
+    },
+    [identityCycle]
+  )
 
   const clearCheckoutIdentityState = useCallback(() => {
     identityVersionRef.current += 1
+    shippingLoadSeqRef.current += 1
     setSignedIn(false)
     setSavedAddresses([])
     setSaveAddressToAccount(false)
@@ -406,17 +423,29 @@ export function CheckoutPageClient() {
       : null
 
   useEffect(() => {
-    if (!shippingLoadKey) return
-    if (
-      loadedShippingKeyRef.current === shippingLoadKey ||
-      shippingFetchInFlightKeyRef.current === shippingLoadKey
-    ) {
+    if (!shippingLoadKey) {
+      shippingLoadSeqRef.current += 1
+      shippingFetchInFlightKeyRef.current = null
+      setShippingLoading(false)
+      return
+    }
+    if (loadedShippingKeyRef.current === shippingLoadKey) {
+      shippingLoadSeqRef.current += 1
+      shippingFetchInFlightKeyRef.current = null
+      setShippingLoading(false)
+      return
+    }
+    if (shippingFetchInFlightKeyRef.current === shippingLoadKey) {
       return
     }
     let cancelled = false
+    const mySeq = ++shippingLoadSeqRef.current
     const identityVersion = identityVersionRef.current
     const epoch = getSessionEpoch()
-    const isStale = () => cancelled || sessionChanged(epoch, identityVersion)
+    const isStale = () =>
+      cancelled ||
+      shippingLoadSeqRef.current !== mySeq ||
+      sessionChanged(epoch, identityVersion)
     shippingFetchInFlightKeyRef.current = shippingLoadKey
     setShippingLoading(true)
 
@@ -433,16 +462,24 @@ export function CheckoutPageClient() {
         }
         // Otherwise user can re-save address to load options
       } finally {
-        if (shippingFetchInFlightKeyRef.current === shippingLoadKey) {
+        if (
+          shippingFetchInFlightKeyRef.current === shippingLoadKey &&
+          shippingLoadSeqRef.current === mySeq
+        ) {
           shippingFetchInFlightKeyRef.current = null
         }
-        if (!isStale()) setShippingLoading(false)
+        if (mountedRef.current && shippingLoadSeqRef.current === mySeq) {
+          setShippingLoading(false)
+        }
       }
     })()
 
     return () => {
       cancelled = true
-      if (shippingFetchInFlightKeyRef.current === shippingLoadKey) {
+      if (
+        shippingFetchInFlightKeyRef.current === shippingLoadKey &&
+        shippingLoadSeqRef.current === mySeq
+      ) {
         shippingFetchInFlightKeyRef.current = null
       }
     }
@@ -612,11 +649,8 @@ export function CheckoutPageClient() {
         attribution: readBrowserAttribution(),
       })
       if (sessionChanged(epoch, identityVersion)) return
-      if (res.cart.items.length > 0 && hasCompleteShippingAddress(res.cart.shipping_address)) {
-        loadedShippingKeyRef.current = `${identityCycle}:${res.cart.id}:${buildShippingAddressKey(res.cart.shipping_address)}`
-      }
+      claimLoadedShippingOptions(res.cart, res.shipping_options)
       setCartDirect(res.cart, epoch)
-      setShippingOptions(res.shipping_options)
       setAddressSavedMessage('Address saved.')
 
       if (signedIn && saveAddressToAccount) {
@@ -661,14 +695,19 @@ export function CheckoutPageClient() {
             res.shipping_options[0].id
           )
           if (sessionChanged(epoch, identityVersion)) return
-          if (
-            shipSelected.cart.items.length > 0 &&
-            hasCompleteShippingAddress(shipSelected.cart.shipping_address)
-          ) {
-            loadedShippingKeyRef.current = `${identityCycle}:${shipSelected.cart.id}:${buildShippingAddressKey(shipSelected.cart.shipping_address)}`
-          }
+          claimLoadedShippingOptions(shipSelected.cart, shipSelected.shipping_options)
           setCartDirect(shipSelected.cart, epoch)
-          setShippingOptions(shipSelected.shipping_options)
+        } catch (shipErr) {
+          if (sessionChanged(epoch, identityVersion)) return
+          if (
+            shipErr instanceof StoreApiError &&
+            shipErr.status === 401 &&
+            shipErr.code === 'SESSION_REVOKED'
+          ) {
+            handleSessionRevoked()
+            return
+          }
+          setShippingError(describeCheckoutError(shipErr))
         } finally {
           if (!sessionChanged(epoch, identityVersion)) {
             setShippingSelectingId(null)
@@ -700,11 +739,8 @@ export function CheckoutPageClient() {
     try {
       const res = await selectCheckoutShippingOption(optionId)
       if (sessionChanged(epoch, identityVersion)) return
-      if (res.cart.items.length > 0 && hasCompleteShippingAddress(res.cart.shipping_address)) {
-        loadedShippingKeyRef.current = `${identityCycle}:${res.cart.id}:${buildShippingAddressKey(res.cart.shipping_address)}`
-      }
+      claimLoadedShippingOptions(res.cart, res.shipping_options)
       setCartDirect(res.cart, epoch)
-      setShippingOptions(res.shipping_options)
     } catch (err) {
       if (sessionChanged(epoch, identityVersion)) return
       if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
@@ -716,6 +752,9 @@ export function CheckoutPageClient() {
         try {
           const refreshed = await fetchCheckoutShippingOptions()
           if (sessionChanged(epoch, identityVersion)) return
+          shippingLoadSeqRef.current += 1
+          shippingFetchInFlightKeyRef.current = null
+          setShippingLoading(false)
           setShippingOptions(refreshed.shipping_options)
         } catch (refreshErr) {
           if (sessionChanged(epoch, identityVersion)) return

@@ -11,6 +11,8 @@ import {
   DEVICE_ID_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
   handleAccountLogout,
+  handleAccountSession,
+  handlePublicAuthIssue,
   resetBffRefreshStateForTests,
 } from '../src/lib/bff-auth.ts'
 import * as cartApi from '../src/lib/cart-api.ts'
@@ -1738,4 +1740,645 @@ describe('Item 175 Wave 2b · P2-6: React 19 Strict Mode double-mount replay kee
       'WhatsHotShowcase must render Tab B products after Strict Mode replay'
     )
   })
+})
+
+describe('Item 175 Wave 2c · New P1-1: Non-Google auth submissions block Change and step switching until completion', () => {
+  it('blocks Change and concurrent account B password login while slow account A password login is in flight (real BFF + CookieJar)', async (t) => {
+    const env = setupBrowserWindow(t, '/account/login')
+    resetBffRefreshStateForTests()
+
+    const origin = 'https://www.365d4u.com'
+    const bffEnv = {
+      NODE_ENV: 'production',
+      APP_ORIGIN: origin,
+      MEDUSA_BACKEND_URL: 'https://api.example.test',
+      MEDUSA_PUBLISHABLE_KEY: 'pk_test',
+    }
+    const cookieJar = new CookieJar()
+    const customerA = makeCustomer('cust_a', 'alice@example.test', 'Alice')
+    const customerB = makeCustomer('cust_b', 'bob@example.test', 'Bob')
+    const tokenToCustomer = new Map<string, accountApi.AccountCustomerProfile>([
+      ['at_alice', customerA],
+      ['at_bob', customerB],
+    ])
+    const slowLoginA = deferred<Response>()
+    const loginEmails: string[] = []
+    let sessionChangeNotifications = 0
+    const unsub = storeApi.subscribeSessionChanges(() => {
+      sessionChangeNotifications += 1
+    })
+    env.registerCleanup(unsub)
+
+    const upstreamFetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/store/account/auth/password/login')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { email?: string }
+        loginEmails.push(String(body.email ?? ''))
+        if (body.email === 'alice@example.test') {
+          return slowLoginA.promise
+        }
+        return Response.json(
+          {
+            access_token: 'at_bob',
+            refresh_token: 'rt_bob',
+            refresh_expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+            customer: customerB,
+          },
+          { status: 200 }
+        )
+      }
+      if (url.endsWith('/store/account/profile')) {
+        const auth = new Headers(init?.headers).get('authorization') ?? ''
+        const token = auth.replace(/^Bearer\s+/i, '').trim()
+        const customer = tokenToCustomer.get(token)
+        if (!customer) {
+          return Response.json({ code: 'SESSION_REVOKED' }, { status: 401 })
+        }
+        return Response.json(customer, { status: 200 })
+      }
+      throw new Error(`Unexpected upstream URL: ${url}`)
+    }
+
+    const browserFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      if (url === '/account/api/auth/password/login') {
+        const req = new Request(`${origin}${url}`, {
+          method: 'POST',
+          headers: {
+            Origin: origin,
+            'Content-Type': 'application/json',
+            ...(cookieJar.toHeader() ? { Cookie: cookieJar.toHeader() } : {}),
+          },
+          body: init?.body,
+        })
+        const res = await handlePublicAuthIssue(
+          req,
+          '/store/account/auth/password/login',
+          ['email', 'password', 'device_label'],
+          { env: bffEnv, fetchImpl: upstreamFetch }
+        )
+        cookieJar.applySetCookies(res.headers)
+        return res
+      }
+      throw new Error(`Unexpected browser fetch URL: ${url}`)
+    }
+
+    const authenticatedCustomers: accountApi.AccountCustomerProfile[] = []
+    const card = mountHarness(
+      t,
+      'account/EmailFirstAuthCard.tsx',
+      {
+        'next/link': 'Link',
+        '@/lib/account-api': {
+          ...accountApi,
+          loginWithAccountPassword: (payload: { email: string; password: string }) =>
+            accountApi.loginWithAccountPassword(payload, browserFetch),
+        },
+        '@/lib/google-auth-config': googleAuthConfig,
+        '@/lib/google-auth-flow': googleAuthFlow,
+        '@/lib/login-notice': loginNotice,
+        '@/lib/otp-cooldown-state': otpCooldownState,
+        '@/components/ui/Alert': { Alert: 'Alert' },
+        '@/components/ui/Button': { Button: 'Button' },
+        '@/components/ui/Card': { Card: 'Card' },
+        '@/components/ui/Input': { Input: 'Input' },
+        './PasswordRequirementsChecklist': { PasswordRequirementsChecklist: 'Checklist' },
+      },
+      env.registerCleanup
+    )
+
+    const props = {
+      googleClientId: '',
+      onAuthenticated: (c: accountApi.AccountCustomerProfile) => authenticatedCustomers.push(c),
+    }
+
+    // 1. Enter A email -> switch to password -> submit slow password login A
+    let tree = card.render(props)
+    findNode(tree, (n) => n.props.id === 'account-email').props.onChange({
+      target: { value: 'alice@example.test' },
+    })
+    tree = card.render(props)
+    const signInWithPasswordBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Sign in with password')
+    )
+    signInWithPasswordBtn.props.onClick()
+    tree = card.render(props)
+
+    findNode(tree, (n) => n.props.id === 'account-password').props.onChange({
+      target: { value: 'AlicePass123!' },
+    })
+    tree = card.render(props)
+    const loginPromiseA = findNode(tree, (n) => n.type === 'form').props.onSubmit({
+      preventDefault() {},
+    })
+    await tick()
+    tree = card.render(props)
+
+    // 2. While A login is in flight: Change and all method switch controls MUST be disabled & inert
+    const changeBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).trim() === 'Change'
+    )
+    const switchOtpBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Use a 6-digit email code instead')
+    )
+    const forgotBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Forgot password?')
+    )
+    assert.ok(changeBtn, 'Change button should render on password step')
+    assert.equal(changeBtn.props.disabled, true, 'Change MUST be disabled while password login submits')
+    assert.equal(switchOtpBtn.props.disabled, true, 'Switch to OTP MUST be disabled while submitting')
+    assert.equal(forgotBtn.props.disabled, true, 'Forgot password MUST be disabled while submitting')
+
+    // Even programmatic invocation of Change or re-submit MUST NOT switch step or start a second login!
+    changeBtn.props.onClick()
+    tree = card.render(props)
+    assert.equal(
+      findNode(tree, (n) => n.props.id === 'account-email'),
+      undefined,
+      'Must NOT navigate back to email step while password login is in flight'
+    )
+    const passwordInputDuringSubmit = findNode(tree, (n) => n.props.id === 'account-password')
+    assert.ok(passwordInputDuringSubmit)
+    assert.equal(passwordInputDuringSubmit.props.disabled, true)
+    await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
+    assert.deepEqual(loginEmails, ['alice@example.test'])
+
+    // 3. Resolve A login -> exactly 1 login request, 1 session notification, session reads as A
+    slowLoginA.resolve(
+      Response.json(
+        {
+          access_token: 'at_alice',
+          refresh_token: 'rt_alice',
+          refresh_expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+          customer: customerA,
+        },
+        { status: 200 }
+      )
+    )
+    await loginPromiseA
+    await tick()
+
+    assert.deepEqual(loginEmails, ['alice@example.test'], 'Exactly 1 password login request must be issued')
+    assert.equal(sessionChangeNotifications, 1, 'Exactly 1 session change notification must fire')
+    assert.deepEqual(
+      authenticatedCustomers.map((c) => c.id),
+      ['cust_a']
+    )
+
+    const sessionRes = await handleAccountSession(
+      new Request(`${origin}/account/api/session`, {
+        method: 'GET',
+        headers: { Cookie: cookieJar.toHeader() },
+      }),
+      { env: bffEnv, fetchImpl: upstreamFetch }
+    )
+    const sessionBody = (await sessionRes.json()) as {
+      authenticated: boolean
+      customer: { id: string } | null
+    }
+    assert.equal(sessionBody.authenticated, true)
+    assert.equal(sessionBody.customer?.id, 'cust_a')
+  })
+
+  it('blocks Change, Back to sign in, and method switches during slow OTP verify and password reset submissions', async (t) => {
+    const env = setupBrowserWindow(t, '/account/login')
+    const customerA = makeCustomer('cust_a', 'alice@example.test', 'Alice')
+    const slowOtp = deferred<{ customer: accountApi.AccountCustomerProfile }>()
+    const slowReset = deferred<{ customer: accountApi.AccountCustomerProfile }>()
+    let otpCalls = 0
+    let resetCalls = 0
+    const authIds: string[] = []
+
+    const card = mountHarness(
+      t,
+      'account/EmailFirstAuthCard.tsx',
+      {
+        'next/link': 'Link',
+        '@/lib/account-api': {
+          ...accountApi,
+          verifyAccountOtp: () => {
+            otpCalls += 1
+            return slowOtp.promise
+          },
+          resetAccountPassword: () => {
+            resetCalls += 1
+            return slowReset.promise
+          },
+        },
+        '@/lib/google-auth-config': googleAuthConfig,
+        '@/lib/google-auth-flow': googleAuthFlow,
+        '@/lib/login-notice': loginNotice,
+        '@/lib/otp-cooldown-state': otpCooldownState,
+        '@/components/ui/Alert': { Alert: 'Alert' },
+        '@/components/ui/Button': { Button: 'Button' },
+        '@/components/ui/Card': { Card: 'Card' },
+        '@/components/ui/Input': { Input: 'Input' },
+        './PasswordRequirementsChecklist': { PasswordRequirementsChecklist: 'Checklist' },
+      },
+      env.registerCleanup
+    )
+
+    const props = {
+      googleClientId: '',
+      onAuthenticated: (c: accountApi.AccountCustomerProfile) => authIds.push(c.id),
+    }
+
+    // --- OTP Verify ---
+    let tree = card.render(props)
+    findNode(tree, (n) => n.props.id === 'account-email').props.onChange({
+      target: { value: 'alice@example.test' },
+    })
+    tree = card.render(props)
+    findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Already have a code?')
+    ).props.onClick()
+    tree = card.render(props)
+    findNode(tree, (n) => n.props.id === 'account-otp').props.onChange({
+      target: { value: '654321' },
+    })
+    tree = card.render(props)
+    const otpPromise = findNode(tree, (n) => n.type === 'form').props.onSubmit({
+      preventDefault() {},
+    })
+    tree = card.render(props)
+
+    const otpChangeBtn = findNode(tree, (n) => n.type === 'button' && collectText(n).trim() === 'Change')
+    const otpToPasswordBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Sign in with password instead')
+    )
+    const otpForgotBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Forgot password?')
+    )
+    assert.equal(otpChangeBtn.props.disabled, true)
+    assert.equal(otpToPasswordBtn.props.disabled, true)
+    assert.equal(otpForgotBtn.props.disabled, true)
+
+    otpChangeBtn.props.onClick()
+    otpToPasswordBtn.props.onClick()
+    tree = card.render(props)
+    assert.ok(findNode(tree, (n) => n.props.id === 'account-otp'), 'Must stay on OTP step while submitting')
+
+    slowOtp.resolve({ customer: customerA })
+    await otpPromise
+    await tick()
+    assert.equal(otpCalls, 1)
+
+    // --- Password Reset ---
+    tree = card.render(props)
+    findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Forgot password?')
+    ).props.onClick()
+    tree = card.render(props)
+    findNode(tree, (n) => n.props.id === 'reset-otp').props.onChange({
+      target: { value: '123456' },
+    })
+    findNode(tree, (n) => n.props.id === 'reset-new-password').props.onChange({
+      target: { value: 'NewStrong99!' },
+    })
+    findNode(tree, (n) => n.props.id === 'reset-confirm-password').props.onChange({
+      target: { value: 'NewStrong99!' },
+    })
+    tree = card.render(props)
+    const resetPromise = findNode(tree, (n) => n.type === 'form').props.onSubmit({
+      preventDefault() {},
+    })
+    tree = card.render(props)
+
+    const resetChangeBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).trim() === 'Change'
+    )
+    const backToSignInBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Back to sign in')
+    )
+    const resetToOtpBtn = findNode(
+      tree,
+      (n) => n.type === 'button' && collectText(n).includes('Use a 6-digit sign-in code instead')
+    )
+    assert.equal(resetChangeBtn.props.disabled, true)
+    assert.equal(backToSignInBtn.props.disabled, true)
+    assert.equal(resetToOtpBtn.props.disabled, true)
+
+    resetChangeBtn.props.onClick()
+    backToSignInBtn.props.onClick()
+    tree = card.render(props)
+    assert.ok(findNode(tree, (n) => n.props.id === 'reset-otp'), 'Must stay on reset step while submitting')
+
+    slowReset.resolve({ customer: customerA })
+    await resetPromise
+    await tick()
+    assert.equal(resetCalls, 1)
+    assert.deepEqual(authIds, ['cust_a', 'cust_a'])
+  })
+})
+
+describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading sequence ownership across address edits and single-option select', () => {
+  const baseAddr = {
+    first_name: 'Alice',
+    last_name: 'Atelier',
+    address_1: '100 Old Ave',
+    city: 'New York',
+    province: 'NY',
+    postal_code: '10001',
+    country_code: 'US',
+    phone: '+12125550101',
+  }
+  const updatedAddr = {
+    ...baseAddr,
+    address_1: '999 Madison Ave',
+  }
+  const makeCheckoutCart = (
+    addr: typeof baseAddr,
+    shippingOptionId: string | null = null,
+    revision = 'rev_1'
+  ) =>
+    projectStorefrontCart({
+      id: 'cart_addr_race',
+      email: 'alice@example.test',
+      currency_code: 'usd',
+      total: shippingOptionId === 'so_exp' ? 225 : 200,
+      shipping_address: addr,
+      items: [
+        {
+          id: 'li_1',
+          variant_id: 'v_1',
+          title: 'Solitaire Ring',
+          quantity: 1,
+          unit_price: 200,
+          total: 200,
+        },
+      ],
+      shipping_methods: shippingOptionId
+        ? [{ id: `sm_${shippingOptionId}`, shipping_option_id: shippingOptionId, name: 'Selected', amount: 0 }]
+        : [],
+      metadata: { cart_revision: revision },
+    })
+
+  for (const lateOutcome of ['resolve', 'reject'] as const) {
+    it(`never gets stuck loading when saving a new address (2 shipping options) while initial auto-GET settles late (${lateOutcome})`, async (t) => {
+      const env = setupBrowserWindow(t, '/checkout')
+      const initialCart = makeCheckoutCart(baseAddr, null, 'rev_1')
+      const savedCart = makeCheckoutCart(updatedAddr, null, 'rev_2')
+      const selectedCart = makeCheckoutCart(updatedAddr, 'so_exp', 'rev_3')
+      const twoOptions = [
+        { id: 'so_std', name: 'Insured Standard', amount: '0.00', currency_code: 'usd', is_free: true },
+        { id: 'so_exp', name: 'Insured Express', amount: '25.00', currency_code: 'usd', is_free: false },
+      ]
+
+      const slowInitialGet = deferred<{ shipping_options: typeof twoOptions }>()
+      let shippingGetCalls = 0
+      let saveCalls = 0
+      let selectCalls = 0
+
+      const cartProvider = mountHarness(
+        t,
+        'cart/CartProvider.tsx',
+        {
+          'next/navigation': { usePathname: () => '/checkout' },
+          '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: initialCart }) },
+          './CartDrawer': { CartDrawer: 'CartDrawer' },
+        },
+        env.registerCleanup
+      )
+      const getCartCtx = (): CartContextValue => cartProvider.render().props.value
+      getCartCtx()
+
+      const checkout = mountHarness(
+        t,
+        'checkout/CheckoutPageClient.tsx',
+        {
+          '@/components/cart/CartProvider': { useCart: getCartCtx },
+          'next/navigation': {
+            useRouter: () => ({ replace: () => {}, push: () => {} }),
+            useSearchParams: () => new URLSearchParams(),
+          },
+          'next/link': 'Link',
+          'lucide-react': new Proxy({}, { get: () => 'Icon' }),
+          '@/components/layout/PageContainer': { PageContainer: 'PageContainer' },
+          '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
+          '@/components/ui/Alert': { Alert: 'Alert' },
+          '@/components/ui/Badge': { Badge: 'Badge' },
+          '@/components/ui/Button': { Button: 'Button', ButtonLink: 'ButtonLink' },
+          '@/components/ui/Card': { Card: 'Card' },
+          '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
+          './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
+          '@/lib/account-api': {
+            fetchAccountAddresses: async () => ({ addresses: [] }),
+          },
+          '@/lib/cart-api': {
+            ...cartApi,
+            fetchCheckoutPaymentMethods: async () => ({
+              methods: [{ id: 'pp_paypal_paypal', enabled: true }],
+              ocean: { enabled: false, threshold: 1000 },
+            }),
+            fetchCheckoutShippingOptions: async () => {
+              shippingGetCalls += 1
+              return slowInitialGet.promise
+            },
+            bindCartToAccount: async () => ({ cart: getCartCtx().cart }),
+            saveCheckoutAddress: async () => {
+              saveCalls += 1
+              return { cart: savedCart, shipping_options: twoOptions }
+            },
+            selectCheckoutShippingOption: async (optionId: string) => {
+              selectCalls += 1
+              assert.equal(optionId, 'so_exp')
+              return { cart: selectedCart, shipping_options: twoOptions }
+            },
+          },
+        },
+        env.registerCleanup
+      )
+
+      // 1. Initial mount starts slow auto shipping GET -> delivery section is loading
+      checkout.render()
+      await tick()
+      checkout.render()
+      await tick()
+      let tree = checkout.render()
+      assert.equal(shippingGetCalls, 1)
+      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-shipping-options'), undefined)
+
+      // 2. While initial GET is still pending, user edits street and saves new address (2 options)
+      findNode(tree, (n) => n.props.id === 'shipping-address-1').props.onChange({
+        target: { value: '999 Madison Ave' },
+      })
+      tree = checkout.render()
+      await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
+      await tick()
+      tree = checkout.render()
+
+      assert.ok(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_std'))
+      assert.ok(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_exp'))
+
+      // 3. Old initial GET now settles late (resolve stale options OR reject timeout)
+      if (lateOutcome === 'resolve') {
+        slowInitialGet.resolve({
+          shipping_options: [
+            { id: 'so_stale_old', name: 'Stale Old', amount: '99.00', currency_code: 'usd', is_free: false },
+          ],
+        })
+      } else {
+        slowInitialGet.reject(new Error('Request timed out'))
+      }
+      await tick()
+      tree = checkout.render()
+
+      // 4. Re-save same address once more (exact Wave 2b repro step) -> options must stay visible!
+      await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
+      await tick()
+      tree = checkout.render()
+
+      const stdBtn = findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_std')
+      const expBtn = findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_exp')
+      assert.ok(stdBtn, 'Standard option must be visible after late old GET')
+      assert.ok(expBtn, 'Express option must be visible after late old GET')
+      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_stale_old'), undefined)
+      assert.equal(expBtn.props.disabled, false)
+      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, true)
+
+      // 5. Select Express -> pay button enables, single initial GET, session epoch stays 0
+      await expBtn.props.onClick()
+      await tick()
+      tree = checkout.render()
+
+      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_exp').props['aria-checked'], true)
+      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, false)
+      assert.equal(shippingGetCalls, 1)
+      assert.equal(saveCalls, 2)
+      assert.equal(selectCalls, 1)
+      assert.equal(getCartCtx().getSessionEpoch(), 0)
+    })
+  }
+
+  for (const autoSelectMode of ['succeeds', 'fails_then_manual_retry'] as const) {
+    it(`handles single-option auto-select during pending initial GET (${autoSelectMode})`, async (t) => {
+      const env = setupBrowserWindow(t, '/checkout')
+      const initialCart = makeCheckoutCart(baseAddr, null, 'rev_1')
+      const savedCart = makeCheckoutCart(updatedAddr, null, 'rev_2')
+      const selectedCart = makeCheckoutCart(updatedAddr, 'so_only', 'rev_3')
+      const singleOption = [
+        { id: 'so_only', name: 'Insured Courier', amount: '0.00', currency_code: 'usd', is_free: true },
+      ]
+
+      const slowInitialGet = deferred<{ shipping_options: typeof singleOption }>()
+      let selectAttempts = 0
+
+      const cartProvider = mountHarness(
+        t,
+        'cart/CartProvider.tsx',
+        {
+          'next/navigation': { usePathname: () => '/checkout' },
+          '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: initialCart }) },
+          './CartDrawer': { CartDrawer: 'CartDrawer' },
+        },
+        env.registerCleanup
+      )
+      const getCartCtx = (): CartContextValue => cartProvider.render().props.value
+      getCartCtx()
+
+      const checkout = mountHarness(
+        t,
+        'checkout/CheckoutPageClient.tsx',
+        {
+          '@/components/cart/CartProvider': { useCart: getCartCtx },
+          'next/navigation': {
+            useRouter: () => ({ replace: () => {}, push: () => {} }),
+            useSearchParams: () => new URLSearchParams(),
+          },
+          'next/link': 'Link',
+          'lucide-react': new Proxy({}, { get: () => 'Icon' }),
+          '@/components/layout/PageContainer': { PageContainer: 'PageContainer' },
+          '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
+          '@/components/ui/Alert': { Alert: 'Alert' },
+          '@/components/ui/Badge': { Badge: 'Badge' },
+          '@/components/ui/Button': { Button: 'Button', ButtonLink: 'ButtonLink' },
+          '@/components/ui/Card': { Card: 'Card' },
+          '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
+          './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
+          '@/lib/account-api': {
+            fetchAccountAddresses: async () => ({ addresses: [] }),
+          },
+          '@/lib/cart-api': {
+            ...cartApi,
+            fetchCheckoutPaymentMethods: async () => ({
+              methods: [{ id: 'pp_paypal_paypal', enabled: true }],
+              ocean: { enabled: false, threshold: 1000 },
+            }),
+            fetchCheckoutShippingOptions: async () => slowInitialGet.promise,
+            bindCartToAccount: async () => ({ cart: getCartCtx().cart }),
+            saveCheckoutAddress: async () => ({
+              cart: savedCart,
+              shipping_options: singleOption,
+            }),
+            selectCheckoutShippingOption: async () => {
+              selectAttempts += 1
+              if (autoSelectMode === 'fails_then_manual_retry' && selectAttempts === 1) {
+                throw new storeApi.StoreApiError(503, 'UPSTREAM_UNAVAILABLE', 'Temporary error')
+              }
+              return { cart: selectedCart, shipping_options: singleOption }
+            },
+          },
+        },
+        env.registerCleanup
+      )
+
+      // 1. Initial mount starts slow auto shipping GET
+      checkout.render()
+      await tick()
+      checkout.render()
+      await tick()
+      let tree = checkout.render()
+
+      // 2. Edit street & save new address returning 1 option
+      findNode(tree, (n) => n.props.id === 'shipping-address-1').props.onChange({
+        target: { value: '999 Madison Ave' },
+      })
+      tree = checkout.render()
+      await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
+      await tick()
+
+      // 3. Old initial GET settles late
+      slowInitialGet.resolve({
+        shipping_options: [
+          { id: 'so_stale_old', name: 'Stale Old', amount: '99.00', currency_code: 'usd', is_free: false },
+        ],
+      })
+      await tick()
+      tree = checkout.render()
+
+      const onlyBtn = findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_only')
+      assert.ok(onlyBtn, 'Single delivery option MUST be visible (not stuck in loading skeleton)')
+      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_stale_old'), undefined)
+
+      if (autoSelectMode === 'succeeds') {
+        assert.equal(onlyBtn.props['aria-checked'], true)
+        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, false)
+        assert.equal(selectAttempts, 1)
+      } else {
+        // Failed auto-select MUST still show the clickable option for manual retry!
+        assert.equal(onlyBtn.props['aria-checked'], false)
+        assert.equal(onlyBtn.props.disabled, false)
+        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, true)
+
+        // Manual retry succeeds and enables payment
+        await onlyBtn.props.onClick()
+        await tick()
+        tree = checkout.render()
+        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_only').props['aria-checked'], true)
+        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, false)
+        assert.equal(selectAttempts, 2)
+      }
+      assert.equal(getCartCtx().getSessionEpoch(), 0)
+    })
+  }
 })
