@@ -27,6 +27,21 @@
 
 标品按当前有效行数量区分 partially_fulfilled、fulfilled、partially_shipped、shipped、partially_delivered、delivered。账户 active_count 保留定制账本 active 口径，不含 shipped，pending_review_count 只计可评审项。发货后不提示审图。只有经核实的已确认降价超收或取消核准待退，且无其他风险或保留时，才向有权财务提示 refund。该提示不触发任何交易。详情 ID 为空、超长、含空白、控制字符或路径分隔符时返回 400。
 
+## 正式单写入
+
+Store 和 Admin 分别 POST `/store/order-center/orders/:id/actions` 和 `/admin/order-center/orders/:id/actions`。路径中只接受原生订单 ID。请求体为 [OrderCommand](../packages/contracts/src/order-commands.ts)，每次都带 action、读取返回的 version 和 idempotency_key。版本是读取快照的不透明摘要，涵盖账本、地址、核验与履约变化。调用主体来自现有认证，不能提交角色、审批额度、代付邮箱、地址通过标志或生产完成标志。
+
+| 动作 | 授权和必需数据 |
+| --- | --- |
+| propose_quote、confirm_quote、void_quote | 定制员工提案给出商品价、运费和原因。客户确认本人当前 revision，员工代确认须提供凭据。员工作废须说明原因。待确认不改变有效报价。 |
+| pay、record_payment | 本人用金额、币种、提供方发起已有续款会话，后续仍走原会话确认。定制财务可按金额、币种、凭据和原因登记已发生的人工收款。草稿和组合卡仍走专有入口。 |
+| review_artifact | 客户本人或定制员工对指定交付物作决定，代审保留凭据。 |
+| refund、cancel | 仅由授权财务复核。退款须给出分配 ID、金额、币种和原因。线下实退需要原工作流要求的凭据。获准退差不超过历史有效价能够证明的实际超收，取消单受核准留存约束。原生操作限具有原生写权限的管理员，退款必须能对应唯一成功扣款。 |
+| set_address、verify_address | 定制员工通过原生服务更新收货地址，另一次显式审核记录员工、时间和有效地址摘要。标品使用原生地址。修改后须重新审核。 |
+| fulfill、ship、complete | 标品管理员按 package_id、location_id、行 ID 和数量创建包裹，按 fulfillment_id 发运和交付。定制员工在生产完成且含运费结清后登记承运人和运单号，随后确认交付。Invoice 不进入生产或自动履约。 |
+
+同环境、同主体、同键仅接受同一订单及同一内容，成功重试先返回已有回执。返回 action_id、order_id、action、previous_version、status 和适用的 resource_id，客户支付会话仍按原协议返回。审计仅存指纹、必要引用、状态和人员时间，不保存原始地址、令牌或网关密钥。跨模块结果未确认时冻结重复操作，凭原请求及权威记录核对。执行完成后重新 GET 取得下一版。非法字段 400，认证或角色不符 401/403，越权订单 404，版本过期、同键异参、超额、条件变化及未确认操作 409，权威数据不可用 503。成功事实恢复不使用旧页面版本作拒绝依据。
+
 ## 预留事件
 
 OrderCenterEvent 和 orderEventId 约定同一环境、订单、事件类型和致因跨通道同 ID。payment_recorded 以分摊 ID 去重。fully_paid 使用每次由欠款转结清时持久化的正整数 settlement_sequence，改价补齐后递增，重放沿用原序号。履约任务独立去重。本轮不发布新事件、不修改旧 outbox 或 order_paid。
