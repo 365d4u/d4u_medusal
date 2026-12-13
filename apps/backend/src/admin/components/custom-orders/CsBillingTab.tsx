@@ -156,7 +156,6 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
   // Card issuance form state
   const [allowItemDeselect, setAllowItemDeselect] = useState(true)
-  const [allowAmountEdit, setAllowAmountEdit] = useState(false)
   const [expiresDate, setExpiresDate] = useState('')
   const [requestOceanExemption, setRequestOceanExemption] = useState(false)
   const [issuingCard, setIssuingCard] = useState(false)
@@ -823,7 +822,6 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         suggested_amount_cents: amountCents!,
         item_kind: itemKind,
         allow_customer_deselect: allowItemDeselect,
-        allow_amount_edit: allowAmountEdit,
         label: `${row.order.order_no} · ${row.order.title}`,
       }
     })
@@ -1232,7 +1230,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     </Badge>
                   </div>
                   <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-                    新 Draft 与在制老单统一展示，支持自由混勾与按单微调本次建议收款额。
+                    可同时勾选新草稿与在制订单。请逐单确认收款金额，发卡后金额锁定。
                   </Text>
                 </div>
 
@@ -1415,7 +1413,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                             {!isFullyPaid && (
                               <div className="mt-3 flex flex-wrap items-center gap-2.5">
                                 <label className="text-xs font-medium text-ui-fg-subtle">
-                                  本次建议收款（{orderCurrencyCode}）：
+                                  本次收款（{orderCurrencyCode}）
                                 </label>
                                 <div className="w-36">
                                   <Input
@@ -1721,7 +1719,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div className="mt-4 rounded-lg border border-ui-border-base bg-ui-bg-subtle px-4 py-3.5">
                 <Text size="xsmall" className="text-ui-fg-subtle">
-                  合计本次建议收款金额
+                  本次收款合计
                 </Text>
                 <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums text-ui-fg-base">
                   {formatMoney(selectedBreakdown.totalCents, cardCurrency)}
@@ -1810,29 +1808,13 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                       允许客户取消勾选单品
                     </Label>
                     <Text size="xsmall" className="text-ui-fg-muted">
-                      客户可在收银台自由取消部分定制项
+                      开启后，客户可取消勾选部分订单。付款后卡片结清，未选订单需另行收款。
                     </Text>
                   </div>
                   <Switch
                     id="card-allow-deselect"
                     checked={allowItemDeselect}
                     onCheckedChange={setAllowItemDeselect}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <Label htmlFor="card-allow-edit" size="small" weight="plus">
-                      允许客户微调收款金额
-                    </Label>
-                    <Text size="xsmall" className="text-ui-fg-muted">
-                      开启后客户可自定义分笔实付金额
-                    </Text>
-                  </div>
-                  <Switch
-                    id="card-allow-edit"
-                    checked={allowAmountEdit}
-                    onCheckedChange={setAllowAmountEdit}
                   />
                 </div>
 

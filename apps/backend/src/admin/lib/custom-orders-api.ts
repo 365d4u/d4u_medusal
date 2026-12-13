@@ -350,7 +350,7 @@ export interface AdminPaymentCardItem {
   label?: string
   amount_cents: number
   suggested_amount_cents: number
-  allow_amount_edit: boolean
+  allow_amount_edit: false
   allow_customer_deselect: boolean
 }
 
@@ -375,7 +375,7 @@ export interface AdminPaymentCard {
   ocean_exempt?: boolean
   ocean_exempt_by_staff_id: string | null
   allow_item_deselect: boolean
-  allow_amount_edit: boolean
+  allow_amount_edit: false
   items: AdminPaymentCardItem[]
   settled_items: SettledCardItem[]
   deselected_order_ids: string[]
@@ -1692,7 +1692,6 @@ export const customOrdersApi = {
       suggested_amount_cents: number
       item_kind: PaymentCardItemKind
       allow_customer_deselect: boolean
-      allow_amount_edit: boolean
       label?: string
     }>
   }): Promise<AdminPaymentCard> {
@@ -1720,7 +1719,6 @@ export const customOrdersApi = {
       receipt_reference?: string
       provider_transaction_id?: string
       selected_order_ids?: string[]
-      amount_overrides_cents?: Record<string, number>
       note?: string
       installment_metadata?: {
         bnpl_provider?: string

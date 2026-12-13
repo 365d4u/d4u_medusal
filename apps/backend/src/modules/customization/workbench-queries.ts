@@ -13,7 +13,7 @@ export function adminCard(card: PaymentCard, origin: string | null, snapshotStat
     crm_contact_id: card.crm_contact_id, crm_channel: card.crm_channel, crm_conversation_id: card.crm_conversation_id,
     crm_agent_id: card.crm_agent_id, source: card.source, ocean_exempt_by_staff_id: card.ocean_exempt_by_staff_id,
     allow_item_deselect: view.items.some(item => item.allow_customer_deselect),
-    allow_amount_edit: view.items.some(item => item.allow_amount_edit),
+    allow_amount_edit: false,
     settled_total_cents: view.settled_total_cents ?? null, settled_items: view.settled_items ?? [],
     deselected_order_ids: view.deselected_order_ids ?? [], paid_at: card.paid_at, created_at: card.created_at,
     ...(sharePath && { share_path: sharePath, ...(origin && { payment_url: origin + sharePath }) }),

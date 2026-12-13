@@ -434,16 +434,16 @@ test('order center reconciles workflows and native ledgers without duplicating o
   })
 })
 
-test('card selection, adjusted amounts and malformed intent JSON stay scoped to the right orders',async t=>{
+test('card selection, fixed amounts and malformed intent JSON stay scoped to the right orders',async t=>{
   const {pg,rt,draft,pay,card,settle} = await fixture()
   t.after(() => pg.close())
   await nativeReadFixture(pg)
   const a = await draft(), b = await draft(), c = await draft(), unrelated = await draft()
   for (const order of [a,b,c,unrelated]) await pay(order.id,10000,'first-'+order.id)
   await linkPromotions(pg)
-  const items = [a,b,c].map(order=>({custom_order_id:order.id,amount_cents:200,allow_amount_edit:true}))
+  const items = [a,b,c].map(order=>({custom_order_id:order.id,amount_cents:order===a?50:200}))
   const issued = await card(items)
-  await settle(issued.access_token,'subset',{selected_order_ids:[a.id,b.id],amount_overrides_cents:{[a.id]:50}})
+  await settle(issued.access_token,'subset',{selected_order_ids:[a.id,b.id]})
   const detail = async (customId: string) => {
     const result = await readOrderCenter(pg,buyer,parseOrderQuery({}),'order_'+customId)
     assert.ok('order' in result)

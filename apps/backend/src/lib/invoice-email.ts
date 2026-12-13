@@ -4,6 +4,7 @@ import { randomUUID,createHash } from 'node:crypto'
 import { database } from '../modules/payment-shared/security'
 import { invoiceEmailTemplate } from './invoice-email-template'
 import { validInvoiceEmail } from './invoice-note'
+import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 const db=()=>database(process.env.DATABASE_URL!)
 const esc=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
@@ -16,7 +17,8 @@ export function invoiceMailKey(environment:string,number:string|number,recipient
 }
 export function renderInvoiceEmail(invoice:any,origin:string){
  const link=new URL(invoice.payment_url)
- if(link.origin!==origin||!/^\/payit\/\d+\/mo_[a-z0-9]{7}$/.test(link.pathname))throw Error('Invalid invoice email payment URL')
+ if(invoice.payment_url!==origin+link.pathname||!link.pathname.startsWith('/pay/')||
+    parseUnifiedInvoiceDisplayId(link.pathname.slice('/pay/'.length))!==Number(invoice.display_id))throw Error('Invalid invoice email payment URL')
  const amount=Number(invoice.amount).toFixed(2),products=invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', ')
  const values:any={ORDER_ID:esc(invoice.display_id),PAY_URL:esc(link.href),PRICE:'$'+amount,PRODUCT:esc(products),NOTE:esc(invoice.customer_note||'').replace(/\n/g,'<br>'),SITE_URL:esc(origin)}
  return {subject:`Invoice #${invoice.display_id}`,html:invoiceEmailTemplate.replace(/\{\{([A-Z_]+)\}\}/g,(_,key)=>values[key]??''),text:`Invoice #${invoice.display_id}\nComplete your purchase\n${products}\nTotal: $${amount} USD\n${invoice.customer_note||''}\n${link.href}`}

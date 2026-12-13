@@ -121,11 +121,12 @@ stateDiagram-v2
 ## 五、结构化聚合收款卡片（`CombinedPaymentCard`，方案 B）
 
 - 允许客服将同一客户名下的 `new_draft_deposit`（新草稿首付）、`active_order_installment`（进行中老单分批款）、`active_order_balance`（老单尾款）自由组合为一张卡片。
-- 客户支付前可取消勾选 `allow_customer_deselect: true` 的明细项，一次刷卡/BNPL 分期后由后端按 `allocations[]` 精确拆账，每笔生成幂等键 `${batch_idempotency_key}:${custom_order_id}`。
+- 客服开卡时按单确定 `suggested_amount_cents`。各项金额发卡后锁定。传入 `allow_amount_edit: true` 会返回 HTTP 400 和 `COMBINED_CARD_ITEM_INVALID`，省略或传入 `false` 均保存为 `false`。
+- 客户支付前可取消勾选 `allow_customer_deselect: true` 的明细项，至少保留一项。创建支付意图与结算时只传 `selected_order_ids` 指定选择，省略时全选。非空 `amount_overrides_cents` 会返回 HTTP 400 和 `COMBINED_CARD_ITEM_INVALID`，旧客户端的空对象仍可接受。后端按选中项锁定金额拆账，每笔生成幂等键 `${batch_idempotency_key}:${custom_order_id}`。
 - **并发防重付（HTTP `409` `COMBINED_PAYMENT_CONFLICT`）**：执行前实时校验所有选中订单，若任一订单已付清（`ORDER_ALREADY_PAID_IN_FULL`）、草稿已转正（`ORDER_ALREADY_PROMOTED`）、已取消（`ORDER_CANCELLED`）、请求额超剩余欠款（`AMOUNT_EXCEEDS_REMAINING_BALANCE`）或卡片过期（`CARD_EXPIRED`），整批拦截并返回精确冲突清单。
 - **Oceanpayment `$1,000` 限额**：单笔实付或合并卡片总额 `>= 100,000 cents`（`$1,000.00`）自动置 `requires_ocean_limit_waiver: true` 并输出提示。
 
-只有 `open` 和 `partially_executed` 可收款。其他状态返回 `CARD_NOT_PAYABLE`。若提供到期日，它须为 ISO 8601 日期或含时区时间戳。无效或已到期的时间一律拦截。发卡快照与实时欠款不符时返回 `REMAINING_BALANCE_CHANGED`，须刷新卡片。
+只有 `open` 卡可发起收款，一次结算后变为 `paid`。未选订单需另行收款。若提供到期日，它须为 ISO 8601 日期或含时区时间戳。无效或已到期的时间一律拦截。发卡快照与实时欠款不符时返回 `REMAINING_BALANCE_CHANGED`，须刷新卡片。
 
 ---
 
@@ -196,7 +197,7 @@ Admin 和 Store 的订单列表与详情都返回 `shipping_carrier`、`tracking
 
 **`GET /admin/payment-cards`** 支持 `crm_contact_id`、`customer_id`、`customer_email` 和 `status=open|paid|cancelled|expired` 精确组合筛选，邮箱忽略大小写。响应为 `{ payment_cards, count, limit, offset }`。
 
-- 每行包含 `id, card_no, customer_id, customer_email, status, effective_status, currency_code, total_amount_cents, settled_total_cents, ocean_over_limit, ocean_exempt, ocean_exempt_by_staff_id, allow_item_deselect, allow_amount_edit, items, settled_items, deselected_order_ids, expires_at, paid_at, created_at`。两个卡级编辑标志表示至少一项允许对应操作，各明细保留自己的权限。尚无结算回执时，结算总额为 `null`，结算明细与取消勾选清单均为空数组。
+- 每行包含 `id, card_no, customer_id, customer_email, status, effective_status, currency_code, total_amount_cents, settled_total_cents, ocean_over_limit, ocean_exempt, ocean_exempt_by_staff_id, allow_item_deselect, allow_amount_edit, items, settled_items, deselected_order_ids, expires_at, paid_at, created_at`。`allow_item_deselect` 表示至少一项允许取消勾选。卡片与各明细的 `allow_amount_edit` 均返回 `false`，包括历史卡片。尚无结算回执时，结算总额为 `null`，结算明细与取消勾选清单均为空数组。
 - `status` 保留持久化值，筛选使用 `effective_status`。到期的 `open / processing` 卡以及已标记 `expired` 的卡均匹配 `status=expired`。已付款或取消的卡保留原状态。
 - 仅 `effective_status=open` 返回 `share_path=/pay/{access_token}`，并在配置店铺 origin 时返回 `payment_url`。建卡 `POST /admin/payment-cards`（`201`）返回这些分享字段，并为开放卡保留既有的 `access_token`。客服可直接复制 `payment_url`。终态与实时过期卡省略分享字段和令牌。
 

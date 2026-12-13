@@ -414,6 +414,13 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const stale = await newCard()
   const open = await newCard()
   const tokenPath = '/store/payment-cards/' + open.access_token
+  assert.equal(open.items_json[0].allow_amount_edit, false)
+  assert.deepEqual((await pg.query('SELECT items_json FROM d4u_custom_payment_card WHERE id=$1', [open.id])).rows,
+    [{ items_json: open.items_json }])
+  // A pre-upgrade card may still have the retired permission in storage.
+  await pg.query(`UPDATE d4u_custom_payment_card SET items_json=jsonb_set(items_json,'{0,allow_amount_edit}','true') WHERE id=$1`, [open.id])
+  const legacy = (await request('/admin/payment-cards', 200, 'employee')).payment_cards.find(c => c.id === open.id)
+  assert.deepEqual([legacy.allow_amount_edit, legacy.items[0].allow_amount_edit], [false,false])
   await request('/store/payment-cards/missing',404)
   const preview = await request(tokenPath,200)
   assert.equal(preview.ocean_exempt,false)
@@ -422,7 +429,15 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     allow_amount_edit: false, allow_customer_deselect: true }])
   assert.doesNotMatch(JSON.stringify(preview), /"customer_email"|actor|access_token|staff_id|spec_json|cancellation_summary_json|notes?|physical_anchor|private-/)
   await request(tokenPath + '/payment-intents',400,undefined,{approved_refund_cents:10})
-  const checkout = await request(tokenPath + '/payment-intents',201,undefined,{idempotency_key:'card-pay',payment_provider:'paypal_ppcp'})
+  const cardPay = {idempotency_key:'card-pay',payment_provider:'paypal_ppcp'}
+  for (const amount of [1,500,999]) {
+    const err = await request(tokenPath + '/payment-intents',400,undefined,{...cardPay,amount_overrides_cents:{[draft.id]:amount}})
+    assert.equal(err.code,'COMBINED_CARD_ITEM_INVALID')
+    assert.match(err.message,/amount editing is disabled/)
+  }
+  await request(tokenPath + '/payment-intents',400,undefined,{...cardPay,amount_cents:1})
+  const checkout = await request(tokenPath + '/payment-intents',201,undefined,{...cardPay,amount_overrides_cents:{}})
+  assert.equal(checkout.amount_cents,500)
   const settle = await request(tokenPath + '/payment-intents/' + checkout.id + '/capture',200,'cus_b',{})
   assert.equal(settle.receipt.amount_cents,500)
   assert.equal(settle.status,'settled')
@@ -444,8 +459,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.query("UPDATE d4u_custom_payment_card SET status='expired' WHERE id=$1", [savedExpired.id])
     const anotherCustomer = await request(admin, 201, 'employee', { customer_id: 'cus_b', customer_email: 'b@example.test', product_total_cents: 10000 })
     delete process.env.STOREFRONT_URL
-    const otherCard = await request(cards, 201, 'employee', { items: [{ custom_order_id: anotherCustomer.id, amount_cents: 500,
+    const invalid = await request(cards, 400, 'employee', { items: [{ custom_order_id: anotherCustomer.id, amount_cents: 500,
       allow_customer_deselect: false, allow_amount_edit: true }] })
+    assert.equal(invalid.code,'COMBINED_CARD_ITEM_INVALID')
+    assert.match(invalid.message,/amount editing is disabled/)
+    const otherCard = await request(cards, 201, 'employee', { items: [{ custom_order_id: anotherCustomer.id, amount_cents: 500,
+      allow_customer_deselect: false, allow_amount_edit: false }] })
     assert.equal(otherCard.share_path, '/pay/' + otherCard.access_token)
     assert.ok(!('payment_url' in otherCard))
     assert.equal((await request(admin + '/context', 200, 'employee')).storefront_origin, null)
@@ -454,7 +473,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.equal(other.payment_cards[0].share_path, otherCard.share_path)
     assert.ok(!('payment_url' in other.payment_cards[0]))
     assert.equal(other.payment_cards[0].allow_item_deselect, false)
-    assert.equal(other.payment_cards[0].allow_amount_edit, true)
+    assert.equal(other.payment_cards[0].allow_amount_edit, false)
     process.env.STOREFRONT_URL = origin
     const path = cards + '?customer_email=A%40EXAMPLE.TEST'
     const { payment_cards: rows, count, limit, offset } = await request(path, 200, 'employee')

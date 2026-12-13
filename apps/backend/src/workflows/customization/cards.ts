@@ -39,7 +39,7 @@ export async function createCombinedPaymentCard(rt: CustomizationRuntime, { acto
       const o = live.get(item.custom_order_id)!
       if ((item.item_kind === 'new_draft_deposit') !== (o.status === 'draft')) conflict('Card item kind differs from order status')
       return { ...item, card_item_id: newId('ci'), label: item.label ?? o.custom_order_no, custom_order_no: o.custom_order_no,
-        allow_customer_deselect: item.allow_customer_deselect ?? true, allow_amount_edit: item.allow_amount_edit ?? false,
+        allow_customer_deselect: item.allow_customer_deselect ?? true, allow_amount_edit: false,
         expected_order_status: o.status, expected_remaining_balance_cents: o.remaining_balance_cents, physical_anchor: o.physical_anchor }
     })
     const card = { card_id: newId('cc'), customer_email: req.customer_email, currency_code: req.currency_code!,
@@ -73,10 +73,9 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
   const details = paymentDetails(actor, req.payment_provider, body)
   if (rt.intentGateway && !rt.gateway && requiresBoundIntent(actor, req.payment_provider) && (card.status !== 'paid' || card.receipt_json?.payment_intent_id))
     return confirmReferencedIntent(rt, card.id, true, req, details.reference!)
-  const overrides = req.amount_overrides_cents ?? {}
   const fingerprint = requestFingerprint({ actor_type: actor.type, card_id: card.id, payment_provider: req.payment_provider,
     payment_mode: req.payment_mode, payment_method: details.method, selected_order_ids: [...req.selected_order_ids].sort(),
-    amount_overrides_cents: Object.keys(overrides).sort().map(id => [id, overrides[id]]),
+    amount_overrides_cents: [], // Preserve the fingerprint of existing fixed-amount settlements.
     receipt_reference: details.reference, provider_transaction_id: details.transactionId,
     installment: req.installment_metadata, note: typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined })
 

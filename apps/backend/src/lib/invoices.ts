@@ -9,6 +9,7 @@ import { database, decimal, equal, sha256, seal } from "../modules/payment-share
 import { assertOceanAllowed, oceanAllowed } from "./payment-policy"
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
+import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TOKEN_PREFIX } from '../shared/contracts'
 
 const invalid=(message:string)=>new MedusaError(MedusaError.Types.INVALID_DATA,message)
 const db=()=>database(process.env.DATABASE_URL!)
@@ -41,19 +42,33 @@ export function invoiceShortKey(token:string){
   const digest=createHash("sha256").update(token).digest("hex")
   return "mo_"+(BigInt("0x"+digest)%(36n**7n)).toString(36).padStart(7,"0")
 }
-export function invoicePayPath(record:any){return `/payit/${record.display_id}/${invoiceShortKey(record.token)}`}
+type InvoiceLink = { display_id: number | string; token: string }
+const invalidLink = () => new MedusaError(MedusaError.Types.NOT_FOUND, 'Invoice not found or payment link is invalid.')
+export function invoiceUnifiedToken(record: InvoiceLink) {
+  if (!/^[1-9]\d*$/.test(String(record.display_id)) || !Number.isSafeInteger(Number(record.display_id)) ||
+      !/^[a-f0-9]{64}$/.test(record.token)) throw invalidLink()
+  const digest = createHash('sha256').update('unified-pay-v1:' + record.token).digest().subarray(0, 18)
+  return UNIFIED_INVOICE_TOKEN_PREFIX + BigInt(record.display_id).toString(36) + '.' + digest.toString('base64url')
+}
+export function invoicePayPath(record: InvoiceLink) { return '/pay/' + invoiceUnifiedToken(record) }
 // Compatibility alias for external clients that recognize WooCommerce payment links.
 // Existing mo_ URLs and the Medusa display ID are unchanged.
 export function invoiceCompatKey(token:string){return 'wc_order_'+createHash('sha256').update('woocommerce:'+token).digest('hex').slice(0,32)}
 export function validInvoiceKey(record:any,key:string){
+  if(isUnifiedInvoiceToken(key))return equal(invoiceUnifiedToken(record),key)
   if(/^wc_order_[a-f0-9]{32}$/.test(key))return equal(invoiceCompatKey(record.token),key)
   return /^mo_[a-z0-9]{7}$/.test(key)?equal(invoiceShortKey(record.token),key):/^[a-f0-9]{64}$/.test(key)&&equal(record.token,key)
 }
 export async function invoiceRecord(number:string,key?:string){
   if(!/^\d+$/.test(number))throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice not found.")
   const row=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",["invoice:"+number])).rows[0]?.payload
-  if(!row||(key!==undefined&&!validInvoiceKey(row,key)))throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice not found or payment link is invalid.")
+  if(!row||(key!==undefined&&(String(row.display_id)!==number||!validInvoiceKey(row,key))))throw invalidLink()
   return row
+}
+export async function invoiceRecordByToken(token: string) {
+  const id = parseUnifiedInvoiceDisplayId(token)
+  if (id === null) throw invalidLink()
+  return invoiceRecord(String(id), token)
 }
 export async function invoiceOrder(scope:any,record:any){
   const {data}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
@@ -75,7 +90,7 @@ export function invoiceView(record:any,order:any,admin=false){
   view.payment_config={ocean_sandbox:order.payment_settings?.ocean_sandbox,applepay_enabled:order.payment_settings?.applepay_enabled}
   view.payment_path=invoicePayPath(record)
   view.customer_note=record.customer_note||''
-  if(admin)Object.assign(view,{payment_url:process.env.STOREFRONT_URL+view.payment_path,note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
+  if(admin)Object.assign(view,{payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+view.payment_path,note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
   return view
 }
 export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean}={}){

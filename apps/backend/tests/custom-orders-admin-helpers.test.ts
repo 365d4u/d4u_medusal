@@ -751,7 +751,6 @@ test('Phase 4A: top-level /admin/payment-cards endpoints, /pay/<token> share tar
           suggested_amount_cents: 50000,
           item_kind: 'new_draft_deposit',
           allow_customer_deselect: true,
-          allow_amount_edit: false,
         },
       ],
     })
@@ -770,6 +769,9 @@ test('Phase 4A: top-level /admin/payment-cards endpoints, /pay/<token> share tar
   assert.equal(requests[0].method, 'GET')
   assert.equal(requests[1].url, '/admin/payment-cards')
   assert.equal(requests[1].method, 'POST')
+  const item = JSON.parse(requests[1].body!).items[0]
+  assert.equal(item.allow_customer_deselect, true)
+  assert.equal('allow_amount_edit' in item, false)
   assert.equal(requests[2].url, '/admin/payment-cards/cc_123/cancel')
   assert.equal(requests[2].method, 'POST')
   assert.equal(requests[3].url, '/admin/payment-cards/cc_123/payments')

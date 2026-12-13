@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { checkoutFixture } from './storefront-fixture'
+import { invoicePayPath } from '../src/lib/invoices'
 import PayPal from '../src/modules/paypal/service'
 import Ocean, { OceanApplePayProvider } from '../src/modules/oceanpayment/service'
 import { database,seal,sha256 } from '../src/modules/payment-shared/security'
@@ -36,6 +37,12 @@ test('the three native providers bind the new return profile to a saved session,
     const old=await provider.initiatePayment(input)
     if(Provider===PayPal) assert.deepEqual([paths.return_url,paths.cancel_url],['https://old.test/payment/return/','https://old.test/checkout/'])
     else assert.equal((old.data?.fields as any).backUrl,'https://old.test/checkout/')
+    const invoicePath = invoicePayPath({display_id:200005,token:'a'.repeat(64)})
+    const invoice = await provider.initiatePayment({...input,data:{...input.data,
+      return_path:invoicePath+'?payment_return=1',cancel_path:invoicePath,back_path:invoicePath}})
+    const invoiceUrl = options.storefront_url + invoicePath
+    if (Provider === PayPal) assert.deepEqual([paths.return_url,paths.cancel_url],[invoiceUrl+'?payment_return=1',invoiceUrl])
+    else assert.equal((invoice.data?.fields as any).backUrl,invoiceUrl)
     await provider.initiatePayment({...input,data:{...input.data,...profile,origin:'https://foreign.test'}})
     const saved=(await pg.query<any>('SELECT * FROM d4u_storefront_checkout_attempt WHERE id=$1',[id])).rows[0]
     const action=open<any>(secret,'storefront-action:'+ref,saved.action_ciphertext)

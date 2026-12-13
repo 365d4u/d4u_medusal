@@ -1,4 +1,5 @@
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
+import type { PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { assertExecuteCombinedPaymentCardRequest, ContractErrorCode, ContractValidationError, type CombinedPaymentConflictItem } from '../../shared/contracts'
 import { planCombinedPaymentAllocations, type LiveCustomOrderSnapshot } from '../../shared/customization-core'
 import { CardConflict, ordersById, update, type Actor, type Connection, type CustomOrder, type CustomizationRuntime, type PaymentCard, type Row, type Transaction } from '../../modules/customization/store'
@@ -26,9 +27,13 @@ export function cardRequest(card: PaymentCard, fields: Row) {
 }
 
 export async function prepareCard(rt: CustomizationRuntime, db: Connection, card: PaymentCard, req: CardRequest,
-  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string, boundIntent = false) {
+  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string, boundIntent?: PaymentIntent) {
   const ids = card.items_json.map(i => i.custom_order_id)
-  const key = req.idempotency_key, overrides = req.amount_overrides_cents ?? {}
+  // Never start a debit on an old edited checkout. A verified historical capture
+  // must still post its exact saved allocations, including during recovery.
+  const legacyAmounts = boundIntent?.amount_overrides_json
+  if (legacyAmounts && Object.keys(legacyAmounts).length && (!at || !boundIntent?.verified_capture_json))
+    throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }], 'Start a new fixed-amount checkout')
   const expiredAfterCapture = card.status === 'expired' && at && card.expires_at && Date.parse(at) < new Date(card.expires_at).getTime()
   if (card.status !== 'open' && !expiredAfterCapture) throw new CardConflict([{ reason: card.status === 'expired' ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE' }])
   const orders = await ordersById(db, ids, lock)
@@ -39,7 +44,8 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
   try {
     plan = planCombinedPaymentAllocations({ card_id: card.id, customer_email: card.customer_email, currency_code: card.currency_code,
       status: 'open', items: card.items_json, expires_at: expiresAt }, req.selected_order_ids, live,
-      { batch_idempotency_key: key, amount_overrides_cents: overrides, now_iso: at, bound_intent: boundIntent })
+      { batch_idempotency_key: req.idempotency_key, amount_overrides_cents: at ? legacyAmounts : undefined,
+        now_iso: at, bound_intent: !!boundIntent })
   } catch (error) {
     if (!(error instanceof ContractValidationError) || error.code !== ContractErrorCode.COMBINED_PAYMENT_CONFLICT) throw error
     const conflicts = error.details!.conflicts as CombinedPaymentConflictItem[]

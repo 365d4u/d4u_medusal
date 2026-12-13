@@ -10,7 +10,22 @@
 
 后台侧栏“账单 / Invoices”可创建和查询账单。创建页为英文界面，只需填写名称和金额，名称默认 Custom Piece，默认一条明细、数量为 1；金额为 USD 最终应收金额，包含需要收取的税费和运费。客户在付款页填写邮箱、收货和账单地址。既有多明细账单仍可正常查看和支付。
 
-创建后会立即生成原生 Medusa 待付款订单和短付款链接，格式为 `/payit/订单号/mo_xxxxxxx`。短码为 mo_ 前缀加 7 位小写字母/数字，总共 10 个字符，后缀不含连字符或下划线；已创建账单自动使用同样格式，旧的 `checkout/order-pay` 链接验证后跳转到短链接，支付返回参数仍保留。短码从原有随机密钥稳定派生，无需重建订单。付款页面与公开账单接口设有访问频率限制。账单列表提供“查看付款页”“复制链接”；原生 Orders 详情也有“账单付款页面”卡片。付款确认后，同一订单更新为已收款，不会另建一张订单。已付款页面显示 Payment received，禁止再次发起收款。
+创建后会立即生成原生 Medusa 待付款订单。账单列表、原生 Orders 详情、邮件和支付渠道回跳统一使用 `/pay/inv_<base36(display_id)>.<24 字符 base64url 摘要>`。新旧账单均从原有随机密钥派生链接，无需重建订单或迁移数据。付款确认后，同一订单更新为已收款，禁止重复支付。
+
+### 统一收款入口（Item 186）
+
+使用共享契约 `isUnifiedInvoiceToken` 区分人工账单和支付卡片。句点只出现在账单令牌中。编号部分是可逆的路由提示，后端按 `invoice:<十进制编号>` 查询后还会校验完整令牌。令牌持有人可查看并支付账单，请按私密链接处理。
+
+前端请求均带 `x-publishable-api-key`，无需客户身份。下表路径相对于 `/store/invoices/by-token/:token`，响应禁止缓存和传出来源页。
+
+| 方法与后缀 | 请求 | HTTP 200 响应 |
+| --- | --- | --- |
+| `GET` | 无 | `{ invoice }`，含 `payment_path`、`payment_choice` 和可用支付方式 |
+| `POST /method` | `provider_id` 和当前 `payment_version` | `{ invoice }`，下次请求使用返回的 `payment_choice.version` |
+| `POST /payment` | 同上，另传 `email`、`shipping_address`、`ip_address`，若 `same_address=false` 还需 `billing_address` | `{ session: { id, provider_id, data } }` |
+| `POST /complete` | `{}` | `{ invoice }`，仅 `status=paid` 表示收款已确认 |
+
+Wave 2 负责旧链接跳转。对于 `/payit/:number/:key` 和 `/checkout/order-pay/:number/?key=...`，用 `x-invoice-key` 携带原密钥请求 `GET /store/invoices/:number`。成功后向返回的同站 `invoice.payment_path` 发送 302，保留 `payment_return=1`，清除旧密钥。响应设置 `Cache-Control: private, no-store` 与 `Referrer-Policy: no-referrer`。旧编号接口继续接受 `mo_`、`wc_order_`、64 位 hex 和统一令牌。无效链接返回 404。
 
 新建原生订单与账单共用递增序列，起点为 **200000**。旧原生订单和导入的 WordPress 历史订单号保持不变；数据库事务失败等情况可能导致正常的序列空号。`apps/backend/src/scripts/set-order-number-start.ts` 只提高序列、不回退现有号码。
 

@@ -128,12 +128,53 @@ for (const scenario of ['order A and card B', 'workbench order and card B', 'ord
   })
 }
 
+test('Only issued prices reach the gateway, with required items and a single settlement for the selected subset', async t => {
+  const { pg, draft, card, session, capture, psp } = await setup(t)
+  const a = await draft(), b = await draft()
+  const issued = await card([{ custom_order_id:a.id, amount_cents:275, allow_customer_deselect:false },
+    { custom_order_id:b.id, amount_cents:125, allow_customer_deselect:true }])
+  const start = (fields:Row) => session(issued.access_token,'fixed',fields,holder)
+  const err = { httpStatus:400, code:'COMBINED_CARD_ITEM_INVALID' }
+  await assert.rejects(start({selected_order_ids:[b.id]}),err)
+  for (const amount_overrides_cents of [{[a.id]:1}, {[b.id]:125}, {[a.id]:150,[b.id]:250}])
+    await assert.rejects(start({amount_overrides_cents}),err)
+  assert.equal(psp.orders.size,0)
+  assert.deepEqual((await pg.query('SELECT id FROM d4u_custom_payment_intent')).rows,[])
+  const intent = await start({selected_order_ids:[a.id]})
+  assert.equal(intent.amount_cents,275)
+  assert.deepEqual((await getIntent(pg,intent.id)).amount_overrides_json,{})
+  assert.equal(psp.orders.get(intent.session!.order_id)!.purchase_units[0].amount.value,'2.75')
+  const paid = (await capture(intent.id,holder,issued.access_token)).card
+  assert.equal(paid.status,'paid')
+  assert.equal(paid.settled_total_cents,275)
+  assert.deepEqual(paid.deselected_order_ids,[b.id])
+  await assert.rejects(session(issued.access_token,'again',{},holder),{httpStatus:409})
+  assert.equal(psp.orders.size,1)
+})
+
+test('Pre-upgrade edited intents cannot start a debit but verified historical receipts retain their allocation', async t => {
+  const { pg, rt, draft, card, session, capture, psp } = await setup(t)
+  const order = await draft()
+  const issued = await card([{ custom_order_id:order.id, amount_cents:125 }])
+  const intent = await session(issued.access_token,'historical',{},holder)
+  // Simulate the original card (300) and an already issued PSP checkout for 125.
+  const items = [{ ...issued.items_json[0], suggested_amount_cents:300, allow_amount_edit:true }]
+  await pg.query('UPDATE d4u_custom_payment_card SET items_json=$1,total_amount_cents=300 WHERE id=$2',[JSON.stringify(items),issued.id])
+  await pg.query('UPDATE d4u_custom_payment_intent SET amount_overrides_json=$1 WHERE id=$2',
+    [JSON.stringify({[order.id]:125}),intent.id])
+  await assert.rejects(capture(intent.id,holder,issued.access_token),{httpStatus:409})
+  assert.equal(psp.operations.some(path => path.endsWith('/capture')),false)
+  await confirmCustomWebhook(rt,'paypal',intent.intent_no,psp.paypalNotice(intent.session!.order_id))
+  assert.equal((await getIntent(pg,intent.id)).status,'settled')
+  assert.equal((await getOrder(pg,order.id)).paid_total_cents,125)
+})
+
 test('PayPal card allocations use token ownership, survive session timeout, and a second real capture goes through exception refund', async t => {
   const { rt, pg, draft, card, session, capture, psp } = await setup(t)
   const a = await draft(), b = await draft()
-  const items = [a,b].map(o=>({custom_order_id:o.id,amount_cents:100,allow_amount_edit:true}))
+  const items = [a,b].map(o=>({custom_order_id:o.id,amount_cents:o===a?20:100}))
   const c = await card(items), other = await card(items)
-  const fields = { selected_order_ids: [b.id,a.id], amount_overrides_cents:{[a.id]:20} }
+  const fields = { selected_order_ids: [b.id,a.id] }
   psp.calls.failSession = true
   await assert.rejects(session(c.access_token,'winner',fields,holder),{code:'SESSION_FAILED'})
   const failed = (await pg.query<Row>("SELECT * FROM d4u_custom_payment_intent WHERE status='failed'")).rows[0]
@@ -245,16 +286,17 @@ test('Embedded invoice form keeps its card key and signature across payit return
   }
 })
 
-test('Ocean policy gates sessions at the live limit and caps editable amounts at the waived card total', async t => {
+test('Ocean policy gates sessions at the live limit and an exemption never permits an amount edit', async t => {
   const { rt, draft, card, session } = await setup(t)
   const o = await draft()
   const fields = {payment_provider:'ocean_card',billing_address:billing}
   await assert.rejects(session(o.id,'over',{...fields,amount_cents:100000}),{code:'OCEAN_LIMIT_EXCEEDED'})
-  const items = [{custom_order_id:o.id,amount_cents:100000,allow_amount_edit:true}]
+  const items = [{custom_order_id:o.id,amount_cents:100000}]
   const issued = await card(items)
   await assert.rejects(session(issued.access_token,'over',fields,holder),{code:'OCEAN_LIMIT_EXCEEDED'})
   const approved = await createCombinedPaymentCard(rt,{actor:admin,body:{items,request_ocean_limit_exemption:true}})
-  await assert.rejects(session(approved.access_token,'too-large',{...fields,amount_overrides_cents:{[o.id]:100001}},holder),{code:'OCEAN_LIMIT_EXCEEDED'})
+  await assert.rejects(session(approved.access_token,'too-large',{...fields,amount_overrides_cents:{[o.id]:100001}},holder),
+    {httpStatus:400,code:'COMBINED_CARD_ITEM_INVALID'})
   assert.equal((await session(approved.access_token,'original',fields,holder)).amount_cents,100000)
   rt.oceanPolicy = async () => ({ enabled:true,threshold:500,currency:'usd' })
   await assert.rejects(session(o.id,'changed',{...fields,amount_cents:50000}),{code:'OCEAN_LIMIT_EXCEEDED'})

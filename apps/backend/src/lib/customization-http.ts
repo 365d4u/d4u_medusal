@@ -76,7 +76,8 @@ export const workbenchContext: Execute = async (rt, c) => {
 }
 function adminCardDetail(card: PaymentCard) {
   const view = adminCard(card, resolveCustomStorefrontUrl())
-  return { ...view, created_by_staff_id: card.created_by_staff_id, items_json: card.items_json, version: card.version,
+  return { ...view, created_by_staff_id: card.created_by_staff_id,
+    items_json: card.items_json.map(item => ({ ...item, allow_amount_edit: false })), version: card.version,
     updated_at: card.updated_at, deleted_at: card.deleted_at, raw_total_amount_cents: card.raw_total_amount_cents,
     idempotency_key: card.idempotency_key, provider: card.provider, provider_payment_id: card.provider_payment_id,
     ...(card.receipt_json === null && { receipt_json: null }),

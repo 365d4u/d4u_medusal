@@ -59,15 +59,20 @@ test('Card replay checks selection, amounts, channel, mode, method and actor; no
   const { pg, rt, draft, card } = await fixture()
   t.after(() => pg.close())
   const a = await draft(), b = await draft(), c = await draft()
-  const issued = await card([a,b,c].map(o => ({ custom_order_id: o.id, amount_cents: 200, allow_amount_edit: true })))
+  const issued = await card([a,b,c].map(o => ({ custom_order_id: o.id, amount_cents: 200, allow_amount_edit: false })))
   const body = { idempotency_key: 'bundle', payment_provider: 'ocean_card', receipt_reference: 'receipt-card',
-    selected_order_ids: [a.id,b.id], amount_overrides_cents: { [a.id]: 10, [b.id]: 20 } }
+    selected_order_ids: [a.id,b.id] }
   const settle = (fields: Row = {}, actor: Actor = holder) => settleCombinedPaymentCard(rt, { actor,
     id: actor.type === 'staff' ? issued.id : issued.access_token, body: { ...body, ...fields } })
   const verify = t.mock.method(rt.gateway!, 'verifyCapture')
+  const tampered = { amount_overrides_cents: { [a.id]: 10, [b.id]: 20 } }
+  for (const actor of [holder, finance]) await assert.rejects(settle(tampered, actor),
+    { httpStatus: 400, code: 'COMBINED_CARD_ITEM_INVALID' })
+  assert.equal(verify.mock.callCount(), 0)
   const receipt = await settle()
-  assert.deepEqual(await settle({ selected_order_ids: [b.id,a.id], amount_overrides_cents: { [b.id]: 20, [a.id]: 10 } }), receipt)
-  for (const fields of [{ selected_order_ids: [b.id] }, { amount_overrides_cents: { [a.id]: 50, [b.id]: 20 } },
+  assert.deepEqual(await settle({ selected_order_ids: [b.id,a.id], amount_overrides_cents: {} }), receipt)
+  await assert.rejects(settle(tampered), { httpStatus: 400, code: 'COMBINED_CARD_ITEM_INVALID' })
+  for (const fields of [{ selected_order_ids: [b.id] },
     { payment_provider: 'afterpay' }, { payment_mode: 'full' }, { payment_method: 'other' }, { receipt_reference: 'different' }]) {
     await assert.rejects(settle(fields), { httpStatus: 409, code: 'COMBINED_PAYMENT_CONFLICT' })
   }
@@ -81,9 +86,10 @@ test('Card replay checks selection, amounts, channel, mode, method and actor; no
   const view = await cardDetail(rt, { actor: holder, id: issued.access_token, body: {} }) as Row
   assert.deepEqual(view, receipt.card)
   assert.equal(view.suggested_total_cents, 600)
-  assert.equal(view.settled_total_cents, 30)
-  assert.deepEqual(view.settled_items, [{ custom_order_id: a.id, custom_order_no: a.order_no, allocated_amount_cents: 10 },
-    { custom_order_id: b.id, custom_order_no: b.order_no, allocated_amount_cents: 20 }])
+  assert.equal(view.status, 'paid')
+  assert.equal(view.settled_total_cents, 400)
+  assert.deepEqual(view.settled_items, [{ custom_order_id: a.id, custom_order_no: a.order_no, allocated_amount_cents: 200 },
+    { custom_order_id: b.id, custom_order_no: b.order_no, allocated_amount_cents: 200 }])
   assert.deepEqual(view.deselected_order_ids, [c.id])
   assert.ok(Date.parse(view.executed_at))
   assert.equal(view.settled_ocean_over_limit, false)
@@ -132,13 +138,14 @@ test('Issued and settled Ocean decisions use the current policy and an approval 
   const { id } = await draft()
   let enabled = true, threshold = 500
   rt.oceanPolicy = async () => ({ enabled, threshold, currency: 'usd' })
-  const items = [{ custom_order_id: id, amount_cents: 60000, allow_amount_edit: true }]
+  const items = [{ custom_order_id: id, amount_cents: 60000 }]
   const open = await card(items)
   assert.equal(open.ocean_over_limit, true)
   const ocean = { payment_provider: 'ocean_card' }
   await assert.rejects(settle(open.access_token, 'denied', ocean), { code: 'OCEAN_LIMIT_EXCEEDED' })
   const waived = await createCombinedPaymentCard(rt, { actor: admin, body: { items, request_ocean_limit_exemption: true } })
-  await assert.rejects(settle(waived.access_token, 'increased', { ...ocean, amount_overrides_cents: { [id]: 60001 } }), { httpStatus: 422 })
+  await assert.rejects(settle(waived.access_token, 'increased', { ...ocean, amount_overrides_cents: { [id]: 60001 } }),
+    { httpStatus: 400, code: 'COMBINED_CARD_ITEM_INVALID' })
   assert.equal((await settle(waived.access_token, 'approved', ocean)).card.settled_ocean_over_limit, true)
   enabled = false
   const disabled = await card(items)

@@ -1,6 +1,6 @@
 import { decimal } from './money-amount'
 import { seal as encrypt } from '../customer-account/cipher'
-import type { CheckoutAction } from '../../shared/contracts'
+import { isUnifiedInvoiceToken, type CheckoutAction } from '../../shared/contracts'
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 import { Pool } from "pg"
 
@@ -41,6 +41,9 @@ export function sameOriginReturnPath(value: unknown, fallback = '/payment/return
   return value
 }
 export function paymentReturnUrl(base:string,path:unknown,fallback:string){
+  if (typeof path === 'string' && path.startsWith('/pay/') &&
+      isUnifiedInvoiceToken(path.slice('/pay/'.length).replace(/\?payment_return=1$/, '')))
+    return base.replace(/\/+$/, '') + path
   const allowed=typeof path==='string'&&(/^\/payit\/\d+\/mo_[a-z0-9]{7}(\?payment_return=1)?$/.test(path)||/^\/checkout\/order-pay\/\d+\/\?pay_for_order=true&key=[a-f0-9]{64}(&payment_return=1)?$/.test(path))
   return base+(allowed?path:fallback)
 }

@@ -2,8 +2,11 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { PGlite } from "@electric-sql/pglite"
 import { Modules } from "@medusajs/framework/utils"
-import { beginInvoicePayment,validateInvoice,cleanInvoiceAddress,invoiceShortKey,invoicePayPath,validInvoiceKey,invoicePaymentChoice,assertInvoiceChoice,currentInvoiceSession,validateInvoiceProvider,OCEAN_INVOICE_PROVIDERS } from "../src/lib/invoices"
+import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShortKey, invoicePayPath, validInvoiceKey,
+  invoicePaymentChoice, assertInvoiceChoice, currentInvoiceSession, validateInvoiceProvider, OCEAN_INVOICE_PROVIDERS,
+  invoiceUnifiedToken, invoiceCompatKey, invoiceView } from '../src/lib/invoices'
 import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
+import { redactWooUrl } from '../src/lib/woocommerce-logging'
 test('Invoice amount is calculated from validated line items, ignoring supplied totals',()=>{
   const invoice=validateInvoice({items:[{title:'Custom deposit',quantity:3,unit_price:'0.10'},{title:'Delivery',quantity:1,unit_price:'0.20'}],amount:0.01})
   assert.equal(invoice.amount,.5)
@@ -16,20 +19,46 @@ test('Invoice address validates required fields and normalizes country',()=>{
 test('Payment return paths remain on this store and cannot redirect to another origin',()=>{
   const base='https://store.example.invalid',path='/checkout/order-pay/200000/?pay_for_order=true&key='+'a'.repeat(64)+'&payment_return=1'
   assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+path)
-  const short=invoicePayPath({display_id:200005,token:'b'.repeat(64)})
-  for(const path of [short,short+'?payment_return=1'])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+path)
-  for(const path of ['https://attacker.invalid/','//attacker.invalid/','/\\attacker.invalid/','javascript:alert(1)',short+'?redirect=https://attacker.invalid',short+'\n',short+'/../',short.slice(0,-1)])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+'/checkout/')
+  const pay=invoicePayPath({display_id:200005,token:'b'.repeat(64)})
+  assert.equal(paymentReturnUrl(base+'/',pay,'/checkout/'),base+pay)
+  for(const path of [pay,pay+'?payment_return=1','/payit/200005/mo_abc1234?payment_return=1'])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+path)
+  for(const path of ['https://attacker.invalid/','//attacker.invalid/','/\\attacker.invalid/','javascript:alert(1)',pay+'?redirect=https://attacker.invalid',pay+'\n',pay+'/../',pay.slice(0,-1),pay+'?payment_return=1&next=/','/pay/'+'A'.repeat(43)])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+'/checkout/')
 })
 
-test('Short invoice keys are stable, URL safe, bound to the invoice secret, and retain legacy access',()=>{
+test('Unified invoice token matches the v1 digest vector, binds both ID and secret and retains legacy access',()=>{
   const record={display_id:200005,token:'a'.repeat(64)},key=invoiceShortKey(record.token)
   assert.match(key,/^mo_[a-z0-9]{7}$/)
   assert.equal(key.length,10)
-  assert.equal(invoicePayPath(record),'/payit/200005/'+key)
+  const token='inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-'
+  assert.equal(invoiceUnifiedToken(record),token)
+  assert.equal(invoiceUnifiedToken({...record,display_id:'200005'}),token)
+  for (const display_id of ['0200005','0x10',0,-1,1.5,Number.MAX_SAFE_INTEGER+1])
+    assert.throws(() => invoiceUnifiedToken({...record,display_id}), {type:'not_found'})
+  assert.equal(invoicePayPath(record),'/pay/'+token)
+  assert.ok(validInvoiceKey(record,token))
+  assert.ok(validInvoiceKey(record,invoiceCompatKey(record.token)))
+  assert.equal(validInvoiceKey({...record,display_id:200006},token),false)
+  assert.equal(validInvoiceKey({...record,token:'b'.repeat(64)},token),false)
+  assert.equal(validInvoiceKey(record,token.replace('4abp','04abp')),false)
+  assert.equal(redactWooUrl('/store/invoices/by-token/'+token+'/payment'),'/store/invoices/by-token/[REDACTED]/payment')
+  assert.equal(redactWooUrl('/pay/'+token),'/pay/[REDACTED]')
   assert.equal(invoiceShortKey(record.token),key)
   assert.ok(validInvoiceKey(record,key))
   assert.ok(validInvoiceKey(record,record.token))
   for(const other of ['',key.slice(1),key+'a','mo_abc_def','mo_abc-def','wc_order_32e234','!'.repeat(15),invoiceShortKey('b'.repeat(64)),'b'.repeat(64)])assert.equal(validInvoiceKey(record,other),false)
+})
+
+test('Admin and public invoice views share a canonical path without exposing the original invoice key',t=>{
+  const record={display_id:200005,token:'a'.repeat(64),amount:30,currency_code:'usd'}
+  const order={items:[],payment_collections:[]}
+  const prior=process.env.STOREFRONT_URL
+  t.after(()=>{if(prior===undefined) delete process.env.STOREFRONT_URL; else process.env.STOREFRONT_URL=prior})
+  process.env.STOREFRONT_URL='https://store.example.test/'
+  const view=invoiceView(record,order),admin=invoiceView(record,order,true)
+  assert.equal(admin.payment_url,'https://store.example.test'+invoicePayPath(record))
+  assert.equal(view.payment_path,admin.payment_path)
+  assert.equal(view.payment_url,undefined)
+  assert.equal(JSON.stringify(view).includes(record.token),false)
 })
 
 
@@ -155,6 +184,9 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     const recreated = await beginInvoicePayment(scope, record, input, '192.0.2.10')
     assert.deepEqual(deletedSessions, ['payses_sd_1'])
     assert.equal(recreated.session.id, 'payses_sd_2')
+    assert.equal(recreated.session.data.back_path, invoicePayPath(record))
+    assert.equal(recreated.session.data.cancel_path, invoicePayPath(record))
+    assert.equal(recreated.session.data.return_path, invoicePayPath(record) + '?payment_return=1')
   } finally {
     for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v
     await pg.close()

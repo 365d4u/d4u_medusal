@@ -123,7 +123,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   if (body.currency_code !== undefined && (typeof body.currency_code !== 'string' || body.currency_code.toLowerCase() !== target.currency_code)) invalid('Currency differs from the target')
   const cardInput = card && cardRequest(card, { ...body, payment_mode: mode })
   const selected = cardInput ? [...cardInput.selected_order_ids].sort() : [target.id]
-  const overrides = Object.fromEntries(Object.entries(cardInput?.amount_overrides_cents ?? {}).sort(([a],[b]) => a.localeCompare(b)))
+  // Preserve the fixed-amount fingerprint and non-null JSON column for idempotent retries.
+  const overrides = {}
   const fingerprint = requestFingerprint({ target: target.id, provider, mode, amount, selected, overrides, currency: target.currency_code,
     expected_version: body.expected_version, path, billing })
   const targetColumn = card ? 'payment_card_id' : 'custom_order_id'
@@ -259,8 +260,8 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
   if (i.payment_card_id) {
     const card = await getCard(tx, i.payment_card_id, false, true)
     if (card.customer_id !== i.customer_id || card.currency_code !== i.currency_code) conflict('Payment card ownership or currency changed')
-    const req = cardRequest(card, { ...fields, selected_order_ids: i.selected_order_ids_json, amount_overrides_cents: i.amount_overrides_json })
-    const prepared = await prepareCard(rt, tx, card, req, policy, true, capturedAt, true)
+    const req = cardRequest(card, { ...fields, selected_order_ids: i.selected_order_ids_json })
+    const prepared = await prepareCard(rt, tx, card, req, policy, true, capturedAt, i)
     for (const o of prepared.orders)
       if (i.selected_order_ids_json.includes(o.id)) await tx.checkOrder?.(o,capturedAt?'post_capture':'capture',undefined,i.id)
     if (prepared.plan.total_charged_cents !== i.amount_cents) conflict('Payment card allocations changed')
@@ -484,10 +485,8 @@ export async function confirmReferencedIntent(rt: CustomizationRuntime, target: 
       (body.currency_code && body.currency_code.toLowerCase() !== row.currency_code)) conflict('Payment differs from the saved intent')
   if (card) {
     const selected = [...body.selected_order_ids].sort()
-    const overrides = body.amount_overrides_cents ?? {}
     if (JSON.stringify(selected) !== JSON.stringify([...row.selected_order_ids_json].sort()) ||
-        Object.keys(overrides).length !== Object.keys(row.amount_overrides_json).length ||
-        Object.entries(overrides).some(([k,v]) => row.amount_overrides_json[k] !== v)) conflict('Card allocations differ from the saved intent')
+        Object.keys(row.amount_overrides_json).length) conflict('Card allocations differ from the saved intent')
   }
   return confirm(rt, normalized(row))
 }

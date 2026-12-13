@@ -1,6 +1,7 @@
 // Used on raw request URLs, referrers and URLs embedded in event text.
 export function redactPaymentUrlSecrets(text: string): string {
   return text.replace(/(\/(?:pay|custom-payment-cards|store\/(?:custom-orders\/)?payment-cards)\/)[^/?#\s]+/gi, '$1[REDACTED]')
+    .replace(/(\/store\/invoices\/by-token\/)[^/?#\s]+/gi, '$1[REDACTED]')
     .replace(/(\/payit\/\d+\/)[^/?#\s]+/gi, '$1[REDACTED]')
     .replace(/(\/(?:checkout|custom-payment)\/(?:callback|return)\/?\?)([^#\s]*)/gi, (_match, prefix, query: string) =>
       prefix + query.replace(/(^|&)([^=&]+)=[^&]*/g, '$1$2=[REDACTED]'))

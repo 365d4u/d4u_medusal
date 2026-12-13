@@ -93,7 +93,7 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPay
     ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => ({
       label: i.label, item_kind: i.item_kind, target_type: i.target_type ?? cardTargetType(i.item_kind),
       custom_order_no: i.custom_order_no, custom_order_id: i.custom_order_id, amount_cents: i.suggested_amount_cents,
-      suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: i.allow_amount_edit, allow_customer_deselect: i.allow_customer_deselect,
+      suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: false, allow_customer_deselect: i.allow_customer_deselect,
     })), ...settledCard(c) }
 }
 export async function orderDetail(db: Connection, identifier: string, actor: Actor) {
