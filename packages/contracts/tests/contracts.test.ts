@@ -6,6 +6,9 @@ import {
   DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU,
   POLICY_A_CUMULATIVE,
   POLICY_B_DEFAULT,
+  UNIFIED_INVOICE_TOKEN_PREFIX,
+  isUnifiedInvoiceToken,
+  parseUnifiedInvoiceDisplayId,
   assertApproveStageOverrideRequest,
   assertCancelCustomOrderRequest,
   assertCreateCombinedPaymentCardRequest,
@@ -29,6 +32,59 @@ import {
   requiresOceanLimitWaiver,
   validatePhysicalJewelryAnchor,
 } from '../src/index'
+
+describe('Unified invoice payment tokens', () => {
+  const digest = 'k8xQ2mN9pL4vR7tW3yB6zF1h'
+  it('round-trips canonical positive display IDs and base64url digests', () => {
+    assert.equal(UNIFIED_INVOICE_TOKEN_PREFIX, 'inv_')
+    assert.equal(parseUnifiedInvoiceDisplayId('inv_8d6.' + digest), 10842)
+    for (const id of [1, 35, 36, 200005, Number.MAX_SAFE_INTEGER]) {
+      const token = 'inv_' + id.toString(36) + '.' + '_-'.repeat(12)
+      assert.equal(isUnifiedInvoiceToken(token), true)
+      assert.equal(parseUnifiedInvoiceDisplayId(token), id)
+    }
+  })
+
+  it('rejects noncanonical IDs, malformed digests and payment card tokens even with an inv_ prefix', () => {
+    for (const token of [
+      undefined, null, 1, ['inv_8d6.' + digest], 'inv_' + 'A'.repeat(39), 'mo_abc1234', 'a'.repeat(64),
+      ...['', '0', '01', '-1', '8D6', '1.', 'a_', (Number.MAX_SAFE_INTEGER + 1).toString(36), 'z'.repeat(99)]
+        .map(id => 'inv_' + id + '.' + digest),
+      'INV_1.' + digest, 'inv_1.' + digest.slice(1), 'inv_1.' + digest + 'a',
+      'inv_1.' + digest + '\n', 'inv_1.' + digest.slice(1) + '=', 'inv_1/' + digest,
+    ]) {
+      assert.equal(isUnifiedInvoiceToken(token), false)
+      assert.equal(parseUnifiedInvoiceDisplayId(token), null)
+    }
+  })
+})
+
+describe('Fixed payment card amounts', () => {
+  const item = { custom_order_id: 'co_a', item_kind: 'active_order_balance', suggested_amount_cents: 500 }
+  const issue = (fields: object) => assertCreateCombinedPaymentCardRequest({
+    customer_email: 'vip@example.com', created_by_staff_id: 'staff', items: [{ ...item, ...fields }],
+  })
+  const pay = { card_id: 'card', selected_order_ids: ['co_a'], payment_mode: 'partial',
+    payment_provider: 'paypal_ppcp', idempotency_key: 'pay' }
+  const disabled = { code: ContractErrorCode.COMBINED_CARD_ITEM_INVALID, httpStatus: 400, message: /amount editing is disabled/ }
+
+  it('locks every issued amount and preserves the independent deselection flag', () => {
+    assert.equal(issue({}).items[0].allow_amount_edit, false)
+    const locked = issue({ allow_amount_edit: false, allow_customer_deselect: false }).items[0]
+    assert.equal(locked.allow_amount_edit, false)
+    assert.equal(locked.allow_customer_deselect, false)
+    assert.equal(locked.suggested_amount_cents, 500)
+    assert.throws(() => issue({ allow_amount_edit: true }), disabled)
+  })
+
+  it('accepts legacy empty maps but rejects every amount override including the issued amount', () => {
+    assert.deepEqual(assertExecuteCombinedPaymentCardRequest(pay), pay)
+    assert.deepEqual(assertExecuteCombinedPaymentCardRequest({ ...pay, amount_overrides_cents: {} }), pay)
+    for (const amount_overrides_cents of [{ co_a: 1 }, { co_a: 500 }, { other: 600 }, { co_a: null }, [], null, '']) {
+      assert.throws(() => assertExecuteCombinedPaymentCardRequest({ ...pay, amount_overrides_cents }), disabled)
+    }
+  })
+})
 
 const validAnchor = createDefaultGenericJewelryAnchor({
   physical_product_id: 'prod_custom_generic_01',

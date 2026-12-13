@@ -76,7 +76,7 @@ export interface CreateCombinedPaymentCardItemInput {
   item_kind: CombinedCardItemKind
   suggested_amount_cents: Cents
   allow_customer_deselect?: boolean
-  allow_amount_edit?: boolean
+  allow_amount_edit?: false
   label?: string
   expected_order_status?: CustomOrderStatus
   expected_remaining_balance_cents?: Cents
@@ -110,7 +110,7 @@ export interface CombinedPaymentCardItemDTO {
 
 export type PublicPaymentCardItemDTO = Pick<CombinedPaymentCardItemDTO,
   'target_type' | 'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' | 'suggested_amount_cents' |
-  'allow_customer_deselect' | 'allow_amount_edit'> & { amount_cents: Cents }
+  'allow_customer_deselect'> & { amount_cents: Cents; allow_amount_edit: false }
 
 export interface PaymentCardReceipt {
   amount_cents: Cents
@@ -165,8 +165,6 @@ export interface ExecuteCombinedPaymentCardRequest {
   card_id: string
   /** Subset of custom_order_ids the customer chose to pay in this swipe. */
   selected_order_ids: string[]
-  /** Optional custom amount overrides for items with allow_amount_edit === true. */
-  amount_overrides_cents?: Record<string, Cents>
   payment_mode: PaymentMode
   payment_provider: PaymentProviderCode
   installment_metadata?: InstallmentMetadata
@@ -293,6 +291,12 @@ export function assertCreateCombinedPaymentCardRequest(
       `items[${i}].suggested_amount_cents`
     )
 
+    if (optionalBoolean(item.allow_amount_edit, 'allow_amount_edit', ContractErrorCode.COMBINED_CARD_ITEM_INVALID)) {
+      throw new ContractValidationError(
+        ContractErrorCode.COMBINED_CARD_ITEM_INVALID,
+        `items[${i}].allow_amount_edit must be false. Customer amount editing is disabled.`
+      )
+    }
     if (item.expected_order_status !== undefined && !isCustomOrderStatus(item.expected_order_status)) {
       throw new ContractValidationError(ContractErrorCode.COMBINED_CARD_ITEM_INVALID, 'Invalid expected_order_status')
     }
@@ -308,7 +312,7 @@ export function assertCreateCombinedPaymentCardRequest(
       item_kind: item.item_kind as CombinedCardItemKind,
       suggested_amount_cents,
       allow_customer_deselect: optionalBoolean(item.allow_customer_deselect, 'allow_customer_deselect', ContractErrorCode.COMBINED_CARD_ITEM_INVALID) ?? true,
-      allow_amount_edit: optionalBoolean(item.allow_amount_edit, 'allow_amount_edit', ContractErrorCode.COMBINED_CARD_ITEM_INVALID) ?? false,
+      allow_amount_edit: false,
       ...(isNonEmptyString(item.label) ? { label: item.label.trim() } : {}),
       ...(item.expected_order_status !== undefined
         ? { expected_order_status: item.expected_order_status as CustomOrderStatus }
@@ -402,33 +406,20 @@ export function assertExecuteCombinedPaymentCardRequest(
     )
   }
 
-  let amount_overrides_cents: Record<string, Cents> | undefined
-  if (raw.amount_overrides_cents !== undefined) {
-    if (
-      !raw.amount_overrides_cents ||
-      typeof raw.amount_overrides_cents !== 'object' ||
-      Array.isArray(raw.amount_overrides_cents)
-    ) {
-      throw new ContractValidationError(
-        ContractErrorCode.COMBINED_CARD_ITEM_INVALID,
-        'amount_overrides_cents must be a map of custom_order_id -> positive integer cents'
-      )
-    }
-    amount_overrides_cents = {}
-    for (const [orderId, amount] of Object.entries(
-      raw.amount_overrides_cents as Record<string, unknown>
-    )) {
-      amount_overrides_cents[orderId] = assertPositiveCents(
-        amount,
-        `amount_overrides_cents.${orderId}`
-      )
-    }
+  // Older clients may send an empty map even when paying the issued amounts.
+  const overrides = raw.amount_overrides_cents
+  if (overrides !== undefined && (
+    !overrides || typeof overrides !== 'object' || Array.isArray(overrides) || Object.keys(overrides).length > 0
+  )) {
+    throw new ContractValidationError(
+      ContractErrorCode.COMBINED_CARD_ITEM_INVALID,
+      'Omit amount_overrides_cents. Customer amount editing is disabled.'
+    )
   }
 
   return {
     card_id,
     selected_order_ids,
-    ...(amount_overrides_cents ? { amount_overrides_cents } : {}),
     payment_mode: raw.payment_mode as PaymentMode,
     payment_provider: raw.payment_provider as PaymentProviderCode,
     ...(raw.installment_metadata !== undefined
