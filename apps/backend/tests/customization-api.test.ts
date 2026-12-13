@@ -719,7 +719,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     const final = await request(customer + reviewPath(await artifact(3)), 200, 'cus_a', approved)
     assert.equal(final.order.current_stage, 4)
     assert.equal(final.can_ship, true)
-    await request(byId + '/quote-revisions', 200, 'employee', { new_product_total_cents: 10100, revision_reason: 'Upgrade' })
+    await request(byId + '/quote-revisions', 200, 'employee', { new_product_total_cents: 10100, revision_reason: 'Upgrade',
+      customer_acknowledged:true,crm_message_ref:'reviewed' })
     const blocked = await request(byId + '/ship', 409, 'employee', shipment)
     assert.equal(blocked.code, 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
     assert.deepEqual(blocked.details, { shortfall_cents: 100 })
@@ -732,6 +733,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await request(byId + '/payments', 200, 'finance', { note: 'Final balance', amount_cents: 100, idempotency_key: 'balance' })
     assert.equal((await request(byId, 200, 'employee')).progress.can_ship, true)
     const last = reviewPath(await artifact(4))
+    await pg.query("UPDATE fixture_native_order SET verified=true WHERE id=$1",['order_'+order.id])
     const shipped = (await request(byNumber + '/ship', 200, 'employee', shipment)).order
     assert.equal(shipped.shipped_by, 'employee')
     assert.equal(shipped.status, 'shipped')

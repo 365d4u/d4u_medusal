@@ -38,12 +38,19 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
     approvedAdjustment: differenceLimit(row)>0
       ? row.custom_status === 'cancelled' ? 'cancellation' : 'confirmed_reduction'
       : undefined,
-    // No immutable address approval is recorded by today's promotion workflow.
-    addressVerified: false,
+    addressVerified: row.address_verified,hasAddress:!!row.address_digest,
+    busy:!!row.busy_id,manage:access.manage,nativeAdmin:access.nativeAdmin,
+    productionApproved:[1,2,3].every(stage=>row.approved.includes(stage)),
+    pendingQuote:!!row.pending_no && !row.gap,
+    approvedQuoteOnly:row.reasons.length===1 && row.reasons[0]==='QUOTE_REVIEW',
+    nativeRefund:row.single_capture && row.priced && Number(row.reserved)===0 &&
+      row.order_status==='active' && row.reasons.every((r:string)=>r==='INVOICE_MANUAL'),
+    hasRemaining:row.has_remaining,hasUnshipped:row.has_unshipped,hasUndelivered:row.has_undelivered,
   })
   const updated_at = new Date(row.changed_at).toISOString()
   const version = createHash('sha256').update(JSON.stringify([row.id,row.native_version,row.custom_version,
-    updated_at,states,row.reserved,row.reasons,row.custom_stage,row.quote_revision,row.pending_review])).digest('hex')
+    updated_at,states,row.reserved,row.reasons,row.custom_stage,row.quote_revision,row.pending_review,
+    row.pending_no,row.approved,row.address_digest,row.address_verified,row.busy_id])).digest('hex')
   return { order_id: row.id, order_no: row.order_no, currency_code: row.currency_code, minor_digits: row.minor_digits,
     ...states, ...actions, custom_stage: row.custom_stage, version, created_at: new Date(row.created_at).toISOString(), updated_at }
 }
@@ -64,6 +71,8 @@ function customDetail(row: Row): OrderDetail['custom'] {
   })
   return { custom_order_id: row.custom_id, version: row.custom_version, quote_revision: row.quote_revision,
     product_minor: row.product, shipping_minor: row.shipping, artifacts: row.artifacts ?? [],
+    ...(row.pending_no && !row.gap && {pending_quote:{revision:row.pending_no,
+      product_minor:row.proposed_product,shipping_minor:row.proposed_shipping}}),
     stages: progress.stages.map(stage => ({ stage: stage.stage_no, threshold_minor: stage.unlock_threshold_cents,
       previous_approved: stage.previous_stage_artifact_approved })) }
 }

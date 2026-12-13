@@ -7,8 +7,10 @@ export async function nativeReadFixture(pg: PGlite) {
     CREATE TEMP TABLE currency(code text PRIMARY KEY,decimal_digits int,deleted_at timestamptz);
     INSERT INTO currency VALUES ('usd',2),('eur',2),('jpy',0);
     CREATE TEMP TABLE "order"(id text PRIMARY KEY,display_id int,customer_id text DEFAULT 'cus_a',email text,
-      currency_code text DEFAULT 'usd',metadata jsonb DEFAULT '{}',version int DEFAULT 1,status text DEFAULT 'pending',
+      currency_code text DEFAULT 'usd',metadata jsonb DEFAULT '{}',version int DEFAULT 1,status text DEFAULT 'pending',shipping_address_id text,
       created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz,is_draft_order boolean DEFAULT false);
+    CREATE TEMP TABLE order_address(id text PRIMARY KEY,first_name text,last_name text,company text,address_1 text,
+      address_2 text,city text,province text,country_code text,postal_code text,phone text,updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TEMP TABLE order_summary(order_id text,version int DEFAULT 1,totals jsonb,deleted_at timestamptz);
     CREATE TEMP TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
     CREATE TEMP TABLE order_cart(order_id text,cart_id text,deleted_at timestamptz);

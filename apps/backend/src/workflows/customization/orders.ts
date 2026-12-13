@@ -1,9 +1,9 @@
 import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
-import { applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
+import { evaluateAutoReleases, applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
 import { anchorColumns, assertMutable, conflict, CustomizationError, expireUnissuedOrderIntents, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
-  type Actor, type CustomOrder, type CustomizationRuntime, type Row } from '../../modules/customization/store'
+  type Actor, type CustomOrder, type CustomizationRuntime, type Transaction, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
 import { recordArtifactDecision } from './fulfillment'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
@@ -68,6 +68,7 @@ export async function addCustomArtifact(rt: CustomizationRuntime, { id, actor, b
     const order = await orderForChange(tx, id!, body.expected_version)
     assertMutable(order)
     const rawKind = body.kind
+    if (body.review) await tx.checkOrder?.(order,'advance')
     const aliases: Record<string,string> = { cad_3d: 'cad_3d_render', production_photo: 'production_qc_photo', qc_video: 'production_qc_video' }
     const a = assertSubmitArtifactRequest({ custom_order_id: order.id, stage_no: body.stage_no ?? body.stage,
       kind: aliases[rawKind] ?? rawKind, title: body.title ?? rawKind, media_urls: body.media_urls ?? [body.url],
@@ -94,7 +95,11 @@ export async function reviseCustomQuote(rt: CustomizationRuntime, { id, actor, b
   const employee = staff(actor)
   return rt.transaction(async tx => {
     const o = await orderForChange(tx, id!, body.expected_version)
-    const { rows } = await tx.query('SELECT coalesce(max(revision_no),0) AS revision FROM d4u_custom_quote_revision WHERE custom_order_id=$1', [o.id])
+    await tx.checkOrder?.(o,'propose_quote')
+    const { rows } = await tx.query(`SELECT coalesce(max(revision_no),0) AS revision,
+      bool_or(NOT customer_agreed AND deleted_at IS NULL AND snapshot_json->>'voided_at' IS NULL) AS pending
+      FROM d4u_custom_quote_revision WHERE custom_order_id=$1`, [o.id])
+    if (rows[0].pending) conflict('Decide the current proposal first')
     const result = applyQuoteRevision({ ...await progressInput(tx, o), shipping_fee_cents: o.shipping_fee_cents,
       status: domainStatus(o), current_revision_no: rows[0].revision }, { ...body, revision_reason: body.revision_reason ?? body.reason,
       custom_order_id: o.id, revised_by_staff_id: employee.id } as ReviseCustomQuoteRequest, { revision_id: newId('rev') })
@@ -103,23 +108,64 @@ export async function reviseCustomQuote(rt: CustomizationRuntime, { id, actor, b
       prev_product_total_cents: o.product_total_cents, new_product_total_cents: r.new_product_total_cents,
       prev_shipping_fee_cents: o.shipping_fee_cents, new_shipping_fee_cents: r.new_shipping_fee_cents,
       delta_cents: result.delta_grand_total_cents, reason: r.revision_reason, customer_agreed: r.customer_acknowledged,
-      agreed_at: r.customer_acknowledged ? r.revised_at : null, actor_staff_id: employee.id, snapshot_json: r })
-    await update(tx, 'order', o.id, { product_total_cents: r.new_product_total_cents, shipping_fee_cents: r.new_shipping_fee_cents,
-      custom_stage_thresholds_json: r.new_custom_stage_thresholds_cents })
-    const p = result.updated_progress
+      agreed_at: r.customer_acknowledged ? r.revised_at : null, actor_staff_id: employee.id,
+      snapshot_json: { ...r, original_overrides: o.custom_stage_thresholds_json } })
+    if (r.customer_acknowledged) await applyConfirmedQuote(tx,o,r)
+    else await update(tx,'order',o.id,{current_stage:o.current_stage})
+    const p = r.customer_acknowledged ? result.updated_progress : result.previous_progress
     await tx.eventSink.append(tx, [domainEvent(o, 'custom_order.quote_revised', 'quote:' + r.revision_id, {
       ...r, total_paid_cents: p.total_paid_cents, remaining_balance_cents: p.remaining_balance_cents, current_unlocked_stage: p.current_unlocked_stage })])
-    if (p.is_fully_paid && p.total_paid_cents < r.previous_grand_total_cents)
-      await tx.eventSink.append(tx, [domainEvent(o, 'custom_order.fully_paid', 'fully-paid:' + o.id, {
-        grand_total_cents: p.grand_total_cents, total_paid_cents: p.total_paid_cents, currency_code: o.currency_code })])
     return result
   })
 }
+
+async function applyConfirmedQuote(tx: Transaction,o: CustomOrder,r: Row) {
+  const current = await update<CustomOrder>(tx,'order',o.id,{product_total_cents:r.new_product_total_cents,
+    shipping_fee_cents:r.new_shipping_fee_cents,custom_stage_thresholds_json:r.new_custom_stage_thresholds_cents})
+  const state = await progressInput(tx,current)
+  const p = evaluateAutoReleases(state)
+  if (o.status==='active' && p.current_unlocked_stage>state.current_unlocked_stage) {
+    await update(tx,'order',o.id,{stage_started:true,current_stage:p.current_unlocked_stage})
+    await tx.eventSink.append(tx,p.stages.slice(state.current_unlocked_stage,p.current_unlocked_stage).map(stage =>
+      stageEvent(current,stage,p.total_paid_cents,{release_mode:'auto_threshold_met'})))
+  }
+  if (p.is_fully_paid && p.total_paid_cents < r.previous_grand_total_cents)
+    await tx.eventSink.append(tx,[domainEvent(o,'custom_order.fully_paid','fully-paid:'+o.id,{
+      grand_total_cents:p.grand_total_cents,total_paid_cents:p.total_paid_cents,currency_code:o.currency_code })])
+}
+
+export async function decideQuote(tx: Transaction,o: CustomOrder,actor: Actor,
+  decision: Extract<import('../../shared/contracts').OrderCommand,{action:'confirm_quote'|'void_quote'}>) {
+  assertMutable(o)
+  if (actor.type==='card' || (actor.type==='customer' && (actor.id!==o.customer_id || decision.action!=='confirm_quote'))) forbidden()
+  if (decision.action==='confirm_quote' && actor.type==='staff' && !decision.evidence) conflict('Confirmation evidence is required')
+  const {rows:[q]}=await tx.query(`SELECT * FROM d4u_custom_quote_revision WHERE custom_order_id=$1 AND revision_no=$2
+    AND deleted_at IS NULL AND NOT customer_agreed AND agreed_at IS NULL AND snapshot_json->>'voided_at' IS NULL FOR UPDATE`,
+    [o.id,decision.revision])
+  if (!q || q.prev_product_total_cents!==o.product_total_cents || q.prev_shipping_fee_cents!==o.shipping_fee_cents)
+    conflict('Quote is no longer current')
+  const at=new Date().toISOString()
+  const audit={decided_by:actor.id,decided_as:actor.type,decided_at:at}
+  if (decision.action==='void_quote') {
+    await update(tx,'quote_revision',q.id,{snapshot_json:{...q.snapshot_json,...audit,voided_at:at,void_reason:decision.reason}})
+    await update(tx,'order',o.id,{product_total_cents:o.product_total_cents,shipping_fee_cents:o.shipping_fee_cents,
+      custom_stage_thresholds_json:o.custom_stage_thresholds_json})
+  } else {
+    const r={...q.snapshot_json,...audit,customer_acknowledged:true,confirmation_evidence:decision.evidence}
+    if (r.new_product_total_cents!==q.new_product_total_cents || r.new_shipping_fee_cents!==q.new_shipping_fee_cents)
+      conflict('Quote snapshot requires review')
+    await update(tx,'quote_revision',q.id,{customer_agreed:true,agreed_at:at,snapshot_json:r})
+    await applyConfirmedQuote(tx,o,r)
+  }
+  return q.id as string
+}
+
 export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, body }: Command) {
   const employee = staff(actor)
   return rt.transaction(async tx => {
     const o = await orderForChange(tx, id!, body.expected_version)
     if (o.status !== 'active') conflict('Only an active order may advance')
+    await tx.checkOrder?.(o,'advance')
     const target = body.target_stage_no ?? body.target_stage
     const requested = body.override ?? (body.override_reason || body.approval_ref ? body : undefined)
     if (requested && !staffCapabilities(employee).can_override_stage_1_to_3) forbidden()
@@ -154,6 +200,7 @@ export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, b
     // A previous native cancellation may need retrying after the ledger committed the requested version.
     if (o.status === 'cancelled' && o.medusa_order_id) return o
     assertMutable(o)
+    await tx.checkOrder?.(o,'cancel')
     if (body.expected_version !== undefined && o.version !== body.expected_version) conflict('Order version changed')
     const p = await progress(tx, o)
     const refund = calculateCancellationRefund({ ...cancellation, highest_started_stage_no: p.current_unlocked_stage,

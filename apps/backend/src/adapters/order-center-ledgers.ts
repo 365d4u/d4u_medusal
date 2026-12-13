@@ -23,7 +23,7 @@ native_payments AS (
   LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL
 ),
 native_captures AS (
-  SELECT p.id,p.allocation_id,sum(a.amount*p.scale) AS amount,max(a.updated_at) AS updated_at,
+  SELECT p.id,p.allocation_id,count(*) AS captures,sum(a.amount*p.scale) AS amount,max(a.updated_at) AS updated_at,
     bool_or(a.amount<=0 OR a.amount*p.scale<>trunc(a.amount*p.scale)) AS invalid
   FROM native_payments p JOIN capture a ON a.payment_id=p.allocation_id AND a.deleted_at IS NULL
   GROUP BY p.id,p.allocation_id
@@ -63,7 +63,7 @@ guard_totals AS (
   GROUP BY p.id,p.allocation_id
 ),
 native_allocations AS (
-  SELECT p.*,greatest(p.updated_at,cap.updated_at,r.updated_at,g.updated_at) AS changed_at,
+  SELECT p.*,cap.captures,greatest(p.updated_at,cap.updated_at,r.updated_at,g.updated_at) AS changed_at,
     coalesce(cap.amount,0) AS captured,coalesce(r.amount,0) AS refunded,
     coalesce(r.reserved,0)+coalesce(g.reserved,0) AS reserved,
     coalesce(g.uncertain,false) OR coalesce(r.uncertain,false) AS uncertain,
@@ -80,12 +80,14 @@ native_allocations AS (
 -- including partial captures where payment.captured_at is still null.
 collection_checks AS (
   SELECT id,collection_id,sum(captured) AS captured,sum(refunded) AS refunded,max(captured_at) AS paid_at,
+    bool_or(captures=1 AND captured_at IS NOT NULL AND captured>refunded) AS single_capture,
     bool_or(bad_currency OR guard_currency OR bad_payment OR refunded+reserved>captured) AS invalid,
     bool_or(uncertain OR reserved>0) AS refund_review
   FROM native_allocations GROUP BY id,collection_id
 ),
 collection_totals AS (
   SELECT c.id,max(c.updated_at) AS updated_at,sum(c.captured) AS captured,sum(c.refunded) AS refunded,
+    bool_or(a.single_capture) AS single_capture,
     bool_or(c.bad_currency) AS bad_currency,max(a.paid_at) AS paid_at,sum(c.amount) AS amount,
     CASE WHEN count(*)=1 THEN max(c.collection_id) END AS single_collection,
     bool_or(c.bad_link) OR count(*)<>count(DISTINCT c.collection_id) AS bad_link,
@@ -139,10 +141,12 @@ function jsonArray(expression: string) {
   return `CASE WHEN jsonb_typeof(${expression})='array' THEN ${expression} ELSE '[]'::jsonb END`
 }
 
-export const customLedger = `
+export const customLedger = (exceptIntent = false) => `
 revisions AS (
   SELECT q.custom_order_id,q.revision_no,q.deleted_at,q.updated_at,
     (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL) AS confirmed,
+    q.deleted_at IS NULL AND NOT q.customer_agreed AND q.agreed_at IS NULL
+      AND q.snapshot_json->>'voided_at' IS NULL AS pending,
     q.prev_product_total_cents,q.new_product_total_cents,q.prev_shipping_fee_cents,q.new_shipping_fee_cents,
     q.snapshot_json->'new_thresholds'->'stages' AS new_stages,
     q.snapshot_json->'previous_thresholds'->'stages' AS previous_stages,
@@ -164,7 +168,10 @@ quotes AS (
       (jsonb_agg(previous_stages) FILTER (WHERE revision_no=1))->0) AS confirmed_stages,
     greatest(max(new_product_total_cents::numeric+new_shipping_fee_cents) FILTER (WHERE confirmed_rank>1 AND confirmed),
       max(prev_product_total_cents::numeric+prev_shipping_fee_cents) FILTER (WHERE revision_no=1)) AS approved_ceiling,
-    max(revision_no) AS latest_no,count(*)<>max(revision_no) OR bool_or(deleted_at IS NOT NULL) AS gap,
+    max(revision_no) FILTER (WHERE pending) AS pending_no,
+    max(new_product_total_cents) FILTER (WHERE pending) AS proposed_product,
+    max(new_shipping_fee_cents) FILTER (WHERE pending) AS proposed_shipping,
+    count(*)<>max(revision_no) OR bool_or(deleted_at IS NOT NULL) OR count(*) FILTER (WHERE pending)>1 AS gap,
     max(greatest(updated_at,deleted_at)) AS updated_at
   FROM revisions GROUP BY custom_order_id
 ),
@@ -262,7 +269,7 @@ pending_intents AS (
     CASE WHEN jsonb_typeof(i.order_versions_json)='object' THEN i.order_versions_json ELSE '{}'::jsonb END AS versions,
     ${jsonArray('i.selected_order_ids_json')} AS selected,${jsonArray('c.items_json')} AS items
   FROM d4u_custom_payment_intent i LEFT JOIN d4u_custom_payment_card c ON c.id=i.payment_card_id
-  WHERE i.deleted_at IS NULL AND i.status IN ('pending_gateway','captured_pending_allocation','unallocated_needs_refund')
+  WHERE i.deleted_at IS NULL ${exceptIntent ? 'AND i.id<>$14' : ''} AND i.status IN ('pending_gateway','captured_pending_allocation','unallocated_needs_refund')
     AND (i.custom_order_id IN (SELECT custom_id FROM scoped WHERE custom_id IS NOT NULL)
       OR coalesce(c.customer_id,i.customer_id) IN (SELECT customer_id FROM scoped WHERE custom_id IS NOT NULL))
 ),

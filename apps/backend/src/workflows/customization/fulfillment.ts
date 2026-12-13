@@ -23,11 +23,18 @@ export async function shipCustomOrder(rt: CustomizationRuntime, { actor, id, bod
       throw new CustomizationError(409, reason, messages[reason])
     }
     const eligibility = await progress(tx, order)
+    if (eligibility.remaining_balance_cents>0)
+      throw new ContractValidationError('FINAL_PAYMENT_REQUIRED_BEFORE_SHIP','Final shipment requires full payment',
+        {shortfall_cents:eligibility.remaining_balance_cents})
     if (eligibility.ship_blocked_reason) {
       const shortfall_cents = eligibility.remaining_balance_cents
       throw new ContractValidationError(eligibility.ship_blocked_reason, `Final shipment requires another ${shortfall_cents} cents`, { shortfall_cents })
     }
     assertOrderVersion(order, expected_version)
+    if (!tx.checkOrder) throw new CustomizationError(409,'ORDER_NOT_READY_TO_SHIP','Address verification unavailable')
+    await tx.checkOrder(order,'ship')
+    await tx.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'ship','unit',$2)`,
+      [order.medusa_order_id,order.id+':'+order.version])
     const shipped_at = await auditTime(tx)
     const result = await update<CustomOrder>(tx, 'order', order.id, { ...shipment, shipped_at, shipped_by: employee.id, status: 'shipped' })
     await expireUnissuedOrderIntents(tx, order.id)
@@ -47,6 +54,7 @@ export async function completeCustomOrder(rt: CustomizationRuntime, { actor, id,
     if (order.status === 'completed') throw new CustomizationError(409, 'ORDER_ALREADY_COMPLETED', 'Order has already completed')
     if (order.status === 'cancelled') throw new CustomizationError(409, 'ORDER_CANCELLED', 'Order was cancelled')
     if (order.status !== 'shipped') throw new CustomizationError(409, 'ORDER_NOT_SHIPPED', 'Ship the order before completion')
+    await tx.checkOrder?.(order,'complete')
     assertOrderVersion(order, expected_version)
     const completed_at = await auditTime(tx)
     const result = await update<CustomOrder>(tx, 'order', order.id, { ...completion, completed_at, completed_by: employee.id, status: 'completed' })
@@ -69,6 +77,7 @@ export async function reviewCustomArtifact(rt: CustomizationRuntime, { actor, id
     const artifact = (await tx.query(`SELECT * FROM d4u_custom_artifact
       WHERE custom_order_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, [order.id, artifactId])).rows[0] ?? notFound()
     if (order.status !== 'active') throw new CustomizationError(409, 'ORDER_NOT_REVIEWABLE', 'Only active orders accept reviews')
+    await tx.checkOrder?.(order,'review_artifact')
     if (artifact.review_status !== 'pending_review')
       throw new CustomizationError(409, 'ARTIFACT_ALREADY_REVIEWED', 'This artifact already has a decision')
     const { decision, review_note } = assertArtifactReviewBody(body, channel)

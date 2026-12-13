@@ -17,7 +17,7 @@ export async function fixture() {
   const pg = new PGlite()
   await initializeCustomizationSchema(pg)
   for (const sql of fundsSchema) await pg.query(sql)
-  await pg.exec('CREATE TABLE fixture_native_order (id text PRIMARY KEY, cancelled boolean NOT NULL DEFAULT false)')
+  await pg.exec('CREATE TABLE fixture_native_order (id text PRIMARY KEY, cancelled boolean NOT NULL DEFAULT false, verified boolean DEFAULT false)')
   let failPromotion = ''
   const customers = new Map<string, string>()
   const acl: MedusaCustomizationAcl = {
@@ -42,7 +42,11 @@ export async function fixture() {
       await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
       return run(tx)
     }) },
-    transaction: run => pg.transaction(tx => run({ query: tx.query.bind(tx), eventSink: customOutbox, async promoteDraftToMedusaOrder(o) {
+    transaction: run => pg.transaction(tx => run({ query: tx.query.bind(tx), eventSink: customOutbox,
+      async checkOrder(order,action) {
+        if (action==='ship' && !(await tx.query('SELECT 1 FROM fixture_native_order WHERE id=$1 AND verified',[order.medusa_order_id])).rows.length)
+          throw new Error('Fixture shipping address is not verified')
+      }, async promoteDraftToMedusaOrder(o) {
       const id = 'order_' + o.id
       await tx.query('INSERT INTO fixture_native_order(id) VALUES ($1)', [id])
       if (o.id === failPromotion) throw new Error('Native promotion failed')

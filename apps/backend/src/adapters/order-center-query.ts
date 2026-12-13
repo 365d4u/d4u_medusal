@@ -8,12 +8,22 @@ export interface OrderAccess {
   customerId: string | null
   kinds: OrderKind[]
   finance: boolean
+  manage?: boolean
+  nativeAdmin?: boolean
 }
 
 const identities = `
 WITH identities AS (
   SELECT o.id,o.display_id::text AS display_id,o.created_at,o.updated_at,o.version AS native_version,
     o.status::text AS native_status,o.customer_id,lower(o.currency_code) AS currency_code,
+    CASE WHEN nullif(trim(addr.first_name),'') IS NOT NULL AND nullif(trim(addr.last_name),'') IS NOT NULL
+      AND nullif(trim(addr.address_1),'') IS NOT NULL AND nullif(trim(addr.city),'') IS NOT NULL
+      AND nullif(trim(addr.postal_code),'') IS NOT NULL AND addr.country_code ~ '^[A-Za-z]{2}$'
+      AND nullif(trim(addr.phone),'') IS NOT NULL
+      THEN encode(sha256(convert_to(jsonb_build_array(addr.id,extract(epoch FROM addr.updated_at),addr.first_name,
+        addr.last_name,addr.company,addr.address_1,addr.address_2,addr.city,addr.province,addr.country_code,
+        addr.postal_code,addr.phone)::text,'UTF8')),'hex') END AS address_digest,
+    addr.updated_at AS address_updated,
     cur.decimal_digits AS minor_digits,power(10::numeric,cur.decimal_digits) AS scale,
     CASE WHEN coalesce(o.metadata->>'cd_no',o.metadata->>'cdNo') ~ '^[a-zA-Z0-9_-]{1,100}$'
       THEN coalesce(o.metadata->>'cd_no',o.metadata->>'cdNo') END AS cd_no,
@@ -33,6 +43,7 @@ WITH identities AS (
     lower(c.currency_code) IS DISTINCT FROM lower(o.currency_code) AS custom_currency_mismatch,
     ${invoiceFields}
   FROM "order" o
+  LEFT JOIN order_address addr ON addr.id=o.shipping_address_id AND addr.deleted_at IS NULL
   LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL AND cur.decimal_digits BETWEEN 0 AND 6
   LEFT JOIN d4u_custom_order c ON c.medusa_order_id=o.id AND c.deleted_at IS NULL
   LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
@@ -61,9 +72,16 @@ scoped AS (
 )`
 
 const facts = `
+action_history AS (
+  SELECT b.id,max(h.updated_at) AS updated_at,
+    max(h.id) FILTER (WHERE h.state IN ('running','uncertain')) AS busy_id,
+    bool_or(h.action='verify_address' AND h.state='applied' AND h.address_digest=b.address_digest) AS address_verified
+  FROM scoped b JOIN d4u_order_action h ON h.business_env=$1 AND h.order_id=b.id GROUP BY b.id
+),
 shipping AS (
   SELECT b.id,max(f.updated_at) AS updated_at,bool_and(f.delivered_at IS NOT NULL) AS delivered,
-    bool_or(f.delivered_at IS NOT NULL) AS any_delivered,
+    bool_or(f.delivered_at IS NOT NULL) AS any_delivered,bool_or(f.shipped_at IS NULL) AS has_unshipped,
+    bool_or(f.shipped_at IS NOT NULL AND f.delivered_at IS NULL) AS has_undelivered,
     bool_and(f.shipped_at IS NOT NULL) AS shipped,bool_or(f.shipped_at IS NOT NULL) AS any_shipped
   FROM scoped b JOIN order_fulfillment l ON l.order_id=b.id AND l.deleted_at IS NULL
   JOIN fulfillment f ON f.id=l.fulfillment_id AND f.deleted_at IS NULL AND f.canceled_at IS NULL
@@ -87,10 +105,14 @@ reviews AS (
 ),
 facts AS (
   SELECT b.*,greatest(b.updated_at,b.custom_updated,q.updated_at,p.updated_at,f.updated_at,
-    pc.updated_at,e.updated_at,u.updated_at,bill.updated_at,lines.updated_at,bc.updated_at) AS changed_at,
+    pc.updated_at,e.updated_at,u.updated_at,bill.updated_at,lines.updated_at,bc.updated_at,
+    b.address_updated,h.updated_at) AS changed_at,
+    h.busy_id,coalesce(h.address_verified,false) AS address_verified,
+    NOT lines.fulfilled AND NOT lines.invalid AS has_remaining,f.has_unshipped,f.has_undelivered,
+    pc.single_capture,
     CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
     CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
-    q.approved_ceiling,
+    q.approved_ceiling,q.pending_no,q.proposed_product,q.proposed_shipping,q.gap,
     coalesce(q.confirmed_no,0) AS quote_revision,q.confirmed_stages,coalesce(a.pending,false) AS pending_review,
     coalesce(a.approved,'{}') AS approved,
     CASE WHEN b.order_kind='custom' AND b.custom_status='cancelled' THEN
@@ -127,7 +149,7 @@ facts AS (
       CASE WHEN bill.invalid THEN 'INVOICE_MISMATCH' END,
       CASE WHEN b.order_kind='custom' AND ((b.native_status='canceled')<>(b.custom_status='cancelled')
         OR (b.native_status='completed' AND b.custom_status<>'completed') OR f.id IS NOT NULL) THEN 'NATIVE_CONFLICT' END,
-      CASE WHEN q.confirmed_no<>q.latest_no OR q.gap OR q.product<>b.product_total_cents
+      CASE WHEN q.pending_no IS NOT NULL OR q.gap OR q.product<>b.product_total_cents
         OR q.shipping<>b.shipping_fee_cents THEN 'QUOTE_REVIEW' END,
       CASE WHEN b.order_kind='custom' AND (b.promoted_at IS NULL OR p.captured IS NULL OR p.captured<>b.paid_total_cents
         OR p.refunded<>b.refunded_total_cents OR pc.captured>0 OR pc.refunded>0) THEN 'CUSTOM_LEDGER' END,
@@ -146,6 +168,7 @@ facts AS (
         THEN 'PRIOR_APPROVAL' END
     ],NULL) AS issues
   FROM scoped b LEFT JOIN cash p ON p.id=b.id LEFT JOIN collection_totals pc ON pc.id=b.id
+  LEFT JOIN action_history h ON h.id=b.id
   LEFT JOIN invoice_checks bill ON bill.id=b.id
   LEFT JOIN native_evidence e ON e.id=b.id LEFT JOIN shipping f ON f.id=b.id
   LEFT JOIN line_progress lines ON lines.id=b.id
@@ -210,7 +233,8 @@ SELECT f.*,
     ORDER BY p.allocation_id) FROM allocations p WHERE p.id=f.id AND p.captured>0) END AS allocations
 FROM filtered f`
 
-const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger,allocations,facts].join(',\n')
+const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
+const captureFacts = [identities,nativeLedger,invoiceLedger,customLedger(true),allocations,facts].join(',\n')
 
 function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string) {
   const kinds = access.kinds.filter(kind => !query.order_kind || query.order_kind === kind)
@@ -219,8 +243,9 @@ function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string
     query.refund_status ?? null,query.fulfillment_status ?? null,query.risk_status ?? null]
 }
 
-export function orderCenterQuery(access: OrderAccess, query: OrderQuery, id?: string) {
+export function orderCenterQuery(access: OrderAccess, query: OrderQuery, id?: string, exceptIntent?: string) {
   const params = [...factParams(access,query,id),...(id === undefined ? [query.limit,query.offset] : [access.finance])]
+  if (id && exceptIntent) return {sql:captureFacts+detail,params:[...params,exceptIntent]}
   return { sql: orderFacts + (id === undefined ? page : detail), params }
 }
 
@@ -230,10 +255,10 @@ export function accountOrderQuery(customerId: string) {
   const params = factParams({ customerId, kinds: ['custom'], finance: false },{ order_status: 'active' })
   return { sql: orderFacts + `
     SELECT upper(currency_code) AS currency_code, count(*) AS active_count,
-      sum(CASE WHEN risk_status='clear' AND refund_status='none' AND payment_status='partial'
+      sum(CASE WHEN risk_status='clear' AND busy_id IS NULL AND refund_status='none' AND payment_status='partial'
         THEN total-net ELSE 0 END) AS amount_cents,
       (SELECT count(*) FROM d4u_custom_artifact a JOIN filtered b ON b.custom_id=a.custom_order_id
         WHERE a.review_status='pending_review' AND a.deleted_at IS NULL AND b.currency_code=f.currency_code
-          AND b.custom_status='active' AND b.risk_status='clear') AS pending
+          AND b.custom_status='active' AND b.risk_status='clear' AND b.busy_id IS NULL) AS pending
     FROM filtered f WHERE f.custom_status='active' GROUP BY currency_code ORDER BY currency_code`, params }
 }

@@ -99,6 +99,10 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
   const o = await getOrder(db, id)
   owned(o, actor)
   const p = await progress(db, o)
+  if (p.can_ship && p.remaining_balance_cents>0) {
+    p.can_ship=false
+    p.ship_blocked_reason='FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
+  }
   const history = async (table: string) => (await db.query(`SELECT * FROM d4u_custom_${table}
     WHERE custom_order_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, [id])).rows
   const artifacts = await history('artifact')

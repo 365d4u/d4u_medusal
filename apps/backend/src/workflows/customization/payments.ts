@@ -108,6 +108,7 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
     }
     if (previous) conflict('The saved payment changed during verification')
     assertMutable(o)
+    await tx.checkOrder?.(o,'record_payment',p.amount_cents)
     if (o.version !== (body.expected_version ?? snapshot.version)) conflict('Order changed since payment was initiated')
     if (p.amount_cents > evaluateOrderProgress(await progressInput(tx, o)).remaining_balance_cents) conflict('Payment exceeds current balance')
     await currentPhysicalAnchor(rt.acl, o)

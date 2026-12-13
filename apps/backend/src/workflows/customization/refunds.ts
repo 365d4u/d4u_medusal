@@ -61,6 +61,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
       if (lookupId) conflict('Only an existing pending PayPal refund can be reconciled by reference')
       let provider: string, currency: string
       if (order) {
+        await tx.checkOrder?.(order,'refund',amount)
         const tranche = (await tx.query(`SELECT * FROM d4u_custom_payment_tranche
           WHERE id=$1 AND custom_order_id=$2 AND status='captured' AND deleted_at IS NULL`, [trancheId, id])).rows[0] ?? notFound()
         const pending = await total(tx, 'custom_order_id', order.id, true)
@@ -68,6 +69,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
             amount + await total(tx, 'tranche_id', tranche.id) > tranche.amount_cents) conflict('Refund exceeds the available approved amount')
         provider = tranche.provider
         currency = tranche.currency_code
+        if (currency!==order.currency_code) conflict('Refund currency mismatch')
         const linked = (await tx.query(`SELECT id FROM d4u_custom_payment_intent WHERE status='settled'
           AND payment_provider=$1 AND provider_payment_id=$2
           AND (custom_order_id=$3 OR payment_card_id=$4) AND deleted_at IS NULL`, [provider, tranche.provider_payment_id, id, tranche.payment_card_id])).rows[0]

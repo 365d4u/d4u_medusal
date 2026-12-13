@@ -17,7 +17,7 @@ test('Outbox commits every ledger event, de-duplicates business keys and rolls b
   assert.equal((await events()).rows.length,0)
   const first = await pay(o.id,40000,'deposit')
   await rt.transaction(tx => tx.eventSink.append(tx,first.events))
-  await reviseCustomQuote(rt,{actor:clerk,id:o.id,body:{ new_product_total_cents:160000,revision_reason:'Changed stone' }})
+  await reviseCustomQuote(rt,{actor:clerk,id:o.id,body:{ new_product_total_cents:160000,revision_reason:'Changed stone',customer_acknowledged:true }})
   await addCustomArtifact(rt,{actor:clerk,id:o.id,body:{stage:1,kind:'concept_sketch',url:'https://example.org/art',
     review:{decision:'approved',evidence_note:'Confirmed'}}})
   await advanceCustomStage(rt,{actor:admin,id:o.id,body:{target_stage:2,override_reason:'Approved'}})

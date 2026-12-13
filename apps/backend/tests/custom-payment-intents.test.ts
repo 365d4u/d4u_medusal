@@ -457,6 +457,7 @@ test('Order closure fences single and card checkout replays in every unpublished
       await pay(o.id, 153500, 'paid-elsewhere')
       for (const stage of [1,2,3]) await addCustomArtifact(rt, { ...cmd, body: { stage, kind: 'other', url: 'https://example.test/a',
         review: { decision: 'approved', crm_message_ref: 'accepted' } } })
+      await pg.query("UPDATE fixture_native_order SET verified=true WHERE id=$1",['order_'+o.id])
       await shipCustomOrder(rt, { ...cmd, body: { shipping_carrier: 'Courier', tracking_number: 'T' } })
       if (terminal === 'completed') await completeCustomOrder(rt, { ...cmd, body: {} })
     }
@@ -562,12 +563,12 @@ test('A Stage 4 approval covers only its audited price, net receipts and shortfa
   await approve(admin, 'approval-1')
   // A pre-upgrade authenticated approval is identified by its release mode, reference and audit snapshot.
   await pg.query("UPDATE d4u_custom_stage_override SET snapshot_json=snapshot_json-'is_superadmin' WHERE custom_order_id=$1", [o.id])
-  assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, true)
+  assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, false)
   await refund(1, 'refund-2')
   await blocked(501)
   await approve(admin, 'approval-2')
   await pay(o.id, 5, 'partial')
-  await reviseCustomQuote(rt, { ...cmd, body: { new_product_total_cents: 150005, revision_reason: 'Upgrade' } })
+  await reviseCustomQuote(rt, { ...cmd, body: { new_product_total_cents: 150005, revision_reason: 'Upgrade',customer_acknowledged:true } })
   await blocked(501) // same approved shortfall, higher price
   await approve(admin, 'approval-3')
   await approve(admin, 'duplicate')
@@ -575,6 +576,9 @@ test('A Stage 4 approval covers only its audited price, net receipts and shortfa
   assert.equal(audit.stage_overrides?.length, 3)
   assert.ok(audit.stage_overrides?.every(row => row.actor_staff_id === admin.id))
   assert.ok(audit.stage_overrides?.filter(row => row.approval_ref !== 'approval-1').every(row => row.snapshot_json.is_superadmin))
+  await blocked(501)
+  await pay(o.id,501,'settle-after-override')
+  await pg.query("UPDATE fixture_native_order SET verified=true WHERE id=$1",['order_'+o.id])
   assert.equal((await ship()).order.status, 'shipped')
 })
 

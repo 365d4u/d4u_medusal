@@ -1,3 +1,4 @@
+import { checkCustomOrder } from '../modules/customization/order-authority'
 import { Modules } from '@medusajs/framework/utils'
 import type { MedusaContainer, IOrderModuleService, ICustomerModuleService, IProductModuleService } from '@medusajs/framework/types'
 import type { Pool } from 'pg'
@@ -188,6 +189,7 @@ async function pgTransaction<T>(pool: Pool, begin: string, run: (db: Connection)
   }
 }
 
+
 export function customizationRuntime(scope: MedusaContainer): CustomizationRuntime {
   const injected = scope.resolve<CustomizationRuntime>('customizationRuntime', { allowUnregistered: true })
   if (injected) return injected
@@ -207,6 +209,7 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
       const creating = new Map<string, string | null>()
       try {
         return await pgTransaction(pool, 'BEGIN', db => run({ query: db.query.bind(db), eventSink,
+          checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
           promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, creating) }))
       } catch (error) {
         if (creating.size) {

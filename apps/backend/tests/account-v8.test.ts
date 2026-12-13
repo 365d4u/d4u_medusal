@@ -445,6 +445,7 @@ test('shipped work and remaining pending artifacts never re-enter active account
   for (const stage of [1,2,3]) await addCustomArtifact(rt,{...cmd,body:{stage,kind:'other',
     url:'https://example.test/approved',review:{decision:'approved',crm_message_ref:'accepted'}}})
   assert.ok((await actions()).includes('review_artifact'))
+  await pg.query("UPDATE fixture_native_order SET verified=true WHERE id=$1",['order_'+id])
   await shipCustomOrder(rt,{...cmd,body:{shipping_carrier:'Local',tracking_number:'TEST'}})
   assert.deepEqual(await actions(),[])
   assert.equal((await summary()).active_count,0)

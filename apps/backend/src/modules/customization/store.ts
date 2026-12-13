@@ -41,6 +41,8 @@ export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
 }
 export interface Transaction extends Connection {
+  /** The production adapter verifies the native link and financial snapshot under the custom order lock. */
+  checkOrder?: (order: CustomOrder, action: string, amount?: number, exceptIntent?: string) => Promise<void>
   promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
   eventSink: CustomDomainEventSink
 }
@@ -103,8 +105,33 @@ export function anchorColumns(a: PhysicalJewelryAnchor) {
     is_billable_digital_good: a.is_billable_digital_good }
 }
 export async function ordersById(db: Connection, ids: string[], lock = false) {
-  return (await db.query<CustomOrder>(`SELECT * FROM d4u_custom_order
+  const rows = (await db.query<CustomOrder>(`SELECT * FROM d4u_custom_order
     WHERE id = ANY($1::text[]) AND deleted_at IS NULL ORDER BY id ${lock ? 'FOR UPDATE' : ''}`, [ids])).rows
+  if (!rows.length) return rows
+  // Historical unconfirmed revisions could overwrite the mutable price. Resolve
+  // after acquiring the row lock, including tombstones, without rewriting history.
+  const revisions = await db.query(`SELECT DISTINCT ON (custom_order_id) custom_order_id,
+    revision_no,customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL AS confirmed,
+    new_product_total_cents,new_shipping_fee_cents,prev_product_total_cents,prev_shipping_fee_cents,snapshot_json
+    FROM d4u_custom_quote_revision WHERE custom_order_id=ANY($1::text[])
+    ORDER BY custom_order_id,(customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL) DESC,
+      CASE WHEN customer_agreed AND agreed_at IS NOT NULL AND deleted_at IS NULL THEN -revision_no ELSE revision_no END`,[ids])
+  const effective = new Map(revisions.rows.map(r=>[r.custom_order_id,r]))
+  for (const o of rows) {
+    const r = effective.get(o.id)
+    if (!r) continue
+    if (!r.confirmed && r.revision_no!==1) conflict('Original quote requires review')
+    o.product_total_cents = r.confirmed ? r.new_product_total_cents : r.prev_product_total_cents
+    o.shipping_fee_cents = r.confirmed ? r.new_shipping_fee_cents : r.prev_shipping_fee_cents
+    if (r.confirmed) o.custom_stage_thresholds_json = r.snapshot_json.new_custom_stage_thresholds_cents ?? null
+    else if (Object.hasOwn(r.snapshot_json,'original_overrides')) o.custom_stage_thresholds_json = r.snapshot_json.original_overrides
+    else {
+      const stages = r.snapshot_json.previous_thresholds?.stages
+      if (stages) o.custom_stage_thresholds_json = {stage_1_cents:stages[1],stage_2_cents:stages[2],
+        stage_3_cents:stages[3],stage_4_cents:stages[4]}
+    }
+  }
+  return rows
 }
 export async function getOrder(db: Connection, id: string, lock = false) {
   return (await ordersById(db, [id], lock))[0] ?? notFound()
@@ -147,6 +174,12 @@ export async function insert<T extends Row = Row>(db: Connection, table: Table, 
 export async function update<T extends Row = Row>(db: Connection, table: Table, id: string, fields: Row) {
   const keys = Object.keys(fields)
   const version = table === 'order' || table === 'payment_card' || table === 'payment_intent' ? ', version = version + 1' : ''
-  return (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
+  const result = (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
     updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
+  if (table==='order' && result?.medusa_order_id && result.stage_started && result.current_stage>=3 &&
+      result.status==='active' && fields.current_stage!==undefined) {
+    await db.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'production','unit',$2)
+      ON CONFLICT DO NOTHING`,[result.medusa_order_id,id+':'+result.version])
+  }
+  return result
 }

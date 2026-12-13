@@ -96,6 +96,7 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
       return receipt
     }
     const prepared = await prepareCard(rt, tx, current, req, policy, true)
+    for (const o of prepared.orders) if (req.selected_order_ids.includes(o.id)) await tx.checkOrder?.(o,'record_payment')
     if (verifiedAmount !== prepared.plan.total_charged_cents) conflict('Payment card changed during verification')
     await claimCapture(tx, req.payment_provider, reference)
     return postCard(tx, current, actor, req, prepared, details.method, reference, fingerprint, body.note)

@@ -48,7 +48,7 @@ function sessionIntent(rt: CustomizationRuntime, i: PaymentIntent) {
   return { ...i, return_path: url.pathname + url.search + url.hash }
 }
 
-function intentView(rt: CustomizationRuntime, i: PaymentIntent) {
+export function intentView(rt: CustomizationRuntime, i: PaymentIntent) {
   const return_ref = verifiedReturnRef(rt, i)
   let checkout = i.gateway_session_json?.checkout
   if (return_ref && checkout?.fields?.backUrl) {
@@ -147,11 +147,13 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       let total: number, versions: Record<string, number>
       if (card && cardInput) {
         const prepared = await prepareCard(rt, tx, locked as typeof card, cardInput, policy, true)
+        for (const o of prepared.orders) if (selected.includes(o.id)) await tx.checkOrder?.(o,'pay')
         total = prepared.plan.total_charged_cents
         versions = Object.fromEntries(prepared.orders.filter(o => selected.includes(o.id)).map(o => [o.id, o.version]))
       } else {
         const current = locked as NonNullable<typeof order>
         owned(current, actor)
+        await tx.checkOrder?.(current,'pay',amount)
         if ((await tx.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1 AND idempotency_key=$2',[current.id,key])).rows.length)
           conflict('Idempotency key already used by a recorded payment')
         await validateSingle(rt, tx, current, { ...body, payment_mode: mode }, policy)
@@ -259,11 +261,14 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
     if (card.customer_id !== i.customer_id || card.currency_code !== i.currency_code) conflict('Payment card ownership or currency changed')
     const req = cardRequest(card, { ...fields, selected_order_ids: i.selected_order_ids_json, amount_overrides_cents: i.amount_overrides_json })
     const prepared = await prepareCard(rt, tx, card, req, policy, true, capturedAt, true)
+    if (!capturedAt) for (const o of prepared.orders)
+      if (i.selected_order_ids_json.includes(o.id)) await tx.checkOrder?.(o,'capture',undefined,i.id)
     if (prepared.plan.total_charged_cents !== i.amount_cents) conflict('Payment card allocations changed')
     return { kind: 'card' as const, card, req, prepared }
   }
   const order = await getOrder(tx, i.custom_order_id!, true)
   owned(order, actor)
+  if (!capturedAt) await tx.checkOrder?.(order,'capture',i.amount_cents,i.id)
   await validateSingle(rt, tx, order, fields, policy)
   return { kind: 'order' as const, order, actor, payment: paymentInput(order, { ...fields, paid_at: at }) }
 }
