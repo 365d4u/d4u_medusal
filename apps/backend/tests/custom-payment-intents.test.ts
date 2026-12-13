@@ -161,6 +161,8 @@ test('PayPal card allocations use token ownership, survive session timeout, and 
   assert.equal((await refund(finance)).status,'succeeded')
   const resolved = await getIntent(pg,second.id)
   assert.equal(resolved.failure_code,'CAPTURE_REFUNDED')
+  assert.deepEqual((await pg.query(`SELECT allocation_status FROM d4u_payment_gateway_evidence
+    WHERE target_type='custom_order' AND session_id=$1`,[second.intent_no])).rows,[{allocation_status:'resolved'}])
   assert.equal(resolved.status,'cancelled')
   assert.equal((await getOrder(pg,a.id)).refunded_total_cents,0)
   assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_payment_intent.unallocated_needs_refund'")).rows.length,1)

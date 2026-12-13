@@ -1,3 +1,4 @@
+import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
 import { PayPalClient, PayPalRefundDeclined, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
@@ -206,8 +207,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const verify = nonTransaction ? verifyNotificationSignature : verifyNotification
         try { verify(data, credentials.account, credentials.terminal, credentials.code) } catch { invalid() }
         if (data.order_number !== i.intent_no) invalid()
-        if (nonTransaction || String(data.payment_status) === '0') return null
-        if (String(data.payment_status) !== '1' || !['0','2'].includes(String(data.payment_authType))) pending()
+        if (nonTransaction || oceanFinality('notification',data) === 'declined') return null
+        if (oceanFinality('notification',data) !== 'captured') pending()
       } else {
         const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
           c.ocean.environment === 'production', transport, timeout, returning)

@@ -1,3 +1,4 @@
+import { consumeNativeNotice } from '../lib/native-payment-webhooks'
 import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectSessionProjection } from '../lib/storefront-cart-access'
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { customIntentNumber, customPaymentWebhook } from '../lib/custom-payment-webhooks'
@@ -97,8 +98,18 @@ export default defineMiddlewares({ routes: [
   { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
     const event = req.body as any
     const no = event?.resource?.custom_id
-    if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED' || !customIntentNumber(no)) return next()
-    await customPaymentWebhook(req, res, 'paypal', no, event)
+    if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
+    if (customIntentNumber(no)) {
+      await customPaymentWebhook(req, res, 'paypal', no, event)
+      return
+    }
+    if (typeof no!=='string' || !no.startsWith('payses_')) return next()
+    try {
+      await consumeNativeNotice(req,'paypal_paypal',event,req.rawBody ?? '')
+      res.type('text/plain').send('OK')
+    } catch {
+      res.status(503).json({code:'CONFIRMATION_UNAVAILABLE'})
+    }
   }] },
   { matcher: "/webhooks/oceanpayment", bodyParser: false, middlewares: [express.raw({ type: "*/*", limit: "128kb" })] },
   { matcher: "/store/customers/me/legacy-orders", middlewares: [authenticate("customer",["session","bearer"])] },

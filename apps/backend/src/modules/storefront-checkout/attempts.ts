@@ -1,3 +1,4 @@
+import { oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, sha256, storefrontReturnUrls } from '../payment-shared/security'
 import { open } from '../customer-account/cipher'
@@ -27,7 +28,7 @@ export async function byRef(db: Connection, ref: string, caller: CheckoutCaller)
 async function sessionEvidence(db: Connection, row: Row) {
   const {rows:[evidence]} = await db.query(`SELECT s.id,s.deleted_at,s.provider_id,s.status,s.data,s.payment_collection_id,
     EXISTS(SELECT 1 FROM payment p WHERE p.payment_session_id=s.id AND p.captured_at IS NOT NULL AND p.deleted_at IS NULL) AS captured,
-    r.payload->>'payment_status' AS ocean_status FROM payment_session s LEFT JOIN d4u_content_record r
+    r.payload AS ocean_receipt FROM payment_session s LEFT JOIN d4u_content_record r
     ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL WHERE s.id=$1`,[row.payment_session_id])
   if (evidence && (evidence.provider_id !== row.provider_id || evidence.payment_collection_id !== row.payment_collection_id))
     throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
@@ -38,7 +39,7 @@ type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView[
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
 const needsOriginalCart = (state: CheckoutState) => state === 'initiating' || state === 'awaiting_provider'
 const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
-const captured = (session?: Row) => session?.captured || session?.ocean_status === '1'
+const captured = (session?: Row) => session?.captured || oceanFinality('notification',session?.ocean_receipt) === 'captured'
 
 async function observed(db: Connection, native: CheckoutNative, row: Row): Promise<Observation> {
   const order = await native.order(row.cart_id)
@@ -47,12 +48,12 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
     if (row.order_id === order.id || captured(session)) return {state:'completed',order}
     const owner = await db.query(`SELECT 1 FROM ${table} WHERE cart_id=$1 AND order_id=$2 AND id<>$3
       AND state='completed' AND deleted_at IS NULL LIMIT 1`,[row.cart_id,order.id,row.id])
-    if (!owner.rows.length && session?.ocean_status !== '0') return {state:'completed',order}
+    if (!owner.rows.length && oceanFinality('notification',session?.ocean_receipt) !== 'declined') return {state:'completed',order}
   }
   if (row.state === 'captured_order_pending' || captured(session)) return {state:'captured_order_pending'}
   if (row.state==='completed') return {state:'verifying'}
   if (rejected(row.state)) return {state:row.state}
-  if (session?.ocean_status === '0') return {state:'declined'}
+  if (oceanFinality('notification',session?.ocean_receipt) === 'declined') return {state:'declined'}
   const expires = new Date(row.expires_at).getTime()
   const expired = row.state === 'expired' || expires <= Date.now()
   const uncertain: Observation = {state:row.state === 'expired' || expires + verificationGraceMs <= Date.now() ? 'expired' : 'verifying'}
@@ -99,7 +100,8 @@ export async function readAttempt(db: Connection, native: CheckoutNative, ref: s
 async function persist(work: AccountWork, native: CheckoutNative, row: Row, result: Awaited<ReturnType<typeof observed>>, failure?: string) {
   await work.transaction(async db=>{
     if (result.state === 'completed' || result.state === 'captured_order_pending') await lockHeldSaleProducts(db,row.attempt_ref)
-    const {rows:[current]} = await db.query(`SELECT state FROM ${table} WHERE id=$1 FOR UPDATE`,[row.id])
+    const {rows:[current]} = await db.query(`SELECT state,recovery_status FROM ${table} WHERE id=$1 FOR UPDATE`,[row.id])
+    if (current.recovery_status==='manual_resolution_required') return
     if (current.state === 'completed' && !result.order) {
       result.order = await native.order(row.cart_id)
       if (result.order) result.state = 'completed'
@@ -121,6 +123,10 @@ async function persist(work: AccountWork, native: CheckoutNative, row: Row, resu
         WHERE attempt_id=$1 AND status='held' AND deleted_at IS NULL`,[row.id,state==='expired'?'expired':'released'])
     }
     await db.query(`UPDATE ${table} SET state=$2,order_id=coalesce($3,order_id),failure_code=$4,updated_at=now(),
+      recovery_status=CASE WHEN $2='completed' THEN 'completed' ELSE recovery_status END,
+      recovery_lease_token=CASE WHEN $2<>'completed' THEN recovery_lease_token END,
+      recovery_lease_until=CASE WHEN $2<>'completed' THEN recovery_lease_until END,
+      next_recovery_at=CASE WHEN $2<>'completed' THEN next_recovery_at END,
       action_ciphertext=CASE WHEN $2 IN ('awaiting_provider','initiating','verifying') THEN action_ciphertext END WHERE id=$1`,
       [row.id,state,order?.id ?? null,failure ?? null])
   })
@@ -222,6 +228,7 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
 
 export async function completeAttempt(db: AccountWork, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {
   let row = await byRef(db,ref,caller)
+  if (row.recovery_status==='manual_resolution_required') return view(row,{state:'captured_order_pending'},secret)
   let result = await observed(db,native,row)
   if (['completed','declined','cancelled','expired'].includes(result.state)) {
     await persist(db,native,row,result)

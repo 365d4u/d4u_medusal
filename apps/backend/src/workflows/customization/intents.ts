@@ -1,3 +1,4 @@
+import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { createHmac } from 'node:crypto'
 import type { GatewayNotification, GatewaySession, PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { customProviders } from '../../adapters/custom-payment-gateway'
@@ -281,6 +282,7 @@ async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentInt
 }
 
 async function markUnallocated(tx: Transaction, i: PaymentIntent, code: string) {
+  await updateCustomEvidence(tx,i,'manual_resolution_required',code)
   const failed = await update<PaymentIntent>(tx, 'payment_intent', i.id, { status: 'unallocated_needs_refund',
     failure_code: code, failure_reason: 'Captured payment could not be allocated to its original target' })
   await tx.eventSink.append(tx, [paymentEvent('custom_payment_intent', i.id, 'custom_payment_intent.unallocated_needs_refund',
@@ -298,7 +300,15 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
     const i = await getIntent(tx, id, true)
     if (!capture.provider_payment_id || capture.captured_amount_cents !== i.amount_cents || capture.currency_code !== i.currency_code)
       throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Payment differs from the saved intent')
-    if (i.provider_payment_id === capture.provider_payment_id) return i
+    const record = (extra: boolean) => recordEvidence(tx,{
+      family:isOcean(i.payment_provider)?'ocean':'paypal', id:capture.provider_payment_id, targetType:'custom_order',
+      targetRef:i.custom_order_id ?? i.payment_card_id!, session:i.intent_no, amount:BigInt(i.amount_cents),
+      currency:i.currency_code, extra,
+    })
+    if (i.provider_payment_id === capture.provider_payment_id) {
+      await record(false)
+      return i
+    }
     const evidence = { provider_payment_id: capture.provider_payment_id, payment_method: capture.payment_method, captured_at: capturedAt,
       verified_capture_json: { ...capture, captured_at: capturedAt } }
     if (i.provider_payment_id) {
@@ -309,6 +319,7 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       const target = i.payment_card_id ? 'd4u_custom_payment_card' : 'd4u_custom_order'
       await tx.query('SELECT id FROM ' + target + ' WHERE id=$1 FOR KEY SHARE', [i.payment_card_id ?? i.custom_order_id])
       await claimCapture(tx, i.payment_provider, capture.provider_payment_id)
+      await record(true)
       const exceptionId = newId('pi')
       const exception = await insert<PaymentIntent>(tx, 'payment_intent', { id: exceptionId, intent_no: newId('exception'),
         source_intent_no: i.intent_no, target_type: i.target_type, custom_order_id: i.custom_order_id, payment_card_id: i.payment_card_id,
@@ -320,6 +331,7 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       return markUnallocated(tx, exception, 'ADDITIONAL_CAPTURE')
     }
     await claimCapture(tx, i.payment_provider, capture.provider_payment_id)
+    await record(false)
     const saved = normalized(await update<PaymentIntent>(tx, 'payment_intent', i.id, { ...evidence,
       status: 'captured_pending_allocation', capture_lease_until: null }))
     return i.status === 'expired' || i.status === 'cancelled' ? markUnallocated(tx, saved, 'INTENT_CLOSED') : saved

@@ -1,3 +1,4 @@
+import { oceanFinality } from '../payment-shared/ocean-finality'
 import { CustomizationError } from '../customization/store'
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
 import { hasOceanCredentials } from './protocol'
@@ -53,11 +54,11 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
     if (row.order_number !== fields.order_number)
       throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway order differs from the requested order')
   }
-  const sales = rows.filter(row => row.payment_results === '1' && ['0','3'].includes(row.auth_status))
+  const sales = rows.filter(row => oceanFinality('query',row) === 'captured')
   if (new Set(sales.map(row => row.payment_id)).size > 1)
     throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Ambiguous gateway captures')
   if (sales.length) return sales[0]
-  if (rows.every(row => row.payment_results === '0')) {
+  if (rows.every(row => oceanFinality('query',row) === 'declined')) {
     if (distinguishDecline) throw new CustomizationError(409, 'PAYMENT_FAILED', 'Provider declined the payment')
     return null
   }

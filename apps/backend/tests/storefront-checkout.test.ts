@@ -137,7 +137,7 @@ test('durable checkout idempotency, capability, read-only status, signed profile
   await create({...req,body:{...input,amount:0}},res);assert.equal(res.code,400)
   await GET({...req,get:()=>''},res);assert.equal(res.code,404)
   await complete({...req,get:()=>''},res);assert.equal(res.code,404)
-  await pg.query("INSERT INTO d4u_content_record VALUES ('receipt','ocean-receipt:payses_1',$1,null)",[JSON.stringify({payment_status:'1'})])
+  await pg.query("INSERT INTO d4u_content_record VALUES ('receipt','ocean-receipt:payses_1',$1,null)",[JSON.stringify({payment_status:'1',payment_authType:'0'})])
   const before=(await pg.query('SELECT * FROM d4u_storefront_checkout_attempt')).rows
   await GET(req,res);assert.equal(res.body.state,'captured_order_pending')
   assert.deepEqual((await pg.query('SELECT * FROM d4u_storefront_checkout_attempt')).rows,before)

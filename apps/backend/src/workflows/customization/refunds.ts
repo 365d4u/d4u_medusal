@@ -1,3 +1,4 @@
+import { updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { randomUUID } from 'node:crypto'
 import type { GatewayRefund, PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { domainEvent } from '../../modules/customization/events'
@@ -130,6 +131,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
         refund_id: r.id, tranche_id: r.tranche_id, amount_cents: amount, currency_code: order.currency_code })], r.payment_card_id ?? undefined)
     } else if (complete && intent) {
       const paidBack = Number((await tx.query("SELECT sum(amount_cents) AS n FROM d4u_custom_refund WHERE payment_intent_id=$1 AND status='succeeded'", [intent.id])).rows[0].n)
+      if (paidBack === intent.amount_cents) await updateCustomEvidence(tx,intent,'resolved','CAPTURE_REFUNDED')
       if (paidBack === intent.amount_cents) await update(tx, 'payment_intent', intent.id, { status: 'cancelled', failure_code: 'CAPTURE_REFUNDED',
         failure_reason: 'Unallocated capture fully refunded', settlement_receipt_json: { refunded_cents: paidBack } })
       await tx.eventSink.append(tx, [paymentEvent('custom_payment_intent', intent.id, 'custom_payment_intent.refund_recorded', 'refund:' + r.id,

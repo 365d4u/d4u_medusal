@@ -1,0 +1,133 @@
+import { randomUUID } from 'node:crypto'
+import type { Connection, Row } from '../customization/store'
+import type { AccountWork } from '../customer-account/database'
+import { businessEnvironment } from '../payment-shared/environment'
+import { equal, seal } from '../payment-shared/security'
+import { minorUnits } from '../payment-shared/money-amount'
+import { recordEvidence } from '../payment-shared/evidence'
+import { oceanFinality } from '../payment-shared/ocean-finality'
+import { cartRevision, type CheckoutNative } from './cart'
+import { CheckoutError, withCartLock } from './database'
+import { lockHeldSaleProducts, lostSaleHold, settleCapturedHolds } from './holds'
+import { validateAllocatedLines } from './validation'
+
+const attempts = 'd4u_storefront_checkout_attempt'
+const open = "state='captured_order_pending' AND order_id IS NULL AND recovery_status='pending' AND deleted_at IS NULL"
+const maxRetries = 6
+
+// One statement commits the lease before any workflow, including on a pool.
+export async function claimRecoveries(db: Connection) {
+  const {rows} = await db.query(`WITH due AS (
+    SELECT id FROM ${attempts} WHERE ${open}
+      AND (next_recovery_at IS NULL OR next_recovery_at<=now())
+      AND (recovery_lease_until IS NULL OR recovery_lease_until<=now())
+    ORDER BY next_recovery_at NULLS FIRST,id LIMIT 10 FOR UPDATE SKIP LOCKED
+  ) UPDATE ${attempts} a SET recovery_lease_token=$1,recovery_lease_until=now()+interval '2 minutes',
+      recovery_attempts=a.recovery_attempts+1 FROM due WHERE a.id=due.id RETURNING a.*`,[randomUUID()])
+  return rows
+}
+
+async function allocated(db: Connection, row: Row) {
+  const {rows} = await db.query(`SELECT * FROM d4u_payment_gateway_evidence WHERE business_env=$1
+    AND session_id=$2 AND target_type='storefront_checkout' AND target_ref=$3 AND allocation_status='allocated'`,
+    [businessEnvironment(),row.payment_session_id,row.cart_id])
+  return rows[0]
+}
+
+// Pre-migration attempts can predate the shared ledger. Only persisted native
+// captures or the existing verified Ocean receipt can supply historical IDs.
+async function verified(db: AccountWork, native: CheckoutNative, row: Row) {
+  const {rows:[session]} = await db.query(`SELECT s.provider_id,s.payment_collection_id,s.deleted_at,s.data,
+    p.data AS payment,r.payload FROM payment_session s
+    LEFT JOIN payment p ON p.payment_session_id=s.id AND p.captured_at IS NOT NULL AND p.deleted_at IS NULL
+    LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL WHERE s.id=$1`,[row.payment_session_id])
+  const paypal = row.provider_id==='pp_paypal_paypal'
+  let evidence = await allocated(db,row)
+  if (!evidence && session) {
+    const id = paypal ? session.payment?.capture_id : oceanFinality('notification',session.payload)==='captured' && session.payload.payment_id
+    if (id) {
+      await db.transaction(tx=>recordEvidence(tx,{family:paypal?'paypal':'ocean',id,session:row.payment_session_id,
+        targetType:'storefront_checkout',targetRef:row.cart_id,amount:minorUnits(row.amount_major),currency:row.currency_code}))
+    } else if (paypal && session.data?.binding) {
+      await native.paypalEvidence(session.data,row.payment_session_id)
+    }
+    evidence = await allocated(db,row)
+  }
+  const binding = session?.data?.binding
+  if (!session || session.deleted_at || session.provider_id!==row.provider_id || session.payment_collection_id!==row.payment_collection_id ||
+      !binding || binding.session_id!==row.payment_session_id || binding.attempt_ref!==row.attempt_ref ||
+      binding.amount!==row.amount_major || binding.currency!==row.currency_code.toUpperCase() ||
+      !equal(session.data.seal ?? '',seal(binding,process.env.COOKIE_SECRET!)))
+    throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+  if (!evidence || evidence.gateway_family!==(paypal?'paypal':'ocean') ||
+      BigInt(evidence.amount_minor)!==minorUnits(row.amount_major) || evidence.currency_code!==row.currency_code.toLowerCase())
+    throw new Error('Payment evidence unavailable')
+}
+
+async function closeAttempt(db: AccountWork, row: Row, orderId?: string, reason?: string) {
+  const manual = !orderId && (!!reason || row.recovery_attempts>=maxRetries)
+  const code = reason ?? (manual?'RECOVERY_EXHAUSTED':null)
+  await db.transaction(async tx=>{
+    await lockHeldSaleProducts(tx,row.attempt_ref)
+    const result = await tx.query(`UPDATE ${attempts} SET recovery_lease_token=NULL,recovery_lease_until=NULL,
+      recovery_status=$3,order_id=$4,state=CASE WHEN $4::text IS NULL THEN state ELSE 'completed' END,
+      failure_code=$5,next_recovery_at=CASE WHEN $3='pending' THEN now()+$6*interval '1 minute' END,
+      updated_at=now(),action_ciphertext=NULL WHERE id=$1 AND recovery_lease_token=$2 AND ${open} RETURNING id`,
+      [row.id,row.recovery_lease_token,orderId?'completed':manual?'manual_resolution_required':'pending',
+        orderId ?? null,code,2**Math.min(row.recovery_attempts-1,5)])
+    if (!result.rows.length) return
+    if (orderId) await settleCapturedHolds(tx,row.id)
+    if (!manual) return
+    await tx.query(`UPDATE d4u_payment_gateway_evidence SET allocation_status='manual_resolution_required',note=$4,updated_at=now()
+      WHERE business_env=$1 AND target_type='storefront_checkout' AND target_ref=$2 AND session_id=$3
+      AND allocation_status='allocated'`,[businessEnvironment(),row.cart_id,row.payment_session_id,code])
+    await tx.query(`UPDATE d4u_catalog_sale_hold SET status='released',updated_at=now()
+      WHERE attempt_id=$1 AND status IN ('held','converted') AND deleted_at IS NULL`,[row.id])
+  })
+}
+
+async function recover(db: AccountWork, native: CheckoutNative, claim: Row) {
+  const {rows:[row]} = await db.query(`SELECT * FROM ${attempts} WHERE id=$1 AND recovery_lease_token=$2
+    AND recovery_lease_until>now() AND ${open}`,[claim.id,claim.recovery_lease_token])
+  if (!row) return
+  // Check the native link even if the graph projection is temporarily unavailable.
+  const linked = async () => (await db.query(`SELECT order_id FROM order_cart
+    WHERE cart_id=$1 AND deleted_at IS NULL LIMIT 1`,[row.cart_id])).rows[0]?.order_id
+  const existing = await linked()
+  if (existing) return closeAttempt(db,row,existing)
+  let reason: string | undefined
+  try {
+    await verified(db,native,row)
+    const cart = await native.cart(row.cart_id)
+    const sessions = cart.payment_collection?.payment_sessions ?? []
+    if (cart.completed_at || cartRevision(cart)!==row.cart_revision) throw new CheckoutError(409,'CART_CHANGED')
+    if (cart.payment_collection?.id!==row.payment_collection_id || sessions.length!==1 ||
+        sessions[0].id!==row.payment_session_id || sessions[0].provider_id!==row.provider_id)
+      throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+    await db.transaction(async tx=>{
+      await lockHeldSaleProducts(tx,row.attempt_ref)
+      const owned = await tx.query(`SELECT id FROM ${attempts} WHERE id=$1 AND recovery_lease_token=$2
+        AND recovery_lease_until>now() AND ${open} FOR UPDATE`,[row.id,row.recovery_lease_token])
+      if (!owned.rows.length) throw new Error('Lease lost')
+      if (!await settleCapturedHolds(tx,row.id)) throw new CheckoutError(409,lostSaleHold)
+      const {rows} = await tx.query(`SELECT *,status='converted' AND updated_at<=expires_at AS converted_in_time
+        FROM d4u_catalog_sale_hold WHERE attempt_id=$1 AND deleted_at IS NULL`,[row.id])
+      validateAllocatedLines(cart,cart.items,rows,true)
+    })
+    // The provider can observe this session only. beginStorefrontCapture
+    // explicitly excludes captured_order_pending, even on an APPROVED readback.
+    if (row.recovery_attempts<=maxRetries) await native.finish(row.cart_id)
+  } catch (error) {
+    if (error instanceof CheckoutError && error.status<500) reason=error.code
+    if (error instanceof Error && error.message==='SALE_QUOTA_EXHAUSTED') reason=error.message
+  }
+  const orderId = await linked()
+  await closeAttempt(db,row,orderId,orderId?undefined:reason)
+}
+
+export async function recoverStorefrontCheckouts(db: Connection, native: CheckoutNative, lock = withCartLock) {
+  for (const row of await claimRecoveries(db)) {
+    try { await lock(row.cart_id,work=>recover(work,native,row)) }
+    catch { console.warn('Checkout recovery unavailable, lease will expire') }
+  }
+}

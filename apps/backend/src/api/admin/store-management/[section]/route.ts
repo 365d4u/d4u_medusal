@@ -1,3 +1,4 @@
+import {hasFinanceAccess} from '../../../../lib/staff-access'
 import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
 import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID,createHash} from 'node:crypto'
@@ -9,7 +10,7 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
  res.setHeader('Cache-Control','private, no-store')
  if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
- if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:process.env.STAFF_ACCESS_ENABLED!=='true'||(req as any).staff_grant?.super_admin===true,webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
+ if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:await hasFinanceAccess(req),webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
  if(section==='website'){
   const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{const value=await contentRecord(key)||{};return {key,value,version:createHash('sha256').update(JSON.stringify(value)).digest('hex')}}))
   return res.json({records})
@@ -36,11 +37,13 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
 }
 export async function POST(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section,body=req.body as any
+ if(['payments','payment-policy','payment-connections'].includes(section) && !await hasFinanceAccess(req))
+   return res.status(403).json({code:'FORBIDDEN'})
  if(section==='payment-connections'){
   res.setHeader('Cache-Control','private, no-store')
   return res.json({connections:await savePaymentConnections(body,actor(req))})
  }
- if(section==='payments'){
+ if(section==='payments'||section==='payment-policy'){
   const settings=validatePaymentSettings(body)
   return res.json({settings:await editContent('settings:payments',actor(req),old=>{if(Number(body.revision)!==Number(old?.revision||0))throw bad('Settings changed. Refresh before saving.');return {...settings,revision:Number(old?.revision||0)+1}})})
  }

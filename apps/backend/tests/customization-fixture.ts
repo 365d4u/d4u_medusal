@@ -1,3 +1,4 @@
+import { fundsSchema } from '../src/modules/payment-shared/schema'
 import { customOutbox } from '../src/modules/customization/outbox'
 import { PGlite } from '@electric-sql/pglite'
 import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
@@ -15,6 +16,7 @@ export const finance: Actor = { type: 'staff', id: 'staff_fin', role: 'finance',
 export async function fixture() {
   const pg = new PGlite()
   await initializeCustomizationSchema(pg)
+  for (const sql of fundsSchema) await pg.query(sql)
   await pg.exec('CREATE TABLE fixture_native_order (id text PRIMARY KEY, cancelled boolean NOT NULL DEFAULT false)')
   let failPromotion = ''
   const customers = new Map<string, string>()

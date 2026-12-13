@@ -1,4 +1,5 @@
-import { recordCheckoutReceipt } from '../storefront-checkout/receipts'
+import { recordNativeCapture, recordOceanNotice } from '../payment-shared/native-receipts'
+import { oceanFinality } from '../payment-shared/ocean-finality'
 import {assertMethodEnabled} from '../../lib/store-management'
 import {assertCatalogSession} from '../../lib/catalog-checkout'
 import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medusajs/framework/utils"
@@ -34,7 +35,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const binding = { session_id: id, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
       kind:'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
-    })
+    },binding)
     return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method } }
   }
   protected binding(data: Record<string, unknown> = {}) {
@@ -53,13 +54,26 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
     const receipt = await this.receipt(input.data)
-    return { status: !receipt ? PaymentSessionStatus.PENDING : String(receipt.payment_status) === "1" ? PaymentSessionStatus.CAPTURED : String(receipt.payment_status) === "0" ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
+    const state = oceanFinality('notification',receipt)
+    return { status: state==='captured' ? PaymentSessionStatus.CAPTURED :
+      state==='declined' ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
   }
-  async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> { const result = await this.getPaymentStatus(input); const receipt=result.status===PaymentSessionStatus.CAPTURED?await this.receipt(input.data):null;return { ...result, data: {...input.data,...(receipt?{ocean_payment_id:receipt.payment_id}:{})} } }
+  async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
+    const receipt = await this.receipt(input.data)
+    const state = oceanFinality('notification',receipt)
+    if (state!=='captured') return {
+      status:state==='declined'?PaymentSessionStatus.ERROR:PaymentSessionStatus.PENDING, data:input.data,
+    }
+    // A signed receipt created before the ledger migration must pass the
+    // same allocation check as today's notifications.
+    if (!await recordNativeCapture(this.options.database_url,this.binding(input.data),'ocean',receipt.payment_id))
+      throw new Error('Captured payment requires reconciliation')
+    return {status:PaymentSessionStatus.CAPTURED,data:{...input.data,ocean_payment_id:receipt.payment_id}}
+  }
   async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> {
-    if ((await this.getPaymentStatus(input)).status !== PaymentSessionStatus.CAPTURED) throw new Error("Oceanpayment has not confirmed capture")
-    const receipt=await this.receipt(input.data)
-    return { data: {...input.data,ocean_payment_id:receipt.payment_id} }
+    const result = await this.authorizePayment(input)
+    if (result.status!==PaymentSessionStatus.CAPTURED) throw new Error('Oceanpayment has not confirmed capture')
+    return {data:result.data}
   }
   async retrievePayment(input: RetrievePaymentInput): Promise<RetrievePaymentOutput> { return { data: { ...input.data, status: (await this.getPaymentStatus(input)).status } } }
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> { const binding = this.binding(input.data); if (decimal(input.amount) !== binding.amount || input.currency_code.toUpperCase() !== binding.currency) throw new Error("Cart changed. Create a new payment session before paying."); return { data: input.data } }
@@ -79,13 +93,9 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (fields.notice_type && fields.notice_type !== "transaction") return { action: "not_supported" }
     const binding = this.binding(session.data)
     if (binding.session_id !== fields.order_number) throw new Error("Session mismatch")
-    // A captured receipt wins over later pending/failed deliveries. Each session has one durable receipt.
-    const db = database(this.options.database_url), key = "ocean-receipt:" + fields.order_number
-    await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'payment_status'='1' THEN d4u_content_record.payload ELSE EXCLUDED.payload END,updated_at=NOW()`, ["ocean_" + fields.order_number, key, JSON.stringify(fields)])
-    const saved = await this.receipt(session.data)
-    if (binding.attempt_ref && ['0','1'].includes(String(saved.payment_status)))
-      await recordCheckoutReceipt(this.options.database_url,binding.attempt_ref,binding.session_id,String(saved.payment_status)==='1')
-    if (String(saved.payment_status) !== "1") return { action: "not_supported" }
+    if (decimal(fields.order_amount)!==binding.amount || fields.order_currency!==binding.currency)
+      throw new Error('Receipt does not match the signed session')
+    if (!await recordOceanNotice(this.options.database_url,binding,fields)) return {action:'not_supported'}
     return { action: "captured", data: { session_id: fields.order_number, amount: new BigNumber(fields.order_amount) } }
   }
 }

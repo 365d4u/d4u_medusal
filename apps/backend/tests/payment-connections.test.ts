@@ -1,3 +1,4 @@
+import { fundsSchema } from '../src/modules/payment-shared/schema'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
@@ -41,7 +42,12 @@ test('Persisted configuration changes preserve original sessions, provider isola
   const previous = { ...process.env }; Object.assign(process.env, env)
   const pg = new PGlite(), pool = database(env.DATABASE_URL)
   await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz); CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL; CREATE TABLE payment_session(id text,amount numeric,currency_code text,provider_id text,data jsonb,deleted_at timestamptz);`)
-  const query = async (sql: string, args?: any[]) => sql.includes('pg_advisory_xact_lock') || sql.includes('SELECT i.quantity') ? { rows: [] } : pg.query(sql, args)
+  for (const sql of fundsSchema) await pg.query(sql)
+  await pg.exec(`ALTER TABLE payment_session ADD COLUMN payment_collection_id text DEFAULT 'pc';
+    CREATE TABLE payment(payment_session_id text,captured_at timestamptz,deleted_at timestamptz,data jsonb);
+    CREATE TABLE d4u_storefront_checkout_attempt(attempt_ref text,payment_collection_id text,payment_session_id text,cart_id text);
+    CREATE TABLE cart_payment_collection(cart_id text,payment_collection_id text);`)
+  const query = async (sql: string, args?: any[]) => sql==='COMMIT' ? {...await pg.query(sql),command:'COMMIT'} : sql.includes('pg_advisory_xact_lock') || sql.includes('SELECT i.quantity') ? { rows: [] } : pg.query(sql, args)
   t.mock.method(pool, 'query', query)
   t.mock.method(pool, 'connect', async () => ({ query, release() {} }))
   try {
@@ -54,7 +60,7 @@ test('Persisted configuration changes preserve original sessions, provider isola
       if (String(url).endsWith('/v1/oauth2/token')) return new Response(JSON.stringify({ access_token: String(init.headers.Authorization).includes(Buffer.from('app-old:').toString('base64').slice(0,5)) ? 'token' : 'new-token', expires_in: 3600 }))
       if (String(url).includes('verify-webhook-signature')) return new Response(JSON.stringify({ verification_status: 'SUCCESS' }))
       if (init.method === 'POST') return new Response(JSON.stringify({ id: 'order_fixture', links: [{ rel: 'approve', href: 'https://paypal.invalid/approve' }] }))
-      return new Response(JSON.stringify({ id: 'order_fixture', status: 'COMPLETED', purchase_units: [{ custom_id: 'payses_fixture', amount: { value: '12.30', currency_code: 'USD' }, payments: { captures: [{ id: 'capture_fixture', status: 'COMPLETED' }] } }] }))
+      return new Response(JSON.stringify({ id: 'order_fixture', status: 'COMPLETED', purchase_units: [{ custom_id: 'payses_fixture', amount: { value: '12.30', currency_code: 'USD' }, payments: { captures: [{ id: 'capture_fixture', status: 'COMPLETED', amount: {value:'12.30',currency_code:'USD'} }] } }] }))
     })
     const oldPayPal = await paypal.initiatePayment(initiation)
     const oldCard = await ocean.initiatePayment(initiation)
@@ -75,7 +81,9 @@ test('Persisted configuration changes preserve original sessions, provider isola
     assert.equal((newApple.data!.fields as any).terminal, 'apple-new')
     assert.equal((newApple.data!.fields as any).signValue, signRequest(newApple.data!.fields as any, 'apple-new-secret'))
     await paypal.initiatePayment(initiation)
+    await pg.query("INSERT INTO payment_session VALUES('payses_fixture',12.3,'usd','pp_paypal_paypal',$1,NULL,'pc_paypal')",[oldPayPal.data])
     await paypal.getPaymentStatus({ data: oldPayPal.data })
+    await pg.query('DELETE FROM payment_session')
     const authCalls = calls.filter(c => c.url.endsWith('/v1/oauth2/token'))
     assert.equal(authCalls.length, 2)
     assert.equal(authCalls[0].init.headers.Authorization, 'Basic ' + Buffer.from('app-old:paypal-old-secret').toString('base64'))
@@ -102,7 +110,7 @@ test('Persisted configuration changes preserve original sessions, provider isola
     await pg.query('INSERT INTO payment_session VALUES($1,$2,$3,$4,$5,NULL)', ['payses_fixture', 12.3, 'usd', 'pp_oceanpayment_oceanpayment', JSON.stringify(oldCard.data)])
     assert.equal((await ocean.getWebhookActionAndData({ data: receipt, rawData: '', headers: {} })).action, 'captured')
     assert.equal((await ocean.getPaymentStatus({ data: oldCard.data })).status, 'captured')
-    await pg.query('UPDATE payment_session SET provider_id=$1,data=$2', ['pp_paypal_paypal', JSON.stringify(oldPayPal.data)])
+    await pg.query("UPDATE payment_session SET payment_collection_id='pc_paypal',provider_id=$1,data=$2", ['pp_paypal_paypal', JSON.stringify(oldPayPal.data)])
     const webhook = { headers: {}, rawData: '', data: { event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { custom_id: 'payses_fixture', id: 'capture_fixture', amount: { value: '12.30', currency_code: 'USD' } } } }
     assert.equal((await paypal.getWebhookActionAndData(webhook)).action, 'captured')
     const verification = [...calls].reverse().find(c => c.url.includes('verify-webhook-signature'))

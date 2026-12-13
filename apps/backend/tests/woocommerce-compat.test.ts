@@ -1,8 +1,9 @@
+import { POST as retired } from '../src/api/wp-json/cus365d/v1/auto_create_order/route'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateWoo,createInput,listOptions,statusIds,legacyOrder,nativeOrder,orderSource } from '../src/lib/woocommerce-contract'
-import { wooHandler,wooDependencies,createRequestId } from '../src/lib/woocommerce-http'
+import { wooHandler,wooDependencies } from '../src/lib/woocommerce-http'
 import { GET as wooOrders } from '../src/api/wp-json/wc/v3/orders/route'
 import { GET as wooOrder } from '../src/api/wp-json/wc/v3/orders/[id]/route'
 import { GET as wooStatus } from '../src/api/wp-json/cus365d/v1/get_order_status/route'
@@ -89,7 +90,7 @@ test('Serialization preserves native IDs and excludes internal metadata and gate
   assert.equal(legacyOrder(old).payment_url,'')
   assert.deepEqual(legacyOrder({id:123,woo_rest:snapshot(123)}),snapshot(123))
 })
-test('HTTP contracts: authenticated reads, anonymous batch, HTTP 200 creation and no extra sends',async()=>{
+test('HTTP contracts: authenticated reads, anonymous batch, retired writes and no extra sends',async()=>{
   let received:any,reads=0
   const repository:any={list:async()=>{reads++;return {orders:[snapshot(12)],total:1,pages:1,partial:true}},detail:async()=>({order:snapshot(12),partial:false}),summaries:async()=>[],status:async()=>({'12':{status:'processing',source_type:'Respond',exists:true}})}
   const deps:any={repository:()=>repository,createInvoice:async(...args:any[])=>{received=args;return {display_id:200000}},invoiceRecord:async()=>({token:'a'.repeat(64)})}
@@ -99,12 +100,11 @@ test('HTTP contracts: authenticated reads, anonymous batch, HTTP 200 creation an
   res=response();await wooHandler('status',deps,env)({body:{order_ids:[-1]},headers:{}},res);assert.deepEqual(res.body,{success:true,data:[]})
   res=response();await wooHandler('status',deps,env)({body:{},headers:{}},res);assert.equal(res.code,400);assert.equal(res.body.code,'invalid_order_ids')
   const req={scope:{},headers:{'idempotency-key':'stable-request'},body:{name:'Custom',amount:12.9,respond_id:'42',note:'Customer note',metadata:{invoice_created_by:'attacker'}}}
-  res=response();await wooHandler('create',deps,env)(req,res);assert.equal(res.code,200);assert.equal(res.body.order_id,200000);assert.equal(res.body.source,'Respond');assert.match(res.body.payment_url,/\/payit\/200000\/wc_order_/)
-  assert.equal(received[1].items[0].unit_price,12);assert.equal(received[2],'api:woocommerce-compat');assert.equal(received[4].suppressEmail,true);assert.equal(received[4].metadata._respond,'42');assert.equal(received[4].metadata.invoice_created_by,undefined)
-  assert.equal(received[3],createRequestId('stable-request'));assert.notEqual(createRequestId(undefined),createRequestId(undefined))
-  res=response();await wooHandler('create',deps,{...env,WOO_COMPAT_CREATE_ENABLED:'false'})(req,res);assert.equal(res.code,503)
-  res=response();await wooHandler('create',{...deps,createInvoice:async()=>{throw Error('SECRET')}},env)(req,res);assert.equal(res.code,500);assert.equal(res.body.code,'create_order_failed');assert.equal(JSON.stringify(res.body).includes('SECRET'),false)
-  res=response();await wooHandler('create',{...deps,createInvoice:async()=>{throw {type:'invalid_data',message:'This request ID was already used for a different invoice.'}}},env)(req,res);assert.equal(res.code,409)
+  res=response();await retired(req as any,res as any)
+  assert.equal(res.code,410)
+  assert.deepEqual(res.body,{code:'LEGACY_WOO_RETIRED',message:'Legacy WooCommerce order creation endpoint is retired.'})
+  assert.equal(received,undefined)
+
 })
 
 test('PostgreSQL repository: mixed-source pagination, payment states, collisions and snapshot import',async(t)=>{

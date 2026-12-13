@@ -1,3 +1,4 @@
+import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { isCustomNativeOrder, legacyNativeOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
@@ -67,7 +68,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     const terminal=apple?(resolved.applepay_terminal||resolved.terminal||envBase.applepay_terminal):(resolved.terminal||envBase.terminal)
     const secureCode=apple?(resolved.applepay_secure_code||resolved.secure_code||envBase.applepay_secure_code):(resolved.secure_code||envBase.secure_code)
     verifyNotification(receipt,account,terminal,secureCode)
-    if(receipt.payment_status!=='1'||receipt.order_number!==sessionId||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
+    if(oceanFinality('notification',receipt)!=='captured'||receipt.order_number!==sessionId||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }
   const payload=paidPayload(order,payment)

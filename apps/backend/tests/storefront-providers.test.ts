@@ -70,7 +70,7 @@ test('only authoritative declines or voids release holds; expired Ocean payment 
     assert.equal((await completeAttempt(work,native,ref,caller,'secret')).state,state)
     assert.equal((await pg.query<any>('SELECT status FROM d4u_catalog_sale_hold WHERE id=$1',[id])).rows[0].status,i===2?'expired':'released')
     if(i===2) {
-      await pg.query("INSERT INTO d4u_content_record VALUES($1,$2,$3,null)",[id,'ocean-receipt:'+id,JSON.stringify({payment_status:'1'})])
+      await pg.query("INSERT INTO d4u_content_record VALUES($1,$2,$3,null)",[id,'ocean-receipt:'+id,JSON.stringify({payment_status:'1',payment_authType:'0'})])
       assert.equal((await readAttempt(work,native,ref,caller,'secret')).state,'captured_order_pending')
     }
   }

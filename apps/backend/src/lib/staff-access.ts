@@ -73,12 +73,31 @@ export async function currentFeishuPermissions(user:FeishuUser){
   const admin_id=binding?(binding.enabled?binding.user_id:null):permissions.admin_id
   if(!admin_id)return {...permissions,admin_id:null}
   const grant=await currentStaffGrant(admin_id)
-  return {...permissions,admin_id:process.env.STAFF_ACCESS_ENABLED==='true'&&!grant?.enabled?null:admin_id}
+  return {...permissions,admin_id:staffAccessEnabled()&&!grant?.enabled?null:admin_id}
 }
+export function staffAccessEnabled(env: NodeJS.ProcessEnv=process.env) {
+  return env.STAFF_ACCESS_ENABLED==='true' || env.NODE_ENV==='production' || env.BUSINESS_ENVIRONMENT==='production' ||
+    !(['test','development'].includes(env.NODE_ENV ?? '') || env.BUSINESS_ENVIRONMENT==='test' || env.NODE_TEST_CONTEXT)
+}
+
+export function financeGrant(grant?: StaffGrant | null) {
+  return grant?.enabled===true && (grant.super_admin===true ||
+    grant.custom_order_role==='finance' || grant.custom_order_role==='admin')
+}
+
+export async function hasFinanceAccess(req: any) {
+  const ctx = req.auth_context
+  if (ctx?.actor_type!=='user' || !ctx.actor_id) return false
+  return financeGrant(req.staff_grant ?? await currentStaffGrant(ctx.actor_id))
+}
+
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   if(grant.super_admin)return true
   const clean=path.split('?')[0].replace(/\/+$/,'')
+  if (method==='GET' && clean==='/admin/payment-reconciliation/anomalies') return financeGrant(grant)
+  if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
+    return financeGrant(grant)
   // No broad /admin GET grant: unknown endpoints and new plugins fail closed.
   if(method==='GET'&&['/admin/users/me','/admin/staff-access/me','/admin/feature-flags','/admin/stores','/admin/regions','/admin/currencies','/admin/countries','/admin/sales-channels'].includes(clean))return true
   if(method==='GET')return STAFF_PAGES.some(p=>grant.pages.includes(p.id)&&p.api.some(prefix=>clean==='/admin/'+prefix||clean.startsWith('/admin/'+prefix+'/')))
@@ -99,7 +118,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   return false
 }
 export async function requireStaffAccess(req:any,_res:any,next:any){
-  if(process.env.STAFF_ACCESS_ENABLED!=='true')return next()
+  if(!staffAccessEnabled())return next()
   const ctx=req.auth_context
   if(ctx?.actor_type!=='user'||!ctx.actor_id)throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in is required')
   const grant=await currentStaffGrant(ctx.actor_id)

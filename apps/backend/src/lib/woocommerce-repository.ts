@@ -1,4 +1,4 @@
-import { legacyNativeOrderSql } from './custom-native-order'
+import { isCustomNativeOrder, legacyNativeOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
 import { legacyOrder, nativeOrder, orderSource, metaObject, wooError } from './woocommerce-contract'
@@ -81,7 +81,7 @@ export class WooRepository {
   private async serialize(row:any){
     if(row.source==='wordpress')return {order:legacyOrder(row.payload,this.zone),partial:!row.payload.woo_rest}
     const {data}=await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})
-    if(!data[0])throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
+    if(!data[0]||isCustomNativeOrder(data[0].metadata))throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     const invoice=(await this.pool.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['invoice:'+row.number])).rows[0]?.payload
     const payments=(await this.pool.query(`SELECT p.*,COALESCE(r.refunds,'[]'::jsonb) AS refunds FROM payment p
       JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id AND l.deleted_at IS NULL

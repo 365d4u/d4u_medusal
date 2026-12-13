@@ -1,4 +1,4 @@
-import { storefrontAmount as decimal } from '../../shared/contracts/storefront'
+import { decimal } from './money-amount'
 import { seal as encrypt } from '../customer-account/cipher'
 import type { CheckoutAction } from '../../shared/contracts'
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
@@ -73,10 +73,11 @@ export async function bindStorefrontProfile(url: string, secret: string, session
   return {ref,...urls}
 }
 
-export async function saveStorefrontAction(url: string, secret: string, ref: string, sessionId: string, action: CheckoutAction) {
-  const result = await database(url).query(`UPDATE d4u_storefront_checkout_attempt SET action_ciphertext=$3,updated_at=now()
+export async function saveStorefrontAction(url: string, secret: string, ref: string, sessionId: string, action: CheckoutAction, binding?: Record<string,unknown>) {
+  const result = await database(url).query(`UPDATE d4u_storefront_checkout_attempt SET action_ciphertext=$3,
+    gateway_binding=$4,updated_at=now()
     WHERE attempt_ref=$1 AND payment_session_id=$2 AND state='initiating' AND deleted_at IS NULL RETURNING id`,
-    [ref,sessionId,encrypt(secret,'storefront-action:'+ref,action)])
+    [ref,sessionId,encrypt(secret,'storefront-action:'+ref,action),binding ? {binding,seal:seal(binding,secret)} : null])
   if (!result.rows.length) throw new Error('Storefront session no longer active')
 }
 
@@ -85,8 +86,12 @@ export function seal(data: Record<string, unknown>, secret: string): string {
   return createHmac("sha256", secret).update(JSON.stringify(canonical(data))).digest("hex")
 }
 export async function verifySession(url: string, id: string, providerPrefix: string, amount: unknown, currency: string) {
-  const { rows } = await database(url).query("SELECT id, amount, currency_code, provider_id, data FROM payment_session WHERE id=$1 AND deleted_at IS NULL", [id])
-  const session = rows[0]
+  const { rows } = await database(url).query("SELECT id, amount, currency_code, provider_id, data FROM payment_session WHERE id=$1", [id])
+  // Medusa can delete a previous session while switching payment methods.
+  // Keep only the signed binding, never a checkout action, for late notices.
+  const session = rows[0] ?? (await database(url).query(`SELECT payment_session_id AS id,amount_major AS amount,
+    currency_code,provider_id,gateway_binding AS data FROM d4u_storefront_checkout_attempt
+    WHERE payment_session_id=$1 AND gateway_binding IS NOT NULL`,[id])).rows[0]
   if (!session || !session.provider_id.startsWith(providerPrefix) || decimal(session.amount) !== decimal(amount) || session.currency_code.toUpperCase() !== currency.toUpperCase()) throw new Error("Payment does not match the saved session")
   return session
 }

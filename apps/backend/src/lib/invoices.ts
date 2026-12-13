@@ -1,3 +1,5 @@
+import { businessEnvironment } from '../modules/payment-shared/environment'
+import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import {checkoutPaymentSettings,assertMethodEnabled} from './store-management'
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
@@ -148,13 +150,8 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     if(OCEAN_INVOICE_PROVIDERS.includes(provider))assertOceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
     if(input.payment_version!==choice.version)throw invalid('The payment method changed in another page. Refresh this page before switching.')
     if(provider===choice.provider_id)return {invoice:view}
-    const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
-    // Oceanpayment attempts remain available for signed late notifications. Switching only changes
-    // the local selection; it deliberately does not cancel an external card transaction.
-    for(const session of sessions){
-      if(OCEAN_INVOICE_PROVIDERS.includes(session.provider_id))continue
-      try{await service.deletePaymentSession(session.id)}catch(error:any){throw invalid(error.message||'Unable to cancel the previous payment. Please try again.')}
-    }
+    // Preserve both families' signed sessions for late callbacks. The version
+    // fences stale checkout actions without deleting the funds reference.
     record={...record,payment_provider:provider,payment_version:choice.version+1}
     await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(record)])
     return {invoice:invoiceView(record,await invoiceOrder(scope,record))}
@@ -179,7 +176,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
       let failed=session.status==='error'||session.status==='canceled'
       if(OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)){
         const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+session.id])).rows[0]?.payload
-        failed ||= receipt?.payment_status==='0'
+        failed ||= oceanFinality('notification',receipt)==='declined'
       }
       if(failed){await service.deletePaymentSession(session.id);continue}
       if(session.provider_id!==provider)throw invalid("A payment is already open for this invoice. Continue using the same payment method to avoid paying twice.")
@@ -205,9 +202,13 @@ export async function completeInvoicePayment(scope:any,record:any){
     for(const session of sessions){
       if(!OCEAN_INVOICE_PROVIDERS.includes(session.provider_id))continue
       const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+session.id])).rows[0]?.payload
-      if(receipt?.payment_status==='1')confirmed.push(session)
+      if(oceanFinality('notification',receipt)==='captured')confirmed.push(session)
     }
-    const candidates=confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s))
+    const {rows:[winner]}=await db().query(`SELECT session_id FROM d4u_payment_gateway_evidence
+      WHERE business_env=$1 AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'`,
+      [businessEnvironment(),record.order_id])
+    const candidates=winner?sessions.filter((s:any)=>s.id===winner.session_id)
+      :confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s))
     for(const session of candidates){
       try{const payment=await service.authorizePaymentSession(session.id,{});if(payment)await capturePaymentWorkflow(scope).run({input:{payment_id:payment.id}})}
       catch(error){throw invalid('Payment has not been confirmed. Please complete payment or try again shortly.')}

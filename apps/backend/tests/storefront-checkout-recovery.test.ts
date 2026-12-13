@@ -1,3 +1,5 @@
+import { claimRecoveries } from '../src/modules/storefront-checkout/recovery'
+import recoverJob from '../src/jobs/storefront-checkout-recovery'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
@@ -343,4 +345,70 @@ test('order validation requires all limited lines and rejects historical convers
   await assert.rejects(validateCheckoutHolds(f.carts.cart,f.scope),/SALE_QUOTA_EXHAUSTED/)
   await f.pg.query('UPDATE d4u_catalog_sale_hold SET deleted_at=now()')
   await assert.rejects(validateCheckoutHolds(f.carts.cart,f.scope),/SALE_QUOTA_EXHAUSTED/)
+})
+
+test('two recovery workers can claim an interrupted browser payment only once and never capture again',async t=>{
+  const f=await checkout(t)
+  const attempt=await f.start(paypal,'disconnected')
+  f.gateway.status='APPROVED'
+  f.workflow.interruptOnce=true
+  assert.equal((await f.request(postComplete,attempt)).state,'captured_order_pending')
+  const claims=await Promise.all([claimRecoveries(f.work),claimRecoveries(f.work)])
+  assert.equal(claims.flat().length,1)
+  await f.pg.query("UPDATE d4u_storefront_checkout_attempt SET recovery_lease_until=now()-interval '1 second'")
+  await recoverJob(f.scope)
+  await recoverJob(f.scope)
+  assert.equal(f.gateway.captures,1)
+  assert.equal(f.workflow.calls,2)
+  assert.equal((await f.hold(attempt.attempt_ref)).status,'converted')
+  assert.deepEqual((await f.pg.query('SELECT state,recovery_status,order_id FROM d4u_storefront_checkout_attempt')).rows,
+    [{state:'completed',recovery_status:'completed',order_id:'ord_cart'}])
+})
+
+for (const issue of ['cart','quota','sold-out','exhausted']) test('recovery records manual review and releases holds after '+issue,async t=>{
+  const f=await checkout(t)
+  const attempt=await f.start(paypal,'charged')
+  f.gateway.status='APPROVED'
+  f.workflow.interruptOnce=true
+  await f.request(postComplete,attempt)
+  if(issue==='cart') f.carts.cart.total=20
+  if(issue==='sold-out') f.carts.cart.items[0].product.metadata.legacy.seckill.total=0
+  if(issue==='quota') await f.pg.query("UPDATE d4u_catalog_sale_hold SET status='expired'")
+  if(issue==='exhausted') {
+    f.gateway.status='APPROVED'
+    await recoverJob(f.scope)
+    assert.equal((await claimRecoveries(f.work)).length,0)
+    await f.pg.query('UPDATE d4u_storefront_checkout_attempt SET recovery_attempts=5,next_recovery_at=now()')
+  }
+  await recoverJob(f.scope)
+  assert.equal(f.gateway.captures,1)
+  assert.equal((await f.pg.query('SELECT * FROM order_cart')).rows.length,0)
+  assert.deepEqual((await f.pg.query('SELECT recovery_status FROM d4u_storefront_checkout_attempt')).rows,
+    [{recovery_status:'manual_resolution_required'}])
+  assert.deepEqual((await f.pg.query('SELECT psp_transaction_id,amount_minor,allocation_status,note FROM d4u_payment_gateway_evidence')).rows,
+    [{psp_transaction_id:'capture',amount_minor:1000,allocation_status:'manual_resolution_required',
+      note:issue==='cart'?'CART_CHANGED':issue==='quota'?lostSaleHold:issue==='sold-out'?'SALE_QUOTA_EXHAUSTED':'RECOVERY_EXHAUSTED'}])
+  assert.deepEqual(await saleHoldUsage(f.work,['prod']),[])
+  await f.request(postComplete,attempt)
+  assert.equal((await claimRecoveries(f.work)).length,0)
+})
+
+test('expiry scans bounded batches and preserves native and provider-confirmed payments including held quota',async t=>{
+  const f=await checkout(t)
+  const a=await f.start(paypal,'paid')
+  const session=f.carts.cart.payment_collection.payment_sessions[0]
+  await f.pg.query('INSERT INTO payment VALUES($1,now(),null)',[session.id])
+  await f.elapse(30)
+  await f.pg.query(`INSERT INTO d4u_storefront_checkout_attempt(id,attempt_ref,capability_hash,idempotency_key,fingerprint_hash,
+    cart_id,cart_revision,provider_id,return_profile,amount_major,currency_code,state,expires_at)
+    SELECT n::text,n::text,'h',n::text,'f','other','r','provider','profile','1.00','usd','awaiting_provider',now()-interval '1 hour'
+    FROM generate_series(1,120) n`)
+  await expire(f.scope)
+  assert.equal((await f.pg.query("SELECT id FROM d4u_storefront_checkout_attempt WHERE state='expired'")).rows.length,100)
+  await expire(f.scope)
+  assert.equal((await f.pg.query("SELECT id FROM d4u_storefront_checkout_attempt WHERE state='expired'")).rows.length,120)
+  assert.equal((await f.hold(a.attempt_ref)).status,'held')
+  await f.pg.query("UPDATE d4u_storefront_checkout_attempt SET state='captured_order_pending' WHERE cart_id='cart'")
+  await expire(f.scope)
+  assert.equal((await f.hold(a.attempt_ref)).status,'held')
 })

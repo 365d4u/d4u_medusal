@@ -16,6 +16,8 @@ export async function validateCheckoutHolds(cart: any, scope: MedusaContainer) {
   let standardLines: any[] = []
   const paid = attempt?.state === 'captured_order_pending'
   if (attempt) {
+    if (attempt.recovery_status==='manual_resolution_required')
+      throw new MedusaError(MedusaError.Types.CONFLICT,'MANUAL_RESOLUTION_REQUIRED')
     if (sessions.length !== 1 || sessions[0] !== attempt.payment_session_id)
       throw new MedusaError(MedusaError.Types.CONFLICT,'PAYMENT_SESSION_CHANGED')
     const native = checkoutNative(scope)
@@ -42,10 +44,16 @@ export async function validateCheckoutHolds(cart: any, scope: MedusaContainer) {
   const {rows:holds} = await db.query(`SELECT product_id,variant_id,sale_version,quantity,status,expires_at,
     (status='converted' AND updated_at<=expires_at) AS converted_in_time FROM d4u_catalog_sale_hold
     WHERE attempt_id=ANY($1::text[]) AND deleted_at IS NULL`,[ids])
+  validateAllocatedLines(cart,standardLines,holds,paid)
+}
+
+export function validateAllocatedLines(cart: any, standardLines: any[], holds: any[], paid: boolean) {
   for (const item of standardLines) {
     // Payment fixes the cart revision and the campaign allocation. The live
     // price list may have closed by the time order creation is retried.
     const offer = paid ? catalogOffer(item.product,item.variant,Number(item.unit_price),cart.currency_code) : checkStandardItem(item,cart.currency_code)
+    if (paid && offer && offer.remaining < Number(item.quantity))
+      throw new MedusaError(MedusaError.Types.CONFLICT,'SALE_QUOTA_EXHAUSTED')
     if (offer && (offer.productLimit != null || offer.variantLimit != null) &&
         !holds.some(h=>h.product_id===item.product_id && h.variant_id===item.variant_id && (paid || h.sale_version===offer.version)))
       throw new MedusaError(MedusaError.Types.CONFLICT,'SALE_QUOTA_EXHAUSTED')

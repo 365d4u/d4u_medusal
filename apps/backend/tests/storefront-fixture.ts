@@ -1,3 +1,4 @@
+import { Migration20261213000000 as V11 } from '../src/modules/storefront-checkout/migrations/Migration20261213000000'
 import type { AccountWork } from '../src/modules/customer-account/database'
 import { PGlite } from '@electric-sql/pglite'
 import { Migration20261210230000 as V9 } from '../src/modules/storefront-checkout/migrations/Migration20261210230000'
@@ -10,7 +11,11 @@ export const importedHighCustomSku = {
 }
 
 export async function migrateV9(db: Connection, direction: 'up'|'down') {
-  const m = new V9(null!,null!)
+  return migrateCheckout(db,direction,V9)
+}
+
+export async function migrateCheckout(db: Connection,direction: 'up'|'down', Migration: typeof V9 = V11) {
+  const m = new Migration(null!,null!)
   await m[direction]()
   await db.query('BEGIN')
   try {
@@ -22,6 +27,7 @@ export async function migrateV9(db: Connection, direction: 'up'|'down') {
 export async function checkoutFixture() {
   const pg = new PGlite()
   await migrateV9(pg,'up')
+  await migrateCheckout(pg,'up')
   await pg.exec(`CREATE TABLE cart(id text PRIMARY KEY,sales_channel_id text,deleted_at timestamptz);
     CREATE TABLE product(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz,status text DEFAULT 'published');
     CREATE TABLE product_variant(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz,product_id text DEFAULT 'prod',title text DEFAULT 'Full',sku text);
@@ -33,7 +39,7 @@ export async function checkoutFixture() {
     CREATE TABLE product_category_product(product_id text,product_category_id text);
     CREATE TABLE d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
     CREATE TABLE payment_session(id text PRIMARY KEY,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz);
-    CREATE TABLE payment(payment_session_id text,captured_at timestamptz,deleted_at timestamptz);
+    CREATE TABLE payment(payment_session_id text,captured_at timestamptz,deleted_at timestamptz,data jsonb);
     CREATE TABLE order_cart(cart_id text,order_id text,deleted_at timestamptz);
     CREATE TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz);
     INSERT INTO cart VALUES ('cart','channel',null);

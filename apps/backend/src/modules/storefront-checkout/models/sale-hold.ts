@@ -4,6 +4,7 @@ import { Check, Entity, Index, PrimaryKey, Property, Unique } from '@medusajs/fr
 @Unique({ name: 'uq_sale_hold_attempt_id_variant_id', properties: ['attempt_id', 'variant_id'] })
 @Index({ name: 'idx_sale_hold_product_id_status_expires_at', properties: ['product_id', 'status', 'expires_at'] })
 @Check({ name: 'chk_sale_hold_status', expression: "status IN ('held','converted','released','expired')" })
+@Index({ name: 'idx_hold_expiry', expression: "CREATE INDEX idx_hold_expiry ON d4u_catalog_sale_hold (expires_at,id) WHERE status='held' AND deleted_at IS NULL" })
 export default class SaleHold {
   @PrimaryKey({ columnType: 'text' })
   id!: string
