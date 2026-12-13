@@ -1,18 +1,13 @@
 import { legacyNativeOrderSql } from '../lib/custom-native-order'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import type { OrderKind, OrderQuery } from '../shared/contracts'
+import { decimal, invoiceFields, invoiceLedger, summaryJoin } from './order-center-invoices'
 import { allocations, customLedger, nativeLedger } from './order-center-ledgers'
 
 export interface OrderAccess {
   customerId: string | null
   kinds: OrderKind[]
   finance: boolean
-}
-
-// Decimal JSON is accepted only when PostgreSQL can represent the entire value.
-// Never substitute a collection's authorization, a draft quote or zero for a missing price.
-function decimal(field: string) {
-  return `CASE WHEN (${field}) ~ '^[0-9]{1,16}([.][0-9]{1,32})?$' THEN (${field})::numeric END`
 }
 
 const identities = `
@@ -36,22 +31,12 @@ WITH identities AS (
     c.id IS NOT NULL AND c.customer_id=o.customer_id AND c.id=o.metadata->>'custom_order_id'
       AND i.payload->>'order_id' IS DISTINCT FROM o.id AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true' AS valid_owner,
     lower(c.currency_code) IS DISTINCT FROM lower(o.currency_code) AS custom_currency_mismatch,
-    i.payload->>'order_id' IS DISTINCT FROM o.id OR lower(i.payload->>'currency_code') IS DISTINCT FROM lower(o.currency_code)
-      OR i.payload->>'display_id' IS DISTINCT FROM o.display_id::text AS bad_invoice,
-    ${decimal("i.payload->>'amount'")} AS invoice_total,
-    i.payload->>'payment_collection_id' AS invoice_collection,
-    s.native_total,s.original_total,s.credit_total,s.summary_refunded
+    ${invoiceFields}
   FROM "order" o
   LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL AND cur.decimal_digits BETWEEN 0 AND 6
   LEFT JOIN d4u_custom_order c ON c.medusa_order_id=o.id AND c.deleted_at IS NULL
   LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
-  LEFT JOIN LATERAL (
-    SELECT CASE WHEN count(*)=1 THEN max(${decimal("s.totals->>'current_order_total'")}) END AS native_total,
-      max(${decimal("s.totals->>'original_order_total'")}) AS original_total,
-      max(${decimal("s.totals->>'credit_line_total'")}) AS credit_total,
-      max(${decimal("s.totals->>'refunded_total'")}) AS summary_refunded
-    FROM order_summary s WHERE s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
-  ) s ON true
+  ${summaryJoin}
   WHERE o.deleted_at IS NULL AND o.is_draft_order=false AND o.status IS DISTINCT FROM 'draft'
     AND c.status IS DISTINCT FROM 'draft'
     AND NOT EXISTS (SELECT 1 FROM d4u_custom_order draft WHERE draft.id=o.metadata->>'custom_order_id'
@@ -76,33 +61,6 @@ scoped AS (
 )`
 
 const facts = `
--- Medusa carries credit lines into the current version, but its summary
--- reports only this revision's change against the previous order total.
-invoice_history AS (
-  SELECT b.id,
-    CASE WHEN count(*) FILTER (WHERE s.version=1)=1 THEN
-      max(${decimal("s.totals->>'original_order_total'")}) FILTER (WHERE s.version=1) END AS first_total,
-    CASE WHEN count(*) FILTER (WHERE s.version=b.native_version-1)=1 THEN
-      max(${decimal("s.totals->>'current_order_total'")}) FILTER (WHERE s.version=b.native_version-1) END AS previous_total
-  FROM scoped b JOIN order_summary s ON s.order_id=b.id AND s.version IN (1,b.native_version-1) AND s.deleted_at IS NULL
-  WHERE b.order_kind='invoice' GROUP BY b.id
-),
-invoice_credits AS (
-  SELECT b.id,sum(l.amount) AS amount,max(l.updated_at) AS updated_at,
-    bool_or(l.reference IS DISTINCT FROM 'payment_collection'
-      OR l.reference_id IS DISTINCT FROM b.invoice_collection OR l.amount<=0) AS invalid
-  FROM scoped b JOIN order_credit_line l ON l.order_id=b.id AND l.version=b.native_version AND l.deleted_at IS NULL
-  WHERE b.order_kind='invoice' GROUP BY b.id
-),
-invoice_refunds AS (
-  SELECT b.id,sum(-t.amount) AS amount,count(*)<>count(DISTINCT t.reference_id)
-    OR bool_or(r.refund_id IS NULL OR r.amount IS DISTINCT FROM -t.amount*b.scale
-      OR lower(t.currency_code) IS DISTINCT FROM b.currency_code) AS invalid
-  FROM scoped b JOIN order_transaction t ON t.order_id=b.id AND t.reference='refund'
-    AND t.version<=b.native_version AND t.deleted_at IS NULL
-  LEFT JOIN native_refunds r ON r.id=b.id AND r.refund_id=t.reference_id AND r.status='succeeded'
-  WHERE b.order_kind='invoice' GROUP BY b.id
-),
 shipping AS (
   SELECT b.id,max(f.updated_at) AS updated_at,bool_and(f.delivered_at IS NOT NULL) AS delivered,
     bool_or(f.delivered_at IS NOT NULL) AS any_delivered,
@@ -129,7 +87,7 @@ reviews AS (
 ),
 facts AS (
   SELECT b.*,greatest(b.updated_at,b.custom_updated,q.updated_at,p.updated_at,f.updated_at,
-    pc.updated_at,e.updated_at,u.updated_at,credit.updated_at,lines.updated_at,bc.updated_at) AS changed_at,
+    pc.updated_at,e.updated_at,u.updated_at,bill.updated_at,lines.updated_at,bc.updated_at) AS changed_at,
     CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
     CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
     q.reduced,
@@ -166,15 +124,7 @@ facts AS (
     array_remove(ARRAY[
       CASE WHEN b.order_kind='custom' AND b.valid_owner IS NOT TRUE THEN 'CUSTOM_LINK' END,
       CASE WHEN b.order_kind='invoice' THEN 'INVOICE_MANUAL' END,
-      CASE WHEN b.order_kind='invoice' AND (b.bad_invoice OR b.invoice_total IS NULL OR b.invoice_collection IS NULL
-        OR b.invoice_collection IS DISTINCT FROM pc.single_collection OR b.invoice_total IS DISTINCT FROM pc.amount
-        OR b.invoice_total IS DISTINCT FROM history.first_total
-        OR (b.native_version>1 AND b.original_total IS DISTINCT FROM history.previous_total)
-        OR b.native_total IS DISTINCT FROM b.original_total-b.credit_total
-        OR b.native_total IS DISTINCT FROM b.invoice_total-coalesce(credit.amount,0) OR credit.invalid OR tx.invalid
-        OR b.summary_refunded IS DISTINCT FROM coalesce(tx.amount,0) OR credit.amount>b.summary_refunded
-        OR b.summary_refunded*b.scale IS DISTINCT FROM coalesce(p.refunded,0))
-        THEN 'INVOICE_MISMATCH' END,
+      CASE WHEN bill.invalid THEN 'INVOICE_MISMATCH' END,
       CASE WHEN b.order_kind='custom' AND ((b.native_status='canceled')<>(b.custom_status='cancelled')
         OR (b.native_status='completed' AND b.custom_status<>'completed') OR f.id IS NOT NULL) THEN 'NATIVE_CONFLICT' END,
       CASE WHEN q.confirmed_no<>q.latest_no OR q.gap OR q.product<>b.product_total_cents
@@ -196,8 +146,7 @@ facts AS (
         THEN 'PRIOR_APPROVAL' END
     ],NULL) AS issues
   FROM scoped b LEFT JOIN cash p ON p.id=b.id LEFT JOIN collection_totals pc ON pc.id=b.id
-  LEFT JOIN invoice_credits credit ON credit.id=b.id LEFT JOIN invoice_refunds tx ON tx.id=b.id
-  LEFT JOIN invoice_history history ON history.id=b.id
+  LEFT JOIN invoice_checks bill ON bill.id=b.id
   LEFT JOIN native_evidence e ON e.id=b.id LEFT JOIN shipping f ON f.id=b.id
   LEFT JOIN line_progress lines ON lines.id=b.id
   LEFT JOIN quotes q ON q.custom_order_id=b.custom_id LEFT JOIN reviews a ON a.id=b.id
@@ -260,7 +209,7 @@ SELECT f.*,
     ORDER BY p.allocation_id) FROM allocations p WHERE p.id=f.id AND p.captured>0) END AS allocations
 FROM filtered f`
 
-const orderFacts = [identities,nativeLedger,customLedger,allocations,facts].join(',\n')
+const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger,allocations,facts].join(',\n')
 
 function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string) {
   const kinds = access.kinds.filter(kind => !query.order_kind || query.order_kind === kind)

@@ -1,3 +1,4 @@
+import {invoiceFields,invoiceLedger,summaryJoin} from '../adapters/order-center-invoices'
 import {nativeLedger} from '../adapters/order-center-ledgers'
 import {managementDb,bad,contentRecord} from './store-management'
 import {invoiceOrder} from './invoices'
@@ -9,25 +10,25 @@ import {businessEnvironment} from '../modules/payment-shared/environment'
 // This compatibility report has no custom ledger columns. Keep both its rows
 // and its detail/PDF routes restricted to ordinary orders and legacy history.
 export const orderReportCTE=`WITH scoped AS (
- SELECT o.id,lower(o.currency_code) AS currency_code,power(10::numeric,cur.decimal_digits) AS scale,
+ SELECT o.id,o.version AS native_version,${invoiceFields},lower(o.currency_code) AS currency_code,power(10::numeric,cur.decimal_digits) AS scale,
    CASE WHEN o.metadata->>'is_invoice'='true' OR i.payload->>'order_id'=o.id THEN 'invoice' ELSE 'standard' END AS order_kind
  FROM "order" o LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL
  LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
+ ${summaryJoin}
  WHERE o.deleted_at IS NULL AND ${ordinaryOrderSql}
-), ${nativeLedger}, native AS (
+), ${nativeLedger}, ${invoiceLedger}, native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.email,
  o.created_at,CASE WHEN NOT coalesce(pc.drift,false) THEN pc.paid_at END AS paid_at,
- CASE WHEN s.totals->>'current_order_total' ~ '^[0-9]{1,16}([.][0-9]{1,32})?$'
-   THEN (s.totals->>'current_order_total')::numeric ELSE coalesce(pc.amount,0) END AS amount,o.currency_code,
+ coalesce(b.native_total,pc.amount,0) AS amount,o.currency_code,
  o.status::text AS native_status,o.is_draft_order,COALESCE(pc.captured/b.scale,0) AS captured,COALESCE(pc.refunded/b.scale,0) AS refunded,
- b.scale IS NULL OR pc.drift OR pc.invalid OR pc.bad_link OR pc.bad_currency OR pc.refund_review OR e.unresolved AS unverified,
+ b.scale IS NULL OR bill.invalid OR pc.drift OR pc.invalid OR pc.bad_link OR pc.bad_currency OR pc.refund_review OR e.unresolved AS unverified,
  COALESCE(pay.provider_id,'') AS method,COALESCE(pay.transaction_id,'') AS transaction_id,
  COALESCE(o.metadata->>'cd_no',o.metadata->>'cdNo','') AS cd_no,COALESCE(o.metadata->>'delivery_no','') AS delivery_no,
  COALESCE(o.metadata->>'source_type',CASE WHEN o.metadata->>'is_invoice'='true' THEN 'Invoice' ELSE 'Storefront' END) AS origin,
  COALESCE(o.metadata->>'export_status','') AS export_status,
  latest.failed
  FROM scoped b JOIN "order" o ON o.id=b.id
- LEFT JOIN order_summary s ON s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
+ LEFT JOIN invoice_checks bill ON bill.id=b.id
  LEFT JOIN collection_totals pc ON pc.id=b.id LEFT JOIN native_evidence e ON e.id=b.id
  LEFT JOIN LATERAL(SELECT p.provider_id,COALESCE(p.data->>'capture_id',p.data->>'ocean_payment_id',r.payload->>'payment_id') AS transaction_id FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id AND p.deleted_at IS NULL LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL WHERE l.order_id=o.id AND l.deleted_at IS NULL ORDER BY p.captured_at DESC NULLS LAST,p.created_at DESC LIMIT 1) pay ON true
  LEFT JOIN LATERAL (

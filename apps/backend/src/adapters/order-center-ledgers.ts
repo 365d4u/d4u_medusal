@@ -100,6 +100,9 @@ evidence_targets AS (
     WHERE b.order_kind='standard'
   UNION SELECT b.id,'storefront_checkout',oc.cart_id FROM scoped b
     JOIN order_cart oc ON oc.order_id=b.id AND oc.deleted_at IS NULL WHERE b.order_kind='standard'
+  UNION SELECT c.id,'storefront_checkout',cc.cart_id FROM collections c JOIN scoped b USING(id)
+    JOIN cart_payment_collection cc ON cc.payment_collection_id=c.collection_id AND cc.deleted_at IS NULL
+    WHERE b.order_kind='standard'
   UNION SELECT b.id,'storefront_checkout',a.cart_id FROM scoped b
     JOIN d4u_storefront_checkout_attempt a ON a.order_id=b.id WHERE b.order_kind='standard'
   UNION SELECT c.id,'storefront_checkout',a.cart_id FROM collections c JOIN scoped b USING(id)

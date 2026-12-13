@@ -97,11 +97,16 @@ test('order center reconciles workflows and native ledgers without duplicating o
           ('test','ocean','retired','storefront_checkout','attempt-cart','gone',3000,'usd','allocated')`)
       assert.equal((await detail('ordinary')).risk_status,'clear')
       await isolate('guest','UNRESOLVED_CAPTURE')
+      await pg.exec(`DELETE FROM d4u_storefront_checkout_attempt;
+        INSERT INTO cart_payment_collection VALUES ('attempt-cart','auth')`)
+      await isolate('guest','UNRESOLVED_CAPTURE')
       await pg.exec(`UPDATE d4u_content_record SET payload=payload||'{"payment_collection_id":"other"}' WHERE key='invoice:17'`)
       await isolate('bill','INVOICE_MISMATCH')
+      assert.equal((await report()).find(r=>r.id==='bill')!.status,'pending')
       await pg.exec(`UPDATE d4u_content_record SET payload=payload||'{"payment_collection_id":"invoice"}' WHERE key='invoice:17';
         UPDATE order_summary SET totals=totals||'{"current_order_total":110,"credit_line_total":40}' WHERE order_id='bill'`)
       await isolate('bill','INVOICE_MISMATCH')
+      assert.equal((await report()).find(r=>r.id==='bill')!.status,'pending')
     } finally { await pg.exec('ROLLBACK') }
   })
 
@@ -331,6 +336,10 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(partial.amounts.net_minor,35900)
     assert.equal(partial.refund_status,'partial')
     assert.equal(partial.finance.reserved_minor,0)
+    assert.equal(partial.finance.allocations.length,1)
+    assert.equal(partial.finance.allocations[0].basis,'payment')
+    assert.equal(partial.finance.allocations[0].refundable_minor,35900)
+    assert.equal(partial.finance.allocations[0].capture_refundable_minor,null)
     await pg.exec(`INSERT INTO refund(id,payment_id,amount,status) VALUES ('r2','p',359,'succeeded');
       UPDATE payment_collection SET refunded_amount=399 WHERE id='pc'`)
     const full = await detail('ordinary')

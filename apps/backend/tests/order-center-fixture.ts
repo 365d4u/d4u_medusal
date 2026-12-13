@@ -12,6 +12,7 @@ export async function nativeReadFixture(pg: PGlite) {
     CREATE TEMP TABLE order_summary(order_id text,version int DEFAULT 1,totals jsonb,deleted_at timestamptz);
     CREATE TEMP TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
     CREATE TEMP TABLE order_cart(order_id text,cart_id text,deleted_at timestamptz);
+    CREATE TEMP TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz);
     CREATE TEMP TABLE d4u_storefront_checkout_attempt(order_id text,cart_id text,payment_collection_id text);
     CREATE TEMP TABLE order_credit_line(order_id text,version int,amount numeric,reference text,reference_id text,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
