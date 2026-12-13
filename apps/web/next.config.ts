@@ -43,9 +43,29 @@ const privateStorefrontHeaders = [
   },
 ]
 
+const privateInvoicePayHeaders = [
+  {
+    key: 'Referrer-Policy',
+    value: 'no-referrer',
+  },
+  {
+    key: 'Cache-Control',
+    value: 'private, no-store',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
+  },
+  {
+    key: 'X-Robots-Tag',
+    value: 'noindex, nofollow',
+  },
+]
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  skipTrailingSlashRedirect: true,
   outputFileTracingRoot: path.resolve(import.meta.dirname),
   images: {
     remotePatterns: [
@@ -147,11 +167,15 @@ const nextConfig: NextConfig = {
     return [
       {
         source: '/pay',
-        headers: securityHeaders,
+        headers: privateInvoicePayHeaders,
       },
       {
         source: '/pay/:path*',
-        headers: securityHeaders,
+        headers: privateInvoicePayHeaders,
+      },
+      {
+        source: '/payit/:path*',
+        headers: privateInvoicePayHeaders,
       },
       {
         source: '/account',
@@ -180,6 +204,10 @@ const nextConfig: NextConfig = {
       {
         source: '/checkout/:path*',
         headers: privateStorefrontHeaders,
+      },
+      {
+        source: '/checkout/order-pay/:path*',
+        headers: privateInvoicePayHeaders,
       },
       {
         source: '/share-collection',

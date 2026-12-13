@@ -1,0 +1,546 @@
+import { formatMajorDecimalCurrency } from './format.ts'
+import {
+  describeStoreError,
+  parseRetryAfterSeconds,
+  StoreApiError,
+} from './store-api.ts'
+
+export type InvoiceProviderId =
+  | 'pp_paypal_paypal'
+  | 'pp_oceanpayment_oceanpayment'
+  | 'pp_oceanpayment-applepay_oceanpayment'
+
+export interface InvoiceLineItem {
+  title: string
+  quantity: number
+  /** USD major currency unit (e.g. 850 or 19.95 — NOT cents). */
+  unit_price: number
+  thumbnail?: string | null
+}
+
+export interface InvoiceAddress {
+  first_name?: string | null
+  last_name?: string | null
+  address_1?: string | null
+  address_2?: string | null
+  city?: string | null
+  province?: string | null
+  postal_code?: string | null
+  country_code?: string | null
+  phone?: string | null
+}
+
+export interface InvoiceAddressFormState {
+  first_name: string
+  last_name: string
+  address_1: string
+  address_2: string
+  city: string
+  province: string
+  postal_code: string
+  country_code: string
+  phone: string
+}
+
+export interface InvoicePaymentMethodOption {
+  id: InvoiceProviderId | string
+  label: string
+  enabled: boolean
+}
+
+export interface PublicInvoiceView {
+  id: string
+  display_id: number
+  created_at: string
+  /** USD major currency unit (e.g. 1250.5 — NOT cents). */
+  amount: number
+  currency_code: string
+  status: 'unpaid' | 'paid' | 'canceled'
+  email: string
+  items: InvoiceLineItem[]
+  shipping_address?: InvoiceAddress | null
+  billing_address?: InvoiceAddress | null
+  customer_note?: string
+  payment_choice: {
+    provider_id: InvoiceProviderId | string
+    version: number
+  }
+  ocean_allowed: boolean
+  payment_methods?: InvoicePaymentMethodOption[]
+  payment_config?: {
+    ocean_sandbox?: boolean
+    applepay_enabled?: boolean
+  }
+  payment_path: string
+}
+
+export interface InvoicePaymentSession {
+  id: string
+  provider_id: InvoiceProviderId | string
+  data: {
+    approval_url?: string
+    fields?: Record<string, string>
+    method?: 'Credit Card' | 'ApplePay'
+    sandbox?: boolean
+    [key: string]: unknown
+  }
+}
+
+export interface InvoicePaymentPayload {
+  provider_id: InvoiceProviderId
+  payment_version: number
+  email: string
+  shipping_address: InvoiceAddressFormState
+  same_address: boolean
+  billing_address?: InvoiceAddressFormState
+}
+
+export type InvoiceAddressErrors = Partial<
+  Record<keyof InvoiceAddressFormState, string>
+>
+
+export const EMPTY_INVOICE_ADDRESS: InvoiceAddressFormState = {
+  first_name: '',
+  last_name: '',
+  address_1: '',
+  address_2: '',
+  city: '',
+  province: '',
+  postal_code: '',
+  country_code: 'US',
+  phone: '',
+}
+
+const DEFAULT_INVOICE_METHODS: InvoicePaymentMethodOption[] = [
+  { id: 'pp_paypal_paypal', label: 'PayPal', enabled: true },
+  {
+    id: 'pp_oceanpayment_oceanpayment',
+    label: 'Credit or Debit Card',
+    enabled: true,
+  },
+  {
+    id: 'pp_oceanpayment-applepay_oceanpayment',
+    label: 'Apple Pay',
+    enabled: true,
+  },
+]
+
+const ALLOWED_INVOICE_PROVIDERS = new Set<string>([
+  'pp_paypal_paypal',
+  'pp_oceanpayment_oceanpayment',
+  'pp_oceanpayment-applepay_oceanpayment',
+])
+
+export function isInvoiceOceanProvider(providerId: string): boolean {
+  return (
+    providerId === 'pp_oceanpayment_oceanpayment' ||
+    providerId === 'pp_oceanpayment-applepay_oceanpayment'
+  )
+}
+
+/**
+ * Formats an invoice major-unit amount (e.g. `850` -> `"$850.00"`, `19.95` -> `"$19.95"`).
+ * NEVER divides by 100 — Medusa Store Invoices return major currency units, not cents.
+ */
+export function formatInvoiceMajorMoney(
+  amount: number | string | null | undefined,
+  currencyCode = 'usd'
+): string {
+  if (amount === null || amount === undefined) return '—'
+  if (typeof amount === 'number') {
+    if (!Number.isFinite(amount)) return '—'
+    return formatMajorDecimalCurrency(amount.toFixed(2), currencyCode)
+  }
+  return formatMajorDecimalCurrency(amount, currencyCode)
+}
+
+/**
+ * Computes exact major-unit line total (`unit_price * quantity`) via integer cents
+ * to avoid IEEE-754 float drift like `19.99 * 3 = 59.970000000000006`.
+ */
+export function formatInvoiceLineTotal(
+  unitPrice: number,
+  quantity: number,
+  currencyCode = 'usd'
+): string {
+  if (!Number.isFinite(unitPrice) || !Number.isFinite(quantity)) return '—'
+  const lineCents = Math.round(unitPrice * 100) * Math.trunc(quantity)
+  return formatMajorDecimalCurrency((lineCents / 100).toFixed(2), currencyCode)
+}
+
+/**
+ * Masks an email address for receipt presentation (`alex.smith@example.com` -> `a***@example.com`).
+ */
+export function maskEmailForReceipt(email?: string | null): string | null {
+  if (typeof email !== 'string') return null
+  const trimmed = email.trim().toLowerCase()
+  const atIdx = trimmed.indexOf('@')
+  if (atIdx <= 0 || atIdx === trimmed.length - 1) return null
+  const local = trimmed.slice(0, atIdx)
+  const domain = trimmed.slice(atIdx + 1)
+  if (!domain.includes('.')) return null
+  const prefix = local.slice(0, Math.min(local.length, local.length > 2 ? 2 : 1))
+  return `${prefix}***@${domain}`
+}
+
+export function toInvoiceAddressForm(
+  addr?: InvoiceAddress | null
+): InvoiceAddressFormState {
+  if (!addr) return { ...EMPTY_INVOICE_ADDRESS }
+  return {
+    first_name: addr.first_name?.trim() || '',
+    last_name: addr.last_name?.trim() || '',
+    address_1: addr.address_1?.trim() || '',
+    address_2: addr.address_2?.trim() || '',
+    city: addr.city?.trim() || '',
+    province: addr.province?.trim() || '',
+    postal_code: addr.postal_code?.trim() || '',
+    country_code: (addr.country_code?.trim() || 'US').toUpperCase(),
+    phone: addr.phone?.trim() || '',
+  }
+}
+
+export function invoiceAddressesDiffer(
+  a?: InvoiceAddress | null,
+  b?: InvoiceAddress | null
+): boolean {
+  if (!a || !b) return false
+  const na = toInvoiceAddressForm(a)
+  const nb = toInvoiceAddressForm(b)
+  return (
+    na.first_name !== nb.first_name ||
+    na.last_name !== nb.last_name ||
+    na.address_1 !== nb.address_1 ||
+    na.address_2 !== nb.address_2 ||
+    na.city !== nb.city ||
+    na.province !== nb.province ||
+    na.postal_code !== nb.postal_code ||
+    na.country_code !== nb.country_code ||
+    na.phone !== nb.phone
+  )
+}
+
+/**
+ * Normalizes an invoice address strictly matching backend `cleanInvoiceAddress`
+ * (`country_code` lowercased to 2-letter ISO code).
+ */
+export function normalizeInvoiceAddressForSubmit(
+  input: InvoiceAddressFormState
+): InvoiceAddressFormState {
+  return {
+    first_name: input.first_name.trim(),
+    last_name: input.last_name.trim(),
+    address_1: input.address_1.trim(),
+    address_2: input.address_2.trim(),
+    city: input.city.trim(),
+    province: input.province.trim(),
+    postal_code: input.postal_code.trim(),
+    country_code: input.country_code.trim().toLowerCase(),
+    phone: input.phone.trim(),
+  }
+}
+
+export function validateInvoiceAddressFields(
+  input: InvoiceAddressFormState
+): InvoiceAddressErrors {
+  const errors: InvoiceAddressErrors = {}
+  const clean = normalizeInvoiceAddressForSubmit(input)
+  const fields: Array<keyof InvoiceAddressFormState> = [
+    'first_name',
+    'last_name',
+    'address_1',
+    'address_2',
+    'city',
+    'province',
+    'postal_code',
+    'country_code',
+    'phone',
+  ]
+  for (const field of fields) {
+    if (clean[field].length > 200) {
+      errors[field] = 'Must be 200 characters or fewer.'
+    }
+  }
+  if (!clean.first_name) errors.first_name = 'Enter your first name.'
+  if (!clean.last_name) errors.last_name = 'Enter your last name.'
+  if (!clean.address_1) errors.address_1 = 'Enter your street address.'
+  if (!clean.city) errors.city = 'Enter your city.'
+  if (!/^[a-z]{2}$/.test(clean.country_code)) {
+    errors.country_code = 'Select a valid country or region.'
+  }
+  if (!clean.phone) errors.phone = 'Enter your phone number.'
+  if (
+    (clean.country_code === 'us' || clean.country_code === 'ca') &&
+    !clean.province
+  ) {
+    errors.province =
+      clean.country_code === 'us'
+        ? 'Enter your state.'
+        : 'Enter your province.'
+  }
+  return errors
+}
+
+export function validateInvoiceEmail(email: string): string | null {
+  const clean = email.trim().toLowerCase()
+  if (!clean) return 'Enter your email address.'
+  if (clean.length > 254 || !/^\S+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+    return 'Enter a valid email address.'
+  }
+  return null
+}
+
+export interface ResolvedInvoiceMethodOption {
+  id: InvoiceProviderId
+  label: string
+  subtitle: string
+  available: boolean
+  badge?: string
+  unavailableReason?: string
+}
+
+/**
+ * Resolves the selectable payment methods for an invoice strictly honoring
+ * `payment_methods[].enabled`, `ocean_allowed`, `payment_config.applepay_enabled`,
+ * and browser `ApplePaySession.canMakePayments()`.
+ */
+export function resolveInvoicePaymentMethods(
+  invoice: PublicInvoiceView,
+  applePaySupported: boolean
+): ResolvedInvoiceMethodOption[] {
+  const rawMethods =
+    Array.isArray(invoice.payment_methods) && invoice.payment_methods.length > 0
+      ? invoice.payment_methods
+      : DEFAULT_INVOICE_METHODS
+
+  const appleEnabledByStore = invoice.payment_config?.applepay_enabled === true
+  const oceanAllowed = invoice.ocean_allowed !== false
+  const out: ResolvedInvoiceMethodOption[] = []
+
+  for (const m of rawMethods) {
+    if (!ALLOWED_INVOICE_PROVIDERS.has(m.id)) continue
+    const id = m.id as InvoiceProviderId
+    if (!m.enabled) continue
+
+    if (id === 'pp_oceanpayment-applepay_oceanpayment') {
+      if (!appleEnabledByStore || !applePaySupported) continue
+      out.push({
+        id,
+        label: m.label || 'Apple Pay',
+        subtitle: 'Express biometric checkout on Safari & Apple devices',
+        available: oceanAllowed,
+        badge: oceanAllowed ? 'Express' : undefined,
+        unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+      })
+      continue
+    }
+
+    if (id === 'pp_oceanpayment_oceanpayment') {
+      out.push({
+        id,
+        label: m.label || 'Credit or Debit Card',
+        subtitle: 'Visa, Mastercard, American Express · Secure embedded card entry',
+        available: oceanAllowed,
+        unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+      })
+      continue
+    }
+
+    out.push({
+      id: 'pp_paypal_paypal',
+      label: m.label || 'PayPal',
+      subtitle: 'Express checkout · Pay in Full or Pay Later inside PayPal',
+      available: true,
+      badge: !oceanAllowed ? 'Recommended' : 'Express',
+    })
+  }
+
+  return out
+}
+
+export function pickDefaultInvoiceProvider(
+  invoice: PublicInvoiceView,
+  methods: ResolvedInvoiceMethodOption[]
+): InvoiceProviderId | null {
+  const current = invoice.payment_choice?.provider_id
+  const matched = methods.find((m) => m.id === current && m.available)
+  if (matched) return matched.id
+  return methods.find((m) => m.available)?.id ?? null
+}
+
+export function isInvoiceVersionConflictError(err: unknown): boolean {
+  if (!(err instanceof StoreApiError)) return false
+  if (err.status !== 400 && err.status !== 409) return false
+  return /changed in another page|refresh this page/i.test(err.message)
+}
+
+export function describeInvoiceError(err: unknown): string {
+  if (err instanceof StoreApiError) {
+    if (err.status === 404) {
+      return 'This payment link could not be found or is no longer active.'
+    }
+    if (err.status === 429) {
+      return describeStoreError(err)
+    }
+    if (err.message && err.status === 400) {
+      return err.message
+    }
+    return describeStoreError(err)
+  }
+  return describeStoreError(err)
+}
+
+const inFlightInvoiceCompletes = new Map<string, Promise<{ invoice: PublicInvoiceView }>>()
+
+async function invoiceBffRequest<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST'
+    body?: Record<string, unknown>
+    fetchImpl?: typeof fetch
+  } = {}
+): Promise<T> {
+  const { method = 'GET', body, fetchImpl = fetch } = options
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+  }
+
+  const response = await fetchImpl(path, {
+    method,
+    headers,
+    credentials: 'omit',
+    cache: 'no-store',
+    ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+  })
+
+  const rawText = await response.text()
+  let parsed: Record<string, unknown> = {}
+  if (rawText) {
+    try {
+      const json = JSON.parse(rawText) as unknown
+      if (json && typeof json === 'object' && !Array.isArray(json)) {
+        parsed = json as Record<string, unknown>
+      }
+    } catch {
+      parsed = {}
+    }
+  }
+
+  if (!response.ok) {
+    const code =
+      typeof parsed.code === 'string' && parsed.code.trim()
+        ? parsed.code
+        : typeof parsed.type === 'string' && parsed.type.trim()
+          ? parsed.type.toUpperCase()
+          : response.status === 404
+            ? 'NOT_FOUND'
+            : response.status === 429
+              ? 'RATE_LIMITED'
+              : `HTTP_${response.status}`
+    const message =
+      typeof parsed.message === 'string' && parsed.message.trim()
+        ? parsed.message
+        : `Request failed with status ${response.status}`
+    const retryAfterSeconds =
+      response.status === 429
+        ? parseRetryAfterSeconds(response.headers?.get?.('Retry-After'))
+        : undefined
+    throw new StoreApiError(
+      response.status,
+      code,
+      message,
+      undefined,
+      retryAfterSeconds
+    )
+  }
+
+  return parsed as T
+}
+
+export async function fetchInvoiceByToken(
+  token: string,
+  fetchImpl?: typeof fetch
+): Promise<{ invoice: PublicInvoiceView }> {
+  return invoiceBffRequest<{ invoice: PublicInvoiceView }>(
+    `/pay/api/invoices/${encodeURIComponent(token)}`,
+    { method: 'GET', fetchImpl }
+  )
+}
+
+export async function switchInvoicePaymentMethod(
+  token: string,
+  payload: { provider_id: InvoiceProviderId; payment_version: number },
+  fetchImpl?: typeof fetch
+): Promise<{ invoice: PublicInvoiceView }> {
+  return invoiceBffRequest<{ invoice: PublicInvoiceView }>(
+    `/pay/api/invoices/${encodeURIComponent(token)}/method`,
+    {
+      method: 'POST',
+      body: {
+        provider_id: payload.provider_id,
+        payment_version: payload.payment_version,
+      },
+      fetchImpl,
+    }
+  )
+}
+
+export async function beginInvoicePaymentSession(
+  token: string,
+  payload: InvoicePaymentPayload,
+  fetchImpl?: typeof fetch
+): Promise<{ session: InvoicePaymentSession }> {
+  const shipping = normalizeInvoiceAddressForSubmit(payload.shipping_address)
+  const billing =
+    payload.same_address === false && payload.billing_address
+      ? normalizeInvoiceAddressForSubmit(payload.billing_address)
+      : undefined
+
+  return invoiceBffRequest<{ session: InvoicePaymentSession }>(
+    `/pay/api/invoices/${encodeURIComponent(token)}/payment`,
+    {
+      method: 'POST',
+      body: {
+        provider_id: payload.provider_id,
+        payment_version: payload.payment_version,
+        email: payload.email.trim().toLowerCase(),
+        shipping_address: shipping,
+        same_address: payload.same_address,
+        ...(payload.same_address === false && billing
+          ? { billing_address: billing }
+          : {}),
+      },
+      fetchImpl,
+    }
+  )
+}
+
+/**
+ * Verifies invoice payment completion via anonymous BFF with StrictMode deduplication.
+ * Never trusts URL parameters — only server `invoice.status === 'paid'` confirms payment.
+ */
+export async function completeInvoicePaymentByToken(
+  token: string,
+  fetchImpl?: typeof fetch
+): Promise<{ invoice: PublicInvoiceView }> {
+  const key = token.trim()
+  if (!fetchImpl) {
+    const existing = inFlightInvoiceCompletes.get(key)
+    if (existing) return existing
+  }
+
+  const req = invoiceBffRequest<{ invoice: PublicInvoiceView }>(
+    `/pay/api/invoices/${encodeURIComponent(token)}/complete`,
+    { method: 'POST', body: {}, fetchImpl }
+  ).finally(() => {
+    if (!fetchImpl && inFlightInvoiceCompletes.get(key) === req) {
+      inFlightInvoiceCompletes.delete(key)
+    }
+  })
+
+  if (!fetchImpl) {
+    inFlightInvoiceCompletes.set(key, req)
+  }
+  return req
+}

@@ -215,8 +215,9 @@ describe('card expiration, countdown, money formatting, stage labels, and token 
     assert.equal(formatMilestoneFundingLabel(true, 4, 'card'), 'Paid in Full')
   })
 
-  it('extracts valid payment card tokens from /pay/<token> links, relative paths, or raw tokens', () => {
+  it('extracts valid payment card and unified invoice tokens from /pay/<token> links, relative paths, or raw tokens', () => {
     const token = 'AbCdEf123456_xyz-7890'
+    const invoiceToken = 'inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-'
     assert.equal(
       extractPaymentCardToken(
         `https://studio.365d4u.com/pay/${token}?utm=instagram`
@@ -225,8 +226,19 @@ describe('card expiration, countdown, money formatting, stage labels, and token 
     )
     assert.equal(extractPaymentCardToken(`/pay/${token}`), token)
     assert.equal(extractPaymentCardToken(token), token)
+    assert.equal(
+      extractPaymentCardToken(
+        `https://www.365d4u.com/pay/${invoiceToken}?payment_return=1`
+      ),
+      invoiceToken
+    )
+    assert.equal(extractPaymentCardToken(`/pay/${invoiceToken}`), invoiceToken)
+    assert.equal(extractPaymentCardToken(invoiceToken), invoiceToken)
     assert.equal(extractPaymentCardToken('/pay/callback'), null)
     assert.equal(extractPaymentCardToken('/pay/return'), null)
+    assert.equal(extractPaymentCardToken('/pay/api'), null)
+    assert.equal(extractPaymentCardToken('inv_04abp.dlltXvAz9fcGwy6rU7fxZTE-'), null)
+    assert.equal(extractPaymentCardToken('bad.token.with.dots'), null)
     assert.equal(
       extractPaymentCardToken(`https://studio.365d4u.com/other/${token}`),
       null

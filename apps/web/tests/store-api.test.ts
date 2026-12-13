@@ -775,7 +775,6 @@ describe('Store API request contracts and honest error mapping', () => {
         payment_mode: 'partial',
         currency_code: 'usd',
         selected_order_ids: ['co_1'],
-        amount_overrides_cents: {},
         idempotency_key: 'idem_1',
         return_path: '/pay/callback?target=card',
       },
@@ -959,7 +958,6 @@ describe('Store API request contracts and honest error mapping', () => {
               item_kind: 'new_draft_deposit',
               amount_cents: 85000,
               suggested_amount_cents: 85000,
-              allow_amount_edit: false,
               allow_customer_deselect: false,
             },
             {
@@ -970,7 +968,6 @@ describe('Store API request contracts and honest error mapping', () => {
               item_kind: 'active_order_installment',
               amount_cents: 60000,
               suggested_amount_cents: 60000,
-              allow_amount_edit: true,
               allow_customer_deselect: true,
             },
             {
@@ -980,7 +977,6 @@ describe('Store API request contracts and honest error mapping', () => {
               item_kind: 'active_order_balance',
               amount_cents: 40000,
               suggested_amount_cents: 40000,
-              allow_amount_edit: false,
               allow_customer_deselect: true,
             },
           ],

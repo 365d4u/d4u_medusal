@@ -78,6 +78,8 @@ export interface OceanEmbeddedPanelProps {
   sandbox: boolean
   fields: Record<string, string>
   onDeclinedOrError: (message: string, options?: { clearAttempt?: boolean }) => void
+  onPaymentComplete?: () => void
+  submitLabel?: string
 }
 
 /**
@@ -90,6 +92,8 @@ export function OceanEmbeddedPanel({
   sandbox,
   fields,
   onDeclinedOrError,
+  onPaymentComplete,
+  submitLabel,
 }: OceanEmbeddedPanelProps) {
   const [ready, setReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -99,6 +103,8 @@ export function OceanEmbeddedPanel({
   fieldsRef.current = fields
   const activeAttemptRef = useRef(attemptRef)
   activeAttemptRef.current = attemptRef
+  const onPaymentCompleteRef = useRef(onPaymentComplete)
+  onPaymentCompleteRef.current = onPaymentComplete
 
   useEffect(() => {
     let cancelled = false
@@ -171,6 +177,10 @@ export function OceanEmbeddedPanel({
         } catch {
           // Fall through to authoritative server verification on /checkout/return
         }
+      }
+      if (onPaymentCompleteRef.current) {
+        onPaymentCompleteRef.current()
+        return
       }
       window.location.assign(
         `/checkout/return?ref=${encodeURIComponent(mountedAttemptRef)}`
@@ -310,7 +320,7 @@ export function OceanEmbeddedPanel({
             disabled={!ready || Boolean(sdkError)}
             onClick={handleCardSubmit}
           >
-            {submitting ? 'Processing Secure Payment…' : 'Pay Securely'}
+            {submitting ? 'Processing Secure Payment…' : submitLabel || 'Pay Securely'}
           </Button>
         </>
       )}

@@ -28,12 +28,12 @@ export default function PayEntryPage() {
         <div className="space-y-3">
           <Badge variant="dark">Direct Concierge Checkout</Badge>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.03em] text-[#0B0B0B]">
-            Open Your Payment Card
+            Open Your Payment Link
           </h1>
           <p className="text-sm sm:text-base text-[#595959] leading-relaxed">
             Paste the private payment link (for example{' '}
             <span className="font-mono text-xs text-[#111111]">/pay/&lt;token&gt;</span>)
-            or access token shared by your 365D4U jewelry advisor to review your selected pieces and complete payment securely.
+            or access token shared by your 365D4U jewelry advisor to review your order or custom pieces and complete payment securely.
           </p>
         </div>
 
@@ -47,7 +47,7 @@ export default function PayEntryPage() {
               Accepted Link Formats
             </p>
             <p className="leading-relaxed">
-              Paste either the complete <span className="font-mono text-[#111111]">/pay/&lt;token&gt;</span> URL sent by your concierge or the private access token directly.
+              Paste either the complete <span className="font-mono text-[#111111]">/pay/&lt;token&gt;</span> payment card or invoice URL sent by your concierge, or the access token directly.
             </p>
           </div>
           <div className="space-y-1">

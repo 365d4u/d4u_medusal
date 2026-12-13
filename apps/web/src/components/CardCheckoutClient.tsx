@@ -2,13 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  formatCentsToInput,
   formatCountdown,
   formatDateTime,
   formatMoney,
-  getCurrencySymbol,
   isCardExpired,
-  parseMajorToCents,
 } from '@/lib/format'
 import {
   buildSafeReturnPath,
@@ -43,7 +40,6 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
-import { Input } from '@/components/ui/Input'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
 import { PaymentMethodSelector } from './PaymentMethodSelector'
@@ -74,7 +70,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   } | null>(null)
 
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [editedInputs, setEditedInputs] = useState<Record<string, string>>({})
   const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
   const [billing, setBilling] = useState<BillingAddressInput>(DEFAULT_BILLING)
   const [billingErrors, setBillingErrors] = useState<BillingValidationErrors>({})
@@ -102,13 +97,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const hydrateSelection = useCallback((loaded: PublicPaymentCard) => {
     setSelectedIds(loaded.items.map((item) => item.custom_order_id))
-    const initialInputs: Record<string, string> = {}
-    for (const item of loaded.items) {
-      initialInputs[item.custom_order_id] = formatCentsToInput(
-        item.suggested_amount_cents
-      )
-    }
-    setEditedInputs(initialInputs)
     setServerOceanBlocked(false)
     setBillingErrors({})
     if (loaded.ocean_over_limit && !loaded.ocean_exempt) {
@@ -206,41 +194,20 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const computedSelection = useMemo(() => {
     if (!card) {
-      return {
-        totalCents: 0,
-        overrides: {} as Record<string, number>,
-        invalidOrderIds: {} as Record<string, string>,
-      }
+      return { totalCents: 0 }
     }
     let totalCents = 0
-    const overrides: Record<string, number> = {}
-    const invalidOrderIds: Record<string, string> = {}
-
     for (const item of card.items) {
       if (!selectedIds.includes(item.custom_order_id)) continue
-      if (item.allow_amount_edit) {
-        const raw = editedInputs[item.custom_order_id] ?? ''
-        const parsed = parseMajorToCents(raw)
-        if (parsed === null) {
-          invalidOrderIds[item.custom_order_id] =
-            'Enter a valid positive amount (e.g. 500.00 or 1,250.00).'
-        } else {
-          totalCents += parsed
-          if (parsed !== item.suggested_amount_cents) {
-            overrides[item.custom_order_id] = parsed
-          }
-        }
-      } else {
-        totalCents += item.suggested_amount_cents
-      }
+      totalCents += item.suggested_amount_cents
     }
-    return { totalCents, overrides, invalidOrderIds }
-  }, [card, selectedIds, editedInputs])
+    return { totalCents }
+  }, [card, selectedIds])
 
   const oceanAdvisory = useMemo(() => {
     if (!card || serverOceanBlocked) return null
     if (!card.ocean_over_limit || card.ocean_exempt) return null
-    return 'This payment card was prepared above the typical single-transaction limit for Credit Card and Apple Pay. PayPal is recommended; if you deselect an item or adjust an amount, card eligibility is verified live at checkout.'
+    return 'This payment card was prepared above the typical single-transaction limit for Credit Card and Apple Pay. PayPal is recommended; if you deselect an optional item, card eligibility is verified live at checkout.'
   }, [card, serverOceanBlocked])
 
   const itemById = useMemo(() => {
@@ -267,11 +234,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     let hasNonRecoverable = false
     for (const c of conflicts) {
       const item = c.custom_order_id ? itemById.get(c.custom_order_id) : undefined
-      const canAdjustAmount =
-        Boolean(item?.allow_amount_edit) &&
-        c.reason === 'AMOUNT_EXCEEDS_REMAINING_BALANCE'
       const canDeselect = Boolean(item?.allow_customer_deselect)
-      if (canAdjustAmount || canDeselect) {
+      if (canDeselect) {
         hasRecoverable = true
       } else {
         hasNonRecoverable = true
@@ -306,17 +270,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     const currentProvider = provider
     const currentBilling = { ...billing }
     const currentSelectedIds = [...selectedIds]
-    const currentOverrides = { ...computedSelection.overrides }
 
     setSubmitError(null)
     setBillingErrors({})
 
     if (currentSelectedIds.length === 0) {
       setSubmitError('Please select at least one custom piece to pay.')
-      return
-    }
-    if (Object.keys(computedSelection.invalidOrderIds).length > 0) {
-      setSubmitError('Please correct the highlighted payment amount before continuing.')
       return
     }
     if (isOceanProvider(currentProvider)) {
@@ -339,14 +298,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
 
     const sortedSelected = [...currentSelectedIds].sort()
-    const sortedOverrides = Object.fromEntries(
-      Object.entries(currentOverrides).sort(([a], [b]) => a.localeCompare(b))
-    )
     const fingerprint = JSON.stringify({
       card_no: currentCard.card_no,
       provider: currentProvider,
       selected: sortedSelected,
-      overrides: sortedOverrides,
       ...(isOceanProvider(currentProvider)
         ? { billing_hash: hashBillingAddress(currentBilling) }
         : {}),
@@ -382,9 +337,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         payment_mode: 'partial',
         currency_code: currentCard.currency_code,
         selected_order_ids: sortedSelected,
-        ...(Object.keys(sortedOverrides).length > 0
-          ? { amount_overrides_cents: sortedOverrides }
-          : {}),
         idempotency_key: idempotencyKey,
         return_path: returnPath,
         ...(isOceanProvider(currentProvider)
@@ -505,8 +457,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       }
     }
   }
-
-  const currencySymbol = getCurrencySymbol(card?.currency_code)
 
   return (
     <PageContainer>
@@ -775,7 +725,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             >
               <p className="mb-2">
                 {conflictSummary.hasRecoverable && !conflictSummary.hasNonRecoverable
-                  ? 'You can uncheck or adjust the highlighted piece(s) below and continue paying the remaining items.'
+                  ? 'You can uncheck the highlighted optional piece(s) below and continue paying the remaining items.'
                   : conflictSummary.hasRecoverable
                     ? 'You may uncheck optional affected pieces below, or contact your jewelry advisor at support@custom365d.com for an updated payment card.'
                     : 'Because an issued payment card snapshot cannot be edited for locked balances, please contact your jewelry advisor at support@custom365d.com for a freshly issued payment card link.'}
@@ -822,8 +772,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 <div className="space-y-3.5">
                   {card.items.map((item) => {
                     const isSelected = selectedIds.includes(item.custom_order_id)
-                    const fieldError =
-                      computedSelection.invalidOrderIds[item.custom_order_id]
                     const itemConflict = conflictByOrderId.get(item.custom_order_id)
 
                     return (
@@ -857,14 +805,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                                   Order {item.custom_order_no}
                                 </p>
                               </div>
-                              {!item.allow_amount_edit ? (
-                                <p className="text-base font-bold text-[#0B0B0B]">
-                                  <MoneyText
-                                    cents={item.suggested_amount_cents}
-                                    currencyCode={card.currency_code}
-                                  />
-                                </p>
-                              ) : null}
+                              <p className="text-base font-bold text-[#0B0B0B]">
+                                <MoneyText
+                                  cents={item.suggested_amount_cents}
+                                  currencyCode={card.currency_code}
+                                />
+                              </p>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
@@ -886,56 +832,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                                 {describeConflictReason(itemConflict.reason)}
                                 {item.allow_customer_deselect
                                   ? ' You may uncheck this item to proceed with the remaining pieces.'
-                                  : item.allow_amount_edit &&
-                                      itemConflict.reason ===
-                                        'AMOUNT_EXCEEDS_REMAINING_BALANCE'
-                                    ? ' Please lower the entered amount below.'
-                                    : ' Contact your advisor for an updated payment card.'}
+                                  : ' Contact your advisor for an updated payment card.'}
                               </p>
-                            ) : null}
-
-                            {item.allow_amount_edit && isSelected ? (
-                              <div className="pt-1 space-y-1.5">
-                                <div className="flex items-center justify-between text-xs text-[#595959]">
-                                  <label
-                                    htmlFor={`amt-${item.custom_order_id}`}
-                                    className="font-medium text-[#111111]"
-                                  >
-                                    Payment Amount ({card.currency_code.toUpperCase()})
-                                  </label>
-                                  <span className="text-[#737373]">
-                                    Suggested:{' '}
-                                    <MoneyText
-                                      cents={item.suggested_amount_cents}
-                                      currencyCode={card.currency_code}
-                                    />
-                                  </span>
-                                </div>
-                                <Input
-                                  id={`amt-${item.custom_order_id}`}
-                                  type="text"
-                                  inputMode="decimal"
-                                  prefixText={currencySymbol}
-                                  value={editedInputs[item.custom_order_id] ?? ''}
-                                  onChange={(e) => {
-                                    setEditedInputs((prev) => ({
-                                      ...prev,
-                                      [item.custom_order_id]: e.target.value,
-                                    }))
-                                    setServerOceanBlocked(false)
-                                    setSubmitError(null)
-                                    setConflicts((prev) =>
-                                      prev.filter(
-                                        (c) =>
-                                          c.custom_order_id !== item.custom_order_id
-                                      )
-                                    )
-                                  }}
-                                  disabled={submitting}
-                                  error={fieldError}
-                                  className="tabular-nums"
-                                />
-                              </div>
                             ) : null}
                           </div>
                         </div>
@@ -983,9 +881,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                 <div className="space-y-2.5 text-sm">
                   <div className="flex items-center justify-between text-[#595959]">
-                    <span>Suggested Card Total</span>
+                    <span>Subtotal</span>
                     <MoneyText
-                      cents={card.suggested_total_cents}
+                      cents={computedSelection.totalCents}
                       currencyCode={card.currency_code}
                     />
                   </div>
@@ -1038,7 +936,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           </div>
 
           {/* Mobile Sticky Bottom Pay Bar */}
-          <div className="lg:hidden fixed inset-x-0 bottom-0 z-20 border-t border-[#E5E5E5] bg-white/95 backdrop-blur-md px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
+          <div className="lg:hidden fixed inset-x-0 bottom-0 z-20 border-t border-[#E5E5E5] bg-white px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
             <div className="mx-auto max-w-6xl flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">

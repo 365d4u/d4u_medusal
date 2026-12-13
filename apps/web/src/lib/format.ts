@@ -1,3 +1,5 @@
+import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
+
 export const MAX_CUSTOM_ORDER_AMOUNT_CENTS = 100_000_000
 
 /**
@@ -314,11 +316,12 @@ export function formatDateTime(iso: string | null | undefined): string {
   }
 }
 
-const RESERVED_PAY_SEGMENTS = new Set(['callback', 'return'])
+const RESERVED_PAY_SEGMENTS = new Set(['callback', 'return', 'api'])
 
 /**
- * Extracts a safe payment card token from either a full `/pay/<token>` link,
- * a relative `/pay/<token>` path, or a raw token string.
+ * Extracts a safe payment token (either a payment card token or a unified invoice token
+ * `inv_<base36>.<24-b64url>`) from a full `/pay/<token>` link, relative `/pay/<token>` path,
+ * or raw token string.
  */
 export function extractPaymentCardToken(input: string): string | null {
   if (typeof input !== 'string') return null
@@ -340,6 +343,7 @@ export function extractPaymentCardToken(input: string): string | null {
   }
 
   if (RESERVED_PAY_SEGMENTS.has(candidate.toLowerCase())) return null
+  if (isUnifiedInvoiceToken(candidate)) return candidate
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(candidate)) return null
   return candidate
 }

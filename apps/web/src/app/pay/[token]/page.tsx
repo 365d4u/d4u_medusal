@@ -1,8 +1,10 @@
 import type { Metadata } from 'next'
+import { isUnifiedInvoiceToken } from '@d4u/contracts'
 import { CardCheckoutClient } from '@/components/CardCheckoutClient'
+import { InvoiceCheckoutClient } from '@/components/InvoiceCheckoutClient'
 
 /**
- * Static brand-only metadata: NEVER expose the private card token, order amounts,
+ * Static brand-only metadata: NEVER expose private payment tokens, order amounts,
  * customer email, or any order details in HTML metadata or Open Graph previews.
  */
 export const metadata: Metadata = {
@@ -23,11 +25,26 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export default async function PayCardPage({
+export default async function PayTokenPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ token: string }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
   const { token } = await params
+  if (isUnifiedInvoiceToken(token)) {
+    const resolvedQuery = await searchParams
+    const rawReturn = resolvedQuery?.payment_return
+    const initialPaymentReturn = Array.isArray(rawReturn)
+      ? rawReturn.includes('1')
+      : rawReturn === '1'
+    return (
+      <InvoiceCheckoutClient
+        token={token}
+        initialPaymentReturn={initialPaymentReturn}
+      />
+    )
+  }
   return <CardCheckoutClient token={token} />
 }

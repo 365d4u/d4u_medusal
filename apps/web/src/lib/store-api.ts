@@ -255,7 +255,6 @@ export interface PublicPaymentCardItem {
   custom_order_id: string
   amount_cents: number
   suggested_amount_cents: number
-  allow_amount_edit: boolean
   allow_customer_deselect: boolean
   item_kind?: 'new_draft_deposit' | 'active_order_installment' | 'active_order_balance'
   label?: string
@@ -1162,6 +1161,15 @@ function normalizeAttemptFingerprint(fingerprint: string): string {
     ) {
       delete record.billing_hash
     }
+    if (
+      record.overrides !== undefined &&
+      record.overrides !== null &&
+      typeof record.overrides === 'object' &&
+      !Array.isArray(record.overrides) &&
+      Object.keys(record.overrides as Record<string, unknown>).length === 0
+    ) {
+      delete record.overrides
+    }
     return JSON.stringify(record)
   } catch {
     return fingerprint
@@ -1330,7 +1338,7 @@ export function describeConflictReason(reason: string): string {
     case 'ORDER_CANCELLED':
       return 'This custom order has been cancelled and is no longer payable.'
     case 'AMOUNT_EXCEEDS_REMAINING_BALANCE':
-      return 'The entered payment amount exceeds the latest remaining balance on this piece.'
+      return 'The payment amount for this piece exceeds its latest remaining balance.'
     case 'REMAINING_BALANCE_CHANGED':
       return 'The remaining balance on this custom order changed after this payment card was issued.'
     case 'CARD_EXPIRED':
@@ -1565,7 +1573,6 @@ export interface CreateCardPaymentIntentPayload {
   payment_mode?: PaymentMode
   currency_code?: string
   selected_order_ids?: string[]
-  amount_overrides_cents?: Record<string, number>
   idempotency_key: string
   return_path?: string
   billing_address?: BillingAddressInput
@@ -1598,12 +1605,6 @@ export async function createCardPaymentIntent(
   }
   if (payload.selected_order_ids !== undefined) {
     body.selected_order_ids = payload.selected_order_ids
-  }
-  if (
-    payload.amount_overrides_cents &&
-    Object.keys(payload.amount_overrides_cents).length > 0
-  ) {
-    body.amount_overrides_cents = payload.amount_overrides_cents
   }
   if (payload.billing_address && isOceanProvider(payload.payment_provider)) {
     body.billing_address = sanitizeBillingAddress(payload.billing_address, {
