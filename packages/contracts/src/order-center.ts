@@ -92,6 +92,7 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   approvedQuoteOnly?: boolean
   hasAddress?: boolean
   nativeRefund?: boolean
+  nativeCancel?: boolean
   hasRemaining?: boolean
   hasUnshipped?: boolean
   hasUndelivered?: boolean
@@ -130,7 +131,8 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
     : order.payment_status !== 'settled' ? 'FINAL_PAYMENT_REQUIRED'
     : !actor.addressVerified ? 'ADDRESS_UNVERIFIED' : undefined
   const quote = custom && active && actor.pendingQuote && actor.approvedQuoteOnly && !actor.busy
-  decide('propose_quote', !custom || !manage ? 'FORBIDDEN' : closed)
+  decide('propose_quote', !custom || !manage ? 'FORBIDDEN'
+    : adjustment && active && !shipped ? undefined : closed)
   decide('confirm_quote', !custom || (!actor.customer && !manage) ? 'FORBIDDEN' : quote ? undefined : 'REVIEW_REQUIRED')
   decide('void_quote', !custom || !manage ? 'FORBIDDEN' : quote ? undefined : 'REVIEW_REQUIRED')
   decide('record_payment', !custom || !manage || !actor.finance ? 'FORBIDDEN' : closed ??
@@ -139,7 +141,7 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
     (adjustment || (native && actor.nativeRefund && !actor.busy) ? undefined : blocked) ??
     (actor.refundable > 0 ? undefined : 'REFUND_LIMIT'))
   decide('cancel', custom ? !manage || !actor.finance ? 'FORBIDDEN' : closed
-    : standard && native && nativeClear && order.payment_status === 'unpaid' && order.fulfillment_status === 'unfulfilled'
+    : standard && native && nativeClear && actor.nativeCancel===true && order.payment_status === 'unpaid' && order.fulfillment_status === 'unfulfilled'
       ? undefined : 'NATIVE_WORKFLOW')
   decide('set_address', !custom || !manage ? 'FORBIDDEN' : closed)
   decide('verify_address', !(custom ? manage : standard && native) ? 'FORBIDDEN'

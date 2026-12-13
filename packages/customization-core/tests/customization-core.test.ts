@@ -22,6 +22,14 @@ import {
   type LiveCustomOrderSnapshot,
 } from '../src/index'
 
+it('a released stage never waives outstanding shipping charges',()=>{
+  const progress=evaluateOrderProgress({custom_order_id:'co_ship',status:'ready_to_ship',current_unlocked_stage:4,
+    product_total_cents:200000,shipping_fee_cents:5000,prior_captured_cents:200000,tranches:[],
+    approved_artifact_stages:[1,2,3],policy:{...POLICY_B_DEFAULT,policy_id:'local',lock_final_shipment_full_payment:false}})
+  assert.equal(progress.can_ship,false)
+  assert.equal(progress.ship_blocked_reason,'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
+})
+
 const genericAnchor: PhysicalJewelryAnchor = createDefaultGenericJewelryAnchor({
   physical_product_id: 'prod_generic_custom',
   physical_variant_id: 'var_generic_custom',

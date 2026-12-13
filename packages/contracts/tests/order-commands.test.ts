@@ -16,6 +16,15 @@ test('approved differences are bounded by history, net receipts and reservations
   assert.equal(approvedDifference(70000,100001,0,100000),0)
   assert.equal(approvedDifference(70000,70000,0,100000),0)
 })
+test('pending reductions permit another proposal only against an approved and unfrozen surplus',()=>{
+  const order={order_kind:'custom',source:'crm_inbox',order_status:'active',payment_status:'overpaid',refund_status:'none',
+    fulfillment_status:'production',risk_status:'review',amounts:orderAmounts(60000,100000,0)} as const
+  const actor={customer:false,finance:true,pendingReview:false,manage:true,addressVerified:true,refundable:100000,
+    approvedAdjustment:'confirmed_reduction' as const}
+  assert.ok(orderActions(order,actor).allowed_actions.includes('propose_quote'))
+  for(const override of [{busy:true},{customer:true},{manage:false},{approvedAdjustment:undefined}])
+    assert.ok(!orderActions(order,{...actor,...override}).allowed_actions.includes('propose_quote'))
+})
 test('partial shipments require cleared balance, verified address and employee authority',()=>{
   const order={order_kind:'standard',source:'storefront',order_status:'active',payment_status:'settled',
     refund_status:'none',fulfillment_status:'partially_shipped',risk_status:'clear',amounts:orderAmounts(39900,39900,0)} as const
