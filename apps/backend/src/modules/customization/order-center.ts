@@ -28,6 +28,10 @@ function summary(row: Row, access: OrderAccess): OrderSummary {
   const actions = orderActions(states, {
     customer: access.customerId !== null, finance: access.finance, pendingReview: row.pending_review,
     refundable: refundable(row),
+    approvedAdjustment: row.reasons.length === 1 && row.reasons[0] === 'OVERPAID'
+      ? row.custom_status === 'cancelled' && row.native_status === 'canceled' ? 'cancellation'
+        : row.custom_status === 'active' && row.reduced ? 'confirmed_reduction' : undefined
+      : undefined,
     // No immutable address approval is recorded by today's promotion workflow.
     addressVerified: false,
   })

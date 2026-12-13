@@ -119,14 +119,17 @@ reviews AS (
 facts AS (
   SELECT b.*,greatest(b.updated_at,b.custom_updated,q.updated_at,p.updated_at,f.updated_at,
     pc.updated_at,e.updated_at,u.updated_at,credit.updated_at,lines.updated_at) AS changed_at,
-    coalesce(q.product,b.product_total_cents) AS product,coalesce(q.shipping,b.shipping_fee_cents) AS shipping,
+    CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
+    CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
+    q.reduced,
     coalesce(q.confirmed_no,0) AS quote_revision,q.confirmed_stages,coalesce(a.pending,false) AS pending_review,
     coalesce(a.approved,'{}') AS approved,
     CASE WHEN b.order_kind='custom' AND b.custom_status='cancelled' THEN
         CASE WHEN b.retained+b.approved_refund+coalesce(b.prior_refunds,0)=p.captured
           AND b.approved_refund=trunc(b.approved_refund) THEN b.retained END
-      WHEN b.order_kind='custom' THEN coalesce(q.product,b.product_total_cents)::numeric+coalesce(q.shipping,b.shipping_fee_cents)
       WHEN b.native_status='canceled' THEN NULL
+      WHEN b.order_kind='custom' AND q.custom_order_id IS NOT NULL THEN q.product::numeric+q.shipping
+      WHEN b.order_kind='custom' THEN b.product_total_cents::numeric+b.shipping_fee_cents
       ELSE b.native_total*b.scale END AS total,
     coalesce(p.captured,0) AS captured,coalesce(p.refunded,0) AS refunded,
     coalesce(p.reserved,0) AS reserved,coalesce(p.uncertain,false) AS uncertain,

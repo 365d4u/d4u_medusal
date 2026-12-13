@@ -134,25 +134,32 @@ native_evidence AS (
 
 export const customLedger = `
 revisions AS (
-  SELECT q.custom_order_id,q.revision_no,q.customer_agreed,q.agreed_at,q.updated_at,
+  SELECT q.custom_order_id,q.revision_no,q.deleted_at,q.updated_at,
+    (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL) AS confirmed,
     q.prev_product_total_cents,q.new_product_total_cents,q.prev_shipping_fee_cents,q.new_shipping_fee_cents,
     q.snapshot_json->'new_thresholds'->'stages' AS new_stages,
     q.snapshot_json->'previous_thresholds'->'stages' AS previous_stages,
-    row_number() OVER (PARTITION BY q.custom_order_id ORDER BY q.revision_no) AS first_no,
-    row_number() OVER (PARTITION BY q.custom_order_id ORDER BY (q.customer_agreed AND q.agreed_at IS NOT NULL) DESC,
+    row_number() OVER (PARTITION BY q.custom_order_id ORDER BY
+      (q.deleted_at IS NULL AND q.customer_agreed IS TRUE AND q.agreed_at IS NOT NULL) DESC,
       q.revision_no DESC) AS confirmed_rank
-  FROM scoped b JOIN d4u_custom_quote_revision q ON q.custom_order_id=b.custom_id AND q.deleted_at IS NULL
+  FROM scoped b JOIN d4u_custom_quote_revision q ON q.custom_order_id=b.custom_id
 ),
+-- A tombstone still proves there was a revision. The mutable order snapshot
+-- may already contain its rejected price. Only revision 1 proves the baseline.
 quotes AS (
   SELECT custom_order_id,
-    coalesce(max(new_product_total_cents) FILTER (WHERE confirmed_rank=1 AND customer_agreed AND agreed_at IS NOT NULL),
-      max(prev_product_total_cents) FILTER (WHERE first_no=1)) AS product,
-    coalesce(max(new_shipping_fee_cents) FILTER (WHERE confirmed_rank=1 AND customer_agreed AND agreed_at IS NOT NULL),
-      max(prev_shipping_fee_cents) FILTER (WHERE first_no=1)) AS shipping,
-    coalesce(max(revision_no) FILTER (WHERE customer_agreed AND agreed_at IS NOT NULL),0) AS confirmed_no,
-    coalesce((jsonb_agg(new_stages) FILTER (WHERE confirmed_rank=1 AND customer_agreed AND agreed_at IS NOT NULL))->0,
-      (jsonb_agg(previous_stages) FILTER (WHERE first_no=1))->0) AS confirmed_stages,
-    max(revision_no) AS latest_no, count(*)<>max(revision_no) AS gap, max(updated_at) AS updated_at
+    coalesce(max(new_product_total_cents) FILTER (WHERE confirmed_rank=1 AND confirmed),
+      max(prev_product_total_cents) FILTER (WHERE revision_no=1)) AS product,
+    coalesce(max(new_shipping_fee_cents) FILTER (WHERE confirmed_rank=1 AND confirmed),
+      max(prev_shipping_fee_cents) FILTER (WHERE revision_no=1)) AS shipping,
+    coalesce(max(revision_no) FILTER (WHERE confirmed),0) AS confirmed_no,
+    coalesce((jsonb_agg(new_stages) FILTER (WHERE confirmed_rank=1 AND confirmed))->0,
+      (jsonb_agg(previous_stages) FILTER (WHERE revision_no=1))->0) AS confirmed_stages,
+    max(new_product_total_cents::numeric+new_shipping_fee_cents) FILTER (WHERE confirmed_rank=1 AND confirmed) <
+      coalesce(max(new_product_total_cents::numeric+new_shipping_fee_cents) FILTER (WHERE confirmed_rank=2 AND confirmed),
+        max(prev_product_total_cents::numeric+prev_shipping_fee_cents) FILTER (WHERE revision_no=1)) AS reduced,
+    max(revision_no) AS latest_no,count(*)<>max(revision_no) OR bool_or(deleted_at IS NOT NULL) AS gap,
+    max(greatest(updated_at,deleted_at)) AS updated_at
   FROM revisions GROUP BY custom_order_id
 ),
 custom_tranches AS (

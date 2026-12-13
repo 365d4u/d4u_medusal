@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readOrderCenter } from '../src/modules/customization/order-center'
-import { type OrderAccess } from '../src/adapters/order-center-query'
+import { accountOrderQuery, type OrderAccess } from '../src/adapters/order-center-query'
 import { orderReportCTE } from '../src/lib/admin-order-report'
 import { ORDER_FILTERS, parseOrderQuery } from '../src/shared/contracts'
 import { addCustomArtifact, cancelCustomOrder, reviseCustomQuote } from '../src/workflows/customization/orders'
@@ -193,7 +193,9 @@ test('order center reconciles workflows and native ledgers without duplicating o
     await reviseCustomQuote(rt,{ actor:clerk,id:b.id,body:{ new_product_total_cents:6000,customer_acknowledged:true,reason:'Credit' } })
     const over = await detail(bId)
     assert.equal(over.payment_status,'overpaid')
-    assert.deepEqual(over.allowed_actions,[])
+    assert.deepEqual(over.allowed_actions,['refund'])
+    assert.deepEqual((await detail(bId,{...staff,finance:false})).allowed_actions,[])
+    assert.deepEqual((await detail(bId,buyer)).allowed_actions,[])
     const cmd = { id:b.id,actor:finance,body:{ amount_cents:4000,tranche_id:over.finance.allocations[0].allocation_id,
       idempotency_key:'return',reason:'Merchant adjustment',offline_reference:'portal' } }
     await refundOrder(rt,cmd)
@@ -262,6 +264,9 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(before.amounts.total_minor,10000)
     assert.equal(before.finance.refundable_minor,10000)
     assert.equal(before.finance.allocations[0].refundable_minor,10000)
+    assert.deepEqual(before.allowed_actions,['refund'])
+    assert.deepEqual((await detail(nativeId,buyer)).allowed_actions,[])
+    assert.deepEqual((await detail(nativeId,{...staff,finance:false})).allowed_actions,[])
     await refundOrder(rt,{ id:cancelled.id,actor:finance,body:{tranche_id:deposit.tranche_id,amount_cents:10000,
       reason:'Approved cancellation',offline_reference:'cleared',idempotency_key:'cancelled'} })
     const after = await detail(nativeId)
@@ -302,6 +307,46 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(closed.refund_status,'full')
     assert.equal(closed.amounts,null)
     assert.deepEqual(closed.allowed_actions,[])
+  })
+
+  await t.test('voided unconfirmed price never becomes collectible and native cancellation has no assumed retention',async () => {
+    const custom = await draft({product_total_cents:50000,shipping_fee_cents:0})
+    await pay(custom.id,50000,'once')
+    await linkPromotions(pg)
+    const orderId = 'order_'+custom.id
+    await reviseCustomQuote(rt,{actor:clerk,id:custom.id,body:{
+      new_product_total_cents:55000,customer_acknowledged:false,reason:'Proposed'}})
+    await pg.query('UPDATE d4u_custom_quote_revision SET deleted_at=now() WHERE custom_order_id=$1',[custom.id])
+    const voided = await detail(orderId)
+    assert.equal(voided.amounts.total_minor,50000)
+    assert.ok(voided.review_reasons.includes('QUOTE_REVIEW'))
+    assert.deepEqual((await detail(orderId,buyer)).allowed_actions,[])
+    const {sql,params} = accountOrderQuery('cus_a')
+    assert.equal(Number((await pg.query<Row>(sql,params)).rows[0].amount_cents),0)
+    const active = await draft({product_total_cents:50000,shipping_fee_cents:0})
+    await pay(active.id,10000,'deposit')
+    await linkPromotions(pg)
+    const anchor = 'order_'+active.id
+    await pg.query('UPDATE "order" SET status=\'canceled\' WHERE id=$1',[anchor])
+    const cancelled = await detail(anchor)
+    assert.equal(cancelled.order_status,'cancelled')
+    assert.equal(cancelled.amounts,null)
+    assert.ok(cancelled.review_reasons.includes('NATIVE_CONFLICT'))
+    assert.deepEqual((await list({q:anchor})).totals,[])
+    assert.deepEqual((await detail(anchor,buyer)).allowed_actions,[])
+    await pg.query('UPDATE d4u_custom_order SET paid_total_cents=1 WHERE id=$1',[custom.id])
+    const drift = await detail(orderId)
+    assert.equal(drift.payment_status,'review')
+    assert.equal(drift.finance,undefined)
+    assert.ok(drift.review_reasons.includes('CUSTOM_LEDGER'))
+    await pg.query('UPDATE d4u_custom_order SET paid_total_cents=50000 WHERE id=$1',[custom.id])
+    await pg.query('INSERT INTO order_payment_collection VALUES ($1,\'dual\')',[orderId])
+    await pg.exec("INSERT INTO payment_collection(id,amount,captured_amount) VALUES ('dual',500,500)")
+    const duplicate = await detail(orderId)
+    assert.equal(duplicate.payment_status,'review')
+    assert.equal(duplicate.amounts,null)
+    assert.ok(duplicate.review_reasons.includes('CUSTOM_LEDGER'))
+    assert.equal((await list({q:orderId,payment_status:'settled'})).count,0)
   })
 
   await t.test('unpriced amounts and currency groups survive pagination and exact filters', async () => {
