@@ -56,6 +56,10 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal((await detail('ordinary')).fulfillment_status,'shipped')
     await pg.exec(`INSERT INTO order_item VALUES ('ordinary',1)`)
     assert.equal((await detail('ordinary')).fulfillment_status,'partially_shipped')
+    assert.equal((await detail('ordinary')).risk_status,'clear')
+    await pg.exec(`UPDATE order_summary SET totals='{"current_order_total":400}' WHERE order_id='ordinary'`)
+    assert.ok((await detail('ordinary')).review_reasons.includes('BALANCE_REVIEW'))
+    await pg.exec(`UPDATE order_summary SET totals='{"current_order_total":399}' WHERE order_id='ordinary'`)
     assert.equal((await list({fulfillment_status:'shipped'})).count,0)
     assert.equal((await list({fulfillment_status:'partially_shipped'})).count,1)
     await pg.exec(`UPDATE order_item SET deleted_at=now() WHERE fulfilled_quantity=0`)
@@ -393,6 +397,22 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(duplicate.amounts,null)
     assert.ok(duplicate.review_reasons.includes('CUSTOM_LEDGER'))
     assert.equal((await list({q:orderId,payment_status:'settled'})).count,0)
+  })
+
+  await t.test('approved difference tracks all effective prices, never the full payment',async()=>{
+    const custom=await draft({product_total_cents:100000,shipping_fee_cents:0})
+    await pay(custom.id,100000,'full')
+    await linkPromotions(pg)
+    const key='order_'+custom.id
+    for (const price of [60000,70000]) {
+      await reviseCustomQuote(rt,{actor:clerk,id:custom.id,body:{
+        new_product_total_cents:price,customer_acknowledged:true,reason:'Agreed'}})
+      const row=await detail(key)
+      assert.deepEqual(row.allowed_actions,['refund'])
+      assert.equal(row.finance.approved_difference_minor,100000-price)
+      assert.equal(row.finance.refundable_minor,100000)
+      assert.deepEqual((await detail(key,{...staff,finance:false})).allowed_actions,[])
+    }
   })
 
   await t.test('unpriced amounts and currency groups survive pagination and exact filters', async () => {

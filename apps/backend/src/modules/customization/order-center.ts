@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { orderCenterQuery, type OrderAccess } from '../../adapters/order-center-query'
-import { ContractValidationError, orderActions, orderAmounts, type OrderAlias, type OrderDetail,
+import { approvedDifference, ContractValidationError, orderActions, orderAmounts, type OrderAlias, type OrderDetail,
   type OrderFinance, type OrderPage, type OrderQuery, type OrderSummary, type StaffOrderDetail } from '../../shared/contracts'
 import { evaluateOrderProgress } from '../../shared/customization-core'
 import type { Connection, Row } from './store'
@@ -18,7 +18,14 @@ function refundable(row: Row) {
   return Math.max(0, remaining - (row.order_status === 'cancelled' ? integer(row.total) : 0))
 }
 
-function summary(row: Row, access: OrderAccess): OrderSummary {
+export function differenceLimit(row: Row) {
+  if (row.reasons.length !== 1 || row.reasons[0] !== 'OVERPAID' || !row.priced) return 0
+  if (row.custom_status === 'cancelled' && row.native_status === 'canceled') return refundable(row)
+  if (row.custom_status !== 'active' || !row.quote_revision || !row.approved_ceiling) return 0
+  return approvedDifference(integer(row.total),integer(row.net),integer(row.reserved),Number(row.approved_ceiling))
+}
+
+export function summary(row: Row, access: OrderAccess): OrderSummary {
   const states = {
     order_kind: row.order_kind, source: row.source, order_status: row.order_status,
     payment_status: row.payment_status, refund_status: row.refund_status,
@@ -28,9 +35,8 @@ function summary(row: Row, access: OrderAccess): OrderSummary {
   const actions = orderActions(states, {
     customer: access.customerId !== null, finance: access.finance, pendingReview: row.pending_review,
     refundable: refundable(row),
-    approvedAdjustment: row.reasons.length === 1 && row.reasons[0] === 'OVERPAID'
-      ? row.custom_status === 'cancelled' && row.native_status === 'canceled' ? 'cancellation'
-        : row.custom_status === 'active' && row.reduced ? 'confirmed_reduction' : undefined
+    approvedAdjustment: differenceLimit(row)>0
+      ? row.custom_status === 'cancelled' ? 'cancellation' : 'confirmed_reduction'
       : undefined,
     // No immutable address approval is recorded by today's promotion workflow.
     addressVerified: false,
@@ -72,7 +78,8 @@ function financeDetail(row: Row): OrderFinance {
       capture_refundable_minor: null, captured_minor, refunded_minor, reserved_minor,
       refundable_minor: Math.max(0,Math.min(refundable_minor,captured_minor-refunded_minor-reserved_minor)) }
   })
-  return { reserved_minor: integer(row.reserved), refundable_minor, allocations }
+  return { reserved_minor: integer(row.reserved), refundable_minor, allocations,
+    ...(row.order_kind==='custom' && {approved_difference_minor:differenceLimit(row)}) }
 }
 
 function detail(row: Row, access: OrderAccess): OrderDetail | StaffOrderDetail {

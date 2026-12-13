@@ -162,9 +162,8 @@ quotes AS (
     coalesce(max(revision_no) FILTER (WHERE confirmed),0) AS confirmed_no,
     coalesce((jsonb_agg(new_stages) FILTER (WHERE confirmed_rank=1 AND confirmed))->0,
       (jsonb_agg(previous_stages) FILTER (WHERE revision_no=1))->0) AS confirmed_stages,
-    max(new_product_total_cents::numeric+new_shipping_fee_cents) FILTER (WHERE confirmed_rank=1 AND confirmed) <
-      coalesce(max(new_product_total_cents::numeric+new_shipping_fee_cents) FILTER (WHERE confirmed_rank=2 AND confirmed),
-        max(prev_product_total_cents::numeric+prev_shipping_fee_cents) FILTER (WHERE revision_no=1)) AS reduced,
+    greatest(max(new_product_total_cents::numeric+new_shipping_fee_cents) FILTER (WHERE confirmed_rank>1 AND confirmed),
+      max(prev_product_total_cents::numeric+prev_shipping_fee_cents) FILTER (WHERE revision_no=1)) AS approved_ceiling,
     max(revision_no) AS latest_no,count(*)<>max(revision_no) OR bool_or(deleted_at IS NOT NULL) AS gap,
     max(greatest(updated_at,deleted_at)) AS updated_at
   FROM revisions GROUP BY custom_order_id

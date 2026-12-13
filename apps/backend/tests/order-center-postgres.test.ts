@@ -211,9 +211,11 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       await orders.registerShipment(input)
       await fulfillments.updateFulfillment(pack.id,{shipped_at:new Date()})
       if (prefix) assert.equal((await detail(order.id)).fulfillment_status,'partially_shipped')
+      if (prefix) assert.ok((await detail(order.id)).review_reasons.includes('BALANCE_REVIEW'))
       await orders.registerDelivery(input)
       await fulfillments.updateFulfillment(pack.id,{delivered_at:new Date()})
       assert.equal((await detail(order.id)).fulfillment_status,prefix+'delivered')
+      assert.ok((await detail(order.id)).review_reasons.includes('BALANCE_REVIEW'))
     }
   })
   await t.test('native Invoice refund reconciles the original bill, credit and cash once',async () => {

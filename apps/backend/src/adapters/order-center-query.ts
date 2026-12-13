@@ -90,7 +90,7 @@ facts AS (
     pc.updated_at,e.updated_at,u.updated_at,bill.updated_at,lines.updated_at,bc.updated_at) AS changed_at,
     CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
     CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
-    q.reduced,
+    q.approved_ceiling,
     coalesce(q.confirmed_no,0) AS quote_revision,q.confirmed_stages,coalesce(a.pending,false) AS pending_review,
     coalesce(a.approved,'{}') AS approved,
     CASE WHEN b.order_kind='custom' AND b.custom_status='cancelled' THEN
@@ -173,7 +173,8 @@ states AS (
       CASE WHEN bad_currency THEN 'CURRENCY_MISMATCH' END,CASE WHEN NOT priced THEN 'AMOUNT_UNAVAILABLE' END,
       CASE WHEN order_status='review' OR fulfillment_status='review' THEN 'STATE_REVIEW' END,
       CASE WHEN net>total THEN 'OVERPAID' END,
-      CASE WHEN net<total AND (refunded>0 OR order_status<>'active' OR fulfillment_status IN ('delivered','shipped'))
+      CASE WHEN net<total AND (refunded>0 OR order_status<>'active' OR fulfillment_status IN
+        ('delivered','shipped','partially_delivered','partially_shipped'))
         THEN 'BALANCE_REVIEW' END
     ],NULL) AS reasons
   FROM balances
