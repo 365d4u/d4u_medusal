@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import express from 'express'
 import loadMedusa from '@medusajs/medusa/loaders/index'
-import { Modules } from '@medusajs/framework/utils'
+import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
 import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrderWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { database } from '../src/modules/payment-shared/security'
 import { guardedPayPalRefund } from '../src/modules/payment-shared/refund-guard'
@@ -191,6 +191,30 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       process.env.BUSINESS_ENVIRONMENT = 'production'
       assert.equal(await listed(),'failed')
     } finally { process.env.BUSINESS_ENVIRONMENT = 'test' }
+  })
+  await t.test('one of two units remains partial after manual fulfillment, shipment and delivery',async () => {
+    const {result:order} = await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
+      items:[{title:'Pair',quantity:2,unit_price:50,requires_shipping:true}]}})
+    const orders = scope.resolve(Modules.ORDER)
+    const fulfillments = scope.resolve(Modules.FULFILLMENT)
+    const {items} = await orders.retrieveOrder(order.id,{relations:['items']})
+    const id = items![0].id
+    for (const prefix of ['partially_','']) {
+      const pack = await fulfillments.createFulfillment({provider_id:'manual_manual',location_id:'local',
+        delivery_address:{address_1:'Local',country_code:'us'},order:{id:order.id},
+        items:[{line_item_id:id,title:'Pair',sku:'local',barcode:'local',quantity:1}]})
+      await scope.resolve(ContainerRegistrationKeys.LINK).create({
+        [Modules.ORDER]:{order_id:order.id},[Modules.FULFILLMENT]:{fulfillment_id:pack.id}})
+      const input = {order_id:order.id,items:[{id,quantity:1}]}
+      await orders.registerFulfillment(input)
+      if (prefix) assert.equal((await detail(order.id)).fulfillment_status,'partially_fulfilled')
+      await orders.registerShipment(input)
+      await fulfillments.updateFulfillment(pack.id,{shipped_at:new Date()})
+      if (prefix) assert.equal((await detail(order.id)).fulfillment_status,'partially_shipped')
+      await orders.registerDelivery(input)
+      await fulfillments.updateFulfillment(pack.id,{delivered_at:new Date()})
+      assert.equal((await detail(order.id)).fulfillment_status,prefix+'delivered')
+    }
   })
   await t.test('native Invoice refund reconciles the original bill, credit and cash once',async () => {
     const view = await createInvoice(scope,{items:[{title:'Local',quantity:1,unit_price:150}]},

@@ -48,8 +48,15 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal((await list({q:'82'},buyer)).count,0)
     assert.equal((await list({order_kind:'invoice'}, { ...staff,kinds:['standard'] })).count,0)
     await pg.exec(`INSERT INTO order_fulfillment VALUES ('ordinary','ff');
-      INSERT INTO fulfillment(id,shipped_at) VALUES ('ff',now())`)
+      INSERT INTO fulfillment(id,shipped_at) VALUES ('ff',now());
+      INSERT INTO order_item VALUES ('ordinary',1,1,1,0,1,now(),NULL),('ordinary',1,0,0,0,2,now(),NULL),
+        ('ordinary',1,0,0,0,1,now(),now())`)
     assert.equal((await detail('ordinary')).fulfillment_status,'shipped')
+    await pg.exec(`INSERT INTO order_item VALUES ('ordinary',1)`)
+    assert.equal((await detail('ordinary')).fulfillment_status,'partially_shipped')
+    assert.equal((await list({fulfillment_status:'shipped'})).count,0)
+    assert.equal((await list({fulfillment_status:'partially_shipped'})).count,1)
+    await pg.exec(`UPDATE order_item SET deleted_at=now() WHERE fulfilled_quantity=0`)
   })
 
   await t.test('per-collection finality, double debits, retired carts and Invoice bindings fail closed',async () => {

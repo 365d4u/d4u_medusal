@@ -811,6 +811,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await request(storePath,401)
     await request(storePath,401,undefined,undefined,'GET',true)
     await request(storePath+'?customer_id=cus_b',400,'cus_a')
+    for (const invalid of ['%00','%7F','%20','a%2Fb','a%5Cb','x'.repeat(129)]) {
+      for (const [path,actor] of [[storePath,'cus_a'],[adminPath,'viewer']]) {
+        const response = await request(path+'/'+invalid,400,actor)
+        assert.equal(response.code,'INVALID_ORDER_QUERY')
+      }
+    }
     await request(storePath+'/bill',404,'cus_a')
     await request(storePath+'/ordinary',404,'cus_b')
     const own = await request(storePath+'?order_kind=standard',200,'cus_a')

@@ -94,10 +94,22 @@ invoice_refunds AS (
 ),
 shipping AS (
   SELECT b.id,max(f.updated_at) AS updated_at,bool_and(f.delivered_at IS NOT NULL) AS delivered,
+    bool_or(f.delivered_at IS NOT NULL) AS any_delivered,
     bool_and(f.shipped_at IS NOT NULL) AS shipped,bool_or(f.shipped_at IS NOT NULL) AS any_shipped
   FROM scoped b JOIN order_fulfillment l ON l.order_id=b.id AND l.deleted_at IS NULL
   JOIN fulfillment f ON f.id=l.fulfillment_id AND f.deleted_at IS NULL AND f.canceled_at IS NULL
   GROUP BY b.id
+),
+line_progress AS (
+  SELECT b.id,max(i.updated_at) AS updated_at,
+    bool_and(i.fulfilled_quantity=i.quantity) AS fulfilled,bool_or(i.fulfilled_quantity>0) AS any_fulfilled,
+    bool_and(i.shipped_quantity=i.quantity) AS shipped,bool_or(i.shipped_quantity>0) AS any_shipped,
+    bool_and(i.delivered_quantity=i.quantity) AS delivered,bool_or(i.delivered_quantity>0) AS any_delivered,
+    bool_or(i.quantity IS NULL OR i.quantity<0 OR i.fulfilled_quantity IS NULL OR i.shipped_quantity IS NULL
+      OR i.delivered_quantity IS NULL OR i.delivered_quantity<0 OR i.delivered_quantity>i.shipped_quantity
+      OR i.shipped_quantity>i.fulfilled_quantity OR i.fulfilled_quantity>i.quantity) AS invalid
+  FROM scoped b JOIN order_item i ON i.order_id=b.id AND i.version=b.native_version AND i.deleted_at IS NULL
+  WHERE b.order_kind='standard' AND i.quantity IS DISTINCT FROM 0 GROUP BY b.id
 ),
 reviews AS (
   SELECT b.id,bool_or(a.review_status='pending_review') AS pending,
@@ -106,7 +118,7 @@ reviews AS (
 ),
 facts AS (
   SELECT b.*,greatest(b.updated_at,b.custom_updated,q.updated_at,p.updated_at,f.updated_at,
-    pc.updated_at,e.updated_at,u.updated_at,credit.updated_at) AS changed_at,
+    pc.updated_at,e.updated_at,u.updated_at,credit.updated_at,lines.updated_at) AS changed_at,
     coalesce(q.product,b.product_total_cents) AS product,coalesce(q.shipping,b.shipping_fee_cents) AS shipping,
     coalesce(q.confirmed_no,0) AS quote_revision,q.confirmed_stages,coalesce(a.pending,false) AS pending_review,
     coalesce(a.approved,'{}') AS approved,
@@ -128,7 +140,12 @@ facts AS (
         WHEN b.custom_status='shipped' THEN 'shipped' WHEN b.custom_stage=4 THEN 'ready_to_ship'
         WHEN b.custom_stage=3 THEN 'production' WHEN b.custom_stage IN (1,2) THEN 'design'
         WHEN b.custom_stage=0 THEN 'unfulfilled' ELSE 'review' END
-      WHEN f.delivered THEN 'delivered' WHEN f.shipped THEN 'shipped' WHEN f.any_shipped THEN 'review'
+      WHEN lines.invalid OR (f.id IS NOT NULL)<>coalesce(lines.any_fulfilled,false)
+        OR coalesce(f.any_shipped,false)<>coalesce(lines.any_shipped,false)
+        OR coalesce(f.any_delivered,false)<>coalesce(lines.any_delivered,false) THEN 'review'
+      WHEN f.delivered AND lines.delivered THEN 'delivered' WHEN f.any_delivered THEN 'partially_delivered'
+      WHEN f.shipped AND lines.shipped THEN 'shipped' WHEN f.any_shipped THEN 'partially_shipped'
+      WHEN lines.fulfilled THEN 'fulfilled' WHEN lines.any_fulfilled THEN 'partially_fulfilled'
       ELSE 'unfulfilled' END AS fulfillment_status,
     b.scale IS NULL OR coalesce(p.bad_currency,false) OR coalesce(pc.bad_currency,false)
       OR (b.order_kind='custom' AND (b.custom_currency_mismatch OR b.minor_digits<>2)) AS bad_currency,
@@ -165,6 +182,7 @@ facts AS (
   FROM scoped b LEFT JOIN cash p ON p.id=b.id LEFT JOIN collection_totals pc ON pc.id=b.id
   LEFT JOIN invoice_credits credit ON credit.id=b.id LEFT JOIN invoice_refunds tx ON tx.id=b.id
   LEFT JOIN native_evidence e ON e.id=b.id LEFT JOIN shipping f ON f.id=b.id
+  LEFT JOIN line_progress lines ON lines.id=b.id
   LEFT JOIN quotes q ON q.custom_order_id=b.custom_id LEFT JOIN reviews a ON a.id=b.id
   LEFT JOIN unresolved_intents u ON u.id=b.custom_id
 ),
@@ -247,6 +265,7 @@ export function accountOrderQuery(customerId: string) {
       sum(CASE WHEN risk_status='clear' AND refund_status='none' AND payment_status='partial'
         THEN total-net ELSE 0 END) AS amount_cents,
       (SELECT count(*) FROM d4u_custom_artifact a JOIN filtered b ON b.custom_id=a.custom_order_id
-        WHERE a.review_status='pending_review' AND a.deleted_at IS NULL AND b.currency_code=f.currency_code) AS pending
-    FROM filtered f GROUP BY currency_code ORDER BY currency_code`, params }
+        WHERE a.review_status='pending_review' AND a.deleted_at IS NULL AND b.currency_code=f.currency_code
+          AND b.custom_status='active' AND b.risk_status='clear') AS pending
+    FROM filtered f WHERE f.custom_status='active' GROUP BY currency_code ORDER BY currency_code`, params }
 }

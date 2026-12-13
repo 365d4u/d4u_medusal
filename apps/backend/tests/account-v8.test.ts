@@ -13,7 +13,10 @@ import { accountMailer } from '../src/adapters/account-email'
 import { issueOtp } from '../src/modules/customer-account/otp'
 import { decode } from 'jsonwebtoken'
 import { accountFixture } from './account-fixture'
-import { fixture } from './customization-fixture'
+import { clerk, fixture } from './customization-fixture'
+import { addCustomArtifact } from '../src/workflows/customization/orders'
+import { completeCustomOrder, shipCustomOrder } from '../src/workflows/customization/fulfillment'
+import { readOrderCenter } from '../src/modules/customization/order-center'
 import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import { accountService } from '../src/modules/customer-account/account'
 import { tokenHash, type AccountClaims } from '../src/modules/customer-account/sessions'
@@ -23,7 +26,7 @@ import { createMedusaContainer } from '@medusajs/framework/utils'
 import { asValue } from '@medusajs/framework/awilix'
 
 async function setup(t: TestContext) {
-  const { pg,draft,pay } = await fixture()
+  const { pg,draft,pay,rt } = await fixture()
   t.after(() => pg.close())
   const f = await accountFixture(pg,'local-only')
   const service = accountService(f.deps)
@@ -34,7 +37,7 @@ async function setup(t: TestContext) {
   const row = async (sql: string,params: unknown[] = []) => (await pg.query<Row>(sql,params)).rows[0]
   const state = (id: string) => row('SELECT * FROM d4u_customer_credential_state WHERE customer_id=$1',[id])
   const queueReset = (email: string) => pg.transaction(tx=>issueOtp(tx,f.deps.secret,email,'password_reset','local'))
-  return { pg,f,service,mailbox,state,draft,pay,row,queueReset }
+  return { pg,f,service,mailbox,state,draft,pay,row,queueReset,rt }
 }
 
 test('verified mailbox takes over an unverified native password and revokes previous account and native access',async t=>{
@@ -417,6 +420,45 @@ test('maintenance bounds each batch and preserves replay evidence of an active f
   const options={now:new Date(),batchSize:1}
   for (let i=0;i<2;i++) assert.deepEqual(await service.purgeExpiredAccountRecords(options),{receipts:0,otps:1,mail:1,sessions:1})
   assert.equal((await row("SELECT count(*) n FROM d4u_customer_refresh_session WHERE family_id='alive'")).n,2)
+})
+
+test('shipped work and remaining pending artifacts never re-enter active account counts or actions',async t=>{
+  const { f,service,draft,pay,pg,rt } = await setup(t)
+  await nativeReadFixture(pg)
+  const user = f.users[0]
+  const create = async (amount: number) => {
+    const o = await draft({customer_id:user.id,customer_email:user.email})
+    await pay(o.id,amount,'account-'+o.id)
+    await linkPromotions(pg)
+    await addCustomArtifact(rt,{id:o.id,actor:clerk,body:{stage:1,kind:'other',url:'https://example.test/extra'}})
+    return o.id
+  }
+  const summary = async () => (await service.profile(user.id)).custom_orders_summary
+  const id = await create(153500)
+  const cmd = {id,actor:clerk}
+  const actions = async () => {
+    const result = await readOrderCenter(pg,{customerId:user.id,finance:false,kinds:['custom']},
+      {limit:10,offset:0},'order_'+id)
+    assert.ok('order' in result)
+    return result.order.allowed_actions
+  }
+  for (const stage of [1,2,3]) await addCustomArtifact(rt,{...cmd,body:{stage,kind:'other',
+    url:'https://example.test/approved',review:{decision:'approved',crm_message_ref:'accepted'}}})
+  assert.ok((await actions()).includes('review_artifact'))
+  await shipCustomOrder(rt,{...cmd,body:{shipping_carrier:'Local',tracking_number:'TEST'}})
+  assert.deepEqual(await actions(),[])
+  assert.equal((await summary()).active_count,0)
+  assert.equal((await summary()).pending_review_count,0)
+  await create(10000)
+  const mixed = await summary()
+  assert.equal(mixed.active_count,1)
+  assert.equal(mixed.pending_review_count,1)
+  assert.equal(mixed.unpaid_balance_cents,143500)
+  await completeCustomOrder(rt,{...cmd,body:{}})
+  assert.deepEqual(await actions(),[])
+  assert.deepEqual(await summary(),mixed)
+  await pg.exec("UPDATE d4u_custom_order SET paid_total_cents=1 WHERE status='active'")
+  assert.equal((await summary()).pending_review_count,0)
 })
 
 test('overview groups positive balances by currency and duplicate native customers return a private conflict',async t=>{

@@ -1,7 +1,7 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import type { OrderAccess } from '../adapters/order-center-query'
-import { ContractValidationError, ORDER_FILTERS, parseOrderQuery } from '../shared/contracts'
+import { ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery } from '../shared/contracts'
 import { readOrderCenter } from '../modules/customization/order-center'
 import { crmPrincipal } from './crm-integration-auth'
 import { currentStaffGrant, financeGrant, type StaffGrant } from './staff-access'
@@ -31,8 +31,8 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail') {
     res.setHeader('Referrer-Policy', 'no-referrer')
     try {
       const access = await orderAccess(req, area)
-      const id = mode === 'detail' ? req.params.id : undefined
-      if (mode === 'detail' && (!id || id.length > 128 || Object.keys(req.query).length))
+      const id = mode === 'detail' ? parseOrderId(req.params.id) : undefined
+      if (mode === 'detail' && Object.keys(req.query).length)
         throw new ContractValidationError('INVALID_ORDER_QUERY', 'Expected an order ID only')
       const query = parseOrderQuery(req.query)
       const { reader } = customizationRuntime(req.scope)

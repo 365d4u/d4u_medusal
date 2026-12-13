@@ -29,6 +29,9 @@ export async function nativeReadFixture(pg: PGlite) {
     CREATE TEMP TABLE refund(id text PRIMARY KEY,payment_id text,amount numeric,status text,idempotency_key text,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TEMP TABLE order_fulfillment(order_id text,fulfillment_id text,deleted_at timestamptz);
+    CREATE TEMP TABLE order_item(order_id text,quantity numeric,fulfilled_quantity numeric DEFAULT 0,
+      shipped_quantity numeric DEFAULT 0,delivered_quantity numeric DEFAULT 0,version int DEFAULT 1,
+      updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TEMP TABLE fulfillment(id text,shipped_at timestamptz,delivered_at timestamptz,canceled_at timestamptz,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TABLE IF NOT EXISTS d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
