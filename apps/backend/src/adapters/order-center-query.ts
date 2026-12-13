@@ -13,7 +13,11 @@ export interface OrderAccess {
 }
 
 const identities = `
-WITH identities AS (
+WITH duplicate_anchors AS (
+  SELECT metadata->>'custom_order_id' AS custom_id FROM "order" WHERE deleted_at IS NULL
+    AND metadata->>'custom_order_id' IS NOT NULL
+  GROUP BY metadata->>'custom_order_id' HAVING count(*)>1
+), identities AS (
   SELECT o.id,o.display_id::text AS display_id,o.created_at,o.updated_at,o.version AS native_version,
     o.status::text AS native_status,o.customer_id,lower(o.currency_code) AS currency_code,
     CASE WHEN nullif(trim(addr.first_name),'') IS NOT NULL AND nullif(trim(addr.last_name),'') IS NOT NULL
@@ -35,10 +39,13 @@ WITH identities AS (
     c.product_total_cents,c.shipping_fee_cents,c.paid_total_cents,c.refunded_total_cents,
     c.threshold_policy_snapshot_json AS policy,c.custom_stage_thresholds_json AS overrides,
     CASE WHEN c.stage_started THEN c.current_stage WHEN c.id IS NOT NULL THEN 0 END AS custom_stage,
-    CASE WHEN c.id IS NOT NULL OR NOT (${legacyNativeOrderSql}) THEN 'custom'
+    CASE WHEN c.id IS NOT NULL OR archived.medusa_order_id IS NOT NULL OR NOT (${legacyNativeOrderSql}) THEN 'custom'
       WHEN o.metadata->>'is_invoice'='true' OR i.payload->>'order_id'=o.id THEN 'invoice'
       ELSE 'standard' END AS order_kind,
-    c.id IS NOT NULL AND c.customer_id=o.customer_id AND c.id=o.metadata->>'custom_order_id'
+    c.id IS NOT NULL AND dup.custom_id IS NULL AND archived.medusa_order_id IS NULL
+      AND c.customer_id=o.customer_id AND c.id=o.metadata->>'custom_order_id'
+      AND coalesce(o.metadata->>'order_kind','custom_bespoke')='custom_bespoke'
+      AND coalesce(o.metadata->>'d4u_ledger_authority','customization_module')='customization_module'
       AND i.payload->>'order_id' IS DISTINCT FROM o.id AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true' AS valid_owner,
     lower(c.currency_code) IS DISTINCT FROM lower(o.currency_code) AS custom_currency_mismatch,
     ${invoiceFields}
@@ -46,12 +53,15 @@ WITH identities AS (
   LEFT JOIN order_address addr ON addr.id=o.shipping_address_id AND addr.deleted_at IS NULL
   LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL AND cur.decimal_digits BETWEEN 0 AND 6
   LEFT JOIN d4u_custom_order c ON c.medusa_order_id=o.id AND c.deleted_at IS NULL
+  LEFT JOIN duplicate_anchors dup ON dup.custom_id=c.id
+  LEFT JOIN (SELECT DISTINCT medusa_order_id FROM d4u_custom_order WHERE deleted_at IS NOT NULL) archived
+    ON archived.medusa_order_id=o.id
   LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
   ${summaryJoin}
   WHERE o.deleted_at IS NULL AND o.is_draft_order=false AND o.status IS DISTINCT FROM 'draft'
     AND c.status IS DISTINCT FROM 'draft'
     AND NOT EXISTS (SELECT 1 FROM d4u_custom_order draft WHERE draft.id=o.metadata->>'custom_order_id'
-      AND draft.status='draft' AND draft.deleted_at IS NULL)
+      AND (draft.status='draft' OR (draft.medusa_order_id IS NULL AND draft.promoted_at IS NULL)) AND draft.deleted_at IS NULL)
     AND ($2::text IS NULL OR o.customer_id=$2)
     AND ($4::text IS NULL OR o.id=$4)
     AND ($5::text IS NULL OR lower(o.currency_code)=$5)

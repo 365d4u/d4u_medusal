@@ -8,7 +8,7 @@ import { customOutbox } from '../modules/customization/outbox'
 import { paymentSettings } from '../lib/store-management'
 import { ContractValidationError, assertNonEmptyString, assertPhysicalJewelryAnchor, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as GENERIC, PRODUCT_CLASSIFICATIONS, formatCentsToMajorString, isSimpleEmail,
   type PhysicalJewelryAnchor, type CustomOutboxEvent, type PaymentProviderCode } from '../shared/contracts'
-import { conflict, CustomizationError, ordersById, type CustomOrder, type Connection, type CustomizationRuntime } from '../modules/customization/store'
+import { conflict, CustomizationError, type CustomOrder, type Connection, type CustomizationRuntime } from '../modules/customization/store'
 
 export interface AnchorInput { sku?: string; product_id?: string; variant_id?: string }
 export interface CustomerInput { customer_id?: string; customer_email?: string }
@@ -144,32 +144,44 @@ export async function currentPhysicalAnchor(acl: MedusaCustomizationAcl, order: 
   }
 }
 
-async function findNativeOrder(orders: IOrderModuleService, order: CustomOrder) {
-  const filters = { customer_id: order.customer_id, metadata: { custom_order_id: order.id } }
-  const matches = await orders.listOrders(filters, { select: ['id', 'metadata', 'status'], take: 2 })
-  if (matches.some(native => native.metadata?.custom_order_id !== order.id))
-    throw new Error('Order module returned an order outside the requested metadata filter')
+async function findNativeOrder(db: Connection, order: CustomOrder) {
+  // Filtering by the requested customer here would hide an identity conflict
+  // and create a second anchor when the first commit is being recovered.
+  const {rows:matches}=await db.query<{id:string}>(`SELECT id FROM "order"
+    WHERE metadata->>'custom_order_id'=$1 AND deleted_at IS NULL LIMIT 2`,[order.id])
   if (matches.length > 1) conflict('Multiple native orders are linked to this custom order')
   return matches[0]
 }
 
-async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IOrderModuleService, order: CustomOrder, creating: Map<string, string | null>) {
+async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IOrderModuleService, order: CustomOrder, db: Connection) {
   await currentPhysicalAnchor(acl, order)
-  const existing = order.medusa_order_id ? await orders.retrieveOrder(order.medusa_order_id, { select: ['id', 'metadata', 'status'] })
-    : await findNativeOrder(orders, order)
-  if (existing) {
-    if (existing.status === 'canceled') conflict('The linked native order was cancelled')
+  const found=await findNativeOrder(db,order)
+  if (order.medusa_order_id && found?.id!==order.medusa_order_id) conflict('Native order identity changed')
+  if (found) {
+    const existing=await orders.retrieveOrder(found.id,{relations:['items']})
+    const item=existing.items?.[0]
+    const meta=existing.metadata
+    if (existing.status!=='pending' || existing.customer_id!==order.customer_id ||
+        existing.currency_code.toLowerCase()!==order.currency_code || meta?.custom_order_id!==order.id || meta.is_invoice ||
+        (meta.order_kind && meta.order_kind!=='custom_bespoke') ||
+        (meta.d4u_ledger_authority && meta.d4u_ledger_authority!=='customization_module') ||
+        existing.items?.length!==1 || !item?.requires_shipping || Number(item.quantity)!==1 ||
+        item.variant_id!==order.variant_id || item.product_id!==order.product_id)
+      conflict('Native order recovery requires a matching physical anchor')
+    const {rows}=await db.query(`SELECT 1 FROM order_payment_collection WHERE order_id=$1 AND deleted_at IS NULL
+      UNION ALL SELECT 1 FROM order_fulfillment WHERE order_id=$1 AND deleted_at IS NULL
+      UNION ALL SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 AND id<>$2 LIMIT 1`,[existing.id,order.id])
+    if (rows.length) conflict('Native anchor already in use')
     await tagNativeOrder(orders, existing, order.id)
     return existing.id
   }
-  // The ledger row is locked. Track the attempt before the public service can commit.
-  creating.set(order.id, null)
+  // The public service commits independently. On ledger rollback retain this
+  // tagged, inaccessible anchor so a retry can bind the same identity.
   const native = await orders.createOrders({ customer_id: order.customer_id, email: order.customer_email,
     currency_code: order.currency_code, no_notification: true, metadata: orderMetadata(order.id),
     items: [{ title: order.title, product_id: order.product_id, variant_id: order.variant_id, variant_sku: order.sku,
       quantity: 1, requires_shipping: true, unit_price: formatCentsToMajorString(order.product_total_cents) }],
     shipping_methods: [{ name: 'Custom jewelry shipping', amount: formatCentsToMajorString(order.shipping_fee_cents) }] })
-  creating.set(order.id, native.id)
   return native.id
 }
 
@@ -207,31 +219,9 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
     intentGateway: gateway && 'createSession' in gateway ? gateway : createCustomPaymentGateway(),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,
     async transaction(run) {
-      const creating = new Map<string, string | null>()
-      try {
-        return await pgTransaction(pool, 'BEGIN', db => run({ query: db.query.bind(db), eventSink,
-          checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
-          promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, creating) }))
-      } catch (error) {
-        if (creating.size) {
-          try {
-            // A retry (or a lost COMMIT acknowledgement) may have bound the native order.
-            // Recheck under the same ordered locks before removing any unbound creations.
-            await pgTransaction(pool, 'BEGIN', async db => {
-              const affected = await ordersById(db, [...creating.keys()], true)
-              const unbound: string[] = []
-              for (const o of affected) {
-                const nativeId = creating.get(o.id) ?? (await findNativeOrder(orders, o))?.id
-                if (nativeId && nativeId !== o.medusa_order_id) unbound.push(nativeId)
-              }
-              if (unbound.length) await orders.softDeleteOrders(unbound)
-            })
-          } catch (compensationError) {
-            throw new AggregateError([error, compensationError], 'Native order compensation failed')
-          }
-        }
-        throw error
-      }
+      return pgTransaction(pool, 'BEGIN', db => run({ query: db.query.bind(db), eventSink,
+        checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
+        promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, db) }))
     },
   }
 }

@@ -281,11 +281,32 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(next.finance.refundable_minor,10000)
     assert.equal((await page(view.id)).totals[0].net_minor,10000)
   })
+  await t.test('rolled-back ledger promotion retains only one inaccessible physical anchor, foreign anchors block retry',async()=>{
+    const o=await draft()
+    const key=randomUUID()
+    const faulty={...runtime,transaction:<T>(run:Parameters<typeof runtime.transaction<T>>[0])=>runtime.transaction(tx=>
+      run({...tx,eventSink:{async append(){throw new Error('interrupted after anchor')}}}))}
+    await assert.rejects(recordCustomPayment(faulty,{id:o.id,actor:finance,body:{
+      idempotency_key:key,amount_cents:10000,note:'Local'}}),/interrupted after anchor/)
+    const anchors=async(custom:string)=>(await db.query(`SELECT id,deleted_at FROM "order" WHERE metadata->>'custom_order_id'=$1`,[custom])).rows
+    const [anchor]=await anchors(o.id)
+    assert.ok(anchor.id && !anchor.deleted_at)
+    assert.equal((await page(anchor.id)).count,0)
+    await assert.rejects(guardNativeOperation(db,'/admin/orders/'+anchor.id+'/cancel',{}),{httpStatus:409})
+    assert.equal((await deposit(o.id,key)).medusa_order_id,anchor.id)
+    assert.equal((await anchors(o.id)).length,1)
+    const foreign=await draft()
+    await scope.resolve(Modules.ORDER).createOrders({currency_code:'usd',customer_id:o.customer_id,
+      metadata:{custom_order_id:foreign.id}})
+    await assert.rejects(deposit(foreign.id),{httpStatus:409})
+    assert.equal((await anchors(foreign.id)).length,1)
+  })
   await t.test('native promotion recovery and real custom address review, quote, shipment and refund exclusion',async()=>{
     const o=await draft()
     // Simulate a worker dying after the public order service committed but before the first tranche.
     const anchor=await scope.resolve(Modules.ORDER).createOrders({customer_id:o.customer_id,currency_code:'usd',
-      metadata:{custom_order_id:o.id},items:[{title:'Local',quantity:1,requires_shipping:true,unit_price:2000}]})
+      metadata:{custom_order_id:o.id},items:[{title:'Local',quantity:1,requires_shipping:true,unit_price:2000,
+        variant_id:o.variant_id,product_id:o.product_id}]})
     const key=randomUUID()
     const first=await deposit(o.id,key)
     const id=first.medusa_order_id!
