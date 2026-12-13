@@ -1,3 +1,4 @@
+import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import {checkoutPaymentSettings,assertMethodEnabled} from './store-management'
@@ -56,7 +57,11 @@ export async function invoiceRecord(number:string,key?:string){
 }
 export async function invoiceOrder(scope:any,record:any){
   const {data}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
-  if(!data[0])throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
+  if(!data[0] || data[0].id!==record.order_id || (record.payment_collection_id &&
+      !data[0].payment_collections?.some(p=>p.id===record.payment_collection_id)))
+    throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
+  // Other read models use this graph helper with only an order_id.
+  if (record.payment_collection_id || record.display_id) await requireOrdinary(db(),[record.order_id])
   data[0].payment_settings=await checkoutPaymentSettings()
   return data[0]
 }
@@ -83,6 +88,7 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     const config=(await db().query("SELECT payload FROM d4u_content_record WHERE key='store' AND deleted_at IS NULL")).rows[0].payload
     let orderId=existing?.id
     if(!orderId){const {result}=await createOrderWorkflow(scope).run({input:{region_id:config.region_id,sales_channel_id:config.sales_channel_id,currency_code:"usd",status:"pending",...(validated.email?{email:validated.email}:{}),items:validated.items,metadata:{...options.metadata,is_invoice:true,invoice_request_key:requestKey,invoice_fingerprint:fingerprint,invoice_created_by:actor}}});orderId=result.id}
+    await requireOrdinary(db(),[orderId])
     const order=await invoiceOrder(scope,{order_id:orderId})
     let collection=order.payment_collections?.[0]
     if(!collection){const {result}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:orderId,amount:validated.amount}});collection=result[0]}

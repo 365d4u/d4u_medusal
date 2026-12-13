@@ -43,6 +43,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY, deleted_at timestamptz);
     CREATE TABLE customer(id text PRIMARY KEY,has_account boolean,deleted_at timestamptz);
     CREATE TABLE cart(id text PRIMARY KEY,customer_id text,sales_channel_id text,deleted_at timestamptz,metadata jsonb);
+    CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
+    CREATE TABLE order_cart(order_id text,cart_id text,deleted_at timestamptz);
     CREATE TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz);
     INSERT INTO customer VALUES ('cus_a',true,null),('guest',false,null);
     INSERT INTO cart VALUES ('test-cart','cus_a','sc_primary',null),('guest-cart','guest','sc_primary',null),
@@ -813,6 +815,15 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   await t.test('order actions require authenticated ownership and live staff capabilities, replay before version check',async()=>{
     const path='/order-center/orders/'+first.medusa_order_id
     const admin='/admin'+path,store='/store'+path
+    const native=first.medusa_order_id!
+    for (const url of ['/admin/orders/'+native+'/cancel','/admin/orders/'+native+'/fulfillments',
+      '/admin/orders/'+native+'/credit-lines','/admin/orders/'+native,'/admin/orders/'+native+'/payment-sessions/authorize',
+      '/admin/orders/batch','/admin/payment-collections','/admin/order-edits','/admin/returns','/admin/fulfillments']) {
+      const result=await request(url,409,'admin',url.endsWith('batch')?{ids:['ordinary',native]}:{order_id:native})
+      assert.equal(result.code,'ORDER_ACTION_CONFLICT')
+    }
+    await request('/store/orders/'+native+'/transfer/request',409,'cus_a',{})
+    await request('/admin/orders/ordinary',409,'admin',{metadata:{custom_order_id:'co_1'}})
     const {order}=await request(admin,200,'employee')
     assert.equal(order.amounts.total_minor,205000)
     const payment={idempotency_key:'next',action:'record_payment',amount_minor:40000,currency_code:'usd',

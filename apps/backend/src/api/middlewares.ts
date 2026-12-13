@@ -1,3 +1,4 @@
+import { nativeOrderPaths, protectNativeOrders } from '../lib/native-order-boundary'
 import { consumeNativeNotice } from '../lib/native-payment-webhooks'
 import { requireCartAccess, verifyCartCreationChannel, validateCartBearer, protectCartMetadata, protectSessionProjection } from '../lib/storefront-cart-access'
 import { defineMiddlewares, authenticate, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
@@ -89,6 +90,7 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
+  { matcher: nativeOrderPaths, middlewares: [protectNativeOrders] },
   { matcher: '/store/account/auth/logout', method: 'POST', middlewares: [
     (req, res, next) => {
       const input = req.body as { all_devices?: boolean; current_device?: boolean } | undefined

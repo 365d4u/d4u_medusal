@@ -14,6 +14,7 @@ import { recordOceanNotice } from '../src/modules/payment-shared/native-receipts
 import { listAdminOrders, orderReportCTE } from '../src/lib/admin-order-report'
 import { createInvoice, invoiceRecord } from '../src/lib/invoices'
 import { readOrderCenter } from '../src/modules/customization/order-center'
+import { guardNativeOperation } from '../src/lib/native-order-boundary'
 import { executeOrderCommand } from '../src/workflows/order-center'
 import { createCustomDraft, addCustomArtifact } from '../src/workflows/customization/orders'
 import { recordCustomPayment } from '../src/workflows/customization/payments'
@@ -255,6 +256,8 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal(bill.finance.refundable_minor,11000)
     assert.equal((await page(view.id)).totals[0].net_minor,11000)
     assert.equal((await report(view.id)).status,'partially_refunded')
+    await guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:10})
+    await assert.rejects(guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:111}),{httpStatus:409})
     const billRefund={action:'refund',allocation_id:auth.id,currency_code:'usd',amount_minor:1000,reason:'Return',
       version:bill.version,idempotency_key:randomUUID()}
     const receipt=await apply(view.id,billRefund)
@@ -278,6 +281,26 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.equal((await deposit(o.id,key)).medusa_order_id,id)
     assert.equal((await db.query('SELECT id FROM "order" WHERE metadata->>\'custom_order_id\'=$1 AND deleted_at IS NULL',[o.id])).rows.length,1)
     assert.equal((await detail(id)).amounts.net_minor,10000)
+    // The raw admin routes must not be able to transact against a physical anchor.
+    const guard=(path:string,body:Row={})=>guardNativeOperation(db,path,body)
+    for(const path of ['/admin/orders/'+id+'/cancel','/admin/orders/'+id+'/fulfillments',
+      '/admin/draft-orders/'+id+'/convert-to-order','/store/orders/'+id+'/transfer/accept'])
+      await assert.rejects(guard(path),{httpStatus:409})
+    for(const path of ['/admin/order-edits','/admin/claims','/admin/exchanges','/store/returns',
+      '/admin/returns','/admin/fulfillments','/admin/payment-collections'])
+      await assert.rejects(guard(path,{order_id:id}),{httpStatus:409})
+    const orders=scope.resolve(Modules.ORDER)
+    const orphan=await orders.createOrders({currency_code:'usd',metadata:{custom_order_id:'lost-'+id}})
+    await assert.rejects(guard('/admin/orders/'+orphan.id),{httpStatus:409})
+    const {result:[collection]}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:orphan.id,amount:20}})
+    const payment=await authorize(collection.id,20)
+    for (const path of ['/admin/payments/'+payment.id+'/refund','/admin/payments/'+payment.id+'/capture',
+      '/store/payment-collections/'+collection.id+'/payment-sessions','/admin/payment-collections/'+collection.id+'/mark-as-paid'])
+      await assert.rejects(guard(path),{httpStatus:409})
+    await orders.updateOrders(id,{metadata:{custom_order_id:null,order_kind:null,d4u_ledger_authority:null}})
+    await assert.rejects(guard('/admin/orders/'+id),{httpStatus:409})
+    await assert.rejects(act(id,record(1)),{httpStatus:409})
+    await orders.updateOrders(id,{metadata:{custom_order_id:o.id,order_kind:'custom_bespoke',d4u_ledger_authority:'customization_module'}})
     const same={...record(40000),version:(await detail(id)).version,idempotency_key:randomUUID()}
     const results=await Promise.all([apply(id,same),apply(id,same)])
     assert.deepEqual(results[0],results[1])
@@ -348,6 +371,9 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await inventory.createReservationItems({...level,line_item_id:line,quantity:2})
     await assert.rejects(act(id,fulfill),{httpStatus:409})
     await inventory.adjustInventory(stock.id,location.id,1)
+    await guardNativeOperation(db,'/admin/orders/'+id+'/fulfillments',fulfill)
+    await assert.rejects(guardNativeOperation(db,'/admin/orders/'+id+'/fulfillments',{...fulfill,delivery_address:{city:'elsewhere'}}),
+      {httpStatus:409})
     await assert.rejects(act(id,{...fulfill,items:[{id:line,quantity:3}]}),{httpStatus:409})
     for(const package_id of ['one','two']) {
       const command={...fulfill,package_id,version:(await detail(id)).version,idempotency_key:randomUUID()}
