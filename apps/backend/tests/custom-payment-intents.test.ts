@@ -543,7 +543,7 @@ test('Verified single and card payments survive review and repricing when their 
   }
 })
 
-test('A Stage 4 approval covers only its audited price, net receipts and shortfall and can be renewed', async t => {
+test('A Stage 4 approval can be audited and renewed but cannot waive the final balance', async t => {
   const { rt, pg, draft, pay } = await setup(t)
   const o = await draft(), cmd = { id: o.id, actor: clerk }
   const receipt = await pay(o.id, 153500, 'full')
@@ -555,7 +555,7 @@ test('A Stage 4 approval covers only its audited price, net receipts and shortfa
   const approve = (actor: Actor, ref: string) => advanceCustomStage(rt, { id: o.id, actor,
     body: { target_stage: 4, override_reason: 'Authorized final shipment', approval_ref: ref, is_superadmin: true } })
   const blocked = (cents: number) => assert.rejects(ship, { httpStatus: 409, code: 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP', details: { shortfall_cents: cents } })
-  assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, true)
+  assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, false) // no address review
   await refund(500, 'refund-1')
   await blocked(500)
   await assert.rejects(approve({ ...admin, is_superadmin: false } as Actor, 'forged'), { httpStatus: 403 })

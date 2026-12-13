@@ -1,3 +1,5 @@
+import { summary } from './order-center'
+import { authoritativeOrder, internalAccess } from './order-authority'
 import { cardTargetType } from '../../shared/contracts'
 import { crmCustomerFilter } from './crm'
 import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
@@ -99,9 +101,13 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
   const o = await getOrder(db, id)
   owned(o, actor)
   const p = await progress(db, o)
-  if (p.can_ship && p.remaining_balance_cents>0) {
-    p.can_ship=false
-    p.ship_blocked_reason='FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
+  if (p.can_ship) {
+    const ready=o.medusa_order_id && (await db.query("SELECT to_regclass('order_address') IS NOT NULL AS ready")).rows[0].ready
+    const native=ready ? await authoritativeOrder(db,o.medusa_order_id!,internalAccess) : null
+    if (!native || native.custom_id!==o.id || !summary(native,internalAccess).allowed_actions.includes('ship')) {
+      p.can_ship=false
+      p.ship_blocked_reason='ORDER_NOT_READY_TO_SHIP'
+    }
   }
   const history = async (table: string) => (await db.query(`SELECT * FROM d4u_custom_${table}
     WHERE custom_order_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, [id])).rows

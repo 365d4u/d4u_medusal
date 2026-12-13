@@ -73,7 +73,8 @@ scoped AS (
 
 const facts = `
 action_history AS (
-  SELECT b.id,max(h.updated_at) AS updated_at,
+  SELECT b.id,max(h.updated_at) FILTER (WHERE h.state='applied') AS updated_at,
+    bool_or(h.state='uncertain') AS uncertain_action,
     max(h.id) FILTER (WHERE h.state IN ('running','uncertain')) AS busy_id,
     bool_or(h.action='verify_address' AND h.state='applied' AND h.address_digest=b.address_digest) AS address_verified
   FROM scoped b JOIN d4u_order_action h ON h.business_env=$1 AND h.order_id=b.id GROUP BY b.id
@@ -109,7 +110,7 @@ facts AS (
     b.address_updated,h.updated_at) AS changed_at,
     h.busy_id,coalesce(h.address_verified,false) AS address_verified,
     NOT lines.fulfilled AND NOT lines.invalid AS has_remaining,f.has_unshipped,f.has_undelivered,
-    pc.single_capture,
+    pc.single_capture,pc.open_authorization,
     CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
     CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
     q.approved_ceiling,q.pending_no,q.proposed_product,q.proposed_shipping,q.gap,
@@ -144,6 +145,7 @@ facts AS (
     b.scale IS NULL OR coalesce(p.bad_currency,false) OR coalesce(pc.bad_currency,false)
       OR (b.order_kind='custom' AND (b.custom_currency_mismatch OR b.minor_digits<>2)) AS bad_currency,
     array_remove(ARRAY[
+      CASE WHEN h.uncertain_action THEN 'STATE_REVIEW' END,
       CASE WHEN b.order_kind='custom' AND b.valid_owner IS NOT TRUE THEN 'CUSTOM_LINK' END,
       CASE WHEN b.order_kind='invoice' THEN 'INVOICE_MANUAL' END,
       CASE WHEN bill.invalid THEN 'INVOICE_MISMATCH' END,

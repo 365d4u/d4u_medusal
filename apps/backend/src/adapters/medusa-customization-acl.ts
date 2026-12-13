@@ -123,10 +123,11 @@ function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Po
     async cancelMedusaOrder(id) {
       // Ledger cancellation is already committed. Serialize simultaneous delivery/retry of the native cancellation.
       await pgTransaction(pool, 'BEGIN', async db => {
-        const { rows } = await db.query("SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 AND status='cancelled' AND deleted_at IS NULL ORDER BY id FOR UPDATE", [id])
+        const { rows } = await db.query("SELECT id,customer_id FROM d4u_custom_order WHERE medusa_order_id=$1 AND status='cancelled' AND deleted_at IS NULL ORDER BY id FOR UPDATE", [id])
         if (!rows.length) conflict('Native cancellation requires a cancelled custom order')
-        const native = await orders.retrieveOrder(id, { select: ['id', 'metadata', 'status'] })
-        await tagNativeOrder(orders, native, rows[0].id)
+        const native = await orders.retrieveOrder(id, { select: ['id', 'metadata', 'status','customer_id'] })
+        if (rows.length!==1 || native.customer_id!==rows[0].customer_id || native.metadata?.custom_order_id!==rows[0].id)
+          conflict('Native cancellation requires an unambiguous customer and order')
         if (native.status !== 'canceled') await orders.cancel(id)
       })
     },

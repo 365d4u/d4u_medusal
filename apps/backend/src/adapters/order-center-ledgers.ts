@@ -4,6 +4,7 @@ export const nativeLedger = `
 collections AS (
   SELECT b.id,b.currency_code,b.scale,pc.id AS collection_id,pc.amount,
     pc.updated_at,coalesce(pc.captured_amount,0)*b.scale AS captured,
+    coalesce(pc.authorized_amount,0)>coalesce(pc.captured_amount,0) AS open_authorization,
     coalesce(pc.refunded_amount,0)*b.scale AS refunded,
     lower(pc.currency_code) IS DISTINCT FROM b.currency_code AS bad_currency,
     pc.status IS NULL OR EXISTS (
@@ -87,7 +88,7 @@ collection_checks AS (
 ),
 collection_totals AS (
   SELECT c.id,max(c.updated_at) AS updated_at,sum(c.captured) AS captured,sum(c.refunded) AS refunded,
-    bool_or(a.single_capture) AS single_capture,
+    bool_or(a.single_capture) AS single_capture,bool_or(c.open_authorization) AS open_authorization,
     bool_or(c.bad_currency) AS bad_currency,max(a.paid_at) AS paid_at,sum(c.amount) AS amount,
     CASE WHEN count(*)=1 THEN max(c.collection_id) END AS single_collection,
     bool_or(c.bad_link) OR count(*)<>count(DISTINCT c.collection_id) AS bad_link,

@@ -5,6 +5,7 @@ import { applyNative, validateNative } from '../adapters/order-center-native'
 import { ContractValidationError, parseOrderCommand, parseOrderId, type OrderCommand, type OrderCommandReceipt } from '../shared/contracts'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { assertRefundLimit, authoritativeOrder, checkCustomOrder } from '../modules/customization/order-authority'
+import { recoverOrderEffect } from '../modules/customization/order-recovery'
 import { summary } from '../modules/customization/order-center'
 import { conflict, CustomizationError, forbidden, getOrder, newId, staffCapabilities,
   type Actor, type Connection, type CustomizationRuntime, type Row, type Transaction } from '../modules/customization/store'
@@ -101,7 +102,7 @@ interface Claim {
 }
 async function finish(db: Connection,receipt: OrderCommandReceipt,state='applied') {
   await db.query(`UPDATE d4u_order_action SET state=$2,resource_id=$3,result=$4,updated_at=clock_timestamp()
-    WHERE id=$1 AND state IN ('running','uncertain')`,[receipt.action_id,state,receipt.resource_id??null,receipt])
+    WHERE id=$1 AND state IN ('running','uncertain')`,[receipt.action_id,state,receipt.resource_id??null,state==='applied'?receipt:{...receipt,status:'pending'}])
 }
 
 async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess,id: string,cmd: OrderCommand): Promise<Claim> {
@@ -120,10 +121,16 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     if (prior) {
       if (prior.state==='applied') return {receipt:prior.result,row,replay:true,external:false}
       if (prior.state==='rejected') conflict('Original operation was rejected')
+      const observed=await recoverOrderEffect(tx,row,prior.id,cmd)
+      if (observed) {
+        const receipt={...prior.result,...observed}
+        await finish(tx,receipt)
+        return {receipt,row,replay:true,external:false}
+      }
       // Custom cancellation is a conditional native projection of a committed fact.
       if (prior.state==='uncertain' && cmd.action==='cancel' && row.custom_status==='cancelled' && row.valid_owner) {
         await tx.query("UPDATE d4u_order_action SET state='running' WHERE id=$1",[prior.id])
-        return {receipt:prior.result,row,replay:false,external:true}
+        return {receipt:{...prior.result,status:'applied'},row,replay:false,external:true}
       }
       pending()
     }
@@ -150,7 +157,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       action,previous_version,state,resource_id,address_digest,evidence_hash,result)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [...owner,key,id,hash,cmd.action,cmd.version,external?'running':'applied',receipt.resource_id??null,
-        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,receipt])
+        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending'}:receipt])
     return {receipt,row,replay:false,external}
   })
 }
@@ -171,7 +178,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
       } else if (custom && cmd.action==='pay') {
         const checkout=await createPaymentIntent(runtime,{actor,id:row.custom_id,ip,body:{
           amount_cents:cmd.amount_minor,currency_code:cmd.currency_code,payment_provider:cmd.payment_provider,
-          return_path:cmd.return_path,idempotency_key:key,expected_version:row.custom_version}})
+          return_path:cmd.return_path,billing_address:cmd.billing_address,idempotency_key:key,expected_version:row.custom_version}})
         receipt.resource_id=checkout.id
       } else if (custom && cmd.action==='refund') {
         const refund=await refundOrder(runtime,{actor,id:row.custom_id,body:{tranche_id:cmd.allocation_id,amount_cents:cmd.amount_minor,
@@ -185,10 +192,16 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
           current.native_version!==row.native_version || current.custom_version!==row.custom_version)
           conflict('Order changed during execution')
         current.busy_id=null
-        if (!summary(current,access).allowed_actions.includes(cmd.action)) conflict('Order action blocked')
+        const projection=summary(current,access)
+        if (projection.version!==cmd.version || !projection.allowed_actions.includes(cmd.action)) conflict('Order action blocked')
         validateAmount(current,cmd)
         await validateNative(rt.reader,current,cmd)
         receipt.resource_id=await applyNative(scope,current,cmd,actor.id,key)
+        if (cmd.action==='refund') {
+          const observed=await recoverOrderEffect(rt.reader,current,key,cmd)
+          if (!observed) pending()
+          receipt.status=observed.status
+        }
       }
     } catch (error) {
       const rejected=custom && ['pay','refund'].includes(cmd.action) &&

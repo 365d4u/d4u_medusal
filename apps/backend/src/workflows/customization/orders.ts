@@ -1,7 +1,7 @@
 import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
 import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
-import { evaluateAutoReleases, applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
+import { evaluateAutoReleases, evaluateOrderProgress, applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
 import { anchorColumns, assertMutable, conflict, CustomizationError, expireUnissuedOrderIntents, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Transaction, type Row } from '../../modules/customization/store'
 import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
@@ -48,6 +48,7 @@ export async function updateCustomOrderSpec(rt: CustomizationRuntime, { id, acto
   return rt.transaction(async tx => {
     const order = await orderForChange(tx, id!, body.expected_version)
     assertMutable(order)
+    await tx.checkOrder?.(order,'advance')
     const spec = assertRefineCustomOrderSpecsRequest({ custom_order_id: order.id, updated_by_staff_id: employee.id,
       specs: body.specs ?? body.spec_json ?? {}, note: body.note,
       physical_anchor: anchor })
@@ -68,7 +69,7 @@ export async function addCustomArtifact(rt: CustomizationRuntime, { id, actor, b
     const order = await orderForChange(tx, id!, body.expected_version)
     assertMutable(order)
     const rawKind = body.kind
-    if (body.review) await tx.checkOrder?.(order,'advance')
+    await tx.checkOrder?.(order,'advance')
     const aliases: Record<string,string> = { cad_3d: 'cad_3d_render', production_photo: 'production_qc_photo', qc_video: 'production_qc_video' }
     const a = assertSubmitArtifactRequest({ custom_order_id: order.id, stage_no: body.stage_no ?? body.stage,
       kind: aliases[rawKind] ?? rawKind, title: body.title ?? rawKind, media_urls: body.media_urls ?? [body.url],
@@ -169,13 +170,24 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
     const target = body.target_stage_no ?? body.target_stage
     const requested = body.override ?? (body.override_reason || body.approval_ref ? body : undefined)
     if (requested && !staffCapabilities(employee).can_override_stage_1_to_3) forbidden()
-    const p = await progress(tx, o)
+    const state=await progressInput(tx,o)
+    const p=evaluateOrderProgress(state)
     const decision = evaluateStageRelease({ progress: p, target_stage_no: target,
       actor: { is_superadmin: employee.is_superadmin }, override_id: newId('ovr'),
       override: requested && { custom_order_id: o.id, target_stage_no: target, approved_by_staff_id: employee.id,
         override_reason: requested.override_reason ?? requested.reason,
         request_final_shipment_override: target === 4, superadmin_approval_ref: requested.approval_ref ?? requested.superadmin_approval_ref } })
     if (!decision.allowed) throw new CustomizationError(decision.http_status, decision.code, decision.message)
+    // An approval already recorded for these exact terms remains auditable
+    // even though shipping is independently blocked by a shortfall.
+    if (decision.audit && target===4 && p.current_unlocked_stage===4 &&
+        state.stage_overrides?.some(({final_approval:a})=>a?.custom_order_id===o.id &&
+          a.threshold_cents_at_override===p.grand_total_cents && a.total_paid_cents_at_override===p.total_paid_cents &&
+          a.shortfall_cents_at_override===p.remaining_balance_cents)) {
+      const existing=evaluateStageRelease({progress:p,target_stage_no:4,actor:{is_superadmin:employee.is_superadmin}})
+      if (!existing.allowed) conflict('Stage approval changed')
+      return existing
+    }
     if (decision.audit) await insert(tx, 'stage_override', { id: decision.audit.override_id, custom_order_id: o.id,
       target_stage: target, override_type: decision.release_mode, reason: decision.audit.override_reason,
       approval_ref: decision.audit.superadmin_approval_ref ?? requested.approval_ref ?? requested.superadmin_approval_ref ?? null, actor_staff_id: employee.id,

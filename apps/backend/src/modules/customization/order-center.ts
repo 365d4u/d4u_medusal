@@ -32,6 +32,9 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
     fulfillment_status: row.fulfillment_status, risk_status: row.risk_status,
     amounts: row.priced ? orderAmounts(integer(row.total),integer(row.captured),integer(row.refunded)) : null,
   }
+  const remainingReasons=row.reasons.filter((r:string)=>r!=='QUOTE_REVIEW')
+  const priorAdjustment=remainingReasons.length===1 && remainingReasons[0]==='OVERPAID' &&
+    differenceLimit({...row,reasons:remainingReasons})>0
   const actions = orderActions(states, {
     customer: access.customerId !== null, finance: access.finance, pendingReview: row.pending_review,
     refundable: refundable(row),
@@ -42,15 +45,18 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
     busy:!!row.busy_id,manage:access.manage,nativeAdmin:access.nativeAdmin,
     productionApproved:[1,2,3].every(stage=>row.approved.includes(stage)),
     pendingQuote:!!row.pending_no && !row.gap,
-    approvedQuoteOnly:row.reasons.length===1 && row.reasons[0]==='QUOTE_REVIEW',
-    nativeRefund:row.single_capture && row.priced && Number(row.reserved)===0 &&
+    approvedQuoteOnly:row.reasons.includes('QUOTE_REVIEW') && (!remainingReasons.length || priorAdjustment),
+    nativeCancel:!row.open_authorization,
+    nativeRefund:row.single_capture && row.priced && !row.uncertain && Number(row.reserved)===0 &&
       row.order_status==='active' && row.reasons.every((r:string)=>r==='INVOICE_MANUAL'),
     hasRemaining:row.has_remaining,hasUnshipped:row.has_unshipped,hasUndelivered:row.has_undelivered,
   })
   const updated_at = new Date(row.changed_at).toISOString()
   const version = createHash('sha256').update(JSON.stringify([row.id,row.native_version,row.custom_version,
     updated_at,states,row.reserved,row.reasons,row.custom_stage,row.quote_revision,row.pending_review,
-    row.pending_no,row.approved,row.address_digest,row.address_verified,row.busy_id])).digest('hex')
+    row.pending_no,row.proposed_product,row.proposed_shipping,row.approved_ceiling,row.approved,
+    row.has_remaining,row.has_unshipped,row.has_undelivered,row.single_capture,row.open_authorization,
+    row.address_digest,row.address_verified,row.busy_id])).digest('hex')
   return { order_id: row.id, order_no: row.order_no, currency_code: row.currency_code, minor_digits: row.minor_digits,
     ...states, ...actions, custom_stage: row.custom_stage, version, created_at: new Date(row.created_at).toISOString(), updated_at }
 }

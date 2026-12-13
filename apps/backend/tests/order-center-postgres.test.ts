@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import express from 'express'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { sign } from 'jsonwebtoken'
+import loadApi from '@medusajs/medusa/loaders/api'
+import { asValue } from '@medusajs/framework/awilix'
 import loadMedusa from '@medusajs/medusa/loaders/index'
 import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
 import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrderWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
@@ -20,6 +25,7 @@ import { createCustomDraft, addCustomArtifact } from '../src/workflows/customiza
 import { recordCustomPayment } from '../src/workflows/customization/payments'
 import { customizationRuntime } from '../src/adapters/medusa-customization-acl'
 import { admin, finance } from './customization-fixture'
+import { orderDetail } from '../src/modules/customization/queries'
 import { internalAccess } from '../src/modules/customization/order-authority'
 import { createDefaultGenericJewelryAnchor, parseOrderQuery } from '../src/shared/contracts'
 import type { Row } from '../src/modules/customization/store'
@@ -260,6 +266,12 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await assert.rejects(guardNativeOperation(db,'/admin/payments/'+auth.id+'/refund',{amount:111}),{httpStatus:409})
     const billRefund={action:'refund',allocation_id:auth.id,currency_code:'usd',amount_minor:1000,reason:'Return',
       version:bill.version,idempotency_key:randomUUID()}
+    const interrupted={...runtime,reader:{...runtime.reader,query:(sql:string,values?:any[])=>{
+      if (sql.startsWith('UPDATE d4u_order_action')) throw new Error('lost receipt connection')
+      return runtime.reader.query(sql,values)
+    }}} as typeof runtime
+    await assert.rejects(executeOrderCommand(interrupted,scope,admin,access,view.id,billRefund),/lost receipt connection/)
+    assert.equal((await detail(view.id)).allowed_actions.length,0)
     const receipt=await apply(view.id,billRefund)
     assert.deepEqual(await apply(view.id,billRefund),receipt)
     await assert.rejects(act(view.id,{action:'verify_address'}),{httpStatus:409})
@@ -324,7 +336,9 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await act(id,{action:'set_address',address})
     await act(id,{action:'verify_address'})
     assert.ok((await detail(id)).allowed_actions.includes('ship'))
+    assert.equal((await orderDetail(db,o.id,admin)).can_ship,true)
     await act(id,{action:'set_address',address:{...address,city:'Updated'}})
+    assert.equal((await orderDetail(db,o.id,admin)).can_ship,false)
     await assert.rejects(act(id,ship),{httpStatus:409})
     await act(id,{action:'verify_address'})
     const version=(await detail(id)).version
@@ -393,6 +407,63 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     const [remaining]=await inventory.listInventoryLevels(level)
     assert.equal(Number(remaining.stocked_quantity),1)
     assert.equal(Number(remaining.reserved_quantity),0)
+  })
+  await t.test('native cancellation interruption freezes new actions and retries only the same projection',async()=>{
+    const o=await draft()
+    const first=await deposit(o.id)
+    const id=first.medusa_order_id!
+    const cmd={action:'cancel',reason:'Cancelled locally',version:(await detail(id)).version,idempotency_key:randomUUID()}
+    const failed={...runtime,acl:{...runtime.acl,cancelMedusaOrder:async()=>{throw new Error('lost projection')}}}
+    await assert.rejects(executeOrderCommand(failed,scope,admin,access,id,cmd),{code:'ORDER_ACTION_PENDING'})
+    assert.deepEqual((await detail(id)).allowed_actions,[])
+    await assert.rejects(act(id,record(1)),{httpStatus:409})
+    const receipt=await apply(id,cmd)
+    assert.equal((await detail(id)).order_status,'cancelled')
+    assert.deepEqual(await apply(id,cmd),receipt)
+    const native=await scope.resolve(Modules.ORDER).retrieveOrder(id)
+    assert.equal(native.status,'canceled')
+    const cancelled=await detail(id)
+    assert.equal(cancelled.amounts.due_minor,0)
+    assert.ok(cancelled.finance.approved_difference_minor<=10000)
+  })
+  await t.test('mounted Medusa admin routes authenticate live grants and fence native writes on a promoted order',async sub=>{
+    const user=await scope.resolve(Modules.USER).createUsers({email:randomUUID()+'@example.test'})
+    const old=process.env.STAFF_ACCESS_ENABLED
+    process.env.STAFF_ACCESS_ENABLED='true'
+    sub.after(()=>{ if(old===undefined) delete process.env.STAFF_ACCESS_ENABLED; else process.env.STAFF_ACCESS_ENABLED=old })
+    await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
+      VALUES ($1,$2,$3,now(),now())`,[randomUUID(),'staff:'+user.id,{enabled:true,super_admin:true,pages:[]}])
+    const o=await draft()
+    const id=(await deposit(o.id)).medusa_order_id!
+    const router=express()
+    const container=scope.createScope()
+    container.register('customizationRuntime',asValue(runtime))
+    router.use((req:any,_res,next)=>{req.scope=container.createScope();next()})
+    await loadApi({app:router,container:container as any,
+      plugins:[{resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{}}]})
+    const server=router.listen(0,'127.0.0.1')
+    sub.after(()=>new Promise<void>((done,reject)=>server.close(err=>err?reject(err):done())))
+    await once(server,'listening')
+    const url='http://127.0.0.1:'+(server.address() as AddressInfo).port
+    const bearer=sign({actor_id:user.id,actor_type:'user',auth_identity_id:randomUUID()},'test')
+    const request=async(path:string,status:number,body?:Row)=>{
+      const res=await fetch(url+path,{method:body?'POST':'GET',headers:{authorization:'Bearer '+bearer,
+        'content-type':'application/json'},body:body?JSON.stringify(body):undefined})
+      const data=await res.json() as Row
+      assert.equal(res.status,status,path+' '+JSON.stringify(data))
+      return data
+    }
+    await request('/admin/orders/'+id+'/cancel',409,{})
+    const path='/admin/order-center/orders/'+id
+    const {order}=await request(path,200)
+    const cmd={...record(40000),idempotency_key:randomUUID(),version:order.version}
+    const first=await request(path+'/actions',200,cmd)
+    assert.deepEqual(await request(path+'/actions',200,cmd),first)
+    assert.equal((await request(path,200)).order.amounts.net_minor,50000)
+    await db.query(`UPDATE d4u_content_record SET payload=$2 WHERE key=$1`,['staff:'+user.id,
+      {enabled:true,super_admin:false,pages:['custom-orders'],custom_order_role:'staff'}])
+    await request(path+'/actions',403,cmd)
+    assert.equal((await detail(id)).amounts.net_minor,50000)
   })
   await t.test('independent connections cannot cancel and collect against the same snapshot',async()=>{
     const o=await draft()
