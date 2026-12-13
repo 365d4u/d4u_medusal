@@ -11,7 +11,7 @@ export type OrderCommand = { version: string; idempotency_key: string } & (
   | { action: 'propose_quote'; product_minor: number; shipping_minor: number; reason: string }
   | { action: 'confirm_quote'; revision: number; evidence?: string }
   | { action: 'void_quote'; revision: number; reason: string }
-  | ({ action: 'pay'; payment_provider: string; return_path?: string } & Funds)
+  | ({ action: 'pay'; payment_provider: string; return_path?: string; billing_address?: DeliveryAddress } & Funds)
   | ({ action: 'record_payment'; reference: string; reason: string } & Funds)
   | ({ action: 'refund'; allocation_id: string; reason: string; offline_reference?: string } & Funds)
   | { action: 'review_artifact'; artifact_id: string; decision: 'approved' | 'revision_requested'; evidence?: string }
@@ -55,7 +55,7 @@ const inputs: Record<OrderCommand['action'], [string[],string[]?]> = {
   propose_quote:[['product_minor','shipping_minor','reason']],confirm_quote:[['revision'],['evidence']],
   void_quote:[['revision','reason']],cancel:[['reason']],set_address:[['address']],verify_address:[[]],
   review_artifact:[['artifact_id','decision'],['evidence']],
-  pay:[['amount_minor','currency_code','payment_provider'],['return_path']],
+  pay:[['amount_minor','currency_code','payment_provider'],['return_path','billing_address']],
   record_payment:[['amount_minor','currency_code','reference','reason']],
   refund:[['amount_minor','currency_code','allocation_id','reason'],['offline_reference']],
   fulfill:[['package_id','location_id','items']],ship:[['carrier','tracking_number'],['fulfillment_id']],
@@ -69,7 +69,7 @@ export function parseOrderCommand(input: unknown): OrderCommand {
   const [required,optional]=inputs[action as OrderCommand['action']]
   fields(row,['action','version','idempotency_key',...required],optional)
   for (const [key,value] of Object.entries(row)) {
-    if (key==='address') {
+    if (key==='address' || key==='billing_address') {
       const address=record(value)
       fields(address,['first_name','last_name','address_1','city','country_code','postal_code','phone'],['address_2','province'])
       Object.values(address).forEach(string)

@@ -211,13 +211,8 @@ export function evaluateOrderProgress(input: OrderProgressInput): OrderProgressE
   )
 
   let ship_blocked_reason: ShipmentEligibility['ship_blocked_reason'] = shipmentStageBlock(input.status, currentUnlocked)
-  if (!ship_blocked_reason && policy.lock_final_shipment_full_payment && remainingBalance > 0) {
-    const covered = input.stage_overrides?.some(({ final_approval: a }) => a?.is_final_shipment_override &&
-      a.target_stage_no === 4 && a.superadmin_approval_ref?.trim() && a.custom_order_id === customOrderId &&
-      grandTotal <= a.threshold_cents_at_override && totalPaid >= a.total_paid_cents_at_override &&
-      remainingBalance <= a.shortfall_cents_at_override)
-    if (!covered) ship_blocked_reason = 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
-  }
+  // A release approval changes stage access only. It cannot settle the shipping balance.
+  if (!ship_blocked_reason && remainingBalance > 0) ship_blocked_reason = 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'
   const nextStageNo: FulfillmentStageNo | null =
     currentUnlocked < 4 ? ((currentUnlocked + 1) as FulfillmentStageNo) : null
 
