@@ -1,5 +1,7 @@
 # 365D4U 非标定制订单与聚合收款架构与 API 契约规范（Phase 1.5）
 
+跨标品、定制和过渡人工账单的正式订单读取遵循[订单中心 v1](order-center.md)。下文实体 SKU 限制适用于定制流程。过渡账单仍走独立的原生 Invoice 流程。
+
 > **包位置**：[`packages/contracts/`](../packages/contracts/) · [`packages/customization-core/`](../packages/customization-core/)
 > **Medusa 升级安全红线**：`packages/contracts/` 与 `packages/customization-core/` **严格 0 依赖 `@medusajs/*`**，全部金额采用 **精确整数美分（integer cents）** 与 **整数万分比（basis points，`10000 = 100.00%`）** 运算，彻底杜绝浮点误差。
 

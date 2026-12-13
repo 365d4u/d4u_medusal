@@ -1,0 +1,24 @@
+# 订单中心 v1 读取契约
+
+[共享类型与规则](../packages/contracts/src/order-center.ts)由 sync:shared 同步。接口为只读，原生、定制、人工开单和支付卡入口维持原协议。
+
+## 路由与授权
+
+- GET `/store/order-center/orders` 和 `/store/order-center/orders/:id` 要求有效客户 bearer。由认证主体确定 customer_id。定制还需原生、定制及标记一致。访客、代付邮箱、支付卡令牌、CRM key 均不能授权账户查询。
+- GET `/admin/order-center/orders` 和 `/admin/order-center/orders/:id` 要求已启用的员工授权。orders、custom-orders、invoices 分别授权标品、定制、过渡账单。超级管理员可跨域。finance/admin 在已授权域内可看退款额度和分摊。CRM 白名单不变。
+- 列表返回 OrderPage，详情返回 `{ order: OrderDetail | StaffOrderDetail }`。列表、详情、统计共用归属与类型限制。客户仅见主号，员工详情可见有来源的别名和待核原因。无邮箱、地址、支付链接、令牌、网关数据、内部备注或交付物 URL。
+- :id 只认 Medusa Order.id。q 精确匹配本人可见的 ID 或主号。员工还可查原生展示号、定制 ID/号、Invoice 号和 cd_no。相同别名返回所有授权候选，必须用 order_id 打开详情。历史 Woo 订单无原生身份，留在历史报表，绝不按数字合并。
+- 可筛选 order_kind、source、currency_code、order_status、payment_status、refund_status、fulfillment_status、risk_status。取值见 ORDER_FILTERS。按创建时间倒序、ID 升序，limit 默认 25 最大 100，offset 默认 0。count 和 totals 覆盖筛选后的所有页。按币种分组，逐单计算差额再求和，金额不可核验的记录计入 unpriced_count。
+- 业务错误按 [errors.ts](../packages/contracts/src/errors.ts) 映射。非法查询 400，缺少身份 401，权限拒绝 403，越权单笔与不存在同为 404，来源不可读 503。版本冲突 409 留给动作接入。中间件可先返回其原有认证错误。
+
+## 事实来源与金额
+
+正式池以非草稿原生单为准。标品主号 #display_id，人工单 INV-display_id，定制沿用 order_no。标品和账单取当前版本原生应收与成功捕获、实退。Invoice 仅过渡，资料须人工复核。定制通过 medusa_order_id 绑定，以最近已确认的商品价加运费为应收，无确认修订时回到首版。未确认修订、快照冲突等进入待核。定制取消按批准留存结算。原生取消若无留存证据不展示应催余额。
+
+金额为 currency_code 对应的安全整数，minor_digits 给出精度。定制账本为两位小数。跨币种、精度不符、金额无可靠来源时 amounts 为 null。每单仅取已过账分摊，批次、网关证据和原生锚点不叠加。net_minor 为 captured_minor 减 refunded_minor。total_minor 减 net_minor 的正部为 due_minor，反向正部为 overpaid_minor。授权不计实收，待核和在途退款保留额度，不计实退。每笔可退额受原分摊、原扣款余额及整单审批上限约束，多笔上限不得相加突破整单限额。退款不会自动降低应收。
+
+订单、支付、退款、履约和风险相互独立。差额仅用于对账，取消、在途、全退、异常和超收不能自动催款。定制已开工阶段依据原记录，后续门槛按模板及前序确认判断，发货仍需含运费结清、生产完成和地址核验。现有原生单缺少可信的地址核验凭证时返回 ADDRESS_UNVERIFIED。allowed_actions 和 blocked_actions 仅作当前身份的提示，写入须重新授权和校验。version 是不透明读取版本，定制详情另给原工作流的数值版本。原生动作由原生流程复核。
+
+## 预留事件
+
+OrderCenterEvent 和 orderEventId 约定同一环境、订单、事件类型和致因跨通道同 ID。payment_recorded 以分摊 ID 去重。fully_paid 使用每次由欠款转结清时持久化的正整数 settlement_sequence，改价补齐后递增，重放沿用原序号。履约任务独立去重。本轮不发布新事件、不修改旧 outbox 或 order_paid。
