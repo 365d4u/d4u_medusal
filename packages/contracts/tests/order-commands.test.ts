@@ -25,6 +25,14 @@ test('pending reductions permit another proposal only against an approved and un
   for(const override of [{busy:true},{customer:true},{manage:false},{approvedAdjustment:undefined}])
     assert.ok(!orderActions(order,{...actor,...override}).allowed_actions.includes('propose_quote'))
 })
+test('ordinary cancellation uses the stage retention and the final stage requires finance',()=>{
+  const order={order_kind:'custom',source:'crm_inbox',order_status:'active',payment_status:'settled',refund_status:'none',
+    fulfillment_status:'production',risk_status:'clear',amounts:orderAmounts(100000,100000,0)} as const
+  const actor={customer:false,finance:false,pendingReview:false,manage:true,addressVerified:false,refundable:100000}
+  assert.ok(orderActions(order,actor).allowed_actions.includes('cancel'))
+  assert.ok(!orderActions({...order,fulfillment_status:'ready_to_ship'},actor).allowed_actions.includes('cancel'))
+  assert.ok(!orderActions(order,{...actor,customer:true}).allowed_actions.includes('cancel'))
+})
 test('partial shipments require cleared balance, verified address and employee authority',()=>{
   const order={order_kind:'standard',source:'storefront',order_status:'active',payment_status:'settled',
     refund_status:'none',fulfillment_status:'partially_shipped',risk_status:'clear',amounts:orderAmounts(39900,39900,0)} as const
