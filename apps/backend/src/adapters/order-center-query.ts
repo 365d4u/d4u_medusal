@@ -118,7 +118,7 @@ reviews AS (
 ),
 facts AS (
   SELECT b.*,greatest(b.updated_at,b.custom_updated,q.updated_at,p.updated_at,f.updated_at,
-    pc.updated_at,e.updated_at,u.updated_at,credit.updated_at,lines.updated_at) AS changed_at,
+    pc.updated_at,e.updated_at,u.updated_at,credit.updated_at,lines.updated_at,bc.updated_at) AS changed_at,
     CASE WHEN q.custom_order_id IS NULL THEN b.product_total_cents ELSE q.product END AS product,
     CASE WHEN q.custom_order_id IS NULL THEN b.shipping_fee_cents ELSE q.shipping END AS shipping,
     q.reduced,
@@ -176,7 +176,7 @@ facts AS (
       CASE WHEN b.custom_id IS NOT NULL AND (jsonb_typeof(b.policy) IS DISTINCT FROM 'object'
         OR b.policy->>'policy_id' IS NULL) THEN 'POLICY_REVIEW' END,
       CASE WHEN pc.drift OR (b.order_kind<>'custom' AND pc.id IS NULL) THEN 'NATIVE_LEDGER' END,
-      CASE WHEN pc.bad_link OR pc.invalid OR p.bad_payment THEN 'PAYMENT_MISMATCH' END,
+      CASE WHEN pc.bad_link OR pc.invalid OR p.bad_payment OR bc.custom_id IS NOT NULL THEN 'PAYMENT_MISMATCH' END,
       CASE WHEN u.id IS NOT NULL OR e.unresolved THEN 'UNRESOLVED_CAPTURE' END,
       CASE WHEN p.uncertain OR p.reserved>0 THEN 'REFUND_RESERVED' END,
       CASE WHEN b.custom_stage>1 AND NOT (coalesce(a.approved,'{}') @> (ARRAY[1,2,3])[1:b.custom_stage-1])
@@ -188,6 +188,7 @@ facts AS (
   LEFT JOIN line_progress lines ON lines.id=b.id
   LEFT JOIN quotes q ON q.custom_order_id=b.custom_id LEFT JOIN reviews a ON a.id=b.id
   LEFT JOIN unresolved_intents u ON u.id=b.custom_id
+  LEFT JOIN batch_conflicts bc ON bc.custom_id=b.custom_id
 ),
 balances AS (
   SELECT *,captured-refunded AS net,

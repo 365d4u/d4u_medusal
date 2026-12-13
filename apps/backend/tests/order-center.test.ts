@@ -6,6 +6,8 @@ import { orderReportCTE } from '../src/lib/admin-order-report'
 import { ORDER_FILTERS, parseOrderQuery } from '../src/shared/contracts'
 import { addCustomArtifact, cancelCustomOrder, reviseCustomQuote } from '../src/workflows/customization/orders'
 import { refundOrder } from '../src/workflows/customization/refunds'
+import { createPaymentIntent } from '../src/workflows/customization/intents'
+import { protocolFixture } from './custom-gateway-fixture'
 import { clerk, finance, fixture } from './customization-fixture'
 import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import type { Row } from '../src/modules/customization/store'
@@ -207,6 +209,41 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(adjusted.finance.allocations[0].refundable_minor,6000)
     assert.equal(adjusted.amounts.net_minor+(await detail('order_'+a.id)).amounts.net_minor,76000)
     assert.equal((await list({order_kind:'custom'})).totals[0].net_minor,311000)
+    const bothBlocked = async () => {
+      for (const member of ['order_'+a.id,bId]) {
+        const order = await detail(member)
+        assert.ok(order.review_reasons.includes('PAYMENT_MISMATCH'))
+        assert.equal(order.payment_status,'review')
+        assert.equal(order.amounts,null)
+        assert.equal(order.finance,undefined)
+        assert.deepEqual((await detail(member,buyer)).allowed_actions,[])
+        assert.deepEqual((await list({q:member})).totals,[])
+      }
+      assert.equal((await detail(id)).payment_status,'settled')
+      assert.equal((await detail('ordinary')).risk_status,'clear')
+    }
+    await pg.exec('BEGIN')
+    try {
+      await pg.query(`UPDATE d4u_custom_payment_tranche SET amount_cents=CASE WHEN custom_order_id=$1 THEN 65000 ELSE 15000 END
+        WHERE payment_card_id=$2`,[a.id,issued.id])
+      await pg.query(`UPDATE d4u_custom_order SET paid_total_cents=CASE WHEN id=$1 THEN 65000 ELSE 15000 END
+        WHERE id IN ($1,$2)`,[a.id,b.id])
+      await bothBlocked()
+    } finally { await pg.exec('ROLLBACK') }
+    for (const corruption of [
+      "UPDATE d4u_custom_payment_tranche SET payment_card_id=NULL WHERE custom_order_id=$1",
+      "UPDATE d4u_custom_payment_tranche SET deleted_at=now() WHERE custom_order_id=$1",
+      "UPDATE d4u_custom_payment_card SET receipt_json=jsonb_set(receipt_json,'{card,settled_items}','{}') WHERE id=$1",
+      "UPDATE d4u_custom_payment_card SET receipt_json=jsonb_set(receipt_json,'{receipts,0}',receipt_json->'receipts'->1) WHERE id=$1",
+      "UPDATE d4u_custom_payment_card SET receipt_json=jsonb_set(receipt_json,'{card,deselected_order_ids}','[1]') WHERE id=$1",
+    ]) {
+      await pg.exec('BEGIN')
+      try {
+        await pg.query(corruption,[corruption.includes('tranche') ? a.id : issued.id])
+        await bothBlocked()
+      } finally { await pg.exec('ROLLBACK') }
+    }
+    assert.equal((await detail(bId)).amounts.net_minor,6000)
     await assert.rejects(refundOrder(rt,{ ...cmd,body:{...cmd.body,idempotency_key:'again',amount_cents:6001} }),{httpStatus:409})
     await pg.exec(`UPDATE d4u_custom_refund SET status='pending',failure_reason='Unknown' WHERE idempotency_key='return';
       UPDATE d4u_custom_order SET refunded_total_cents=0 WHERE refunded_total_cents=4000`)
@@ -366,4 +403,50 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.ok(all.unpriced_count>=3)
     assert.equal(all.count,all.totals.reduce((n,g)=>n+g.count,all.unpriced_count))
   })
+})
+
+test('card selection, adjusted amounts and malformed intent JSON stay scoped to the right orders',async t=>{
+  const {pg,rt,draft,pay,card,settle} = await fixture()
+  t.after(() => pg.close())
+  await nativeReadFixture(pg)
+  const a = await draft(), b = await draft(), c = await draft(), unrelated = await draft()
+  for (const order of [a,b,c,unrelated]) await pay(order.id,10000,'first-'+order.id)
+  await linkPromotions(pg)
+  const items = [a,b,c].map(order=>({custom_order_id:order.id,amount_cents:200,allow_amount_edit:true}))
+  const issued = await card(items)
+  await settle(issued.access_token,'subset',{selected_order_ids:[a.id,b.id],amount_overrides_cents:{[a.id]:50}})
+  const detail = async (customId: string) => {
+    const result = await readOrderCenter(pg,buyer,parseOrderQuery({}),'order_'+customId)
+    assert.ok('order' in result)
+    return result.order
+  }
+  assert.equal((await detail(a.id)).amounts?.captured_minor,10050)
+  assert.equal((await detail(b.id)).amounts?.captured_minor,10200)
+  assert.equal((await detail(c.id)).amounts?.captured_minor,10000)
+  delete rt.gateway
+  rt.intentGateway = protocolFixture().gateway
+  const target = await card(items)
+  const intent = await createPaymentIntent(rt,{id:target.access_token,actor:{type:'card',id:'token-holder'},
+    body:{payment_provider:'paypal_ppcp',idempotency_key:'subset-intent',selected_order_ids:[a.id,b.id]},ip:'192.0.2.1'})
+  assert.equal((await detail(a.id)).payment_status,'review')
+  assert.equal((await detail(c.id)).risk_status,'clear')
+  for (const malformed of ['{}','null','[42]']) {
+    await pg.query(`UPDATE d4u_custom_payment_intent SET status='captured_pending_allocation',
+      selected_order_ids_json=$1 WHERE id=$2`,[malformed,intent.id])
+    for (const order of [a,b]) {
+      const result = await detail(order.id)
+      assert.equal(result.payment_status,'review')
+      assert.deepEqual(result.allowed_actions,[])
+      assert.equal(result.amounts,null)
+    }
+    assert.equal((await detail(unrelated.id)).risk_status,'clear')
+    const other = {...buyer,customerId:'cus_b'}
+    const list = await readOrderCenter(pg,other,parseOrderQuery({}))
+    assert.ok('orders' in list)
+    assert.equal(list.count,1)
+    assert.equal(list.totals[0].net_minor,15000)
+    const standard = await readOrderCenter(pg,{...staff,kinds:['standard']},parseOrderQuery({}),'ordinary')
+    assert.ok('order' in standard)
+    assert.equal(standard.order.payment_status,'settled')
+  }
 })

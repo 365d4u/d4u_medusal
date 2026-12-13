@@ -132,6 +132,10 @@ native_evidence AS (
   GROUP BY k.id
 )`
 
+function jsonArray(expression: string) {
+  return `CASE WHEN jsonb_typeof(${expression})='array' THEN ${expression} ELSE '[]'::jsonb END`
+}
+
 export const customLedger = `
 revisions AS (
   SELECT q.custom_order_id,q.revision_no,q.deleted_at,q.updated_at,
@@ -167,17 +171,70 @@ custom_tranches AS (
     t.payment_card_id,t.currency_code,t.amount_cents,t.provider,t.provider_payment_id,t.updated_at,t.status
   FROM scoped b JOIN d4u_custom_payment_tranche t ON t.custom_order_id=b.custom_id AND t.deleted_at IS NULL
 ),
+-- Every view, even one order by id, checks the entire captured card.
+-- Include paid cards by owner as well as by tranche so a removed tranche
+-- cannot make the affected order disappear from the reconciliation set.
+batch_cards AS (
+  SELECT c.id,c.customer_id,c.currency_code,c.provider,c.provider_payment_id,c.card_no,c.status,c.updated_at,
+    c.deleted_at,c.receipt_json AS receipt,c.receipt_json->'card' AS snapshot,
+    ${jsonArray('c.items_json')} AS items,
+    ${jsonArray("c.receipt_json->'card'->'settled_items'")} AS settled,
+    ${jsonArray("c.receipt_json->'card'->'deselected_order_ids'")} AS omitted,
+    ${jsonArray("c.receipt_json->'receipts'")} AS receipts
+  FROM d4u_custom_payment_card c
+  WHERE c.id IN (SELECT payment_card_id FROM custom_tranches WHERE payment_card_id IS NOT NULL)
+    OR (c.status='paid' AND c.customer_id IN (SELECT customer_id FROM scoped WHERE custom_id IS NOT NULL))
+),
+batch_members AS (
+  SELECT id,item->>'custom_order_id' AS custom_id,'offer' AS kind FROM batch_cards
+    CROSS JOIN LATERAL jsonb_array_elements(items) item
+  UNION ALL SELECT id,item->>'custom_order_id','settled' FROM batch_cards
+    CROSS JOIN LATERAL jsonb_array_elements(settled) item
+  UNION ALL SELECT id,item#>>'{}','omitted' FROM batch_cards
+    CROSS JOIN LATERAL jsonb_array_elements(omitted) item
+  UNION ALL SELECT id,item->'order'->>'id','receipt' FROM batch_cards
+    CROSS JOIN LATERAL jsonb_array_elements(receipts) item
+  UNION ALL SELECT c.id,t.custom_order_id,'posted' FROM batch_cards c
+    JOIN d4u_custom_payment_tranche t ON t.payment_card_id=c.id AND t.deleted_at IS NULL
+),
+batch_pairs AS (
+  SELECT id,custom_id,count(*) FILTER (WHERE kind='offer') AS offered,
+    count(*) FILTER (WHERE kind='settled') AS selected,count(*) FILTER (WHERE kind='omitted') AS omitted,
+    count(*) FILTER (WHERE kind='receipt') AS receipts,count(*) FILTER (WHERE kind='posted') AS posted
+  FROM batch_members GROUP BY id,custom_id
+),
+batch_checks AS (
+  SELECT p.id,sum(t.amount_cents) AS charged,
+    bool_or(p.custom_id IS NULL OR p.offered<>1 OR p.selected+p.omitted<>1 OR p.selected<>p.receipts
+      OR p.selected<>p.posted OR (p.omitted=1 AND NOT c.omitted @> jsonb_build_array(p.custom_id))
+      OR (p.posted>0 AND (
+        t.status<>'captured' OR t.currency_code<>c.currency_code OR t.provider_payment_id IS DISTINCT FROM c.provider_payment_id
+        OR t.provider IS DISTINCT FROM c.provider OR o.customer_id IS DISTINCT FROM c.customer_id
+        OR o.currency_code IS DISTINCT FROM c.currency_code OR o.medusa_order_id IS NULL
+        OR NOT c.items @> jsonb_build_array(jsonb_build_object('custom_order_id',o.id,'custom_order_no',o.order_no))
+        OR NOT c.settled @> jsonb_build_array(jsonb_build_object('custom_order_id',o.id,
+          'custom_order_no',o.order_no,'allocated_amount_cents',t.amount_cents))
+        OR NOT c.receipts @> jsonb_build_array(jsonb_build_object('tranche_id',t.id,'medusa_order_id',o.medusa_order_id,
+          'order',jsonb_build_object('id',o.id,'order_no',o.order_no,'currency_code',o.currency_code),
+          'events',jsonb_build_array(jsonb_build_object('event_type','custom_order.payment_recorded',
+            'payload',jsonb_build_object('payment_tranche_id',t.id,'batch_payment_id',c.id,'amount_cents',t.amount_cents)))))
+      ))) AS invalid
+  FROM batch_pairs p JOIN batch_cards c USING(id)
+  LEFT JOIN d4u_custom_payment_tranche t ON t.payment_card_id=p.id AND t.custom_order_id=p.custom_id AND t.deleted_at IS NULL
+  LEFT JOIN d4u_custom_order o ON o.id=p.custom_id AND o.deleted_at IS NULL
+  GROUP BY p.id
+),
 batches AS (
-  SELECT card.id,card.updated_at,
-    card.status<>'paid' OR sum(t.amount_cents)::text IS DISTINCT FROM card.receipt_json->>'total_charged_cents'
-    OR count(*)<>count(DISTINCT t.custom_order_id) OR bool_or(t.currency_code<>card.currency_code
-      OR t.provider_payment_id IS DISTINCT FROM card.provider_payment_id OR t.provider<>card.provider
-      OR owner.customer_id IS DISTINCT FROM card.customer_id) AS invalid
-  FROM (SELECT DISTINCT payment_card_id FROM custom_tranches WHERE payment_card_id IS NOT NULL) selected
-  JOIN d4u_custom_payment_card card ON card.id=selected.payment_card_id AND card.deleted_at IS NULL
-  JOIN d4u_custom_payment_tranche t ON t.payment_card_id=card.id AND t.deleted_at IS NULL AND t.status='captured'
-  LEFT JOIN d4u_custom_order owner ON owner.id=t.custom_order_id AND owner.deleted_at IS NULL
-  GROUP BY card.id
+  SELECT c.id,c.updated_at,c.status<>'paid' OR c.deleted_at IS NOT NULL OR a.invalid OR a.charged IS NULL
+    OR to_jsonb(a.charged) IS DISTINCT FROM c.receipt->'total_charged_cents'
+    OR to_jsonb(a.charged) IS DISTINCT FROM c.snapshot->'settled_total_cents'
+    OR c.snapshot->>'currency_code' IS DISTINCT FROM c.currency_code OR c.snapshot->>'card_no' IS DISTINCT FROM c.card_no
+    OR jsonb_typeof(c.snapshot->'deselected_order_ids') IS DISTINCT FROM 'array' AS invalid
+  FROM batch_cards c LEFT JOIN batch_checks a USING(id)
+),
+batch_conflicts AS (
+  SELECT p.custom_id,max(c.updated_at) AS updated_at FROM batches c JOIN batch_pairs p USING(id)
+  WHERE c.invalid GROUP BY p.custom_id
 ),
 custom_allocations AS (
   SELECT t.id,t.allocation_id,greatest(t.updated_at,r.updated_at,card.updated_at) AS updated_at,
@@ -196,13 +253,26 @@ custom_allocations AS (
     FROM d4u_custom_refund f WHERE f.tranche_id=t.allocation_id
   ) r ON true
 ),
-unresolved_intents AS (
-  SELECT target.id,max(i.updated_at) AS updated_at
-  FROM d4u_custom_payment_intent i
-  CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN i.custom_order_id IS NOT NULL
-    THEN jsonb_build_array(i.custom_order_id) ELSE i.selected_order_ids_json END) target(id)
+-- Expand only arrays for orders in scope. If selection is corrupt, use
+-- the server version map and the originating card, never the payer email.
+pending_intents AS (
+  SELECT i.custom_order_id,i.customer_id,i.updated_at,i.order_versions_json,
+    ${jsonArray('i.selected_order_ids_json')} AS selected,${jsonArray('c.items_json')} AS items
+  FROM d4u_custom_payment_intent i LEFT JOIN d4u_custom_payment_card c ON c.id=i.payment_card_id
   WHERE i.deleted_at IS NULL AND i.status IN ('pending_gateway','captured_pending_allocation','unallocated_needs_refund')
-  GROUP BY target.id
+    AND (i.custom_order_id IN (SELECT custom_id FROM scoped WHERE custom_id IS NOT NULL)
+      OR i.customer_id IN (SELECT customer_id FROM scoped WHERE custom_id IS NOT NULL))
+),
+unresolved_intents AS (
+  SELECT b.custom_id AS id,max(i.updated_at) AS updated_at
+  FROM scoped b JOIN pending_intents i ON i.custom_order_id=b.custom_id OR
+    (i.custom_order_id IS NULL AND i.customer_id=b.customer_id AND (
+      i.selected ? b.custom_id OR i.order_versions_json ? b.custom_id
+      OR ((i.selected='[]' OR EXISTS (SELECT 1 FROM jsonb_array_elements(i.selected) v
+        WHERE jsonb_typeof(v)<>'string' OR v#>>'{}'=''))
+        AND (i.items @> jsonb_build_array(jsonb_build_object('custom_order_id',b.custom_id))
+          OR (i.items='[]' AND coalesce(i.order_versions_json,'{}')='{}')))))
+  WHERE b.custom_id IS NOT NULL GROUP BY b.custom_id
 )`
 
 export const allocations = `
