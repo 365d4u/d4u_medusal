@@ -12,3 +12,6 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
 // Only for previously verified receipts in database projections.
 export const oceanCapturedSql = (payload: string) =>
   `(${payload}->>'payment_status'='1' AND ${payload}->>'payment_authType' IN ('${saleCodes.notification.join("','")}'))`
+
+export const oceanDeclinedSql = (payload: string) =>
+  `(${payload}->>'payment_status'='0' AND ${payload}->>'payment_authType' IS DISTINCT FROM '1')`

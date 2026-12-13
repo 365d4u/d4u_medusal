@@ -4,7 +4,9 @@ import type { TestContext } from 'node:test'
 import { accountService } from '../src/modules/customer-account/account'
 import type { PGlite } from '@electric-sql/pglite'
 import { createCustomDraft } from '../src/workflows/customization/orders'
-import { clerk } from './customization-fixture'
+import { clerk, finance } from './customization-fixture'
+import { recordCustomPayment } from '../src/workflows/customization/payments'
+import { linkPromotions } from './order-center-fixture'
 import { accountFixture } from './account-fixture'
 import { AccountError } from '../src/modules/customer-account/errors'
 import { tokenHash } from '../src/modules/customer-account/sessions'
@@ -40,7 +42,7 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     for (const bearer of tokens) {
       for (const path of ['/store/customers/me','/store/customers/me/addresses','/store/customers/me/legacy-orders',
         '/store/customers/me/wishlist','/store/orders','/store/orders/fixture','/store/account/profile','/store/custom-orders',
-        '/store/carts/test-cart','/store/shipping-options?cart_id=test-cart']) {
+        '/store/carts/test-cart','/store/shipping-options?cart_id=test-cart','/store/order-center/orders']) {
         assert.deepEqual(await request(path,401,undefined,bearer),{code:'SESSION_REVOKED'})
       }
       for (const path of ['/store/orders/fixture/transfer/cancel','/auth/session','/store/carts','/store/carts/fixture/customer','/store/checkout/attempts']) {
@@ -56,7 +58,9 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
   const order = await createCustomDraft(services.customizationRuntime, {
     actor: clerk, body: { customer_id: 'cus_account', customer_email: email, product_total_cents: 15000, shipping_fee_cents: 500 },
   })
-  await pg.query("UPDATE d4u_custom_order SET status='active',paid_total_cents=6000,refunded_total_cents=100 WHERE id=$1",[order.id])
+  await recordCustomPayment(services.customizationRuntime,{ actor:finance,id:order.id,
+    body:{ amount_cents:5900,note:'Account deposit',idempotency_key:'account-deposit' } })
+  await linkPromotions(pg)
   await pg.query(`INSERT INTO d4u_custom_artifact(id,custom_order_id,stage,kind,url,title,media_urls,uploaded_by_staff_id)
     VALUES ('account-review',$1,1,'other','https://example.test','Review','[]','test')`,[order.id])
   let session: Row, second: Row
@@ -372,10 +376,8 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     assert.equal(changed.customer_id,undefined)
     await api('/addresses/'+last.id,200,undefined,second.access_token,'DELETE')
     assert.equal((await api('/addresses',200,undefined,second.access_token)).addresses.length,1)
-    await pg.exec(`CREATE TABLE "order" (id text,customer_id text,display_id int,status text,currency_code text,created_at timestamptz,
-      version int,is_draft_order boolean,deleted_at timestamptz,metadata jsonb);
-      CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
-      INSERT INTO "order" SELECT id,owner,1,'pending','usd',now(),1,false,NULL,m::jsonb FROM (VALUES
+    await pg.exec(`INSERT INTO "order"(id,customer_id,display_id,status,currency_code,created_at,version,is_draft_order,deleted_at,metadata)
+      SELECT id,owner,1,'pending','usd',now(),1,false,NULL,m::jsonb FROM (VALUES
       ('standard','cus_account','{}'),('other','someone','{}'),('c1','cus_account','{"custom_order_id":"x"}'),
       ('c2','cus_account','{"order_kind":"custom_bespoke"}'),('c3','cus_account','{"d4u_ledger_authority":"customization_module"}')) x(id,owner,m);
       INSERT INTO order_summary VALUES ('standard',1,'{"current_order_total":"10.53"}',NULL)`)

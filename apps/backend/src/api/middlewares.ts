@@ -71,6 +71,9 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/*', middlewares: [adminIntegrationAccess] },
+  { matcher: /^\/store\/order-center(?:\/.*)?$/i, middlewares: [
+    privateAccountHeaders, privateStoreHeaders, authenticate('customer',['bearer']), validateAccountAccess(),
+  ] },
   { matcher: /^\/store\/(?!(?:custom-orders|payment-cards|account)(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
   { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
   { matcher: /^\/store\/(?:carts|payment-collections|orders)(?:\/.*)?$/i, middlewares:[protectSessionProjection] },

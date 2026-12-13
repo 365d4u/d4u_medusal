@@ -113,6 +113,7 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
   try{
     await db.exec(`CREATE TABLE "order"(id text PRIMARY KEY,display_id integer,metadata jsonb DEFAULT '{}',created_at timestamptz,updated_at timestamptz,status text,version int DEFAULT 1,is_draft_order boolean DEFAULT false,deleted_at timestamptz);
       CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
+      CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
       CREATE TABLE payment_collection(id text PRIMARY KEY,amount numeric,captured_amount numeric,refunded_amount numeric,authorized_amount numeric,deleted_at timestamptz);
       CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
       CREATE TABLE payment(id text,payment_collection_id text,provider_id text,data jsonb,captured_at timestamptz,canceled_at timestamptz,created_at timestamptz,deleted_at timestamptz);

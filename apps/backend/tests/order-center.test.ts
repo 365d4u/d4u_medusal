@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readOrderCenter } from '../src/modules/customization/order-center'
+import { type OrderAccess } from '../src/adapters/order-center-query'
+import { orderReportCTE } from '../src/lib/admin-order-report'
+import { ORDER_FILTERS, parseOrderQuery } from '../src/shared/contracts'
+import { addCustomArtifact, cancelCustomOrder, reviseCustomQuote } from '../src/workflows/customization/orders'
+import { refundOrder } from '../src/workflows/customization/refunds'
+import { clerk, finance, fixture } from './customization-fixture'
+import { linkPromotions, nativeReadFixture } from './order-center-fixture'
+import type { Row } from '../src/modules/customization/store'
+
+const staff: OrderAccess = { customerId: null, kinds: [...ORDER_FILTERS.order_kind], finance: true }
+const buyer: OrderAccess = { ...staff, customerId: 'cus_a', finance: false }
+
+test('order center reconciles workflows and native ledgers without duplicating orders or transactions', async t => {
+  const { pg, rt, draft, pay, card, settle } = await fixture()
+  t.after(() => pg.close())
+  await nativeReadFixture(pg)
+  const list = async (filters: Row = {}, actor = staff): Promise<Row> =>
+    readOrderCenter(pg,actor,parseOrderQuery(filters))
+  const detail = async (id: string, actor = staff) => {
+    const result = await readOrderCenter(pg,actor,parseOrderQuery({}),id)
+    assert.ok('order' in result)
+    return result.order as Row
+  }
+  const report = async () => (await pg.query<Row>(orderReportCTE+' SELECT * FROM all_orders')).rows
+
+  await t.test('standard, authorization, guest, invoice and scoped aggregates', async () => {
+    const standard = await detail('ordinary',buyer)
+    assert.equal(standard.order_no,'#10001')
+    assert.equal(standard.payment_status,'settled')
+    assert.equal(standard.amounts.net_minor,39900)
+    assert.equal(standard.risk_status,'clear')
+    assert.equal(standard.custom,null)
+    assert.equal((await detail('guest')).amounts.captured_minor,0)
+    assert.equal((await detail('guest')).payment_status,'unpaid')
+    const bill = await detail('bill')
+    assert.equal(bill.order_no,'INV-17')
+    assert.equal(bill.amounts.captured_minor,15000)
+    assert.equal(bill.fulfillment_status,'manual')
+    assert.deepEqual(bill.allowed_actions,[])
+    assert.equal((await list({},buyer)).count,1)
+    assert.deepEqual((await list({offset:'10'},buyer)).orders,[])
+    assert.equal((await list({offset:'10'},buyer)).totals[0].total_minor,39900)
+    for (const id of ['guest','bill','draft','10001','legacy:10001']) await assert.rejects(detail(id,buyer),{httpStatus:404})
+    assert.doesNotMatch(JSON.stringify(standard),/PRIVATE|example.test|finance|alias|address_1|token/)
+    assert.equal((await list({q:'82'},buyer)).count,0)
+    assert.equal((await list({order_kind:'invoice'}, { ...staff,kinds:['standard'] })).count,0)
+    await pg.exec(`INSERT INTO order_fulfillment VALUES ('ordinary','ff');
+      INSERT INTO fulfillment(id,shipped_at) VALUES ('ff',now())`)
+    assert.equal((await detail('ordinary')).fulfillment_status,'shipped')
+  })
+
+  const o = await draft({ product_total_cents: 200000, shipping_fee_cents: 5000 })
+  const id = 'order_'+o.id
+  const approve = (stage: number) => addCustomArtifact(rt,{ actor:clerk,id:o.id,body:{ stage,kind:'other',
+    url:'https://example.test/PRIVATE',review:{ decision:'approved',evidence_note:'PRIVATE' } } })
+  const revise = (price: number, agreed = true) => reviseCustomQuote(rt,{ actor:clerk,id:o.id,
+    body:{ new_product_total_cents:price,customer_acknowledged:agreed,reason:'Design change' } })
+
+  await t.test('one promoted identity survives confirmation, quote increases, repeat receipts and second settlement', async () => {
+    assert.equal((await list({order_kind:'custom'})).count,0)
+    await pay(o.id,10000,'deposit')
+    await linkPromotions(pg)
+    const deposit = await detail(id,buyer)
+    assert.equal(deposit.amounts.due_minor,195000)
+    assert.equal(deposit.custom_stage,1)
+    assert.deepEqual(deposit.allowed_actions,['pay'])
+    await approve(1)
+    await pay(o.id,40000,'second')
+    assert.equal((await detail(id)).custom_stage,2)
+    await revise(220000)
+    const raised = await detail(id)
+    assert.equal(raised.amounts.due_minor,175000)
+    assert.equal(raised.custom_stage,2)
+    assert.equal(raised.custom.stages[1].threshold_minor,54000)
+    assert.equal(raised.custom.stages[2].previous_approved,false)
+    await approve(2)
+    await pay(o.id,70000,'third')
+    const production = await detail(id)
+    assert.equal(production.custom_stage,3)
+    assert.equal(production.amounts.due_minor,105000)
+    const receipt = await pay(o.id,105000,'fourth')
+    assert.deepEqual(await pay(o.id,105000,'fourth'),receipt)
+    const paid = await detail(id)
+    assert.equal(paid.amounts.total_minor,225000)
+    assert.equal(paid.payment_status,'settled')
+    assert.equal(paid.blocked_actions.ship,'FULFILLMENT_REQUIRED')
+    await revise(230000)
+    assert.equal((await detail(id)).amounts.due_minor,10000)
+    await pay(o.id,10000,'fifth')
+    const again = await detail(id)
+    assert.equal(again.payment_status,'settled')
+    assert.notEqual(again.version,paid.version)
+    assert.equal(again.finance.allocations.length,5)
+    assert.equal(again.custom.quote_revision,2)
+    await approve(3)
+    const ready = await detail(id)
+    assert.equal(ready.blocked_actions.ship,'ADDRESS_UNVERIFIED')
+    assert.equal(ready.fulfillment_status,'ready_to_ship')
+    assert.doesNotMatch(JSON.stringify(await detail(id,buyer)),/PRIVATE|finance|aliases|review_reasons/)
+    assert.equal((await list({order_kind:'custom'})).count,1)
+    for (const q of [id,o.id,o.order_no]) assert.equal((await list({q})).orders[0].order_id,id)
+    assert.equal((await list({q:'82'})).count,2)
+    assert.equal((await list({q:'82'},buyer)).count,0)
+    assert.equal((await list({q:o.id},buyer)).count,0)
+    assert.equal((await list({q:o.order_no},buyer)).count,1)
+    assert.equal((await list({limit:'1',offset:'1'})).orders.length,1)
+    assert.equal((await list({limit:'1'})).totals[0].net_minor,289900)
+  })
+
+  await t.test('A12 excludes anchors and distinguishes old receipts, pending auth, failures and newer winners', async () => {
+    assert.ok(!(await report()).some(r => r.id===id))
+    const status = async () => (await report()).find(r=>r.id==='guest')!.status
+    await pg.exec(`INSERT INTO d4u_content_record(key,payload) VALUES
+      ('ocean-receipt:a','{"payment_status":"0","payment_authType":"1"}')`)
+    assert.equal(await status(),'pending')
+    await pg.exec(`UPDATE d4u_content_record SET payload='{"payment_status":"0","payment_authType":"0"}' WHERE key='ocean-receipt:a'`)
+    assert.equal(await status(),'failed')
+    await pg.exec(`INSERT INTO payment_session(id,payment_collection_id,created_at) VALUES ('new','auth',now()+interval '1 second')`)
+    assert.equal(await status(),'pending')
+    await pg.exec(`INSERT INTO d4u_content_record(key,payload) VALUES ('ocean-receipt:new','{"payment_status":"0"}');
+      UPDATE d4u_content_record SET payload='{"payment_status":"1","payment_authType":"2"}' WHERE key='ocean-receipt:a'`)
+    assert.equal(await status(),'pending')
+    await pg.exec(`UPDATE d4u_content_record SET payload='{"payment_status":"0"}' WHERE key='ocean-receipt:a';
+      INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,target_ref,
+      session_id,amount_minor,currency_code,allocation_status) VALUES ('test','ocean','win','storefront_checkout','cart','a',3000,'usd','allocated')`)
+    assert.equal(await status(),'pending')
+    assert.equal((await detail('guest')).risk_status,'review')
+    assert.equal((await report()).filter(r=>r.number==='10001').length,2)
+  })
+
+  await t.test('combined payment allocates 700/100 once and caps each original allocation after a 40 refund', async () => {
+    const a = await draft({product_total_cents:70000,shipping_fee_cents:0})
+    const b = await draft({product_total_cents:10000,shipping_fee_cents:0})
+    const issued = await card([{custom_order_id:a.id,amount_cents:70000},{custom_order_id:b.id,amount_cents:10000}])
+    const receipt = await settle(issued.access_token,'combined')
+    assert.deepEqual(await settle(issued.access_token,'combined'),receipt)
+    await linkPromotions(pg)
+    const bId = 'order_'+b.id
+    await reviseCustomQuote(rt,{ actor:clerk,id:b.id,body:{ new_product_total_cents:6000,customer_acknowledged:true,reason:'Credit' } })
+    const over = await detail(bId)
+    assert.equal(over.payment_status,'overpaid')
+    assert.deepEqual(over.allowed_actions,[])
+    const cmd = { id:b.id,actor:finance,body:{ amount_cents:4000,tranche_id:over.finance.allocations[0].allocation_id,
+      idempotency_key:'return',reason:'Merchant adjustment',offline_reference:'portal' } }
+    await refundOrder(rt,cmd)
+    await refundOrder(rt,cmd)
+    const adjusted = await detail(bId)
+    assert.equal(adjusted.refund_status,'partial')
+    assert.equal(adjusted.amounts.net_minor,6000)
+    assert.equal(adjusted.finance.refundable_minor,6000)
+    assert.equal(adjusted.finance.allocations[0].refundable_minor,6000)
+    assert.equal(adjusted.amounts.net_minor+(await detail('order_'+a.id)).amounts.net_minor,76000)
+    assert.equal((await list({order_kind:'custom'})).totals[0].net_minor,311000)
+    await assert.rejects(refundOrder(rt,{ ...cmd,body:{...cmd.body,idempotency_key:'again',amount_cents:6001} }),{httpStatus:409})
+    await pg.exec(`UPDATE d4u_custom_refund SET status='pending',failure_reason='Unknown' WHERE idempotency_key='return';
+      UPDATE d4u_custom_order SET refunded_total_cents=0 WHERE refunded_total_cents=4000`)
+    const unknown = await detail(bId)
+    assert.equal(unknown.refund_status,'review')
+    assert.equal(unknown.amounts.refunded_minor,0)
+    assert.equal(unknown.finance.reserved_minor,4000)
+    assert.equal(unknown.finance.refundable_minor,6000)
+    assert.deepEqual(unknown.allowed_actions,[])
+  })
+
+  await t.test('draft and unapproved prices, missing links, ownership disagreement and stale totals fail closed', async () => {
+    await reviseCustomQuote(rt,{ actor:clerk,id:o.id,body:{ new_product_total_cents:250000,customer_acknowledged:false,
+      new_custom_stage_thresholds_cents:{stage_3_cents:135000,stage_4_cents:255000},reason:'Not yet accepted' } })
+    const waiting = await detail(id)
+    assert.equal(waiting.amounts.total_minor,235000)
+    assert.equal(waiting.custom.quote_revision,2)
+    assert.equal(waiting.custom.stages[2].threshold_minor,125000)
+    assert.equal(waiting.custom.stages[3].threshold_minor,235000)
+    assert.ok(waiting.review_reasons.includes('QUOTE_REVIEW'))
+    assert.deepEqual(waiting.allowed_actions,[])
+    await pg.query('UPDATE "order" SET customer_id=$2 WHERE id=$1',[id,'cus_b'])
+    for (const customerId of ['cus_a','cus_b'])
+      assert.equal((await list({q:o.order_no},{...buyer,customerId})).count,0)
+    const conflict = await detail(id)
+    assert.deepEqual(conflict.allowed_actions,[])
+    assert.equal(conflict.custom,null)
+    await pg.query("UPDATE \"order\" SET metadata='{}' WHERE id=$1",[id])
+    assert.equal((await detail(id)).order_kind,'custom')
+    assert.ok(!(await report()).some(r=>r.id===id))
+    await pg.exec(`INSERT INTO "order"(id,display_id,metadata) VALUES ('orphan',204,'{"order_kind":"custom_bespoke"}');
+      INSERT INTO order_summary(order_id,totals) VALUES ('orphan','{"current_order_total":99}')`)
+    const orphan = await detail('orphan')
+    assert.equal(orphan.amounts,null)
+    assert.equal(orphan.payment_status,'review')
+    await assert.rejects(detail('orphan',buyer),{httpStatus:404})
+    assert.ok(!(await report()).some(r=>r.id==='orphan'))
+    await pg.query("UPDATE d4u_custom_payment_tranche SET currency_code='eur' WHERE custom_order_id=$1",[o.id])
+    const mixed = await detail(id)
+    assert.equal(mixed.amounts,null)
+    assert.ok(mixed.review_reasons.includes('CURRENCY_MISMATCH'))
+    assert.equal((await list({order_kind:'custom',q:id})).unpriced_count,1)
+  })
+
+  await t.test('cancellation retains the approved principal and never reopens as an unpaid sale', async () => {
+    const cancelled = await draft({ product_total_cents:50000, shipping_fee_cents:0 })
+    const deposit = await pay(cancelled.id,20000,'start')
+    await linkPromotions(pg)
+    const nativeId = 'order_'+cancelled.id
+    await cancelCustomOrder(rt,{ id:cancelled.id,actor:finance,body:{reason:'Stopped after concept'} })
+    assert.ok((await detail(nativeId)).review_reasons.includes('NATIVE_CONFLICT'))
+    await pg.query("UPDATE \"order\" SET status='canceled' WHERE id=$1",[nativeId])
+    const before = await detail(nativeId)
+    assert.equal(before.order_status,'cancelled')
+    assert.equal(before.amounts.total_minor,10000)
+    assert.equal(before.finance.refundable_minor,10000)
+    assert.equal(before.finance.allocations[0].refundable_minor,10000)
+    await refundOrder(rt,{ id:cancelled.id,actor:finance,body:{tranche_id:deposit.tranche_id,amount_cents:10000,
+      reason:'Approved cancellation',offline_reference:'cleared',idempotency_key:'cancelled'} })
+    const after = await detail(nativeId)
+    assert.equal(after.amounts.due_minor,0)
+    assert.equal(after.finance.refundable_minor,0)
+    assert.deepEqual(after.allowed_actions,[])
+    assert.equal((await list({order_status:'cancelled'})).count,1)
+  })
+
+  await t.test('native refund guards reserve unknowns once, then successful partial and full refunds reduce net', async () => {
+    await pg.exec(`INSERT INTO refund(id,payment_id,amount,status,idempotency_key) VALUES
+        ('r1','p',40,'pending','request'),('failed','p',90,'failed','failed');
+      INSERT INTO d4u_payment_refund_guard(business_env,request_key,capture_id,session_id,amount_minor,currency_code,status)
+      VALUES ('test',encode(sha256(convert_to('request','UTF8')),'hex'),'PRIVATE','ps',4000,'USD','pending_reconciliation')`)
+    const pending = await detail('ordinary')
+    assert.equal(pending.refund_status,'review')
+    assert.equal(pending.finance.reserved_minor,4000)
+    assert.equal(pending.finance.refundable_minor,35900)
+    assert.equal(pending.amounts.refunded_minor,0)
+    assert.deepEqual(pending.allowed_actions,[])
+    await pg.exec(`UPDATE refund SET status='succeeded' WHERE id='r1';
+      UPDATE d4u_payment_refund_guard SET status='succeeded';
+      UPDATE payment_collection SET refunded_amount=40 WHERE id='pc'`)
+    const partial = await detail('ordinary')
+    assert.equal(partial.amounts.net_minor,35900)
+    assert.equal(partial.refund_status,'partial')
+    assert.equal(partial.finance.reserved_minor,0)
+    await pg.exec(`INSERT INTO refund(id,payment_id,amount,status) VALUES ('r2','p',359,'succeeded');
+      UPDATE payment_collection SET refunded_amount=399 WHERE id='pc'`)
+    const full = await detail('ordinary')
+    assert.equal(full.amounts.net_minor,0)
+    assert.equal(full.refund_status,'full')
+    assert.equal(full.payment_status,'review')
+    assert.deepEqual(full.allowed_actions,[])
+    await pg.exec(`UPDATE "order" SET status='canceled' WHERE id='ordinary'`)
+    const closed = await detail('ordinary')
+    assert.equal(closed.order_status,'cancelled')
+    assert.equal(closed.refund_status,'full')
+    assert.equal(closed.amounts,null)
+    assert.deepEqual(closed.allowed_actions,[])
+  })
+
+  await t.test('unpriced amounts and currency groups survive pagination and exact filters', async () => {
+    await pg.exec(`INSERT INTO "order"(id,display_id,currency_code,status) VALUES
+      ('yen',403,'jpy','pending'),('fraction',404,'usd','pending'),('unknown',405,'usd',NULL);
+      INSERT INTO order_summary(order_id,totals) VALUES ('yen','{"current_order_total":1000}'),
+        ('fraction','{"current_order_total":"1.001"}'),('unknown','{"current_order_total":55}')`)
+    const yen = await list({currency_code:'JPY'})
+    assert.equal(yen.totals[0].total_minor,1000)
+    assert.equal(yen.totals[0].minor_digits,0)
+    assert.equal((await detail('fraction')).amounts,null)
+    assert.equal((await detail('unknown')).order_status,'review')
+    const all = await list({ limit:'1', offset:'999', risk_status:'review' })
+    assert.deepEqual(all.orders,[])
+    assert.ok(all.unpriced_count>=3)
+    assert.equal(all.count,all.totals.reduce((n,g)=>n+g.count,all.unpriced_count))
+  })
+})

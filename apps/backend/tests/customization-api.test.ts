@@ -21,6 +21,7 @@ import { billing, protocolFixture } from './custom-gateway-fixture'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { accountFixture } from './account-fixture'
 import { accountRoutes } from './account-api-cases'
+import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import { verifyCheckoutRoutes } from './checkout-api-cases'
 import { finance, fixture } from './customization-fixture'
 import type { Row } from '../src/modules/customization/store'
@@ -800,6 +801,49 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       const response = await fetch(base + path, { headers: key })
       assert.equal(response.status, 403)
       assert.equal((await response.json() as Row).code, 'CRM_SCOPE_FORBIDDEN')
+    }
+  })
+
+  await nativeReadFixture(pg)
+  await linkPromotions(pg)
+  await t.test('order center router enforces bearer ownership and employee scopes before counting', async () => {
+    const storePath = '/store/order-center/orders', adminPath = '/admin/order-center/orders'
+    await request(storePath,401)
+    await request(storePath,401,undefined,undefined,'GET',true)
+    await request(storePath+'?customer_id=cus_b',400,'cus_a')
+    await request(storePath+'/bill',404,'cus_a')
+    await request(storePath+'/ordinary',404,'cus_b')
+    const own = await request(storePath+'?order_kind=standard',200,'cus_a')
+    assert.equal(own.count,1)
+    assert.equal(own.totals[0].net_minor,39900)
+    const result = await request(storePath+'/ordinary',200,'cus_a')
+    assert.equal(result.order.version,own.orders[0].version)
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|review_reasons|finance|aliases|example.test/)
+    const viewer = await request(adminPath,200,'viewer')
+    assert.equal(viewer.count,2)
+    assert.equal(viewer.totals[0].captured_minor,39900)
+    await request(adminPath+'/bill',404,'viewer')
+    await request(adminPath+'/ordinary',404,'finance')
+    const custom = await request(adminPath+'?limit=1',200,'employee')
+    assert.ok(custom.count>0)
+    const orderPath = adminPath+'/'+custom.orders[0].order_id
+    await request(orderPath,404,'viewer')
+    assert.equal((await request(orderPath,200,'employee')).order.finance,undefined)
+    assert.ok((await request(orderPath,200,'finance')).order.aliases.length>1)
+    assert.equal((await request(adminPath+'/bill',200,'admin')).order.finance.refundable_minor,15000)
+    for (const path of [adminPath,storePath]) {
+      const forbidden = await request(path,403,'admin',undefined,'GET',false,{ 'x-d4u-integration-key':'mixed-credential-fixture' })
+      assert.equal(forbidden.code,'CRM_SCOPE_FORBIDDEN')
+    }
+    const report = await request('/admin/order-management?source=medusa',200,'viewer')
+    assert.ok(report.orders.every(o=>!o.id.startsWith('order_co_')))
+    await pg.exec('ALTER TABLE pg_temp.capture RENAME TO unavailable_capture')
+    try {
+      assert.deepEqual(await request(storePath,503,'cus_a'),{
+        code:'ORDER_SOURCE_UNAVAILABLE',message:'Orders require reconciliation',
+      })
+    } finally {
+      await pg.exec('ALTER TABLE pg_temp.unavailable_capture RENAME TO capture')
     }
   })
 

@@ -14,6 +14,7 @@ import { issueOtp } from '../src/modules/customer-account/otp'
 import { decode } from 'jsonwebtoken'
 import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
+import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import { accountService } from '../src/modules/customer-account/account'
 import { tokenHash, type AccountClaims } from '../src/modules/customer-account/sessions'
 import type { Row } from '../src/modules/customization/store'
@@ -22,7 +23,7 @@ import { createMedusaContainer } from '@medusajs/framework/utils'
 import { asValue } from '@medusajs/framework/awilix'
 
 async function setup(t: TestContext) {
-  const { pg,draft } = await fixture()
+  const { pg,draft,pay } = await fixture()
   t.after(() => pg.close())
   const f = await accountFixture(pg,'local-only')
   const service = accountService(f.deps)
@@ -33,7 +34,7 @@ async function setup(t: TestContext) {
   const row = async (sql: string,params: unknown[] = []) => (await pg.query<Row>(sql,params)).rows[0]
   const state = (id: string) => row('SELECT * FROM d4u_customer_credential_state WHERE customer_id=$1',[id])
   const queueReset = (email: string) => pg.transaction(tx=>issueOtp(tx,f.deps.secret,email,'password_reset','local'))
-  return { pg,f,service,mailbox,state,draft,row,queueReset }
+  return { pg,f,service,mailbox,state,draft,pay,row,queueReset }
 }
 
 test('verified mailbox takes over an unverified native password and revokes previous account and native access',async t=>{
@@ -419,16 +420,25 @@ test('maintenance bounds each batch and preserves replay evidence of an active f
 })
 
 test('overview groups positive balances by currency and duplicate native customers return a private conflict',async t=>{
-  const { f,service,draft,pg } = await setup(t)
+  const { f,service,draft,pay,pg } = await setup(t)
   const user = f.users[0]
-  for (const [currency,amount] of [['USD',150],['EUR',250],['EUR',20],['CAD',0]] as const) {
-    const order=await draft({customer_id:user.id,customer_email:user.email})
-    await pg.query('UPDATE d4u_custom_order SET currency_code=$2,product_total_cents=$3,shipping_fee_cents=0 WHERE id=$1',[order.id,currency,amount || 1])
-    if (!amount) await pg.query('UPDATE d4u_custom_order SET paid_total_cents=1 WHERE id=$1',[order.id])
+  await nativeReadFixture(pg)
+  await draft({customer_id:user.id,customer_email:user.email})
+  for (const [currency,amount] of [['USD',150],['EUR',250],['EUR',20],['USD',0]] as const) {
+    const order=await draft({customer_id:user.id,customer_email:user.email,currency_code:currency,
+      product_total_cents:amount+100,shipping_fee_cents:0})
+    await pay(order.id,100,'account-deposit')
   }
+  await linkPromotions(pg)
   const {custom_orders_summary:summary} = await service.profile(user.id)
   assert.deepEqual(summary.unpaid_balances_by_currency,[{currency_code:'EUR',amount_cents:270},{currency_code:'USD',amount_cents:150}])
   assert.equal(summary.unpaid_balance_cents,undefined)
+  assert.equal(summary.active_count,4)
+  await pg.exec(`UPDATE d4u_custom_order SET paid_total_cents=1 WHERE currency_code='usd';
+    UPDATE "order" SET customer_id='different' WHERE currency_code='eur'`)
+  const reviewed = (await service.profile(user.id)).custom_orders_summary
+  assert.deepEqual(reviewed.unpaid_balances_by_currency,[])
+  assert.equal(reviewed.active_count,2)
   f.users.push({...user,id:'private-duplicate'})
   await assert.rejects(service.google({id_token:'first'}),{status:409,code:'IDENTITY_CONFLICT',message:'IDENTITY_CONFLICT'})
 })
