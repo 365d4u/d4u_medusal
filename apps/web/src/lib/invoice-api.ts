@@ -111,20 +111,6 @@ export const EMPTY_INVOICE_ADDRESS: InvoiceAddressFormState = {
   phone: '',
 }
 
-const DEFAULT_INVOICE_METHODS: InvoicePaymentMethodOption[] = [
-  { id: 'pp_paypal_paypal', label: 'PayPal', enabled: true },
-  {
-    id: 'pp_oceanpayment_oceanpayment',
-    label: 'Credit or Debit Card',
-    enabled: true,
-  },
-  {
-    id: 'pp_oceanpayment-applepay_oceanpayment',
-    label: 'Apple Pay',
-    enabled: true,
-  },
-]
-
 const ALLOWED_INVOICE_PROVIDERS = new Set<string>([
   'pp_paypal_paypal',
   'pp_oceanpayment_oceanpayment',
@@ -204,7 +190,8 @@ export function invoiceAddressesDiffer(
   a?: InvoiceAddress | null,
   b?: InvoiceAddress | null
 ): boolean {
-  if (!a || !b) return false
+  if (!b) return false
+  if (!a) return true
   const na = toInvoiceAddressForm(a)
   const nb = toInvoiceAddressForm(b)
   return (
@@ -284,7 +271,7 @@ export function validateInvoiceAddressFields(
 export function validateInvoiceEmail(email: string): string | null {
   const clean = email.trim().toLowerCase()
   if (!clean) return 'Enter your email address.'
-  if (clean.length > 254 || !/^\S+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+  if (clean.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
     return 'Enter a valid email address.'
   }
   return null
@@ -308,19 +295,18 @@ export function resolveInvoicePaymentMethods(
   invoice: PublicInvoiceView,
   applePaySupported: boolean
 ): ResolvedInvoiceMethodOption[] {
-  const rawMethods =
-    Array.isArray(invoice.payment_methods) && invoice.payment_methods.length > 0
-      ? invoice.payment_methods
-      : DEFAULT_INVOICE_METHODS
-
+  if (!Array.isArray(invoice.payment_methods) || typeof invoice.ocean_allowed !== 'boolean') {
+    return []
+  }
+  const rawMethods = invoice.payment_methods
   const appleEnabledByStore = invoice.payment_config?.applepay_enabled === true
-  const oceanAllowed = invoice.ocean_allowed !== false
+  const oceanAllowed = invoice.ocean_allowed === true
   const out: ResolvedInvoiceMethodOption[] = []
 
   for (const m of rawMethods) {
-    if (!ALLOWED_INVOICE_PROVIDERS.has(m.id)) continue
+    if (!m || !ALLOWED_INVOICE_PROVIDERS.has(m.id)) continue
     const id = m.id as InvoiceProviderId
-    if (!m.enabled) continue
+    if (m.enabled !== true) continue
 
     if (id === 'pp_oceanpayment-applepay_oceanpayment') {
       if (!appleEnabledByStore || !applePaySupported) continue
@@ -368,26 +354,51 @@ export function pickDefaultInvoiceProvider(
   return methods.find((m) => m.available)?.id ?? null
 }
 
-export function isInvoiceVersionConflictError(err: unknown): boolean {
-  if (!(err instanceof StoreApiError)) return false
-  if (err.status !== 400 && err.status !== 409) return false
-  return /changed in another page|refresh this page/i.test(err.message)
+function isInvoiceConflict(err: unknown): err is StoreApiError {
+  return err instanceof StoreApiError && (err.status === 400 || err.status === 409)
 }
+
+export function isInvoiceVersionConflictError(err: unknown): boolean {
+  return isInvoiceConflict(err) && /payment method changed in another (page|tab)/i.test(err.message)
+}
+
+export function isInvoiceOpenPaymentError(err: unknown): boolean {
+  return isInvoiceConflict(err) && /a payment is already open\b/i.test(err.message)
+}
+
+export function isInvoiceTerminalError(err: unknown): boolean {
+  return isInvoiceConflict(err) &&
+    /\b(?:already (?:been )?paid|(?:is|was|has been) cancell?ed)\b/i.test(err.message)
+}
+
+export const SAVED_INVOICE_DETAILS_NOTICE =
+  'A payment is already open. We restored the saved email and addresses. Please review them before continuing.'
+export const INVOICE_VERSION_NOTICE =
+  'The payment method changed in another tab. Please review the latest details before continuing.'
 
 export function describeInvoiceError(err: unknown): string {
   if (err instanceof StoreApiError) {
     if (err.status === 404) {
       return 'This payment link could not be found or is no longer active.'
     }
-    if (err.status === 429) {
-      return describeStoreError(err)
+    if (err.status === 429) return describeStoreError(err)
+    if (isInvoiceOpenPaymentError(err)) {
+      return SAVED_INVOICE_DETAILS_NOTICE
     }
-    if (err.message && err.status === 400) {
-      return err.message
+    if (isInvoiceVersionConflictError(err)) {
+      return INVOICE_VERSION_NOTICE
     }
-    return describeStoreError(err)
+    if (isInvoiceTerminalError(err)) {
+      return 'This invoice is closed for payment. Please check the latest order status.'
+    }
+    if (/payment method is no longer available/i.test(err.message)) {
+      return 'This payment method is unavailable. Please select another method.'
+    }
+    if (/invoice was changed/i.test(err.message)) {
+      return 'This invoice changed. Please ask your advisor for a new payment link.'
+    }
   }
-  return describeStoreError(err)
+  return 'We could not complete your request. Please try again or contact support@custom365d.com.'
 }
 
 const inFlightInvoiceCompletes = new Map<string, Promise<{ invoice: PublicInvoiceView }>>()

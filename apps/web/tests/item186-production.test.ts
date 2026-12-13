@@ -1,0 +1,607 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { createServer, request, type Server } from 'node:http'
+import { join, resolve } from 'node:path'
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
+import { chromium, type Browser, type Locator, type Page } from 'playwright'
+
+const web = resolve(import.meta.dirname, '..')
+const token = 'inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-'
+const link = `/pay/${token}`
+const legacyKey = 'mo_1a2b3c4'
+const host = '127.0.0.1'
+const shop = 'shop.example.test'
+
+async function listen(server: Server) {
+  server.listen(0, host)
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  return address.port
+}
+
+type Reply = { body: unknown; status?: number; wait?: Promise<void> }
+const calls: { path: string; body: Record<string, unknown> }[] = []
+const replies: Reply[] = []
+const medusa = createServer(async (req, res) => {
+  res.setHeader('Content-Type', 'application/json')
+  if (req.url === '/store/invoices/200005' && req.method === 'GET' &&
+      req.headers['x-invoice-key'] === legacyKey &&
+      req.headers['x-publishable-api-key'] === 'pk_invoice_test' &&
+      !req.headers.cookie && !req.headers.authorization) {
+    res.end(JSON.stringify({ invoice: { payment_path: link } }))
+    return
+  }
+  const base = '/store/invoices/by-token/' + token
+  if (req.url?.startsWith(base)) {
+    const reply = replies.shift()
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    calls.push({ path: req.url.slice(base.length) || 'GET', body: raw ? JSON.parse(raw) : {} })
+    if (reply) {
+      await reply.wait
+      res.writeHead(reply.status ?? 200).end(JSON.stringify(reply.body))
+      return
+    }
+  }
+  res.writeHead(404).end('{}')
+})
+
+let next: ChildProcess | undefined
+let workspace: string | undefined
+let port: number
+let origin: string
+
+before(async () => {
+  const backend = `http://${host}:${await listen(medusa)}`
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: 'production',
+    NEXT_TELEMETRY_DISABLED: '1',
+    TRUST_CF_CONNECTING_IP: 'false',
+    APP_ORIGIN: 'https://' + shop,
+    NEXT_PUBLIC_SITE_URL: 'https://' + shop,
+    MEDUSA_BACKEND_URL: backend,
+    NEXT_PUBLIC_MEDUSA_BACKEND_URL: backend,
+    MEDUSA_PUBLISHABLE_KEY: 'pk_invoice_test',
+    NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_invoice_test',
+  }
+  const cli = join(web, 'node_modules/next/dist/bin/next')
+  // npm test must work on a clean checkout without replacing a developer's .next.
+  let cwd = web
+  if (process.env.ITEM186_USE_BUILD !== '1') {
+    workspace = await mkdtemp(join(web, '.item186-'))
+    cwd = join(workspace, 'apps/web')
+    await mkdir(cwd, { recursive: true })
+    await symlink(resolve(web, '../../packages'), join(workspace, 'packages'), 'dir')
+    for (const file of ['src', 'public', 'package.json', 'next.config.ts', 'postcss.config.mjs', 'tsconfig.json']) {
+      await cp(join(web, file), join(cwd, file), { recursive: true })
+    }
+    const build = spawn(process.execPath, [cli, 'build'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let output = ''
+    for (const stream of [build.stdout, build.stderr]) stream.on('data', chunk => { output += chunk })
+    assert.equal((await once(build, 'close'))[0], 0, output.slice(-4000))
+  }
+  const probe = createServer()
+  port = await listen(probe)
+  origin = `http://${host}:${port}`
+  await new Promise<void>(resolve => probe.close(() => resolve()))
+  const server = spawn(process.execPath, [cli, 'start', '-H', host, '-p', String(port)], { cwd, env })
+  next = server
+  await new Promise<void>((resolve, reject) => {
+    let output = ''
+    const timeout = setTimeout(() => reject(new Error(output)), 20000)
+    server.once('exit', () => { clearTimeout(timeout); reject(new Error(output)) })
+    server.once('error', reject)
+    server.stderr!.on('data', data => { output += data })
+    server.stdout!.on('data', data => {
+      output += data
+      if (output.includes('Ready in')) {
+        clearTimeout(timeout)
+        resolve()
+      }
+    })
+  })
+})
+
+after(async () => {
+  if (next?.pid && next.exitCode == null && next.signalCode == null) {
+    const stopped = once(next, 'exit')
+    next.kill('SIGTERM')
+    const force = setTimeout(() => next?.kill('SIGKILL'), 5000)
+    await stopped
+    clearTimeout(force)
+  }
+  medusa.closeAllConnections()
+  medusa.close()
+  if (workspace) await rm(workspace, { recursive: true, force: true })
+})
+
+async function proxied(method: string, path: string) {
+  const req = request({
+    host, port, method, path,
+    headers: {
+      Host: shop,
+      'X-Forwarded-Host': shop,
+      'X-Forwarded-Proto': 'https',
+      Cookie: 'customer=test',
+      Authorization: 'Bearer example',
+    },
+  })
+  req.end()
+  const [res] = await once(req, 'response')
+  res.resume()
+  return res
+}
+
+describe('Production Next behind the shop reverse proxy', () => {
+  for (const path of [
+    '/shop/?q=a%20b&x=2&x=3', '/product/example/', '/vendor/oceanpayment-0e7a4e5cebd8.js/',
+    '/account/profile/', '/account/login/', '/_next/static/test.js/', '/_next/image/', '/favicon.ico/',
+  ]) {
+    it(`GET ${path} keeps the native relative 308`, async () => {
+      const res = await proxied('GET', path)
+      assert.equal(res.statusCode, 308)
+      assert.equal(res.headers.location, path.replace(/\/(?=\?|$)/, ''))
+    })
+  }
+  it('preserves privacy and the query on a canonical invoice GET redirect', async () => {
+    const canonical = await proxied('GET', link + '/?payment_return=1')
+    assert.equal(canonical.statusCode, 308)
+    assert.equal(canonical.headers.location, link + '?payment_return=1')
+    assert.equal(canonical.headers['referrer-policy'], 'no-referrer')
+    assert.equal(canonical.headers['cache-control'], 'private, no-store')
+  })
+
+  it('rejects a production payment without an IP even if Next supplies loopback', async () => {
+    const result = await fetch(origin + '/pay/api/invoices/' + token + '/payment', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.7' },
+      body: '{}',
+    })
+    assert.equal(result.status, 503)
+    assert.equal((await result.json()).code, 'CLIENT_IP_UNAVAILABLE')
+    assert.deepEqual(calls, [])
+  })
+
+  for (const [method, path] of [
+    ['POST', link + '?junk=1'],
+    ['POST', link + '/?junk=1'],
+    ...['GET', 'POST'].flatMap(method => ['', '/'].flatMap(slash => [
+      [method, `/payit/200005/${legacyKey}${slash}?junk=1`],
+      [method, `/checkout/order-pay/200005${slash}?key=${legacyKey}&junk=1`],
+    ])),
+  ]) {
+    it(`${method} ${path.split('/')[1]} returns a private, key-free first hop (slash=${path.split('?')[0].endsWith('/')})`, async () => {
+      const res = await proxied(method, path)
+      const isPost = method === 'POST'
+      assert.equal(res.statusCode, isPost ? 303 : 302)
+      assert.equal(res.headers.location, link + (isPost ? '?payment_return=1' : ''))
+      assert.equal(res.headers['cache-control'], 'private, no-store')
+      assert.equal(res.headers['referrer-policy'], 'no-referrer')
+      assert.equal(res.headers['x-robots-tag'], 'noindex, nofollow')
+      assert.equal(res.headers['x-content-type-options'], 'nosniff')
+    })
+  }
+})
+
+const card = 'pp_oceanpayment_oceanpayment'
+const paypal = 'pp_paypal_paypal'
+const apple = 'pp_oceanpayment-applepay_oceanpayment'
+const address = {
+  first_name: 'Jane', last_name: 'Buyer', address_1: '10 Main St', address_2: '',
+  city: 'Boston', province: 'MA', country_code: 'us', postal_code: '02108', phone: '5550100',
+}
+const methods = [
+  { id: card, enabled: true, label: 'Credit Card' },
+  { id: paypal, enabled: true, label: 'PayPal' },
+]
+const invoice = {
+  display_id: 200005, id: 'order_test', status: 'unpaid', payment_path: link,
+  amount: 59.97, currency_code: 'usd', email: 'buyer@example.test',
+  shipping_address: address, billing_address: { ...address, address_1: '20 Billing St' },
+  items: [{ title: 'Ring', quantity: 3, unit_price: 19.99 }],
+  payment_choice: { provider_id: card, version: 1 },
+  ocean_allowed: true, payment_methods: methods,
+}
+const unpaid = { body: { invoice } }
+const paid = { body: { invoice: { ...invoice, status: 'paid' } } }
+const canceled = { body: { invoice: { ...invoice, status: 'canceled' } } }
+const switched = { body: { invoice: { ...invoice, payment_choice: { provider_id: paypal, version: 2 } } } }
+const session = { body: { session: {
+  id: 'card_session', provider_id: card, data: { sandbox: true, fields: { order_number: 'test' } },
+} } }
+const failure = { status: 500, body: { message: 'Internal x-publishable-api-key error' } }
+const apiPaths = () => calls.map(c => c.path)
+
+function gate() {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  return { wait, release }
+}
+
+describe('Production checkout in Chromium with local Medusa and Ocean stubs', () => {
+  let browser: Browser
+  let page: Page
+  let pay: Locator, recheck: Locator, refresh: Locator, choosePaypal: Locator, receipt: Locator
+  let secure: Locator, terms: Locator, email: Locator, street: Locator
+  const errors: string[] = []
+
+  before(async () => { browser = await chromium.launch() })
+  after(async () => { await browser?.close() })
+  beforeEach(async () => {
+    calls.length = replies.length = errors.length = 0
+    page = await browser.newPage({
+      baseURL: origin,
+      extraHTTPHeaders: { 'X-Real-IP': '203.0.113.45', 'CF-Connecting-IP': '192.0.2.99' },
+    })
+    page.setDefaultTimeout(5000)
+    page.on('pageerror', err => errors.push(err.message))
+    page.on('request', req => {
+      if (new URL(req.url()).pathname === '/account/api/auth/session') errors.push('Unexpected session lookup')
+    })
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname.startsWith('/vendor/oceanpayment-')) {
+        return route.fulfill({ contentType: 'application/javascript', body:
+          'window.onePageApplePay = window.Oceanpayment = { init() {}, checkout() { window.submitted = true } }' })
+      }
+      return route.continue()
+    })
+    pay = page.getByTestId('invoice-pay-button')
+    recheck = page.getByTestId('invoice-recheck-payment')
+    refresh = page.getByRole('button', { name: 'Refresh Status' })
+    choosePaypal = page.getByTestId('invoice-method-' + paypal)
+    receipt = page.getByTestId('invoice-paid-receipt')
+    secure = page.getByRole('button', { name: 'Pay $59.97 Securely' })
+    terms = page.getByRole('checkbox', { name: /I confirm the order/ })
+    email = page.getByTestId('invoice-email')
+    street = page.getByTestId('invoice-shipping-address-1')
+  })
+  afterEach(async () => {
+    await page?.close()
+    assert.deepEqual(errors, [])
+  })
+
+  async function blocked(...buttons: Locator[]) {
+    for (const btn of buttons) {
+      assert.ok(await btn.isDisabled())
+      await btn.evaluate(element => (element as HTMLElement).click())
+    }
+  }
+  async function openCard() {
+    replies.push(unpaid, session)
+    await page.goto(link)
+    await pay.click()
+    await secure.waitFor()
+    assert.equal(calls[1].body.ip_address, '203.0.113.45')
+  }
+  const returning = link + '?payment_return=1'
+
+  it('prevents payment and switching during a delayed recheck, then shows the receipt', async () => {
+    const pending = gate()
+    replies.push(unpaid, { ...paid, wait: pending.wait })
+    await page.goto(returning)
+    await recheck.click()
+    try { await blocked(pay, choosePaypal, refresh) } finally { pending.release() }
+    await receipt.waitFor()
+    assert.deepEqual(apiPaths(), ['/complete', '/complete'])
+    assert.equal(page.url(), origin + link)
+    assert.equal(await pay.count(), 0)
+  })
+
+  it('discards an earlier unpaid GET arriving after a new return has verified paid', async () => {
+    const late = gate()
+    replies.push(unpaid, { ...unpaid, wait: late.wait }, unpaid, paid)
+    await page.goto(link)
+    const outstanding = page.waitForResponse(res =>
+      res.request().method() === 'GET' && res.url().endsWith('/pay/api/invoices/' + token))
+    await refresh.click()
+    try {
+      // A client-side return supersedes the previous request without reloading
+      // the document. Keep that request alive until the receipt is visible.
+      await page.evaluate(`window.next.router.push(${JSON.stringify(returning)})`)
+      await recheck.click()
+      await receipt.waitFor()
+    } finally {
+      late.release()
+    }
+    await (await outstanding).finished()
+    await page.waitForLoadState('networkidle')
+    assert.deepEqual(apiPaths(), ['GET', 'GET', '/complete', '/complete'])
+    assert.ok(await receipt.isVisible())
+    assert.equal(await pay.count(), 0)
+  })
+
+  it('blocks recheck during a method switch and restores every control after both actions', async () => {
+    const pending = gate()
+    replies.push(unpaid, { ...switched, wait: pending.wait }, switched)
+    await page.goto(returning)
+    await choosePaypal.click()
+    try { await blocked(recheck, refresh, pay) } finally { pending.release() }
+    await page.getByRole('button', { name: 'Pay $59.97 with PayPal' }).waitFor()
+    await recheck.click()
+    await page.locator('[data-testid="invoice-recheck-payment"]:enabled').waitFor()
+    for (const control of [pay, refresh, choosePaypal]) assert.ok(await control.isEnabled())
+    assert.deepEqual(apiPaths(), ['/complete', '/method', '/complete'])
+  })
+
+  it('blocks verification while opening a session and locks the saved addresses', async () => {
+    const pending = gate()
+    replies.push(unpaid, { ...session, wait: pending.wait })
+    await page.goto(returning)
+    await pay.click()
+    try { await blocked(recheck, refresh, choosePaypal) } finally { pending.release() }
+    await secure.waitFor()
+    assert.ok(await street.isDisabled())
+    assert.ok(await email.isDisabled())
+    assert.ok(await page.locator('#invoice-billing-address-1').isDisabled())
+    await pay.click()
+    assert.deepEqual(apiPaths(), ['/complete', '/payment'])
+  })
+
+  for (const [label, choice] of [
+    ['provider and version', { provider_id: paypal, version: 2 }],
+    ['version only', { provider_id: card, version: 2 }],
+  ] as const) {
+    it('discards an Ocean panel when refresh changes ' + label, async () => {
+      await openCard()
+      replies.push({ body: { invoice: { ...invoice, payment_choice: choice } } })
+      await refresh.click()
+      await page.locator('#invoice-email:enabled').waitFor()
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+      assert.equal(await page.getByTestId('invoice-method-' + choice.provider_id).getAttribute('aria-checked'), 'true')
+    })
+  }
+
+  it('removing consent discards the panel without unlocking saved addresses', async () => {
+    await openCard()
+    await terms.uncheck()
+    await pay.click()
+    assert.equal(await secure.count(), 0)
+    assert.ok(await email.isDisabled())
+    await terms.check()
+    assert.equal(await secure.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET', '/payment'])
+  })
+
+  it('locks controls during SDK processing, then hands off directly to verification', async () => {
+    await openCard()
+    replies.push(paid)
+    await secure.click()
+    await page.getByRole('button', { name: 'Processing Secure Payment…' }).waitFor()
+    await blocked(refresh, choosePaypal, pay, terms)
+    assert.ok(await street.isDisabled())
+    assert.ok(await page.getByTestId('ocean-embedded-panel').isVisible())
+    await page.evaluate('window.oceanpaymentCallBack({})')
+    await receipt.waitFor()
+    assert.deepEqual(apiPaths(), ['GET', '/payment', '/complete'])
+  })
+
+  it('keeps the same submission lock until Apple Pay closes', async () => {
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
+    replies.push({ body: { invoice: {
+      ...invoice, payment_choice: { provider_id: apple, version: 1 },
+      payment_methods: [...methods, { id: apple, enabled: true, label: 'Apple Pay' }],
+      payment_config: { applepay_enabled: true },
+    } } }, { body: { session: { ...session.body.session, provider_id: apple } } })
+    await page.goto(link)
+    await pay.click()
+    await page.waitForFunction('typeof window.opApplepay === "function"')
+    await page.evaluate('window.oceanpaymentApplePayCallBack({ code: 2 })')
+    await blocked(pay, choosePaypal, refresh, terms)
+    assert.ok(await page.evaluate('window.submitted'))
+    await page.evaluate('window.oceanpaymentApplePayCallBack({ code: 3 })')
+    await page.locator('[data-testid="invoice-pay-button"]:enabled').waitFor()
+    assert.ok(await choosePaypal.isEnabled())
+    assert.ok(await refresh.isEnabled())
+    assert.deepEqual(apiPaths(), ['GET', '/payment'])
+  })
+
+  it('keeps the mobile pay bar disabled during verification and preserves a draft on refresh', async () => {
+    const pending = gate()
+    replies.push(unpaid, unpaid, { ...paid, wait: pending.wait })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(returning)
+    await street.fill('Draft St')
+    await refresh.click()
+    await page.locator('#invoice-shipping-address-1:enabled').waitFor()
+    assert.equal(await street.inputValue(), 'Draft St')
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await recheck.click()
+    try { await blocked(page.getByRole('button', { name: 'Pay $59.97', exact: true })) }
+    finally { pending.release() }
+    await receipt.waitFor()
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', '/complete'])
+  })
+
+  it('recovers payment controls after an SDK error', async () => {
+    await openCard()
+    await secure.click()
+    await page.evaluate('window.oceanpaymentCallBack({msg:"Try again"})')
+    await secure.waitFor()
+    assert.ok(await refresh.isEnabled())
+    assert.ok(await choosePaypal.isEnabled())
+    assert.ok(await secure.isEnabled())
+  })
+
+  it('freezes after a paid error through GET failure and stale unpaid until authoritative paid', async () => {
+    replies.push(unpaid, { status: 400, body: { message: 'This invoice has already been paid.' } },
+      failure, unpaid, paid)
+    await page.goto(link)
+    await pay.click()
+    const retry = page.getByRole('button', { name: 'Retry Status Check' })
+    await retry.waitFor()
+    assert.equal(await pay.count(), 0)
+    await retry.click()
+    await page.locator('[data-testid="invoice-error-card"] button:enabled').waitFor()
+    assert.equal(await pay.count(), 0)
+    await retry.click()
+    await receipt.waitFor()
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET'])
+  })
+
+  it('resolves cancellation during method selection via a read with no more payment controls', async () => {
+    replies.push(unpaid, { status: 400, body: { message: 'This invoice is canceled.' } }, canceled)
+    await page.goto(link)
+    await choosePaypal.click()
+    await page.getByTestId('invoice-canceled-card').waitFor()
+    assert.equal(await pay.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
+  })
+
+  it('restores all saved contact fields on an open session error and retries with those values', async () => {
+    replies.push(unpaid, { status: 400, body: {
+      message: 'A payment is already open. Refresh this page to continue with its saved billing details.',
+    } }, unpaid, session)
+    await page.goto(link)
+    await email.fill('new@example.test')
+    await street.fill('Changed St')
+    const billing = page.locator('#invoice-billing-address-1')
+    await billing.fill('Changed Billing')
+    await pay.click()
+    await page.getByText(/We restored the saved email/).waitFor()
+    assert.equal(await email.inputValue(), invoice.email)
+    assert.equal(await street.inputValue(), address.address_1)
+    assert.equal(await billing.inputValue(), invoice.billing_address.address_1)
+    assert.ok(await email.isDisabled())
+    await pay.click()
+    await secure.waitFor()
+    assert.equal(calls[3].body.email, invoice.email)
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', '/payment'])
+  })
+
+  it('detects a reused payment that did not save a changed shipping street', async () => {
+    replies.push(unpaid, session, unpaid)
+    await page.goto(link)
+    await street.fill('Changed St')
+    await pay.click()
+    await page.getByText(/review the saved addresses/).waitFor()
+    assert.equal(await street.inputValue(), address.address_1)
+    assert.ok(await street.isDisabled())
+    assert.equal(await secure.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
+  })
+
+  it('requires a saved-address read after a post-session refresh fails', async () => {
+    replies.push(unpaid, session, failure, unpaid)
+    await page.goto(link)
+    await street.fill('Changed St')
+    await pay.click()
+    await page.getByText(/could not verify your saved delivery/).waitFor()
+    assert.equal(await pay.count(), 0)
+    await page.getByRole('button', { name: 'Try Again' }).click()
+    assert.equal(await street.inputValue(), address.address_1)
+    assert.ok(await street.isDisabled())
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET'])
+  })
+
+  it('retries a failed return with complete only, keeping the return query until confirmed', async () => {
+    replies.push(failure, paid)
+    await page.goto(returning)
+    await page.getByText('Payment Confirmation Pending').waitFor()
+    assert.equal(page.url(), origin + returning)
+    assert.doesNotMatch(await page.locator('body').innerText(), /publishable|api-key/i)
+    await page.getByRole('button', { name: 'Try Again' }).click()
+    await receipt.waitFor()
+    assert.deepEqual(apiPaths(), ['/complete', '/complete'])
+    assert.equal(page.url(), origin + link)
+  })
+
+  it('blocks malformed email and replaces configuration errors with customer guidance', async () => {
+    replies.push(unpaid, { ...failure, status: 400 })
+    await page.goto(link)
+    await email.fill('a@b@c.test')
+    await pay.click()
+    await page.getByText('Enter a valid email address.').first().waitFor()
+    assert.deepEqual(apiPaths(), ['GET'])
+    await email.fill(invoice.email)
+    await pay.click()
+    await page.getByText(/We could not complete your request/).waitFor()
+    assert.doesNotMatch(await page.locator('body').innerText(), /publishable|api-key/i)
+  })
+
+  it('preserves a billing-only address in its own form', async () => {
+    replies.push({ body: { invoice: { ...invoice, shipping_address: null } } })
+    await page.goto(link)
+    assert.equal(await street.inputValue(), '')
+    assert.equal(await page.locator('#invoice-billing-address-1').inputValue(), '20 Billing St')
+    assert.equal(await page.getByRole('checkbox', { name: /Use Shipping Address/ }).isChecked(), false)
+  })
+
+  for (const [name, policy] of [
+    ['empty configuration', { payment_methods: [] }],
+    ['all methods disabled', { payment_methods: methods.map(m => ({ ...m, enabled: false })) }],
+    ['missing methods', { payment_methods: undefined }],
+    ['missing Ocean permission', { ocean_allowed: undefined }],
+    ['disallowed Ocean with no eligible alternative', { payment_methods: [methods[0]], ocean_allowed: false }],
+  ] as const) {
+    it('disables payment for ' + name, async () => {
+      replies.push({ body: { invoice: { ...invoice, ...policy } } })
+      await page.goto(link)
+      await page.getByText('Payment Methods Unavailable').waitFor()
+      await blocked(pay)
+      assert.deepEqual(apiPaths(), ['GET'])
+    })
+  }
+
+  it('restores controls after a version conflict and submits the refreshed version', async () => {
+    const version = (n: number) => ({ body: { invoice: {
+      ...invoice, payment_choice: { provider_id: n === 4 ? paypal : card, version: n },
+    } } })
+    replies.push(unpaid, { status: 400, body: {
+      message: 'The payment method changed in another page. Refresh this page before switching.',
+    } }, version(4), version(5), session)
+    await page.goto(link)
+    await choosePaypal.click()
+    await page.getByText(/payment method changed in another tab/i).waitFor()
+    assert.ok(await email.isEnabled())
+    await page.getByTestId('invoice-method-' + card).click()
+    await pay.click()
+    await secure.waitFor()
+    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', '/method', '/payment'])
+    assert.deepEqual(calls.filter(c => c.path !== 'GET').map(c => c.body.payment_version), [1, 4, 5])
+  })
+
+  it('keeps standard checkout card submission and the original return reference', async () => {
+    const reference = 'chk_browser_test'
+    const standardCalls: string[] = []
+    const cart = {
+      id: 'cart_test', cart_revision: 'rev1', currency_code: 'usd', email: invoice.email,
+      shipping_address: address, billing_address: address, item_count: 1, promotions: [],
+      items: [{ id: 'line', product_title: 'Test ring', quantity: 1, line_total: '59.97' }],
+      shipping_methods: [{ shipping_option_id: 'standard' }],
+      item_subtotal: '59.97', total: '59.97', shipping_total: '0.00', discount_total: '0.00', tax_total: '0.00',
+    }
+    await page.route('**/account/api/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/account/api/cart') return route.fulfill({ json: { cart } })
+      if (path === '/account/api/addresses') return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+      const action = path.split('/').at(-1)!
+      if (action === 'payment-methods') {
+        return route.fulfill({ json: { methods: [methods[0]], ocean: { enabled: true, threshold: 1000 } } })
+      }
+      if (action === 'shipping') return route.fulfill({ json: { shipping_options: [] } })
+      if (action === 'prepare' || action === 'payment') {
+        standardCalls.push(action)
+        return route.fulfill({ json: action === 'prepare' ? { prepared: true } : {
+          attempt_ref: reference, state: 'awaiting_provider', provider_id: card,
+          action: { kind: 'ocean_embedded', method: 'Credit Card', sandbox: true, fields: { order_number: 'test' } },
+        } })
+      }
+      return route.fulfill({ status: 404, json: {} })
+    })
+    await page.goto('/checkout')
+    await page.getByTestId('checkout-pay-button').click()
+    await page.getByRole('button', { name: 'Pay Securely', exact: true }).click()
+    const processing = page.getByRole('button', { name: 'Processing Secure Payment…' })
+    assert.ok(await processing.isDisabled())
+    assert.ok(await page.evaluate('window.submitted'))
+    await page.evaluate('window.oceanpaymentCallBack({})')
+    await page.waitForURL(origin + '/checkout/return?ref=' + reference)
+    assert.deepEqual(standardCalls, ['prepare', 'payment'])
+    assert.deepEqual(apiPaths(), [])
+  })
+})

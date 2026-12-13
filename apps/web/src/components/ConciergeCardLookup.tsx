@@ -16,7 +16,7 @@ export function ConciergeCardLookup() {
     const token = extractPaymentCardToken(input)
     if (!token) {
       setError(
-        'Please paste your full payment link or access token.'
+        'Please paste your full payment link or payment code.'
       )
       return
     }
@@ -36,8 +36,8 @@ export function ConciergeCardLookup() {
             setInput(e.target.value)
             if (error) setError(null)
           }}
-          placeholder="Paste your payment link or access token..."
-          aria-label="Payment link or access token"
+          placeholder="Paste your payment link or payment code..."
+          aria-label="Payment link or payment code"
           error={error}
           wrapperClassName="flex-1"
         />

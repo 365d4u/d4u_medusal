@@ -41,6 +41,7 @@ export default async function PayTokenPage({
       : rawReturn === '1'
     return (
       <InvoiceCheckoutClient
+        key={token}
         token={token}
         initialPaymentReturn={initialPaymentReturn}
       />

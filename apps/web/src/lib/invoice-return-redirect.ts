@@ -37,34 +37,25 @@ export function isValidLegacyInvoiceKey(key: unknown): key is string {
   return false
 }
 
-/**
- * Edge-safe handler for browser gateway POST returns directly targeting
- * `/pay/inv_<b36>.<24-b64url>` (e.g., OceanPayment 3DS/card return).
- * Converts POST into a `303 See Other` GET to `/pay/<token>?payment_return=1`
- * without trusting any POST body fields.
- * Returns `null` for non-invoice paths or Next.js Server Action requests.
- */
-export function buildUnifiedInvoicePostReturnResponse(
-  pathname: string,
-  options: { hasNextActionHeader?: boolean; baseUrl?: string } = {}
-): Response | null {
-  if (options.hasNextActionHeader) return null
+export function invoiceReturnToken(pathname: string): string | null {
   const match = /^\/pay\/([^/]+)\/?$/.exec(pathname)
   if (!match) return null
-
-  let token = match[1] ?? ''
   try {
-    token = decodeURIComponent(token)
+    const token = decodeURIComponent(match[1])
+    return isUnifiedInvoiceToken(token) ? token : null
   } catch {
     return null
   }
+}
 
-  if (!isUnifiedInvoiceToken(token)) return null
-
-  const relativeLocation = `/pay/${encodeURIComponent(token)}?payment_return=1`
-  const location = options.baseUrl
-    ? new URL(relativeLocation, options.baseUrl).toString()
-    : relativeLocation
+export function buildUnifiedInvoicePostReturnResponse(
+  pathname: string,
+  options: { hasNextActionHeader?: boolean } = {}
+): Response | null {
+  if (options.hasNextActionHeader) return null
+  const token = invoiceReturnToken(pathname)
+  if (!token) return null
+  const location = `/pay/${encodeURIComponent(token)}?payment_return=1`
 
   return new Response(null, {
     status: 303,

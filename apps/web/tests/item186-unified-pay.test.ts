@@ -16,14 +16,15 @@ import {
 import {
   extractClientIpAddress,
   handleLegacyInvoiceRedirect,
-  handleLegacyOrderPayPost,
-  handleLegacyPayitPost,
   proxyInvoiceComplete,
   proxyInvoiceGet,
   proxyInvoiceMethod,
   proxyInvoicePayment,
 } from '../src/lib/invoice-bff.ts'
 import {
+  describeInvoiceError,
+  isInvoiceOpenPaymentError,
+  isInvoiceTerminalError,
   formatInvoiceLineTotal,
   formatInvoiceMajorMoney,
   isInvoiceVersionConflictError,
@@ -36,6 +37,7 @@ import {
   type PublicInvoiceView,
 } from '../src/lib/invoice-api.ts'
 import {
+  describeStoreError,
   createCardPaymentIntent,
   getOrCreatePaymentAttempt,
   StoreApiError,
@@ -216,7 +218,7 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
     assert.equal(upstreamCalled, true)
   })
 
-  it('converts gateway POST returns to 303 See Other with payment_return=1 across /pay/inv_..., /payit, and /checkout/order-pay', () => {
+  it('converts gateway POST returns to 303 See Other with payment_return=1 across /pay/inv_..., /payit, and /checkout/order-pay', async () => {
     // 1. Middleware helper for /pay/inv_...
     const unifiedRes = buildUnifiedInvoicePostReturnResponse(TEST_INVOICE_PATH)
     assert.ok(unifiedRes)
@@ -245,26 +247,22 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
       null
     )
 
-    // 2. Legacy /payit/:number/:key POST
-    const payitPost = handleLegacyPayitPost('200005', 'mo_1a2b3c4')
-    assert.equal(payitPost.status, 303)
-    assert.equal(
-      payitPost.headers.get('Location'),
-      '/payit/200005/mo_1a2b3c4?payment_return=1'
-    )
-    assert.equal(payitPost.headers.get('Cache-Control'), 'private, no-store')
-    assert.equal(handleLegacyPayitPost('abc', 'mo_1a2b3c4').status, 404)
-
-    // 3. Legacy /checkout/order-pay/:number POST
-    const wcKey = `wc_order_${'c'.repeat(32)}`
-    const orderPayPost = handleLegacyOrderPayPost('200005', wcKey)
-    assert.equal(orderPayPost.status, 303)
-    assert.equal(
-      orderPayPost.headers.get('Location'),
-      `/checkout/order-pay/200005?key=${wcKey}&payment_return=1`
-    )
-    assert.equal(orderPayPost.headers.get('Referrer-Policy'), 'no-referrer')
-    assert.equal(handleLegacyOrderPayPost('200005', '').status, 404)
+    for (const key of ['mo_1a2b3c4', `wc_order_${'c'.repeat(32)}`]) {
+      const req = new Request('https://www.365d4u.com/?junk=1', { method: 'POST' })
+      const result = await handleLegacyInvoiceRedirect(req, { number: '200005', key }, {
+        env: TEST_ENV,
+        fetchImpl: async (_url, init) => {
+          assert.equal(new Headers(init?.headers).get('x-invoice-key'), key)
+          return Response.json({ invoice: { payment_path: TEST_INVOICE_PATH } })
+        },
+      })
+      assert.equal(result.status, 303)
+      assert.equal(result.headers.get('Location'), `${TEST_INVOICE_PATH}?payment_return=1`)
+      assert.equal(result.headers.get('Cache-Control'), 'private, no-store')
+      assert.equal(result.headers.get('Referrer-Policy'), 'no-referrer')
+      assert.equal((await handleLegacyInvoiceRedirect(req, { number: 'abc', key })).status, 404)
+      assert.equal((await handleLegacyInvoiceRedirect(req, { number: '200005', key: '' })).status, 404)
+    }
   })
 })
 
@@ -274,7 +272,7 @@ describe('Item 186 Wave 2: Anonymous Invoice BFF IP injection & cookie isolation
       extractClientIpAddress(
         new Request('https://www.365d4u.com/pay/api/invoices/x/payment', {
           headers: { 'cf-connecting-ip': '203.0.113.10' },
-        })
+        }), { TRUST_CF_CONNECTING_IP: 'true' }
       ),
       '203.0.113.10'
     )
@@ -461,6 +459,9 @@ describe('Item 186 Wave 2: Invoice major-unit formatting, address validation & m
     assert.deepEqual(validateInvoiceAddressFields(normalized), {})
     assert.equal(validateInvoiceEmail('evelyn@example.com'), null)
     assert.ok(validateInvoiceEmail('invalid-email'))
+    assert.ok(validateInvoiceEmail('a@b@c.test'))
+    assert.equal(validateInvoiceEmail('a'.repeat(247) + '@b.test'), null)
+    assert.ok(validateInvoiceEmail('a'.repeat(248) + '@b.test'))
 
     const sampleInvoice: PublicInvoiceView = {
       id: 'ord_1',
@@ -617,5 +618,65 @@ describe('Item 186 Wave 2: Payment Card fixed-amount cleanup & visual/isolation 
     // /pay/[token]/page.tsx routes using @d4u/contracts isUnifiedInvoiceToken
     assert.equal(payPageSource.includes('@d4u/contracts'), true)
     assert.equal(payPageSource.includes('isUnifiedInvoiceToken'), true)
+  })
+})
+
+describe('Item 186 Wave 2b: proxy trust and customer messages', () => {
+  it('prefers overwritten Nginx addresses unless Cloudflare is explicitly trusted', () => {
+    const env = { NODE_ENV: 'production' }
+    const real = '203.0.113.21'
+    const cf = '198.51.100.2'
+    const req = (headers: Record<string, string>) => new Request('https://shop.example.test', { headers })
+    const headers = { 'cf-connecting-ip': cf, 'x-real-ip': real, 'x-forwarded-for': '192.0.2.90' }
+    assert.equal(extractClientIpAddress(req(headers), env), real)
+    assert.equal(extractClientIpAddress(req(headers), { ...env, TRUST_CF_CONNECTING_IP: 'TRUE' }), real)
+    assert.equal(extractClientIpAddress(req(headers), { ...env, TRUST_CF_CONNECTING_IP: 'true' }), cf)
+    assert.equal(extractClientIpAddress(req({ ...headers, 'x-real-ip': 'invalid' }), env), '192.0.2.90')
+    assert.equal(extractClientIpAddress(req({ 'x-real-ip': '[2001:db8::1]:443' }), env), '2001:db8::1')
+    assert.equal(extractClientIpAddress(req({ 'cf-connecting-ip': cf }), env), null)
+    assert.equal(extractClientIpAddress(req({}), { NODE_ENV: 'development' }), '127.0.0.1')
+    assert.equal(extractClientIpAddress(req({}), { NODE_ENV: 'test' }), '127.0.0.1')
+    for (const invalid of ['127.0.0.1', '::1', '::ffff:7f00:1', '[::1]junk', real + ':oops', '0.0.0.0']) {
+      assert.equal(extractClientIpAddress(req({ 'x-forwarded-for': invalid }), env), null)
+    }
+  })
+
+  it('returns a private controlled error before contacting Medusa without a production IP', async () => {
+    let calls = 0
+    const result = await proxyInvoicePayment(new Request('https://shop.example.test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.10' },
+      body: JSON.stringify({ ip_address: '192.0.2.3' }),
+    }), TEST_INVOICE_TOKEN, {
+      env: { ...TEST_ENV, NODE_ENV: 'production' },
+      fetchImpl: async () => { calls++; return Response.json({}) },
+    })
+    assert.equal(result.status, 503)
+    assert.equal((await result.json()).code, 'CLIENT_IP_UNAVAILABLE')
+    assert.equal(result.headers.get('cache-control'), 'private, no-store')
+    assert.equal(result.headers.get('referrer-policy'), 'no-referrer')
+    assert.equal(calls, 0)
+  })
+
+  it('distinguishes open, changed and terminal invoices without rendering arbitrary messages', () => {
+    const open = new StoreApiError(400, 'INVALID_DATA',
+      'A payment is already open. Refresh this page to continue with its saved billing details.')
+    assert.ok(isInvoiceOpenPaymentError(open))
+    assert.equal(isInvoiceVersionConflictError(open), false)
+    for (const message of ['This invoice has already been paid.', 'This invoice is canceled.', 'Invoice was cancelled.']) {
+      assert.ok(isInvoiceTerminalError(new StoreApiError(400, 'INVALID_DATA', message)))
+    }
+    for (const code of ['INVALID_DATA', 'INVALID_INTENT', 'INVALID_ARTIFACT_REQUEST', 'STORAGE_UNAVAILABLE', 'UNKNOWN']) {
+      const error = new StoreApiError(400, code, 'Internal x-publishable-api-key failure')
+      for (const describeError of [describeInvoiceError, describeStoreError]) {
+        assert.doesNotMatch(describeError(error), /internal|publishable|api-key/i)
+        assert.doesNotMatch(describeError(new Error(error.message)), /internal|publishable|api-key/i)
+      }
+    }
+    for (const file of ['src/app/pay/page.tsx', 'src/components/ConciergeCardLookup.tsx']) {
+      const source = readFileSync(path.join(WEB_ROOT, file), 'utf8')
+      assert.doesNotMatch(source, /access token|\/pay\/(?:<|&lt;)token/i)
+      assert.match(source, /payment code/i)
+    }
   })
 })

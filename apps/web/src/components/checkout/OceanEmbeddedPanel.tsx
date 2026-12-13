@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
@@ -79,6 +79,7 @@ export interface OceanEmbeddedPanelProps {
   fields: Record<string, string>
   onDeclinedOrError: (message: string, options?: { clearAttempt?: boolean }) => void
   onPaymentComplete?: () => void
+  onProcessingChange?: (processing: boolean) => void
   submitLabel?: string
 }
 
@@ -93,6 +94,7 @@ export function OceanEmbeddedPanel({
   fields,
   onDeclinedOrError,
   onPaymentComplete,
+  onProcessingChange,
   submitLabel,
 }: OceanEmbeddedPanelProps) {
   const [ready, setReady] = useState(false)
@@ -103,6 +105,27 @@ export function OceanEmbeddedPanel({
   fieldsRef.current = fields
   const activeAttemptRef = useRef(attemptRef)
   activeAttemptRef.current = attemptRef
+  const processingRef = useRef(false)
+  const onProcessingChangeRef = useRef(onProcessingChange)
+  onProcessingChangeRef.current = onProcessingChange
+  const setProcessing = useCallback((processing: boolean) => {
+    if (processingRef.current === processing) return
+    processingRef.current = processing
+    setSubmitting(processing)
+    onProcessingChangeRef.current?.(processing)
+  }, [])
+
+  const submit = useCallback((checkout: () => void) => {
+    if (processingRef.current) return
+    setProcessing(true)
+    try {
+      checkout()
+    } catch {
+      setProcessing(false)
+      onDeclinedOrError('Unable to start secure payment. Please try again.')
+    }
+  }, [setProcessing, onDeclinedOrError])
+
   const onPaymentCompleteRef = useRef(onPaymentComplete)
   onPaymentCompleteRef.current = onPaymentComplete
 
@@ -144,7 +167,7 @@ export function OceanEmbeddedPanel({
 
     const handleGatewayCallback = (result: unknown) => {
       if (isStale()) return
-      setSubmitting(false)
+      setProcessing(false)
       const rec =
         result && typeof result === 'object'
           ? (result as Record<string, unknown>)
@@ -196,7 +219,7 @@ export function OceanEmbeddedPanel({
       if (rec?.code === 2) {
         win.opApplepay?.()
       } else if (rec?.code === 3) {
-        setSubmitting(false)
+        setProcessing(false)
         onDeclinedOrError(
           'Apple Pay sheet was closed. Choose a payment method to try again.'
         )
@@ -229,8 +252,8 @@ export function OceanEmbeddedPanel({
           })
           registeredOpApplepay = () => {
             if (isStale()) return
-            setSubmitting(true)
-            win.onePageApplePay?.checkout(fieldsRef.current)
+            const sdk = win.onePageApplePay
+            if (sdk) submit(() => sdk.checkout(fieldsRef.current))
           }
           win.opApplepay = registeredOpApplepay
           setReady(true)
@@ -240,18 +263,15 @@ export function OceanEmbeddedPanel({
           win.Oceanpayment?.init(sandbox, '', 'en_US', { showCardName: false })
           setReady(true)
         }
-      } catch (err) {
+      } catch {
         if (isStale()) return
-        setSdkError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to initialize secure payment form.'
-        )
+        setSdkError('Unable to load the secure payment form. Please try again.')
       }
     })()
 
     return () => {
       cancelled = true
+      setProcessing(false)
       guard.deactivate(mountToken)
       if (win.oceanpaymentCallBack === handleGatewayCallback) {
         delete win.oceanpaymentCallBack
@@ -267,13 +287,12 @@ export function OceanEmbeddedPanel({
       const appleEl = document.getElementById('oceanpayment-applepayelement')
       if (appleEl) appleEl.replaceChildren()
     }
-  }, [attemptRef, method, sandbox, onDeclinedOrError])
+  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit])
 
   const handleCardSubmit = () => {
     const win = window as unknown as OceanWindow
-    if (!win.Oceanpayment || submitting) return
-    setSubmitting(true)
-    win.Oceanpayment.checkout(fieldsRef.current)
+    const sdk = win.Oceanpayment
+    if (sdk) submit(() => sdk.checkout(fieldsRef.current))
   }
 
   return (

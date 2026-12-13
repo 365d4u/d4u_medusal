@@ -9,7 +9,7 @@ import { Card } from '@/components/ui/Card'
 export const metadata: Metadata = {
   title: 'Secure Payment · 365D4U | Custom365D',
   description:
-    'Enter your 365D4U fine jewelry payment link or access token to review your pieces and complete payment securely.',
+    'Enter your 365D4U fine jewelry payment link or payment code to review your pieces and complete payment securely.',
   openGraph: {
     title: 'Secure Payment · 365D4U | Custom365D',
     description:
@@ -31,9 +31,8 @@ export default function PayEntryPage() {
             Open Your Payment Link
           </h1>
           <p className="text-sm sm:text-base text-[#595959] leading-relaxed">
-            Paste the private payment link (for example{' '}
-            <span className="font-mono text-xs text-[#111111]">/pay/&lt;token&gt;</span>)
-            or access token shared by your 365D4U jewelry advisor to review your order or custom pieces and complete payment securely.
+            Paste the private payment link or payment code from your 365D4U
+            jewelry advisor to review your order and complete payment securely.
           </p>
         </div>
 
@@ -47,7 +46,8 @@ export default function PayEntryPage() {
               Accepted Link Formats
             </p>
             <p className="leading-relaxed">
-              Paste either the complete <span className="font-mono text-[#111111]">/pay/&lt;token&gt;</span> payment card or invoice URL sent by your concierge, or the access token directly.
+              Use the full payment link from your advisor’s message or enter
+              the payment code on its own.
             </p>
           </div>
           <div className="space-y-1">

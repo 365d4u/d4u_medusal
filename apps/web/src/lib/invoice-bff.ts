@@ -1,4 +1,4 @@
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
 import {
   isExactJsonContentType,
@@ -68,24 +68,25 @@ function invoicePlainTextResponse(text: string, status: number): Response {
   })
 }
 
+const localAddresses = new BlockList()
+localAddresses.addSubnet('127.0.0.0', 8)
+localAddresses.addAddress('0.0.0.0')
+localAddresses.addAddress('::', 'ipv6')
+localAddresses.addAddress('::1', 'ipv6')
+
 function normalizeCandidateIp(raw: string): string | null {
   let candidate = raw.trim()
   if (!candidate || candidate.length > 64 || /\s/.test(candidate)) {
     return null
   }
-  // Strip IPv6 brackets and optional port (e.g. "[2001:db8::1]:443")
-  if (candidate.startsWith('[')) {
-    const closeIdx = candidate.indexOf(']')
-    if (closeIdx <= 1) return null
-    candidate = candidate.slice(1, closeIdx)
-  } else {
-    // Strip IPv4 port (e.g. "203.0.113.9:51234"), leaving IPv6 untouched
-    const firstColon = candidate.indexOf(':')
-    const lastColon = candidate.lastIndexOf(':')
-    if (firstColon > 0 && firstColon === lastColon) {
-      candidate = candidate.slice(0, firstColon)
-    }
+  const bracketed = /^\[([0-9a-f:.]+)\](?::(\d{1,5}))?$/i.exec(candidate)
+  const endpoint = bracketed ?? /^([\d.]+):(\d{1,5})$/.exec(candidate)
+  if (endpoint) {
+    const [, address, port] = endpoint
+    if ((port && Number(port) > 65535) || isIP(address) !== (bracketed ? 6 : 4)) return null
+    candidate = address
   }
+  if (candidate.includes('%')) return null
   if (candidate.toLowerCase().startsWith('::ffff:')) {
     const mapped = candidate.slice('::ffff:'.length)
     if (isIP(mapped) === 4) {
@@ -95,32 +96,29 @@ function normalizeCandidateIp(raw: string): string | null {
   return isIP(candidate) !== 0 ? candidate : null
 }
 
-/**
- * Extracts the real payer IP address from trusted proxy headers for OceanPayment,
- * falling back to loopback `127.0.0.1` in local/headless test environments.
- */
-export function extractClientIpAddress(request: Request): string {
-  const cfIp = request.headers.get('cf-connecting-ip')
-  if (cfIp) {
-    const valid = normalizeCandidateIp(cfIp)
-    if (valid) return valid
-  }
-
-  const realIp = request.headers.get('x-real-ip')
-  if (realIp) {
-    const valid = normalizeCandidateIp(realIp)
-    if (valid) return valid
-  }
-
-  const forwardedFor = request.headers.get('x-forwarded-for')
-  if (forwardedFor) {
-    for (const part of forwardedFor.split(',')) {
-      const valid = normalizeCandidateIp(part)
-      if (valid) return valid
+// Nginx overwrites both headers with $remote_addr. Trust Cloudflare only
+// when the deployment explicitly guarantees it overwrites the incoming value.
+export function extractClientIpAddress(
+  request: Request,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const production = env.NODE_ENV === 'production'
+  const candidates = [
+    env.TRUST_CF_CONNECTING_IP === 'true' && request.headers.get('cf-connecting-ip'),
+    request.headers.get('x-real-ip'),
+    request.headers.get('x-forwarded-for')?.split(',', 1)[0],
+  ]
+  for (const raw of candidates) {
+    if (!raw) continue
+    const ip = normalizeCandidateIp(raw)
+    if (!ip) continue
+    // Next may synthesize X-Forwarded-For from its own loopback connection.
+    if (production && localAddresses.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')) {
+      continue
     }
+    return ip
   }
-
-  return '127.0.0.1'
+  return production ? null : '127.0.0.1'
 }
 
 function resolveInvoiceUpstreamConfig(
@@ -459,6 +457,17 @@ export async function proxyInvoicePayment(
   const parsed = await readIncomingJsonObject(request)
   if (!parsed.ok) return parsed.response
 
+  const ip = extractClientIpAddress(request, options.env)
+  if (!ip) {
+    return invoiceJsonResponse(
+      {
+        code: 'CLIENT_IP_UNAVAILABLE',
+        message: 'We could not start payment. Please try again or contact support.',
+      },
+      { status: 503 }
+    )
+  }
+
   const sameAddress = parsed.body.same_address !== false
   const shippingAddress = sanitizeIncomingAddress(parsed.body.shipping_address)
   const billingAddress = sameAddress
@@ -479,7 +488,7 @@ export async function proxyInvoicePayment(
     shipping_address: shippingAddress ?? {},
     same_address: sameAddress,
     ...(sameAddress ? {} : { billing_address: billingAddress ?? {} }),
-    ip_address: extractClientIpAddress(request),
+    ip_address: ip,
   }
 
   const upstream = await fetchMedusaAnonymousInvoice(
@@ -525,12 +534,12 @@ export async function proxyInvoiceComplete(
 }
 
 /**
- * Legacy invoice GET redirect handler shared by:
+ * Legacy invoice GET and gateway POST redirect handler shared by:
  * - `GET /payit/:number/:key`
  * - `GET /checkout/order-pay/:number/?key=...`
  * Verifies the legacy link against Medusa `GET /store/invoices/:number` with `x-invoice-key`,
  * validates `invoice.payment_path` is a safe same-origin `/pay/inv_...` path,
- * and returns HTTP `302` stripping the legacy key and all arbitrary query parameters
+ * and returns HTTP `302` (GET) or `303` (POST) stripping the legacy key and all arbitrary query parameters
  * (preserving ONLY `?payment_return=1` when originally present).
  */
 export async function handleLegacyInvoiceRedirect(
@@ -593,67 +602,14 @@ export async function handleLegacyInvoiceRedirect(
     isPaymentReturn = false
   }
 
-  const location = isPaymentReturn
+  const location = request.method === 'POST' || isPaymentReturn
     ? `${paymentPath}?payment_return=1`
     : paymentPath
 
   return new Response(null, {
-    status: 302,
+    status: request.method === 'POST' ? 303 : 302,
     headers: {
       Location: location,
-      ...INVOICE_PRIVACY_HEADERS,
-    },
-  })
-}
-
-/**
- * Legacy gateway POST return handler for `POST /payit/:number/:key`.
- * Converts POST into `303 See Other` GET to `/payit/:number/:key?payment_return=1`,
- * which immediately verifies against Medusa and 302-redirects to `/pay/inv_...?payment_return=1`.
- */
-export function handleLegacyPayitPost(number: string, key: string): Response {
-  const cleanNumber = (number ?? '').trim()
-  const cleanKey = (key ?? '').trim()
-  if (!/^\d+$/.test(cleanNumber) || !isValidLegacyInvoiceKey(cleanKey)) {
-    return invoicePlainTextResponse(
-      'Invoice not found or payment link is invalid.',
-      404
-    )
-  }
-
-  return new Response(null, {
-    status: 303,
-    headers: {
-      Location: `/payit/${encodeURIComponent(cleanNumber)}/${encodeURIComponent(cleanKey)}?payment_return=1`,
-      ...INVOICE_PRIVACY_HEADERS,
-    },
-  })
-}
-
-/**
- * Legacy gateway POST return handler for `POST /checkout/order-pay/:number/?key=...`.
- * Preserves ONLY `key` in the `303 See Other` GET location alongside `payment_return=1`
- * so the follow-up GET handler verifies and immediately 302-strips `key` to `/pay/inv_...?payment_return=1`.
- */
-export function handleLegacyOrderPayPost(number: string, key: string): Response {
-  const cleanNumber = (number ?? '').trim()
-  const cleanKey = (key ?? '').trim()
-  if (!/^\d+$/.test(cleanNumber) || !isValidLegacyInvoiceKey(cleanKey)) {
-    return invoicePlainTextResponse(
-      'Invoice not found or payment link is invalid.',
-      404
-    )
-  }
-
-  const query = new URLSearchParams({
-    key: cleanKey,
-    payment_return: '1',
-  })
-
-  return new Response(null, {
-    status: 303,
-    headers: {
-      Location: `/checkout/order-pay/${encodeURIComponent(cleanNumber)}?${query.toString()}`,
       ...INVOICE_PRIVACY_HEADERS,
     },
   })

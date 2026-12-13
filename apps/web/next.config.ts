@@ -65,7 +65,9 @@ const privateInvoicePayHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  skipTrailingSlashRedirect: true,
+  experimental: {
+    adapterPath: path.resolve(import.meta.dirname, 'src/invoice-routes.mjs'),
+  },
   outputFileTracingRoot: path.resolve(import.meta.dirname),
   images: {
     remotePatterns: [
@@ -82,6 +84,17 @@ const nextConfig: NextConfig = {
         pathname: '/**',
       },
     ],
+  },
+  async rewrites() {
+    // Middleware identifies gateway POSTs. A route handler can emit a relative
+    // Location even when Next is bound to a private reverse-proxy address.
+    return {
+      beforeFiles: [{
+        source: '/pay/:token',
+        has: [{ type: 'header', key: 'x-invoice-redirect', value: '1' }],
+        destination: '/pay/api/invoices/:token/return',
+      }],
+    }
   },
   async redirects() {
     return [

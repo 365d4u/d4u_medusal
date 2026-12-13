@@ -1384,7 +1384,7 @@ export function describeStoreError(
       case 'INVALID_PAYMENT_REFERENCE':
         return 'This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact support@custom365d.com.'
       case 'STORAGE_UNAVAILABLE':
-        return error.message
+        return 'Please allow browser storage in this tab and try again so we can verify your payment.'
       case 'OCEAN_LIMIT_EXCEEDED':
         return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or contact your jewelry advisor.'
       case 'COMBINED_PAYMENT_CONFLICT':
@@ -1409,10 +1409,7 @@ export function describeStoreError(
       case 'CARD_EXPIRED':
         return 'This concierge payment card has expired. Please contact your jewelry advisor for a fresh link.'
       case 'INVALID_INTENT':
-        return (
-          error.message ||
-          'Please review your payment details and billing address, then try again.'
-        )
+        return 'Please review your payment details and billing address, then try again.'
       case 'PAYMENT_CONFLICT':
       case 'CONFLICT':
         return 'This custom order balance or status was recently updated. Please refresh to load the latest balance before continuing.'
@@ -1421,26 +1418,17 @@ export function describeStoreError(
       case 'ARTIFACT_ALREADY_REVIEWED':
         return 'A decision has already been recorded for this deliverable. Please refresh to view the latest studio status.'
       case 'INVALID_ARTIFACT_REQUEST':
-        return (
-          error.message ||
-          'Please check your review selection and note (up to 1,000 characters), then try again.'
-        )
+        return 'Please check your review selection and note (up to 1,000 characters), then try again.'
       default:
         if (isCapture) {
           return 'We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'
         }
-        return (
-          error.message ||
-          'We could not complete your request right now. Please try again.'
-        )
+        return 'We could not complete your request right now. Please try again.'
     }
   }
 
   if (isCapture) {
     return 'A connection issue interrupted payment verification, so we could not confirm the final status immediately. Please do not submit a second payment—click Retry Verification below or contact support@custom365d.com.'
-  }
-  if (error instanceof Error && error.message) {
-    return error.message
   }
   return 'A network error occurred. Please check your connection and try again.'
 }

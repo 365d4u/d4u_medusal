@@ -58,8 +58,13 @@ npm run dev
 
 ## Verification Commands
 
+The payment regression suite builds a temporary production app and runs
+Chromium against local Next.js and Medusa test servers. Install the Playwright
+browser once after installing dependencies.
+
 ```bash
 cd apps/web
+npx playwright install chromium
 npx tsc --noEmit
 npm test
 npm run build
