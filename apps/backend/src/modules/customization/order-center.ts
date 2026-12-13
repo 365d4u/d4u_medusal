@@ -64,7 +64,8 @@ function financeDetail(row: Row): OrderFinance {
     const captured_minor = integer(entry.captured_minor)
     const refunded_minor = integer(entry.refunded_minor)
     const reserved_minor = integer(entry.reserved_minor)
-    return { allocation_id: entry.allocation_id, captured_minor, refunded_minor, reserved_minor,
+    return { allocation_id: entry.allocation_id, basis: row.order_kind === 'custom' ? 'custom_tranche' : 'payment',
+      capture_refundable_minor: null, captured_minor, refunded_minor, reserved_minor,
       refundable_minor: Math.max(0,Math.min(refundable_minor,captured_minor-refunded_minor-reserved_minor)) }
   })
   return { reserved_minor: integer(row.reserved), refundable_minor, allocations }

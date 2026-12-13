@@ -24,7 +24,7 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.ok('order' in result)
     return result.order as Row
   }
-  const report = async () => (await pg.query<Row>(orderReportCTE+' SELECT * FROM all_orders')).rows
+  const report = async (env = 'test') => (await pg.query<Row>(orderReportCTE+' SELECT * FROM all_orders',[env])).rows
 
   await t.test('standard, authorization, guest, invoice and scoped aggregates', async () => {
     const standard = await detail('ordinary',buyer)
@@ -50,6 +50,50 @@ test('order center reconciles workflows and native ledgers without duplicating o
     await pg.exec(`INSERT INTO order_fulfillment VALUES ('ordinary','ff');
       INSERT INTO fulfillment(id,shipped_at) VALUES ('ff',now())`)
     assert.equal((await detail('ordinary')).fulfillment_status,'shipped')
+  })
+
+  await t.test('per-collection finality, double debits, retired carts and Invoice bindings fail closed',async () => {
+    await pg.exec('BEGIN')
+    try {
+      const isolate = async (id: string, reason: string) => {
+        const order = await detail(id)
+        assert.ok(order.review_reasons.includes(reason))
+        assert.equal(order.amounts,null)
+        assert.equal(order.finance,undefined)
+        assert.equal(order.payment_status,'review')
+        assert.deepEqual(order.allowed_actions,[])
+        assert.equal((await list({q:id,payment_status:'settled'})).count,0)
+        assert.equal((await list({q:id})).unpriced_count,1)
+      }
+      await pg.exec(`UPDATE payment_collection SET captured_amount=99 WHERE id='pc';
+        INSERT INTO payment_collection(id,amount,captured_amount) VALUES ('other',300,300);
+        INSERT INTO order_payment_collection VALUES ('ordinary','other')`)
+      await isolate('ordinary','NATIVE_LEDGER')
+      assert.equal((await report()).find(r=>r.id==='ordinary')!.status,'pending')
+      await pg.exec(`UPDATE payment_collection SET captured_amount=399 WHERE id='pc';
+        UPDATE payment_collection SET captured_amount=0 WHERE id='other';
+        INSERT INTO order_cart VALUES ('ordinary','cart-1');
+        INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,target_ref,
+          session_id,amount_minor,currency_code,allocation_status) VALUES
+          ('test','paypal','PRIVATE','storefront_checkout','cart-1','ps',39900,'usd','allocated')`)
+      assert.equal((await detail('ordinary')).payment_status,'settled')
+      await pg.exec(`INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,
+        target_ref,session_id,amount_minor,currency_code,allocation_status) VALUES
+        ('test','paypal','extra','storefront_checkout','cart-1','removed',39900,'usd','unallocated_extra_capture')`)
+      await isolate('ordinary','UNRESOLVED_CAPTURE')
+      await pg.exec(`UPDATE d4u_payment_gateway_evidence SET allocation_status='resolved' WHERE psp_transaction_id='extra';
+        INSERT INTO d4u_storefront_checkout_attempt VALUES (NULL,'attempt-cart','auth');
+        INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,target_ref,
+          session_id,amount_minor,currency_code,allocation_status) VALUES
+          ('test','ocean','retired','storefront_checkout','attempt-cart','gone',3000,'usd','allocated')`)
+      assert.equal((await detail('ordinary')).risk_status,'clear')
+      await isolate('guest','UNRESOLVED_CAPTURE')
+      await pg.exec(`UPDATE d4u_content_record SET payload=payload||'{"payment_collection_id":"other"}' WHERE key='invoice:17'`)
+      await isolate('bill','INVOICE_MISMATCH')
+      await pg.exec(`UPDATE d4u_content_record SET payload=payload||'{"payment_collection_id":"invoice"}' WHERE key='invoice:17';
+        UPDATE order_summary SET totals=totals||'{"current_order_total":110,"credit_line_total":40}' WHERE order_id='bill'`)
+      await isolate('bill','INVOICE_MISMATCH')
+    } finally { await pg.exec('ROLLBACK') }
   })
 
   const o = await draft({ product_total_cents: 200000, shipping_fee_cents: 5000 })
@@ -257,7 +301,9 @@ test('order center reconciles workflows and native ledgers without duplicating o
     await pg.exec(`INSERT INTO "order"(id,display_id,currency_code,status) VALUES
       ('yen',403,'jpy','pending'),('fraction',404,'usd','pending'),('unknown',405,'usd',NULL);
       INSERT INTO order_summary(order_id,totals) VALUES ('yen','{"current_order_total":1000}'),
-        ('fraction','{"current_order_total":"1.001"}'),('unknown','{"current_order_total":55}')`)
+        ('fraction','{"current_order_total":"1.001"}'),('unknown','{"current_order_total":55}');
+      INSERT INTO order_payment_collection VALUES ('yen','yen_pc');
+      INSERT INTO payment_collection(id,currency_code,amount) VALUES ('yen_pc','jpy',1000)`)
     const yen = await list({currency_code:'JPY'})
     assert.equal(yen.totals[0].total_minor,1000)
     assert.equal(yen.totals[0].minor_digits,0)

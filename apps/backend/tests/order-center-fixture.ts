@@ -11,6 +11,12 @@ export async function nativeReadFixture(pg: PGlite) {
       created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz,is_draft_order boolean DEFAULT false);
     CREATE TEMP TABLE order_summary(order_id text,version int DEFAULT 1,totals jsonb,deleted_at timestamptz);
     CREATE TEMP TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
+    CREATE TEMP TABLE order_cart(order_id text,cart_id text,deleted_at timestamptz);
+    CREATE TEMP TABLE d4u_storefront_checkout_attempt(order_id text,cart_id text,payment_collection_id text);
+    CREATE TEMP TABLE order_credit_line(order_id text,version int,amount numeric,reference text,reference_id text,
+      updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
+    CREATE TEMP TABLE order_transaction(order_id text,version int,amount numeric,reference text,reference_id text,
+      currency_code text DEFAULT 'usd',deleted_at timestamptz);
     CREATE TEMP TABLE payment_collection(id text PRIMARY KEY,currency_code text DEFAULT 'usd',amount numeric,
       authorized_amount numeric,captured_amount numeric,refunded_amount numeric,status text DEFAULT 'completed',
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
@@ -32,9 +38,10 @@ export async function nativeReadFixture(pg: PGlite) {
       ('guest',99,NULL,'a@example.test','{}');
     INSERT INTO "order"(id,display_id,is_draft_order) VALUES ('draft',41,true);
     INSERT INTO order_summary(order_id,totals) VALUES ('ordinary','{"current_order_total":"399.0000"}'),
-      ('bill','{"current_order_total":150}'),('guest','{"current_order_total":30}');
+      ('bill','{"current_order_total":150,"original_order_total":150,"credit_line_total":0,"refunded_total":0}'),
+      ('guest','{"current_order_total":30}');
     INSERT INTO d4u_content_record(id,key,payload) VALUES
-      ('bill_fixture','invoice:17','{"order_id":"bill","display_id":17,"amount":"150.00","currency_code":"usd","token":"PRIVATE"}'),
+      ('bill_fixture','invoice:17','{"order_id":"bill","display_id":17,"payment_collection_id":"invoice","amount":"150.00","currency_code":"usd","token":"PRIVATE"}'),
       ('legacy_fixture','order:10001','{"type":"shop_order","id":10001,"total_amount":85,"currency":"USD","status":"wc-paid"}');
     INSERT INTO order_payment_collection VALUES ('ordinary','pc'),('bill','invoice'),('guest','auth');
     INSERT INTO payment_collection(id,amount,authorized_amount,captured_amount,refunded_amount)

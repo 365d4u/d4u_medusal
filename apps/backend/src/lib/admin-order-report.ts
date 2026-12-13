@@ -1,3 +1,4 @@
+import {nativeLedger} from '../adapters/order-center-ledgers'
 import {managementDb,bad,contentRecord} from './store-management'
 import {invoiceOrder} from './invoices'
 import {invoiceStaffDetail,paymentDetails} from './invoice-reporting'
@@ -7,27 +8,35 @@ import {businessEnvironment} from '../modules/payment-shared/environment'
 
 // This compatibility report has no custom ledger columns. Keep both its rows
 // and its detail/PDF routes restricted to ordinary orders and legacy history.
-export const orderReportCTE=`WITH native AS (
+export const orderReportCTE=`WITH scoped AS (
+ SELECT o.id,lower(o.currency_code) AS currency_code,power(10::numeric,cur.decimal_digits) AS scale,
+   CASE WHEN o.metadata->>'is_invoice'='true' OR i.payload->>'order_id'=o.id THEN 'invoice' ELSE 'standard' END AS order_kind
+ FROM "order" o LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL
+ LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
+ WHERE o.deleted_at IS NULL AND ${ordinaryOrderSql}
+), ${nativeLedger}, native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.email,
- o.created_at,pc.paid_at,COALESCE((s.totals->>'current_order_total')::numeric,pc.amount,0) AS amount,o.currency_code,
- o.status::text AS native_status,o.is_draft_order,COALESCE(pc.captured,0) AS captured,COALESCE(pc.refunded,0) AS refunded,
+ o.created_at,CASE WHEN NOT coalesce(pc.drift,false) THEN pc.paid_at END AS paid_at,
+ CASE WHEN s.totals->>'current_order_total' ~ '^[0-9]{1,16}([.][0-9]{1,32})?$'
+   THEN (s.totals->>'current_order_total')::numeric ELSE coalesce(pc.amount,0) END AS amount,o.currency_code,
+ o.status::text AS native_status,o.is_draft_order,COALESCE(pc.captured/b.scale,0) AS captured,COALESCE(pc.refunded/b.scale,0) AS refunded,
+ b.scale IS NULL OR pc.drift OR pc.invalid OR pc.bad_link OR pc.bad_currency OR pc.refund_review OR e.unresolved AS unverified,
  COALESCE(pay.provider_id,'') AS method,COALESCE(pay.transaction_id,'') AS transaction_id,
  COALESCE(o.metadata->>'cd_no',o.metadata->>'cdNo','') AS cd_no,COALESCE(o.metadata->>'delivery_no','') AS delivery_no,
  COALESCE(o.metadata->>'source_type',CASE WHEN o.metadata->>'is_invoice'='true' THEN 'Invoice' ELSE 'Storefront' END) AS origin,
  COALESCE(o.metadata->>'export_status','') AS export_status,
  latest.failed
- FROM "order" o LEFT JOIN order_summary s ON s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
- LEFT JOIN LATERAL(SELECT sum(c.amount) AS amount,sum(c.captured_amount) AS captured,sum(c.refunded_amount) AS refunded,max(p.paid_at) AS paid_at FROM order_payment_collection l JOIN payment_collection c ON c.id=l.payment_collection_id AND c.deleted_at IS NULL LEFT JOIN LATERAL(SELECT max(captured_at) AS paid_at FROM payment WHERE payment_collection_id=c.id AND deleted_at IS NULL) p ON true WHERE l.order_id=o.id AND l.deleted_at IS NULL) pc ON true
+ FROM scoped b JOIN "order" o ON o.id=b.id
+ LEFT JOIN order_summary s ON s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
+ LEFT JOIN collection_totals pc ON pc.id=b.id LEFT JOIN native_evidence e ON e.id=b.id
  LEFT JOIN LATERAL(SELECT p.provider_id,COALESCE(p.data->>'capture_id',p.data->>'ocean_payment_id',r.payload->>'payment_id') AS transaction_id FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id AND p.deleted_at IS NULL LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL WHERE l.order_id=o.id AND l.deleted_at IS NULL ORDER BY p.captured_at DESC NULLS LAST,p.created_at DESC LIMIT 1) pay ON true
  LEFT JOIN LATERAL (
    SELECT ps.status NOT IN ('authorized','captured') AND ${oceanDeclinedSql('r.payload')} AND NOT EXISTS (
      SELECT 1 FROM order_payment_collection bound
      JOIN payment_session winner ON winner.payment_collection_id=bound.payment_collection_id
-     LEFT JOIN d4u_payment_gateway_evidence e ON e.session_id=winner.id
-       AND e.business_env='${businessEnvironment()==='production'?'production':'test'}' AND e.allocation_status<>'resolved'
      LEFT JOIN d4u_content_record receipt ON receipt.key='ocean-receipt:'||winner.id AND receipt.deleted_at IS NULL
      WHERE bound.order_id=o.id AND bound.deleted_at IS NULL
-       AND (e.session_id IS NOT NULL OR ${oceanCapturedSql('receipt.payload')})
+       AND ${oceanCapturedSql('receipt.payload')}
    ) AS failed
    FROM order_payment_collection l JOIN payment_session ps ON ps.payment_collection_id=l.payment_collection_id
    LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||ps.id AND r.deleted_at IS NULL
@@ -37,9 +46,8 @@ export const orderReportCTE=`WITH native AS (
        AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=ps.provider_id)))
    ORDER BY ps.created_at DESC,ps.id DESC LIMIT 1
  ) latest ON true
- WHERE o.deleted_at IS NULL AND ${ordinaryOrderSql}
 ), all_orders AS (
- SELECT id,number,source,email,created_at,paid_at,amount,currency_code,CASE WHEN native_status='canceled' THEN 'canceled' WHEN is_draft_order THEN 'draft' WHEN captured>0 AND refunded>=captured THEN 'refunded' WHEN refunded>0 THEN 'partially_refunded' WHEN amount>0 AND captured>=amount THEN 'paid' WHEN captured=0 AND failed THEN 'failed' ELSE 'pending' END AS status,method,transaction_id,cd_no,delivery_no,origin,export_status FROM native
+ SELECT id,number,source,email,created_at,paid_at,amount,currency_code,CASE WHEN native_status='canceled' THEN 'canceled' WHEN is_draft_order THEN 'draft' WHEN unverified THEN 'pending' WHEN captured>0 AND refunded>=captured THEN 'refunded' WHEN refunded>0 THEN 'partially_refunded' WHEN amount>0 AND captured>=amount THEN 'paid' WHEN captured=0 AND failed THEN 'failed' ELSE 'pending' END AS status,method,transaction_id,cd_no,delivery_no,origin,export_status FROM native
  UNION ALL
  SELECT 'legacy:'||(payload->>'id'),payload->>'id','wordpress',payload->>'billing_email',(payload->>'date_created_gmt')::timestamp AT TIME ZONE 'UTC',NULLIF(payload->>'payment_date','')::timestamptz,(payload->>'total_amount')::numeric,lower(payload->>'currency'),
  CASE WHEN payload->>'status' IN ('wc-paid','wc-processing','wc-completed') THEN 'paid' WHEN payload->>'status' IN ('wc-cancelled','wc-canceled') THEN 'canceled' WHEN payload->>'status'='wc-checkout-draft' THEN 'draft' ELSE replace(payload->>'status','wc-','') END,
@@ -50,17 +58,18 @@ export function reportFilter(q:any){
  const search=String(q.q||'').trim().slice(0,200),status=String(q.status||''),source=String(q.source||''),method=String(q.method||''),from=String(q.from||''),to=String(q.to||'')
  for(const date of [from,to])if(date&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))))throw bad('Invalid date filter.')
  const params=[search,status,source,method,from||null,to||null,String(q.date_field)==='paid'?'paid':'created']
- const where=`($1='' OR number=$1 OR email ILIKE '%'||$1||'%' OR transaction_id ILIKE '%'||$1||'%' OR delivery_no ILIKE '%'||$1||'%' OR cd_no ILIKE '%'||$1||'%') AND ($2='' OR status=$2) AND ($3='' OR source=$3) AND ($4='' OR method=$4) AND ($5::date IS NULL OR (CASE WHEN $7='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date >= $5::date) AND ($6::date IS NULL OR (CASE WHEN $7='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date <= $6::date)`
+ const where=`($2='' OR number=$2 OR email ILIKE '%'||$2||'%' OR transaction_id ILIKE '%'||$2||'%' OR delivery_no ILIKE '%'||$2||'%' OR cd_no ILIKE '%'||$2||'%') AND ($3='' OR status=$3) AND ($4='' OR source=$4) AND ($5='' OR method=$5) AND ($6::date IS NULL OR (CASE WHEN $8='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date >= $6::date) AND ($7::date IS NULL OR (CASE WHEN $8='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date <= $7::date)`
  return {params,where}
 }
 export async function listAdminOrders(q:any){
  const {where,params}=reportFilter(q),limit=Math.min(100,Math.max(1,Math.trunc(Number(q.limit)||25))),offset=Math.max(0,Math.trunc(Number(q.offset)||0))
  const sort=q.sort==='amount'?'amount':q.sort==='number'?'number::bigint':q.sort==='created'?'created_at':'paid_at',direction=q.direction==='asc'?'ASC':'DESC'
+ const env=businessEnvironment()
  const [page,count,counts,methods]=await Promise.all([
-  managementDb().query(orderReportCTE+` SELECT * FROM all_orders WHERE ${where} ORDER BY ${sort} ${direction} NULLS LAST,created_at DESC,number::bigint DESC LIMIT $8 OFFSET $9`,[...params,limit,offset]),
-  managementDb().query(orderReportCTE+` SELECT count(*) AS count FROM all_orders WHERE ${where}`,params),
-  managementDb().query(orderReportCTE+` SELECT status,count(*) AS count FROM all_orders WHERE ($1='' OR source=$1) GROUP BY status`,[params[2]]),
-  managementDb().query(orderReportCTE+` SELECT DISTINCT method FROM all_orders WHERE method<>'' ORDER BY method`)
+  managementDb().query(orderReportCTE+` SELECT * FROM all_orders WHERE ${where} ORDER BY ${sort} ${direction} NULLS LAST,created_at DESC,number::bigint DESC LIMIT $9 OFFSET $10`,[env,...params,limit,offset]),
+  managementDb().query(orderReportCTE+` SELECT count(*) AS count FROM all_orders WHERE ${where}`,[env,...params]),
+  managementDb().query(orderReportCTE+` SELECT status,count(*) AS count FROM all_orders WHERE ($2='' OR source=$2) GROUP BY status`,[env,params[2]]),
+  managementDb().query(orderReportCTE+` SELECT DISTINCT method FROM all_orders WHERE method<>'' ORDER BY method`,[env])
  ])
  return {orders:page.rows,count:Number(count.rows[0].count),counts:Object.fromEntries(counts.rows.map(r=>[r.status,Number(r.count)])),methods:methods.rows.map(r=>r.method),limit,offset,time_zone:'Asia/Shanghai'}
 }

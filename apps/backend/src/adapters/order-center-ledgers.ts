@@ -1,11 +1,10 @@
-// Read-only projections over the Medusa links and the customization module.
-// Aggregate each child relation before joining. A payment can have many captures,
-// many refunds and several guard attempts. Joining their raw rows multiplies cash.
+// Read-only projections over Medusa links. The report and order center bind
+// business_env as $1 per request and supply the same scoped order keys.
 export const nativeLedger = `
 collections AS (
-  SELECT b.id, b.currency_code, b.scale, pc.id AS collection_id,
-    pc.updated_at, coalesce(pc.captured_amount,0) * b.scale AS captured,
-    coalesce(pc.refunded_amount,0) * b.scale AS refunded,
+  SELECT b.id,b.currency_code,b.scale,pc.id AS collection_id,pc.amount,
+    pc.updated_at,coalesce(pc.captured_amount,0)*b.scale AS captured,
+    coalesce(pc.refunded_amount,0)*b.scale AS refunded,
     lower(pc.currency_code) IS DISTINCT FROM b.currency_code AS bad_currency,
     pc.status IS NULL OR EXISTS (
       SELECT 1 FROM order_payment_collection other WHERE other.payment_collection_id=l.payment_collection_id
@@ -15,58 +14,122 @@ collections AS (
   JOIN order_payment_collection l ON l.order_id=b.id AND l.deleted_at IS NULL
   LEFT JOIN payment_collection pc ON pc.id=l.payment_collection_id AND pc.deleted_at IS NULL
 ),
-collection_totals AS (
-  SELECT id, max(updated_at) AS updated_at, sum(captured) AS captured, sum(refunded) AS refunded,
-    bool_or(bad_currency) AS bad_currency,
-    bool_or(bad_link) OR count(*)<>count(DISTINCT collection_id) AS bad_link
-  FROM collections GROUP BY id
+native_payments AS (
+  SELECT c.id,c.collection_id,c.scale,c.currency_code,p.id AS allocation_id,p.payment_session_id,
+    p.updated_at,p.captured_at,p.data->>'capture_id' AS paypal_id,
+    coalesce(p.data->>'ocean_payment_id',r.payload->>'payment_id') AS ocean_id,
+    lower(p.currency_code) IS DISTINCT FROM c.currency_code AS bad_currency
+  FROM collections c JOIN payment p ON p.payment_collection_id=c.collection_id AND p.deleted_at IS NULL
+  LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL
+),
+native_captures AS (
+  SELECT p.id,p.allocation_id,sum(a.amount*p.scale) AS amount,max(a.updated_at) AS updated_at,
+    bool_or(a.amount<=0 OR a.amount*p.scale<>trunc(a.amount*p.scale)) AS invalid
+  FROM native_payments p JOIN capture a ON a.payment_id=p.allocation_id AND a.deleted_at IS NULL
+  GROUP BY p.id,p.allocation_id
+),
+native_refunds AS (
+  SELECT p.id,p.allocation_id,f.id AS refund_id,f.amount*p.scale AS amount,f.status,f.updated_at,
+    encode(sha256(convert_to(coalesce(f.idempotency_key,f.id),'UTF8')),'hex') AS request_key
+  FROM native_payments p JOIN refund f ON f.payment_id=p.allocation_id AND f.deleted_at IS NULL
+),
+refund_totals AS (
+  SELECT id,allocation_id,sum(amount) FILTER (WHERE status='succeeded') AS amount,
+    sum(amount) FILTER (WHERE status='pending') AS reserved,
+    bool_or(status IS NULL OR status NOT IN ('pending','succeeded','failed')) AS uncertain,
+    bool_or(amount<=0 OR amount<>trunc(amount)) AS invalid,max(updated_at) AS updated_at
+  FROM native_refunds GROUP BY id,allocation_id
+),
+-- Match each guard once. A historical refund of a larger amount proves
+-- nothing about this request. An unmatched success reserves, never posts.
+guards AS MATERIALIZED (
+  SELECT * FROM d4u_payment_refund_guard WHERE business_env=$1 AND status<>'failed_confirmed'
+),
+guard_bindings AS (
+  SELECT p.id,p.allocation_id,h.request_key FROM guards h JOIN native_payments p ON p.payment_session_id=h.session_id
+  UNION SELECT p.id,p.allocation_id,h.request_key FROM guards h JOIN native_payments p ON p.paypal_id=h.capture_id
+),
+guard_totals AS (
+  SELECT p.id,p.allocation_id,max(h.updated_at) AS updated_at,
+    sum(h.amount_minor) FILTER (WHERE f.refund_id IS NULL) AS reserved,
+    bool_or(h.status='pending_reconciliation' OR (h.status='succeeded')<>coalesce(f.status='succeeded',false)) AS uncertain,
+    bool_or(lower(h.currency_code)<>p.currency_code) AS bad_currency,
+    bool_or(h.capture_id IS DISTINCT FROM p.paypal_id OR h.session_id IS DISTINCT FROM p.payment_session_id
+      OR f.amount<>h.amount_minor)
+      OR count(*)<>count(DISTINCT h.request_key) AS invalid
+  FROM guard_bindings m JOIN native_payments p USING(id,allocation_id) JOIN guards h USING(request_key)
+  LEFT JOIN native_refunds f ON f.id=p.id AND f.allocation_id=p.allocation_id AND f.request_key=h.request_key
+    AND f.status IN ('pending','succeeded')
+  GROUP BY p.id,p.allocation_id
 ),
 native_allocations AS (
-  SELECT c.id,p.id AS allocation_id, p.payment_session_id,
-    greatest(p.updated_at,cap.updated_at,r.updated_at,g.updated_at) AS updated_at,
-    coalesce(cap.amount,0) AS captured, coalesce(r.amount,0) AS refunded,
+  SELECT p.*,greatest(p.updated_at,cap.updated_at,r.updated_at,g.updated_at) AS changed_at,
+    coalesce(cap.amount,0) AS captured,coalesce(r.amount,0) AS refunded,
     coalesce(r.reserved,0)+coalesce(g.reserved,0) AS reserved,
     coalesce(g.uncertain,false) OR coalesce(r.uncertain,false) AS uncertain,
-    lower(p.currency_code) IS DISTINCT FROM c.currency_code OR coalesce(g.bad_currency,false) AS bad_currency,
-    cap.invalid OR r.invalid OR coalesce(g.succeeded,0)>coalesce(r.amount,0)
+    coalesce(g.bad_currency,false) AS guard_currency,
+    coalesce(cap.invalid,false) OR coalesce(r.invalid,false) OR coalesce(g.invalid,false)
       OR (p.captured_at IS NOT NULL AND cap.amount IS NULL) AS bad_payment
-  FROM collections c JOIN payment p ON p.payment_collection_id=c.collection_id AND p.deleted_at IS NULL
-  LEFT JOIN LATERAL (
-    SELECT sum(a.amount*c.scale) AS amount, max(a.updated_at) AS updated_at,
-      bool_or(a.amount<=0 OR a.amount*c.scale<>trunc(a.amount*c.scale)) AS invalid
-    FROM capture a WHERE a.payment_id=p.id AND a.deleted_at IS NULL
-  ) cap ON true
-  LEFT JOIN LATERAL (
-    SELECT sum(f.amount*c.scale) FILTER (WHERE f.status='succeeded') AS amount,
-      sum(f.amount*c.scale) FILTER (WHERE f.status='pending') AS reserved,
-      bool_or(f.status IS NULL OR f.status NOT IN ('pending','succeeded','failed')) AS uncertain,
-      bool_or(f.amount<=0 OR f.amount*c.scale<>trunc(f.amount*c.scale)) AS invalid,
-      max(f.updated_at) AS updated_at
-    FROM refund f WHERE f.payment_id=p.id AND f.deleted_at IS NULL
-  ) r ON true
-  LEFT JOIN LATERAL (
-    -- Provider timeout may leave a guard even when the native refund failed.
-    -- Medusa passes the refund's idempotency key (or its id) to the provider.
-    SELECT sum(h.amount_minor) FILTER (WHERE h.status IN ('in_progress','pending_reconciliation')
-      AND NOT EXISTS (SELECT 1 FROM refund f WHERE f.payment_id=p.id AND f.status='pending'
-        AND f.deleted_at IS NULL AND encode(sha256(convert_to(coalesce(f.idempotency_key,f.id),'UTF8')),'hex')=h.request_key)
-    ) AS reserved,
-    sum(h.amount_minor) FILTER (WHERE h.status='succeeded') AS succeeded,
-    bool_or(h.status='pending_reconciliation' OR h.capture_id IS DISTINCT FROM p.data->>'capture_id') AS uncertain,
-    bool_or(lower(h.currency_code)<>c.currency_code) AS bad_currency,max(h.updated_at) AS updated_at
-    FROM d4u_payment_refund_guard h
-    WHERE h.business_env=$1 AND h.session_id=p.payment_session_id
-  ) g ON true
+  FROM native_payments p
+  LEFT JOIN native_captures cap USING (id,allocation_id)
+  LEFT JOIN refund_totals r USING (id,allocation_id)
+  LEFT JOIN guard_totals g USING (id,allocation_id)
+),
+-- Medusa inserts capture before provider confirmation. Only the collection
+-- updated after confirmation proves its amount. Check each link separately,
+-- including partial captures where payment.captured_at is still null.
+collection_checks AS (
+  SELECT id,collection_id,sum(captured) AS captured,sum(refunded) AS refunded,max(captured_at) AS paid_at,
+    bool_or(bad_currency OR guard_currency OR bad_payment OR refunded+reserved>captured) AS invalid,
+    bool_or(uncertain OR reserved>0) AS refund_review
+  FROM native_allocations GROUP BY id,collection_id
+),
+collection_totals AS (
+  SELECT c.id,max(c.updated_at) AS updated_at,sum(c.captured) AS captured,sum(c.refunded) AS refunded,
+    bool_or(c.bad_currency) AS bad_currency,max(a.paid_at) AS paid_at,sum(c.amount) AS amount,
+    CASE WHEN count(*)=1 THEN max(c.collection_id) END AS single_collection,
+    bool_or(c.bad_link) OR count(*)<>count(DISTINCT c.collection_id) AS bad_link,
+    bool_or(c.captured IS DISTINCT FROM coalesce(a.captured,0)
+      OR c.refunded IS DISTINCT FROM coalesce(a.refunded,0)) AS drift,
+    bool_or(a.invalid) AS invalid,bool_or(a.refund_review) AS refund_review
+  FROM collections c LEFT JOIN collection_checks a USING(id,collection_id) GROUP BY c.id
+),
+evidence_targets AS (
+  SELECT id,'invoice' AS target_type,id AS target_ref FROM scoped WHERE order_kind='invoice'
+  UNION SELECT b.id,'storefront_checkout',c.collection_id FROM scoped b JOIN collections c USING(id)
+    WHERE b.order_kind='standard'
+  UNION SELECT b.id,'storefront_checkout',oc.cart_id FROM scoped b
+    JOIN order_cart oc ON oc.order_id=b.id AND oc.deleted_at IS NULL WHERE b.order_kind='standard'
+  UNION SELECT b.id,'storefront_checkout',a.cart_id FROM scoped b
+    JOIN d4u_storefront_checkout_attempt a ON a.order_id=b.id WHERE b.order_kind='standard'
+  UNION SELECT c.id,'storefront_checkout',a.cart_id FROM collections c JOIN scoped b USING(id)
+    JOIN d4u_storefront_checkout_attempt a ON a.payment_collection_id=c.collection_id
+    WHERE b.order_kind='standard' AND (a.order_id IS NULL OR a.order_id=b.id)
+),
+live_evidence AS (
+  SELECT * FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND allocation_status<>'resolved'
+),
+-- A gateway debit can outlive the session. UNION deduplicates the same
+-- environment/family/transaction reached via both its target and session.
+evidence_keys AS (
+  SELECT t.id,e.gateway_family,e.psp_transaction_id FROM evidence_targets t
+    JOIN live_evidence e USING(target_type,target_ref)
+  UNION SELECT c.id,e.gateway_family,e.psp_transaction_id FROM collections c
+    JOIN payment_session s ON s.payment_collection_id=c.collection_id
+    JOIN live_evidence e ON e.session_id=s.id AND e.target_type<>'custom_order'
+  UNION SELECT p.id,e.gateway_family,e.psp_transaction_id FROM native_payments p
+    JOIN live_evidence e ON e.session_id=p.payment_session_id AND e.target_type<>'custom_order'
 ),
 native_evidence AS (
-  SELECT c.id,max(e.updated_at) AS updated_at,
+  SELECT k.id,max(e.updated_at) AS updated_at,
     bool_or(e.allocation_status<>'allocated' OR a.allocation_id IS NULL OR e.amount_minor<>a.captured
-      OR lower(e.currency_code)<>c.currency_code) AS unresolved
-  FROM collections c
-  JOIN payment_session ps ON ps.payment_collection_id=c.collection_id
-  JOIN d4u_payment_gateway_evidence e ON e.session_id=ps.id AND e.business_env=$1 AND e.allocation_status<>'resolved'
-  LEFT JOIN native_allocations a ON a.id=c.id AND a.payment_session_id=ps.id
-  GROUP BY c.id
+      OR lower(e.currency_code)<>a.currency_code OR t.id IS NULL
+      OR e.psp_transaction_id IS DISTINCT FROM CASE WHEN e.gateway_family='paypal' THEN a.paypal_id ELSE a.ocean_id END
+    ) OR count(*)<>count(DISTINCT a.allocation_id) AS unresolved
+  FROM evidence_keys k JOIN live_evidence e USING(gateway_family,psp_transaction_id)
+  LEFT JOIN native_allocations a ON a.id=k.id AND a.payment_session_id=e.session_id
+  LEFT JOIN evidence_targets t ON t.id=k.id AND t.target_type=e.target_type AND t.target_ref=e.target_ref
+  GROUP BY k.id
 )`
 
 export const customLedger = `
@@ -139,7 +202,7 @@ export const allocations = `
 allocations AS (
   SELECT id,allocation_id,updated_at,captured,refunded,reserved,uncertain,bad_currency,bad_payment FROM custom_allocations
   UNION ALL
-  SELECT a.id,a.allocation_id,a.updated_at,a.captured,a.refunded,a.reserved,a.uncertain,a.bad_currency,a.bad_payment
+  SELECT a.id,a.allocation_id,a.changed_at,a.captured,a.refunded,a.reserved,a.uncertain,a.bad_currency OR a.guard_currency,a.bad_payment
   FROM native_allocations a JOIN scoped b ON b.id=a.id AND b.order_kind<>'custom'
 ),
 cash AS (
