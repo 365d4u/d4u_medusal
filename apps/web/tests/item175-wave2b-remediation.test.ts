@@ -12,6 +12,7 @@ import {
   REFRESH_COOKIE_NAME,
   handleAccountLogout,
   handleAccountSession,
+  handleBffGoogleLogin,
   handlePublicAuthIssue,
   resetBffRefreshStateForTests,
 } from '../src/lib/bff-auth.ts'
@@ -2081,6 +2082,173 @@ describe('Item 175 Wave 2c · New P1-1: Non-Google auth submissions block Change
   })
 })
 
+describe('Item 175 Wave 2d · An OTP receipt cannot release a session-writing submission', () => {
+  for (const method of ['google', 'otp/verify', 'password/login', 'password/reset'] as const) {
+    it(`keeps ${method} locked until its own response and issues one session`, async (t) => {
+      const env = setupBrowserWindow(t, '/account/login')
+      const customer = makeCustomer('cust_a', 'alice@example.test', 'Alice')
+      const other = makeCustomer('cust_b', 'bob@example.test', 'Bob')
+      const jar = new CookieJar()
+      const origin = env.tab.location.origin
+      const receipt = deferred<void>()
+      const login = deferred<void>()
+      const writes: string[] = []
+      const authenticated: string[] = []
+      let notifications = 0
+      let sends = 0
+      env.registerCleanup(storeApi.subscribeSessionChanges(() => { notifications++ }))
+      const runtime = {
+        env: {
+          NODE_ENV: 'production', APP_ORIGIN: origin,
+          MEDUSA_BACKEND_URL: 'https://api.example.test', MEDUSA_PUBLISHABLE_KEY: 'pk_test',
+        },
+        fetchImpl: async (input: unknown, init?: RequestInit) => {
+          if (String(input).endsWith('/store/account/profile')) {
+            const auth = new Headers(init?.headers).get('authorization')
+            return Response.json(auth === 'Bearer cust_a' ? customer : other)
+          }
+          const body = JSON.parse(String(init?.body))
+          if (String(input).endsWith('/google') && !body.code) {
+            return Response.json({ code: 'GOOGLE_EMAIL_VERIFICATION_REQUIRED' }, { status: 409 })
+          }
+          const signedIn = body.email === other.email ? other : customer
+          return Response.json({
+            access_token: signedIn.id, refresh_token: 'refresh_test',
+            refresh_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+            customer: signedIn,
+          })
+        },
+      }
+      globalThis.fetch = async (input, init) => {
+        const route = String(input).replace('/account/api/auth/', '')
+        if (route === 'google/challenge') {
+          return Response.json({ nonce: 'nonce', challenge_token: 'challenge', expires_in_seconds: 60 })
+        }
+        const body = JSON.parse(String(init?.body))
+        if (route === 'otp/request') {
+          sends++
+          await receipt.promise
+          return Response.json({ cooldown_seconds: 60 })
+        }
+        if (route !== 'google' || body.code) {
+          writes.push(route)
+          if (body.email !== other.email) await login.promise
+        }
+        const request = new Request(origin + input, {
+          method: 'POST', body: init?.body,
+          headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: jar.toHeader() },
+        })
+        const response = route === 'google'
+          ? await handleBffGoogleLogin(request, runtime)
+          : await handlePublicAuthIssue(request, '/store/account/auth/' + route, Object.keys(body), runtime)
+        jar.applySetCookies(response.headers)
+        return response
+      }
+
+      let gis!: googleAuthFlow.GsiInitializeConfig
+      Object.assign(env.tab, { google: { accounts: { id: {
+        initialize: (config: googleAuthFlow.GsiInitializeConfig) => { gis = config },
+        renderButton() {},
+      } } } })
+      const card = mountHarness(t, 'account/EmailFirstAuthCard.tsx', {
+        'next/link': 'Link',
+        '@/lib/account-api': accountApi,
+        '@/lib/google-auth-config': googleAuthConfig,
+        '@/lib/google-auth-flow': googleAuthFlow,
+        '@/lib/login-notice': loginNotice,
+        '@/lib/otp-cooldown-state': otpCooldownState,
+        '@/components/ui/Alert': { Alert: 'Alert' },
+        '@/components/ui/Button': { Button: 'Button' },
+        '@/components/ui/Card': { Card: 'Card' },
+        '@/components/ui/Input': { Input: 'Input' },
+        './PasswordRequirementsChecklist': { PasswordRequirementsChecklist: 'Checklist' },
+      }, env.registerCleanup)
+      const render = () => card.render({
+        googleClientId: '123456.apps.googleusercontent.com',
+        onAuthenticated: (c: accountApi.AccountCustomerProfile) => authenticated.push(c.id),
+      })
+      const input = (id: string) => findNode(render(), n => n.props.id === id)
+      const fill = (id: string, value: string) => input(id).props.onChange({ target: { value } })
+      const button = (label: string) => findNode(render(), n =>
+        (n.type === 'button' || n.type === 'Button') && collectText(n).trim() === label)
+      const submit = () => findNode(render(), n => n.type === 'form').props.onSubmit
+      const event = { preventDefault() {} }
+
+      // Retain a valid callback from B to exercise the synchronous lock before React re-renders.
+      fill('account-email', other.email)
+      button('Sign in with password').props.onClick()
+      fill('account-password', 'BobPass123!')
+      const submitOther = submit()
+      button('Change').props.onClick()
+      fill('account-email', customer.email)
+      if (method === 'google') {
+        await tick()
+        const switchStep = button('Sign in with password')
+        const hint = Buffer.from(JSON.stringify({ email: customer.email })).toString('base64url')
+        gis.callback({ credential: `test.${hint}.token` })
+        switchStep.props.onClick()
+        void submitOther(event)
+        assert.ok(input('account-email')?.props.disabled, 'initial Google submission must own the form')
+        await tick()
+        assert.equal(button('Send 6-digit code').props.disabled, false)
+        button('Send 6-digit code').props.onClick()
+        fill('google-verify-otp', '123456')
+      } else if (method === 'password/reset') {
+        button('Forgot password?').props.onClick()
+        button('Send reset code').props.onClick()
+        fill('reset-otp', '123456')
+        fill('reset-new-password', 'NewStrong99!')
+        fill('reset-confirm-password', 'NewStrong99!')
+      } else {
+        button('Already have a code?').props.onClick()
+        button('Send code').props.onClick()
+        if (method === 'password/login') {
+          button('Sign in with password instead').props.onClick()
+          fill('account-password', 'AlicePass123!')
+        } else {
+          fill('account-otp', '123456')
+        }
+      }
+
+      const back = method === 'google' ? 'Use a different sign-in method' : 'Change'
+      const field = {
+        google: 'google-verify-otp', 'otp/verify': 'account-otp',
+        'password/login': 'account-password', 'password/reset': 'reset-otp',
+      }[method]
+      const beforeSubmit = submit()
+      const beforeBack = button(back)
+      const pending = beforeSubmit(event)
+      assert.equal(sends, 1)
+      assert.equal(button(back).props.disabled, true)
+      receipt.resolve()
+      await tick()
+      assert.equal(button(back).props.disabled, true)
+      assert.equal(input(field).props.disabled, true)
+      assert.equal(findNode(render(), n => n.props.type === 'submit').props.loading, true)
+      if (method !== 'google') {
+        const changeMethod = method === 'password/reset' ? 'Back to sign in' : 'Forgot password?'
+        assert.equal(button(changeMethod).props.disabled, true)
+      }
+      beforeBack.props.onClick()
+      void beforeSubmit(event)
+      void submitOther(event)
+      assert.ok(input(field)?.props.disabled, 'stale callbacks cannot cancel or switch methods')
+      assert.deepEqual(writes, [method])
+      assert.equal(notifications, 0)
+      login.resolve()
+      await pending
+      await tick()
+      assert.deepEqual(authenticated, [customer.id])
+      assert.equal(notifications, 1)
+      assert.deepEqual(writes, [method])
+      const session = await handleAccountSession(new Request(origin + '/account/api/auth/session', {
+        headers: { Cookie: jar.toHeader() },
+      }), runtime)
+      assert.equal((await session.json()).customer.id, customer.id)
+    })
+  }
+})
+
 describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading sequence ownership across address edits and single-option select', () => {
   const baseAddr = {
     first_name: 'Alice',
@@ -2122,6 +2290,272 @@ describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading seque
         : [],
       metadata: { cart_revision: revision },
     })
+
+  describe('Item 175 Wave 2d · Delivery selection and 409 refresh ownership', () => {
+    const options = (...ids: string[]) => ids.map(id => ({
+      id, name: id, amount: '0.00', currency_code: 'usd', is_free: true,
+    }))
+    const unavailable = new storeApi.StoreApiError(409, 'SHIPPING_OPTION_UNAVAILABLE', 'Unavailable')
+
+    async function mountDelivery(t: TestContext, api: {
+      fetchCheckoutShippingOptions: typeof cartApi.fetchCheckoutShippingOptions
+      selectCheckoutShippingOption: typeof cartApi.selectCheckoutShippingOption
+      bindCartToAccount?: () => Promise<{ cart: cartApi.StorefrontCartView }>
+      saveCheckoutAddress?: typeof cartApi.saveCheckoutAddress
+      createAccountAddress?: () => Promise<unknown>
+    }) {
+      const env = setupBrowserWindow(t, '/checkout')
+      const initialCart = makeCheckoutCart(baseAddr)
+      const provider = mountHarness(t, 'cart/CartProvider.tsx', {
+        'next/navigation': { usePathname: () => '/checkout' },
+        '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: initialCart }) },
+        './CartDrawer': { CartDrawer: 'CartDrawer' },
+      }, env.registerCleanup)
+      const context = (): CartContextValue => provider.render().props.value
+      const { createAccountAddress, ...overrides } = api
+      const { render } = mountHarness(t, 'checkout/CheckoutPageClient.tsx', {
+        '@/components/cart/CartProvider': { useCart: context },
+        'next/navigation': { useRouter: () => ({}), useSearchParams: () => new URLSearchParams() },
+        'next/link': 'Link',
+        'lucide-react': new Proxy({}, { get: () => 'Icon' }),
+        '@/components/layout/PageContainer': { PageContainer: 'PageContainer' },
+        '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
+        '@/components/ui/Alert': { Alert: 'Alert' },
+        '@/components/ui/Badge': { Badge: 'Badge' },
+        '@/components/ui/Button': { Button: 'Button', ButtonLink: 'ButtonLink' },
+        '@/components/ui/Card': { Card: 'Card' },
+        '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
+        './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
+        '@/lib/account-api': { fetchAccountAddresses: async () => ({ addresses: [] }), createAccountAddress },
+        '@/lib/cart-api': {
+          ...cartApi,
+          fetchCheckoutPaymentMethods: async () => ({
+            methods: [{ id: 'pp_paypal_paypal', enabled: true }],
+            ocean: { enabled: false, threshold: 1000 },
+          }),
+          bindCartToAccount: async () => ({ cart: context().cart }),
+          ...overrides,
+        },
+      }, env.registerCleanup)
+      render()
+      await tick()
+      render()
+      await tick()
+      const byTestId = (id: string) => findNode(render(), n => n.props['data-testid'] === id)
+      const option = (id: string) => byTestId('shipping-option-' + id)
+      const payDisabled = () => byTestId('checkout-pay-button').props.disabled
+      const saveAddress = (addr = updatedAddr) => {
+        byTestId('shipping-address-1').props.onChange({ target: { value: addr.address_1 } })
+        return findNode(render(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+      }
+      return { render, context, env, option, payDisabled, saveAddress }
+    }
+
+    for (const change of ['bind', 'address', 'account', 'same address'] as const) {
+      for (const order of ['old first', 'old last'] as const) {
+        for (const stale of [options(), options('so_stale')]) {
+          it(`keeps new options after ${change} (${order}, ${stale.length} stale options)`, async (t) => {
+            const saving = change === 'address' || change === 'same address'
+            const addr = change === 'same address' ? baseAddr : updatedAddr
+            const cart = makeCheckoutCart(addr, null, 'rev_2')
+            if (!saving) cart.id = 'cart_member'
+            if (change === 'account') cart.email = 'bob@example.test'
+            const bound = deferred<{ cart: typeof cart }>()
+            const refresh = deferred<void>()
+            const fresh = deferred<void>()
+            const newOptions = options('so_new', 'so_alt')
+            const selected = { ...cart, shipping_methods: makeCheckoutCart(addr, 'so_new').shipping_methods }
+            let gets = 0
+            const posts: string[] = []
+            const { context, render, env, option, payDisabled, saveAddress } = await mountDelivery(t, {
+              ...(change === 'bind' && { bindCartToAccount: () => bound.promise }),
+              fetchCheckoutShippingOptions: async () => {
+                if (++gets === 1) return { shipping_options: options('so_old') }
+                if (gets === 2) {
+                  await refresh.promise
+                  return { shipping_options: stale }
+                }
+                await fresh.promise
+                return { shipping_options: newOptions }
+              },
+              saveCheckoutAddress: async () => {
+                await fresh.promise
+                return { cart, shipping_options: newOptions }
+              },
+              selectCheckoutShippingOption: async id => {
+                posts.push(id)
+                if (id === 'so_old') throw unavailable
+                return { cart: selected, shipping_options: newOptions }
+              },
+            })
+            option('so_old').props.onClick()
+            await tick()
+            assert.equal(gets, 2, '409 should start the refresh on the original cart')
+            let saved: Promise<void> | undefined
+            if (saving) {
+              saved = saveAddress(addr)
+            } else if (change === 'bind') {
+              bound.resolve({ cart })
+            } else {
+              env.dispatchStorage(storeApi.SESSION_SYNC_STORAGE_KEY, { senderId: 'peer', eventId: 'new-account' })
+              render()
+              context().setCartDirect(cart)
+            }
+            await tick()
+            render()
+            await tick()
+            assert.equal(gets, saving ? 2 : 3)
+            if (order === 'old first') {
+              refresh.resolve()
+              await tick()
+              if (!saving) {
+                const tree = render()
+                assert.equal(findNode(tree, n => n.props['data-testid'] === 'checkout-shipping-options'), undefined)
+                assert.equal(findNode(tree, n => n.props.title === 'No Delivery Methods Available'), undefined)
+              }
+            }
+            fresh.resolve()
+            await saved
+            await tick()
+            render()
+            if (order === 'old last') {
+              refresh.resolve()
+              await tick()
+            }
+            assert.equal(context().getSessionEpoch(), change === 'account' ? 1 : 0)
+            assert.equal(context().cart?.id, cart.id)
+            assert.equal(option('so_stale'), undefined)
+            assert.equal(option('so_old'), undefined)
+            assert.ok(option('so_alt'))
+            assert.equal(option('so_new')?.props.disabled, false)
+            assert.equal(payDisabled(), true)
+            option('so_new').props.onClick()
+            await tick()
+            assert.deepEqual(posts, ['so_old', 'so_new'])
+            assert.equal(option('so_new').props['aria-checked'], true)
+            assert.equal(payDisabled(), false)
+            assert.equal(gets, saving ? 2 : 3)
+          })
+        }
+      }
+    }
+
+    it('accepts a 409 refresh for the current cart and releases selection for retry', async (t) => {
+      let gets = 0
+      const { option, payDisabled } = await mountDelivery(t, {
+        fetchCheckoutShippingOptions: async () => ({ shipping_options: options(++gets === 1 ? 'old' : 'new') }),
+        selectCheckoutShippingOption: async id => {
+          if (id === 'old') throw unavailable
+          return { cart: makeCheckoutCart(baseAddr, id), shipping_options: options(id) }
+        },
+      })
+      option('old').props.onClick()
+      await tick()
+      assert.equal(option('old'), undefined)
+      assert.equal(option('new').props.disabled, false)
+      option('new').props.onClick()
+      await tick()
+      assert.equal(payDisabled(), false)
+      assert.equal(gets, 2)
+    })
+
+    for (const delayed of ['409 POST', '401 refresh'] as const) {
+      it(`ignores a late ${delayed} while a new address selection is in flight`, async (t) => {
+        const old = deferred<void>()
+        const selected = deferred<void>()
+        const fresh = options('so_new', 'so_alt')
+        let gets = 0
+        const { option, saveAddress, payDisabled, context } = await mountDelivery(t, {
+          fetchCheckoutShippingOptions: async () => {
+            if (++gets === 1) return { shipping_options: options('so_old') }
+            await old.promise
+            throw new storeApi.StoreApiError(401, 'SESSION_REVOKED', 'Expired')
+          },
+          saveCheckoutAddress: async () => ({ cart: makeCheckoutCart(updatedAddr), shipping_options: fresh }),
+          selectCheckoutShippingOption: async id => {
+            if (id === 'so_old') {
+              if (delayed === '409 POST') await old.promise
+              throw unavailable
+            }
+            await selected.promise
+            return { cart: makeCheckoutCart(updatedAddr, id), shipping_options: fresh }
+          },
+        })
+        option('so_old').props.onClick()
+        await tick()
+        await saveAddress()
+        assert.equal(option('so_new').props.disabled, false)
+        option('so_new').props.onClick()
+        old.resolve()
+        await tick()
+        assert.equal(gets, delayed === '409 POST' ? 1 : 2)
+        assert.equal(context().getSessionEpoch(), 0)
+        assert.equal(option('so_new').props.disabled, true)
+        assert.equal(payDisabled(), true)
+        selected.resolve()
+        await tick()
+        assert.equal(option('so_new').props['aria-checked'], true)
+        assert.equal(payDisabled(), false)
+      })
+    }
+
+    for (const failFirst of [false, true]) {
+      it(`reserves the only option during account sync (${failFirst ? '503 then retry' : 'success'})`, async (t) => {
+        const sync = deferred<void>()
+        const firstPost = deferred<void>()
+        const initial = deferred<void>()
+        const single = options('so_only')
+        const posts: string[] = []
+        let syncCalls = 0
+        const { render, option, payDisabled, saveAddress } = await mountDelivery(t, {
+          fetchCheckoutShippingOptions: async () => {
+            await initial.promise
+            return { shipping_options: options('so_stale') }
+          },
+          saveCheckoutAddress: async () => ({ cart: makeCheckoutCart(updatedAddr), shipping_options: single }),
+          createAccountAddress: async () => {
+            syncCalls++
+            await sync.promise
+            return { address: updatedAddr }
+          },
+          selectCheckoutShippingOption: async id => {
+            posts.push(id)
+            if (posts.length === 1) {
+              await firstPost.promise
+              if (failFirst) throw new storeApi.StoreApiError(503, 'UPSTREAM_UNAVAILABLE', 'Temporary')
+            }
+            return { cart: makeCheckoutCart(updatedAddr, id), shipping_options: single }
+          },
+        })
+        const label = findNode(render(), n => n.type === 'label' && collectText(n).includes('Save this shipping address'))
+        findNode(label, n => n.type === 'input').props.onChange({ target: { checked: true } })
+        const pending = saveAddress()
+        await tick()
+        assert.equal(syncCalls, 1)
+        const only = option('so_only')
+        only.props.onClick()
+        sync.resolve()
+        await tick()
+        assert.deepEqual(posts, ['so_only'])
+        assert.equal(only.props.disabled, true)
+        assert.equal(payDisabled(), true)
+        initial.resolve()
+        firstPost.resolve()
+        await pending
+        await tick()
+        assert.equal(option('so_stale'), undefined)
+        if (failFirst) {
+          assert.equal(payDisabled(), true)
+          assert.equal(option('so_only').props.disabled, false)
+          option('so_only').props.onClick()
+          await tick()
+        }
+        assert.equal(posts.length, failFirst ? 2 : 1)
+        assert.equal(option('so_only').props['aria-checked'], true)
+        assert.equal(payDisabled(), false)
+      })
+    }
+  })
 
   for (const lateOutcome of ['resolve', 'reject'] as const) {
     it(`never gets stuck loading when saving a new address (2 shipping options) while initial auto-GET settles late (${lateOutcome})`, async (t) => {

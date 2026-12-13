@@ -305,7 +305,9 @@ export function EmailFirstAuthCard({
   const [googleSubmitting, setGoogleSubmitting] = useState(false)
 
   const mountedRef = useRef(true)
+  // Primary submissions share one lock. A resend can overlap verification.
   const authSubmitInFlightRef = useRef(false)
+  const resendInFlightRef = useRef(false)
   const formColumnRef = useRef<HTMLDivElement | null>(null)
   const googleContainerRef = useRef<HTMLDivElement | null>(null)
   const googleAttemptGuardRef = useRef<GoogleAuthAttemptGuard | null>(null)
@@ -439,6 +441,7 @@ export function EmailFirstAuthCard({
       if (!ticket) {
         return
       }
+      authSubmitInFlightRef.current = true
       dismissNotice()
       setGoogleSubmitting(true)
       setError(null)
@@ -450,6 +453,7 @@ export function EmailFirstAuthCard({
         })
         applyGoogleSubmissionOutcome('initial', ticket.attemptId, outcome)
       } finally {
+        authSubmitInFlightRef.current = false
         guard?.finishAttempt(ticket.attemptId)
         if (mountedRef.current && guard?.isCurrentAttempt(ticket.attemptId)) {
           setGoogleSubmitting(false)
@@ -535,7 +539,7 @@ export function EmailFirstAuthCard({
   ])
 
   const handleRetryGoogleSignIn = () => {
-    if (!resolvedGoogleClientId || googleState === 'loading' || googleSubmitting) {
+    if (!resolvedGoogleClientId || googleState === 'loading' || authSubmitInFlightRef.current) {
       return
     }
     dismissNotice()
@@ -549,6 +553,7 @@ export function EmailFirstAuthCard({
     purpose: OtpPurpose,
     options: { isResend?: boolean; targetEmail?: string } = {}
   ): Promise<SendOtpResult> => {
+    if (authSubmitInFlightRef.current || resendInFlightRef.current) return { ok: false }
     const targetEmail = normalizeAccountEmail(options.targetEmail ?? normalizedEmail)
     if (!isValidAccountEmail(targetEmail)) {
       const msg = 'Please enter a valid email address.'
@@ -556,11 +561,10 @@ export function EmailFirstAuthCard({
       return { ok: false, error: msg }
     }
 
-    if (options.isResend) {
-      setResending(true)
-    } else {
-      setSubmitting(true)
-    }
+    const inFlight = options.isResend ? resendInFlightRef : authSubmitInFlightRef
+    const setBusy = options.isResend ? setResending : setSubmitting
+    inFlight.current = true
+    setBusy(true)
     setError(null)
 
     try {
@@ -608,10 +612,8 @@ export function EmailFirstAuthCard({
       setError(errMsg)
       return { ok: false, error: errMsg }
     } finally {
-      if (mountedRef.current) {
-        setSubmitting(false)
-        setResending(false)
-      }
+      inFlight.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -650,7 +652,7 @@ export function EmailFirstAuthCard({
     }
 
     const res = await sendOtp('login')
-    if (!mountedRef.current) return
+    if (!mountedRef.current || authSubmitInFlightRef.current) return
     if (res.ok) {
       setOtpCode('')
       setStep('otp')
@@ -712,7 +714,12 @@ export function EmailFirstAuthCard({
 
   const handleGoogleVerifySubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting || !pendingGoogleIdToken || !pendingGoogleChallengeToken) return
+    if (
+      submitting ||
+      authSubmitInFlightRef.current ||
+      !pendingGoogleIdToken ||
+      !pendingGoogleChallengeToken
+    ) return
     const cleanCode = normalizeOtpCode(otpCode)
     if (cleanCode.length !== 6) {
       setError('Please enter the 6-digit verification code sent to your email.')
@@ -721,6 +728,7 @@ export function EmailFirstAuthCard({
     const guard = googleAttemptGuardRef.current
     const ticket = guard?.beginVerifySubmit(pendingGoogleChallengeToken)
     if (!ticket) return
+    authSubmitInFlightRef.current = true
     setSubmitting(true)
     setError(null)
     try {
@@ -731,6 +739,7 @@ export function EmailFirstAuthCard({
       })
       applyGoogleSubmissionOutcome('verify', ticket.attemptId, outcome)
     } finally {
+      authSubmitInFlightRef.current = false
       guard?.finishAttempt(ticket.attemptId)
       if (mountedRef.current && guard?.isCurrentAttempt(ticket.attemptId)) {
         setSubmitting(false)
@@ -850,7 +859,7 @@ export function EmailFirstAuthCard({
     }
 
     const res = await sendOtp('login')
-    if (!mountedRef.current) return
+    if (!mountedRef.current || authSubmitInFlightRef.current) return
     if (res.ok) {
       setOtpCode('')
       setStep('otp')
@@ -875,12 +884,6 @@ export function EmailFirstAuthCard({
 
   const handleChangeEmail = () => {
     if (submitting || authSubmitInFlightRef.current || googleSubmitting) return
-    resetCardToEmailStep()
-  }
-
-  const handleCancelGoogleVerify = () => {
-    if (authSubmitInFlightRef.current) return
-    setSubmitting(false)
     resetCardToEmailStep()
   }
 
@@ -1500,7 +1503,7 @@ export function EmailFirstAuthCard({
               type="button"
               data-testid="google-verify-cancel"
               disabled={submitting}
-              onClick={handleCancelGoogleVerify}
+              onClick={handleChangeEmail}
               className="font-medium text-[#595959] hover:text-[#0D0D0D] underline underline-offset-4 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Use a different sign-in method
