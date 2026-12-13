@@ -472,7 +472,7 @@ export function describeAccountError(error: unknown): string {
       case 'GOOGLE_EMAIL_VERIFICATION_REQUIRED':
         return 'Please verify your email address with a 6-digit code to finish linking your Google account.'
       case 'LOGOUT_REMOTE_FAILED':
-        return 'We could not confirm remote session revocation right now. Please try again.'
+        return 'Signed out on this browser. We couldn’t confirm whether your other devices were signed out.'
       case 'UPSTREAM_TIMEOUT':
         return 'The request timed out. Please try again in a moment.'
       case 'INVALID_UPSTREAM_RESPONSE':
@@ -1353,10 +1353,96 @@ export function consumePendingWishlistIntent(
   return existing
 }
 
+export function isWishlistSaveConfirmed(
+  productId: string,
+  res: Pick<AccountWishlistMutationResponse, 'saved' | 'ids'>
+): boolean {
+  return (
+    res.saved === true ||
+    (Array.isArray(res.ids) && res.ids.includes(productId))
+  )
+}
+
+export function resolvePdpWishlistClickAction(params: {
+  productId: string
+  savedInWishlist: boolean
+  wishlistPending?: boolean
+  storage?: PendingWishlistStorageLike | null
+}): { action: WishlistAction; isPendingSaveRetry: boolean } {
+  const hasPendingIntent = Boolean(
+    peekPendingWishlistIntent(params.productId, params.storage)
+  )
+  const isPendingSaveRetry =
+    hasPendingIntent ||
+    (Boolean(params.wishlistPending) && !params.savedInWishlist)
+  if (isPendingSaveRetry) {
+    return { action: 'save', isPendingSaveRetry: true }
+  }
+  if (params.savedInWishlist) {
+    return { action: 'remove', isPendingSaveRetry: false }
+  }
+  return { action: 'toggle', isPendingSaveRetry: false }
+}
+
+export async function executePdpWishlistClick(params: {
+  productId: string
+  savedInWishlist: boolean
+  wishlistPending?: boolean
+  storage?: PendingWishlistStorageLike | null
+  fetchImpl?: typeof fetch
+}): Promise<{
+  action: WishlistAction
+  saved: boolean
+  ids: string[]
+  confirmedSaveClearedIntent: boolean
+  shouldStripPendingUrl: boolean
+}> {
+  const { action } = resolvePdpWishlistClickAction(params)
+  const res = await updateAccountWishlist(
+    params.productId,
+    action,
+    params.fetchImpl
+  )
+  const ids = Array.isArray(res.ids) ? res.ids : []
+  const confirmedSaved = isWishlistSaveConfirmed(params.productId, res)
+
+  if (action === 'save') {
+    if (!confirmedSaved) {
+      return {
+        action,
+        saved: false,
+        ids,
+        confirmedSaveClearedIntent: false,
+        shouldStripPendingUrl: false,
+      }
+    }
+    clearPendingWishlistIntent(params.productId, params.storage)
+    return {
+      action,
+      saved: true,
+      ids,
+      confirmedSaveClearedIntent: true,
+      shouldStripPendingUrl: Boolean(params.wishlistPending),
+    }
+  }
+
+  if (confirmedSaved) {
+    clearPendingWishlistIntent(params.productId, params.storage)
+  }
+  return {
+    action,
+    saved: confirmedSaved,
+    ids,
+    confirmedSaveClearedIntent: confirmedSaved,
+    shouldStripPendingUrl: confirmedSaved && Boolean(params.wishlistPending),
+  }
+}
+
 /**
  * Replays a pending wishlist intent after login using idempotent `action: "save"`.
- * Preserves the stored intent on failure so network/session hiccups can be retried cleanly,
- * and clears it ONLY after the server confirms success.
+ * Preserves the stored intent on failure or unconfirmed response so network/session
+ * hiccups can be retried cleanly, and clears it ONLY after the server explicitly
+ * confirms `saved === true` (or returns a list containing `productId`).
  */
 export async function replayPendingWishlistSave(
   expectedProductId: string,
@@ -1366,7 +1452,7 @@ export async function replayPendingWishlistSave(
   } = {}
 ): Promise<
   | { replayed: false }
-  | { replayed: true; ok: true; ids: string[]; saved: boolean }
+  | { replayed: true; ok: true; ids: string[]; saved: true }
   | { replayed: true; ok: false; error: unknown }
 > {
   const intent = peekPendingWishlistIntent(expectedProductId, options.storage)
@@ -1379,16 +1465,21 @@ export async function replayPendingWishlistSave(
       'save',
       options.fetchImpl
     )
+    const ids = Array.isArray(res.ids) ? res.ids : []
+    const confirmedSaved = isWishlistSaveConfirmed(intent.productId, res)
+    if (!confirmedSaved) {
+      return {
+        replayed: true,
+        ok: false,
+        error: new Error('Wishlist save was not confirmed.'),
+      }
+    }
     clearPendingWishlistIntent(intent.productId, options.storage)
-    const saved =
-      typeof res.saved === 'boolean'
-        ? res.saved
-        : Array.isArray(res.ids) && res.ids.includes(intent.productId)
     return {
       replayed: true,
       ok: true,
-      ids: Array.isArray(res.ids) ? res.ids : [],
-      saved,
+      ids,
+      saved: true,
     }
   } catch (error) {
     return {

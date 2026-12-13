@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
+  createShelfTabController,
+  type ShelfTabController,
+} from '@/lib/shelf-tab-controller'
+import {
   resolveWhatsHotViewAllHref,
   type WhatsHotTabItem,
 } from '@/lib/whats-hot'
@@ -35,8 +39,6 @@ export function WhatsHotShowcase({
   defaultMoreHref = '/shop',
 }: WhatsHotShowcaseProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const cacheRef = useRef<Record<string, CatalogProductCard[]>>({})
-  const requestSeqRef = useRef(0)
 
   const firstTab = tabs[0] ?? null
   const [activeTabKey, setActiveTabKey] = useState<string>(firstTab?.key ?? '')
@@ -45,11 +47,44 @@ export function WhatsHotShowcase({
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(initialProducts.length > 4)
 
+  const controllerRef = useRef<ShelfTabController<CatalogProductCard> | null>(null)
+  if (!controllerRef.current) {
+    controllerRef.current = createShelfTabController<CatalogProductCard>({
+      initialTabKey: firstTab?.key ?? '',
+      initialProducts,
+      fetchTabProducts: async (tabKey, signal) => {
+        const res = await fetch(
+          `/shop/api/catalog-shelf?kind=tag&key=${encodeURIComponent(tabKey)}`,
+          { headers: { Accept: 'application/json' }, signal }
+        )
+        if (!res.ok) {
+          throw new Error(`Shelf fetch failed (${res.status})`)
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          products?: CatalogProductCard[]
+        }
+        return Array.isArray(data.products) ? data.products : []
+      },
+      onStateChange: (next) => {
+        setActiveTabKey(next.activeTabKey)
+        setProducts(next.products)
+        setLoading(next.loading)
+      },
+    })
+  }
+
   useEffect(() => {
     if (firstTab?.key) {
-      cacheRef.current[firstTab.key] = initialProducts
+      controllerRef.current?.seedTab(firstTab.key, initialProducts)
     }
   }, [firstTab?.key, initialProducts])
+
+  useEffect(() => {
+    const controller = controllerRef.current
+    return () => {
+      controller?.dispose()
+    }
+  }, [])
 
   const updateArrowStates = useCallback(() => {
     const el = scrollRef.current
@@ -71,42 +106,10 @@ export function WhatsHotShowcase({
 
   const handleSelectTab = async (tab: WhatsHotTabItem) => {
     if (tab.key === activeTabKey) return
-    setActiveTabKey(tab.key)
     if (scrollRef.current) {
       scrollRef.current.scrollLeft = 0
     }
-
-    const cached = cacheRef.current[tab.key]
-    if (cached) {
-      setProducts(cached)
-      setLoading(false)
-      return
-    }
-
-    const requestId = ++requestSeqRef.current
-    setLoading(true)
-    try {
-      const res = await fetch(
-        `/shop/api/catalog-shelf?kind=tag&key=${encodeURIComponent(tab.key)}`,
-        { headers: { Accept: 'application/json' } }
-      )
-      const data = (await res.json().catch(() => ({}))) as {
-        products?: CatalogProductCard[]
-      }
-      const next = Array.isArray(data.products) ? data.products : []
-      cacheRef.current[tab.key] = next
-      if (requestSeqRef.current === requestId) {
-        setProducts(next)
-      }
-    } catch {
-      if (requestSeqRef.current === requestId) {
-        setProducts([])
-      }
-    } finally {
-      if (requestSeqRef.current === requestId) {
-        setLoading(false)
-      }
-    }
+    await controllerRef.current?.selectTab(tab.key)
   }
 
   const handleScroll = (dir: -1 | 1) => {

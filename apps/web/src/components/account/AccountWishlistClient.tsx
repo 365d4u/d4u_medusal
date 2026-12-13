@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, Copy, Share2, Trash2 } from 'lucide-react'
 import { AccountShell, type AccountShellContext } from './AccountShell'
@@ -30,6 +30,16 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
   const [shareExpiresAt, setShareExpiresAt] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
+  const mountedRef = useRef(true)
+  const activeCustomerIdRef = useRef(ctx.customer.id)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const handleUnauthorized = (err: unknown): boolean => {
     if (err instanceof StoreApiError && err.status === 401) {
       router.replace(WISHLIST_LOGIN_REDIRECT)
@@ -40,22 +50,27 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
 
   useEffect(() => {
     let active = true
+    activeCustomerIdRef.current = ctx.customer.id
+    setProducts([])
+    setShareUrl(null)
+    setShareExpiresAt(null)
+    setCopied(false)
     setLoading(true)
     setError(null)
     void (async () => {
       try {
         const res = await fetchAccountWishlist()
-        if (!active) return
+        if (!active || !mountedRef.current || activeCustomerIdRef.current !== ctx.customer.id) return
         setProducts(Array.isArray(res.products) ? res.products : [])
       } catch (err) {
-        if (!active) return
+        if (!active || !mountedRef.current || activeCustomerIdRef.current !== ctx.customer.id) return
         if (err instanceof StoreApiError && err.status === 401) {
           router.replace(WISHLIST_LOGIN_REDIRECT)
           return
         }
         setError('Unable to load your saved items right now. Please refresh.')
       } finally {
-        if (active) setLoading(false)
+        if (active && mountedRef.current && activeCustomerIdRef.current === ctx.customer.id) setLoading(false)
       }
     })()
     return () => {
@@ -65,36 +80,46 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
 
   const handleRemove = async (productId: string) => {
     if (removingId) return
+    const requestCustomerId = activeCustomerIdRef.current
     setRemovingId(productId)
     setError(null)
     try {
       await updateAccountWishlist(productId, 'remove')
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       setProducts((prev) => prev.filter((p) => p.id !== productId))
       setShareUrl(null)
     } catch (err) {
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       if (handleUnauthorized(err)) return
       setError('Unable to remove item right now. Please try again.')
     } finally {
-      setRemovingId(null)
+      if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {
+        setRemovingId(null)
+      }
     }
   }
 
   const handleShare = async () => {
     if (sharing || products.length === 0) return
+    const requestCustomerId = activeCustomerIdRef.current
     setSharing(true)
     setError(null)
     setCopied(false)
     try {
       const res = await createAccountWishlistShare()
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       const origin =
         typeof window !== 'undefined' ? window.location.origin : 'https://www.365d4u.com'
       setShareUrl(`${origin}/share-collection?token=${encodeURIComponent(res.token)}`)
       setShareExpiresAt(new Date(res.expires_at).toISOString())
     } catch (err) {
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       if (handleUnauthorized(err)) return
       setError('Unable to create a shareable link right now. Please try again.')
     } finally {
-      setSharing(false)
+      if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {
+        setSharing(false)
+      }
     }
   }
 

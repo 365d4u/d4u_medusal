@@ -42,7 +42,7 @@ function formatStandardOrderStatus(status: string): {
 }
 
 function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
-  const { redirectToLogin } = ctx
+  const { customer, redirectToLogin } = ctx
   const [orders, setOrders] = useState<AccountStandardOrderSummary[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -51,17 +51,20 @@ function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 
   const mountedRef = useRef(true)
   const seqRef = useRef(0)
+  const activeCustomerIdRef = useRef(customer.id)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      seqRef.current += 1
     }
   }, [])
 
   const loadOrders = useCallback(
     async (nextOffset: number) => {
       const seq = ++seqRef.current
+      const requestCustomerId = activeCustomerIdRef.current
       setLoading(true)
       setError(null)
       try {
@@ -69,19 +72,35 @@ function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           limit: PAGE_SIZE,
           offset: nextOffset,
         })
-        if (!mountedRef.current || seq !== seqRef.current) return
+        if (
+          !mountedRef.current ||
+          seq !== seqRef.current ||
+          activeCustomerIdRef.current !== requestCustomerId
+        ) {
+          return
+        }
         setOrders(res.orders)
         setTotalCount(res.count)
         setOffset(res.offset)
       } catch (err) {
-        if (!mountedRef.current || seq !== seqRef.current) return
+        if (
+          !mountedRef.current ||
+          seq !== seqRef.current ||
+          activeCustomerIdRef.current !== requestCustomerId
+        ) {
+          return
+        }
         if (err instanceof StoreApiError && err.status === 401) {
           redirectToLogin('expired')
           return
         }
         setError(describeAccountError(err))
       } finally {
-        if (mountedRef.current && seq === seqRef.current) {
+        if (
+          mountedRef.current &&
+          seq === seqRef.current &&
+          activeCustomerIdRef.current === requestCustomerId
+        ) {
           setLoading(false)
         }
       }
@@ -90,8 +109,14 @@ function StandardOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   )
 
   useEffect(() => {
+    activeCustomerIdRef.current = customer.id
+    seqRef.current += 1
+    setOrders([])
+    setTotalCount(0)
+    setOffset(0)
+    setError(null)
     void loadOrders(0)
-  }, [loadOrders])
+  }, [customer.id, loadOrders])
 
   const hasPrevious = offset > 0
   const hasNext = offset + orders.length < totalCount

@@ -98,38 +98,71 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
   const [busyAddressId, setBusyAddressId] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
+  const reqSeqRef = useRef(0)
+  const activeCustomerIdRef = useRef(customer.id)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      reqSeqRef.current += 1
     }
   }, [])
 
   const loadAddresses = useCallback(async () => {
+    const seq = ++reqSeqRef.current
+    const requestCustomerId = activeCustomerIdRef.current
     setLoading(true)
     setError(null)
     try {
       const res = await fetchAccountAddresses()
-      if (!mountedRef.current) return
+      if (
+        !mountedRef.current ||
+        reqSeqRef.current !== seq ||
+        activeCustomerIdRef.current !== requestCustomerId
+      ) {
+        return
+      }
       setAddresses(res.addresses)
     } catch (err) {
-      if (!mountedRef.current) return
+      if (
+        !mountedRef.current ||
+        reqSeqRef.current !== seq ||
+        activeCustomerIdRef.current !== requestCustomerId
+      ) {
+        return
+      }
       if (err instanceof StoreApiError && err.status === 401) {
         redirectToLogin('expired')
         return
       }
       setError(describeAccountError(err))
     } finally {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        reqSeqRef.current === seq &&
+        activeCustomerIdRef.current === requestCustomerId
+      ) {
         setLoading(false)
       }
     }
   }, [redirectToLogin])
 
   useEffect(() => {
+    activeCustomerIdRef.current = customer.id
+    reqSeqRef.current += 1
+    setAddresses([])
+    setFormOpen(false)
+    setEditingId(null)
+    setEditingOriginal(null)
+    setForm(EMPTY_FORM)
+    setFeedback(null)
+    setError(null)
+    setFormError(null)
+    setConfirmDeleteId(null)
+    setBusyAddressId(null)
     void loadAddresses()
-  }, [loadAddresses])
+  }, [customer.id, loadAddresses])
 
   const openCreateForm = () => {
     setEditingId(null)
@@ -183,12 +216,13 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     setSaving(true)
     setFormError(null)
     setFeedback(null)
+    const requestCustomerId = activeCustomerIdRef.current
 
     try {
       if (editingId && editingOriginal) {
         const patchPayload = buildAddressEditPayload(editingOriginal, form)
         await updateAccountAddress(editingId, patchPayload)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
         setFeedback('Address updated.')
       } else {
         const createPayload: AccountAddressInput = {
@@ -207,20 +241,20 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
           is_default_billing: form.is_default_billing,
         }
         await createAccountAddress(createPayload)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
         setFeedback('New address saved to your address book.')
       }
       closeForm()
       await loadAddresses()
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       if (err instanceof StoreApiError && err.status === 401) {
         redirectToLogin('expired')
         return
       }
       setFormError(describeAccountError(err))
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {
         setSaving(false)
       }
     }
@@ -231,12 +265,13 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     field: 'is_default_shipping' | 'is_default_billing'
   ) => {
     if (busyAddressId) return
+    const requestCustomerId = activeCustomerIdRef.current
     setBusyAddressId(addrId)
     setError(null)
     setFeedback(null)
     try {
       await updateAccountAddress(addrId, { [field]: true })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       setFeedback(
         field === 'is_default_shipping'
           ? 'Default shipping address updated.'
@@ -244,14 +279,14 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
       )
       await loadAddresses()
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       if (err instanceof StoreApiError && err.status === 401) {
         redirectToLogin('expired')
         return
       }
       setError(describeAccountError(err))
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {
         setBusyAddressId(null)
       }
     }
@@ -259,24 +294,25 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
 
   const handleDelete = async (addrId: string) => {
     if (busyAddressId) return
+    const requestCustomerId = activeCustomerIdRef.current
     setBusyAddressId(addrId)
     setError(null)
     setFeedback(null)
     try {
       await deleteAccountAddress(addrId)
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       setConfirmDeleteId(null)
       setFeedback('Address removed from your address book.')
       await loadAddresses()
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       if (err instanceof StoreApiError && err.status === 401) {
         redirectToLogin('expired')
         return
       }
       setError(describeAccountError(err))
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {
         setBusyAddressId(null)
       }
     }

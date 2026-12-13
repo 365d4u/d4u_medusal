@@ -42,6 +42,118 @@ export type GoogleSubmissionOutcome =
       message: string
     }
 
+export interface GoogleAttemptTicket {
+  attemptId: number
+  challengeToken: string
+}
+
+export interface GoogleAuthAttemptGuard {
+  beginInitialSubmit: (challengeToken: string) => GoogleAttemptTicket | null
+  beginVerifySubmit: (challengeToken: string) => GoogleAttemptTicket | null
+  isCurrentAttempt: (attemptId: number) => boolean
+  finishAttempt: (attemptId: number) => void
+  invalidate: () => void
+  isInFlight: () => boolean
+}
+
+export type GoogleTransitionDecision =
+  | { kind: 'ignore' }
+  | { kind: 'authenticated'; customer: AccountCustomerProfile }
+  | { kind: 'enter_verify'; pending: PendingGoogleVerification }
+  | {
+      kind: 'reset_to_email_with_fresh_challenge'
+      message: string
+    }
+  | {
+      kind: 'stay_error'
+      message: string
+      requestFreshChallenge: boolean
+    }
+
+/**
+ * Synchronous mutex + monotonic attempt sequence for Google GIS callbacks and
+ * 409 verification follow-ups:
+ * - Blocks concurrent duplicate callbacks while a submission is in flight.
+ * - Blocks duplicate initial callbacks reusing a challenge already submitted
+ *   (e.g., GIS firing a second callback after a 409 already entered `google_verify`).
+ * - Ignores out-of-order late responses from superseded attempt IDs.
+ */
+export function createGoogleAuthAttemptGuard(): GoogleAuthAttemptGuard {
+  let attemptSeq = 0
+  let inFlight = false
+  const submittedInitialChallenges = new Set<string>()
+
+  return {
+    beginInitialSubmit(rawChallengeToken: string) {
+      const challengeToken = rawChallengeToken.trim()
+      if (!challengeToken || inFlight || submittedInitialChallenges.has(challengeToken)) {
+        return null
+      }
+      inFlight = true
+      submittedInitialChallenges.add(challengeToken)
+      const attemptId = ++attemptSeq
+      return { attemptId, challengeToken }
+    },
+    beginVerifySubmit(rawChallengeToken: string) {
+      const challengeToken = rawChallengeToken.trim()
+      if (!challengeToken || inFlight) {
+        return null
+      }
+      inFlight = true
+      const attemptId = ++attemptSeq
+      return { attemptId, challengeToken }
+    },
+    isCurrentAttempt(attemptId: number) {
+      return attemptId === attemptSeq
+    },
+    finishAttempt(attemptId: number) {
+      if (attemptId === attemptSeq) {
+        inFlight = false
+      }
+    },
+    invalidate() {
+      attemptSeq += 1
+      inFlight = false
+    },
+    isInFlight() {
+      return inFlight
+    },
+  }
+}
+
+/**
+ * Unified state transition resolver for both initial Google credential callbacks
+ * and 409 verification code submissions.
+ * Guarantees that any current `INVALID_GOOGLE_CHALLENGE` (401) always clears
+ * pending verification state, returns to the `email` step, and requests one fresh challenge.
+ */
+export function resolveGoogleSubmissionTransition(params: {
+  phase: 'initial' | 'verify'
+  outcome: GoogleSubmissionOutcome
+  isCurrentAttempt: boolean
+}): GoogleTransitionDecision {
+  if (!params.isCurrentAttempt) {
+    return { kind: 'ignore' }
+  }
+  if (params.outcome.kind === 'authenticated') {
+    return { kind: 'authenticated', customer: params.outcome.customer }
+  }
+  if (params.outcome.kind === 'verification_required') {
+    return { kind: 'enter_verify', pending: params.outcome.pending }
+  }
+  if (params.outcome.kind === 'challenge_invalid') {
+    return {
+      kind: 'reset_to_email_with_fresh_challenge',
+      message: params.outcome.message,
+    }
+  }
+  return {
+    kind: 'stay_error',
+    message: params.outcome.message,
+    requestFreshChallenge: params.phase === 'initial',
+  }
+}
+
 /**
  * Fetches a fresh Google sign-in challenge from the BFF and initializes GIS
  * with the raw `nonce` verbatim (never SHA-256 hashed in the browser).

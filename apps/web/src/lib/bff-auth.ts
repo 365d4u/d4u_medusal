@@ -1970,7 +1970,7 @@ export async function handleAccountLogout(
         remote_revoked: false,
         code: 'LOGOUT_REMOTE_FAILED',
         message:
-          'Signed out on this browser, but remote session revocation could not be confirmed.',
+          'Signed out on this browser. We couldn’t confirm whether your other devices were signed out.',
       },
       { status: 503, setCookies: clearCookies }
     )
@@ -2034,7 +2034,7 @@ export async function handleAccountLogout(
           message:
             typeof parsed.message === 'string' && parsed.message.trim()
               ? parsed.message.trim()
-              : 'Signed out on this browser, but remote session revocation could not be confirmed.',
+              : 'Signed out on this browser. We couldn’t confirm whether your other devices were signed out.',
         },
         { status: 401, setCookies: clearCookies }
       )
@@ -2047,7 +2047,7 @@ export async function handleAccountLogout(
         remote_revoked: false,
         code: 'LOGOUT_REMOTE_FAILED',
         message:
-          'Signed out on this browser, but remote session revocation could not be confirmed.',
+          'Signed out on this browser. We couldn’t confirm whether your other devices were signed out.',
       },
       {
         status:
@@ -2067,7 +2067,7 @@ export async function handleAccountLogout(
         remote_revoked: false,
         code: 'LOGOUT_REMOTE_FAILED',
         message:
-          'Signed out on this browser, but remote session revocation could not be confirmed.',
+          'Signed out on this browser. We couldn’t confirm whether your other devices were signed out.',
       },
       {
         status:

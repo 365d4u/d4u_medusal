@@ -14,6 +14,7 @@ import { ProductDetailClient } from '@/components/pdp/ProductDetailClient'
 import { readCartSalesChannelFromCookieHeader } from '@/lib/cart-checkout-bff'
 import {
   createEmptyGlobalPolicies,
+  describeProductDetailError,
   fetchGlobalPoliciesDetailed,
   fetchProductDiscussionDetailed,
   serializeJsonLd,
@@ -90,6 +91,12 @@ export default async function ProductDetailPage({
     notFound()
   }
   if (resolution.kind === 'error') {
+    console.warn('[pdp] product detail temporarily unavailable', {
+      handle,
+      status: resolution.status ?? 503,
+      category: resolution.errorCategory ?? 'unavailable',
+    })
+    const customerMessage = describeProductDetailError(resolution)
     return (
       <main id="main-content" className="w-full bg-white text-[#111111]">
         <div className="mx-auto max-w-[680px] px-4 sm:px-6 py-20 text-center space-y-5">
@@ -100,7 +107,7 @@ export default async function ProductDetailPage({
             Unable to Load Product Details Right Now
           </h1>
           <p className="m-0 text-sm text-[#595959] leading-relaxed">
-            {resolution.message}
+            {customerMessage}
           </p>
           <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
             <Link

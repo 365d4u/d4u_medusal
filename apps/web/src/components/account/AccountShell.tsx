@@ -1,6 +1,7 @@
 'use client'
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -18,6 +19,10 @@ import {
   type AccountCustomerProfile,
   type AccountLoginRedirectReason,
 } from '@/lib/account-api'
+import {
+  createAccountSessionController,
+  type AccountSessionController,
+} from '@/lib/account-session-guard'
 import { subscribeSessionChanges } from '@/lib/store-api'
 import { useCart } from '@/components/cart/CartProvider'
 import { PageContainer } from '@/components/layout/PageContainer'
@@ -148,14 +153,16 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   const [customer, setCustomer] = useState<AccountCustomerProfile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [verifyingSession, setVerifyingSession] = useState(false)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [signOutError, setSignOutError] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
 
   const mountedRef = useRef(true)
   const redirectingRef = useRef(false)
-  const hadAuthenticatedSessionRef = useRef(false)
-  const refreshingRef = useRef(false)
+  const signingOutRef = useRef(false)
+  const clearCartLocalRef = useRef(clearCartLocal)
+  clearCartLocalRef.current = clearCartLocal
 
   useEffect(() => {
     mountedRef.current = true
@@ -184,42 +191,43 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     [clearCartLocal, pathname, router]
   )
 
-  const refreshSession = useCallback(async (): Promise<AccountCustomerProfile | null> => {
-    if (refreshingRef.current) return null
-    refreshingRef.current = true
-    setSessionError(null)
-    try {
-      const res = await fetchAccountSession()
-      if (!mountedRef.current) return null
-      if (!res.authenticated || !res.customer) {
-        const lostActiveSession = hadAuthenticatedSessionRef.current
-        hadAuthenticatedSessionRef.current = false
-        setCustomer(null)
-        const redirectReason: AccountLoginRedirectReason | undefined = res.revoked
-          ? 'expired'
-          : lostActiveSession
-            ? 'signed_out'
-            : undefined
+  const redirectToLoginRef = useRef(redirectToLogin)
+  redirectToLoginRef.current = redirectToLogin
+
+  const sessionControllerRef = useRef<AccountSessionController | null>(null)
+  if (!sessionControllerRef.current) {
+    sessionControllerRef.current = createAccountSessionController({
+      fetchSession: () => fetchAccountSession(),
+      describeError: describeAccountError,
+      isMounted: () => mountedRef.current,
+      isRedirecting: () => redirectingRef.current,
+      onCustomerChange: (next) => {
+        setCustomer(next)
+      },
+      onLoadingChange: (next) => {
+        setLoading(next)
+      },
+      onVerifyingChange: (next) => {
+        setVerifyingSession(next)
+      },
+      onSessionErrorChange: (next) => {
+        setSessionError(next)
+      },
+      onClearTransientUi: () => {
+        setSignOutError(null)
+      },
+      onUnauthenticated: (redirectReason) => {
         if (shouldClearCartOnAccountLoginRedirect(redirectReason)) {
-          clearCartLocal()
+          clearCartLocalRef.current()
         }
-        redirectToLogin(redirectReason)
-        return null
-      }
-      hadAuthenticatedSessionRef.current = true
-      setCustomer(res.customer)
-      return res.customer
-    } catch (err) {
-      if (!mountedRef.current) return null
-      setSessionError(describeAccountError(err))
-      return null
-    } finally {
-      refreshingRef.current = false
-      if (mountedRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [clearCartLocal, redirectToLogin])
+        redirectToLoginRef.current(redirectReason)
+      },
+    })
+  }
+
+  const refreshSession = useCallback(async (): Promise<AccountCustomerProfile | null> => {
+    return sessionControllerRef.current?.refresh() ?? null
+  }, [])
 
   useEffect(() => {
     void refreshSession()
@@ -228,27 +236,32 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   // Sync account identity across tabs (BroadcastChannel / storage signal) and on tab focus/visibility.
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
-    const triggerRefresh = () => {
-      if (!mountedRef.current || redirectingRef.current) return
-      void refreshSession()
+    const handleSessionSignal = () => {
+      if (!mountedRef.current || redirectingRef.current || signingOutRef.current) return
+      void sessionControllerRef.current?.handleSessionChanged()
     }
-    const unsubscribe = subscribeSessionChanges(triggerRefresh)
+    const triggerPassiveRefresh = () => {
+      if (!mountedRef.current || redirectingRef.current || signingOutRef.current) return
+      void sessionControllerRef.current?.refresh()
+    }
+    const unsubscribe = subscribeSessionChanges(handleSessionSignal)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        triggerRefresh()
+        triggerPassiveRefresh()
       }
     }
-    window.addEventListener('focus', triggerRefresh)
+    window.addEventListener('focus', triggerPassiveRefresh)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
       unsubscribe()
-      window.removeEventListener('focus', triggerRefresh)
+      window.removeEventListener('focus', triggerPassiveRefresh)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [refreshSession])
+  }, [])
 
   const handleSignOut = async () => {
-    if (signingOut) return
+    if (signingOut || signingOutRef.current) return
+    signingOutRef.current = true
     setSigningOut(true)
     setSignOutError(null)
     try {
@@ -276,6 +289,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       if (!mountedRef.current) return
       setSignOutError(describeAccountError(err))
     } finally {
+      signingOutRef.current = false
       if (mountedRef.current) {
         setSigningOut(false)
       }
@@ -292,7 +306,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     }
   }, [customer, refreshSession, redirectToLogin])
 
-  if (loading) {
+  if (loading || verifyingSession) {
     return (
       <PageContainer>
         <div className="flex flex-col lg:flex-row gap-8">
@@ -301,9 +315,17 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
             <div className="h-64 rounded-xl bg-[#F7F7F7] border border-[#E5E5E5] animate-pulse" />
           </div>
           <div className="flex-1 min-w-0">
-            <Card padding="lg" className="text-center space-y-3">
+            <Card
+              padding="lg"
+              data-testid={verifyingSession ? 'account-session-verifying' : 'account-session-loading'}
+              className="text-center space-y-3"
+            >
               <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
-              <p className="text-xs text-[#595959]">Loading your account…</p>
+              <p className="text-xs text-[#595959]">
+                {verifyingSession
+                  ? 'Updating your account session…'
+                  : 'Loading your account…'}
+              </p>
             </Card>
           </div>
         </div>
@@ -500,7 +522,9 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
         <section className="flex-1 min-w-0 w-full space-y-4">
           {signOutError ? <Alert variant="danger">{signOutError}</Alert> : null}
-          {shellContext ? children(shellContext) : null}
+          {shellContext ? (
+            <Fragment key={customer.id}>{children(shellContext)}</Fragment>
+          ) : null}
         </section>
       </div>
     </PageContainer>

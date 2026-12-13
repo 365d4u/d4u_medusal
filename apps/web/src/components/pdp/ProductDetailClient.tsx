@@ -29,10 +29,9 @@ import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import {
-  clearPendingWishlistIntent,
+  executePdpWishlistClick,
   replayPendingWishlistSave,
   savePendingWishlistIntent,
-  toggleAccountWishlist,
 } from '@/lib/account-api'
 import {
   extractProductCraftsmanshipHighlights,
@@ -174,7 +173,12 @@ export function ProductDetailClient({
   const [savedInWishlist, setSavedInWishlist] = useState(false)
   const [wishlistBusy, setWishlistBusy] = useState(false)
   const [wishlistMessage, setWishlistMessage] = useState<string | null>(null)
+  const [pendingUrlFlag, setPendingUrlFlag] = useState(wishlistPending)
   const resumedIntentRef = useRef(false)
+
+  useEffect(() => {
+    setPendingUrlFlag(wishlistPending)
+  }, [wishlistPending])
 
   // Sticky bottom action bar visibility state
   const primaryCtaRef = useRef<HTMLDivElement | null>(null)
@@ -216,6 +220,7 @@ export function ProductDetailClient({
         if (!res.replayed) return
         if (res.ok) {
           setSavedInWishlist(res.saved)
+          setPendingUrlFlag(false)
           setWishlistMessage('Saved to your 365D4U wishlist.')
           router.replace(`/product/${encodeURIComponent(product.handle)}`, {
             scroll: false,
@@ -262,15 +267,26 @@ export function ProductDetailClient({
     setWishlistBusy(true)
     setWishlistMessage(null)
     try {
-      const res = await toggleAccountWishlist(product.id)
-      clearPendingWishlistIntent(product.id)
-      const nowSaved =
-        typeof res.saved === 'boolean'
-          ? res.saved
-          : Array.isArray(res.ids) && res.ids.includes(product.id)
-      setSavedInWishlist(nowSaved)
+      const outcome = await executePdpWishlistClick({
+        productId: product.id,
+        savedInWishlist,
+        wishlistPending: pendingUrlFlag,
+      })
+      if (outcome.action === 'save' && !outcome.saved) {
+        setWishlistMessage(
+          'Unable to save this piece right now. Please tap the heart icon to try again.'
+        )
+        return
+      }
+      setSavedInWishlist(outcome.saved)
+      if (outcome.shouldStripPendingUrl) {
+        setPendingUrlFlag(false)
+        router.replace(`/product/${encodeURIComponent(product.handle)}`, {
+          scroll: false,
+        })
+      }
       setWishlistMessage(
-        nowSaved ? 'Saved to your wishlist.' : 'Removed from your wishlist.'
+        outcome.saved ? 'Saved to your wishlist.' : 'Removed from your wishlist.'
       )
     } catch (err) {
       if (err instanceof StoreApiError && err.status === 401) {
@@ -282,7 +298,11 @@ export function ProductDetailClient({
         router.push(`/account/login?next=${encodeURIComponent(returnTo)}`)
         return
       }
-      setWishlistMessage('Unable to update wishlist right now. Please try again.')
+      setWishlistMessage(
+        pendingUrlFlag
+          ? 'Unable to save this piece right now. Please tap the heart icon to try again.'
+          : 'Unable to update wishlist right now. Please try again.'
+      )
     } finally {
       setWishlistBusy(false)
     }

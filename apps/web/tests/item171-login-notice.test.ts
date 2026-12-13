@@ -26,10 +26,12 @@ describe('Item 171: Login sign-out notice tone, step dismissal, and one-time URL
     const localOnly = resolveLoginNotice('local_only')
     assert.equal(localOnly?.variant, 'warning')
     assert.match(localOnly?.message ?? '', /Signed out on this browser/i)
+    assert.doesNotMatch(localOnly?.message ?? '', /revocation|payload|HttpOnly|\bBFF\b|\bJWT\b/i)
 
     const alreadySignedOut = resolveLoginNotice('already_signed_out')
     assert.equal(alreadySignedOut?.variant, 'warning')
-    assert.match(alreadySignedOut?.message ?? '', /No active session was found/i)
+    assert.match(alreadySignedOut?.message ?? '', /already signed out on this browser/i)
+    assert.doesNotMatch(alreadySignedOut?.message ?? '', /revocation|payload|HttpOnly|\bBFF\b|\bJWT\b/i)
 
     assert.equal(resolveLoginNotice(null), null)
     assert.equal(resolveLoginNotice(undefined), null)

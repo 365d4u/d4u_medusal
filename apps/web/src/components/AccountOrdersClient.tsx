@@ -65,17 +65,20 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 
   const mountedRef = useRef(true)
   const reqSeqRef = useRef(0)
+  const activeCustomerIdRef = useRef(customer.id)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      reqSeqRef.current += 1
     }
   }, [])
 
   const loadOrders = useCallback(
     async (nextOffset: number) => {
       const seq = ++reqSeqRef.current
+      const requestCustomerId = activeCustomerIdRef.current
       setLoading(true)
       setError(null)
 
@@ -84,14 +87,22 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           limit: PAGE_SIZE,
           offset: nextOffset,
         })
-        if (!mountedRef.current || reqSeqRef.current !== seq) {
+        if (
+          !mountedRef.current ||
+          reqSeqRef.current !== seq ||
+          activeCustomerIdRef.current !== requestCustomerId
+        ) {
           return
         }
         setOrders(res.orders)
         setTotalCount(res.count)
         setOffset(res.offset)
       } catch (err) {
-        if (!mountedRef.current || reqSeqRef.current !== seq) {
+        if (
+          !mountedRef.current ||
+          reqSeqRef.current !== seq ||
+          activeCustomerIdRef.current !== requestCustomerId
+        ) {
           return
         }
         if (err instanceof StoreApiError && err.status === 401) {
@@ -100,7 +111,11 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         }
         setError(describeAccountError(err))
       } finally {
-        if (mountedRef.current && reqSeqRef.current === seq) {
+        if (
+          mountedRef.current &&
+          reqSeqRef.current === seq &&
+          activeCustomerIdRef.current === requestCustomerId
+        ) {
           setLoading(false)
         }
       }
@@ -109,8 +124,14 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   )
 
   useEffect(() => {
+    activeCustomerIdRef.current = customer.id
+    reqSeqRef.current += 1
+    setOrders([])
+    setTotalCount(0)
+    setOffset(0)
+    setError(null)
     void loadOrders(0)
-  }, [loadOrders])
+  }, [customer.id, loadOrders])
 
   const filteredOrders = useMemo(() => {
     if (filter === 'all') return orders

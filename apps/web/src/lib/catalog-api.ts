@@ -186,11 +186,41 @@ export interface ProductDetailView {
   variants: ProductVariantView[]
 }
 
+export type ProductDetailErrorCategory =
+  | 'timeout'
+  | 'unavailable'
+  | 'invalid_response'
+
 export type ProductDetailResolution =
   | { kind: 'match'; product: ProductDetailView }
   | { kind: 'redirect'; destination: string }
   | { kind: 'not_found' }
-  | { kind: 'error'; status?: number; message: string }
+  | {
+      kind: 'error'
+      status?: number
+      errorCategory?: ProductDetailErrorCategory
+      message: string
+    }
+
+/**
+ * Maps internal catalog error categories to fixed, friendly customer-facing copy.
+ * Never exposes upstream diagnostic strings, payload errors, or byte limits to shoppers.
+ */
+export function describeProductDetailError(resolution: {
+  status?: number
+  errorCategory?: ProductDetailErrorCategory
+}): string {
+  if (resolution.errorCategory === 'timeout' || resolution.status === 504) {
+    return 'This piece is taking longer than expected to load. Please try again in a moment.'
+  }
+  if (
+    resolution.errorCategory === 'invalid_response' ||
+    resolution.status === 502
+  ) {
+    return 'We ran into a temporary issue loading details for this piece. Please try again or browse our catalog.'
+  }
+  return 'We’re unable to load this piece right now. Please try again shortly or browse our catalog.'
+}
 
 export interface PolicyFaqItem {
   question: string
@@ -2202,9 +2232,16 @@ export async function fetchProductDetailByHandle(
     if (res.status === 404 && res.code !== 'CATALOG_CONTEXT_NOT_FOUND') {
       return { kind: 'not_found' }
     }
+    const errorCategory: ProductDetailErrorCategory =
+      res.timedOut || res.status === 504
+        ? 'timeout'
+        : res.tooLarge || res.status === 502
+          ? 'invalid_response'
+          : 'unavailable'
     return {
       kind: 'error',
       status: res.status,
+      errorCategory,
       message:
         res.message ||
         'We could not load this product right now. Please refresh and try again.',
@@ -2216,6 +2253,7 @@ export async function fetchProductDetailByHandle(
     return {
       kind: 'error',
       status: 502,
+      errorCategory: 'invalid_response',
       message: 'Catalog service returned an invalid product payload.',
     }
   }
@@ -2240,6 +2278,7 @@ export async function fetchProductDetailByHandle(
     return {
       kind: 'error',
       status: 502,
+      errorCategory: 'invalid_response',
       message: 'Catalog service returned an invalid redirect destination.',
     }
   }
@@ -2249,6 +2288,7 @@ export async function fetchProductDetailByHandle(
     return {
       kind: 'error',
       status: 502,
+      errorCategory: 'invalid_response',
       message: 'Catalog service returned an incomplete product payload.',
     }
   }

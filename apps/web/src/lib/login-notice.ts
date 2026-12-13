@@ -34,14 +34,13 @@ export function resolveLoginNotice(
       }
     case 'already_signed_out':
       return {
-        message:
-          'No active session was found on this browser. Local session data is cleared, and remote session revocation could not be confirmed.',
+        message: 'You’re already signed out on this browser.',
         variant: 'warning',
       }
     case 'local_only':
       return {
         message:
-          'Signed out on this browser, though remote session revocation could not be confirmed.',
+          'Signed out on this browser. We couldn’t confirm whether your other devices were signed out.',
         variant: 'warning',
       }
     default:
