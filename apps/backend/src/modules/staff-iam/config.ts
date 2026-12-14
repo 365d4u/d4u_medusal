@@ -58,7 +58,7 @@ export function iamConfig(env = process.env) {
     clientId: env.IAM_CLIENT_ID!, clientSecret: env.IAM_CLIENT_SECRET!, scopes: env.IAM_SCOPES!,
     logoutRedirect: env.STAFF_IAM_LOGOUT_REDIRECT_URI,
     bootstrap: JSON.parse(env.STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS || '[]') as string[],
-    key: Buffer.from(hkdfSync('sha256', env.STAFF_IAM_TOKEN_ENCRYPTION_KEY || env.COOKIE_SECRET!,
+    key: Buffer.from(hkdfSync('sha256', env.STAFF_IAM_TOKEN_ENCRYPTION_KEY?.trim() || env.COOKIE_SECRET!.trim(),
       '', 'd4u/staff-iam/v1', 32)),
   }
 }

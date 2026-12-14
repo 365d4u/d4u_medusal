@@ -43,7 +43,7 @@ export function publicConfig(_req: MedusaRequest, res: MedusaResponse) {
 
 export function safeReturn(value: unknown) {
   const fallback = '/app/orders'
-  if (typeof value !== 'string' || !/^\/app(?:\/|$)/.test(value) ||
+  if (typeof value !== 'string' || !/^\/app(?:\/|\?|#|$)/.test(value) ||
     /[\\\s\x00-\x1f\x7f]|\/\/|%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(value)) return fallback
   const url = URL.parse(value,'https://staff.invalid')
   return url && /^\/app(?:\/|$)/.test(url.pathname) ? value : fallback

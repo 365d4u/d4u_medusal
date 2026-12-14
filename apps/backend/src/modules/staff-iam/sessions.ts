@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
-import type { Row } from '../customization/store'
+import type { Connection, Row } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
 import { iamClient, type Identity } from './client'
 import type { IamConfig } from './config'
@@ -48,18 +48,27 @@ const active = `SELECT s.* FROM d4u_staff_iam_session s WHERE session_token_hash
   AND revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM d4u_staff_iam_revoked_session r
     WHERE r.issuer=s.issuer AND r.iam_session_id=s.iam_session_id)`
 
+function openSessionToken(key: Buffer, s: Row, kind: 'access' | 'refresh') {
+  try { return open(key,kind+':'+s.id,s[kind+'_token_enc']) }
+  catch { return null }
+}
+
+async function invalidate(db: Connection, id: string, reason: 'invalid' | 'refresh' = 'invalid') {
+  await db.query(`UPDATE d4u_staff_iam_session SET ${eraseTokens},revoked_reason=$2
+    WHERE id=$1 AND revoked_at IS NULL`, [id,reason])
+  return null
+}
+
 // A database row lock also coalesces rotations across different Medusa workers.
 // Re-read after waiting, so only one caller redeems a given refresh token.
 async function refresh(config: IamConfig, hash: string, previous: Row) {
   return transaction(async db => {
     const { rows: [s] } = await db.query(active + ' FOR UPDATE', [hash])
     if (!s || s.access_token_enc !== previous.access_token_enc) return s
-    const token = open(config.key,'refresh:'+s.id,s.refresh_token_enc)
-    const result = await iamClient(config).refresh(token).catch(() => null)
-    if (!result) {
-      await db.query(`UPDATE d4u_staff_iam_session SET ${eraseTokens},revoked_reason='refresh' WHERE id=$1`, [s.id])
-      return null
-    }
+    const token = openSessionToken(config.key,s,'refresh')
+    if (token === null) return invalidate(db,s.id)
+    const result = await iamClient(config).refresh(token)
+    if (!result) return invalidate(db,s.id,'refresh')
     return (await db.query(`UPDATE d4u_staff_iam_session SET access_token_enc=$2,refresh_token_enc=$3,
       expires_at=$4,updated_at=now() WHERE id=$1 RETURNING *`, [s.id,
       seal(config.key,'access:'+s.id,result.access_token),
@@ -73,25 +82,22 @@ export async function validateSession(config: IamConfig, sid: string, apps: bool
   let { rows: [s] } = await db.query(active,[hash])
   if (!s) return null
   if (!originAllowed) return 'forbidden' as const
-  const invalidate = async () => {
-    await db.query(`UPDATE d4u_staff_iam_session SET ${eraseTokens},revoked_reason='invalid'
-      WHERE id=$1 AND revoked_at IS NULL`, [s.id])
-    return null
-  }
-  if (s.issuer !== config.issuer || s.client_id !== config.clientId) return invalidate()
+  if (s.issuer !== config.issuer || s.client_id !== config.clientId) return invalidate(db,s.id)
   if (s.refresh_token_enc && +new Date(s.expires_at) <= Date.now()+30000) {
     s = await refresh(config,hash,s)
     if (!s) return null
   }
-  const data = await iamClient(config).validate(open(config.key,'access:'+s.id,s.access_token_enc),apps)
-  if (!data || data.subject !== s.subject || data.sessionId !== s.iam_session_id) return invalidate()
+  const token = openSessionToken(config.key,s,'access')
+  if (token === null) return invalidate(db,s.id)
+  const data = await iamClient(config).validate(token,apps)
+  if (!data || data.subject !== s.subject || data.sessionId !== s.iam_session_id) return invalidate(db,s.id)
   // Recheck the local session and binding after the network round trip.
   const { rows: [binding] } = await db.query(`UPDATE d4u_staff_iam_session s SET last_validated_at=now(),
     updated_at=now(),expires_at=$2,scopes_json=$3 FROM d4u_staff_iam_binding b
     JOIN "user" u ON u.id=b.user_id AND u.deleted_at IS NULL
     WHERE s.id=$1 AND s.revoked_at IS NULL AND b.issuer=s.issuer AND b.subject=s.subject AND b.user_id=s.user_id
     RETURNING b.id,b.user_id`,[s.id,data.expiresAt,JSON.stringify(data.scopes)])
-  if (!binding) return invalidate()
+  if (!binding) return invalidate(db,s.id)
   return {
     context: { actor_id: binding.user_id, actor_type: 'user', auth_identity_id: 'iam:'+binding.id,
       auth_provider: 'staff-iam', app_metadata: { user_id: binding.user_id },

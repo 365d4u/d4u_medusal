@@ -55,10 +55,24 @@ test('staff-only configuration and projection boundaries', () => {
   assert.notEqual(encrypted,seal(key,'access:1',value))
   assert.equal(open(key,'access:1',encrypted),value)
   for (const aad of ['access:2','refresh:1']) assert.throws(() => open(key,aad,encrypted))
-  for (const path of ['//elsewhere','https://elsewhere','/app/../admin','/app/\\evil','/app/\r','/app/%0a','/app//evil'])
-    assert.equal(safeReturn(path),'/app/orders')
-  assert.equal(safeReturn('/app'),'/app')
   assert.equal(redactWooUrl(prefix+'/callback?code='+value+'&state=anything'),prefix+'/callback')
+})
+
+test('IAM key derivation trims the configured secret and falls back only outside production', () => {
+  const env = makeEnv('https://issuer.test','https://backend.test')
+  const blank = { ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:'   ',COOKIE_SECRET:'  '+env.COOKIE_SECRET+'  ' }
+  assert.deepEqual(iamConfig(blank).key,iamConfig({ ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:'' }).key)
+  assert.throws(() => iamConfig({ ...blank,NODE_ENV:'production' }))
+  assert.deepEqual(iamConfig({ ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:' '+env.STAFF_IAM_TOKEN_ENCRYPTION_KEY+' ' }).key,
+    iamConfig(env).key)
+})
+
+test('IAM return paths allow queries and fragments at the app root and stay inside /app', () => {
+  for (const path of ['/app','/app?tab=1','/app#orders','/app/products?page=2'])
+    assert.equal(safeReturn(path),path)
+  for (const path of ['//evil.com','https://elsewhere','/app@evil.com','/app//evil','/app/../admin',
+    '/app/%2e%2e/admin','/app/\\evil','/app/\r','/app/%0a','/app?x=//evil','/app?x=%5c','/app#%2f'])
+    assert.equal(safeReturn(path),'/app/orders')
 })
 
 test('365D IAM with the real Medusa file router, isolated user module and PGlite',async t => {
@@ -92,6 +106,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   const machines = new Set<string>(), refreshes = new Map<string,string>()
   const sensitive = [env.IAM_CLIENT_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY,env.STAFF_IAM_REVOKE_SECRET]
   let subject = 'first', mode = '', discovery = '', machineError = 0, renewable = false
+  let refreshError: number | 'offline' | 'timeout' | 'malformed' = 0
   let validations = 0, grants = 0, exchanges = 0, rotations = 0, appRequests = 0
   upstream.use(express.urlencoded({ extended:false }),express.json())
   upstream.get('/.well-known/openid-configuration',(_req,res) => {
@@ -117,9 +132,13 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     if (b.resource !== config.resource) return res.sendStatus(400)
     if (b.grant_type === 'refresh_token') {
       rotations++
+      if (refreshError === 'offline') return req.socket.destroy()
+      if (refreshError === 'timeout') return
+      if (refreshError === 'malformed') return res.send('invalid')
+      if (refreshError) return res.sendStatus(refreshError)
       const prior = refreshes.get(b.refresh_token)
       refreshes.delete(b.refresh_token)
-      if (!prior || mode === 'refresh-denied') return res.sendStatus(400)
+      if (!prior || mode === 'refresh-denied') return res.status(400).json({ error:'invalid_grant' })
       users.set(access_token,users.get(prior))
     } else {
       exchanges++
@@ -399,11 +418,19 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     }
   })
 
-  await t.test('optional refresh rotates encrypted tokens once, failed refresh erases both',async () => {
+  async function renewableSession() {
     renewable=true
-    const jar = await login('first'), hash = sha256(jar.split('=')[1])
+    const jar = await login('first')
+    const hash = sha256(jar.split('=')[1])
     const read = async () => (await pg.query<any>('SELECT * FROM d4u_staff_iam_session WHERE session_token_hash=$1',[hash])).rows[0]
-    const expire = () => pg.query('UPDATE d4u_staff_iam_session SET expires_at=now() WHERE session_token_hash=$1',[hash])
+    const expire = (seconds = 0) => pg.query(`UPDATE d4u_staff_iam_session
+      SET expires_at=now()+$2*interval '1 second' WHERE session_token_hash=$1`,[hash,seconds])
+    return { jar,read,expire }
+  }
+
+  await t.test('optional refresh rotates encrypted tokens once, invalid_grant erases both',async t => {
+    t.after(() => { renewable=false; mode='' })
+    const { jar,read,expire } = await renewableSession()
     const before = await read()
     await expire()
     const attempts = validations
@@ -418,11 +445,59 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     mode='refresh-denied'
     const result = await request(me,401,jar)
     assert(cookie(result.res,'d4u_staff_iam_sid') === 'd4u_staff_iam_sid=')
-    assert.equal((await read()).refresh_token_enc,null)
-    assert.equal((await read()).access_token_enc,null)
-    renewable=false
-    mode=''
+    const denied = await read()
+    assert(denied.revoked_at)
+    assert.equal(denied.revoked_reason,'refresh')
+    assert.equal(denied.refresh_token_enc,null)
+    assert.equal(denied.access_token_enc,null)
   })
+
+  await t.test('refresh dependency failures preserve the cookie and both ciphertexts for retry',async t => {
+    t.after(() => { renewable=false; refreshError=0 })
+    const { jar,read,expire } = await renewableSession()
+    await expire(15)
+    const before = await read()
+    assert(before.access_token_enc && before.refresh_token_enc)
+    const count = validations
+    for (refreshError of [500,502,503,429,401,403,'offline','malformed','timeout'] as const) {
+      const attempts = rotations
+      const { res,data } = await request(me,503,jar)
+      assert.equal(data.code,'IAM_UNAVAILABLE')
+      assert.equal(cookie(res,'d4u_staff_iam_sid'),'')
+      assert.equal(rotations,attempts+1)
+      assert.equal(validations,count)
+      const current = await read()
+      assert.equal(current.revoked_at,null)
+      assert.equal(current.revoked_reason,null)
+      assert.equal(current.access_token_enc,before.access_token_enc)
+      assert.equal(current.refresh_token_enc,before.refresh_token_enc)
+    }
+    refreshError=0
+    await request(me,200,jar)
+    assert.notEqual((await read()).refresh_token_enc,before.refresh_token_enc)
+  })
+
+  for (const token of ['access','refresh']) {
+    await t.test('key rotation invalidates unreadable '+token+' tokens and clears the cookie',async t => {
+      t.after(() => {
+        process.env.STAFF_IAM_TOKEN_ENCRYPTION_KEY=env.STAFF_IAM_TOKEN_ENCRYPTION_KEY
+        renewable=false
+      })
+      const { jar,read,expire } = await renewableSession()
+      if (token === 'refresh') await expire()
+      process.env.STAFF_IAM_TOKEN_ENCRYPTION_KEY=randomToken()
+      const attempts = rotations, count = validations
+      const { res } = await request(me,401,jar)
+      assert.equal(cookie(res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
+      assert.equal(rotations,attempts)
+      assert.equal(validations,count)
+      const row = await read()
+      assert(row.revoked_at)
+      assert.equal(row.revoked_reason,'invalid')
+      assert.equal(row.access_token_enc,null)
+      assert.equal(row.refresh_token_enc,null)
+    })
+  }
 
   await t.test('revocation notifier protocol, idempotent durable tombstones, logout and session isolation',async () => {
     const jar = await login('first')
