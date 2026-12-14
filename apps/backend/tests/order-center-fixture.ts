@@ -4,41 +4,47 @@ import type { PGlite } from '@electric-sql/pglite'
 // The custom ledger, funds tables, uniqueness constraints and workflows are the real ones.
 export async function nativeReadFixture(pg: PGlite) {
   await pg.exec(`
-    CREATE TEMP TABLE currency(code text PRIMARY KEY,decimal_digits int,deleted_at timestamptz);
+    CREATE TEMP TABLE currency(code text PRIMARY KEY,decimal_digits int,deleted_at timestamptz,updated_at timestamptz DEFAULT now());
     INSERT INTO currency VALUES ('usd',2),('eur',2),('jpy',0);
     CREATE TEMP TABLE "order"(id text PRIMARY KEY,display_id int,customer_id text DEFAULT 'cus_a',email text,
       currency_code text DEFAULT 'usd',metadata jsonb DEFAULT '{}',version int DEFAULT 1,status text DEFAULT 'pending',shipping_address_id text,
-      created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz,is_draft_order boolean DEFAULT false);
+      created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz,is_draft_order boolean DEFAULT false,canceled_at timestamptz);
     CREATE TEMP TABLE order_address(id text PRIMARY KEY,first_name text,last_name text,company text,address_1 text,
       address_2 text,city text,province text,country_code text,postal_code text,phone text,updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
-    CREATE TEMP TABLE order_summary(order_id text,version int DEFAULT 1,totals jsonb,deleted_at timestamptz);
-    CREATE TEMP TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
-    CREATE TEMP TABLE order_cart(order_id text,cart_id text,deleted_at timestamptz);
-    CREATE TEMP TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz);
-    CREATE TEMP TABLE d4u_storefront_checkout_attempt(order_id text,cart_id text,payment_collection_id text);
+    CREATE TEMP TABLE order_summary(order_id text,version int DEFAULT 1,totals jsonb,deleted_at timestamptz,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE order_cart(order_id text,cart_id text,deleted_at timestamptz,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE d4u_storefront_checkout_attempt(order_id text,cart_id text,payment_collection_id text,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE order_credit_line(order_id text,version int,amount numeric,reference text,reference_id text,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TEMP TABLE order_transaction(order_id text,version int,amount numeric,reference text,reference_id text,
-      currency_code text DEFAULT 'usd',deleted_at timestamptz);
+      currency_code text DEFAULT 'usd',deleted_at timestamptz,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE payment_collection(id text PRIMARY KEY,currency_code text DEFAULT 'usd',amount numeric,
       authorized_amount numeric,captured_amount numeric,refunded_amount numeric,status text DEFAULT 'completed',
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TEMP TABLE payment_session(id text PRIMARY KEY,payment_collection_id text,provider_id text,status text DEFAULT 'pending',
-      data jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),deleted_at timestamptz);
+      data jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),deleted_at timestamptz,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE payment(id text PRIMARY KEY,payment_collection_id text,payment_session_id text,provider_id text,
       currency_code text DEFAULT 'usd',data jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz,captured_at timestamptz);
-    CREATE TEMP TABLE capture(id text PRIMARY KEY,payment_id text,amount numeric,updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
-    CREATE TEMP TABLE refund_reason(id text PRIMARY KEY,label text,code text);
+    CREATE TEMP TABLE capture(id text PRIMARY KEY,payment_id text,amount numeric,updated_at timestamptz DEFAULT now(),deleted_at timestamptz,created_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE refund_reason(id text PRIMARY KEY,label text,code text,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE refund(id text PRIMARY KEY,payment_id text,amount numeric,status text,idempotency_key text,refund_reason_id text,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
-    CREATE TEMP TABLE order_fulfillment(order_id text,fulfillment_id text,deleted_at timestamptz);
+    CREATE TEMP TABLE order_fulfillment(order_id text,fulfillment_id text,deleted_at timestamptz,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE order_item(order_id text,quantity numeric,fulfilled_quantity numeric DEFAULT 0,
       shipped_quantity numeric DEFAULT 0,delivered_quantity numeric DEFAULT 0,version int DEFAULT 1,
-      updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
+      updated_at timestamptz DEFAULT now(),deleted_at timestamptz,item_id text);
     CREATE TEMP TABLE fulfillment(id text,shipped_at timestamptz,delivered_at timestamptz,canceled_at timestamptz,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TABLE IF NOT EXISTS d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
+    CREATE TEMP TABLE order_line_item(id text,variant_id text,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE reservation_item(line_item_id text,inventory_item_id text,location_id text,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE inventory_level(inventory_item_id text,location_id text,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE product_variant_inventory_item(variant_id text,updated_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE order_change(order_id text,version int,confirmed_at timestamptz,status text,change_type text,
+      deleted_at timestamptz,updated_at timestamptz DEFAULT now());
     INSERT INTO "order"(id,display_id,customer_id,email,metadata) VALUES
       ('ordinary',10001,'cus_a','payer@example.test','{"cd_no":"82","secret":"PRIVATE"}'),
       ('bill',17,'cus_b','payer@example.test','{"is_invoice":true}'),

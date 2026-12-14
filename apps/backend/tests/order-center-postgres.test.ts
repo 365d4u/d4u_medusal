@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { recordOrderEvents } from '../src/modules/customization/order-events'
+import { orderSender } from '../src/adapters/order-event-targets'
+import { recordEvidence } from '../src/modules/payment-shared/evidence'
+import { createCombinedPaymentCard, settleCombinedPaymentCard } from '../src/workflows/customization/cards'
+import { refundOrder } from '../src/workflows/customization/refunds'
+import { cancelOrderWorkflow, beginOrderEditOrderWorkflow, orderEditUpdateItemQuantityWorkflow,
+  requestOrderEditRequestWorkflow, confirmOrderEditRequestWorkflow } from '@medusajs/medusa/core-flows'
+import orderSubscriber from '../src/subscribers/order-center-events'
+import { reconcileOrderEvents, recordOrderEvents } from '../src/modules/customization/order-events'
 import { dispatchOrderEvents, replayOrderEvent } from '../src/modules/customization/order-delivery'
 import { reconcileInvoiceEmails } from '../src/lib/invoice-email'
 import { enqueuePaidOrder } from '../src/lib/paid-notifications'
@@ -8,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import express from 'express'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
@@ -111,7 +118,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     const wait=new Promise<void>(resolve=>{release=resolve})
     return {wait,release}
   }
-  async function paidOrder(invoice=true) {
+  async function paidOrder(invoice=true,requiresShipping=true) {
     const capture=randomUUID()
     const amount=invoice?150:399
     let id:string,collection:string
@@ -122,7 +129,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       collection=(await invoiceRecord(String(view.display_id))).payment_collection_id
     } else {
       const {result:order}=await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
-        shipping_address:address,items:[{title:'Pair',quantity:2,unit_price:199.5,requires_shipping:true}]}})
+        shipping_address:address,items:[{title:'Pair',quantity:2,unit_price:199.5,requires_shipping:requiresShipping}]}})
       id=order.id
       const {result:[pc]}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:id,amount}})
       collection=pc.id
@@ -614,7 +621,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
         connect:async()=>Object.assign(new EventEmitter(),{async close(){},async createConfirmChannel(){
           return Object.assign(new EventEmitter(),{async assertQueue(){},
             sendToQueue(queue:string,_body:Buffer,options:Row){queues.push(queue);messages.push(options.messageId)},
-            async waitForConfirms(){if (fail) throw new Error('offline')}})
+            async waitForConfirms(){if (fail) throw new Error('message nacked')}})
         }}) as any})
       await send()
       const statuses=async()=> (await db.query(`SELECT target,state,count(*)::int AS n FROM d4u_order_delivery
@@ -1007,5 +1014,354 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.ok(after.order_status==='cancelled' && after.amounts.net_minor===10000 ||
       after.order_status==='active' && after.amounts.net_minor===10100)
     if (race[0].status==='fulfilled') assert.deepEqual(await apply(id,cancel),race[0].value)
+  })
+  const project=(id:string)=>runtime.transaction(tx=>recordOrderEvents(tx,id))
+  const eventsFor=async(id:string,type:string)=>(await db.query(
+    'SELECT * FROM d4u_order_event WHERE order_id=$1 AND event_type=$2 ORDER BY occurred_at,cause_key',[id,'order.'+type])).rows
+  const notify=(id:string)=>orderSubscriber({container:scope,event:{name:'payment.captured',data:{id}}} as any)
+  const captureDates=async(id:string)=>(await db.query(`SELECT c.created_at FROM order_payment_collection l
+    JOIN payment p ON p.payment_collection_id=l.payment_collection_id JOIN capture c ON c.payment_id=p.id
+    WHERE l.order_id=$1 ORDER BY c.created_at,c.id`,[id])).rows.map(r=>r.created_at.toISOString())
+  for (const signals of [true,false]) await t.test('PG17 edit and top-up between projections, signals='+signals,async t=>{
+    targets(t)
+    const {id,auth}=await paidOrder(false)
+    if (signals) await notify(auth.id)
+    const item=(await orders.retrieveOrder(id,{relations:['items']})).items![0]
+    await guardNativeOperation(db,'/admin/order-edits',{order_id:id})
+    await beginOrderEditOrderWorkflow(scope).run({input:{order_id:id}})
+    await orderEditUpdateItemQuantityWorkflow(scope).run({input:{order_id:id,items:[{id:item.id,quantity:3}]}})
+    await requestOrderEditRequestWorkflow(scope).run({input:{order_id:id,requested_by:admin.id}})
+    await confirmOrderEditRequestWorkflow(scope).run({input:{order_id:id,confirmed_by:admin.id}})
+    assert.equal((await detail(id)).amounts.due_minor,19950)
+    const {result:[next]}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:id,amount:199.5}})
+    const extra=await authorize(next.id,199.5)
+    await guardNativeOperation(db,'/admin/payments/'+extra.id+'/capture',{amount:199.5})
+    await capturePaymentWorkflow(scope).run({input:{payment_id:extra.id,amount:199.5}})
+    if (signals) await Promise.all(Array.from({length:6},()=>notify(extra.id)))
+    for (let n=0;n<2;n++) await reconcileOrderEvents(runtime,{warn(){}})
+    assert.deepEqual((await db.query(`SELECT settlement_sequence,was_due FROM d4u_order_settlement WHERE order_id=$1`,
+      [id])).rows,[{settlement_sequence:2,was_due:false}])
+    const paid=await eventsFor(id,'fully_paid')
+    assert.deepEqual(paid.map(e=>[e.payload.settlement_sequence,e.payload.amounts.net_minor]),[[1,39900],[2,59850]])
+    assert.deepEqual(paid.map(e=>e.payload.occurred_at),await captureDates(id))
+    assert.equal((await eventsFor(id,'payment_recorded')).length,2)
+  })
+  for(const invoice of [false,true]) await t.test('PG17 delayed projection after refund, invoice='+invoice,async()=>{
+    const {id,auth,cmd,amount}=await paidOrder(invoice)
+    await apply(id,cmd)
+    await notify(auth.id)
+    await project(id)
+    for(const type of ['fully_paid','payment_recorded']) {
+      const rows=await eventsFor(id,type)
+      assert.deepEqual(rows.map(e=>e.payload.amounts.net_minor),[amount*100])
+      assert.deepEqual(rows.map(e=>e.payload.occurred_at),await captureDates(id))
+    }
+    const [refund]=await eventsFor(id,'refund_settled')
+    assert.equal(refund.payload.amounts.net_minor,amount*100-4000)
+  })
+  const logger={warn(){}}
+  const deliveries=async(id:string,type:string)=>(await db.query(`SELECT d.* FROM d4u_order_delivery d
+    JOIN d4u_order_event e USING(event_id,business_env) WHERE order_id=$1 AND event_type=$2 ORDER BY d.target`,
+    [id,'order.'+type])).rows
+  const retryNow=(id:string)=>db.query(`UPDATE d4u_order_delivery d SET next_at=now() FROM d4u_order_event e
+    WHERE e.event_id=d.event_id AND e.order_id=$1`,[id])
+  function targets(t:TestContext) {
+    const saved={...process.env}
+    t.after(()=>{process.env=saved})
+    Object.assign(process.env,{ORDER_CENTER_EVENTS_START_AT:new Date().toISOString(),
+      ORDER_CENTER_WEBHOOK_URL:'https://hook.invalid/events',ORDER_CENTER_WEBHOOK_SECRET:'offline',
+      ORDER_CENTER_AMQP_URL:'amqps://broker.invalid/test',ORDER_CENTER_AMQP_QUEUE:'center.test'})
+    const received:{webhook:Row[];amqp:Row[]}={webhook:[],amqp:[]}
+    const options={rejectWebhook:false,loseConfirm:false}
+    const send=(rt=runtime)=>dispatchOrderEvents(rt,logger,{
+      fetch:async(_,init)=>{
+        if (options.rejectWebhook) return new Response(null,{status:503})
+        received.webhook.push(JSON.parse(String(init!.body)))
+        return new Response(null,{status:204})
+      },
+      connect:async()=>Object.assign(new EventEmitter(),{async close(){},async createConfirmChannel(){
+        return Object.assign(new EventEmitter(),{async assertQueue(){},
+          sendToQueue(_queue:string,body:Buffer){received.amqp.push(JSON.parse(body.toString()))},
+          async waitForConfirms(){if (options.loseConfirm) throw new Error('lost connection')}})
+      }}) as any})
+    return {options,send,both:(id:string,type?:string)=>Object.values(received).map(list=>
+      list.filter(e=>e.order_id===id && (!type || e.event_type==='order.'+type)))}
+  }
+  const custom=async(body:Row={})=>createCustomDraft(runtime,{actor:admin,body:{title:'Local',
+    product_total_cents:200000,shipping_fee_cents:5000,customer_email:randomUUID()+'@example.test',...body}})
+  const produce=async(body:Row={})=>{
+    const order=await custom(body)
+    const first=await recordCustomPayment(runtime,{id:order.id,actor:finance,body:{
+      idempotency_key:randomUUID(),amount_cents:205000,note:'Local'}})
+    const id=first.medusa_order_id!
+    for (const stage of [1,2,3]) await addCustomArtifact(runtime,{actor:admin,id:order.id,body:{stage,kind:'other',
+      url:'https://example.test/local',review:{decision:'approved',evidence_note:'test'}}})
+    await act(id,{action:'set_address',address})
+    return {id,first,order}
+  }
+  async function quote(id:string,product_minor:number,revision=1) {
+    await act(id,{action:'propose_quote',product_minor,shipping_minor:5000,reason:'size'})
+    await act(id,{action:'confirm_quote',revision,evidence:'approved'})
+  }
+  await t.test('PG17 metadata after cutover cannot redate prior payment, settlement or cancellation',async t=>{
+    const {id}=await paidOrder(false)
+    const {result:other}=await createOrderWorkflow(scope).run({input:{...store,currency_code:'usd',status:'pending',
+      items:[{title:'Cancel',quantity:1,unit_price:12}]}})
+    await cancelOrderWorkflow(scope).run({input:{order_id:other.id,canceled_by:admin.id}})
+    const {send,both}=targets(t)
+    await orders.updateOrders(id,{metadata:{note:'updated'}})
+    await orders.updateOrders(other.id,{metadata:{note:'updated'}})
+    await reconcileOrderEvents(runtime,logger)
+    const [at]=await captureDates(id)
+    for (const [orderId,type,time] of [[id,'fully_paid',at],[id,'payment_recorded',at],[other.id,'cancelled',
+      (await db.query('SELECT canceled_at FROM "order" WHERE id=$1',[other.id])).rows[0].canceled_at.toISOString()]]) {
+      const [event]=await eventsFor(orderId,type)
+      assert.equal(event.payload.occurred_at,time)
+      assert.deepEqual((await deliveries(orderId,type)).map(d=>d.last_error),['BEFORE_ACTIVATION','BEFORE_ACTIVATION'])
+    }
+    await send()
+    for(const orderId of [id,other.id]) assert.deepEqual(both(orderId),[[],[]])
+  })
+  for (const oneSent of [false,true]) await t.test('PG17 same readiness task resumes only unsent targets, one sent='+oneSent,async t=>{
+    const {send,both,options}=targets(t)
+    const {id}=await produce()
+    await act(id,{action:'verify_address'})
+    const [ready]=await eventsFor(id,'fulfillment_ready')
+    if (oneSent) {
+      options.rejectWebhook=true
+      await send()
+      options.rejectWebhook=false
+      await retryNow(id)
+    }
+    await quote(id,210000)
+    await send()
+    const blocked=await deliveries(id,'fulfillment_ready')
+    assert.deepEqual(blocked.map(d=>d.state),oneSent?['sent','held']:['held','held'])
+    assert.ok(blocked.filter(d=>d.state==='held').every(d=>d.last_error==='WAITING_FOR_FULFILLMENT'))
+    await act(id,record(10000))
+    await Promise.all([project(id),project(id)])
+    await Promise.all([send(),send()])
+    const [hooks,messages]=both(id,'fulfillment_ready')
+    assert.deepEqual(hooks,[ready.payload])
+    assert.deepEqual(messages,hooks)
+    assert.deepEqual((await deliveries(id,'fulfillment_ready')).map(d=>d.state),['sent','sent'])
+    assert.equal((await db.query(`SELECT 1 FROM d4u_notification_review
+      WHERE job='fulfillment-resumed' AND source_id=ANY($1)`,[blocked.map(d=>d.id)])).rows.length,oneSent?1:2)
+    assert.deepEqual((await db.query('SELECT kind FROM d4u_order_task WHERE order_id=$1 ORDER BY kind',[id]))
+      .rows.map(r=>r.kind),['fulfillment_ready','production'])
+    assert.equal((await eventsFor(id,'fully_paid')).length,2)
+  })
+  await t.test('PG17 readiness requires shippable lines and executable reservations at enqueue and send',async t=>{
+    const {send,both}=targets(t)
+    for (const physical of [false,true]) {
+      const {id}=await paidOrder(false,physical)
+      if (!physical) {
+        const location=await scope.resolve(Modules.STOCK_LOCATION).createStockLocations({name:randomUUID()})
+        const inventory=scope.resolve(Modules.INVENTORY)
+        const item=await inventory.createInventoryItems({sku:randomUUID(),requires_shipping:false})
+        const level={inventory_item_id:item.id,location_id:location.id}
+        const line=(await orders.retrieveOrder(id,{relations:['items']})).items![0]
+        await inventory.createInventoryLevels({...level,stocked_quantity:3})
+        await inventory.createReservationItems({...level,line_item_id:line.id,quantity:2})
+      }
+      await act(id,{action:'verify_address'})
+      await project(id)
+      assert.equal((await eventsFor(id,'fulfillment_ready')).length,0)
+      await send()
+      assert.deepEqual(both(id,'fulfillment_ready'),[[],[]])
+    }
+    const {id,inventory,level,fulfill}=await stockedPair()
+    assert.equal((await eventsFor(id,'fulfillment_ready')).length,0)
+    await project(id)
+    assert.equal((await eventsFor(id,'fulfillment_ready')).length,1)
+    const line_item_id=fulfill.items[0].id
+    const [reservation]=await inventory.listReservationItems({line_item_id})
+    await inventory.deleteReservationItems(reservation.id)
+    await send()
+    assert.deepEqual(both(id,'fulfillment_ready'),[[],[]])
+    await inventory.createReservationItems({...level,line_item_id,quantity:2})
+    await project(id)
+    await send()
+    assert.deepEqual(both(id,'fulfillment_ready').map(list=>list.length),[1,1])
+  })
+  await t.test('PG17 resolving only gateway evidence reopens quarantine and preserves the old audit',async t=>{
+    const {id,collection,auth}=await paidOrder(false)
+    const {send,both}=targets(t)
+    const capture=randomUUID()
+    await runtime.transaction(tx=>recordEvidence(tx,{family:'paypal',id:capture,targetType:'storefront_checkout',
+      targetRef:collection,session:auth.session,amount:39900n,currency:'usd',extra:true}))
+    const scan=()=>reconcileOrderEvents(runtime,logger)
+    assert.deepEqual(await scan(),{scanned:1,failures:1})
+    assert.deepEqual(await scan(),{scanned:0,failures:0})
+    await db.query("UPDATE d4u_payment_gateway_evidence SET allocation_status='resolved',updated_at=now() WHERE psp_transaction_id=$1",[capture])
+    assert.deepEqual(await scan(),{scanned:1,failures:0})
+    assert.equal((await eventsFor(id,'fully_paid')).length,1)
+    assert.equal((await db.query(`SELECT 1 FROM d4u_notification_review WHERE source_id=$1 AND job='order-events'
+      AND reason='UNVERIFIED_ORDER_LEDGER' AND state='resolved'`,[id])).rows.length,1)
+    await send()
+    assert.deepEqual(both(id),[[],[]])
+  })
+  await t.test('PG17 unsafe CRM values are omitted and audited for new and existing events on both targets',async t=>{
+    const {send,both}=targets(t)
+    const unsafe={crm_contact_id:'person@example.test',crm_channel:'/payit/inv_demo',
+      crm_conversation_id:'https://example.invalid/pay/inv_demo',crm_agent_id:'Bearer fixture'}
+    const {id,order}=await produce(unsafe)
+    const legacy=await db.query(`SELECT payload_json FROM d4u_custom_outbox_event WHERE aggregate_id=$1
+      AND delivery_channel IN ('webhook','amqp') AND event_type='custom_order.payment_recorded'`,[order.id])
+    assert.equal(legacy.rows.length,2)
+    assert.doesNotMatch(JSON.stringify(legacy.rows),/crm_|person@|inv_demo|Bearer/)
+    assert.equal((await detail(id)).payment_status,'settled')
+    const [payment]=await eventsFor(id,'payment_recorded')
+    const [paid]=await eventsFor(id,'fully_paid')
+    for (const e of [payment,paid]) assert.doesNotMatch(JSON.stringify(e.payload),/crm_|example|payit|Bearer/)
+    // An event stored before routing validation must be safe even on first dispatch.
+    await db.query('UPDATE d4u_order_event SET payload=payload||$1::jsonb WHERE event_id=$2',[unsafe,paid.event_id])
+    await send()
+    const [hooks,messages]=both(id)
+    assert.equal(hooks.length,2)
+    for (const list of [hooks,messages]) {
+      assert.deepEqual(list.map(e=>e.event_id).sort(),[payment.event_id,paid.event_id].sort())
+      assert.doesNotMatch(JSON.stringify(list),/crm_|example|payit|Bearer/)
+    }
+    const {rows:audit}=await db.query(`SELECT * FROM d4u_notification_review WHERE job='order-event-routing'
+      AND source_id=ANY($1)`,[[payment.event_id,paid.event_id]])
+    assert.equal(audit.length,4)
+    assert.doesNotMatch(JSON.stringify(audit),/person@|inv_demo|Bearer/)
+  })
+  await t.test('PG17 both destinations route combined-card refunds to the original tranche conversation',async t=>{
+    const {send,both}=targets(t)
+    const email=randomUUID()+'@example.test'
+    const origin=await custom({customer_email:email,crm_contact_id:'contact-A',crm_conversation_id:'A',
+      crm_agent_id:'agent-A',crm_channel:'chat-A'})
+    const other=await custom({customer_email:email,customer_id:origin.customer_id,crm_contact_id:'contact-B',
+      crm_conversation_id:'B',crm_channel:'chat-B'})
+    const first=await deposit(origin.id)
+    await deposit(other.id)
+    const card=await createCombinedPaymentCard(runtime,{actor:admin,body:{crm_conversation_id:'C',crm_channel:'chat-C',
+      items:[origin,other].map(o=>({custom_order_id:o.id,amount_cents:3000}))}})
+    await settleCombinedPaymentCard(runtime,{actor:finance,id:card.id,body:{idempotency_key:randomUUID(),note:'Local'}})
+    const tranche=(await db.query(`SELECT id FROM d4u_custom_payment_tranche
+      WHERE payment_card_id=$1 AND custom_order_id=$2`,[card.id,origin.id])).rows[0]
+    const refund=await refundOrder(runtime,{actor:finance,id:origin.id,body:{idempotency_key:randomUUID(),amount_cents:100,
+      tranche_id:tranche.id,reason:'Return',offline_reference:randomUUID(),after_sales_reference:randomUUID()}})
+    assert.equal(refund.status,'succeeded')
+    await send()
+    for (const received of both(first.medusa_order_id!)) {
+      const matching=received.filter(e=>e.allocation_id===tranche.id || e.refund_id===refund.id)
+      assert.equal(matching.length,2)
+      for (const event of matching) assert.deepEqual(Object.fromEntries(Object.entries(event).filter(([k])=>k.startsWith('crm_'))),
+        {crm_conversation_id:'C',crm_channel:'chat-C'})
+    }
+  })
+  await t.test('PG17 NFKC legacy queue collision and disabled backlog require a target-specific audited replay',async t=>{
+    const {send,both}=targets(t)
+    const {id}=await paidOrder(false)
+    await project(id)
+    const [paid]=await eventsFor(id,'fully_paid')
+    process.env.CUSTOM_ORDER_AMQP_QUEUE='ｃｅｎｔｅｒ．ｔｅｓｔ'
+    assert.equal(orderSender('amqp'),null)
+    delete process.env.ORDER_CENTER_WEBHOOK_SECRET
+    await send()
+    for (const d of await deliveries(id,'fully_paid')) assert.deepEqual([d.state,d.last_error,d.attempts],
+      ['held','TARGET_UNCONFIGURED',0])
+    delete process.env.CUSTOM_ORDER_AMQP_QUEUE
+    process.env.ORDER_CENTER_WEBHOOK_SECRET='offline'
+    await send()
+    assert.deepEqual(both(id),[[],[]])
+    await replayOrderEvent(runtime,admin.id,{environment:'test',target:'webhook',event_id:paid.event_id,reason:'Confirmed receiver',
+      from:new Date(Date.now()-3600000).toISOString(),to:new Date(Date.now()+3600000).toISOString()})
+    await send()
+    assert.deepEqual(both(id),[[paid.payload],[]])
+    assert.deepEqual((await deliveries(id,'fully_paid')).map(d=>d.state),['held','sent'])
+    const {id:next}=await paidOrder(false)
+    await project(next)
+    delete process.env.ORDER_CENTER_WEBHOOK_SECRET
+    // An enqueue also observes downtime, even when no dispatcher runs in that window.
+    await project((await paidOrder(false)).id)
+    process.env.ORDER_CENTER_WEBHOOK_SECRET='offline'
+    await send()
+    assert.deepEqual(both(next).map(list=>list.length),[0,2])
+    assert.deepEqual((await deliveries(next,'fully_paid')).map(d=>d.state),['sent','held'])
+  })
+  await t.test('PG17 lost sent writeback and missing publish confirmation stay held past lease expiry',async t=>{
+    const {send,both,options}=targets(t)
+    const {id}=await paidOrder(false)
+    await project(id)
+    const hook=(await deliveries(id,'fully_paid')).find(d=>d.target==='webhook')!
+    options.loseConfirm=true
+    const interrupted={...runtime,reader:{...runtime.reader,query:<T extends Row>(sql:string,args:any[]=[])=>{
+      if (sql.includes('UPDATE d4u_order_delivery SET state=$3') && args[0]===hook.id && args[2]==='sent')
+        throw new Error('writeback failed')
+      return runtime.reader.query<T>(sql,args)
+    }}}
+    await send(interrupted)
+    assert.deepEqual((await deliveries(id,'fully_paid')).map(d=>d.state),['held','sending'])
+    options.loseConfirm=false
+    await retryNow(id)
+    await Promise.all([send(),send()])
+    assert.deepEqual(both(id,'fully_paid').map(list=>list.length),[1,1])
+    for (const d of await deliveries(id,'fully_paid'))
+      assert.deepEqual([d.state,d.last_error,d.attempts],['held','DELIVERY_OUTCOME_UNKNOWN',1])
+  })
+  await t.test('PG17 only an approved price difference can accompany a custom ready event',async t=>{
+    const {send,both}=targets(t)
+    const {id,first,order}=await produce()
+    await quote(id,190000)
+    await act(id,{action:'refund',allocation_id:first.tranche_id,currency_code:'usd',amount_minor:10000,
+      reason:'Approved reduction',offline_reference:randomUUID()})
+    await act(id,{action:'verify_address'})
+    assert.ok((await detail(id)).allowed_actions.includes('ship'))
+    await quote(id,200000,2)
+    await act(id,record(10000))
+    await send()
+    assert.equal((await eventsFor(id,'fully_paid')).length,2)
+    assert.equal((await eventsFor(id,'fulfillment_ready')).length,1)
+    for (const list of both(id,'fulfillment_ready')) {
+      assert.equal(list.length,1)
+      assert.equal(list[0].reductions_only,true)
+      assert.equal(list[0].amounts.refunded_minor,10000)
+    }
+    await refundOrder(runtime,{actor:finance,id:order.id,body:{tranche_id:first.tranche_id,amount_cents:100,
+      after_sales_reference:randomUUID(),offline_reference:randomUUID(),reason:'Return',idempotency_key:randomUUID()}})
+    assert.ok(!(await detail(id)).allowed_actions.includes('ship'))
+  })
+  await t.test('PG17 a page of quarantined sources cannot block a subsequent healthy capture',async t=>{
+    const {send,both}=targets(t)
+    const bad=await orders.createOrders(Array.from({length:100},()=>({currency_code:'usd'})))
+    assert.equal(bad.length,100)
+    const {id}=await paidOrder(false)
+    const scan=()=>reconcileOrderEvents(runtime,logger)
+    assert.deepEqual(await scan(),{scanned:100,failures:100})
+    assert.deepEqual(await scan(),{scanned:1,failures:0})
+    assert.deepEqual(await scan(),{scanned:1,failures:0})
+    await send()
+    assert.deepEqual(both(id).map(list=>list.length),[2,2])
+  })
+  await t.test('PG17 old readiness suppression recovers after address verification, shipment ends eligibility',async t=>{
+    const {send,both}=targets(t)
+    const {id}=await produce()
+    await act(id,{action:'verify_address'})
+    await act(id,{action:'set_address',address:{...address,city:'Tacoma'}})
+    await send()
+    assert.deepEqual((await deliveries(id,'fulfillment_ready')).map(d=>d.state),['held','held'])
+    const [legacy]=await deliveries(id,'fulfillment_ready')
+    await db.query("UPDATE d4u_order_delivery SET state='suppressed',last_error='NO_LONGER_READY' WHERE id=$1",[legacy.id])
+    await act(id,{action:'verify_address'})
+    assert.deepEqual((await deliveries(id,'fulfillment_ready')).map(d=>d.state),['pending','pending'])
+    await act(id,{action:'ship',carrier:'Local',tracking_number:randomUUID()})
+    await send()
+    assert.deepEqual(both(id,'fulfillment_ready'),[[],[]])
+    assert.deepEqual((await deliveries(id,'fulfillment_ready')).map(d=>d.state),['suppressed','suppressed'])
+    await project(id)
+    assert.ok((await deliveries(id,'fulfillment_ready')).every(d=>d.last_error==='FULFILLMENT_CLOSED'))
+  })
+  await t.test('PG17 missing historical cancellation time is held and cannot use an unrelated edit time',async t=>{
+    const {send,both}=targets(t)
+    const {id}=await orders.createOrders({currency_code:'usd',status:'canceled',items:[{title:'Legacy',quantity:1,unit_price:10}]})
+    await orders.updateOrders(id,{metadata:{note:'changed'}})
+    await project(id)
+    await send()
+    assert.deepEqual((await deliveries(id,'cancelled')).map(d=>d.last_error),['UNKNOWN_OCCURRENCE','UNKNOWN_OCCURRENCE'])
+    assert.deepEqual(both(id),[[],[]])
   })
 })

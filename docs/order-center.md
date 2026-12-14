@@ -58,11 +58,19 @@ Store 和 Admin 分别 POST `/store/order-center/orders/:id/actions` 和 `/admin
 | --- | --- |
 | order.payment_recorded | allocation_id 为定制分摊或原生 capture ID，amount_minor 为本次金额 |
 | order.fully_paid | settlement_sequence 从 1 开始。每次有欠款再结清递增一次，未决或冲突时暂缓，重放沿用原序号 |
-| order.fulfillment_ready | task_id 为独立履约任务键。只在结清、无退款阻断、地址核验有效、订单可履约且定制生产完成时生成。付款和再次结清均不创建发货指令 |
+| order.fulfillment_ready | task_id 为独立履约任务键。只在结清、无退款阻断、地址核验有效、订单可履约且定制生产完成时生成。标品入箱与派送均须通过实际可配送行、剩余量和库存预留检查。定制单仅有已核实的确认退差时携带 reductions_only=true，仍需满足 ship 的全部条件。付款和再次结清均不创建发货指令 |
 | order.cancelled | cancellation_id 对应本单取消事实 |
 | order.refund_settled | refund_id 为实退记录，amount_minor 为本次实退 |
 
 各目标独立确认、退避和死信。按环境、单一目标、有限时间窗和失败记录显式审计重放。配置关闭、缺失或更换目标时不得自动清空积压。消费方按 event_id 和动作防重，发现版本变化须回源。履约方另按任务防重，首期保留人工确认。旧 order_paid 仅由原生标品及过渡账单适配器发布，定制单禁止路由到该队列。
+
+原生结清按有效订单版本的应收、确认变更及各笔捕获与实退重建，同一版本按资金发生时间和来源 ID 排序。退款对应的贷项不增加结清序号。普通编辑不改变事件发生时间。早于 ORDER_CENTER_EVENTS_START_AT 的事实记为 BEFORE_ACTIVATION。无法证明发生时间时以 Unix 纪元占位并标记 UNKNOWN_OCCURRENCE，禁止直接重放。账本核验失败会留下隔离记录，相关证据、退款保护记录、分摊、支付意图等修正后可重新补查。
+
+四个 CRM 字段仅允许安全标识符。合并卡付款及其退款按同一分摊查找原卡，独立会话不拼入订单路由。无法确认归属或含邮箱、链接、凭据的整组路由从消息移除，在 d4u_notification_review 记录 UNTRUSTED_CRM_REMOVED，审计不复制原值。
+
+- WAITING_FOR_FULFILLMENT 表示本次复核未通过。核址、补款或恢复库存后重新投影，沿用原事件和任务，只恢复未送达的目标，原状态保存在 fulfillment-resumed 审计中。终止履约后标记 FULFILLMENT_CLOSED。
+- TARGET_UNCONFIGURED 或 TARGET_CHANGED 需核实收件目标后按窗口显式重放。恢复配置不会自动释放积压。
+- DELIVERY_OUTCOME_UNKNOWN 表示响应或确认丢失，或发送租约到期仍无本地结果。先按 event_id 向对应目标核对回执。已受理或无法确认时保持挂起，确认未受理后才可由超管填写原因并重放。明确 HTTP 拒收、AMQP nack 或不可路由仍按目标有限退避。
 
 ## 收款凭证与发信
 

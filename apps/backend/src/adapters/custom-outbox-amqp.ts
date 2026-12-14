@@ -29,10 +29,16 @@ export function amqpEvent(event: CustomOutboxEvent) {
 
 type Connect = (url: string, options: SocketOptions) => Promise<ChannelModel>
 
+export function normalizeQueue(name?:string) {
+  return name?.normalize('NFKC').trim()
+}
+
+export class PublishUnknown extends Error {}
+
 export function customAmqpSender(env: NodeJS.ProcessEnv = process.env, open: Connect = connect) {
-  const queue = env.CUSTOM_ORDER_AMQP_QUEUE?.normalize('NFKC').trim()
+  const queue = normalizeQueue(env.CUSTOM_ORDER_AMQP_QUEUE)
   if (!queue) return null
-  if (/^order_paid(?:[._:-]|$)/i.test(queue) || queue.toLowerCase() === env.PAID_QUEUE_NAME?.normalize('NFKC').trim().toLowerCase())
+  if (/^order_paid(?:[._:-]|$)/i.test(queue) || queue.toLowerCase() === normalizeQueue(env.PAID_QUEUE_NAME)?.toLowerCase())
     throw new Error('FORBIDDEN_LEGACY_QUEUE')
   if (!env.CUSTOM_ORDER_AMQP_URL) return null
   const endpoint = URL.canParse(env.CUSTOM_ORDER_AMQP_URL) ? new URL(env.CUSTOM_ORDER_AMQP_URL) : null
@@ -51,7 +57,15 @@ export function customAmqpSender(env: NodeJS.ProcessEnv = process.env, open: Con
       await channel.assertQueue(queue, { durable: true })
       channel.sendToQueue(queue, Buffer.from(JSON.stringify(event)), { persistent: true, mandatory: true,
         contentType: 'application/json', messageId: event.event_id, type: event.event_type })
-      await channel.waitForConfirms()
+      try {
+        await channel.waitForConfirms()
+      } catch (error) {
+        // An explicit nack/return is retryable. A lost confirm after publish
+        // leaves the outcome unknown even if the connection is now closed.
+        if (!returned && !(error instanceof Error && /\bnack(?:ed)?\b/i.test(error.message)))
+          throw new PublishUnknown('AMQP_CONFIRM_UNKNOWN')
+        throw error
+      }
       if (returned) throw new Error('AMQP_UNROUTABLE')
     } finally {
       // Closing the connection also closes its confirm channel.

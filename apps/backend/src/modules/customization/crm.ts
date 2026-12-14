@@ -1,4 +1,23 @@
+import { isOrderCrmIdentifier, ORDER_CRM_FIELDS } from '../../shared/contracts'
+import { reviewNotification } from '../../lib/notification-scan'
 import { CustomizationError, newId, type Actor, type Connection, type CustomizationRuntime, type Row } from './store'
+
+// Omit the entire optional route if a value or the owner is untrusted.
+// The order and card retain their original internal audit records.
+export function eventRouting(source:Row) {
+  const fields=ORDER_CRM_FIELDS.filter(k=>source[k]!=null)
+  if (source.untrusted || fields.some(k=>!isOrderCrmIdentifier(source[k]))) return null
+  return Object.fromEntries(fields.map(k=>[k,source[k]]))
+}
+
+// Also protect stored pre-upgrade messages. Only modify the outgoing copy.
+export async function safeRoutingPayload(db:Connection,payload:Row,eventId:string,target:string) {
+  if (!payload || typeof payload!=='object' || eventRouting(payload)) return payload
+  await reviewNotification(db,'order-event-routing',eventId,target,'UNTRUSTED_CRM_REMOVED')
+  const copy={...payload}
+  for (const field of ORDER_CRM_FIELDS) delete copy[field]
+  return copy
+}
 
 function crmText(value: unknown) {
   if (value == null) return null

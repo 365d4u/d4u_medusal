@@ -1,3 +1,4 @@
+import { safeRoutingPayload } from './crm'
 import { authoritativeOrder, internalAccess } from './order-authority'
 import { reviewNotification } from '../../lib/notification-scan'
 import { SmtpUnknown } from '../../lib/mail-outbox'
@@ -56,7 +57,8 @@ export const customOutbox: CustomDomainEventSink = {
     for (const event of events) {
       const aggregate = 'custom_order_id' in event
         ? { type: 'custom_order', id: event.custom_order_id } : { type: event.aggregate_type, id: event.aggregate_id }
-      const crm = await routingMetadata(db, aggregate.type, aggregate.id, paymentCardId)
+      const metadata = await routingMetadata(db, aggregate.type, aggregate.id, paymentCardId)
+      const crm = await safeRoutingPayload(db, metadata, event.event_id, 'legacy-source')
       const inserted = await enqueue(db, 'webhook', event, aggregate.type, aggregate.id, { ...event, payload: { ...event.payload, ...crm } })
       if (inserted.rows.length) {
         const message = amqpEvent(event)
@@ -130,7 +132,11 @@ async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDelivery
     try {
       if (channel!=='customer_email' && (!event.payload_json?.event_id || !event.payload_json?.event_type ||
           event.payload_json?.idempotency_key!==event.event_key)) error='INVALID_OUTBOX_PAYLOAD'
-      else error=await deliver(event)
+      else {
+        if (channel!=='customer_email')
+          event.payload_json.payload=await safeRoutingPayload(rt.reader,event.payload_json.payload,event.id,channel)
+        error=await deliver(event)
+      }
     } catch (cause) {
       // Preserve known transport outcomes without storing provider messages or connection credentials.
       const safeCodes = ['AMQP_UNROUTABLE','SMTP_INVALID_RECIPIENT','SMTP_RECIPIENT_REJECTED']
