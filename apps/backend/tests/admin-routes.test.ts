@@ -15,6 +15,7 @@ test('Admin uses native Dashboard routes and widgets without Vite overrides', ()
     'src/admin/lib/product-workspace.tsx',
     'src/admin/lib/product-general-editor.tsx',
     'src/admin/routes/billing/page.tsx',
+    'src/admin/components/staff-iam/StaffSessionBar.tsx',
   ]) {
     assert.equal(existsSync(resolve(backend, file)), false, file)
   }
@@ -23,6 +24,7 @@ test('Admin uses native Dashboard routes and widgets without Vite overrides', ()
     ['invoice-payment-link', 'order.details.side.after'],
     ['feishu-login', 'login.before'],
     ['profile-language', 'profile.details.after'],
+    ['profile-iam-apps', 'profile.details.after'],
   ]) {
     const code = source('src/admin/widgets/' + widget + '.tsx')
     assert.match(code, /defineWidgetConfig\(/)
@@ -32,9 +34,21 @@ test('Admin uses native Dashboard routes and widgets without Vite overrides', ()
   assert.doesNotMatch(source('src/admin/lib/unified-orders.tsx'), /\/app\/billing|\/invoices\/new\/|\/app\/email-log/)
   assert.ok(source('src/admin/lib/unified-orders.tsx').includes('/app/settings/email-log'))
   assert.ok(page('settings/email-log').includes('/app/order-center?id='))
-  assert.doesNotMatch(source('src/admin/components/staff-iam/StaffSessionBar.tsx'), /AdminLanguageSwitch/)
+  assert.doesNotMatch(source('src/admin/widgets/profile-iam-apps.tsx'), /AdminLanguageSwitch|backdrop-blur/)
   assert.doesNotMatch(source('src/admin/lib/management-ui.tsx'), /AdminLanguageSwitch/)
   assert.doesNotMatch(source('src/admin/lib/staff-boundary.tsx'), /AdminLanguageSwitch/)
+  for (const file of [
+    'src/admin/lib/management-ui.tsx',
+    'src/admin/lib/unified-orders.tsx',
+    'src/admin/routes/custom-orders/page.tsx',
+    'src/admin/routes/reviews/page.tsx',
+    'src/admin/routes/product-reviews/page.tsx',
+    'src/admin/routes/settings/store-settings/page.tsx',
+    'src/admin/routes/settings/email-log/page.tsx',
+    'src/admin/routes/settings/staff-access/page.tsx',
+  ]) {
+    assert.doesNotMatch(source(file), /StaffSessionBar|staff-session-bar/, file)
+  }
 })
 
 test('business routes guard child components, move config pages to settings, and give main entries dedicated icons', () => {

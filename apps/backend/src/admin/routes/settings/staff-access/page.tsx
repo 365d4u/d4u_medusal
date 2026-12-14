@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   Users,
 } from '@medusajs/icons'
-import { StaffSessionBar } from '../../../components/staff-iam/StaffSessionBar'
 import { translateAdmin, useAdminI18n, type AdminTranslateFn } from '../../../lib/admin-i18n'
 import {
   buildStaffAccessSubmitPayload,
@@ -531,16 +530,13 @@ function StaffAccessPage() {
     return (
       <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-5 pb-10">
         <Container className="p-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-            <div>
-              <Heading level="h1" className="text-xl font-semibold text-ui-fg-base">
-                {t('d4u.staffAccess.title')}
-              </Heading>
-              <Text size="small" className="mt-1 text-ui-fg-subtle">
-                {t('d4u.staffAccess.automaticSubtitle')}
-              </Text>
-            </div>
-            <StaffSessionBar />
+          <div className="min-w-0">
+            <Heading level="h1" className="text-xl font-semibold text-ui-fg-base">
+              {t('d4u.staffAccess.title')}
+            </Heading>
+            <Text size="small" className="mt-1 text-ui-fg-subtle">
+              {t('d4u.staffAccess.automaticSubtitle')}
+            </Text>
           </div>
         </Container>
         <Container className="p-5">
@@ -590,7 +586,7 @@ function StaffAccessPage() {
     <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-5 pb-10">
       {/* Header */}
       <Container className="p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
@@ -613,8 +609,7 @@ function StaffAccessPage() {
             </Text>
           </div>
 
-          <div className="flex flex-col items-end gap-2">
-            <StaffSessionBar />
+          <div className="flex shrink-0 items-center">
             <Button
               type="button"
               variant="secondary"

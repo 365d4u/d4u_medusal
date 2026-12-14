@@ -805,6 +805,104 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_revoked_session')).rows.length,2)
   })
 
+  await t.test('native DELETE /auth/session revokes IAM sessions on same-origin, blocks cross-origin, fails closed on DB error, and ignores non-IAM sessions',async t => {
+    const deleteSession = async (status: number, jar = '', headers: Record<string,string> = {}) => {
+      const res = await fetch(base+'/auth/session',{ method:'DELETE',redirect:'manual',
+        headers:{ ...(jar ? { cookie:jar } : {}),...headers } })
+      const text = await res.text()
+      assert.equal(res.status,status,'DELETE /auth/session status')
+      for (const secret of sensitive) assert(![text,...res.headers.values()].join(' ').includes(secret),'private data in response')
+      return { res,data:text.startsWith('{') ? JSON.parse(text) : null }
+    }
+
+    // 1. Non-IAM session (no d4u_staff_iam_sid cookie) passes straight through to native Medusa DELETE /auth/session
+    const plain = cookie((await request('/fixture/emailpass',200)).res,'connect.sid')
+    await request('/fixture/check/session',200,plain)
+    const plainDel = await deleteSession(200,plain)
+    assert.equal(plainDel.data?.success,true)
+    assert.equal(cookie(plainDel.res,'connect.sid'),'connect.sid=')
+    assert.equal(cookie(plainDel.res,'d4u_staff_iam_sid'),'')
+    await request('/fixture/check/session',401,plain)
+
+    // 2. Cross-origin or missing-origin DELETE /auth/session with d4u_staff_iam_sid is blocked with 403 without revoking
+    const iamJar = await login('first')
+    const iamHash = sha256(iamJar.split('=')[1])
+    const beforeRow = (await pg.query<any>('SELECT issuer,iam_session_id,revoked_at FROM d4u_staff_iam_session WHERE session_token_hash=$1',[iamHash])).rows[0]
+    assert.equal(beforeRow.revoked_at,null)
+    const tombstonesBefore = (await pg.query('SELECT * FROM d4u_staff_iam_revoked_session')).rows.length
+    for (const badHeaders of [{ origin }, { origin:'https://evil.invalid' }, {}] as Record<string,string>[]) {
+      const denied = await deleteSession(403,iamJar,badHeaders)
+      assert.equal(denied.res.headers.get('cache-control'),'private, no-store')
+      assert.equal(denied.res.headers.get('referrer-policy'),'no-referrer')
+      assert.equal(sidHeader(denied.res),'')
+    }
+    assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_revoked_session')).rows.length,tombstonesBefore)
+    await request(me,200,iamJar)
+
+    // 3. DB failure fails closed with 503 and preserves the cookie & session
+    let failNext = true
+    const originalQuery = database(env.DATABASE_URL).query
+    t.mock.method(database(env.DATABASE_URL),'query',(...args: any[]) => {
+      if (failNext && String(args[0]).includes('FROM d4u_staff_iam_session')) {
+        failNext = false
+        return Promise.reject(new Error('db unavailable'))
+      }
+      return (originalQuery as any).apply(database(env.DATABASE_URL),args)
+    })
+    const errRes = await deleteSession(503,iamJar,same)
+    assert.equal(errRes.data?.code,'IAM_UNAVAILABLE')
+    assert.equal(sidHeader(errRes.res),'')
+    await request(me,200,iamJar)
+
+    // 4. Pure cookie-only IAM session (no connect.sid) logs out cleanly via same-origin DELETE /auth/session
+    const pureIam = await login('first')
+    const pureHash = sha256(pureIam.split('=')[1])
+    const pureBefore = (await pg.query<any>('SELECT issuer,iam_session_id FROM d4u_staff_iam_session WHERE session_token_hash=$1',[pureHash])).rows[0]
+    const pureRes = await deleteSession(200,pureIam+'; d4u_staff_iam_tx=stale',same)
+    assert.equal(pureRes.data?.success,true)
+    assert.equal(pureRes.res.headers.get('cache-control'),'private, no-store')
+    assert.equal(pureRes.res.headers.get('referrer-policy'),'no-referrer')
+    for (const name of ['d4u_staff_iam_sid','d4u_staff_iam_tx'])
+      assert.equal(cookie(pureRes.res,name),name+'=')
+    assert(!sidHeader(pureRes.res).includes('Max-Age='))
+    assert(sidHeader(pureRes.res).includes('Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax'))
+    const pureAfter = (await pg.query<any>('SELECT revoked_at,revoked_reason,access_token_enc,refresh_token_enc FROM d4u_staff_iam_session WHERE session_token_hash=$1',[pureHash])).rows[0]
+    assert(pureAfter.revoked_at)
+    assert.equal(pureAfter.revoked_reason,'logout')
+    assert.equal(pureAfter.access_token_enc,null)
+    assert.equal(pureAfter.refresh_token_enc,null)
+    const pureTombstones = await pg.query<any>('SELECT source FROM d4u_staff_iam_revoked_session WHERE issuer=$1 AND iam_session_id=$2',[pureBefore.issuer,pureBefore.iam_session_id])
+    assert.equal(pureTombstones.rows.length,1)
+    assert.equal(pureTombstones.rows[0].source,'logout')
+    const countBeforePure = validations
+    await request(me,401,pureIam)
+    assert.equal(validations,countBeforePure)
+
+    // 5. Dual session (d4u_staff_iam_sid + connect.sid) revokes IAM session AND hands off to native DELETE /auth/session
+    const legacy = cookie((await request('/fixture/feishu',200)).res,'connect.sid')
+    await request('/fixture/check/session',200,legacy)
+    const okRes = await deleteSession(200,legacy+'; '+iamJar+'; d4u_staff_iam_tx=stale',same)
+    assert.equal(okRes.data?.success,true)
+    assert.equal(okRes.res.headers.get('cache-control'),'private, no-store')
+    assert.equal(okRes.res.headers.get('referrer-policy'),'no-referrer')
+    for (const name of ['connect.sid','d4u_staff_iam_sid','d4u_staff_iam_tx'])
+      assert.equal(cookie(okRes.res,name),name+'=')
+    assert(!sidHeader(okRes.res).includes('Max-Age='))
+    assert(sidHeader(okRes.res).includes('Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax'))
+    const afterRow = (await pg.query<any>('SELECT revoked_at,revoked_reason,access_token_enc,refresh_token_enc FROM d4u_staff_iam_session WHERE session_token_hash=$1',[iamHash])).rows[0]
+    assert(afterRow.revoked_at)
+    assert.equal(afterRow.revoked_reason,'logout')
+    assert.equal(afterRow.access_token_enc,null)
+    assert.equal(afterRow.refresh_token_enc,null)
+    const tombstones = await pg.query<any>('SELECT source FROM d4u_staff_iam_revoked_session WHERE issuer=$1 AND iam_session_id=$2',[beforeRow.issuer,beforeRow.iam_session_id])
+    assert.equal(tombstones.rows.length,1)
+    assert.equal(tombstones.rows[0].source,'logout')
+    await request('/fixture/check/session',401,legacy)
+    const countBefore = validations
+    await request(me,401,iamJar)
+    assert.equal(validations,countBefore)
+  })
+
   await t.test('a tombstone recorded during the IAM round trip blocks the final update',async t => {
     t.after(() => { beforeValidate=undefined })
     const jar = await login('first')

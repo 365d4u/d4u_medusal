@@ -119,7 +119,10 @@
       "appsNetworkError": "Network error while loading 365D applications. Please try again."
     },
     "session": {
-      "localSession": "Local Admin Session",
+      "profileTitle": "365D Unified Workspace",
+      "profileDescription": "Connected 365D IAM identity and quick switching across authorized 365D applications.",
+      "profileNameLabel": "Display Name",
+      "profileEmailLabel": "Email",
       "switchApps": "Switch 365D App",
       "workspaceApps": "365D Workspace Apps",
       "loadingApps": "Loading applications…",

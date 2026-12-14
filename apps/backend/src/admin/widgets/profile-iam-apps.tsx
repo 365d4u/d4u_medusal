@@ -1,0 +1,326 @@
+import { defineWidgetConfig } from '@medusajs/admin-sdk'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, Badge, Button, Container, Heading, Popover, Text } from '@medusajs/ui'
+import {
+  ArrowPath,
+  ArrowRightOnRectangle,
+  ArrowUpRightOnBox,
+  SquaresPlus,
+} from '@medusajs/icons'
+import { useAdminI18n } from '../lib/admin-i18n'
+import { clearCachedStaffAccess } from '../lib/staff-boundary'
+import {
+  DEFAULT_IAM_LOGOUT_PATH,
+  fetchStaffIamApplications,
+  navigateTopWindow,
+  performStaffIamLogout,
+  type StaffAccessMeResponse,
+  type StaffIamApplication,
+  type StaffIamProfile,
+} from '../lib/staff-iam'
+
+const ProfileIamAppsWidget = () => {
+  const { t, locale, isZh } = useAdminI18n()
+  const [iamProfile, setIamProfile] = useState<StaffIamProfile | null>(null)
+  const [appsOpen, setAppsOpen] = useState(false)
+  const [appsLoading, setAppsLoading] = useState(false)
+  const [appsLoaded, setAppsLoaded] = useState(false)
+  const [apps, setApps] = useState<StaffIamApplication[]>([])
+  const [appsError, setAppsError] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+
+  const activeRef = useRef(false)
+  const profileSeqRef = useRef(0)
+  const profileReqRef = useRef<AbortController | null>(null)
+  const subjectRef = useRef<string | null>(null)
+  const appsSeqRef = useRef(0)
+
+  const resetAppsState = useCallback(() => {
+    ++appsSeqRef.current
+    setAppsOpen(false)
+    setAppsLoading(false)
+    setAppsLoaded(false)
+    setApps([])
+    setAppsError(null)
+    setLogoutError(null)
+  }, [])
+
+  const refreshProfile = useCallback(async () => {
+    if (!activeRef.current) return
+    const seq = ++profileSeqRef.current
+    profileReqRef.current?.abort()
+    const controller = new AbortController()
+    profileReqRef.current = controller
+    const isCurrent = () => activeRef.current && seq === profileSeqRef.current
+    try {
+      const res = await fetch('/admin/staff-access/me', {
+        signal: controller.signal,
+        credentials: 'include',
+        cache: 'no-store',
+      })
+      if (!isCurrent()) return
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          subjectRef.current = null
+          setIamProfile(null)
+          resetAppsState()
+        }
+        return
+      }
+      const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
+      if (!isCurrent()) return
+      if (payload?.auth_provider === 'staff-iam' && payload.iam_profile) {
+        const nextSubject = payload.iam_profile.subject || ''
+        if (subjectRef.current !== null && subjectRef.current !== nextSubject) {
+          resetAppsState()
+        }
+        subjectRef.current = nextSubject
+        setIamProfile(payload.iam_profile)
+      } else {
+        subjectRef.current = null
+        setIamProfile(null)
+        resetAppsState()
+      }
+    } catch {
+      // Quietly keep current state on network/abort errors so native Profile stays undisturbed.
+    } finally {
+      if (isCurrent()) {
+        profileReqRef.current = null
+      }
+    }
+  }, [resetAppsState])
+
+  useEffect(() => {
+    activeRef.current = true
+    const run = () => void refreshProfile()
+    run()
+    window.addEventListener('focus', run)
+    return () => {
+      activeRef.current = false
+      ++profileSeqRef.current
+      ++appsSeqRef.current
+      profileReqRef.current?.abort()
+      window.removeEventListener('focus', run)
+    }
+  }, [refreshProfile])
+
+  const fetchApps = useCallback(async () => {
+    if (!iamProfile) return
+    const seq = ++appsSeqRef.current
+    setAppsLoading(true)
+    setAppsError(null)
+    try {
+      const result = await fetchStaffIamApplications(fetch, locale)
+      if (!activeRef.current || seq !== appsSeqRef.current) return
+      if (result.ok) {
+        setApps(result.applications)
+        setAppsLoaded(true)
+      } else {
+        setAppsError(result.error || t('d4u.session.appsLoadFallback'))
+      }
+    } finally {
+      if (activeRef.current && seq === appsSeqRef.current) {
+        setAppsLoading(false)
+      }
+    }
+  }, [iamProfile, locale, t])
+
+  const handleOpenChange = (open: boolean) => {
+    setAppsOpen(open)
+    if (open && iamProfile && !appsLoaded && !appsLoading) {
+      void fetchApps()
+    }
+  }
+
+  const handleSignOut = async () => {
+    if (signingOut) return
+    clearCachedStaffAccess()
+    setSigningOut(true)
+    setLogoutError(null)
+    try {
+      const result = await performStaffIamLogout(DEFAULT_IAM_LOGOUT_PATH, fetch, locale)
+      clearCachedStaffAccess()
+      if (result.ok) {
+        navigateTopWindow(result.redirectUrl)
+      } else if (activeRef.current) {
+        setLogoutError(result.error || t('d4u.session.logoutFallback'))
+      }
+    } finally {
+      if (activeRef.current) {
+        setSigningOut(false)
+      }
+    }
+  }
+
+  if (!iamProfile) return null
+
+  const displayName =
+    typeof iamProfile.display_name === 'string' && iamProfile.display_name.trim()
+      ? iamProfile.display_name.trim()
+      : t('d4u.staffAccess.unnamedStaff')
+  const emailLabel =
+    typeof iamProfile.email === 'string' && iamProfile.email.trim()
+      ? iamProfile.email.trim()
+      : t('d4u.staffAccess.noEmail')
+
+  return (
+    <Container className="divide-y p-0" data-testid="profile-iam-apps-widget">
+      <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Heading level="h2">{t('d4u.session.profileTitle')}</Heading>
+            <Badge color="blue" size="2xsmall">
+              365D IAM
+            </Badge>
+          </div>
+          <Text className="mt-0.5 text-ui-fg-subtle" size="small">
+            {t('d4u.session.profileDescription')}
+          </Text>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Popover open={appsOpen} onOpenChange={handleOpenChange}>
+            <Popover.Trigger asChild>
+              <Button type="button" variant="secondary" size="small">
+                <SquaresPlus className="h-3.5 w-3.5" />
+                {t('d4u.session.switchApps')}
+              </Button>
+            </Popover.Trigger>
+            <Popover.Content align="end" className="w-72 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <Text size="small" weight="plus" className="text-ui-fg-base">
+                  {t('d4u.session.workspaceApps')}
+                </Text>
+                <Button
+                  type="button"
+                  variant="transparent"
+                  size="small"
+                  disabled={appsLoading}
+                  onClick={() => void fetchApps()}
+                >
+                  <ArrowPath className="h-3.5 w-3.5" />
+                  {t('d4u.common.refresh')}
+                </Button>
+              </div>
+
+              {appsLoading ? (
+                <Text size="xsmall" className="py-3 text-center text-ui-fg-subtle">
+                  {t('d4u.session.loadingApps')}
+                </Text>
+              ) : appsError ? (
+                <div className="flex flex-col gap-2">
+                  <Alert variant="warning">
+                    <Text size="xsmall">{appsError}</Text>
+                  </Alert>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    onClick={() => void fetchApps()}
+                  >
+                    {t('d4u.session.retryLoad')}
+                  </Button>
+                </div>
+              ) : apps.length === 0 ? (
+                <Text size="xsmall" className="py-2 text-ui-fg-subtle">
+                  {t('d4u.session.noOtherApps')}
+                </Text>
+              ) : (
+                <ul className="flex flex-col gap-1" data-testid="staff-iam-applications-list">
+                  {apps.map(app => {
+                    const primaryName = isZh ? app.nameZh || app.name : app.name
+                    const showEnglishSubtitle = isZh && Boolean(app.nameZh && app.nameZh !== app.name)
+                    return (
+                      <li key={app.id}>
+                        {app.current ? (
+                          <div className="flex items-center justify-between rounded-md bg-ui-bg-subtle px-2.5 py-2">
+                            <div className="min-w-0">
+                              <Text size="small" weight="plus" className="truncate text-ui-fg-base">
+                                {primaryName}
+                              </Text>
+                              {showEnglishSubtitle && (
+                                <Text size="xsmall" className="truncate text-ui-fg-subtle">
+                                  {app.name}
+                                </Text>
+                              )}
+                            </div>
+                            <Badge color="green" size="2xsmall">
+                              {t('d4u.session.currentApp')}
+                            </Badge>
+                          </div>
+                        ) : (
+                          <a
+                            href={app.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between rounded-md px-2.5 py-2 transition-colors hover:bg-ui-bg-base-hover"
+                          >
+                            <div className="min-w-0">
+                              <Text size="small" weight="plus" className="truncate text-ui-fg-base">
+                                {primaryName}
+                              </Text>
+                              {showEnglishSubtitle && (
+                                <Text size="xsmall" className="truncate text-ui-fg-subtle">
+                                  {app.name}
+                                </Text>
+                              )}
+                            </div>
+                            <ArrowUpRightOnBox className="h-3.5 w-3.5 shrink-0 text-ui-fg-subtle" />
+                          </a>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </Popover.Content>
+          </Popover>
+
+          <Button
+            type="button"
+            variant="secondary"
+            size="small"
+            disabled={signingOut}
+            onClick={() => void handleSignOut()}
+          >
+            <ArrowRightOnRectangle className="h-3.5 w-3.5" />
+            {signingOut ? t('d4u.session.signingOut') : t('d4u.session.signOut')}
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 items-center px-6 py-4">
+        <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle">
+          {t('d4u.session.profileNameLabel')}
+        </Text>
+        <Text size="small" leading="compact" className="text-ui-fg-base">
+          {displayName}
+        </Text>
+      </div>
+
+      <div className="grid grid-cols-2 items-center px-6 py-4">
+        <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle">
+          {t('d4u.session.profileEmailLabel')}
+        </Text>
+        <Text size="small" leading="compact" className="text-ui-fg-base">
+          {emailLabel}
+        </Text>
+      </div>
+
+      {logoutError && (
+        <div className="px-6 py-4">
+          <Alert variant="error" role="alert">
+            <Text size="xsmall">{logoutError}</Text>
+          </Alert>
+        </div>
+      )}
+    </Container>
+  )
+}
+
+export const config = defineWidgetConfig({
+  zone: 'profile.details.after',
+})
+
+export default ProfileIamAppsWidget

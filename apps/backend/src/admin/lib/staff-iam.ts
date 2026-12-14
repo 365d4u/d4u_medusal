@@ -396,6 +396,45 @@ export async function fetchStaffIamConfig(
   }
 }
 
+export interface StaffIamApplicationsResult {
+  ok: boolean
+  applications: StaffIamApplication[]
+  error?: string
+}
+
+export async function fetchStaffIamApplications(
+  fetchFn: typeof fetch = fetch,
+  locale?: string | null
+): Promise<StaffIamApplicationsResult> {
+  try {
+    const res = await fetchFn('/admin/staff-access/me?include_applications=true', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!res.ok) {
+      return {
+        ok: false,
+        applications: [],
+        error:
+          res.status === 503
+            ? translateAdmin('d4u.boundary.appsUnavailable503', undefined, locale)
+            : translateAdmin('d4u.boundary.appsLoadFailed', { status: res.status }, locale),
+      }
+    }
+    const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
+    return {
+      ok: true,
+      applications: filterSafeIamApplications(payload?.applications),
+    }
+  } catch {
+    return {
+      ok: false,
+      applications: [],
+      error: translateAdmin('d4u.boundary.appsNetworkError', undefined, locale),
+    }
+  }
+}
+
 export async function performStaffIamLogout(
   logoutPath: string = DEFAULT_IAM_LOGOUT_PATH,
   fetchFn: typeof fetch = fetch,

@@ -18,7 +18,7 @@ import {
   DEFAULT_LOGIN_PATH,
   buildLoginRedirectTarget,
   classifyStaffAccessStatus,
-  filterSafeIamApplications,
+  fetchStaffIamApplications,
   getStaffPageLabel,
   navigateTopWindow,
   performStaffIamLogout,
@@ -290,33 +290,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     if (authProvider !== 'staff-iam') {
       return { ok: true, applications: [] }
     }
-    try {
-      const res = await fetch('/admin/staff-access/me?include_applications=true', {
-        credentials: 'include',
-        cache: 'no-store',
-      })
-      if (!res.ok) {
-        return {
-          ok: false,
-          applications: [],
-          error:
-            res.status === 503
-              ? translateAdmin('d4u.boundary.appsUnavailable503')
-              : translateAdmin('d4u.boundary.appsLoadFailed', { status: res.status }),
-        }
-      }
-      const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
-      return {
-        ok: true,
-        applications: filterSafeIamApplications(payload?.applications),
-      }
-    } catch {
-      return {
-        ok: false,
-        applications: [],
-        error: translateAdmin('d4u.boundary.appsNetworkError'),
-      }
-    }
+    return fetchStaffIamApplications()
   }, [authProvider])
 
   const contextValue = useMemo<StaffAccessContextValue | null>(() => {

@@ -519,6 +519,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
           import { createRoot } from 'react-dom/client'
           import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
           import FeishuLogin from './widgets/feishu-login'
+          import ProfileIamAppsWidget from './widgets/profile-iam-apps'
           import { StaffBoundary, useStaffAccess } from './lib/staff-boundary'
           import StaffAccessPage from './routes/settings/staff-access/page'
           import StaffAccessRedirect from './routes/staff-access/page'
@@ -535,6 +536,15 @@ describe('staff IAM admin UI in offline Chromium', () => {
             )
           }
 
+          function ProfilePage() {
+            return (
+              <div data-testid="profile-page">
+                <h1>Profile</h1>
+                <ProfileIamAppsWidget />
+              </div>
+            )
+          }
+
           function ProtectedOrdersStub() {
             const access = useStaffAccess()
             return (
@@ -547,7 +557,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
           createRoot(document.getElementById('root')).render(
             <BrowserRouter basename="/app">
               <nav>
-                {['order-center', 'reviews', 'staff-home', 'settings/staff-access', 'login'].map(path =>
+                {['order-center', 'reviews', 'staff-home', 'settings/staff-access', 'settings/profile', 'login'].map(path =>
                   <Link key={path} to={'/' + path}>{path}</Link>
                 )}
               </nav>
@@ -555,6 +565,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/reviews" element={<Reviews />} />
                 <Route path="/staff-home" element={<StaffHome />} />
+                <Route path="/settings/profile" element={<ProfilePage />} />
                 <Route
                   path="/order-center"
                   element={
@@ -980,7 +991,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
 
   const { initialList, mePayload } = editorFixtures()
 
-  test('staff-access page supports null-email IAM staff, SSO create, existing user bind, self-lockout guard, and on-demand app switcher', async t => {
+  test('staff-access page supports null-email IAM staff, SSO create, existing user bind, self-lockout guard, and renders no session bar', async t => {
     const page = await browser.newPage()
     t.after(() => page.close())
     const m = await mountApp(page, '/app/settings/staff-access')
@@ -988,10 +999,11 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await m.reply('/admin/staff-access/me', mePayload)
     await m.reply('/admin/staff-access', initialList)
 
-    // Verify pending no-email row is rendered first, no inline language switch, and legacy Feishu section is collapsed
+    // Verify pending no-email row is rendered first, no inline language switch, no StaffSessionBar, and legacy Feishu section is collapsed
     const iamSection = page.getByTestId('staff-iam-identities-section')
     await iamSection.waitFor()
     assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+    assert.equal(await page.getByTestId('staff-session-bar').count(), 0)
     const rows = iamSection.locator('tbody tr')
     assert.equal(await rows.count(), 2)
     const firstRowText = await rows.nth(0).innerText()
@@ -1011,25 +1023,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
       false
     )
 
-    // 1. On-demand 365D app switcher loads applications only when clicked & filters non-HTTPS
-    await page.getByRole('button', { name: '切换 365D 应用' }).click()
-    const appReq = await m.reply('/admin/staff-access/me', {
-      ...mePayload,
-      applications: [
-        { id: 'medusa', name: 'Medusa', nameZh: '电商后台', url: 'https://admin.365d4u.com/app', logoUrl: null, current: true },
-        { id: 'crm', name: 'CRM', nameZh: '客户 CRM', url: 'https://crm.365d4u.com/', logoUrl: null, current: false },
-        { id: 'evil', name: 'Evil', url: 'http://evil.invalid/', logoUrl: null, current: false },
-      ],
-    })
-    assert.match(appReq.url(), /include_applications=true/)
-    const appList = page.getByTestId('staff-iam-applications-list')
-    await appList.waitFor()
-    assert.match(await appList.innerText(), /电商后台/)
-    assert.match(await appList.innerText(), /客户 CRM/)
-    assert.doesNotMatch(await appList.innerText(), /Evil/)
-    await page.keyboard.press('Escape')
-
-    // 2. Create new passwordless SSO account for pending no-email IAM employee (omits user_id)
+    // 1. Create new passwordless SSO account for pending no-email IAM employee (omits user_id)
     await rows.nth(0).getByRole('button', { name: '新建账号并授权' }).click()
     await page.getByLabel(/订单管理/).check()
     await page.getByLabel('定制订单角色').selectOption('finance')
@@ -1111,21 +1105,77 @@ describe('staff IAM admin UI in offline Chromium', () => {
       m.seenRequests.filter(r => r.path === '/admin/staff-access' && r.method === 'POST').length,
       postsBefore + 1
     )
+    assert.deepEqual(m.pageErrors, [])
+  })
 
-    // 6. App switcher degrades gracefully on 503 without blocking the page
-    await page.getByRole('button', { name: '切换 365D 应用' }).click()
+  test('profile IAM workspace widget hides raw subject, loads apps on demand, handles 503/403, and hides for local accounts', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountApp(page, '/app/settings/profile')
+
+    await m.reply('/admin/staff-access/me', mePayload)
+    const widget = page.getByTestId('profile-iam-apps-widget')
+    await widget.waitFor()
+    const widgetText = await widget.innerText()
+    assert.match(widgetText, /365D 统一身份与工作台/)
+    assert.match(widgetText, /365D IAM/)
+    assert.match(widgetText, /张超管/)
+    assert.match(widgetText, /无邮箱/)
+    assert.doesNotMatch(widgetText, /sub_super/)
+
+    // No include_applications call happens automatically on page load
+    assert.equal(
+      m.seenRequests.some(r => r.path === '/admin/staff-access/me' && r.search.includes('include_applications=true')),
+      false
+    )
+
+    // 1. On-demand 365D app switcher loads applications only when clicked & filters non-HTTPS
+    await widget.getByRole('button', { name: '切换 365D 应用' }).click()
+    const appReq = await m.reply('/admin/staff-access/me', {
+      ...mePayload,
+      applications: [
+        { id: 'medusa', name: 'Medusa', nameZh: '电商后台', url: 'https://admin.365d4u.com/app', logoUrl: null, current: true },
+        { id: 'crm', name: 'CRM', nameZh: '客户 CRM', url: 'https://crm.365d4u.com/', logoUrl: null, current: false },
+        { id: 'evil', name: 'Evil', url: 'http://evil.invalid/', logoUrl: null, current: false },
+      ],
+    })
+    assert.match(appReq.url(), /include_applications=true/)
+    const appList = page.getByTestId('staff-iam-applications-list')
+    await appList.waitFor()
+    assert.match(await appList.innerText(), /电商后台/)
+    assert.match(await appList.innerText(), /客户 CRM/)
+    assert.doesNotMatch(await appList.innerText(), /Evil/)
+    await page.keyboard.press('Escape')
+
+    // 2. App switcher degrades gracefully on 503 without blocking the page
+    await widget.getByRole('button', { name: '切换 365D 应用' }).click()
     await page.getByRole('button', { name: '刷新', exact: true }).click()
     await m.reply('/admin/staff-access/me', { code: 'IAM_UNAVAILABLE' }, 503)
     await page.getByRole('button', { name: '重试加载' }).waitFor()
-    assert.equal(await iamSection.isVisible(), true)
+    assert.equal(await widget.isVisible(), true)
     await page.keyboard.press('Escape')
 
-    // 7. Logout failure (403) surfaces inline error without breaking the page
-    await page.getByRole('button', { name: '退出登录' }).click()
+    // 3. Logout failure (403) surfaces inline error inside widget without breaking the page
+    await widget.getByRole('button', { name: '安全退出' }).click()
     await m.reply('/auth/staff/iam/logout', { message: 'Forbidden' }, 403, 'POST')
-    const logoutAlert = page.getByTestId('staff-session-bar').getByRole('alert')
+    const logoutAlert = widget.getByRole('alert')
     await logoutAlert.waitFor()
     assert.match(await logoutAlert.innerText(), /403/)
+
+    // 4. Switching to missing display_name/email still never exposes raw subject
+    await focus(page)
+    await m.reply('/admin/staff-access/me', {
+      ...mePayload,
+      iam_profile: { subject: 'sub_secret_opaque_id', display_name: '', email: null, avatar_url: null },
+    })
+    await widget.getByText('未命名员工').waitFor()
+    assert.match(await widget.innerText(), /无邮箱/)
+    assert.doesNotMatch(await widget.innerText(), /sub_secret_opaque_id/)
+
+    // 5. Non-IAM local account hides the widget completely
+    await focus(page)
+    await m.reply('/admin/staff-access/me', { ...mePayload, auth_provider: 'emailpass', iam_profile: null })
+    await widget.waitFor({ state: 'detached' })
     assert.deepEqual(m.pageErrors, [])
   })
 
@@ -1207,16 +1257,20 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await page.getByTestId('staff-boundary-loading').waitFor()
     await app.reply(mePath, staff)
     await app.reply('/admin/store-management/reviews', { reviews: [], count: 0 })
+    assert.equal(await page.getByTestId('staff-session-bar').count(), 0)
 
-    const bar = page.getByTestId('staff-session-bar')
+    // Navigate to a denied page whose BoundaryStateCard exposes 安全退出 while a focus recheck is in flight.
+    await navigate(page, 'settings/staff-access')
+    await app.reply(mePath, staff)
+    const denied = page.getByTestId('staff-boundary-page-denied')
+    await denied.waitFor()
     await focus(page)
     const pending = await app.take(mePath)
-    await bar.getByRole('button', { name: '退出登录' }).click()
+    await denied.getByRole('button', { name: '安全退出' }).click()
     // A failed logout keeps the SPA open so we can inspect the next mount.
     await app.reply('/auth/staff/iam/logout', {}, 403, 'POST')
-    await bar.getByRole('alert').waitFor()
+    await denied.getByRole('alert').waitFor()
     await pending.fulfill({ json: { ...staff, iam_profile: { ...staff.iam_profile, display_name: 'Late' } } })
-    await bar.getByText('Late', { exact: true }).waitFor()
     await navigate(page, 'order-center')
     await page.getByTestId('staff-boundary-loading').waitFor()
     assert.equal(await page.getByTestId('orders-stub').count(), 0)
@@ -1442,35 +1496,52 @@ describe('staff IAM admin UI in offline Chromium', () => {
   })
 
   test('switching subject closes open apps, discards cached and pending results and reloads self', async t => {
-    const page = await browser.newPage()
-    t.after(() => page.close())
-    const m = await mountEditor(page)
-    const switcher = page.getByRole('button', { name: '切换 365D 应用' })
-    const apps = page.getByTestId('staff-iam-applications-list')
+    // 1. Profile IAM widget resets open popover & discards stale pending app fetch on subject switch
+    const profilePage = await browser.newPage()
+    t.after(() => profilePage.close())
+    const pm = await mountApp(profilePage, '/app/settings/profile')
+    await pm.reply(mePath, mePayload)
+    const widget = profilePage.getByTestId('profile-iam-apps-widget')
+    await widget.waitFor()
+    const switcher = widget.getByRole('button', { name: '切换 365D 应用' })
+    const apps = profilePage.getByTestId('staff-iam-applications-list')
     const directory = (name: string) => [{ id: 'crm', name, url: 'https://crm.invalid/', current: false }]
-    await m.role.selectOption('finance')
     await switcher.click()
-    await m.reply(mePath, { ...mePayload, applications: directory('Demo 1') })
+    await pm.reply(mePath, { ...mePayload, applications: directory('Demo 1') })
     await apps.filter({ hasText: 'Demo 1' }).waitFor()
-    await page.getByRole('button', { name: '刷新', exact: true }).click()
-    const pending = await m.take(mePath)
+    await profilePage.getByRole('button', { name: '刷新', exact: true }).click()
+    const pending = await pm.take(mePath)
     assert.match(pending.request().url(), /include_applications=true/)
-    await focus(page)
+    await focus(profilePage)
     const next = { ...mePayload, iam_profile: { ...mePayload.iam_profile, subject: 'next', display_name: '新超管' } }
-    await m.reply(mePath, next)
-    await m.reply(listPath, { ...m.list, self: m.account.id })
-    await page.getByTestId('staff-session-bar').getByText('新超管').waitFor()
-    assert.equal(await page.getByText('365D 工作台应用').count(), 0)
-    assert.equal(await m.role.inputValue(), 'staff')
+    await pm.reply(mePath, next)
+    await widget.getByText('新超管').waitFor()
+    assert.doesNotMatch(await widget.innerText(), /\bnext\b/)
+    assert.equal(await profilePage.getByText('365D 工作台应用').count(), 0)
     await switcher.click()
-    const req = await m.reply(mePath, { ...next, applications: directory('Demo 2') })
+    const req = await pm.reply(mePath, { ...next, applications: directory('Demo 2') })
     assert.match(req.url(), /include_applications=true/)
     await apps.filter({ hasText: 'Demo 2' }).waitFor()
     await pending.fulfill({ json: { ...mePayload, applications: directory('Old result') } })
-    await page.keyboard.press('Escape')
+    await profilePage.keyboard.press('Escape')
     await switcher.click()
     assert.equal(await apps.innerText(), 'Demo 2')
-    assert.equal(m.seenRequests.filter(r => r.search.includes('include_applications=true')).length, 3)
+    assert.equal(pm.seenRequests.filter(r => r.search.includes('include_applications=true')).length, 3)
+    assert.deepEqual(pm.pageErrors, [])
+
+    // 2. Staff Access editor resets drafts and reloads self on subject switch
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    await m.role.selectOption('finance')
+    await focus(page)
+    await m.reply(mePath, next)
+    await m.reply(listPath, { ...m.list, self: m.account.id })
+    await page.waitForFunction(() => {
+      const select = document.querySelector('select[aria-label="定制订单角色"]') as HTMLSelectElement | null
+      return select?.value === 'staff'
+    })
+    assert.equal(await m.role.inputValue(), 'staff')
     assert.deepEqual(m.pageErrors, [])
   })
 
@@ -1499,11 +1570,17 @@ describe('staff IAM admin UI in offline Chromium', () => {
     const page = await browser.newPage()
     t.after(() => page.close())
     const m = await mountApp(page, '/app/settings/staff-access')
-    await m.reply(mePath, { ...mePayload, auth_provider: 'emailpass', iam_profile: null })
-    await m.reply(listPath, { ...initialList, iam_enabled: false, iam_identities: [] })
-    const bar = page.getByTestId('staff-session-bar')
+    await m.reply(mePath, {
+      ...mePayload,
+      grant: { ...mePayload.grant, super_admin: false, pages: ['orders'] },
+      auth_provider: 'emailpass',
+      iam_profile: null,
+    })
+    assert.equal(await page.getByTestId('staff-session-bar').count(), 0)
+    const card = page.getByTestId('staff-boundary-page-denied')
+    await card.waitFor()
     for (const status of [503, 403, 'offline', 401]) {
-      await bar.getByRole('button', { name: '退出登录' }).click()
+      await card.getByRole('button', { name: '安全退出' }).click()
       await m.reply('/auth/staff/iam/logout', {}, 404, 'POST')
       const session = await m.take('/auth/session', 'DELETE')
       if (typeof status === 'string') await session.abort()
@@ -1511,7 +1588,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
       if (status === 401) {
         await page.waitForURL('https://admin.invalid/app/login')
       } else {
-        assert.match(await bar.getByRole('alert').innerText(), /退出.*重试/)
+        assert.match(await card.getByRole('alert').innerText(), /退出.*重试/)
         assert.equal(new URL(page.url()).pathname, '/app/settings/staff-access')
       }
     }

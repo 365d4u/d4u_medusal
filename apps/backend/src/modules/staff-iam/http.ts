@@ -127,6 +127,37 @@ export const logout = endpoint(async (req,res,config) => {
   res.json({ ok: true, end_session_url })
 })
 
+export async function logoutOnNativeSessionDelete(req: MedusaRequest, res: MedusaResponse, next: () => void) {
+  const sid = req.cookies?.[SID]
+  if (!iamEnabled() || typeof sid !== 'string' || !sid) return next()
+  headers(res)
+  try {
+    const config = iamConfig()
+    if (!sameOrigin(req, config)) return res.sendStatus(403)
+    const { rows: [s] } = await pool().query(
+      `SELECT issuer,iam_session_id FROM d4u_staff_iam_session WHERE session_token_hash=$1`,
+      [sha256(sid)]
+    )
+    if (s) await revoke(s.issuer, s.iam_session_id, 'logout')
+    // Pure cookie-only IAM sessions have no express-session auth_context;
+    // Medusa's core authenticate("*", ["session"]) guard would reject them with 401.
+    const hasNativeSession = Boolean((req.session as { auth_context?: unknown } | undefined)?.auth_context)
+    if (!hasNativeSession && req.session) {
+      await new Promise<void>((resolve, reject) =>
+        req.session!.destroy(err => err ? reject(err) : resolve()))
+    }
+    res.clearCookie(SID, cookie(config))
+    res.clearCookie(TX, cookie(config))
+    if (!hasNativeSession) {
+      res.clearCookie('connect.sid', cookie(config))
+      return res.json({ success: true })
+    }
+  } catch {
+    return unavailable(res)
+  }
+  next()
+}
+
 export const receiveRevocation = endpoint(async (req,res,config) => {
   const secret = process.env.STAFF_IAM_REVOKE_SECRET
   if (!secret) return res.sendStatus(404)
