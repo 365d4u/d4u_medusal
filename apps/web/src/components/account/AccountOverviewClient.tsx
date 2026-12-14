@@ -1,12 +1,9 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import {
-  describeAccountError,
-  resolveOverviewUnpaidBalances,
-} from '@/lib/account-api'
+import { describeAccountError } from '@/lib/account-api'
 import { formatDateTime } from '@/lib/format'
 import {
   fetchOrderCenterOrderDetail,
@@ -15,7 +12,9 @@ import {
   formatMinorMoney,
   formatOrderAmountField,
   formatOrderKindBadge,
-  formatPaymentStatusBadge,
+  orderBalanceLabel,
+  orderBalanceState,
+  orderPaymentBadge,
   formatRefundStatusBadge,
   UNDER_REVIEW_AMOUNT_LABEL,
   type OrderPage,
@@ -27,7 +26,6 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
-import { MoneyText } from '@/components/ui/MoneyText'
 
 const RECENT_ORDERS_LIMIT = 5
 
@@ -87,6 +85,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
   const loadOrderSummary = useCallback(async () => {
     const seq = ++reqSeqRef.current
     const requestCustomerId = activeCustomerIdRef.current
+    setOrderPage(null)
     setOrdersLoading(true)
     setOrdersError(null)
 
@@ -179,22 +178,24 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
     ? `Welcome back, ${customer.first_name.trim()}`
     : 'Welcome to your 365D4U Account'
   const summary = customer.custom_orders_summary
-  const fallbackUnpaidBalances = resolveOverviewUnpaidBalances(summary)
-
-  const orderCenterDueTotals = (orderPage?.totals ?? []).filter(
-    (entry) => entry.due_minor > 0
-  )
   const unpricedCount = orderPage?.unpriced_count ?? 0
-  const hasOrderCenterData = orderPage !== null
-  const hasOutstandingDue = hasOrderCenterData
-    ? orderCenterDueTotals.length > 0
-    : fallbackUnpaidBalances.length > 0
+  const pendingLabel = ordersLoading ? 'Loading…' : 'Unavailable'
+  const hasPayableOrder = orderPage?.orders.some(order => orderBalanceState(order) === 'payable')
+  // Totals cover all pages, but action permissions only cover the returned rows.
+  const complete = orderPage && orderPage.orders.length === orderPage.count
+  const allSettled = complete && !unpricedCount && orderPage.orders.every(order =>
+    order.payment_status === 'settled' && order.amounts?.due_minor === 0 &&
+    ['settled', 'closed'].includes(orderBalanceState(order))
+  )
+  const allRefunded = complete && orderPage.orders.every(order => order.refund_status === 'full')
+  const underReview = unpricedCount > 0 ||
+    orderPage?.orders.some(order => orderBalanceState(order) === 'review')
   const hasPendingQuoteOrReview =
     summary.pending_review_count > 0 ||
     (orderPage?.orders ?? []).some((order) =>
       order.allowed_actions.includes('confirm_quote')
     )
-  const hasPendingAction = hasPendingQuoteOrReview || hasOutstandingDue
+  const hasPendingAction = hasPendingQuoteOrReview || hasPayableOrder
 
   return (
     <div className="space-y-8">
@@ -221,13 +222,9 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           </p>
           <p
             data-testid="overview-total-orders"
-            className="text-3xl font-semibold text-[#0B0B0B] tabular-nums"
+            className={`font-semibold text-[#0B0B0B] tabular-nums ${orderPage ? 'text-3xl' : 'text-lg'}`}
           >
-            {hasOrderCenterData
-              ? orderPage.count
-              : ordersLoading
-                ? '…'
-                : summary.active_count}
+            {orderPage ? orderPage.count : pendingLabel}
           </p>
           <p className="text-xs text-[#595959]">
             {summary.active_count > 0
@@ -271,192 +268,58 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           className="space-y-2 border-[#E5E2DC] bg-white"
         >
           <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-            Outstanding Balance
+            Payment Summary
           </p>
-          {hasOrderCenterData ? (
-            orderCenterDueTotals.length === 0 ? (
-              unpricedCount > 0 ? (
-                <p
-                  data-testid="overview-balance-under-review"
-                  className="text-2xl font-semibold text-[#92400E]"
-                >
-                  {UNDER_REVIEW_AMOUNT_LABEL}
-                </p>
-              ) : (
-                <p className="text-3xl font-semibold text-[#0B0B0B] tabular-nums">
-                  $0.00
-                </p>
-              )
-            ) : orderCenterDueTotals.length === 1 ? (
-              <div className="flex items-baseline gap-2 flex-wrap">
-                <p className="text-3xl font-semibold text-[#0B0B0B] tabular-nums">
-                  {formatMinorMoney(
-                    orderCenterDueTotals[0].due_minor,
-                    orderCenterDueTotals[0].currency_code,
-                    orderCenterDueTotals[0].minor_digits
-                  )}
-                </p>
-                <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                  {orderCenterDueTotals[0].currency_code.toUpperCase()}
-                </span>
-              </div>
+          <div data-testid="overview-payments" className="text-lg font-semibold text-[#0B0B0B]">
+            {!orderPage ? pendingLabel : !orderPage.count ? 'No orders yet' : allRefunded ? (
+              'Refunded'
+            ) : allSettled ? (
+              'All settled'
             ) : (
-              <div className="space-y-1">
-                {orderCenterDueTotals.map((item) => (
-                  <div
-                    key={item.currency_code}
-                    className="flex items-baseline justify-between gap-2"
-                  >
-                    <span className="text-xl font-semibold text-[#0B0B0B] tabular-nums">
-                      {formatMinorMoney(
-                        item.due_minor,
-                        item.currency_code,
-                        item.minor_digits
-                      )}
-                    </span>
-                    <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                      {item.currency_code.toUpperCase()}
-                    </span>
-                  </div>
+              <>
+                {underReview ? (
+                  <p data-testid="overview-balance-under-review" className="text-[#92400E]">
+                    {UNDER_REVIEW_AMOUNT_LABEL}
+                  </p>
+                ) : null}
+                {orderPage.totals.map(item => (
+                  <p key={item.currency_code} className="break-words tabular-nums">
+                    {formatMinorMoney(item.net_minor, item.currency_code, item.minor_digits)}{' '}
+                    <span className="text-xs text-[#595959]">{item.currency_code.toUpperCase()} net paid</span>
+                  </p>
                 ))}
-              </div>
-            )
-          ) : fallbackUnpaidBalances.length === 0 ? (
-            <p className="text-3xl font-semibold text-[#0B0B0B] tabular-nums">
-              $0.00
+              </>
+            )}
+          </div>
+          {orderPage && orderPage.count > 0 && !allSettled && !allRefunded ? (
+            <p className="text-xs text-[#595959]">
+              See each order for payment options.
             </p>
-          ) : fallbackUnpaidBalances.length === 1 ? (
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <p className="text-3xl font-semibold text-[#0B0B0B] tabular-nums">
-                <MoneyText
-                  cents={fallbackUnpaidBalances[0].amount_cents}
-                  currencyCode={fallbackUnpaidBalances[0].currency_code}
-                />
-              </p>
-              <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                {fallbackUnpaidBalances[0].currency_code}
-              </span>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {fallbackUnpaidBalances.map((item) => (
-                <div
-                  key={item.currency_code}
-                  className="flex items-baseline justify-between gap-2"
-                >
-                  <span className="text-xl font-semibold text-[#0B0B0B] tabular-nums">
-                    <MoneyText
-                      cents={item.amount_cents}
-                      currencyCode={item.currency_code}
-                    />
-                  </span>
-                  <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                    {item.currency_code}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="text-xs text-[#595959]">
-            {hasOrderCenterData
-              ? orderCenterDueTotals.length > 0
-                ? unpricedCount > 0
-                  ? `Plus ${unpricedCount} order${unpricedCount === 1 ? '' : 's'} under review`
-                  : 'Remaining across open orders'
-                : unpricedCount > 0
-                  ? 'Order amounts are currently being verified'
-                  : 'All open orders paid'
-              : fallbackUnpaidBalances.length === 0
-                ? 'All open custom orders paid'
-                : 'Remaining across open custom orders'}
-          </p>
+          ) : null}
         </Card>
       </div>
 
-      {/* Action Banner when approvals, quotes, or balance need attention */}
+      {ordersError ? (
+        <Alert
+          variant="warning"
+          action={<Button variant="secondary" size="sm" onClick={() => void loadOrderSummary()}>Retry</Button>}
+        >
+          We couldn’t load your order count or payment summary. {ordersError}
+        </Alert>
+      ) : null}
+
       {hasPendingAction ? (
         <div className="rounded-xl border border-[#C9A96E] bg-[#F7F6F3] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9A783A]">
-              Action Needed
+              Order Updates
             </p>
             <p className="text-sm font-medium text-[#0B0B0B]">
-              {summary.pending_review_count > 0 && hasOutstandingDue ? (
-                <>
-                  You have{' '}
-                  <span className="font-semibold tabular-nums">
-                    {summary.pending_review_count}
-                  </span>{' '}
-                  design deliverable
-                  {summary.pending_review_count === 1 ? '' : 's'} awaiting your
-                  review and an outstanding balance of{' '}
-                  <span className="font-semibold tabular-nums">
-                    {hasOrderCenterData
-                      ? orderCenterDueTotals.map((item, idx) => (
-                          <Fragment key={item.currency_code}>
-                            {idx > 0 ? ' + ' : null}
-                            {formatMinorMoney(
-                              item.due_minor,
-                              item.currency_code,
-                              item.minor_digits
-                            )}
-                          </Fragment>
-                        ))
-                      : fallbackUnpaidBalances.map((item, idx) => (
-                          <Fragment key={item.currency_code}>
-                            {idx > 0 ? ' + ' : null}
-                            <MoneyText
-                              cents={item.amount_cents}
-                              currencyCode={item.currency_code}
-                            />
-                          </Fragment>
-                        ))}
-                  </span>
-                  .
-                </>
-              ) : summary.pending_review_count > 0 ? (
-                <>
-                  You have{' '}
-                  <span className="font-semibold tabular-nums">
-                    {summary.pending_review_count}
-                  </span>{' '}
-                  complimentary design preview
-                  {summary.pending_review_count === 1 ? '' : 's'} ready for your
-                  confirmation.
-                </>
-              ) : hasPendingQuoteOrReview ? (
-                <>
-                  An updated quote is ready for your review and confirmation on
-                  one of your custom commissions.
-                </>
-              ) : (
-                <>
-                  Your open orders have a remaining balance of{' '}
-                  <span className="font-semibold tabular-nums">
-                    {hasOrderCenterData
-                      ? orderCenterDueTotals.map((item, idx) => (
-                          <Fragment key={item.currency_code}>
-                            {idx > 0 ? ' + ' : null}
-                            {formatMinorMoney(
-                              item.due_minor,
-                              item.currency_code,
-                              item.minor_digits
-                            )}
-                          </Fragment>
-                        ))
-                      : fallbackUnpaidBalances.map((item, idx) => (
-                          <Fragment key={item.currency_code}>
-                            {idx > 0 ? ' + ' : null}
-                            <MoneyText
-                              cents={item.amount_cents}
-                              currencyCode={item.currency_code}
-                            />
-                          </Fragment>
-                        ))}
-                  </span>
-                  .
-                </>
-              )}
+              {summary.pending_review_count > 0
+                ? 'Your design previews are ready for review.'
+                : hasPendingQuoteOrReview
+                  ? 'An updated quote is ready for your review.'
+                  : 'Payment options are available for a recent order.'}
             </p>
           </div>
           <ButtonLink
@@ -493,22 +356,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           <Alert variant="danger">{navigationError}</Alert>
         ) : null}
 
-        {ordersError ? (
-          <Alert
-            variant="warning"
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void loadOrderSummary()}
-              >
-                Retry
-              </Button>
-            }
-          >
-            {ordersError}
-          </Alert>
-        ) : ordersLoading && !orderPage ? (
+        {ordersLoading && !orderPage ? (
           <Card
             padding="md"
             className="border-[#E5E2DC] bg-[#F7F6F3] text-center space-y-2"
@@ -516,7 +364,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             <div className="mx-auto h-6 w-6 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
             <p className="text-xs text-[#595959]">Loading your recent orders…</p>
           </Card>
-        ) : orderPage && orderPage.orders.length === 0 ? (
+        ) : orderPage && orderPage.count === 0 ? (
           <Card
             padding="md"
             className="border-[#E5E2DC] bg-[#F7F6F3] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -537,13 +385,13 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           <div className="rounded-xl border border-[#E5E2DC] bg-white divide-y divide-[#E5E2DC] overflow-hidden">
             {orderPage.orders.map((order) => {
               const kindBadge = formatOrderKindBadge(order.order_kind)
-              const paymentBadge = formatPaymentStatusBadge(order.payment_status)
+              const paymentBadge = orderPaymentBadge(order)
               const refundBadge = formatRefundStatusBadge(order.refund_status)
               const fulfillmentBadge = formatFulfillmentStatusBadge(
                 order.fulfillment_status
               )
               const totalText = formatOrderAmountField(order, 'total_minor')
-              const dueText = formatOrderAmountField(order, 'due_minor')
+              const balance = orderBalanceLabel(order)
               const isUnpriced = order.amounts === null || order.minor_digits === null
               const isCustom = order.order_kind === 'custom'
 
@@ -594,9 +442,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
                         {totalText}
                       </p>
                       <p className="text-xs text-[#595959] tabular-nums">
-                        {isUnpriced
-                          ? 'Balance under review'
-                          : `Balance due: ${dueText}`}
+                        {orderBalanceState(order) === 'payable' ? `Balance due: ${balance}` : balance}
                       </p>
                     </div>
 

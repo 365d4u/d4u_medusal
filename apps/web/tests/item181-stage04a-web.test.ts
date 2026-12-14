@@ -1,4 +1,10 @@
-import { describe, it, beforeEach } from 'node:test'
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { chromium, type Browser, type Page } from 'playwright'
+import { formatMajorDecimalCurrency } from '../src/lib/format.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -31,6 +37,7 @@ import {
   formatRefundStatusBadge,
   isOrderCenterConflictError,
   normalizeOrderCenterEvidence,
+  orderBalanceState,
   resolveCustomOrderCenterDetail,
   UNDER_REVIEW_AMOUNT_LABEL,
   type OrderDetail,
@@ -38,7 +45,7 @@ import {
   type OrderSummary,
 } from '../src/lib/order-center-api.ts'
 import { describeAccountError } from '../src/lib/account-api.ts'
-import { StoreApiError } from '../src/lib/store-api.ts'
+import { StoreApiError, type CustomerOrderDetailResponse } from '../src/lib/store-api.ts'
 
 const WEB_ROOT = path.resolve(import.meta.dirname, '..')
 const TEST_ENV = {
@@ -454,6 +461,15 @@ describe('Item 181 Stage 04A · Safe Minor-Unit Formatting, amounts=null Safety 
     assert.equal(formatMinorMoney(125000, 'usd', 2), '$1,250.00')
     assert.equal(formatMinorMoney(0, 'usd', 2), '$0.00')
     assert.equal(formatMinorMoney(5000, 'jpy', 0), '¥5,000')
+    assert.equal(formatMinorMoney(1, 'usd', 3), '$0.001')
+    assert.equal(formatMinorMoney(12345, 'usd', 4), '$1.2345')
+    assert.equal(formatMinorMoney(12300, 'usd', 4), '$1.2300')
+    assert.equal(formatMinorMoney(Number.MAX_SAFE_INTEGER, 'usd', 4), '$900,719,925,474.0991')
+    for (const decimal of ['0.001', '1.2345']) {
+      assert.equal(formatMajorDecimalCurrency(decimal, 'usd', {
+        fractionDigits: decimal.split('.')[1].length, forceStringFallback: true,
+      }), '$' + decimal)
+    }
     assert.equal(formatMinorMoney(null, 'usd', 2), UNDER_REVIEW_AMOUNT_LABEL)
     assert.equal(formatMinorMoney(125000, 'usd', null), UNDER_REVIEW_AMOUNT_LABEL)
     assert.equal(formatMinorMoney(Number.NaN, 'usd', 2), UNDER_REVIEW_AMOUNT_LABEL)
@@ -559,8 +575,8 @@ describe('Item 181 Stage 04A · Safe Minor-Unit Formatting, amounts=null Safety 
 })
 
 describe('Item 181 Stage 04A · Custom Order Actions (confirm_quote / review_artifact), Idempotency & 409 Refresh', () => {
-  it('resolves Order Center detail for promoted custom orders, returns null for drafts, and submits confirm_quote / review_artifact with version + idempotency_key', async () => {
-    // 1. Unpromoted Draft -> returns null without making any network call
+  it('resolves Order Center detail for promoted custom orders, identifies drafts, and submits confirm_quote / review_artifact with version + idempotency_key', async () => {
+    // 1. Unpromoted Draft -> returns draft without making any network call
     let draftCalls = 0
     const draftResult = await resolveCustomOrderCenterDetail(
       { id: 'co_draft_1', order_no: 'CO-2026-DRAFT', status: 'draft' },
@@ -569,7 +585,7 @@ describe('Item 181 Stage 04A · Custom Order Actions (confirm_quote / review_art
         return new Response('{}', { status: 200 })
       }
     )
-    assert.equal(draftResult, null)
+    assert.equal(draftResult.kind, 'draft')
     assert.equal(draftCalls, 0)
 
     // 2. Active promoted order without medusa_order_id -> resolves via q=order_no then detail
@@ -585,7 +601,7 @@ describe('Item 181 Stage 04A · Custom Order Actions (confirm_quote / review_art
       },
     })
     const seenPaths: string[] = []
-    const resolved = await resolveCustomOrderCenterDetail(
+    const result = await resolveCustomOrderCenterDetail(
       { id: 'co_01JTESTCUSTOM001', order_no: 'CO-2026-0001', status: 'active' },
       async (input) => {
         const url = String(input)
@@ -608,7 +624,8 @@ describe('Item 181 Stage 04A · Custom Order Actions (confirm_quote / review_art
         })
       }
     )
-    assert.ok(resolved)
+    assert.equal(result.kind, 'resolved')
+    const resolved = result.order
     assert.equal(resolved.order_id, 'order_01JTESTORDER0001')
     assert.equal(resolved.custom?.pending_quote?.revision, 2)
     assert.deepEqual(seenPaths, [
@@ -692,20 +709,21 @@ describe('Item 181 Stage 04A · Custom Order Actions (confirm_quote / review_art
 })
 
 describe('Item 181 Stage 04A · Visual Guardrails, Cross-Tab Isolation & /pay/[token] Integrity', () => {
-  it('enforces zero backdrop-blur across account order-center components', () => {
+  it('enforces zero blur effects across account order-center components', () => {
     const files = [
       'src/components/account/AccountOverviewClient.tsx',
       'src/components/account/AccountStandardOrdersClient.tsx',
       'src/components/account/AccountShell.tsx',
       'src/components/OrderDetailClient.tsx',
+      'src/components/StageTimeline.tsx',
       'src/components/AccountOrdersClient.tsx',
     ]
     for (const rel of files) {
       const src = readFileSync(path.join(WEB_ROOT, rel), 'utf8')
       assert.equal(
-        src.includes('backdrop-blur'),
+        src.includes(['backdrop', 'blur'].join('-')),
         false,
-        `${rel} must NEVER use backdrop-blur`
+        `${rel} must NEVER use blur effects`
       )
     }
   })
@@ -740,7 +758,7 @@ describe('Item 181 Stage 04A · Visual Guardrails, Cross-Tab Isolation & /pay/[t
     assert.match(detailSrc, /allowed_actions\.includes\('confirm_quote'\)/)
     assert.match(detailSrc, /allowed_actions\.includes\(\s*'review_artifact'/)
     assert.match(detailSrc, /isOrderCenterConflictError/)
-    assert.match(detailSrc, /loadDetail\(\{ forceRefresh: true \}\)/)
+    assert.match(detailSrc, /await loadDetail\(\{ afterConflict: true \}\)/)
     assert.match(detailSrc, /reviewBffOrderArtifact/)
 
     // Anonymous /pay/[token] page remains completely free of /account/api/ session probes
@@ -749,5 +767,643 @@ describe('Item 181 Stage 04A · Visual Guardrails, Cross-Tab Isolation & /pay/[t
       'utf8'
     )
     assert.equal(payTokenPageSrc.includes('/account/api/'), false)
+  })
+})
+
+const centerPath = '/account/api/order-center/orders'
+const orderId = makeOrderDetail().order_id
+const customId = makeOrderDetail().custom!.custom_order_id
+const detailPath = centerPath + '/' + orderId
+const studioPath = '/account/custom-orders/' + customId
+const customPath = '/account/api/custom-orders/' + customId
+const command = { version: VALID_VERSION, idempotency_key: 'test-command' }
+
+function orderRequest(body?: unknown) {
+  return new Request(TEST_ENV.APP_ORIGIN + centerPath, {
+    headers: {
+      Origin: TEST_ENV.APP_ORIGIN,
+      'Content-Type': 'application/json',
+      Cookie: makeCookies({
+        [ACCESS_COOKIE_NAME]: 'expired',
+        [REFRESH_COOKIE_NAME]: 'refresh',
+        [DEVICE_ID_COOKIE_NAME]: VALID_DEVICE_ID,
+      }),
+    },
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+  })
+}
+
+describe('Item 181 · Customer response and action contracts', () => {
+  it('classifies complete staff commands before validating customer fields', async () => {
+    let calls = 0
+    const send = (body: unknown) => handleOrderCenterAction(orderRequest(body), { id: orderId }, {
+      env: TEST_ENV, fetchImpl: async () => { calls++; return Response.json({}) },
+    })
+    const funds = { ...command, amount_minor: 1000, currency_code: 'usd', reason: 'Adjustment' }
+    for (const body of [
+      { ...funds, action: 'record_payment', reference: 'ref-1' },
+      { ...funds, action: 'refund', allocation_id: 'alloc-1', offline_reference: 'ref-2' },
+      { ...command, action: 'fulfill', package_id: 'pkg', location_id: 'loc', items: [{ id: 'item', quantity: 1 }] },
+    ]) {
+      const res = await send(body)
+      assert.equal(res.status, 403)
+      assert.equal((await res.json()).code, 'ORDER_ACCESS_DENIED')
+    }
+    assert.equal((await send({ ...command, action: 'confirm_quote', revision: 2, reason: 'extra' })).status, 400)
+    assert.equal((await send([{ action: 'refund' }])).status, 400)
+    assert.equal((await send({ action: 'refund', reason: 'a'.repeat(40000) })).status, 413)
+    assert.equal(calls, 0)
+  })
+
+  for (const status of [500, 502, 503, 504, 409]) {
+    it(`keeps status, Retry-After and all cookies after a shared refresh for ${status}`, async () => {
+      let refreshes = 0
+      const payload = status === 409
+        ? { code: 'ORDER_ACTION_CONFLICT', message: 'Changed', order_id: orderId, details: { revision: 3 } }
+        : { code: status === 503 ? 'ORDER_SOURCE_UNAVAILABLE' : 'UNEXPECTED', message: 'Internal text', diagnostics: ['private'] }
+      const fetchImpl: typeof fetch = async (url, init) => {
+        if (String(url).endsWith('/auth/refresh')) {
+          refreshes++
+          return Response.json({
+            access_token: 'fresh', refresh_token: 'rotated', expires_in: 900,
+            refresh_expires_at: new Date(Date.now() + 86400000).toISOString(),
+          })
+        }
+        if (new Headers(init?.headers).get('authorization') === 'Bearer expired') {
+          return Response.json({ code: 'ORDER_SIGN_IN_REQUIRED' }, { status: 401 })
+        }
+        return Response.json(payload, { status, headers: { 'Retry-After': '31' } })
+      }
+      const runtime = { env: TEST_ENV, fetchImpl }
+      const responses = await Promise.all([
+        handleOrderCenterList(orderRequest(), runtime),
+        handleOrderCenterDetail(orderRequest(), { id: orderId }, runtime),
+        handleOrderCenterAction(orderRequest({ ...command, action: 'confirm_quote', revision: 1 }), { id: orderId }, runtime),
+      ])
+      assert.equal(refreshes, 1)
+      for (const response of responses) {
+        assert.equal(response.status, status)
+        assert.equal(response.headers.get('retry-after'), '31')
+        const cookies = response.headers.getSetCookie()
+        assert.equal(cookies.length, 3)
+        for (const value of [ACCESS_COOKIE_NAME + '=fresh', REFRESH_COOKIE_NAME + '=rotated', DEVICE_ID_COOKIE_NAME + '=' + VALID_DEVICE_ID]) {
+          assert.ok(cookies.some(cookie => cookie.startsWith(value)))
+        }
+        assert.deepEqual(await response.json(), status === 409 ? payload : {
+          code: status === 503 ? 'ORDER_SOURCE_UNAVAILABLE' : 'SERVICE_UNAVAILABLE',
+          message: 'Orders are temporarily unavailable. Please try again in a moment.',
+        })
+      }
+    })
+  }
+
+  it('also projects errors from the refresh service', async () => {
+    const response = await handleOrderCenterList(orderRequest(), {
+      env: TEST_ENV,
+      fetchImpl: async url => String(url).endsWith('/auth/refresh')
+        ? Response.json({ code: 'SERVICE_UNAVAILABLE', message: 'private details', debug: 1 },
+          { status: 502, headers: { 'Retry-After': '9' } })
+        : Response.json({ code: 'ORDER_SIGN_IN_REQUIRED' }, { status: 401 }),
+    })
+    assert.equal(response.status, 502)
+    assert.equal(response.headers.get('retry-after'), '9')
+    assert.deepEqual(await response.json(), {
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Orders are temporarily unavailable. Please try again in a moment.',
+    })
+  })
+
+  it('requires affirmative permission even for a positive balance', () => {
+    assert.equal(orderBalanceState(makeOrderSummary()), 'payable')
+    for (const overrides of [
+      { allowed_actions: [] }, { refund_status: 'full' }, { refund_status: 'pending' },
+      { payment_status: 'review' }, { order_status: 'cancelled' }, { risk_status: 'review' },
+      { amounts: null }, { minor_digits: null },
+    ] satisfies Partial<OrderSummary>[]) {
+      assert.notEqual(orderBalanceState(makeOrderSummary(overrides)), 'payable')
+    }
+  })
+
+  it('distinguishes explicit non-linkage, unavailable searches and unverifiable direct matches', async () => {
+    const input = { id: customId, order_no: makeOrderSummary().order_no, status: 'active' }
+    const empty = async () => Response.json({ orders: [], count: 0 })
+    assert.equal((await resolveCustomOrderCenterDetail({ ...input, medusa_order_id: null }, empty)).kind, 'unlinked')
+    assert.equal((await resolveCustomOrderCenterDetail(input, empty)).kind, 'unavailable')
+    const direct = { ...input, medusa_order_id: orderId }
+    for (const order of [
+      makeOrderDetail({ custom: null }), makeOrderDetail({ order_id: 'other' }),
+      makeOrderDetail({ custom: { ...makeOrderDetail().custom!, custom_order_id: 'other' } }),
+    ]) {
+      const result = await resolveCustomOrderCenterDetail(direct, async () => Response.json({ order }))
+      assert.equal(result.kind, 'unavailable')
+    }
+    assert.equal((await resolveCustomOrderCenterDetail(input, async () => { throw new TypeError() })).kind, 'unavailable')
+    const result = await resolveCustomOrderCenterDetail(direct, async () => Response.json({ order: makeOrderDetail() }))
+    assert.equal(result.kind, 'resolved')
+  })
+})
+
+function pageOf(row: OrderSummary, overrides: Partial<OrderPage> = {}): OrderPage {
+  return {
+    orders: [row], count: 1, offset: 0, limit: 20,
+    unpriced_count: row.amounts ? 0 : 1,
+    totals: row.amounts && row.minor_digits != null
+      ? [{ ...row.amounts, count: 1, currency_code: row.currency_code, minor_digits: row.minor_digits }]
+      : [],
+    ...overrides,
+  }
+}
+
+function studioDetail(version = 3, remaining = 150000): CustomerOrderDetailResponse {
+  return {
+    order: {
+      id: customId, order_no: makeOrderSummary().order_no, status: 'active', version,
+      title: 'Studio ring', sku: 'RING', current_stage: 2, stage_started: true,
+      bundle_group_no: null, product_total_cents: 240000, shipping_fee_cents: 10000,
+      currency_code: 'usd', paid_total_cents: 250000 - remaining, refunded_total_cents: 0,
+    },
+    remaining_balance_cents: remaining,
+    stages: [{
+      stage_no: 2, label: 'Design', unlock_threshold_cents: 120000,
+      is_already_unlocked: true, is_threshold_met: remaining === 0, shortfall_cents: 0,
+    }],
+    artifacts: [{
+      ...makeOrderDetail().custom!.artifacts[0], title: 'Ring sketch',
+      media_urls: [], customer_confirmed_at: null,
+    }],
+  }
+}
+
+type Reply = { json: unknown; status?: number }
+const unavailable = { status: 503, json: { code: 'ORDER_SOURCE_UNAVAILABLE' } }
+const conflict = { status: 409, json: { code: 'ORDER_ACTION_CONFLICT' } }
+
+describe('Item 181 · Account pages in Chromium with controlled local responses', () => {
+  let workspace: string | undefined
+  let next: ChildProcess | undefined
+  let origin: string
+  let browser: Browser
+  let page: Page
+  let customerId: string
+  let list: (query: URLSearchParams) => Reply | Promise<Reply>
+  let studio: () => Reply | Promise<Reply>
+  let center: () => Reply | Promise<Reply>
+  let action: () => Reply | Promise<Reply>
+  const writes: { path: string; body: Record<string, unknown> }[] = []
+  const errors: string[] = []
+
+  before(async () => {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
+      MEDUSA_BACKEND_URL: 'http://127.0.0.1:1', NEXT_PUBLIC_MEDUSA_BACKEND_URL: 'http://127.0.0.1:1',
+      MEDUSA_PUBLISHABLE_KEY: '', NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: '',
+    }
+    // Build from source on a clean checkout, without overwriting the developer's .next.
+    const cli = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
+    let cwd = WEB_ROOT
+    if (process.env.ITEM181_USE_BUILD !== '1') {
+      workspace = await mkdtemp(path.join(WEB_ROOT, '.item181-'))
+      cwd = path.join(workspace, 'apps/web')
+      await mkdir(cwd, { recursive: true })
+      await symlink(path.resolve(WEB_ROOT, '../../packages'), path.join(workspace, 'packages'), 'dir')
+      for (const file of ['src', 'public', 'package.json', 'next.config.ts', 'postcss.config.mjs', 'tsconfig.json']) {
+        await cp(path.join(WEB_ROOT, file), path.join(cwd, file), { recursive: true })
+      }
+      await promisify(execFile)(process.execPath, [cli, 'build'], { cwd, env })
+    }
+    const server = spawn(process.execPath, [cli, 'start', '-H', '127.0.0.1', '-p', '0'], { cwd, env })
+    next = server
+    origin = await new Promise<string>((resolve, reject) => {
+      let output = ''
+      const timeout = setTimeout(() => reject(new Error(output)), 20000)
+      server.once('exit', () => { clearTimeout(timeout); reject(new Error(output)) })
+      server.once('error', reject)
+      server.stderr.on('data', chunk => { output += chunk })
+      server.stdout.on('data', chunk => {
+        output += chunk
+        const local = output.match(/http:\/\/127\.0\.0\.1:\d+/)
+        if (local && output.includes('Ready in')) {
+          clearTimeout(timeout)
+          resolve(local[0])
+        }
+      })
+    })
+    browser = await chromium.launch()
+  })
+
+  after(async () => {
+    await browser?.close()
+    if (next?.pid && next.exitCode == null && next.signalCode == null) {
+      const stopped = once(next, 'exit')
+      next.kill('SIGTERM')
+      const force = setTimeout(() => next?.kill('SIGKILL'), 5000)
+      await stopped
+      clearTimeout(force)
+    }
+    if (workspace) await rm(workspace, { recursive: true, force: true })
+  })
+
+  beforeEach(async () => {
+    writes.length = errors.length = 0
+    customerId = 'cust_first'
+    list = () => ({ json: pageOf(makeOrderSummary()) })
+    studio = () => ({ json: studioDetail() })
+    center = () => ({ json: { order: makeOrderDetail() } })
+    action = () => conflict
+    page = await browser.newPage({ baseURL: origin, viewport: { width: 1440, height: 900 } })
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', err => errors.push(err.message))
+    await page.route('**/*', async route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (url.origin !== origin) return route.abort()
+      const path = url.pathname
+      if (path === '/account/api/auth/session') {
+        return route.fulfill({ json: { authenticated: true, customer: {
+          id: customerId, email: 'buyer@example.test',
+          custom_orders_summary: { active_count: 7, pending_review_count: 0, unpaid_balance_cents: 99999 },
+        } } })
+      }
+      if (path === centerPath) return route.fulfill(await list(url.searchParams))
+      if (path === detailPath) return route.fulfill(await center())
+      if (path === customPath) return route.fulfill(await studio())
+      if (path.startsWith('/account/api/') && req.method() === 'POST') {
+        writes.push({ path, body: req.postDataJSON() })
+        return route.fulfill(await action())
+      }
+      if (path.includes('/api/')) return route.fulfill({ json: {} })
+      return route.continue()
+    })
+  })
+
+  afterEach(async () => {
+    await page?.close()
+    assert.deepEqual(errors, [])
+  })
+
+  const text = () => page.locator('body').innerText()
+  const button = (name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
+  const card = () => page.getByTestId('order-card-' + makeOrderSummary().order_no)
+  const panel = () => page.getByTestId('order-detail-panel-' + makeOrderSummary().order_no)
+  const refresh = () => button('Refresh').click()
+  const checkLayout = async () => {
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport)
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      assert.equal(overflow, 0, page.url() + ' at ' + viewport.width)
+      assert.doesNotMatch(await text(), /backdrop|medusa|ledger|allocation|tranche|native_workflow|order_source_unavailable/i)
+    }
+  }
+
+  it('never requests payment for refunded or held orders, even with positive totals across pages', async () => {
+    const refunded = makeOrderSummary({
+      payment_status: 'review', risk_status: 'review', refund_status: 'full', allowed_actions: [],
+      amounts: { total_minor: 10000, captured_minor: 10000, refunded_minor: 10000, net_minor: 0, due_minor: 10000, overpaid_minor: 0 },
+    })
+    const held = makeOrderSummary({ order_id: 'held', order_no: '#48', payment_status: 'unpaid', allowed_actions: [] })
+    list = () => ({ json: pageOf(refunded, { orders: [refunded, held], count: 21 }) })
+    for (const path of ['/account', '/account/orders']) {
+      await page.goto(path)
+      await page.getByText(/Refund: Refunded/i).first().waitFor()
+      assert.doesNotMatch(await text(), /action needed|balance due|payment due|remaining balance|payment options are available/i)
+      assert.match(await text(), /Under review/i)
+      await checkLayout()
+    }
+    list = () => ({ json: pageOf(makeOrderSummary(), { count: 21 }) })
+    await page.goto('/account')
+    await page.getByText(/Payment options are available/).waitFor()
+    assert.doesNotMatch(await page.getByTestId('overview-payments').innerText(), /1,500/)
+    assert.match(await text(), /Balance due: \$1,500.00/)
+  })
+
+  it('shows loading and retry instead of custom totals, then settles JPY without a USD zero', async () => {
+    const response = Promise.withResolvers<Reply>()
+    list = () => response.promise
+    await page.goto('/account')
+    const count = page.getByTestId('overview-total-orders')
+    const summary = page.getByTestId('overview-payments')
+    assert.equal(await count.innerText(), 'Loading…')
+    assert.equal(await summary.innerText(), 'Loading…')
+    response.resolve(unavailable)
+    await button('Retry').waitFor()
+    assert.equal(await count.innerText(), 'Unavailable')
+    assert.equal(await summary.innerText(), 'Unavailable')
+    assert.doesNotMatch(await text(), /\$0\.00|\$999\.99|No orders yet/i)
+    const settled = makeOrderSummary({
+      currency_code: 'jpy', minor_digits: 0, payment_status: 'settled', allowed_actions: [],
+      amounts: { total_minor: 8000, captured_minor: 8000, net_minor: 8000, refunded_minor: 0, due_minor: 0, overpaid_minor: 0 },
+    })
+    list = () => ({ json: pageOf(settled) })
+    await button('Retry').click()
+    await page.getByText('All settled').waitFor()
+    assert.equal(await count.innerText(), '1')
+    assert.match(await text(), /¥8,000/)
+    assert.doesNotMatch(await text(), /\$0\.00/)
+  })
+
+  it('keeps a zero legacy balance under review and hides legacy payments and milestone amounts', async () => {
+    studio = () => ({ json: studioDetail(3, 0) })
+    for (const overrides of [
+      { amounts: null }, { minor_digits: null }, { payment_status: 'review' }, { risk_status: 'review' },
+    ] satisfies Partial<OrderDetail>[]) {
+      center = () => ({ json: { order: makeOrderDetail({ ...overrides, allowed_actions: [] }) } })
+      await page.goto(studioPath)
+      await page.getByText('Balance Under Review', { exact: true }).waitFor()
+      assert.doesNotMatch(await text(), /fully funded|paid in full|confirmed payments to date|\$2,500|\$1,200|pay .*securely/i)
+    }
+    await checkLayout()
+    center = () => ({ json: { order: makeOrderDetail({
+      payment_status: 'settled', allowed_actions: [],
+      amounts: { total_minor: 250000, captured_minor: 250000, refunded_minor: 0, net_minor: 250000, due_minor: 0, overpaid_minor: 0 },
+    }) } })
+    await page.goto(studioPath)
+    await page.getByText('Balance Paid in Full').waitFor()
+    center = () => ({ json: { order: makeOrderDetail({ order_status: 'cancelled', allowed_actions: [] }) } })
+    await page.goto(studioPath)
+    await page.getByText('This Order Is Cancelled').waitFor()
+    assert.doesNotMatch(await text(), /fully funded|pay .*securely/i)
+  })
+
+  it('retries the pair before displaying a changed price, and uses aligned payment limits and version', async () => {
+    let reads = 0
+    const retry = Promise.withResolvers<Reply>()
+    studio = () => ++reads === 1 ? { json: studioDetail(3, 5000) } : retry.promise
+    let checks = 0
+    center = () => {
+      checks++
+      return { json: { order: makeOrderDetail({ custom: { ...makeOrderDetail().custom!, version: 4 } }) } }
+    }
+    const secondRead = page.waitForRequest(req => req.url().endsWith(customPath) && checks === 1)
+    await page.goto(studioPath)
+    await secondRead
+    assert.doesNotMatch(await text(), /Pay Full Remaining|Approve Design|\$50\.00|\$1,500/)
+    retry.resolve({ json: studioDetail(4) })
+    await button(/Pay Full Remaining/).waitFor()
+    assert.equal(reads, 2)
+    assert.equal(checks, 2)
+    assert.match(await button(/Pay Full Remaining/).innerText(), /\$1,500.00/)
+    assert.match(await button(/Custom Amount/).innerText(), /\$1,500.00/)
+    assert.doesNotMatch(await text(), /\$50\.00/)
+    await checkLayout()
+    await button(/Pay .* Securely/).click()
+    await page.getByText(/refreshed the latest details/).waitFor()
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].path, customPath + '/payment-intents')
+    assert.equal(writes[0].body.expected_version, 4)
+    assert.equal(writes[0].body.amount_cents, 150000)
+    assert.equal(reads, 3)
+    assert.equal(checks, 3)
+  })
+
+  it('stops after two retries with no mixed data or actions, then allows a manual retry', async () => {
+    let reads = 0
+    studio = () => ({ json: studioDetail(4, 5000) })
+    center = () => {
+      reads++
+      return { json: { order: makeOrderDetail() } }
+    }
+    await page.goto(studioPath)
+    await page.getByText(/order is being updated/).waitFor()
+    assert.equal(reads, 3)
+    assert.doesNotMatch(await text(), /Pay Full Remaining|Approve Design|\$50\.00|\$1,500/)
+    studio = () => ({ json: studioDetail() })
+    await button('Retry').click()
+    await button('Approve Design').waitFor()
+    assert.equal(reads, 4)
+    assert.equal(writes.length, 0)
+  })
+
+  it('never falls back to legacy actions when a promoted order fails verification', async () => {
+    const replies = [
+      unavailable, { status: 429, json: { code: 'RATE_LIMITED' } },
+      { json: { order: makeOrderDetail({ custom: null, amounts: null, payment_status: 'review' }) } },
+      { json: { order: makeOrderDetail({ custom: { ...makeOrderDetail().custom!, custom_order_id: 'other' } }) } },
+    ]
+    studio = () => ({ json: studioDetail(3, 0) })
+    let calls = 0
+    center = () => replies[calls++] ?? { json: { order: makeOrderDetail() } }
+    await page.goto(studioPath)
+    for (let i = 0; i < replies.length; i++) {
+      await page.getByText(/temporarily unavailable/).waitFor()
+      assert.equal(calls, i + 1)
+      assert.doesNotMatch(await text(), /pay .*securely|approve design|request revision|confirm updated quote|fully funded|paid in full/i)
+      await button('Retry').click()
+    }
+    await button('Approve Design').waitFor()
+    assert.equal(writes.length, 0)
+    await button('Approve Design').click()
+    await page.getByText(/refreshed the latest details/).waitFor()
+    assert.deepEqual(writes.map(w => w.path), [detailPath + '/actions'])
+  })
+
+  for (const kind of ['review_artifact', 'confirm_quote'] as const) {
+    it(`locks ${kind} throughout a 409 reread, rotates versions on retry and handles refresh failure`, async () => {
+      const pending = Promise.withResolvers<Reply>()
+      const quote = kind === 'confirm_quote'
+      const snapshot = (version: string) => ({ json: { order: makeOrderDetail({
+        version, allowed_actions: [kind], custom: {
+          ...makeOrderDetail().custom!,
+          ...(quote ? { pending_quote: { revision: 2, product_minor: 260000, shipping_minor: 10000 } } : {}),
+        },
+      }) } })
+      let reads = 0
+      center = () => ++reads === 1 ? snapshot(VALID_VERSION) : reads === 2 ? pending.promise : unavailable
+      await page.goto(studioPath)
+      const submit = quote ? page.getByTestId('confirm-quote-btn') : button('Approve Design')
+      await submit.waitFor()
+      if (quote) await checkLayout()
+      await submit.click()
+      await button('Refreshing…').waitFor()
+      assert.equal(await submit.isDisabled(), true)
+      assert.doesNotMatch(await text(), /refreshed the latest details/)
+      await submit.evaluate(el => (el as HTMLButtonElement).click())
+      assert.equal(writes.length, 1)
+      assert.equal(writes[0].path, detailPath + '/actions')
+      assert.equal(writes[0].body.action, kind)
+      const updated = 'b'.repeat(64)
+      pending.resolve(snapshot(updated))
+      await page.getByText(/refreshed the latest details/).waitFor()
+      assert.equal(await submit.isEnabled(), true)
+      await submit.click()
+      await page.getByText(/temporarily unavailable/).waitFor()
+      assert.doesNotMatch(await text(), /refreshed the latest details/)
+      assert.equal(await button('Retry').isEnabled(), true)
+      assert.deepEqual(writes.map(w => w.body.version), [VALID_VERSION, updated])
+      assert.notEqual(writes[0].body.idempotency_key, writes[1].body.idempotency_key)
+    })
+  }
+
+  // Wait until the delayed response has reached the page and React has painted.
+  const finishLate = async (release: () => void) => {
+    const delivered = page.waitForResponse(res => res.url().endsWith(detailPath))
+    release()
+    await (await delivered).finished()
+    await page.evaluate(() => new Promise<void>(done =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done()))
+    ))
+  }
+
+  it('discards stale drawer success and error responses and clears the open panel on Refresh', async () => {
+    await page.goto('/account/orders')
+    const open = () => card().getByRole('button', { name: 'View Details' }).click()
+    const hide = () => button('Hide Details').click()
+    const detail = (captured: number, version = VALID_VERSION) => ({
+      json: { order: makeOrderDetail({
+        version, amounts: { ...makeOrderSummary().amounts!, captured_minor: captured, net_minor: captured },
+      }) },
+    })
+    for (const stale of [detail(1000), unavailable]) {
+      const pending = Promise.withResolvers<Reply>()
+      const first = page.waitForRequest(req => req.url().endsWith(detailPath))
+      center = () => pending.promise
+      await open()
+      await first
+      await hide()
+      center = () => detail(5000)
+      await open()
+      await panel().getByText('$50.00', { exact: true }).waitFor()
+      await finishLate(() => pending.resolve(stale))
+      assert.match(await panel().innerText(), /\$50\.00/)
+      assert.doesNotMatch(await panel().innerText(), /\$10\.00|unavailable/i)
+      if (stale !== unavailable) await hide()
+    }
+    const updated = 'e'.repeat(64)
+    list = () => ({ json: pageOf(makeOrderSummary({ version: updated })) })
+    await refresh()
+    await card().waitFor()
+    assert.equal(await panel().count(), 0)
+    center = () => detail(7500, updated)
+    await open()
+    await panel().getByText('$75.00', { exact: true }).waitFor()
+    await checkLayout()
+  })
+
+  it('invalidates delayed Studio Progress navigation on both Refresh and a filter change', async () => {
+    const invoice = makeOrderSummary({
+      order_kind: 'invoice', order_no: 'INV-10', order_id: 'invoice10', allowed_actions: [],
+    })
+    list = query => ({ json: pageOf(query.get('order_kind') === 'invoice' ? invoice : makeOrderSummary()) })
+    await page.goto('/account/orders')
+    for (const filter of [false, true]) {
+      const pending = Promise.withResolvers<Reply>()
+      center = () => pending.promise
+      const first = page.waitForRequest(req => req.url().endsWith(detailPath))
+      await button(/Studio Progress/).click()
+      await first
+      if (filter) await page.getByTestId('order-kind-tab-invoice').click()
+      else await refresh()
+      const current = filter ? page.getByTestId('order-card-INV-10') : card()
+      await current.waitFor()
+      await finishLate(() => pending.resolve({ json: { order: makeOrderDetail() } }))
+      assert.equal(new URL(page.url()).pathname, '/account/orders')
+      assert.equal(await current.isVisible(), true)
+      assert.equal(await panel().count(), 0)
+    }
+  })
+
+  it('binds filtered results, failure and Retry to the current query without a stale or empty list', async () => {
+    await page.goto('/account/orders?q=CO-2026-0001')
+    await card().waitFor()
+    const queries: string[] = []
+    list = query => {
+      queries.push(query.toString())
+      return queries.length === 1 ? unavailable : { json: pageOf(makeOrderSummary(), { orders: [], count: 0, totals: [] }) }
+    }
+    await page.getByTestId('order-kind-tab-invoice').click()
+    await page.getByText(/couldn’t load orders for this selection/).waitFor()
+    assert.equal(await card().count(), 0)
+    assert.equal(await page.getByTestId('orders-total-count').count(), 0)
+    assert.doesNotMatch(await text(), /matching orders|order history is empty|no orders match|\$2,500/i)
+    await button('Retry').click()
+    await page.getByText('No orders match your current filters').waitFor()
+    assert.deepEqual(queries, Array(2).fill('order_kind=invoice&q=CO-2026-0001&limit=20&offset=0'))
+  })
+
+  it('recovers the previous page once when the last order vanishes and never loops on inconsistent results', async () => {
+    const offsets: number[] = []
+    const firstPage = Array.from({ length: 20 }, (_, i) =>
+      makeOrderSummary({ order_no: 'CO-' + i, order_id: 'id-' + i }))
+    list = query => {
+      const offset = Number(query.get('offset'))
+      offsets.push(offset)
+      const count = offsets.length <= 2 ? 21 : 20
+      const orders = !offset ? firstPage : count === 21 ? [makeOrderSummary()] : []
+      return { json: pageOf(makeOrderSummary(), { offset, count, orders }) }
+    }
+    await page.goto('/account/orders')
+    await button(/Next →/).click()
+    await card().waitFor()
+    await refresh()
+    await page.getByTestId('order-card-CO-0').waitFor()
+    assert.deepEqual(offsets, [0, 20, 20, 0])
+    assert.equal(await page.getByTestId('orders-total-count').innerText(), '20')
+    assert.doesNotMatch(await text(), /history is empty/i)
+    let calls = 0
+    list = () => {
+      calls++
+      return { json: pageOf(makeOrderSummary(), { count: 20, offset: 20, orders: [] }) }
+    }
+    await refresh()
+    await button('Retry').waitFor()
+    assert.equal(calls, 2)
+    assert.doesNotMatch(await text(), /history is empty/i)
+  })
+
+  it('rejects late list results and a previous customer’s delayed navigation', async () => {
+    const slow = Promise.withResolvers<Reply>()
+    const nextOrder = makeOrderSummary({ order_no: 'CO-NEW', order_id: 'order_NEW' })
+    list = query => {
+      if (query.get('order_kind') === 'standard') return slow.promise
+      return { json: pageOf(customerId === 'cust_first' ? makeOrderSummary() : nextOrder) }
+    }
+    await page.goto('/account/orders')
+    await card().waitFor()
+    const first = page.waitForRequest(req => req.url().includes('order_kind=standard'))
+    await page.getByTestId('order-kind-tab-standard').click()
+    await first
+    await page.getByTestId('order-kind-tab-custom').click()
+    await card().waitFor()
+    const settled = page.waitForResponse(res => res.url().includes('order_kind=standard'))
+    slow.resolve(unavailable)
+    await (await settled).finished()
+    const pending = Promise.withResolvers<Reply>()
+    center = () => pending.promise
+    const loading = page.waitForRequest(req => req.url().endsWith(detailPath))
+    await button(/Studio Progress/).click()
+    await loading
+    customerId = 'cust_second'
+    await page.evaluate(() => {
+      const channel = new BroadcastChannel('d4u-auth-session-sync')
+      channel.postMessage({ senderId: 'another-tab', eventId: 'changed' })
+      channel.close()
+    })
+    await page.getByTestId('order-card-CO-NEW').waitFor()
+    await finishLate(() => pending.resolve({ json: { order: makeOrderDetail() } }))
+    assert.equal(new URL(page.url()).pathname, '/account/orders')
+    assert.equal(await card().count(), 0)
+    assert.equal(await page.getByTestId('order-card-CO-NEW').isVisible(), true)
+  })
+
+  it('allows a revision only for the current pending preview and sends the matching action version', async () => {
+    center = () => ({ json: { order: makeOrderDetail({
+      custom: { ...makeOrderDetail().custom!, artifacts: [] },
+    }) } })
+    await page.goto(studioPath)
+    await page.getByText(/Design review is currently paused/).waitFor()
+    assert.equal(await button('Approve Design').count(), 0)
+    center = () => ({ json: { order: makeOrderDetail() } })
+    await button('Refresh Latest Progress').click()
+    await button('Request Revision').click()
+    await page.locator('textarea[id^="revision-note-"]').fill('Slimmer\nband')
+    await button('Submit Revision Request').click()
+    await page.getByText(/refreshed the latest details/).waitFor()
+    assert.equal(writes.length, 1)
+    assert.deepEqual(writes[0], {
+      path: detailPath + '/actions',
+      body: {
+        action: 'review_artifact', decision: 'revision_requested', version: VALID_VERSION,
+        artifact_id: 'art_01JTEST001', evidence: 'Slimmer band', idempotency_key: writes[0].body.idempotency_key,
+      },
+    })
   })
 })

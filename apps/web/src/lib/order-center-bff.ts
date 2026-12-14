@@ -1,7 +1,8 @@
 import {
   jsonBffResponse,
-  proxyAuthenticatedMedusa,
-  readAllowedJsonBody,
+  executeAuthenticatedMedusa,
+  readJsonObjectBody,
+  type ProxyAuthenticatedOptions,
   validateMutationRequest,
   type BffRuntimeOptions,
 } from './bff-auth.ts'
@@ -58,25 +59,6 @@ const ORDER_CENTER_LIST_ALLOWED_QUERY_KEYS = new Set([
   'limit',
   'offset',
 ])
-
-const ACTION_BODY_ALLOWED_KEYS = [
-  'action',
-  'version',
-  'idempotency_key',
-  // confirm_quote
-  'revision',
-  // confirm_quote + review_artifact
-  'evidence',
-  // review_artifact
-  'artifact_id',
-  'decision',
-  // pay
-  'amount_minor',
-  'currency_code',
-  'payment_provider',
-  'return_path',
-  'billing_address',
-] as const
 
 const ORDER_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/
 const VERSION_HEX_PATTERN = /^[a-f0-9]{64}$/
@@ -447,6 +429,27 @@ export function validateCustomerOrderActionPayload(
   }
 }
 
+async function proxyOrderCenter(
+  request: Request,
+  options: ProxyAuthenticatedOptions
+): Promise<Response> {
+  const { status, body, setCookies, retryAfter } = await executeAuthenticatedMedusa(request, options)
+  // Apply the same public contract after a retry and when session refresh itself fails.
+  const responseBody = status >= 500
+    ? {
+        code: body.code === 'ORDER_SOURCE_UNAVAILABLE'
+          ? 'ORDER_SOURCE_UNAVAILABLE'
+          : 'SERVICE_UNAVAILABLE',
+        message: 'Orders are temporarily unavailable. Please try again in a moment.',
+      }
+    : body
+  return jsonBffResponse(responseBody, {
+    status,
+    setCookies,
+    extraHeaders: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+  })
+}
+
 export async function handleOrderCenterList(
   request: Request,
   runtime: BffRuntimeOptions = {}
@@ -455,7 +458,7 @@ export async function handleOrderCenterList(
   const queryResult = parseOrderCenterListQuery(url.searchParams)
   if (!queryResult.ok) return queryResult.response
 
-  return proxyAuthenticatedMedusa(request, {
+  return proxyOrderCenter(request, {
     method: 'GET',
     upstreamPath: `/store/order-center/orders${queryResult.queryString}`,
     ...runtime,
@@ -475,7 +478,7 @@ export async function handleOrderCenterDetail(
   const idCheck = validateOrderCenterOrderId(params.id)
   if (!idCheck.ok) return idCheck.response
 
-  return proxyAuthenticatedMedusa(request, {
+  return proxyOrderCenter(request, {
     method: 'GET',
     upstreamPath: `/store/order-center/orders/${encodeURIComponent(idCheck.value)}`,
     ...runtime,
@@ -501,13 +504,14 @@ export async function handleOrderCenterAction(
   const idCheck = validateOrderCenterOrderId(params.id)
   if (!idCheck.ok) return idCheck.response
 
-  const parsedBody = await readAllowedJsonBody(request, ACTION_BODY_ALLOWED_KEYS)
+  // Classify staff actions before applying each customer command's field whitelist.
+  const parsedBody = await readJsonObjectBody(request)
   if (!parsedBody.ok) return parsedBody.response
 
   const validated = validateCustomerOrderActionPayload(parsedBody.body)
   if (!validated.ok) return validated.response
 
-  return proxyAuthenticatedMedusa(request, {
+  return proxyOrderCenter(request, {
     method: 'POST',
     upstreamPath: `/store/order-center/orders/${encodeURIComponent(idCheck.value)}/actions`,
     body: validated.payload as unknown as Record<string, unknown>,

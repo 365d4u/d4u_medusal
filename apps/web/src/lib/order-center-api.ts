@@ -121,7 +121,7 @@ export function formatMinorMoney(
     decimalStr = `${negative ? '-' : ''}${intPart}.${fracPart}`
   }
 
-  return formatMajorDecimalCurrency(decimalStr, currencyCode)
+  return formatMajorDecimalCurrency(decimalStr, currencyCode, { fractionDigits: minorDigits })
 }
 
 /**
@@ -143,6 +143,45 @@ export function formatOrderAmountField(
     order.minor_digits,
     { nullLabel }
   )
+}
+
+/** A positive accounting difference alone never authorizes a payment reminder. */
+export function orderBalanceState(order: OrderSummary) {
+  if (order.refund_status === 'full') return 'refunded'
+  if (
+    !order.amounts || order.minor_digits == null || order.risk_status !== 'clear' ||
+    order.payment_status === 'review' || order.order_status === 'review' ||
+    order.fulfillment_status === 'review' || order.refund_status === 'review' ||
+    order.refund_status === 'pending'
+  ) return 'review'
+  if (order.order_status !== 'active') return 'closed'
+  if (order.payment_status === 'settled' && order.amounts.due_minor === 0) return 'settled'
+  if (
+    order.allowed_actions.includes('pay') &&
+    !['shipped', 'partially_shipped', 'delivered', 'partially_delivered'].includes(order.fulfillment_status) &&
+    (order.payment_status === 'partial' || order.payment_status === 'unpaid') &&
+    order.amounts.due_minor > 0 && order.amounts.overpaid_minor === 0
+  ) return 'payable'
+  return 'review'
+}
+
+export function orderBalanceLabel(order: OrderSummary): string {
+  switch (orderBalanceState(order)) {
+    case 'refunded': return 'Refunded'
+    case 'closed': return 'Order closed'
+    case 'settled': return 'Settled'
+    case 'payable': return formatOrderAmountField(order, 'due_minor')
+    case 'review': return UNDER_REVIEW_AMOUNT_LABEL
+  }
+}
+
+export function orderPaymentBadge(order: OrderSummary) {
+  const state = orderBalanceState(order)
+  if (state === 'refunded') return formatRefundStatusBadge('full')
+  if (state === 'review' && order.payment_status === 'settled') {
+    return formatPaymentStatusBadge('review')
+  }
+  return formatPaymentStatusBadge(order.payment_status)
 }
 
 export function formatOrderKindBadge(kind: OrderKind): {
@@ -191,7 +230,7 @@ export function formatPaymentStatusBadge(
     case 'partial':
       return { label: 'Partially Paid', variant: 'warning' }
     case 'unpaid':
-      return { label: 'Payment Due', variant: 'warning' }
+      return { label: 'Unpaid', variant: 'warning' }
     case 'overpaid':
       return { label: 'Credit Adjustment', variant: 'warning' }
     case 'review':
@@ -464,11 +503,13 @@ export async function executeOrderCenterAction(
   )
 }
 
-/**
- * Resolves the authoritative Order Center snapshot (`OrderDetail`) for a custom order
- * by direct `medusa_order_id` when present, or by exact `order_no` lookup when promoted.
- * Returns `null` cleanly for unpromoted drafts or orders not yet linked to a native order.
- */
+export type CustomOrderResolution =
+  | { kind: 'draft' }
+  | { kind: 'unlinked' }
+  | { kind: 'resolved'; order: OrderDetail & { custom: NonNullable<OrderDetail['custom']> } }
+  | { kind: 'unavailable'; matched: boolean }
+
+/** Missing linkage data is not evidence that a promoted order has no native order. */
 export async function resolveCustomOrderCenterDetail(
   customOrder: {
     id: string
@@ -477,75 +518,48 @@ export async function resolveCustomOrderCenterDetail(
     medusa_order_id?: string | null
   },
   fetchImpl?: typeof fetch
-): Promise<OrderDetail | null> {
-  if (customOrder.status === 'draft') {
-    return null
-  }
+): Promise<CustomOrderResolution> {
+  const directId = customOrder.medusa_order_id?.trim()
+  if (customOrder.status === 'draft' && !directId) return { kind: 'draft' }
 
-  const directMedusaId =
-    typeof customOrder.medusa_order_id === 'string'
-      ? customOrder.medusa_order_id.trim()
-      : ''
-
-  if (directMedusaId) {
-    try {
-      const { order } = await fetchOrderCenterOrderDetail(directMedusaId, fetchImpl)
-      if (
-        !order.custom ||
-        order.custom.custom_order_id === customOrder.id
-      ) {
-        return order
-      }
-      return null
-    } catch (err) {
-      if (err instanceof StoreApiError && err.status === 401) {
-        throw err
-      }
-      if (err instanceof StoreApiError && err.status === 404) {
-        return null
-      }
-      return null
-    }
-  }
-
+  const unavailable = { kind: 'unavailable' as const, matched: Boolean(directId) }
   const orderNo = customOrder.order_no.trim()
-  if (!orderNo) return null
-
+  if (!orderNo) return unavailable
   try {
-    const page = await fetchOrderCenterOrders(
-      { order_kind: 'custom', q: orderNo, limit: 10, offset: 0 },
-      fetchImpl
-    )
-    if (!Array.isArray(page.orders) || page.orders.length === 0) {
-      return null
+    let candidateIds: string[]
+    if (directId) {
+      candidateIds = [directId]
+    } else {
+      const page = await fetchOrderCenterOrders(
+        { order_kind: 'custom', q: orderNo, limit: 10, offset: 0 },
+        fetchImpl
+      )
+      if (!Array.isArray(page.orders)) return unavailable
+      if (!page.orders.length && page.count === 0 && customOrder.medusa_order_id === null) {
+        return { kind: 'unlinked' }
+      }
+      candidateIds = page.orders
+        .filter(row => row.order_kind === 'custom' && row.order_no === orderNo)
+        .map(row => row.order_id)
     }
-    for (const candidate of page.orders) {
-      try {
-        const { order } = await fetchOrderCenterOrderDetail(
-          candidate.order_id,
-          fetchImpl
-        )
-        if (order.custom?.custom_order_id === customOrder.id) {
-          return order
-        }
-        if (
-          order.custom === null &&
-          page.orders.length === 1 &&
-          order.order_no === orderNo
-        ) {
-          return order
-        }
-      } catch (err) {
-        if (err instanceof StoreApiError && err.status === 401) {
-          throw err
-        }
+
+    for (const id of candidateIds) {
+      unavailable.matched = true
+      const { order } = await fetchOrderCenterOrderDetail(id, fetchImpl)
+      if (
+        order.order_id === id &&
+        order.order_kind === 'custom' &&
+        order.order_no === orderNo &&
+        order.custom?.custom_order_id === customOrder.id &&
+        Number.isSafeInteger(order.custom.version) &&
+        typeof order.version === 'string' && /^[a-f0-9]{64}$/.test(order.version) &&
+        Array.isArray(order.allowed_actions)
+      ) {
+        return { kind: 'resolved', order: { ...order, custom: order.custom } }
       }
     }
-    return null
   } catch (err) {
-    if (err instanceof StoreApiError && err.status === 401) {
-      throw err
-    }
-    return null
+    if (err instanceof StoreApiError && err.status === 401) throw err
   }
+  return unavailable
 }

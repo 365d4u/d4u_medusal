@@ -12,7 +12,9 @@ import {
   formatOrderAmountField,
   formatOrderKindBadge,
   formatOrderStatusBadge,
-  formatPaymentStatusBadge,
+  orderBalanceLabel,
+  orderBalanceState,
+  orderPaymentBadge,
   formatRefundStatusBadge,
   UNDER_REVIEW_AMOUNT_LABEL,
   type OrderDetail,
@@ -45,7 +47,7 @@ const PAYMENT_STATUS_OPTIONS: ReadonlyArray<{
   { value: '', label: 'All Payment Statuses' },
   { value: 'settled', label: 'Paid in Full' },
   { value: 'partial', label: 'Partially Paid' },
-  { value: 'unpaid', label: 'Payment Due' },
+  { value: 'unpaid', label: 'Unpaid' },
   { value: 'overpaid', label: 'Credit Adjustment' },
   { value: 'review', label: 'Payment Under Review' },
 ]
@@ -73,256 +75,152 @@ const CUSTOM_STAGE_LABELS: Record<number, string> = {
   4: 'Stage 4 · Ready for Delivery',
 }
 
+type OrdersQuery = {
+  offset: number
+  orderKind: OrderKindFilter
+  q: string
+  paymentStatus: '' | OrderSummary['payment_status']
+  fulfillmentStatus: '' | OrderSummary['fulfillment_status']
+}
+
+const defaultQuery: OrdersQuery = {
+  offset: 0, orderKind: 'all', q: '', paymentStatus: '', fulfillmentStatus: '',
+}
+
+type OrdersResult = {
+  query: OrdersQuery
+  pageData: OrderPage | null
+  error: string | null
+}
+
+type DetailPanel = {
+  id: string
+  navigating?: boolean
+  detail?: OrderDetail
+  error?: string
+}
+
 function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const initialQuery = searchParams?.get('q')?.trim() || ''
 
   const { customer, redirectToLogin } = ctx
-  const [pageData, setPageData] = useState<OrderPage | null>(null)
-  const [offset, setOffset] = useState(0)
-  const [kindFilter, setKindFilter] = useState<OrderKindFilter>('all')
-  const [paymentFilter, setPaymentFilter] = useState<
-    '' | OrderSummary['payment_status']
-  >('')
-  const [fulfillmentFilter, setFulfillmentFilter] = useState<
-    '' | OrderSummary['fulfillment_status']
-  >('')
   const [searchInput, setSearchInput] = useState(initialQuery)
-  const [submittedQuery, setSubmittedQuery] = useState(initialQuery)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [{ query, pageData, error }, setResult] = useState<OrdersResult>({
+    query: { ...defaultQuery, q: initialQuery }, pageData: null, error: null,
+  })
+  const { offset, orderKind: kindFilter, q: submittedQuery,
+    paymentStatus: paymentFilter, fulfillmentStatus: fulfillmentFilter } = query
+  const loading = !pageData && !error
+  const [panel, setPanel] = useState<DetailPanel | null>(null)
+  const navigatingOrderId = panel?.navigating ? panel.id : null
 
-  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null)
-  const [detailsByOrderId, setDetailsByOrderId] = useState<
-    Record<string, OrderDetail>
-  >({})
-  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null)
-  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({})
-  const [navigatingOrderId, setNavigatingOrderId] = useState<string | null>(null)
-
-  const mountedRef = useRef(true)
   const seqRef = useRef(0)
   const detailSeqRef = useRef(0)
   const activeCustomerIdRef = useRef(customer.id)
 
+  // Every filter, pagination or refresh intent replaces the whole result and panel.
+  const loadOrders = useCallback(async (params: OrdersQuery) => {
+    const seq = ++seqRef.current
+    const isCurrent = () => seqRef.current === seq && activeCustomerIdRef.current === customer.id
+    detailSeqRef.current += 1
+    setPanel(null)
+    setResult({ query: params, pageData: null, error: null })
+    let current = params
+    try {
+      const fetchPage = (offset: number) => fetchOrderCenterOrders({
+        order_kind: params.orderKind !== 'all' ? params.orderKind : undefined,
+        q: params.q,
+        payment_status: params.paymentStatus || undefined,
+        fulfillment_status: params.fulfillmentStatus || undefined,
+        limit: PAGE_SIZE,
+        offset,
+      })
+      let page = await fetchPage(current.offset)
+      if (!isCurrent()) return
+      if (page.count > 0 && !page.orders.length && page.offset >= page.count && page.limit > 0) {
+        // The last page shrank. Recover once, retaining the exact filters.
+        current = { ...params, offset: Math.floor((page.count - 1) / page.limit) * page.limit }
+        page = await fetchPage(current.offset)
+        if (!isCurrent()) return
+      }
+      if (page.count > 0 && !page.orders.length) {
+        setResult({ query: current, pageData: null, error: 'Your orders have changed. Please try again.' })
+        return
+      }
+      setResult({ query: current, pageData: page, error: null })
+    } catch (err) {
+      if (!isCurrent()) return
+      if (err instanceof StoreApiError && err.status === 401) {
+        redirectToLogin('expired')
+        return
+      }
+      setResult({ query: current, pageData: null, error: describeAccountError(err) })
+    }
+  }, [customer.id, redirectToLogin])
+
   useEffect(() => {
-    mountedRef.current = true
+    activeCustomerIdRef.current = customer.id
+    setSearchInput(initialQuery)
+    void loadOrders({ ...defaultQuery, q: initialQuery })
     return () => {
-      mountedRef.current = false
       seqRef.current += 1
       detailSeqRef.current += 1
     }
-  }, [])
+  }, [customer.id, initialQuery, loadOrders])
 
-  const loadOrders = useCallback(
-    async (nextParams: {
-      offset: number
-      orderKind: OrderKindFilter
-      q: string
-      paymentStatus: '' | OrderSummary['payment_status']
-      fulfillmentStatus: '' | OrderSummary['fulfillment_status']
-    }) => {
-      const seq = ++seqRef.current
-      const requestCustomerId = activeCustomerIdRef.current
-      setLoading(true)
-      setError(null)
-      try {
-        const res = await fetchOrderCenterOrders({
-          ...(nextParams.orderKind !== 'all'
-            ? { order_kind: nextParams.orderKind }
-            : {}),
-          ...(nextParams.q.trim() ? { q: nextParams.q.trim() } : {}),
-          ...(nextParams.paymentStatus
-            ? { payment_status: nextParams.paymentStatus }
-            : {}),
-          ...(nextParams.fulfillmentStatus
-            ? { fulfillment_status: nextParams.fulfillmentStatus }
-            : {}),
-          limit: PAGE_SIZE,
-          offset: nextParams.offset,
-        })
-        if (
-          !mountedRef.current ||
-          seq !== seqRef.current ||
-          activeCustomerIdRef.current !== requestCustomerId
-        ) {
-          return
-        }
-        setPageData(res)
-        setOffset(res.offset)
-      } catch (err) {
-        if (
-          !mountedRef.current ||
-          seq !== seqRef.current ||
-          activeCustomerIdRef.current !== requestCustomerId
-        ) {
-          return
-        }
-        if (err instanceof StoreApiError && err.status === 401) {
-          redirectToLogin('expired')
-          return
-        }
-        setError(describeAccountError(err))
-      } finally {
-        if (
-          mountedRef.current &&
-          seq === seqRef.current &&
-          activeCustomerIdRef.current === requestCustomerId
-        ) {
-          setLoading(false)
-        }
-      }
-    },
-    [redirectToLogin]
-  )
-
-  // Reset all state on customer switch to preserve zero cross-account residue.
-  useEffect(() => {
-    activeCustomerIdRef.current = customer.id
-    seqRef.current += 1
-    detailSeqRef.current += 1
-    setPageData(null)
-    setOffset(0)
-    setError(null)
-    setExpandedOrderId(null)
-    setDetailsByOrderId({})
-    setDetailLoadingId(null)
-    setDetailErrors({})
-    setNavigatingOrderId(null)
-  }, [customer.id])
-
-  useEffect(() => {
-    void loadOrders({
-      offset,
-      orderKind: kindFilter,
-      q: submittedQuery,
-      paymentStatus: paymentFilter,
-      fulfillmentStatus: fulfillmentFilter,
-    })
-  }, [
-    customer.id,
-    offset,
-    kindFilter,
-    submittedQuery,
-    paymentFilter,
-    fulfillmentFilter,
-    loadOrders,
-  ])
-
-  const fetchDetailSnapshot = useCallback(
-    async (orderId: string): Promise<OrderDetail | null> => {
-      const existing = detailsByOrderId[orderId]
-      if (existing) return existing
-
-      const seq = ++detailSeqRef.current
-      const requestCustomerId = activeCustomerIdRef.current
-      setDetailLoadingId(orderId)
-      setDetailErrors((prev) => {
-        if (!prev[orderId]) return prev
-        const next = { ...prev }
-        delete next[orderId]
-        return next
-      })
-
-      try {
-        const { order } = await fetchOrderCenterOrderDetail(orderId)
-        if (
-          !mountedRef.current ||
-          activeCustomerIdRef.current !== requestCustomerId
-        ) {
-          return null
-        }
-        setDetailsByOrderId((prev) => ({ ...prev, [orderId]: order }))
-        return order
-      } catch (err) {
-        if (
-          !mountedRef.current ||
-          activeCustomerIdRef.current !== requestCustomerId
-        ) {
-          return null
-        }
-        if (err instanceof StoreApiError && err.status === 401) {
-          redirectToLogin('expired')
-          return null
-        }
-        setDetailErrors((prev) => ({
-          ...prev,
-          [orderId]: describeAccountError(err),
-        }))
-        return null
-      } finally {
-        if (
-          mountedRef.current &&
-          detailSeqRef.current === seq &&
-          activeCustomerIdRef.current === requestCustomerId
-        ) {
-          setDetailLoadingId((prev) => (prev === orderId ? null : prev))
-        }
-      }
-    },
-    [detailsByOrderId, redirectToLogin]
-  )
-
-  const handleToggleExpand = async (orderId: string) => {
-    if (expandedOrderId === orderId) {
-      setExpandedOrderId(null)
-      return
-    }
-    setExpandedOrderId(orderId)
-    await fetchDetailSnapshot(orderId)
-  }
-
-  const handleOpenCustomStudio = async (order: OrderSummary) => {
-    if (navigatingOrderId) return
-    const cachedCustomId = detailsByOrderId[order.order_id]?.custom?.custom_order_id
-    if (cachedCustomId) {
-      router.push(`/account/custom-orders/${encodeURIComponent(cachedCustomId)}`)
-      return
-    }
-    setNavigatingOrderId(order.order_id)
+  // There is only one open drawer or pending navigation. Discard it even on collapse.
+  const fetchDetailSnapshot = async (id: string, navigating = false) => {
+    const seq = ++detailSeqRef.current
+    const listSeq = seqRef.current
+    const isCurrent = () => detailSeqRef.current === seq && seqRef.current === listSeq &&
+      activeCustomerIdRef.current === customer.id
+    setPanel({ id, navigating })
     try {
-      const detail = await fetchDetailSnapshot(order.order_id)
-      if (!mountedRef.current) return
-      const customId = detail?.custom?.custom_order_id
-      if (customId) {
-        router.push(`/account/custom-orders/${encodeURIComponent(customId)}`)
+      const { order } = await fetchOrderCenterOrderDetail(id)
+      if (!isCurrent()) return
+      if (order.order_id !== id) {
+        setPanel({ id, error: 'Order details are temporarily unavailable. Please try again.' })
         return
       }
-      setExpandedOrderId(order.order_id)
-    } finally {
-      if (mountedRef.current) {
-        setNavigatingOrderId(null)
+      setPanel({ id, detail: order })
+      if (navigating && order.custom?.custom_order_id) {
+        router.push(`/account/custom-orders/${encodeURIComponent(order.custom.custom_order_id)}`)
       }
+    } catch (err) {
+      if (!isCurrent()) return
+      if (err instanceof StoreApiError && err.status === 401) {
+        redirectToLogin('expired')
+        return
+      }
+      setPanel({ id, error: describeAccountError(err) })
     }
   }
+
+  const handleToggleExpand = (id: string) => {
+    if (panel?.id === id && !panel.navigating) {
+      detailSeqRef.current += 1
+      setPanel(null)
+      return
+    }
+    void fetchDetailSnapshot(id)
+  }
+
+  const applyFilters = (changes: Partial<OrdersQuery>) =>
+    void loadOrders({ ...query, offset: 0, ...changes })
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault()
-    setOffset(0)
-    setSubmittedQuery(searchInput.trim())
+    applyFilters({ q: searchInput.trim() })
   }
 
   const handleResetFilters = () => {
-    setKindFilter('all')
-    setPaymentFilter('')
-    setFulfillmentFilter('')
     setSearchInput('')
-    setSubmittedQuery('')
-    setOffset(0)
+    void loadOrders(defaultQuery)
   }
 
-  const handleRefresh = () => {
-    setDetailsByOrderId({})
-    setDetailErrors({})
-    void loadOrders({
-      offset,
-      orderKind: kindFilter,
-      q: submittedQuery,
-      paymentStatus: paymentFilter,
-      fulfillmentStatus: fulfillmentFilter,
-    })
-  }
+  const handleRefresh = () => void loadOrders(query)
 
   const orders = pageData?.orders ?? []
   const totalCount = pageData?.count ?? 0
@@ -408,18 +306,6 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                     )}
                   </p>
                 </div>
-                <div>
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                    Balance Due
-                  </p>
-                  <p className="text-sm font-semibold text-[#0B0B0B] tabular-nums">
-                    {formatMinorMoney(
-                      entry.due_minor,
-                      entry.currency_code,
-                      entry.minor_digits
-                    )}
-                  </p>
-                </div>
               </div>
             ))}
           </div>
@@ -449,10 +335,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                   role="tab"
                   aria-selected={active}
                   data-testid={`order-kind-tab-${tab.key}`}
-                  onClick={() => {
-                    setKindFilter(tab.key)
-                    setOffset(0)
-                  }}
+                  onClick={() => applyFilters({ orderKind: tab.key })}
                   className={`rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                     active
                       ? 'bg-[#0B0B0B] text-white border border-[#0B0B0B]'
@@ -490,12 +373,9 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             <select
               aria-label="Filter by payment status"
               value={paymentFilter}
-              onChange={(e) => {
-                setPaymentFilter(
-                  e.target.value as '' | OrderSummary['payment_status']
-                )
-                setOffset(0)
-              }}
+              onChange={(e) => applyFilters({
+                paymentStatus: e.target.value as OrdersQuery['paymentStatus'],
+              })}
               className="rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#0B0B0B] focus:outline-none"
             >
               {PAYMENT_STATUS_OPTIONS.map((opt) => (
@@ -508,12 +388,9 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             <select
               aria-label="Filter by fulfillment status"
               value={fulfillmentFilter}
-              onChange={(e) => {
-                setFulfillmentFilter(
-                  e.target.value as '' | OrderSummary['fulfillment_status']
-                )
-                setOffset(0)
-              }}
+              onChange={(e) => applyFilters({
+                fulfillmentStatus: e.target.value as OrdersQuery['fulfillmentStatus'],
+              })}
               className="rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#0B0B0B] focus:outline-none"
             >
               {FULFILLMENT_STATUS_OPTIONS.map((opt) => (
@@ -536,9 +413,14 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         </div>
       </div>
 
-      {error ? <Alert variant="danger">{error}</Alert> : null}
-
-      {loading && !pageData ? (
+      {error ? (
+        <Alert
+          variant="danger"
+          action={<Button variant="secondary" size="sm" onClick={handleRefresh}>Retry</Button>}
+        >
+          We couldn’t load orders for this selection. {error}
+        </Alert>
+      ) : !pageData ? (
         <Card
           padding="lg"
           className="border-[#E5E2DC] bg-white text-center space-y-3"
@@ -546,7 +428,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
           <p className="text-xs text-[#595959]">Loading your orders…</p>
         </Card>
-      ) : orders.length === 0 ? (
+      ) : pageData.count === 0 ? (
         <Card
           padding="lg"
           className="border-[#E5E2DC] bg-white text-center space-y-4"
@@ -590,7 +472,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           {orders.map((order) => {
             const kindBadge = formatOrderKindBadge(order.order_kind)
             const orderStatusBadge = formatOrderStatusBadge(order.order_status)
-            const paymentBadge = formatPaymentStatusBadge(order.payment_status)
+            const paymentBadge = orderPaymentBadge(order)
             const refundBadge = formatRefundStatusBadge(order.refund_status)
             const fulfillmentBadge = formatFulfillmentStatusBadge(
               order.fulfillment_status
@@ -599,11 +481,10 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
               order.amounts === null || order.minor_digits === null
             const totalText = formatOrderAmountField(order, 'total_minor')
             const netPaidText = formatOrderAmountField(order, 'net_minor')
-            const dueText = formatOrderAmountField(order, 'due_minor')
-            const isExpanded = expandedOrderId === order.order_id
-            const detail = detailsByOrderId[order.order_id]
-            const isDetailLoading = detailLoadingId === order.order_id
-            const detailError = detailErrors[order.order_id]
+            const isExpanded = panel?.id === order.order_id && !panel.navigating
+            const detail = isExpanded ? panel.detail : undefined
+            const detailError = isExpanded ? panel.error : undefined
+            const isDetailLoading = !detail && !detailError
             const isCustom = order.order_kind === 'custom'
             const customStageLabel =
               isCustom && order.custom_stage !== null
@@ -692,7 +573,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                         </p>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-3 gap-3 sm:gap-6">
+                      <div className="grid grid-cols-3 gap-3 sm:gap-6 [overflow-wrap:anywhere]">
                         <div>
                           <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
                             Total
@@ -717,13 +598,13 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                         </div>
                         <div>
                           <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                            Balance Due
+                            {orderBalanceState(order) === 'payable' ? 'Balance Due' : 'Balance'}
                           </p>
                           <p
                             data-testid="order-amount-due"
                             className="mt-0.5 text-sm sm:text-base font-semibold text-[#0B0B0B] tabular-nums"
                           >
-                            {dueText}
+                            {orderBalanceLabel(order)}
                           </p>
                         </div>
                       </div>
@@ -756,7 +637,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                           size="sm"
                           loading={navigatingOrderId === order.order_id}
                           disabled={Boolean(navigatingOrderId)}
-                          onClick={() => void handleOpenCustomStudio(order)}
+                          onClick={() => void fetchDetailSnapshot(order.order_id, true)}
                         >
                           Studio Progress →
                         </Button>
@@ -945,7 +826,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                   variant="secondary"
                   size="sm"
                   disabled={!hasPrevious || loading}
-                  onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                  onClick={() => applyFilters({ offset: Math.max(0, offset - PAGE_SIZE) })}
                 >
                   ← Previous
                 </Button>
@@ -953,7 +834,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                   variant="secondary"
                   size="sm"
                   disabled={!hasNext || loading}
-                  onClick={() => setOffset(offset + PAGE_SIZE)}
+                  onClick={() => applyFilters({ offset: offset + PAGE_SIZE })}
                 >
                   Next →
                 </Button>

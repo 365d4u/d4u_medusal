@@ -144,7 +144,7 @@ export function roundUnsignedDecimalHalfUp(
 export function formatMajorDecimalCurrency(
   amount: string | null | undefined,
   currencyCode: string,
-  options?: { forceStringFallback?: boolean }
+  options?: { forceStringFallback?: boolean; fractionDigits?: number }
 ): string {
   if (amount === null || amount === undefined) return '—'
   const trimmed = amount.trim()
@@ -165,6 +165,8 @@ export function formatMajorDecimalCurrency(
     const formatter = new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency,
+      minimumFractionDigits: options?.fractionDigits,
+      maximumFractionDigits: options?.fractionDigits,
     })
 
     if (!options?.forceStringFallback && supportsExactIntlDecimalString()) {
@@ -185,8 +187,8 @@ export function formatMajorDecimalCurrency(
     }
 
     const resolved = formatter.resolvedOptions()
-    const minFrac = resolved.minimumFractionDigits ?? 2
-    const maxFrac = resolved.maximumFractionDigits ?? minFrac
+    const minFrac = options?.fractionDigits ?? resolved.minimumFractionDigits ?? 2
+    const maxFrac = options?.fractionDigits ?? resolved.maximumFractionDigits ?? minFrac
     const rounded = roundUnsignedDecimalHalfUp(intDigits, fracDigits, minFrac, maxFrac)
     const groupedInt = rounded.intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
     const decimalPart = rounded.fracPart ? `.${rounded.fracPart}` : ''

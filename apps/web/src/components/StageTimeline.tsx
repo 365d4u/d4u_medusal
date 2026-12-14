@@ -36,6 +36,7 @@ interface StageTimelineProps {
   currentStage: number
   stageStarted: boolean
   orderStatus?: CustomOrderDbStatus
+  showFunding?: boolean
 }
 
 export function StageTimeline({
@@ -44,12 +45,13 @@ export function StageTimeline({
   currentStage,
   stageStarted,
   orderStatus,
+  showFunding = true,
 }: StageTimelineProps) {
   return (
     <div className="space-y-3.5">
       {stages.map((stage) => {
         const meta = STAGE_COPY[stage.stage_no]
-        const stageState = resolveTimelineStageState(stage, {
+        const stageState = resolveTimelineStageState(showFunding ? stage : { ...stage, is_threshold_met: false }, {
           currentStage,
           stageStarted,
           orderStatus,
@@ -77,7 +79,7 @@ export function StageTimeline({
                       ? 'bg-[#595959] text-white'
                       : stage.is_already_unlocked
                         ? 'bg-[#15803D] text-white'
-                        : !isCancelledOrder && stage.is_threshold_met
+                        : showFunding && !isCancelledOrder && stage.is_threshold_met
                           ? 'bg-[#0B0B0B] text-white'
                           : 'border border-[#D4D4D4] bg-white text-[#595959]'
                   }`}
@@ -97,36 +99,38 @@ export function StageTimeline({
                 </div>
               </div>
 
-              <div className="sm:text-right pl-11 sm:pl-0 shrink-0">
-                <p className="text-[11px] uppercase tracking-[0.08em] text-[#737373]">
-                  Milestone Target
-                </p>
-                <p className="text-sm font-semibold text-[#0B0B0B] mt-0.5">
-                  <MoneyText
-                    cents={stage.unlock_threshold_cents}
-                    currencyCode={currencyCode}
-                  />
-                </p>
-                {isCancelledOrder ? (
-                  <p className="mt-1 text-xs font-medium text-[#737373]">
-                    {stage.is_already_unlocked
-                      ? 'Reached before cancellation'
-                      : 'Order cancelled'}
+              {showFunding ? (
+                <div className="sm:text-right pl-11 sm:pl-0 shrink-0">
+                  <p className="text-[11px] uppercase tracking-[0.08em] text-[#737373]">
+                    Milestone Target
                   </p>
-                ) : stage.shortfall_cents > 0 ? (
-                  <p className="mt-1 text-xs font-medium text-[#B45309]">
+                  <p className="text-sm font-semibold text-[#0B0B0B] mt-0.5">
                     <MoneyText
-                      cents={stage.shortfall_cents}
+                      cents={stage.unlock_threshold_cents}
                       currencyCode={currencyCode}
-                    />{' '}
-                    remaining to unlock
+                    />
                   </p>
-                ) : (
-                  <p className="mt-1 text-xs font-medium text-[#15803D]">
-                    Milestone target met
-                  </p>
-                )}
-              </div>
+                  {isCancelledOrder ? (
+                    <p className="mt-1 text-xs font-medium text-[#737373]">
+                      {stage.is_already_unlocked
+                        ? 'Reached before cancellation'
+                        : 'Order cancelled'}
+                    </p>
+                  ) : stage.shortfall_cents > 0 ? (
+                    <p className="mt-1 text-xs font-medium text-[#B45309]">
+                      <MoneyText
+                        cents={stage.shortfall_cents}
+                        currencyCode={currencyCode}
+                      />{' '}
+                      remaining to unlock
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs font-medium text-[#15803D]">
+                      Milestone target met
+                    </p>
+                  )}
+                </div>
+              ) : null}
             </div>
           </div>
         )
