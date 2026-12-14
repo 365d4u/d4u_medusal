@@ -50,6 +50,20 @@ Store 和 Admin 分别 POST `/store/order-center/orders/:id/actions` 和 `/admin
 
 有订单归属的原生退款与中心共用执行器、主体和幂等键。无键原生请求由服务端生成键。断线不释放未决动作。重复请求只观察已受理退款，202 保持处理中，确拒为 409。资金已退时仅按原键核对和补齐本地交易、贷项及摘要，核对完整后才返回 200。证据冲突或结果未知时保持冻结，仍可读取详情。
 
-## 预留事件
+## 统一订单出站事件
 
-OrderCenterEvent 和 orderEventId 约定同一环境、订单、事件类型和致因跨通道同 ID。payment_recorded 以分摊 ID 去重。fully_paid 使用每次由欠款转结清时持久化的正整数 settlement_sequence，改价补齐后递增，重放沿用原序号。履约任务独立去重。本轮不发布新事件、不修改旧 outbox 或 order_paid。
+[OrderCenterEvent](../packages/contracts/src/order-center.ts) 是历史事实。Webhook 与 RabbitMQ 使用同一份不可变 JSON，按 `orderEventId(environment, order_id, event_type, causeKey)` 幂等。保留原三参数 ID 的编码。订单身份使用原生 ID，携带 order_no、order_kind、读取版本 version、UTC ISO occurred_at、environment（test 或 production）。amounts 为 OrderAmounts 加小写 currency_code，均为安全整数最小单位。原生取消没有批准留存时，事件使用取消前应收快照，仅用于对账，不能据此催款。CRM 映射按业务来源带上存在的 crm_contact_id、crm_channel、crm_conversation_id、crm_agent_id。禁止附带收件信息及网关数据。
+
+| event_type | 致因和含义 |
+| --- | --- |
+| order.payment_recorded | allocation_id 为定制分摊或原生 capture ID，amount_minor 为本次金额 |
+| order.fully_paid | settlement_sequence 从 1 开始。每次有欠款再结清递增一次，未决或冲突时暂缓，重放沿用原序号 |
+| order.fulfillment_ready | task_id 为独立履约任务键。只在结清、无退款阻断、地址核验有效、订单可履约且定制生产完成时生成。付款和再次结清均不创建发货指令 |
+| order.cancelled | cancellation_id 对应本单取消事实 |
+| order.refund_settled | refund_id 为实退记录，amount_minor 为本次实退 |
+
+各目标独立确认、退避和死信。按环境、单一目标、有限时间窗和失败记录显式审计重放。配置关闭、缺失或更换目标时不得自动清空积压。消费方按 event_id 和动作防重，发现版本变化须回源。履约方另按任务防重，首期保留人工确认。旧 order_paid 仅由原生标品及过渡账单适配器发布，定制单禁止路由到该队列。
+
+## 收款凭证与发信
+
+付款会话按环境和会话 ID 冻结联系邮箱、收货和账单地址、付款版本以及目标绑定。人工账单的付款邀请收件人和实际付款会话分开。切换付款方式保留旧会话，付款前不把持卡人资料写到原单。凭证以实际捕获会话为准，缺失、归属冲突或不唯一时留痕待核。合并定制代付仅给同一订单归属人一封汇总。投递前回查取消、全退和归属，已收款的邀请也须抑制。SMTP 结果未知时保留确定的 Message-ID 并暂停自动重发，人工核对后再处理。

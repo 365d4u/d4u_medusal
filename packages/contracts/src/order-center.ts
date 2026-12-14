@@ -238,22 +238,87 @@ export interface OrderPage {
   unpriced_count: number
 }
 
-/** Reserved v1 identity, independent of any current transport or channel. */
-export type OrderEventCause = { event_type: 'payment_recorded'; allocation_id: string }
-  | { event_type: 'fully_paid'; settlement_sequence: number }
+export const ORDER_EVENT_KEYS = {
+  'order.payment_recorded': 'allocation_id',
+  'order.fully_paid': 'settlement_sequence',
+  'order.fulfillment_ready': 'task_id',
+  'order.cancelled': 'cancellation_id',
+  'order.refund_settled': 'refund_id',
+} as const
+export type OrderEventType = keyof typeof ORDER_EVENT_KEYS
+export type OrderEventCause =
+  | { event_type: 'order.payment_recorded'; allocation_id: string; amount_minor: number }
+  | { event_type: 'order.fully_paid'; settlement_sequence: number }
+  | { event_type: 'order.fulfillment_ready'; task_id: string }
+  | { event_type: 'order.cancelled'; cancellation_id: string }
+  | { event_type: 'order.refund_settled'; refund_id: string; amount_minor: number }
+
 export type OrderCenterEvent = OrderEventCause & {
+  environment: 'test' | 'production'
   event_id: string
-  environment: string
   order_id: string
+  order_no: string
+  order_kind: OrderKind
   version: string
   occurred_at: string
-  currency_code: string
-  amount_minor: number
+  amounts: OrderAmounts & { currency_code: string }
+  crm_contact_id?: string
+  crm_channel?: string
+  crm_conversation_id?: string
+  crm_agent_id?: string
 }
-export function orderEventId(environment: string, orderId: string, cause: OrderEventCause): string {
-  const key = cause.event_type === 'fully_paid' ? cause.settlement_sequence : cause.allocation_id
-  if (!environment.trim() || !orderId.trim() || (cause.event_type === 'fully_paid'
-    ? !Number.isSafeInteger(cause.settlement_sequence) || cause.settlement_sequence <= 0
-    : !cause.allocation_id.trim())) throw new ContractValidationError('INVALID_EVENT_PAYLOAD', 'Missing event identity')
-  return ['order-v1', environment, orderId, cause.event_type, String(key)].map(encodeURIComponent).join(':')
+
+function invalidEvent(): never {
+  throw new ContractValidationError('INVALID_EVENT_PAYLOAD', 'Invalid order event')
+}
+function identifier(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+    value === value.trim() && !/[\x00-\x1f\x7f]/.test(value)
+}
+
+// The reserved three-argument API and the wire names resolve to the same identity.
+type ReservedCause = { event_type: 'payment_recorded'; allocation_id: string }
+  | { event_type: 'fully_paid'; settlement_sequence: number }
+export function orderEventId(environment: string, orderId: string, cause: ReservedCause): string
+export function orderEventId(environment: string, orderId: string, eventType: OrderEventType, causeKey: string | number): string
+export function orderEventId(environment: string, orderId: string, cause: ReservedCause | OrderEventType, key?: string | number): string {
+  if (typeof cause !== 'string') {
+    return cause.event_type === 'fully_paid'
+      ? orderEventId(environment, orderId, 'order.fully_paid', cause.settlement_sequence)
+      : orderEventId(environment, orderId, 'order.payment_recorded', cause.allocation_id)
+  }
+  if (!identifier(environment) || !identifier(orderId) || !Object.hasOwn(ORDER_EVENT_KEYS, cause) ||
+    (cause === 'order.fully_paid' ? typeof key !== 'number' || !Number.isSafeInteger(key) || key < 1 : !identifier(key)))
+    invalidEvent()
+  return ['order-v1', environment, orderId, cause.slice(6), String(key)].map(encodeURIComponent).join(':')
+}
+
+/** Validate again at dispatch. Never forward arbitrary outbox fields or inconsistent totals. */
+export function assertOrderCenterEvent(input: unknown): OrderCenterEvent {
+  const event = input as OrderCenterEvent
+  if (!event || !Object.hasOwn(ORDER_EVENT_KEYS, event.event_type) ||
+    !['test','production'].includes(event.environment) || !ORDER_FILTERS.order_kind.includes(event.order_kind) ||
+    !identifier(event.order_no) || !identifier(event.version) || !identifier(event.occurred_at) ||
+    !Number.isFinite(Date.parse(event.occurred_at)) || new Date(event.occurred_at).toISOString() !== event.occurred_at)
+    invalidEvent()
+  const crm = ['crm_contact_id','crm_channel','crm_conversation_id','crm_agent_id']
+  const key = ORDER_EVENT_KEYS[event.event_type]
+  const fields = ['environment','event_id','event_type','order_id','order_no','order_kind','version','occurred_at','amounts',key,...crm]
+  const raw = event as unknown as Record<string, string | number>
+  if (event.event_id !== orderEventId(event.environment,event.order_id,event.event_type,raw[key]) ||
+    crm.some(k => k in raw && !identifier(raw[k]))) invalidEvent()
+  const a = event.amounts
+  if (!a || typeof a.currency_code !== 'string' || !/^[a-z]{3}$/.test(a.currency_code)) invalidEvent()
+  const expected = orderAmounts(a.total_minor,a.captured_minor,a.refunded_minor)
+  if (Object.keys(a).length !== 7 || Object.entries(expected).some(([k,v]) => a[k as keyof OrderAmounts] !== v)) invalidEvent()
+  if (event.event_type === 'order.payment_recorded' || event.event_type === 'order.refund_settled') {
+    fields.push('amount_minor')
+    if (!Number.isSafeInteger(event.amount_minor) || event.amount_minor <= 0 ||
+      event.amount_minor > (event.event_type === 'order.payment_recorded' ? a.captured_minor : a.refunded_minor)) invalidEvent()
+  }
+  if ((event.event_type === 'order.fully_paid' || event.event_type === 'order.fulfillment_ready') &&
+    (a.due_minor || a.overpaid_minor || !a.total_minor)) invalidEvent()
+  if (event.event_type === 'order.fulfillment_ready' && (event.order_kind === 'invoice' || a.refunded_minor)) invalidEvent()
+  if (Object.keys(event).some(k => !fields.includes(k))) invalidEvent()
+  return event
 }

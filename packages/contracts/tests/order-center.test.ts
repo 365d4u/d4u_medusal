@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { orderActions, orderAmounts, orderEventId, parseOrderId, parseOrderQuery, type OrderSummary } from '../src'
+import { assertOrderCenterEvent, orderActions, orderAmounts, orderEventId, parseOrderId, parseOrderQuery, type OrderSummary } from '../src'
 
 test('order filters are scalar and cannot inject owner, role, fields or SQL', () => {
   assert.deepEqual(parseOrderQuery({ q: ' CO-82 ', currency_code: 'USD', limit: '1', payment_status: 'partial' }),
@@ -68,4 +68,33 @@ test('stable event identities separate repeated settlements and cannot collide o
   assert.notEqual(orderEventId('a:b', 'c', first), orderEventId('a', 'b:c', first))
   assert.notEqual(orderEventId('test', 'order_82', { event_type: 'payment_recorded', allocation_id: '1' }), id)
   assert.throws(() => orderEventId('test', 'order_82', { ...first, settlement_sequence: 0 }))
+})
+
+test('OrderCenterEvent verifies scoped identity, cause, integer ledger and the outbound allowlist', () => {
+  const base = { environment:'test', order_id:'order_82', order_no:'CO-82', order_kind:'custom', version:'v1',
+    occurred_at:'2026-12-14T00:00:00.000Z', amounts:{currency_code:'usd',...orderAmounts(225000,225000,0)},
+    crm_contact_id:'c', crm_channel:'inbox', crm_conversation_id:'chat', crm_agent_id:'agent' }
+  const event = { ...base, event_type:'order.fully_paid', settlement_sequence:1,
+    event_id:orderEventId('test',base.order_id,'order.fully_paid',1) }
+  assert.equal(assertOrderCenterEvent(event),event)
+  assert.equal(event.event_id,orderEventId('test',base.order_id,{event_type:'fully_paid',settlement_sequence:1}))
+  for (const patch of [{ environment:'production' }, { settlement_sequence:2 }, { order_id:'other' }, { email:'private' },
+    { occurred_at:'yesterday' }, { crm_contact_id:'' }, { amounts:{ ...base.amounts, currency_code:'US' } },
+    { amounts:{ ...base.amounts, net_minor:1 } }, { amounts:{ ...base.amounts, total_minor:Number.MAX_SAFE_INTEGER+1 } }])
+    assert.throws(() => assertOrderCenterEvent({...event,...patch}))
+  for (const key of [0,-1,1.5,'1',Number.MAX_SAFE_INTEGER+1])
+    assert.throws(() => orderEventId('test','order_82','order.fully_paid',key))
+  const ids = new Set<string>()
+  for (const cause of [
+    {event_type:'order.payment_recorded',allocation_id:'x',amount_minor:100},
+    {event_type:'order.fulfillment_ready',task_id:'x'},
+    {event_type:'order.cancelled',cancellation_id:'x'},
+    {event_type:'order.refund_settled',refund_id:'x',amount_minor:100,
+      amounts:{currency_code:'usd',...orderAmounts(225000,225000,100)}},
+  ] as const) {
+    const event_id = orderEventId('test',base.order_id,cause.event_type,'x')
+    ids.add(assertOrderCenterEvent({...base,...cause,event_id}).event_id)
+    assert.throws(() => assertOrderCenterEvent({...base,...cause,event_id,amount_minor:0}))
+  }
+  assert.equal(ids.size,4)
 })
