@@ -17,6 +17,7 @@ import {
   describeProductDetailError,
   fetchGlobalPoliciesDetailed,
   fetchProductDiscussionDetailed,
+  fetchStoreReviewsDetailed,
   serializeJsonLd,
 } from '@/lib/catalog-api'
 import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
@@ -163,6 +164,22 @@ export default async function ProductDetailPage({
     status: 503,
   }))
 
+  // Kick off deferred store-wide verified customer reviews in parallel (strictly non-blocking).
+  const storeReviewsPromise = fetchStoreReviewsDetailed({
+    page: 1,
+    perPage: 36,
+    sortBy: 'date_desc',
+  }).catch(() => ({
+    ok: false as const,
+    page: {
+      reviews: [],
+      total: 0,
+      currentPage: 1,
+      maxPages: 0,
+    },
+    status: 503,
+  }))
+
   const primaryCategory = product.categories[0] ?? null
   const primaryImage = product.media.find((m) => m.type === 'image')?.url
 
@@ -281,13 +298,14 @@ export default async function ProductDetailPage({
           />
         </Suspense>
 
-        {/* Deferred Honest Questions & Discussion Thread (NOT Star Ratings, strictly no-store) */}
+        {/* Deferred Verified Store Reviews & Per-Product Q&A (streamed via Suspense) */}
         <Suspense fallback={<ProductDiscussionSkeleton />}>
           <ProductDiscussionSection
             productId={product.id}
             productHandle={product.handle}
             discussionPageNum={discussionPageNum}
             discussionPromise={discussionPromise}
+            storeReviewsPromise={storeReviewsPromise}
           />
         </Suspense>
       </div>

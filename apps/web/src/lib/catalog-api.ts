@@ -9,6 +9,12 @@ import {
   toSafeVideoUrl,
 } from './media-url.ts'
 import {
+  hasEmbeddedContactInUrl,
+  parseStrictReviewRating,
+  redactPublicContactInfo,
+  sanitizePublicDisplayName,
+} from './pdp-reviews-qa.ts'
+import {
   projectProductCard,
   resolveStorefrontUpstreamConfig,
   type CatalogProductCard,
@@ -2382,9 +2388,13 @@ function projectPublicMediaList(rawMedia: unknown): PublicMediaAttachment[] {
   for (const item of rawMedia) {
     const m = asRecord(item)
     if (!m) continue
-    const safePreview = toSafeImageUrl(m.preview_url)
-    const safeImg = toSafeImageUrl(m.url)
-    const safeVid = toSafeVideoUrl(m.url)
+    const rawPreview = toSafeImageUrl(m.preview_url)
+    const safePreview =
+      rawPreview && !hasEmbeddedContactInUrl(rawPreview) ? rawPreview : null
+    const rawImg = toSafeImageUrl(m.url)
+    const safeImg = rawImg && !hasEmbeddedContactInUrl(rawImg) ? rawImg : null
+    const rawVid = toSafeVideoUrl(m.url)
+    const safeVid = rawVid && !hasEmbeddedContactInUrl(rawVid) ? rawVid : null
 
     if (m.type === 'video' && safeVid) {
       media.push({ type: 'video', url: safeVid, previewUrl: safePreview })
@@ -2397,19 +2407,33 @@ function projectPublicMediaList(rawMedia: unknown): PublicMediaAttachment[] {
   return media
 }
 
+function asPublicDateText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 64) return null
+  const redacted = redactPublicContactInfo(trimmed)
+  if (redacted !== trimmed) return null
+  return trimmed
+}
+
+export type StoreReviewsFetchResult =
+  | { ok: true; page: PublicReviewsPage }
+  | { ok: false; page: PublicReviewsPage; status: number; message?: string }
+
 /**
- * Fetches paginated store reviews for `/customer-says` (preserving all historical rows,
- * stripping all private email/IP fields, and validating media URLs).
+ * Fetches paginated store reviews with explicit ok/error status for deferred
+ * Suspense streaming and honest degraded rendering (strips all private email/IP fields
+ * and redacts embedded emails/IPs from public text).
  */
-export async function fetchStoreReviews(
+export async function fetchStoreReviewsDetailed(
   params: {
     page?: number
     perPage?: number
     ratingFilter?: number | null
     sortBy?: 'date_desc' | 'rating_desc' | 'rating_asc'
   } = {},
-  options: StorefrontFetchOptions = {}
-): Promise<PublicReviewsPage> {
+  options: StorefrontFetchOptions & { revalidate?: number; noStore?: boolean } = {}
+): Promise<StoreReviewsFetchResult> {
   const page = Math.max(1, Math.floor(params.page ?? 1))
   const perPage = Math.max(1, Math.min(50, Math.floor(params.perPage ?? 12)))
   const qs = new URLSearchParams({
@@ -2427,47 +2451,92 @@ export async function fetchStoreReviews(
     qs.set('rating_filter', String(params.ratingFilter))
   }
 
-  const raw = await fetchStoreJson(`/store/legacy?${qs.toString()}`, {
+  const res = await fetchStoreJsonDetailed(`/store/legacy?${qs.toString()}`, {
     ...options,
-    noStore: true,
+    ...(typeof options.revalidate === 'number'
+      ? { revalidate: options.revalidate }
+      : { noStore: options.noStore ?? true }),
   })
-  const rec = asRecord(raw)
-  const list = Array.isArray(rec?.reviews) ? rec.reviews : []
+  if (!res.ok) {
+    return {
+      ok: false,
+      page: { reviews: [], total: 0, currentPage: page, maxPages: 0 },
+      status: res.status,
+      message: res.message,
+    }
+  }
+
+  const rec = asRecord(res.data)
+  if (!rec || !Array.isArray(rec.reviews)) {
+    return {
+      ok: false,
+      page: { reviews: [], total: 0, currentPage: page, maxPages: 0 },
+      status: 502,
+      message: 'Invalid store reviews payload.',
+    }
+  }
 
   const reviews: PublicStoreReview[] = []
-  for (const item of list) {
+  for (const item of rec.reviews) {
     const r = asRecord(item)
     if (!r) continue
-    const content = asCleanText(r.content, 5000)
+    const rawContent = asCleanText(r.content, 5000)
+    const content = rawContent ? redactPublicContactInfo(rawContent).trim() : null
     if (!content) continue
 
-    const ratingRaw =
-      r.rating === null || r.rating === undefined || r.rating === ''
-        ? Number.NaN
-        : Number(r.rating)
-    const rating =
-      Number.isFinite(ratingRaw) && ratingRaw >= 1 && ratingRaw <= 5
-        ? Math.round(ratingRaw)
-        : null
+    const rating = parseStrictReviewRating(r.rating)
+    const rawTitle = asCleanText(r.title, 160)
+    const title = rawTitle ? sanitizePublicDisplayName(rawTitle, '') || null : null
+    const rawId = r.id !== undefined && r.id !== null ? String(r.id).trim() : ''
+    const safeId =
+      rawId && redactPublicContactInfo(rawId) === rawId
+        ? rawId
+        : `rev-${reviews.length + 1}`
 
     reviews.push({
-      id: r.id !== undefined && r.id !== null ? String(r.id) : `rev-${reviews.length + 1}`,
-      reviewerName: asCleanText(r.reviewer_name, 100) ?? 'Verified Client',
+      id: safeId,
+      reviewerName: sanitizePublicDisplayName(
+        asCleanText(r.reviewer_name, 100),
+        'Verified Client'
+      ),
       rating,
-      title: asCleanText(r.title, 160),
+      title,
       content,
-      reviewDate: typeof r.review_date === 'string' ? r.review_date.trim() : null,
+      reviewDate: asPublicDateText(r.review_date),
       media: projectPublicMediaList(r.media),
       helpfulCount: parseNonNegInt(r.helpful_count) ?? 0,
     })
   }
 
   return {
-    reviews,
-    total: parseNonNegInt(rec?.total) ?? reviews.length,
-    currentPage: parseNonNegInt(rec?.current_page) ?? page,
-    maxPages: parseNonNegInt(rec?.max_pages) ?? (reviews.length > 0 ? 1 : 0),
+    ok: true,
+    page: {
+      reviews,
+      total: parseNonNegInt(rec.total) ?? reviews.length,
+      currentPage: parseNonNegInt(rec.current_page) ?? page,
+      maxPages: parseNonNegInt(rec.max_pages) ?? (reviews.length > 0 ? 1 : 0),
+    },
   }
+}
+
+/**
+ * Fetches paginated store reviews for `/customer-says` (preserving all historical rows,
+ * stripping all private email/IP fields, and validating media URLs).
+ */
+export async function fetchStoreReviews(
+  params: {
+    page?: number
+    perPage?: number
+    ratingFilter?: number | null
+    sortBy?: 'date_desc' | 'rating_desc' | 'rating_asc'
+  } = {},
+  options: StorefrontFetchOptions = {}
+): Promise<PublicReviewsPage> {
+  const result = await fetchStoreReviewsDetailed(params, {
+    ...options,
+    noStore: true,
+  })
+  return result.page
 }
 
 function projectDiscussionNode(
@@ -2477,10 +2546,29 @@ function projectDiscussionNode(
   if (depth > 10) return null
   const r = asRecord(raw)
   if (!r) return null
-  const content = asCleanText(r.content, 5000)
+  const rawContent = asCleanText(r.content, 5000)
+  const content = rawContent ? redactPublicContactInfo(rawContent).trim() : null
   if (!content) return null
-  const id = r.id !== undefined && r.id !== null ? String(r.id) : ''
-  if (!id) return null
+  const rawId = r.id !== undefined && r.id !== null ? String(r.id).trim() : ''
+  if (!rawId || redactPublicContactInfo(rawId) !== rawId) return null
+
+  const rawProductId =
+    r.product_id !== undefined && r.product_id !== null
+      ? String(r.product_id).trim()
+      : ''
+  const productId =
+    rawProductId && redactPublicContactInfo(rawProductId) === rawProductId
+      ? rawProductId
+      : ''
+
+  const rawParentId =
+    typeof r.parent_id === 'string' && r.parent_id.trim()
+      ? r.parent_id.trim()
+      : null
+  const parentId =
+    rawParentId && redactPublicContactInfo(rawParentId) === rawParentId
+      ? rawParentId
+      : null
 
   const childrenRaw = Array.isArray(r.children) ? r.children : []
   const children = childrenRaw
@@ -2488,15 +2576,15 @@ function projectDiscussionNode(
     .filter((c): c is ProductDiscussionComment => c !== null)
 
   return {
-    id,
-    productId: r.product_id !== undefined && r.product_id !== null ? String(r.product_id) : '',
-    parentId:
-      typeof r.parent_id === 'string' && r.parent_id.trim()
-        ? r.parent_id.trim()
-        : null,
-    reviewerName: asCleanText(r.reviewer_name, 100) ?? 'Client',
+    id: rawId,
+    productId,
+    parentId,
+    reviewerName: sanitizePublicDisplayName(
+      asCleanText(r.reviewer_name, 100),
+      'Client'
+    ),
     content,
-    reviewDate: typeof r.review_date === 'string' ? r.review_date.trim() : null,
+    reviewDate: asPublicDateText(r.review_date),
     media: projectPublicMediaList(r.media),
     children,
   }
@@ -2554,9 +2642,16 @@ export async function fetchProductDiscussionDetailed(
   }
 
   const rec = asRecord(res.data)
-  const list = Array.isArray(rec?.reviews) ? rec.reviews : []
+  if (!rec || !Array.isArray(rec.reviews)) {
+    return {
+      ok: false,
+      page: { threads: [], total: 0, currentPage: page, maxPages: 0 },
+      status: 502,
+      message: 'Invalid discussion payload.',
+    }
+  }
 
-  const threads = list
+  const threads = rec.reviews
     .map((item) => projectDiscussionNode(item, 0))
     .filter((c): c is ProductDiscussionComment => c !== null)
 
@@ -2564,9 +2659,9 @@ export async function fetchProductDiscussionDetailed(
     ok: true,
     page: {
       threads,
-      total: parseNonNegInt(rec?.total) ?? threads.length,
-      currentPage: parseNonNegInt(rec?.current_page) ?? page,
-      maxPages: parseNonNegInt(rec?.max_pages) ?? (threads.length > 0 ? 1 : 0),
+      total: parseNonNegInt(rec.total) ?? threads.length,
+      currentPage: parseNonNegInt(rec.current_page) ?? page,
+      maxPages: parseNonNegInt(rec.max_pages) ?? (threads.length > 0 ? 1 : 0),
     },
   }
 }

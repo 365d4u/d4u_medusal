@@ -1,25 +1,78 @@
 'use client'
 
-import { useState, type ChangeEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { MessageSquare, Paperclip, Play, Reply, X } from 'lucide-react'
-import { Drawer } from '@/components/ui/Drawer'
+import { useRouter } from 'next/navigation'
+import {
+  ArrowRight,
+  Check,
+  MessageSquare,
+  PenLine,
+  Play,
+  Reply,
+  X,
+} from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
-  uploadReviewMediaFile,
-  type UploadedReviewMedia,
-} from '@/components/reviews/MediaUploadHelper'
+  AskQuestionModal,
+  ObsidianStars,
+  SolidMediaLightbox,
+  WriteStoreReviewModal,
+  type SolidMediaLightboxState,
+} from '@/components/pdp/ProductReviewsQaModals'
+import { fetchAccountSession } from '@/lib/account-api'
 import type {
   ProductDiscussionComment,
   ProductDiscussionPage,
   PublicMediaAttachment,
+  PublicReviewsPage,
+  PublicStoreReview,
 } from '@/lib/catalog-api'
+import { resolveReviewDisplayTitle } from '@/lib/customer-says'
+import {
+  computeStoreReviewSummary,
+  consumePendingPdpInteractionIntent,
+  DEFAULT_PDP_CURATED_REVIEW_LIMIT,
+  formatStoreReviewsTabCount,
+  PDP_INTERACTION_TAB_EVENT,
+  resolveInitialPdpInteractionTab,
+  resolveSessionPrefill,
+  selectCuratedStoreReviews,
+  type PdpInteractionTab,
+  type PdpReviewMediaFilter,
+  type SessionPrefillResult,
+  type StoreReviewSummaryMetrics,
+} from '@/lib/pdp-reviews-qa'
+import { subscribeSessionChanges } from '@/lib/store-api'
+
+export interface StoreReviewsPreviewPayload {
+  summary: StoreReviewSummaryMetrics
+  allReviews: PublicStoreReview[]
+  mediaReviews: PublicStoreReview[]
+}
 
 export interface ProductDiscussionClientProps {
   productId: string
   productHandle: string
   initialPage: ProductDiscussionPage
   loadError?: boolean
+  initialStoreReviewsPreview?: StoreReviewsPreviewPayload
+  initialStoreReviews?: PublicReviewsPage
+  storeReviewsLoadError?: boolean
+}
+
+const EMPTY_STORE_REVIEWS: PublicReviewsPage = {
+  reviews: [],
+  total: 0,
+  currentPage: 1,
+  maxPages: 0,
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
 function formatDateLabel(raw: string | null): string {
@@ -38,488 +91,1112 @@ function formatDateLabel(raw: string | null): string {
   }
 }
 
+function MediaThumbButton({
+  media,
+  alt,
+  extraCount = 0,
+  onClick,
+}: {
+  media: PublicMediaAttachment
+  alt: string
+  extraCount?: number
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={alt}
+      data-pdp-media-thumb="true"
+      className="group relative h-16 w-16 sm:h-[72px] sm:w-[72px] shrink-0 overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-1"
+    >
+      {media.type === 'video' ? (
+        <>
+          {media.previewUrl ? (
+            <SafeMediaImage
+              src={media.previewUrl}
+              alt=""
+              className="h-full w-full object-cover block"
+            />
+          ) : (
+            <video
+              src={media.url}
+              muted
+              playsInline
+              preload="metadata"
+              className="h-full w-full object-cover block bg-[#111111]"
+            />
+          )}
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 flex items-center justify-center bg-black/45 text-white"
+          >
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0B0B0B] text-white">
+              <Play className="h-3 w-3 fill-white translate-x-[0.5px]" />
+            </span>
+          </span>
+        </>
+      ) : (
+        <SafeMediaImage
+          src={media.url}
+          alt={alt}
+          className="h-full w-full object-cover block transition-transform duration-200 group-hover:scale-[1.04]"
+        />
+      )}
+
+      {extraCount > 0 ? (
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center bg-black/65 text-[12px] font-semibold text-white tabular-nums"
+        >
+          +{extraCount}
+        </span>
+      ) : null}
+    </button>
+  )
+}
+
 export function ProductDiscussionClient({
   productId,
   productHandle,
   initialPage,
   loadError = false,
+  initialStoreReviewsPreview,
+  initialStoreReviews = EMPTY_STORE_REVIEWS,
+  storeReviewsLoadError = false,
 }: ProductDiscussionClientProps) {
+  const router = useRouter()
+
+  // Initial render MUST strictly match SSR props (never read window/pending intent during render)
+  const [activeTab, setActiveTab] = useState<PdpInteractionTab>(() =>
+    resolveInitialPdpInteractionTab({
+      discussionPage: initialPage.currentPage,
+    })
+  )
+  const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
+
+  // Isolated modal lifecycle states (NO permanently expanded forms on the page)
+  const [qaModalOpen, setQaModalOpen] = useState(false)
+  const [qaModalSeq, setQaModalSeq] = useState(0)
   const [replyTarget, setReplyTarget] = useState<{
     id: string
     name: string
   } | null>(null)
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [content, setContent] = useState('')
-  const [attachments, setAttachments] = useState<UploadedReviewMedia[]>([])
-  const [uploading, setUploading] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [successNotice, setSuccessNotice] = useState<string | null>(null)
-  const [lightboxMedia, setLightboxMedia] = useState<PublicMediaAttachment | null>(
+
+  const [writeReviewOpen, setWriteReviewOpen] = useState(false)
+  const [writeReviewSeq, setWriteReviewSeq] = useState(0)
+
+  const [lightboxState, setLightboxState] =
+    useState<SolidMediaLightboxState | null>(null)
+
+  // Honest post-submission confirmation banners
+  const [qaSuccessNotice, setQaSuccessNotice] = useState<string | null>(null)
+  const [reviewSuccessNotice, setReviewSuccessNotice] = useState<string | null>(
     null
   )
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? [])
-    e.target.value = ''
-    if (files.length === 0) return
+  // Lazy signed-in customer prefill (fetched ONLY on user modal open, invalidated on session change)
+  const [sessionPrefill, setSessionPrefill] =
+    useState<SessionPrefillResult | null>(null)
+  const [sessionEpoch, setSessionEpoch] = useState(0)
+  const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
+  const sessionGenerationRef = useRef(0)
 
-    const remaining = Math.max(0, 20 - attachments.length)
-    if (remaining === 0) {
-      setError('You can attach up to 20 photos or videos per message.')
-      return
-    }
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const reviewsTabRef = useRef<HTMLButtonElement | null>(null)
+  const qaTabRef = useRef<HTMLButtonElement | null>(null)
 
-    setError(null)
-    setUploading(true)
-    try {
-      const uploaded: UploadedReviewMedia[] = []
-      for (const file of files.slice(0, remaining)) {
-        const res = await uploadReviewMediaFile(file)
-        uploaded.push(res)
-      }
-      setAttachments((prev) => [...prev, ...uploaded])
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to upload attachment.'
-      )
-    } finally {
-      setUploading(false)
-    }
-  }
+  const prevProductIdRef = useRef(productId)
+  const prevDiscussionPageRef = useRef(initialPage.currentPage)
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (submitting || uploading) return
-    setError(null)
-    setSuccessNotice(null)
+  const qaLifecycleKey = `${productId}:${initialPage.currentPage}:${replyTarget?.id ?? 'root'}:${qaModalSeq}`
+  const reviewLifecycleKey = `${productId}:${initialPage.currentPage}:${writeReviewSeq}`
+  const activeQaLifecycleRef = useRef(qaLifecycleKey)
+  const activeReviewLifecycleRef = useRef(reviewLifecycleKey)
+  activeQaLifecycleRef.current = qaLifecycleKey
+  activeReviewLifecycleRef.current = reviewLifecycleKey
 
-    const cleanName = name.trim()
-    const cleanEmail = email.trim()
-    const cleanContent = content.trim()
-    if (!cleanName || !cleanEmail || cleanContent.length < 3) {
-      setError('Please enter your name, email, and a message (at least 3 characters).')
-      return
-    }
-
-    setSubmitting(true)
-    try {
-      const res = await fetch('/shop/api/discussion', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          product_id: productId,
-          name: cleanName,
-          email: cleanEmail,
-          content: cleanContent,
-          ...(replyTarget ? { parent_id: replyTarget.id } : {}),
-          media: attachments,
-        }),
+  const scrollSectionIntoView = useCallback((focusTab?: PdpInteractionTab) => {
+    const section =
+      sectionRef.current ?? document.getElementById('questions-discussion')
+    if (section && typeof section.scrollIntoView === 'function') {
+      section.scrollIntoView({
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        block: 'start',
       })
-      const body = (await res.json().catch(() => null)) as {
-        success?: boolean
-        message?: string
-        requires_approval?: boolean
-      } | null
-
-      if (!res.ok || !body?.success) {
-        setError(body?.message || 'Unable to post your message right now.')
-        return
-      }
-
-      setSuccessNotice(
-        body.requires_approval
-          ? 'Your question has been submitted and is awaiting moderation.'
-          : 'Your message has been posted! Refresh to see it in the thread.'
-      )
-      setContent('')
-      setAttachments([])
-      setReplyTarget(null)
-    } catch {
-      setError('Network error while posting. Please try again.')
-    } finally {
-      setSubmitting(false)
     }
+    if (focusTab && typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        const targetBtn =
+          focusTab === 'qa' ? qaTabRef.current : reviewsTabRef.current
+        targetBtn?.focus({ preventScroll: true })
+      }, 220)
+    }
+  }, [])
+
+  // Subscribe to global account session changes (login / logout / switch)
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      sessionGenerationRef.current += 1
+      sessionFetchStateRef.current = 'idle'
+      setSessionPrefill(null)
+      setSessionEpoch((prev) => prev + 1)
+    })
+  }, [])
+
+  const requestSessionPrefillLazily = useCallback(() => {
+    if (
+      sessionFetchStateRef.current === 'loaded' ||
+      sessionFetchStateRef.current === 'loading'
+    ) {
+      return
+    }
+    sessionFetchStateRef.current = 'loading'
+    const generation = sessionGenerationRef.current
+    void fetchAccountSession()
+      .then((session) => {
+        if (sessionGenerationRef.current !== generation) return
+        sessionFetchStateRef.current = 'loaded'
+        setSessionPrefill(resolveSessionPrefill(session))
+      })
+      .catch(() => {
+        // Allow retry on the next modal open if the session check transiently failed
+        if (sessionGenerationRef.current !== generation) return
+        sessionFetchStateRef.current = 'idle'
+      })
+  }, [])
+
+  // Reset both Q&A and Store Review modals/drafts/in-flight requests when product or Q&A page changes
+  useEffect(() => {
+    const productChanged = prevProductIdRef.current !== productId
+    const pageChanged = prevDiscussionPageRef.current !== initialPage.currentPage
+    if (!productChanged && !pageChanged) return
+
+    prevProductIdRef.current = productId
+    prevDiscussionPageRef.current = initialPage.currentPage
+
+    setQaModalOpen(false)
+    setReplyTarget(null)
+    setQaModalSeq((prev) => prev + 1)
+    setWriteReviewOpen(false)
+    setWriteReviewSeq((prev) => prev + 1)
+    setQaSuccessNotice(null)
+    setReviewSuccessNotice(null)
+    setLightboxState(null)
+
+    if (productChanged) {
+      setActiveTab(
+        resolveInitialPdpInteractionTab({
+          discussionPage: initialPage.currentPage,
+          hash: typeof window !== 'undefined' ? window.location.hash : null,
+        })
+      )
+      if (initialPage.currentPage > 1) {
+        scrollSectionIntoView('qa')
+      }
+    } else if (pageChanged) {
+      setActiveTab('qa')
+      scrollSectionIntoView('qa')
+    }
+  }, [productId, initialPage.currentPage, scrollSectionIntoView])
+
+  const initialDiscussionPageRef = useRef(initialPage.currentPage)
+
+  // Honor pending streaming anchor intent, URL hash, pagination entry, popstate, and live top-anchor clicks
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+
+    const pending = consumePendingPdpInteractionIntent()
+    if (pending) {
+      setActiveTab(pending.tab)
+      if (pending.shouldScroll) {
+        scrollSectionIntoView(pending.tab)
+      }
+    } else if (
+      window.location.hash.toLowerCase() === '#questions-discussion' ||
+      initialDiscussionPageRef.current > 1
+    ) {
+      setActiveTab('qa')
+      scrollSectionIntoView('qa')
+    }
+
+    const syncFromLocation = () => {
+      const hashMatch =
+        window.location.hash.toLowerCase() === '#questions-discussion'
+      const params = new URLSearchParams(window.location.search)
+      const discPageRaw = params.get('discussion_page')
+      const discPage =
+        discPageRaw && /^\d+$/.test(discPageRaw)
+          ? Number.parseInt(discPageRaw, 10)
+          : 1
+      if (hashMatch || discPage > 1) {
+        setActiveTab('qa')
+        scrollSectionIntoView('qa')
+      }
+      return discPage
+    }
+
+    const handlePopState = () => {
+      const discPage = syncFromLocation()
+      if (discPage !== prevDiscussionPageRef.current) {
+        setQaModalOpen(false)
+        setReplyTarget(null)
+        setQaModalSeq((prev) => prev + 1)
+        setWriteReviewOpen(false)
+        setWriteReviewSeq((prev) => prev + 1)
+        setQaSuccessNotice(null)
+        setReviewSuccessNotice(null)
+        setLightboxState(null)
+      }
+    }
+
+    const handleTabEvent = (event: Event) => {
+      const custom = event as CustomEvent<{
+        tab?: PdpInteractionTab
+        shouldScroll?: boolean
+      }>
+      const requested = custom.detail?.tab
+      if (requested === 'qa' || requested === 'reviews') {
+        consumePendingPdpInteractionIntent()
+        setActiveTab(requested)
+        scrollSectionIntoView(requested)
+      }
+    }
+
+    window.addEventListener('hashchange', syncFromLocation)
+    window.addEventListener('popstate', handlePopState)
+    window.addEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation)
+      window.removeEventListener('popstate', handlePopState)
+      window.removeEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
+    }
+  }, [scrollSectionIntoView])
+
+  const reviewSummary = useMemo(() => {
+    if (initialStoreReviewsPreview) {
+      return initialStoreReviewsPreview.summary
+    }
+    return computeStoreReviewSummary(
+      initialStoreReviews.reviews,
+      initialStoreReviews.total
+    )
+  }, [
+    initialStoreReviewsPreview,
+    initialStoreReviews.reviews,
+    initialStoreReviews.total,
+  ])
+
+  const curatedReviews = useMemo(() => {
+    if (initialStoreReviewsPreview) {
+      return mediaFilter === 'with_media'
+        ? initialStoreReviewsPreview.mediaReviews
+        : initialStoreReviewsPreview.allReviews
+    }
+    return selectCuratedStoreReviews(
+      initialStoreReviews.reviews,
+      mediaFilter,
+      DEFAULT_PDP_CURATED_REVIEW_LIMIT
+    )
+  }, [initialStoreReviewsPreview, initialStoreReviews.reviews, mediaFilter])
+
+  const reviewsTabCountLabel = !storeReviewsLoadError
+    ? formatStoreReviewsTabCount(reviewSummary.totalCount)
+    : null
+
+  const openAskQuestionModal = (target: { id: string; name: string } | null) => {
+    setReplyTarget(target)
+    setQaSuccessNotice(null)
+    setQaModalSeq((prev) => prev + 1)
+    setQaModalOpen(true)
+    requestSessionPrefillLazily()
   }
 
-  const renderComment = (comment: ProductDiscussionComment, depth = 0) => {
+  const openWriteReviewModal = () => {
+    setReviewSuccessNotice(null)
+    setWriteReviewSeq((prev) => prev + 1)
+    setWriteReviewOpen(true)
+    requestSessionPrefillLazily()
+  }
+
+  const openReviewLightbox = (review: PublicStoreReview, startIndex: number) => {
+    if (review.media.length === 0) return
+    setLightboxState({
+      items: review.media,
+      index: startIndex,
+      authorName: review.reviewerName,
+      dateLabel: formatDateLabel(review.reviewDate),
+      rating: review.rating,
+      title: resolveReviewDisplayTitle(review.title, review.reviewerName),
+      content: review.content,
+      badgeLabel: 'Verified 365D4U Store Review',
+    })
+  }
+
+  const openQaLightbox = (
+    comment: ProductDiscussionComment,
+    startIndex: number
+  ) => {
+    if (comment.media.length === 0) return
+    setLightboxState({
+      items: comment.media,
+      index: startIndex,
+      authorName: comment.reviewerName,
+      dateLabel: formatDateLabel(comment.reviewDate),
+      rating: null,
+      title: null,
+      content: comment.content,
+      badgeLabel: 'Product Q&A Attachment',
+    })
+  }
+
+  const renderQaComment = (comment: ProductDiscussionComment, depth = 0) => {
     const dateStr = formatDateLabel(comment.reviewDate)
+    const isRoot = depth === 0
+    const visibleMedia = comment.media.slice(0, 4)
+    const remainingMedia = Math.max(0, comment.media.length - visibleMedia.length)
+
     return (
       <article
         key={comment.id}
+        data-pdp-qa-item={isRoot ? 'question' : 'answer'}
         className={
-          depth === 0
-            ? 'rounded-[14px] border border-[#ece9e2] bg-white p-5 space-y-3'
-            : 'mt-3 ml-4 sm:ml-7 pl-4 border-l-2 border-[#ece9e2] space-y-2'
+          isRoot
+            ? 'rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6 space-y-3.5'
+            : 'mt-4 ml-2.5 sm:ml-7 pl-4 border-l-2 border-[#E5E2DC] space-y-2.5'
         }
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-[14px] font-semibold text-[#111111]">
-              {comment.reviewerName}
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              aria-hidden="true"
+              className={
+                isRoot
+                  ? 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0B0B0B] text-[11px] font-semibold text-white'
+                  : 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[11px] font-semibold text-[#0B0B0B]'
+              }
+            >
+              {isRoot ? 'Q' : 'A'}
             </span>
-            {dateStr ? (
-              <span className="text-[12px] text-[#8c8c8c]">{dateStr}</span>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="text-[14px] font-semibold text-[#0B0B0B] truncate">
+                {comment.reviewerName}
+              </span>
+              {dateStr ? (
+                <span className="text-[12px] text-[#737373] tabular-nums">
+                  {dateStr}
+                </span>
+              ) : null}
+            </div>
           </div>
+
           {depth < 9 ? (
             <button
               type="button"
-              onClick={() => {
-                setReplyTarget({ id: comment.id, name: comment.reviewerName })
-                setSuccessNotice(null)
-              }}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#595959] hover:text-[#111111] cursor-pointer"
+              onClick={() =>
+                openAskQuestionModal({
+                  id: comment.id,
+                  name: comment.reviewerName,
+                })
+              }
+              data-pdp-qa-reply-trigger="true"
+              className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-[12px] font-medium text-[#4A4A4A] hover:border-[#0B0B0B] hover:text-[#0B0B0B] transition-colors cursor-pointer"
             >
-              <Reply className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <Reply className="h-3 w-3" strokeWidth={1.8} />
               <span>Reply</span>
             </button>
           ) : null}
         </div>
 
-        <p className="m-0 text-[14px] leading-[1.65] text-[#333333] whitespace-pre-line">
+        <p className="m-0 pl-8 text-[14px] leading-[1.65] text-[#262626] whitespace-pre-line">
           {comment.content}
         </p>
 
-        {comment.media.length > 0 ? (
-          <div className="flex flex-wrap gap-2 pt-1">
-            {comment.media.map((m, idx) => (
-              <button
+        {visibleMedia.length > 0 ? (
+          <div className="flex flex-wrap gap-2 pl-8 pt-0.5">
+            {visibleMedia.map((m, idx) => (
+              <MediaThumbButton
                 key={`${comment.id}-m-${idx}`}
-                type="button"
-                onClick={() => setLightboxMedia(m)}
-                aria-label="Inspect attached media"
-                className="relative h-16 w-16 overflow-hidden rounded-[8px] border border-[#e5e5e5] bg-[#f5f5f5] p-0 cursor-pointer"
-              >
-                {m.type === 'video' ? (
-                  <>
-                    <SafeMediaImage
-                      src={m.previewUrl}
-                      alt="Discussion video thumbnail"
-                      className="h-full w-full object-cover block"
-                    />
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white">
-                      <Play className="h-4 w-4 fill-white" />
-                    </span>
-                  </>
-                ) : (
-                  <SafeMediaImage
-                    src={m.url}
-                    alt="Discussion photo"
-                    className="h-full w-full object-cover block"
-                  />
-                )}
-              </button>
+                media={m}
+                alt={`Inspect Q&A media from ${comment.reviewerName}`}
+                extraCount={
+                  idx === visibleMedia.length - 1 ? remainingMedia : 0
+                }
+                onClick={() => openQaLightbox(comment, idx)}
+              />
             ))}
           </div>
         ) : null}
 
         {comment.children.length > 0 ? (
           <div className="pt-1">
-            {comment.children.map((child) => renderComment(child, depth + 1))}
+            {comment.children.map((child) => renderQaComment(child, depth + 1))}
           </div>
         ) : null}
       </article>
     )
   }
 
+  const summaryDenominatorText = useMemo(() => {
+    if (storeReviewsLoadError) {
+      return 'Store-wide review metrics are temporarily unavailable'
+    }
+    if (
+      reviewSummary.averageRating !== null &&
+      reviewSummary.ratedSampleCount > 0
+    ) {
+      const sampleLabel = `${reviewSummary.ratedSampleCount.toLocaleString('en-US')} recent rated ${reviewSummary.ratedSampleCount === 1 ? 'review' : 'reviews'}`
+      if (reviewSummary.totalCount > reviewSummary.ratedSampleCount) {
+        return `Based on ${sampleLabel} · ${reviewSummary.totalCount.toLocaleString('en-US')} total store reviews`
+      }
+      return `Based on ${sampleLabel}`
+    }
+    if (reviewSummary.totalCount > 0) {
+      return `${reviewSummary.totalCount.toLocaleString('en-US')} verified ${reviewSummary.totalCount === 1 ? 'store review' : 'store reviews'}`
+    }
+    return 'Authentic feedback from verified 365D4U collectors'
+  }, [
+    storeReviewsLoadError,
+    reviewSummary.averageRating,
+    reviewSummary.ratedSampleCount,
+    reviewSummary.totalCount,
+  ])
+
   return (
     <section
+      ref={sectionRef}
       id="questions-discussion"
-      aria-labelledby="pdp-discussion-heading"
-      className="mt-16 border-t border-[#ece9e2] pt-12 space-y-8"
+      aria-labelledby="pdp-reviews-qa-heading"
+      data-pdp-reviews-qa-section="true"
+      className="mt-16 border-t border-[#E5E2DC] pt-12 space-y-7 scroll-mt-24"
     >
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div className="space-y-1">
-          <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
-            PRODUCT Q&amp;A
-          </p>
-          <h2
-            id="pdp-discussion-heading"
-            className="m-0 text-[24px] sm:text-[28px] font-semibold text-[#111111]"
-          >
-            Questions &amp; Discussion
-          </h2>
-          <p className="m-0 text-[13.5px] text-[#595959]">
-            Ask our jewelers about sizing, chain pairings, custom engraving, or metal
-            options.
-          </p>
-        </div>
-        {!loadError ? (
-          <p className="m-0 text-[13px] text-[#666666] tabular-nums">
-            {initialPage.total}{' '}
-            {initialPage.total === 1 ? 'message' : 'messages'}
-          </p>
-        ) : null}
-      </div>
-
-      {/* Existing Discussion Threads */}
-      {loadError ? (
-        <div
-          role="status"
-          data-pdp-discussion-degraded="true"
-          className="rounded-[14px] border border-[#ece9e2] bg-[#f7f6f3] px-6 py-7 text-center"
-        >
-          <MessageSquare
-            className="mx-auto h-6 w-6 text-[#737373] mb-2"
-            strokeWidth={1.6}
-          />
-          <p className="m-0 text-[14px] font-medium text-[#111111]">
-            Questions &amp; discussion threads are temporarily unavailable.
-          </p>
-          <p className="m-0 mt-1 text-[13px] text-[#666666]">
-            Please refresh to retry loading previous messages, or submit a new question
-            below.
-          </p>
-        </div>
-      ) : initialPage.threads.length > 0 ? (
-        <div className="space-y-4">
-          {initialPage.threads.map((thread) => renderComment(thread, 0))}
-
-          {initialPage.maxPages > 1 ? (
-            <nav
-              aria-label="Discussion pagination"
-              className="flex items-center justify-between pt-4"
+      {/* Unified Luxury Dual-Tab Header */}
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="space-y-1">
+            <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+              CLIENT REVIEWS &amp; ATELIER Q&amp;A
+            </p>
+            <h2
+              id="pdp-reviews-qa-heading"
+              className="m-0 text-[24px] sm:text-[28px] font-semibold tracking-[-0.02em] text-[#0B0B0B]"
             >
-              {initialPage.currentPage > 1 ? (
-                <Link
-                  href={`/product/${encodeURIComponent(productHandle)}?discussion_page=${initialPage.currentPage - 1}#questions-discussion`}
-                  prefetch={false}
-                  className="rounded-full border border-[#d4d4d4] px-4 py-1.5 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111]"
-                >
-                  ← Newer
-                </Link>
-              ) : (
-                <span />
-              )}
-              <span className="text-[12.5px] text-[#666666] tabular-nums">
-                Page {initialPage.currentPage} of {initialPage.maxPages}
-              </span>
-              {initialPage.currentPage < initialPage.maxPages ? (
-                <Link
-                  href={`/product/${encodeURIComponent(productHandle)}?discussion_page=${initialPage.currentPage + 1}#questions-discussion`}
-                  prefetch={false}
-                  className="rounded-full border border-[#d4d4d4] px-4 py-1.5 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111]"
-                >
-                  Older →
-                </Link>
-              ) : (
-                <span />
-              )}
-            </nav>
-          ) : null}
-        </div>
-      ) : (
-        <div className="rounded-[14px] border border-[#ece9e2] bg-[#f7f6f3] px-6 py-8 text-center">
-          <MessageSquare
-            className="mx-auto h-6 w-6 text-[#737373] mb-2"
-            strokeWidth={1.6}
-          />
-          <p className="m-0 text-[14px] font-medium text-[#111111]">
-            No questions yet on this piece.
-          </p>
-          <p className="m-0 mt-1 text-[13px] text-[#666666]">
-            Start a discussion below and our studio team will reply.
-          </p>
-        </div>
-      )}
+              {activeTab === 'reviews'
+                ? '365D4U Verified Customer Reviews'
+                : 'Product Questions & Answers'}
+            </h2>
+          </div>
 
-      {/* Ask a Question / Reply Form */}
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-[16px] border border-[#ece9e2] bg-[#faf9f6] p-5 sm:p-6 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="m-0 text-[16px] font-semibold text-[#111111]">
-            {replyTarget ? `Reply to ${replyTarget.name}` : 'Ask a Question'}
-          </h3>
-          {replyTarget ? (
+          {activeTab === 'qa' ? (
             <button
               type="button"
-              onClick={() => setReplyTarget(null)}
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#666666] hover:text-[#111111] cursor-pointer"
+              onClick={() => openAskQuestionModal(null)}
+              data-pdp-ask-question-trigger="true"
+              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer shrink-0"
             >
-              <X className="h-3.5 w-3.5" />
-              <span>Cancel reply</span>
+              <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>Ask a Question</span>
             </button>
           ) : null}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div>
-            <label
-              htmlFor="discussion-name"
-              className="block text-[12.5px] font-medium text-[#333333] mb-1"
-            >
-              Your Name *
-            </label>
-            <input
-              id="discussion-name"
-              type="text"
-              required
-              maxLength={100}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Jordan"
-              className="w-full rounded-[10px] border border-[#d4d4d4] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] focus:border-[#111111] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="discussion-email"
-              className="block text-[12.5px] font-medium text-[#333333] mb-1"
-            >
-              Email Address * <span className="font-normal text-[#737373]">(kept private)</span>
-            </label>
-            <input
-              id="discussion-email"
-              type="email"
-              required
-              maxLength={254}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-[10px] border border-[#d4d4d4] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] focus:border-[#111111] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="discussion-content"
-            className="block text-[12.5px] font-medium text-[#333333] mb-1"
-          >
-            {replyTarget ? 'Your Reply *' : 'Your Question or Comment *'}
-          </label>
-          <textarea
-            id="discussion-content"
-            required
-            rows={4}
-            minLength={3}
-            maxLength={5000}
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            placeholder="Ask about stone clarity, sizing, solid gold upgrades, or shipping timing..."
-            className="w-full rounded-[10px] border border-[#d4d4d4] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] focus:border-[#111111] focus:outline-none resize-y"
-          />
-        </div>
-
-        {/* Media Attachments */}
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[12.5px] font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer">
-              <Paperclip className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>{uploading ? 'Uploading...' : 'Attach Photo / MP4'}</span>
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4"
-                multiple
-                disabled={uploading}
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-            </label>
-            <span className="text-[12px] text-[#737373]">
-              JPG, PNG, WebP, GIF, or MP4 · max 10 MB per file
-            </span>
-          </div>
-
-          {attachments.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {attachments.map((att, idx) => (
-                <div
-                  key={`${att.url}-${idx}`}
-                  className="relative h-16 w-16 overflow-hidden rounded-[8px] border border-[#d4d4d4] bg-white"
-                >
-                  {att.type === 'video' ? (
-                    <div className="flex h-full w-full items-center justify-center bg-[#111111] text-[11px] font-medium text-white">
-                      MP4
-                    </div>
-                  ) : (
-                    <SafeMediaImage
-                      src={att.url}
-                      alt="Uploaded attachment"
-                      className="h-full w-full object-cover block"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Remove attachment"
-                    onClick={() =>
-                      setAttachments((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                    className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-
-        {error ? (
-          <p role="alert" className="m-0 text-[13px] font-medium text-[#b91c1c]">
-            {error}
-          </p>
-        ) : null}
-
-        {successNotice ? (
-          <p role="status" className="m-0 text-[13px] font-medium text-[#15803d]">
-            {successNotice}
-          </p>
-        ) : null}
-
-        <div className="pt-1">
+        {/* Crisp Solid Tab Bar */}
+        <div
+          role="tablist"
+          aria-label="Customer reviews and product questions"
+          className="flex items-center gap-6 sm:gap-8 border-b border-[#E5E2DC] overflow-x-auto no-scrollbar"
+        >
           <button
-            type="submit"
-            disabled={submitting || uploading}
-            className="rounded-full bg-[#111111] px-6 py-2.5 text-[14px] font-medium text-white hover:bg-[#333333] disabled:opacity-50 transition-colors cursor-pointer"
+            ref={reviewsTabRef}
+            id="pdp-tab-reviews"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'reviews'}
+            aria-controls="pdp-panel-reviews"
+            data-pdp-tab="reviews"
+            onClick={() => setActiveTab('reviews')}
+            className={`relative pb-3.5 text-[14px] sm:text-[15px] font-semibold whitespace-nowrap transition-colors cursor-pointer bg-transparent border-0 px-0 ${
+              activeTab === 'reviews'
+                ? 'text-[#0B0B0B]'
+                : 'text-[#737373] hover:text-[#111111]'
+            }`}
           >
-            {submitting
-              ? 'Posting...'
-              : replyTarget
-                ? 'Post Reply'
-                : 'Post Question'}
+            <span>Customer Reviews</span>
+            {reviewsTabCountLabel ? (
+              <span className="ml-1.5 text-[13px] font-medium text-[#737373] tabular-nums">
+                ({reviewsTabCountLabel})
+              </span>
+            ) : null}
+            {activeTab === 'reviews' ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[2px] bg-[#0B0B0B]"
+              />
+            ) : null}
+          </button>
+
+          <button
+            ref={qaTabRef}
+            id="pdp-tab-qa"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'qa'}
+            aria-controls="pdp-panel-qa"
+            data-pdp-tab="qa"
+            onClick={() => setActiveTab('qa')}
+            className={`relative pb-3.5 text-[14px] sm:text-[15px] font-semibold whitespace-nowrap transition-colors cursor-pointer bg-transparent border-0 px-0 ${
+              activeTab === 'qa'
+                ? 'text-[#0B0B0B]'
+                : 'text-[#737373] hover:text-[#111111]'
+            }`}
+          >
+            <span>Questions &amp; Answers</span>
+            {!loadError ? (
+              <span className="ml-1.5 text-[13px] font-medium text-[#737373] tabular-nums">
+                ({initialPage.total})
+              </span>
+            ) : null}
+            {activeTab === 'qa' ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[2px] bg-[#0B0B0B]"
+              />
+            ) : null}
           </button>
         </div>
-      </form>
+      </div>
 
-      {/* Media Lightbox */}
-      <Drawer
-        open={lightboxMedia !== null}
-        onOpenChange={(open) => {
-          if (!open) setLightboxMedia(null)
-        }}
-        side="center"
-        title="Discussion Media"
-      >
-        {lightboxMedia ? (
-          <div className="bg-black flex items-center justify-center p-3 max-h-[80vh]">
-            {lightboxMedia.type === 'video' ? (
-              <video
-                src={lightboxMedia.url}
-                poster={lightboxMedia.previewUrl || undefined}
-                controls
-                autoPlay
-                playsInline
-                className="max-h-[72vh] w-full object-contain"
-              />
-            ) : (
-              <SafeMediaImage
-                src={lightboxMedia.url}
-                alt="Discussion attachment"
-                loading="eager"
-                className="max-h-[72vh] w-auto max-w-full object-contain"
-              />
-            )}
+      {/* TAB 1: VERIFIED STORE CUSTOMER REVIEWS */}
+      {activeTab === 'reviews' ? (
+        <div
+          id="pdp-panel-reviews"
+          role="tabpanel"
+          aria-labelledby="pdp-tab-reviews"
+          data-pdp-panel="reviews"
+          className="space-y-6"
+        >
+          {/* Compact Solid Warm-Stone Summary Card */}
+          <div
+            data-pdp-reviews-summary="true"
+            className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5"
+          >
+            <div className="flex flex-wrap items-center gap-4 sm:gap-5">
+              {!storeReviewsLoadError && reviewSummary.averageRating !== null ? (
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    data-pdp-store-rating-avg="true"
+                    className="text-[36px] sm:text-[42px] font-semibold tracking-[-0.03em] leading-none text-[#0B0B0B] tabular-nums"
+                  >
+                    {reviewSummary.averageRating.toFixed(1)}
+                  </span>
+                  <span className="text-[14px] font-medium text-[#737373] tabular-nums">
+                    / 5
+                  </span>
+                </div>
+              ) : null}
+
+              <div className="space-y-1">
+                {!storeReviewsLoadError &&
+                reviewSummary.averageRating !== null ? (
+                  <ObsidianStars
+                    rating={reviewSummary.starCount}
+                    sizeClass="h-4 w-4"
+                  />
+                ) : null}
+                <p className="m-0 text-[13.5px] font-semibold text-[#0B0B0B]">
+                  Verified 365D4U Store Reviews
+                </p>
+                <p
+                  data-pdp-store-rating-denominator="true"
+                  className="m-0 text-[12.5px] text-[#595959] tabular-nums"
+                >
+                  {summaryDenominatorText}
+                </p>
+              </div>
+            </div>
+
+            {/* Right Quick Actions */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                role="group"
+                aria-label="Filter customer reviews by media"
+                className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-white p-1"
+              >
+                <button
+                  type="button"
+                  aria-pressed={mediaFilter === 'all'}
+                  data-pdp-review-filter="all"
+                  onClick={() => setMediaFilter('all')}
+                  className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer border-0 ${
+                    mediaFilter === 'all'
+                      ? 'bg-[#0B0B0B] text-white'
+                      : 'bg-transparent text-[#4A4A4A] hover:text-[#0B0B0B]'
+                  }`}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mediaFilter === 'with_media'}
+                  data-pdp-review-filter="with_media"
+                  onClick={() => setMediaFilter('with_media')}
+                  className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer border-0 whitespace-nowrap ${
+                    mediaFilter === 'with_media'
+                      ? 'bg-[#0B0B0B] text-white'
+                      : 'bg-transparent text-[#4A4A4A] hover:text-[#0B0B0B]'
+                  }`}
+                >
+                  With Photos &amp; Videos
+                </button>
+              </div>
+
+              <Link
+                href="/customer-says"
+                prefetch={false}
+                className="inline-flex items-center justify-center rounded-full border border-[#0B0B0B]/20 bg-white px-4 py-2 text-[13px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors whitespace-nowrap"
+              >
+                View All Reviews
+              </Link>
+
+              <button
+                type="button"
+                onClick={openWriteReviewModal}
+                data-pdp-write-review-trigger="true"
+                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>Write a Review</span>
+              </button>
+            </div>
           </div>
-        ) : null}
-      </Drawer>
+
+          {reviewSuccessNotice ? (
+            <div
+              role="status"
+              className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-[13.5px] font-medium text-[#166534] flex items-center justify-between gap-3"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Check className="h-4 w-4 shrink-0" strokeWidth={2} />
+                <span>{reviewSuccessNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setReviewSuccessNotice(null)}
+                aria-label="Dismiss review notice"
+                className="text-[#166534] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : null}
+
+          {storeReviewsLoadError ? (
+            <div
+              role="status"
+              data-pdp-store-reviews-degraded="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3"
+            >
+              <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                Verified store reviews are temporarily unavailable.
+              </p>
+              <p className="m-0 text-[13.5px] text-[#595959]">
+                Please visit our full reviews gallery or share your own experience below.
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <Link
+                  href="/customer-says"
+                  prefetch={false}
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#262626]"
+                >
+                  Open Customer Reviews
+                </Link>
+                <button
+                  type="button"
+                  onClick={openWriteReviewModal}
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer"
+                >
+                  Write a Review
+                </button>
+              </div>
+            </div>
+          ) : curatedReviews.length > 0 ? (
+            <>
+              <div
+                data-pdp-reviews-grid="true"
+                className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5"
+              >
+                {curatedReviews.map((review) => {
+                  const dateLabel = formatDateLabel(review.reviewDate)
+                  const displayTitle = resolveReviewDisplayTitle(
+                    review.title,
+                    review.reviewerName
+                  )
+                  const visibleMedia = review.media.slice(0, 4)
+                  const remainingMedia = Math.max(
+                    0,
+                    review.media.length - visibleMedia.length
+                  )
+
+                  return (
+                    <article
+                      key={review.id}
+                      data-pdp-review-card="true"
+                      className="rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6 flex flex-col justify-between gap-4 hover:border-[#D0CBC2] transition-colors"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {review.rating !== null ? (
+                              <ObsidianStars
+                                rating={review.rating}
+                                sizeClass="h-3.5 w-3.5"
+                              />
+                            ) : (
+                              <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#0B0B0B]">
+                                Verified Client
+                              </span>
+                            )}
+                            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+                              Store Review
+                            </span>
+                          </div>
+                          {dateLabel ? (
+                            <span className="text-[12px] text-[#737373] tabular-nums shrink-0">
+                              {dateLabel}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {displayTitle ? (
+                          <h3 className="m-0 text-[15px] font-semibold text-[#0B0B0B] leading-snug">
+                            {displayTitle}
+                          </h3>
+                        ) : null}
+
+                        <p className="m-0 text-[14px] leading-[1.65] text-[#333333] whitespace-pre-line line-clamp-5">
+                          {review.content}
+                        </p>
+
+                        {visibleMedia.length > 0 ? (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {visibleMedia.map((m, idx) => (
+                              <MediaThumbButton
+                                key={`${review.id}-m-${idx}`}
+                                media={m}
+                                alt={`Inspect customer review media by ${review.reviewerName}`}
+                                extraCount={
+                                  idx === visibleMedia.length - 1
+                                    ? remainingMedia
+                                    : 0
+                                }
+                                onClick={() => openReviewLightbox(review, idx)}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="border-t border-[#ECE9E2] pt-3.5 flex items-center justify-between gap-2">
+                        <span className="text-[13.5px] font-semibold text-[#0B0B0B] truncate">
+                          {review.reviewerName}
+                        </span>
+                        <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373] shrink-0">
+                          Verified Client
+                        </span>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+
+              {reviewSummary.totalCount > 0 ? (
+                <div className="pt-2 flex justify-center">
+                  <Link
+                    href="/customer-says"
+                    prefetch={false}
+                    data-pdp-see-all-reviews="true"
+                    className="inline-flex items-center gap-2 rounded-full border border-[#E5E2DC] bg-white px-6 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors tabular-nums"
+                  >
+                    <span>
+                      See all {reviewSummary.totalCount.toLocaleString('en-US')}{' '}
+                      {reviewSummary.totalCount === 1 ? 'review' : 'reviews'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
+                  </Link>
+                </div>
+              ) : null}
+            </>
+          ) : mediaFilter === 'with_media' ? (
+            <div className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3">
+              <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                No photo or video reviews in this preview batch
+              </p>
+              <p className="m-0 text-[13.5px] text-[#595959]">
+                Switch back to all recent reviews or explore the complete client gallery.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setMediaFilter('all')}
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2 text-[13px] font-medium text-white hover:bg-[#262626] cursor-pointer"
+                >
+                  Show All Reviews
+                </button>
+                <Link
+                  href="/customer-says"
+                  prefetch={false}
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2 text-[13px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B]"
+                >
+                  Browse Full Gallery
+                </Link>
+              </div>
+            </div>
+          ) : reviewSummary.totalCount > 0 ? (
+            <div
+              data-pdp-reviews-preview-unavailable="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3"
+            >
+              <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                Recent review previews are temporarily unavailable
+              </p>
+              <p className="m-0 text-[13.5px] text-[#595959] tabular-nums">
+                Browse all {reviewSummary.totalCount.toLocaleString('en-US')}{' '}
+                verified client {reviewSummary.totalCount === 1 ? 'review' : 'reviews'} in our full gallery.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
+                <Link
+                  href="/customer-says"
+                  prefetch={false}
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#262626]"
+                >
+                  View All Reviews
+                </Link>
+                <button
+                  type="button"
+                  onClick={openWriteReviewModal}
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer"
+                >
+                  Write a Review
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              data-pdp-reviews-true-empty="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3"
+            >
+              <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                Be the first to share a 365D4U store review
+              </p>
+              <p className="m-0 text-[13.5px] text-[#595959]">
+                Share photos, unboxing impressions, and feedback on our atelier craftsmanship.
+              </p>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={openWriteReviewModal}
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] cursor-pointer"
+                >
+                  Write a Review
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* TAB 2: PER-PRODUCT QUESTIONS & ANSWERS (MODAL SUBMISSION, ZERO INLINE FORM) */
+        <div
+          id="pdp-panel-qa"
+          role="tabpanel"
+          aria-labelledby="pdp-tab-qa"
+          data-pdp-panel="qa"
+          className="space-y-5"
+        >
+          {qaSuccessNotice ? (
+            <div
+              role="status"
+              className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-[13.5px] font-medium text-[#166534] flex items-center justify-between gap-3"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Check className="h-4 w-4 shrink-0" strokeWidth={2} />
+                <span>{qaSuccessNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setQaSuccessNotice(null)}
+                aria-label="Dismiss question notice"
+                className="text-[#166534] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : null}
+
+          {loadError ? (
+            <div
+              role="status"
+              data-pdp-discussion-degraded="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-4"
+            >
+              <div className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#111111]">
+                <MessageSquare className="h-5 w-5" strokeWidth={1.6} />
+              </div>
+              <div className="space-y-1.5">
+                <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                  Questions &amp; Answers are temporarily unavailable
+                </p>
+                <p className="m-0 mx-auto max-w-md text-[13.5px] leading-[1.6] text-[#595959]">
+                  Please refresh to retry loading previous threads, or submit a new
+                  question to our atelier directly.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openAskQuestionModal(null)}
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                >
+                  Ask a Question
+                </button>
+                <Link
+                  href="/contact"
+                  prefetch={false}
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors"
+                >
+                  Contact Concierge
+                </Link>
+              </div>
+            </div>
+          ) : initialPage.threads.length > 0 ? (
+            <div className="space-y-4">
+              {initialPage.threads.map((thread) => renderQaComment(thread, 0))}
+
+              {initialPage.maxPages > 1 ? (
+                <nav
+                  aria-label="Questions pagination"
+                  className="flex items-center justify-between pt-4 border-t border-[#E5E2DC]"
+                >
+                  {initialPage.currentPage > 1 ? (
+                    <Link
+                      href={`/product/${encodeURIComponent(productHandle)}?discussion_page=${initialPage.currentPage - 1}#questions-discussion`}
+                      prefetch={false}
+                      className="rounded-full border border-[#E5E2DC] bg-white px-4 py-2 text-[13px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors"
+                    >
+                      ← Newer
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                  <span className="text-[12.5px] text-[#595959] tabular-nums">
+                    Page {initialPage.currentPage} of {initialPage.maxPages}
+                  </span>
+                  {initialPage.currentPage < initialPage.maxPages ? (
+                    <Link
+                      href={`/product/${encodeURIComponent(productHandle)}?discussion_page=${initialPage.currentPage + 1}#questions-discussion`}
+                      prefetch={false}
+                      className="rounded-full border border-[#E5E2DC] bg-white px-4 py-2 text-[13px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors"
+                    >
+                      Older →
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                </nav>
+              ) : null}
+            </div>
+          ) : (
+            <div
+              data-pdp-qa-empty="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-11 text-center space-y-4"
+            >
+              <div className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#111111]">
+                <MessageSquare className="h-5 w-5" strokeWidth={1.6} />
+              </div>
+              <div className="space-y-1.5">
+                <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                  No questions yet on this piece
+                </p>
+                <p className="m-0 mx-auto max-w-md text-[13.5px] leading-[1.6] text-[#595959]">
+                  Ask our jewelers about sizing, chain pairings, solid gold upgrades, or
+                  custom engraving.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openAskQuestionModal(null)}
+                  data-pdp-qa-empty-ask="true"
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                >
+                  Ask a Question
+                </button>
+                <Link
+                  href="/contact"
+                  prefetch={false}
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors"
+                >
+                  Contact Concierge
+                </Link>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Solid-Surface Modals & Pure Black Media Lightbox (zero blur) */}
+      <AskQuestionModal
+        open={qaModalOpen}
+        onOpenChange={(open) => {
+          setQaModalOpen(open)
+          if (!open) {
+            setReplyTarget(null)
+            setQaModalSeq((prev) => prev + 1)
+          }
+        }}
+        lifecycleKey={qaLifecycleKey}
+        sessionEpoch={sessionEpoch}
+        productId={productId}
+        replyTarget={replyTarget}
+        prefill={sessionPrefill}
+        onSubmitted={(notice, submittedKey) => {
+          if (activeQaLifecycleRef.current !== submittedKey) return
+          setQaModalOpen(false)
+          setReplyTarget(null)
+          setQaModalSeq((prev) => prev + 1)
+          setQaSuccessNotice(notice)
+          router.refresh()
+        }}
+      />
+
+      <WriteStoreReviewModal
+        open={writeReviewOpen}
+        onOpenChange={(open) => {
+          setWriteReviewOpen(open)
+          if (!open) {
+            setWriteReviewSeq((prev) => prev + 1)
+          }
+        }}
+        lifecycleKey={reviewLifecycleKey}
+        sessionEpoch={sessionEpoch}
+        prefill={sessionPrefill}
+        onSubmitted={(notice, submittedKey) => {
+          if (activeReviewLifecycleRef.current !== submittedKey) return
+          setWriteReviewOpen(false)
+          setWriteReviewSeq((prev) => prev + 1)
+          setReviewSuccessNotice(notice)
+          router.refresh()
+        }}
+      />
+
+      <SolidMediaLightbox
+        state={lightboxState}
+        onClose={() => setLightboxState(null)}
+        onIndexChange={(nextIndex) =>
+          setLightboxState((prev) =>
+            prev ? { ...prev, index: nextIndex } : null
+          )
+        }
+      />
     </section>
   )
 }

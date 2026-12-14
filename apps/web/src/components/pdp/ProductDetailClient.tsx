@@ -36,6 +36,11 @@ import {
   savePendingWishlistIntent,
 } from '@/lib/account-api'
 import {
+  PDP_INTERACTION_TAB_EVENT,
+  setPendingPdpInteractionIntent,
+  type PdpInteractionTab,
+} from '@/lib/pdp-reviews-qa'
+import {
   extractProductCraftsmanshipHighlights,
   isColorOptionGroup,
   resolveColorSwatch,
@@ -348,24 +353,35 @@ export function ProductDetailClient({
     }
   }
 
-  const scrollToAtelierSection = useCallback(() => {
-    const section = document.getElementById('questions-discussion')
-    if (!section) return false
-    section.scrollIntoView({
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      block: 'start',
-    })
-    const input = document.getElementById('discussion-content')
-    if (input instanceof HTMLTextAreaElement) {
-      window.setTimeout(() => {
-        input.focus({ preventScroll: true })
-      }, 280)
-    }
-    return true
-  }, [])
+  const scrollToAtelierSection = useCallback(
+    (targetTab: PdpInteractionTab = 'qa') => {
+      setPendingPdpInteractionIntent({ tab: targetTab, shouldScroll: true })
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent(PDP_INTERACTION_TAB_EVENT, {
+            detail: { tab: targetTab, shouldScroll: true },
+          })
+        )
+      }
+      const section = document.getElementById('questions-discussion')
+      if (!section) return false
+      section.scrollIntoView({
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        block: 'start',
+      })
+      return true
+    },
+    []
+  )
 
   const handleScrollToAtelier = (event: React.MouseEvent<HTMLElement>) => {
-    if (scrollToAtelierSection()) {
+    if (scrollToAtelierSection('qa')) {
+      event.preventDefault()
+    }
+  }
+
+  const handleScrollToReviews = (event: React.MouseEvent<HTMLElement>) => {
+    if (scrollToAtelierSection('reviews')) {
       event.preventDefault()
     }
   }
@@ -1219,7 +1235,7 @@ export function ProductDetailClient({
             {hasRealReviewAnchor && reviewSummary ? (
               <a
                 href="#questions-discussion"
-                onClick={handleScrollToAtelier}
+                onClick={handleScrollToReviews}
                 className="inline-flex h-[18px] items-center gap-1 text-[12.5px] leading-[18px] font-medium text-[#111111] no-underline hover:opacity-75 transition-opacity shrink-0"
               >
                 <Star className="h-3.5 w-3.5 fill-[#c9a96e] text-[#c9a96e]" />

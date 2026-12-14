@@ -4,7 +4,13 @@ import type {
   GlobalPoliciesFetchResult,
   ProductDetailView,
   ProductDiscussionFetchResult,
+  StoreReviewsFetchResult,
 } from '@/lib/catalog-api'
+import {
+  computeStoreReviewSummary,
+  DEFAULT_PDP_CURATED_REVIEW_LIMIT,
+  selectCuratedStoreReviews,
+} from '@/lib/pdp-reviews-qa'
 
 const SKELETON_PULSE = 'animate-pulse motion-reduce:animate-none'
 
@@ -141,25 +147,31 @@ export function ProductDiscussionSkeleton() {
   return (
     <section
       id="questions-discussion"
-      aria-label="Loading questions and discussion"
+      aria-label="Loading customer reviews and product questions"
       data-pdp-discussion-skeleton="true"
-      className="mt-16 border-t border-[#ece9e2] pt-12 space-y-8"
+      className="mt-16 border-t border-[#ece9e2] pt-12 space-y-7"
     >
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <div className="space-y-4">
         <div className="space-y-2">
-          <div className={`h-3 w-24 rounded-full bg-[#ece9e2] ${SKELETON_PULSE}`} />
-          <div className={`h-7 w-64 rounded-lg bg-[#ece9e2] ${SKELETON_PULSE}`} />
-          <div className={`h-4 w-80 max-w-full rounded-full bg-[#f7f6f3] ${SKELETON_PULSE}`} />
+          <div className={`h-3 w-36 rounded-full bg-[#ece9e2] ${SKELETON_PULSE}`} />
+          <div className={`h-7 w-72 max-w-full rounded-lg bg-[#ece9e2] ${SKELETON_PULSE}`} />
         </div>
-        <div className={`h-4 w-24 rounded-full bg-[#f7f6f3] ${SKELETON_PULSE}`} />
+        <div className="flex items-center gap-6 border-b border-[#ece9e2] pb-3.5">
+          <div className={`h-4 w-36 rounded-full bg-[#ece9e2] ${SKELETON_PULSE}`} />
+          <div className={`h-4 w-40 rounded-full bg-[#f7f6f3] ${SKELETON_PULSE}`} />
+        </div>
       </div>
 
-      <div className="space-y-4">
+      <div
+        className={`h-24 rounded-2xl border border-[#ece9e2] bg-[#f7f6f3] ${SKELETON_PULSE}`}
+      />
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
         <div
-          className={`h-28 rounded-[14px] border border-[#ece9e2] bg-[#f7f6f3] ${SKELETON_PULSE}`}
+          className={`h-48 rounded-2xl border border-[#ece9e2] bg-[#f7f6f3] ${SKELETON_PULSE}`}
         />
         <div
-          className={`h-48 rounded-[16px] border border-[#ece9e2] bg-[#f7f6f3] ${SKELETON_PULSE}`}
+          className={`h-48 rounded-2xl border border-[#ece9e2] bg-[#f7f6f3] ${SKELETON_PULSE}`}
         />
       </div>
     </section>
@@ -253,41 +265,96 @@ export interface ProductDiscussionSectionProps {
   productHandle: string
   discussionPageNum: number
   discussionPromise: Promise<ProductDiscussionFetchResult>
+  storeReviewsPromise?: Promise<StoreReviewsFetchResult>
 }
 
 /**
- * Independent async Server Component for PDP Questions & Discussion (`no-store`).
- * Streams after the hero & buy-box have already painted while preserving root pagination,
- * nested replies, question/reply submission, empty states, and honest degraded errors.
+ * Independent async Server Component for the PDP bottom interaction section:
+ * - Tab 1: Verified 365D4U Store Reviews (`fetchStoreReviewsDetailed`)
+ * - Tab 2: Per-product Questions & Answers (`no-store` `discussionPromise`)
+ * Streams inside its own `<Suspense>` boundary without blocking above-the-fold render.
  */
 export async function ProductDiscussionSection({
   productId,
   productHandle,
   discussionPageNum,
   discussionPromise,
+  storeReviewsPromise,
 }: ProductDiscussionSectionProps) {
-  let result: ProductDiscussionFetchResult
-  try {
-    result = await discussionPromise
-  } catch {
-    result = {
-      ok: false,
-      page: {
-        threads: [],
-        total: 0,
-        currentPage: discussionPageNum,
-        maxPages: 0,
-      },
-      status: 503,
-    }
-  }
+  const [discussionResult, storeReviewsResult] = await Promise.all([
+    discussionPromise.catch(
+      (): ProductDiscussionFetchResult => ({
+        ok: false,
+        page: {
+          threads: [],
+          total: 0,
+          currentPage: discussionPageNum,
+          maxPages: 0,
+        },
+        status: 503,
+      })
+    ),
+    storeReviewsPromise
+      ? storeReviewsPromise.catch(
+          (): StoreReviewsFetchResult => ({
+            ok: false,
+            page: {
+              reviews: [],
+              total: 0,
+              currentPage: 1,
+              maxPages: 0,
+            },
+            status: 503,
+          })
+        )
+      : Promise.resolve<StoreReviewsFetchResult>({
+          ok: true,
+          page: {
+            reviews: [],
+            total: 0,
+            currentPage: 1,
+            maxPages: 0,
+          },
+        }),
+  ])
+
+  const storeReviewsSummary = storeReviewsResult.ok
+    ? computeStoreReviewSummary(
+        storeReviewsResult.page.reviews,
+        storeReviewsResult.page.total
+      )
+    : undefined
+  const curatedAllReviews = storeReviewsResult.ok
+    ? selectCuratedStoreReviews(
+        storeReviewsResult.page.reviews,
+        'all',
+        DEFAULT_PDP_CURATED_REVIEW_LIMIT
+      )
+    : []
+  const curatedMediaReviews = storeReviewsResult.ok
+    ? selectCuratedStoreReviews(
+        storeReviewsResult.page.reviews,
+        'with_media',
+        DEFAULT_PDP_CURATED_REVIEW_LIMIT
+      )
+    : []
 
   return (
     <ProductDiscussionClient
       productId={productId}
       productHandle={productHandle}
-      initialPage={result.page}
-      loadError={!result.ok}
+      initialPage={discussionResult.page}
+      loadError={!discussionResult.ok}
+      initialStoreReviewsPreview={
+        storeReviewsSummary
+          ? {
+              summary: storeReviewsSummary,
+              allReviews: curatedAllReviews,
+              mediaReviews: curatedMediaReviews,
+            }
+          : undefined
+      }
+      storeReviewsLoadError={!storeReviewsResult.ok}
     />
   )
 }
