@@ -19,6 +19,8 @@ import {
   type StaffIamProfile,
 } from '../lib/staff-iam'
 
+const FOCUS_COALESCE_MS = 150
+
 const ProfileIamAppsWidget = () => {
   const { t, locale, isZh } = useAdminI18n()
   const [iamProfile, setIamProfile] = useState<StaffIamProfile | null>(null)
@@ -34,17 +36,22 @@ const ProfileIamAppsWidget = () => {
   const identityGenRef = useRef(0)
   const profileSeqRef = useRef(0)
   const profileReqRef = useRef<AbortController | null>(null)
-  const pendingFocusRefreshRef = useRef(false)
+  const pendingTrailingFocusRef = useRef(false)
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusCooldownUntilRef = useRef(0)
   const subjectRef = useRef<string | null>(null)
   const appsSeqRef = useRef(0)
   const signOutSeqRef = useRef(0)
   const signingOutRef = useRef(false)
+  const signOutAbortRef = useRef<AbortController | null>(null)
 
   const resetIdentityState = useCallback(() => {
     ++identityGenRef.current
     ++appsSeqRef.current
     ++signOutSeqRef.current
     signingOutRef.current = false
+    signOutAbortRef.current?.abort()
+    signOutAbortRef.current = null
     setAppsOpen(false)
     setAppsLoading(false)
     setAppsLoaded(false)
@@ -54,65 +61,114 @@ const ProfileIamAppsWidget = () => {
     setLogoutError(null)
   }, [])
 
+  const clearFocusTimer = useCallback(() => {
+    if (focusTimerRef.current !== null) {
+      clearTimeout(focusTimerRef.current)
+      focusTimerRef.current = null
+    }
+  }, [])
+
+  const refreshProfileRef = useRef<() => Promise<void>>(async () => {})
+
+  const scheduleTrailingFocusRefresh = useCallback(
+    (delayMs: number) => {
+      if (!activeRef.current) return
+      pendingTrailingFocusRef.current = true
+      clearFocusTimer()
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null
+        if (!activeRef.current || !pendingTrailingFocusRef.current) return
+        if (profileReqRef.current) return
+        pendingTrailingFocusRef.current = false
+        void refreshProfileRef.current()
+      }, Math.max(0, delayMs))
+    },
+    [clearFocusTimer]
+  )
+
   const refreshProfile = useCallback(async () => {
     if (!activeRef.current) return
     if (profileReqRef.current) {
-      pendingFocusRefreshRef.current = true
+      pendingTrailingFocusRef.current = true
       return
     }
-    do {
-      pendingFocusRefreshRef.current = false
-      const seq = ++profileSeqRef.current
-      const controller = new AbortController()
-      profileReqRef.current = controller
-      const isCurrent = () => activeRef.current && seq === profileSeqRef.current
-      try {
-        const res = await fetch('/admin/staff-access/me', {
-          signal: controller.signal,
-          credentials: 'include',
-          cache: 'no-store',
-        })
-        if (!isCurrent()) return
-        if (!res.ok) {
-          if (res.status === 401 || res.status === 403 || res.status === 404) {
-            subjectRef.current = null
-            setIamProfile(null)
-            resetIdentityState()
-          }
-        } else {
-          const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
-          if (!isCurrent()) return
-          if (payload?.auth_provider === 'staff-iam' && payload.iam_profile) {
-            const nextSubject = payload.iam_profile.subject || ''
-            if (subjectRef.current !== null && subjectRef.current !== nextSubject) {
-              resetIdentityState()
-            }
-            subjectRef.current = nextSubject
-            setIamProfile(payload.iam_profile)
-          } else {
-            subjectRef.current = null
-            setIamProfile(null)
-            resetIdentityState()
-          }
+    const seq = ++profileSeqRef.current
+    const controller = new AbortController()
+    profileReqRef.current = controller
+    const isCurrent = () => activeRef.current && seq === profileSeqRef.current
+    try {
+      const res = await fetch('/admin/staff-access/me', {
+        signal: controller.signal,
+        credentials: 'include',
+        cache: 'no-store',
+      })
+      if (!isCurrent()) return
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          subjectRef.current = null
+          setIamProfile(null)
+          resetIdentityState()
         }
-      } catch {
-        // Quietly keep current state on network/abort errors so native Profile stays undisturbed.
-      } finally {
-        if (profileReqRef.current === controller) {
-          profileReqRef.current = null
+      } else {
+        const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
+        if (!isCurrent()) return
+        if (payload?.auth_provider === 'staff-iam' && payload.iam_profile) {
+          const nextSubject = payload.iam_profile.subject || ''
+          if (subjectRef.current !== null && subjectRef.current !== nextSubject) {
+            resetIdentityState()
+          }
+          subjectRef.current = nextSubject
+          setIamProfile(payload.iam_profile)
+        } else {
+          subjectRef.current = null
+          setIamProfile(null)
+          resetIdentityState()
         }
       }
-    } while (activeRef.current && pendingFocusRefreshRef.current)
-  }, [resetIdentityState])
+    } catch {
+      // Quietly keep current state on network/abort errors so native Profile stays undisturbed.
+    } finally {
+      if (profileReqRef.current === controller) {
+        profileReqRef.current = null
+      }
+      if (activeRef.current && pendingTrailingFocusRef.current && focusTimerRef.current === null) {
+        const remaining = focusCooldownUntilRef.current - Date.now()
+        if (remaining > 0) {
+          scheduleTrailingFocusRefresh(remaining)
+        } else {
+          pendingTrailingFocusRef.current = false
+          void refreshProfileRef.current()
+        }
+      }
+    }
+  }, [resetIdentityState, scheduleTrailingFocusRefresh])
+
+  refreshProfileRef.current = refreshProfile
 
   useEffect(() => {
     activeRef.current = true
-    const run = () => void refreshProfile()
-    run()
-    window.addEventListener('focus', run)
+    void refreshProfile()
+    const onFocus = () => {
+      if (!activeRef.current) return
+      const now = Date.now()
+      if (
+        profileReqRef.current ||
+        now < focusCooldownUntilRef.current ||
+        focusTimerRef.current !== null
+      ) {
+        focusCooldownUntilRef.current = now + FOCUS_COALESCE_MS
+        scheduleTrailingFocusRefresh(FOCUS_COALESCE_MS)
+        return
+      }
+      focusCooldownUntilRef.current = now + FOCUS_COALESCE_MS
+      void refreshProfile()
+    }
+    window.addEventListener('focus', onFocus)
     return () => {
       activeRef.current = false
-      pendingFocusRefreshRef.current = false
+      pendingTrailingFocusRef.current = false
+      focusCooldownUntilRef.current = 0
+      clearFocusTimer()
       ++identityGenRef.current
       ++profileSeqRef.current
       ++appsSeqRef.current
@@ -120,9 +176,11 @@ const ProfileIamAppsWidget = () => {
       signingOutRef.current = false
       profileReqRef.current?.abort()
       profileReqRef.current = null
-      window.removeEventListener('focus', run)
+      signOutAbortRef.current?.abort()
+      signOutAbortRef.current = null
+      window.removeEventListener('focus', onFocus)
     }
-  }, [refreshProfile])
+  }, [clearFocusTimer, refreshProfile, scheduleTrailingFocusRefresh])
 
   const fetchApps = useCallback(async () => {
     if (!iamProfile) return
@@ -156,14 +214,23 @@ const ProfileIamAppsWidget = () => {
     if (!activeRef.current || !iamProfile || signingOutRef.current) return
     const gen = identityGenRef.current
     const seq = ++signOutSeqRef.current
+    const controller = new AbortController()
+    signOutAbortRef.current?.abort()
+    signOutAbortRef.current = controller
     const isCurrent = () =>
-      activeRef.current && gen === identityGenRef.current && seq === signOutSeqRef.current
+      activeRef.current &&
+      !controller.signal.aborted &&
+      gen === identityGenRef.current &&
+      seq === signOutSeqRef.current
     signingOutRef.current = true
     setSigningOut(true)
     setLogoutError(null)
     clearCachedStaffAccess()
     try {
-      const result = await performStaffIamLogout(DEFAULT_IAM_LOGOUT_PATH, fetch, locale)
+      const result = await performStaffIamLogout(DEFAULT_IAM_LOGOUT_PATH, fetch, locale, {
+        signal: controller.signal,
+        isCurrent,
+      })
       if (!isCurrent()) return
       clearCachedStaffAccess()
       if (result.ok) {
@@ -172,6 +239,9 @@ const ProfileIamAppsWidget = () => {
         setLogoutError(result.error || t('d4u.session.logoutFallback'))
       }
     } finally {
+      if (signOutAbortRef.current === controller) {
+        signOutAbortRef.current = null
+      }
       if (isCurrent()) {
         signingOutRef.current = false
         setSigningOut(false)
@@ -316,8 +386,8 @@ const ProfileIamAppsWidget = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-1 px-6 py-4 sm:grid-cols-2 sm:items-center sm:gap-4">
-        <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle">
+      <div className="grid grid-cols-1 gap-y-1 px-6 py-4 sm:grid-cols-2 sm:items-center sm:gap-x-0">
+        <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle sm:pr-4">
           {t('d4u.session.profileNameLabel')}
         </Text>
         <Text
@@ -330,8 +400,8 @@ const ProfileIamAppsWidget = () => {
         </Text>
       </div>
 
-      <div className="grid grid-cols-1 gap-1 px-6 py-4 sm:grid-cols-2 sm:items-center sm:gap-4">
-        <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle">
+      <div className="grid grid-cols-1 gap-y-1 px-6 py-4 sm:grid-cols-2 sm:items-center sm:gap-x-0">
+        <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle sm:pr-4">
           {t('d4u.session.profileEmailLabel')}
         </Text>
         <Text

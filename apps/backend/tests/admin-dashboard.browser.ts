@@ -940,7 +940,7 @@ test('profile IAM workspace card loads apps on demand without raw subject, hides
   assert.ok(apiCalls.some(c => c.method === 'DELETE' && c.path === '/auth/session' && c.status === 200))
 })
 
-test('profile IAM workspace card wraps long email and spaceless name inside card bounds on 390x844 mobile viewport', async t => {
+test('profile IAM workspace card wraps long values on 390x844 mobile and aligns value column with native Profile card at 640px and 1280px', async t => {
   const { page, visit, session } = await dashboard(t, true)
   session.superAdmin = true
   session.iamDisplayName = 'SuperLongSpacelessEmployeeDisplayNameWithoutAnyBreak0123456789'
@@ -952,7 +952,7 @@ test('profile IAM workspace card wraps long email and spaceless name inside card
   await iamCard.waitFor()
   await iamCard.getByTestId('profile-iam-email').waitFor()
 
-  const geometry = await page.evaluate(() => {
+  const mobile = await page.evaluate(() => {
     const card = document.querySelector('[data-testid="profile-iam-apps-widget"]') as HTMLElement
     const nameEl = card.querySelector('[data-testid="profile-iam-display-name"]') as HTMLElement
     const emailEl = card.querySelector('[data-testid="profile-iam-email"]') as HTMLElement
@@ -973,10 +973,51 @@ test('profile IAM workspace card wraps long email and spaceless name inside card
     }
   })
 
-  assert.ok(geometry.scrollWidth <= geometry.viewportWidth, `Horizontal overflow on 390px viewport: ${JSON.stringify(geometry)}`)
-  assert.ok(geometry.cardRight <= geometry.viewportWidth + 0.5, `Card overflows viewport: ${JSON.stringify(geometry)}`)
-  assert.ok(geometry.nameElRight <= geometry.cardRight + 0.5, `Display name box overflows card: ${JSON.stringify(geometry)}`)
-  assert.ok(geometry.nameTextRight <= geometry.cardRight + 0.5, `Display name glyphs overflow card: ${JSON.stringify(geometry)}`)
-  assert.ok(geometry.emailElRight <= geometry.cardRight + 0.5, `Email box overflows card: ${JSON.stringify(geometry)}`)
-  assert.ok(geometry.emailTextRight <= geometry.cardRight + 0.5, `Email glyphs overflow card: ${JSON.stringify(geometry)}`)
+  assert.ok(mobile.scrollWidth <= mobile.viewportWidth, `Horizontal overflow on 390px viewport: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.cardRight <= mobile.viewportWidth + 0.5, `Card overflows viewport: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.nameElRight <= mobile.cardRight + 0.5, `Display name box overflows card: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.nameTextRight <= mobile.cardRight + 0.5, `Display name glyphs overflow card: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.emailElRight <= mobile.cardRight + 0.5, `Email box overflows card: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.emailTextRight <= mobile.cardRight + 0.5, `Email glyphs overflow card: ${JSON.stringify(mobile)}`)
+
+  for (const viewport of [
+    { width: 640, height: 844 },
+    { width: 1280, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await page.waitForTimeout(50)
+    const desktop = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="profile-iam-apps-widget"]') as HTMLElement
+      const nameEl = card.querySelector('[data-testid="profile-iam-display-name"]') as HTMLElement
+      const emailEl = card.querySelector('[data-testid="profile-iam-email"]') as HTMLElement
+      // Find the native Profile card's Email value cell ("staff@admin.invalid") outside our widget
+      const nativeEmailEl = Array.from(document.querySelectorAll('main p, main span')).find(
+        el => !card.contains(el) && el.textContent?.trim() === 'staff@admin.invalid'
+      ) as HTMLElement | undefined
+      const cardRect = card.getBoundingClientRect()
+      return {
+        viewportWidth: window.innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        cardRight: cardRect.right,
+        nativeEmailLeft: nativeEmailEl ? nativeEmailEl.getBoundingClientRect().left : null,
+        nameLeft: nameEl.getBoundingClientRect().left,
+        emailLeft: emailEl.getBoundingClientRect().left,
+        nameRight: nameEl.getBoundingClientRect().right,
+        emailRight: emailEl.getBoundingClientRect().right,
+      }
+    })
+
+    assert.notEqual(desktop.nativeEmailLeft, null, `Could not locate native Profile email cell at ${viewport.width}px`)
+    assert.ok(
+      Math.abs(desktop.nameLeft - desktop.nativeEmailLeft!) <= 1,
+      `Name column x (${desktop.nameLeft}) drifts from native (${desktop.nativeEmailLeft}) at ${viewport.width}px`
+    )
+    assert.ok(
+      Math.abs(desktop.emailLeft - desktop.nativeEmailLeft!) <= 1,
+      `Email column x (${desktop.emailLeft}) drifts from native (${desktop.nativeEmailLeft}) at ${viewport.width}px`
+    )
+    assert.ok(desktop.nameRight <= desktop.cardRight + 0.5, `Name overflows card at ${viewport.width}px`)
+    assert.ok(desktop.emailRight <= desktop.cardRight + 0.5, `Email overflows card at ${viewport.width}px`)
+    assert.ok(desktop.scrollWidth <= desktop.viewportWidth, `Horizontal overflow at ${viewport.width}px`)
+  }
 })

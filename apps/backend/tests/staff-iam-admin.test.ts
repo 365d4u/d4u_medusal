@@ -1711,7 +1711,104 @@ describe('staff IAM admin UI in offline Chromium', () => {
     assert.deepEqual(m3.pageErrors, [])
   })
 
-  test('profile IAM widget coalesces rapid focus storms into single-flight plus at most one trailing refresh', async t => {
+  test('profile IAM widget aborts stale 404 fallback DELETE on switch/local/unmount while keeping same-identity 404 fallback', async t => {
+    const accountA = mePayload
+    const accountB = {
+      ...mePayload,
+      iam_profile: { subject: 'sub_account_b', display_name: '账号乙', email: 'b@admin.invalid', avatar_url: null },
+    }
+    const localAccount = { ...mePayload, auth_provider: 'emailpass', iam_profile: null }
+    const countDeletes = (seen: Array<{ method: string; path: string }>) =>
+      seen.filter(r => r.path === '/auth/session' && r.method === 'DELETE').length
+
+    // 0. Direct unit check on performStaffIamLogout: stale isCurrent/signal prevents 404 fallback DELETE
+    let unitDeletes = 0
+    let active = true
+    const unitStale = await performStaffIamLogout(
+      '/auth/staff/iam/logout',
+      (async (input: any, init?: any) => {
+        if (String(input) === '/auth/session' && init?.method === 'DELETE') unitDeletes += 1
+        active = false
+        return mockJsonResponse(404, {})
+      }) as typeof fetch,
+      'zhCN',
+      { isCurrent: () => active }
+    )
+    assert.equal(unitStale.ok, false)
+    assert.equal(unitDeletes, 0)
+
+    // 1. A -> B switch while A's POST is in flight, then POST returns 404 -> 0 DELETE /auth/session calls
+    const page1 = await browser.newPage()
+    t.after(() => page1.close())
+    const m1 = await mountApp(page1, '/app/settings/profile')
+    await m1.reply(mePath, accountA)
+    const widget1 = page1.getByTestId('profile-iam-apps-widget')
+    await widget1.getByText('张超管').waitFor()
+    await widget1.getByRole('button', { name: '安全退出' }).click()
+    const post1 = await m1.take('/auth/staff/iam/logout', 'POST')
+    await focus(page1)
+    await m1.reply(mePath, accountB)
+    await widget1.getByText('账号乙').waitFor()
+    await post1.fulfill({ status: 404, json: {} }).catch(() => {})
+    await page1.waitForTimeout(120)
+    assert.equal(countDeletes(m1.seenRequests), 0)
+    assert.equal(new URL(page1.url()).pathname, '/app/settings/profile')
+    assert.deepEqual(m1.pageErrors, [])
+
+    // 2. A -> local account while A's POST is in flight, then POST returns 404 -> 0 DELETE /auth/session calls
+    const page2 = await browser.newPage()
+    t.after(() => page2.close())
+    const m2 = await mountApp(page2, '/app/settings/profile')
+    await m2.reply(mePath, accountA)
+    const widget2 = page2.getByTestId('profile-iam-apps-widget')
+    await widget2.getByText('张超管').waitFor()
+    await widget2.getByRole('button', { name: '安全退出' }).click()
+    const post2 = await m2.take('/auth/staff/iam/logout', 'POST')
+    await focus(page2)
+    await m2.reply(mePath, localAccount)
+    await widget2.waitFor({ state: 'detached' })
+    await post2.fulfill({ status: 404, json: {} }).catch(() => {})
+    await page2.waitForTimeout(120)
+    assert.equal(countDeletes(m2.seenRequests), 0)
+    assert.equal(new URL(page2.url()).pathname, '/app/settings/profile')
+    assert.deepEqual(m2.pageErrors, [])
+
+    // 3. Unmount widget while A's POST is in flight, then POST returns 404 -> 0 DELETE /auth/session calls
+    const page3 = await browser.newPage()
+    t.after(() => page3.close())
+    const m3 = await mountApp(page3, '/app/settings/profile')
+    await m3.reply(mePath, accountA)
+    const widget3 = page3.getByTestId('profile-iam-apps-widget')
+    await widget3.getByText('张超管').waitFor()
+    await widget3.getByRole('button', { name: '安全退出' }).click()
+    const post3 = await m3.take('/auth/staff/iam/logout', 'POST')
+    await navigate(page3, 'reviews')
+    await m3.reply(mePath, staff)
+    await m3.reply('/admin/store-management/reviews', { reviews: [], count: 0 })
+    assert.equal(await page3.getByTestId('profile-iam-apps-widget').count(), 0)
+    await post3.fulfill({ status: 404, json: {} }).catch(() => {})
+    await page3.waitForTimeout(120)
+    assert.equal(countDeletes(m3.seenRequests), 0)
+    assert.equal(new URL(page3.url()).pathname, '/app/reviews')
+    assert.deepEqual(m3.pageErrors, [])
+
+    // 4. Same identity (still mounted, no switch) receiving 404 still falls back to DELETE /auth/session and navigates
+    const page4 = await browser.newPage()
+    t.after(() => page4.close())
+    const m4 = await mountApp(page4, '/app/settings/profile')
+    await m4.reply(mePath, accountA)
+    const widget4 = page4.getByTestId('profile-iam-apps-widget')
+    await widget4.getByText('张超管').waitFor()
+    await widget4.getByRole('button', { name: '安全退出' }).click()
+    await m4.reply('/auth/staff/iam/logout', {}, 404, 'POST')
+    await m4.reply('/auth/session', { success: true }, 200, 'DELETE')
+    await page4.waitForURL('https://admin.invalid/app/login')
+    assert.equal(countDeletes(m4.seenRequests), 1)
+    assert.deepEqual(m4.pageErrors, [])
+  })
+
+  test('profile IAM widget coalesces rapid focus storms into single-flight plus at most one trailing refresh across slow and fast latencies', async t => {
+    // 1. Slow in-flight response (held across all 10 focus events)
     const page = await browser.newPage()
     t.after(() => page.close())
     const m = await mountApp(page, '/app/settings/profile')
@@ -1723,7 +1820,6 @@ describe('staff IAM admin UI in offline Chromium', () => {
       m.seenRequests.filter(r => r.path === mePath && !r.search.includes('include_applications=true')).length
     const before = countProfileRequests()
 
-    // Dispatch first focus to start the single in-flight request, then fire 9 more rapid focus events while in flight
     await focus(page)
     const firstInFlight = await m.take(mePath, 'GET')
     await page.evaluate(async () => {
@@ -1732,10 +1828,8 @@ describe('staff IAM admin UI in offline Chromium', () => {
         await new Promise(resolve => setTimeout(resolve, 15))
       }
     })
-    // No extra requests were fired while the first focus request was still in flight
     assert.equal(countProfileRequests() - before, 1)
 
-    // Complete first request -> exactly one trailing refresh fires and renders the latest identity
     await firstInFlight.fulfill({ json: mePayload })
     const trailing = await m.take(mePath, 'GET')
     await trailing.fulfill({
@@ -1745,9 +1839,63 @@ describe('staff IAM admin UI in offline Chromium', () => {
       },
     })
     await widget.getByText('最新焦点账号').waitFor()
-    await page.waitForTimeout(100)
+    await page.waitForTimeout(200)
     assert.ok(countProfileRequests() - before <= 2, `Expected <= 2 focus requests, got ${countProfileRequests() - before}`)
     assert.equal(countProfileRequests() - before, 2)
     assert.deepEqual(m.pageErrors, [])
+
+    // 2. Fast responses (10ms and 45ms) under 10 rapid focus events at 15ms intervals -> still <= 2 GETs, peak <= 1
+    for (const delayMs of [10, 45]) {
+      const fastPage = await browser.newPage()
+      t.after(() => fastPage.close())
+      const fm = await mountApp(fastPage, '/app/settings/profile')
+      await fm.reply(mePath, mePayload)
+      const fastWidget = fastPage.getByTestId('profile-iam-apps-widget')
+      await fastWidget.getByText('张超管').waitFor()
+
+      let activeInFlight = 0
+      let peakInFlight = 0
+      let stormCount = 0
+      let latestIdentity = false
+      const finalName = `快速焦点账号-${delayMs}`
+
+      await fastPage.route(`https://admin.invalid${mePath}`, async route => {
+        if (new URL(route.request().url()).search.includes('include_applications=true')) {
+          return route.fallback()
+        }
+        stormCount += 1
+        activeInFlight += 1
+        peakInFlight = Math.max(peakInFlight, activeInFlight)
+        const useLatest = latestIdentity
+        await new Promise(resolve => setTimeout(resolve, delayMs))
+        activeInFlight -= 1
+        await route.fulfill({
+          status: 200,
+          json: useLatest
+            ? {
+                ...mePayload,
+                iam_profile: {
+                  subject: `sub_fast_${delayMs}`,
+                  display_name: finalName,
+                  email: 'fast@admin.invalid',
+                  avatar_url: null,
+                },
+              }
+            : mePayload,
+        })
+      })
+
+      for (let i = 0; i < 10; i++) {
+        if (i === 9) latestIdentity = true
+        await focus(fastPage)
+        if (i < 9) await fastPage.waitForTimeout(15)
+      }
+
+      await fastWidget.getByText(finalName).waitFor()
+      await fastPage.waitForTimeout(220)
+      assert.ok(stormCount <= 2, `Expected <= 2 focus GETs at ${delayMs}ms latency, got ${stormCount}`)
+      assert.ok(peakInFlight <= 1, `Expected peak in-flight <= 1 at ${delayMs}ms latency, got ${peakInFlight}`)
+      assert.deepEqual(fm.pageErrors, [])
+    }
   })
 })
