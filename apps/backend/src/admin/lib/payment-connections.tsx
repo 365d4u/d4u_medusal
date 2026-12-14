@@ -27,10 +27,11 @@ import { adminApi, FieldRow, SaveBar } from './management-ui'
 
 type ProviderId = 'paypal' | 'ocean' | 'applepay'
 
-function CopyValueButton({ value }: { value: string }) {
+function CopyableReadOnlyField({ id, value }: { id: string; value: string }) {
   const { t } = useAdminI18n()
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timerRef = useRef<number | null>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     return () => {
@@ -38,30 +39,67 @@ function CopyValueButton({ value }: { value: string }) {
     }
   }, [])
 
+  const selectFallback = () => {
+    const el = inputRef.current
+    if (el && typeof el.focus === 'function' && typeof el.select === 'function') {
+      el.focus()
+      el.select()
+    }
+  }
+
+  const scheduleReset = (delayMs: number) => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => setCopyState('idle'), delayMs)
+  }
+
   const handleCopy = async () => {
     if (!value) return
+    const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+    if (!clipboard || typeof clipboard.writeText !== 'function') {
+      selectFallback()
+      setCopyState('failed')
+      scheduleReset(3500)
+      return
+    }
     try {
-      await navigator.clipboard?.writeText(value)
-      setCopied(true)
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
-      timerRef.current = window.setTimeout(() => setCopied(false), 1600)
+      await clipboard.writeText(value)
+      setCopyState('copied')
+      scheduleReset(1600)
     } catch {
-      // Ignore clipboard failures in restricted contexts.
+      selectFallback()
+      setCopyState('failed')
+      scheduleReset(3500)
     }
   }
 
   return (
-    <Button
-      type="button"
-      variant="secondary"
-      size="small"
-      disabled={!value}
-      onClick={() => void handleCopy()}
-      className="shrink-0"
-    >
-      {copied ? <CheckMini className="h-3.5 w-3.5 text-ui-fg-interactive" /> : null}
-      {copied ? t('d4u.common.copied') : t('d4u.common.copy')}
-    </Button>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <Input
+          ref={inputRef}
+          id={id}
+          readOnly
+          value={value}
+          className="font-mono text-xs text-ui-fg-subtle"
+        />
+        <Button
+          type="button"
+          variant="secondary"
+          size="small"
+          disabled={!value}
+          onClick={() => void handleCopy()}
+          className="shrink-0"
+        >
+          {copyState === 'copied' ? <CheckMini className="h-3.5 w-3.5 text-ui-fg-interactive" /> : null}
+          {copyState === 'copied' ? t('d4u.common.copied') : t('d4u.common.copy')}
+        </Button>
+      </div>
+      {copyState === 'failed' && (
+        <Text size="xsmall" role="status" className="text-ui-fg-subtle">
+          {t('d4u.orderCenter.drawer.copyFailedToast')}
+        </Text>
+      )}
+    </div>
   )
 }
 
@@ -132,13 +170,16 @@ export default function PaymentConnections() {
 
   function field(group: ProviderId, key: string, title: string, secret = false, required = false) {
     const saved = !!data?.connections?.[group]?.[key + '_configured']
+    const inputId = `payment-conn-${group}-${key}`
     return (
       <FieldRow
+        htmlFor={inputId}
         title={title + (required ? ' *' : '')}
         hint={secret ? t('d4u.storeSettings.connections.secretHint') : undefined}
       >
         <div className="flex flex-col gap-1.5">
           <Input
+            id={inputId}
             type={secret ? 'password' : 'text'}
             value={form[group]?.[key] ?? ''}
             onChange={e => change(group, key, e.target.value)}
@@ -381,15 +422,23 @@ export default function PaymentConnections() {
                             <Text size="small">{t('d4u.storeSettings.connections.applePayInheritedHint')}</Text>
                           </Alert>
                         </div>
-                        <FieldRow title={t('d4u.storeSettings.connections.merchantAccount')}>
+                        <FieldRow
+                          htmlFor="payment-conn-applepay-account"
+                          title={t('d4u.storeSettings.connections.merchantAccount')}
+                        >
                           <Input
+                            id="payment-conn-applepay-account"
                             readOnly
                             value={form.ocean?.account || t('d4u.storeSettings.connections.notConfigured')}
                             className="bg-ui-bg-subtle text-ui-fg-subtle"
                           />
                         </FieldRow>
-                        <FieldRow title={t('d4u.storeSettings.connections.environment')}>
+                        <FieldRow
+                          htmlFor="payment-conn-applepay-environment"
+                          title={t('d4u.storeSettings.connections.environment')}
+                        >
                           <Input
+                            id="payment-conn-applepay-environment"
                             readOnly
                             value={
                               form.ocean?.environment === 'production'
@@ -454,37 +503,32 @@ export default function PaymentConnections() {
                       {t('d4u.storeSettings.connections.webhooksHint')}
                     </Text>
                     <FieldRow
+                      htmlFor="payment-conn-webhook-paypal"
                       title={t('d4u.storeSettings.connections.paypalWebhook')}
                       hint={t('d4u.storeSettings.connections.paypalWebhookHint')}
                     >
-                      <div className="flex items-center gap-2">
-                        <Input
-                          readOnly
-                          value={data.webhooks?.paypal || ''}
-                          className="font-mono text-xs text-ui-fg-subtle"
-                        />
-                        <CopyValueButton value={data.webhooks?.paypal || ''} />
-                      </div>
+                      <CopyableReadOnlyField
+                        id="payment-conn-webhook-paypal"
+                        value={data.webhooks?.paypal || ''}
+                      />
                     </FieldRow>
-                    <FieldRow title={t('d4u.storeSettings.connections.oceanCallback')}>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          readOnly
-                          value={data.webhooks?.ocean || ''}
-                          className="font-mono text-xs text-ui-fg-subtle"
-                        />
-                        <CopyValueButton value={data.webhooks?.ocean || ''} />
-                      </div>
+                    <FieldRow
+                      htmlFor="payment-conn-webhook-ocean"
+                      title={t('d4u.storeSettings.connections.oceanCallback')}
+                    >
+                      <CopyableReadOnlyField
+                        id="payment-conn-webhook-ocean"
+                        value={data.webhooks?.ocean || ''}
+                      />
                     </FieldRow>
-                    <FieldRow title={t('d4u.storeSettings.connections.websiteUrl')}>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          readOnly
-                          value={data.storefront_url || ''}
-                          className="font-mono text-xs text-ui-fg-subtle"
-                        />
-                        <CopyValueButton value={data.storefront_url || ''} />
-                      </div>
+                    <FieldRow
+                      htmlFor="payment-conn-webhook-storefront"
+                      title={t('d4u.storeSettings.connections.websiteUrl')}
+                    >
+                      <CopyableReadOnlyField
+                        id="payment-conn-webhook-storefront"
+                        value={data.storefront_url || ''}
+                      />
                     </FieldRow>
                   </div>
                 )}

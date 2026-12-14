@@ -150,12 +150,12 @@ function Settings() {
                                 checked={Boolean(m.enabled)}
                                 disabled={busy}
                                 onCheckedChange={checked => {
-                                  setSettings({
-                                    ...settings,
-                                    methods: settings.methods.map((a: any, j: number) =>
+                                  setSettings((previous: any) => ({
+                                    ...previous,
+                                    methods: previous.methods.map((a: any, j: number) =>
                                       j === i ? { ...a, enabled: Boolean(checked) } : a
                                     ),
-                                  })
+                                  }))
                                   changed('payments')
                                 }}
                               />
@@ -171,12 +171,13 @@ function Settings() {
                                 aria-label={t('d4u.storeSettings.methodLabelAria', { id: m.id })}
                                 value={m.label}
                                 onChange={e => {
-                                  setSettings({
-                                    ...settings,
-                                    methods: settings.methods.map((a: any, j: number) =>
-                                      j === i ? { ...a, label: e.target.value } : a
+                                  const nextLabel = e.target.value
+                                  setSettings((previous: any) => ({
+                                    ...previous,
+                                    methods: previous.methods.map((a: any, j: number) =>
+                                      j === i ? { ...a, label: nextLabel } : a
                                     ),
-                                  })
+                                  }))
                                   changed('payments')
                                 }}
                               />
@@ -193,9 +194,11 @@ function Settings() {
                                 size="small"
                                 disabled={!i || busy}
                                 onClick={() => {
-                                  const methods = [...settings.methods]
-                                  ;[methods[i - 1], methods[i]] = [methods[i], methods[i - 1]]
-                                  setSettings({ ...settings, methods })
+                                  setSettings((previous: any) => {
+                                    const methods = [...previous.methods]
+                                    ;[methods[i - 1], methods[i]] = [methods[i], methods[i - 1]]
+                                    return { ...previous, methods }
+                                  })
                                   changed('payments')
                                 }}
                               >
@@ -208,9 +211,11 @@ function Settings() {
                                 size="small"
                                 disabled={i === settings.methods.length - 1 || busy}
                                 onClick={() => {
-                                  const methods = [...settings.methods]
-                                  ;[methods[i + 1], methods[i]] = [methods[i], methods[i + 1]]
-                                  setSettings({ ...settings, methods })
+                                  setSettings((previous: any) => {
+                                    const methods = [...previous.methods]
+                                    ;[methods[i + 1], methods[i]] = [methods[i], methods[i + 1]]
+                                    return { ...previous, methods }
+                                  })
                                   changed('payments')
                                 }}
                               >
@@ -240,10 +245,10 @@ function Settings() {
                         disabled={busy}
                         aria-label={t('d4u.storeSettings.amountLimit')}
                         onCheckedChange={checked => {
-                          setSettings({
-                            ...settings,
-                            ocean: { ...settings.ocean, enabled: Boolean(checked) },
-                          })
+                          setSettings((previous: any) => ({
+                            ...previous,
+                            ocean: { ...previous.ocean, enabled: Boolean(checked) },
+                          }))
                           changed('payments')
                         }}
                       />
@@ -260,10 +265,11 @@ function Settings() {
                       value={settings.ocean.threshold}
                       className="max-w-xs"
                       onChange={e => {
-                        setSettings({
-                          ...settings,
-                          ocean: { ...settings.ocean, threshold: Number(e.target.value) },
-                        })
+                        const nextThreshold = Number(e.target.value)
+                        setSettings((previous: any) => ({
+                          ...previous,
+                          ocean: { ...previous.ocean, threshold: nextThreshold },
+                        }))
                         changed('payments')
                       }}
                     />
@@ -350,11 +356,12 @@ function Settings() {
                         <Fields
                           key={record.key}
                           value={record.value}
-                          onChange={(value: any) => {
+                          onUpdate={(updater: (previousValue: any) => any) => {
+                            const targetKey = record.key
                             setRecords(previous =>
-                              previous.map(r => (r.key === record.key ? { ...r, value } : r))
+                              previous.map(r => (r.key === targetKey ? { ...r, value: updater(r.value) } : r))
                             )
-                            changed(record.key)
+                            changed(targetKey)
                           }}
                         />
                         <SaveBar

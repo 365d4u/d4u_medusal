@@ -55,10 +55,10 @@ export default function ProductAttributes({ data }: any) {
   }, [data?.id])
 
   const update = (key: string, next: any) => {
-    setValue(
+    setValue((previous: any) =>
       key === 'full_payment_only'
-        ? { ...value, full_payment_only: Boolean(next), semi_full_payment_only: Boolean(next) }
-        : { ...value, [key]: next }
+        ? { ...previous, full_payment_only: Boolean(next), semi_full_payment_only: Boolean(next) }
+        : { ...previous, [key]: next }
     )
     setDirty(true)
     setMessage('')
