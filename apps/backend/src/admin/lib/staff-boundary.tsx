@@ -12,7 +12,6 @@ import {
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { Alert, Badge, Button, Container, Heading, Text } from '@medusajs/ui'
 import { ArrowPath, ArrowRightOnRectangle, ExclamationCircleSolid, ShieldCheck } from '@medusajs/icons'
-import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
 import { translateAdmin, useAdminI18n } from './admin-i18n'
 import {
   DEFAULT_IAM_LOGOUT_PATH,
@@ -50,7 +49,14 @@ const Access = createContext<StaffAccessContextValue | null>(null)
 function allowed(data: StaffAccessMeResponse | null | undefined, path: string): boolean {
   if (!data?.grant?.enabled) return false
   if (data.grant.super_admin === true || path === '/staff-home') return true
-  if (path === '/staff-access' || path.startsWith('/staff-access/')) return false
+  if (
+    path === '/staff-access' ||
+    path.startsWith('/staff-access/') ||
+    path === '/settings/staff-access' ||
+    path.startsWith('/settings/staff-access/')
+  ) {
+    return false
+  }
   return (
     Array.isArray(data.pages) &&
     Array.isArray(data.grant.pages) &&
@@ -121,12 +127,9 @@ function BoundaryStateCard({
               {title}
             </Heading>
           </div>
-          <div className="flex items-center gap-2">
-            <Badge color={badgeColor} size="2xsmall">
-              {badge}
-            </Badge>
-            <AdminLanguageSwitch compact />
-          </div>
+          <Badge color={badgeColor} size="2xsmall">
+            {badge}
+          </Badge>
         </div>
 
         <Text size="small" className="text-ui-fg-subtle leading-relaxed">

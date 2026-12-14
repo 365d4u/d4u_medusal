@@ -7,7 +7,6 @@ import {
   SquaresPlus,
   User,
 } from '@medusajs/icons'
-import { AdminLanguageSwitch } from '../AdminLanguageSwitch'
 import { useAdminI18n } from '../../lib/admin-i18n'
 import { useStaffAccess } from '../../lib/staff-boundary'
 import {
@@ -87,8 +86,6 @@ export function StaffSessionBar() {
   return (
     <div className="flex flex-col items-end gap-2" data-testid="staff-session-bar">
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <AdminLanguageSwitch />
-
         {isIamSession && display ? (
           <div className="border-ui-border-base bg-ui-bg-subtle flex items-center gap-2 rounded-md border px-2.5 py-1.5">
             <User className="text-ui-fg-subtle h-3.5 w-3.5 shrink-0" />

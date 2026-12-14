@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { after, before, test, type TestContext } from 'node:test'
 import { chromium, type Browser } from 'playwright'
-import { STAFF_PAGES } from '../src/lib/staff-access'
+import { allowsStaffRequest, STAFF_PAGES } from '../src/lib/staff-access'
 
 const root = resolve(__dirname, '../.medusa/server/public/admin')
 const origin = 'https://admin.invalid'
@@ -29,8 +29,9 @@ async function dashboard(t: TestContext, strictConsole = false) {
   page.setDefaultTimeout(10000)
   const errors: Error[] = []
   const requests: URL[] = []
+  const apiCalls: Array<{ method: string; path: string; status: number }> = []
   const session = {
-    signedIn: true, access: 200, superAdmin: false, finance: false,
+    signedIn: true, access: 200, grantEnabled: true, superAdmin: false, finance: false,
     pages: ['orders', 'custom-orders'],
     iamEnabled: true,
     legacyFeishuEnabled: false,
@@ -58,7 +59,10 @@ async function dashboard(t: TestContext, strictConsole = false) {
     }
     if (path.startsWith('/app/assets/')) return route.fulfill({ path: root + path.slice(4) })
     requests.push(url)
-    const reply = (json: unknown, status = 200) => route.fulfill({ json, status })
+    const reply = (json: unknown, status = 200) => {
+      apiCalls.push({ method: route.request().method(), path, status })
+      return route.fulfill({ json, status })
+    }
     if (/^\/admin\/layouts\/[^/]+\/configuration$/.test(path)) return reply({ configuration: null })
     switch (path) {
       case '/cloud/auth': return reply({ enabled: false })
@@ -81,8 +85,23 @@ async function dashboard(t: TestContext, strictConsole = false) {
       case '/admin/sales-channels':
         return reply({ [path.slice(7).replaceAll('-', '_')]: [], count: 0, offset: 0, limit: 20 })
       case '/admin/feature-flags': return reply({ feature_flags: [] })
-      case '/admin/users/me': return session.signedIn
-        ? reply({ user: { id: 'usr', email: 'staff@admin.invalid' } }) : reply({}, 401)
+      case '/admin/users/me': {
+        if (!session.signedIn) return reply({}, 401)
+        const method = route.request().method()
+        if (method !== 'GET') {
+          const grant = {
+            enabled: session.grantEnabled,
+            super_admin: session.superAdmin,
+            pages: session.pages,
+            create_invoices: false,
+            manage_payment_limit: false,
+          }
+          if (!allowsStaffRequest(grant, method, path)) {
+            return reply({ message: 'Forbidden' }, 403)
+          }
+        }
+        return reply({ user: { id: 'usr', email: 'staff@admin.invalid' } })
+      }
       case '/admin/stores': return reply({ stores: [{ id: 'store', name: 'Test', supported_currencies: [] }] })
       case '/auth/staff/iam/config': {
         session.iamConfigRequests += 1
@@ -99,7 +118,7 @@ async function dashboard(t: TestContext, strictConsole = false) {
         })
       }
       case '/admin/staff-access/me': return session.access === 200 ? reply({
-        grant: { enabled: true, super_admin: session.superAdmin, pages: session.pages },
+        grant: { enabled: session.grantEnabled, super_admin: session.superAdmin, pages: session.pages },
         pages: STAFF_PAGES, auth_provider: 'staff-iam', iam_profile: { subject: 'sub', display_name: 'Test' },
       }) : reply(session.access === 503 ? { code: 'IAM_UNAVAILABLE' } : {}, session.access)
       case '/admin/staff-access': return reply({
@@ -146,9 +165,10 @@ async function dashboard(t: TestContext, strictConsole = false) {
   })
   const visit = async (path: string) => {
     requests.length = 0
+    apiCalls.length = 0
     await page.goto(origin + '/app/' + path)
   }
-  return { page, visit, session, requests }
+  return { page, visit, session, requests, apiCalls, errors }
 }
 
 test('native sign-in and StaffBoundary 401 both preserve app basename and return path', async t => {
@@ -156,7 +176,7 @@ test('native sign-in and StaffBoundary 401 both preserve app basename and return
   for (const signedIn of [false, true]) {
     session.signedIn = signedIn
     session.access = 401
-    for (const path of ['order-center?order_id=A', 'custom-orders', 'staff-access']) {
+    for (const path of ['order-center?order_id=A', 'custom-orders', 'settings/staff-access']) {
       await visit(path)
       const button = page.locator('[data-iam-start-url]')
       await button.waitFor()
@@ -170,14 +190,23 @@ test('native sign-in and StaffBoundary 401 both preserve app basename and return
 test('staff routes enforce grants, preserve drafts on 503, and keep role-specific tabs', async t => {
   const { page, visit, session, requests } = await dashboard(t)
   await page.context().addCookies([{ name: 'lng', value: 'zhCN', url: origin }])
-  for (const path of ['store-settings', 'reviews', 'product-reviews', 'email-log']) {
+  for (const path of [
+    'settings/store-settings', 'store-settings',
+    'reviews', 'product-reviews',
+    'settings/email-log', 'email-log',
+  ]) {
     await visit(path)
     await page.getByTestId('staff-boundary-page-denied').waitFor()
+    assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
     assert.ok(!requests.some(url => /^\/admin\/(store-management|email-management)/.test(url.pathname)))
   }
-  await visit('staff-access')
-  await page.getByTestId('staff-boundary-page-denied').waitFor()
-  assert.ok(!requests.some(url => url.pathname === '/admin/staff-access'))
+  for (const path of ['settings/staff-access', 'staff-access']) {
+    await visit(path)
+    await page.getByTestId('staff-boundary-page-denied').waitFor()
+    assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+    assert.equal(new URL(page.url()).pathname, '/app/settings/staff-access')
+    assert.ok(!requests.some(url => url.pathname === '/admin/staff-access'))
+  }
   await page.getByRole('link', { name: /前往/ }).click()
   await page.getByRole('tab', { name: /客服建单/ }).waitFor()
   assert.equal(new URL(page.url()).pathname, '/app/custom-orders')
@@ -185,12 +214,38 @@ test('staff routes enforce grants, preserve drafts on 503, and keep role-specifi
   session.finance = true
   await visit('custom-orders')
   await page.getByRole('tab', { name: /财务退款/ }).waitFor()
+
+  // 403 / disabled / no-pages / 503 boundary states render zero inline language switches in both locales
   session.access = 403
   await visit('order-center')
   await page.getByTestId('staff-boundary-forbidden').getByRole('button', { name: '安全退出' }).waitFor()
-  await page.getByTestId('admin-lang-en').click()
-  await page.getByRole('button', { name: 'Sign Out', exact: true }).waitFor()
-  await page.getByTestId('admin-lang-zhCN').click()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
+  await visit('order-center')
+  await page.getByTestId('staff-boundary-forbidden').getByRole('button', { name: 'Sign Out', exact: true }).waitFor()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+
+  session.access = 200
+  session.grantEnabled = false
+  await visit('order-center')
+  await page.getByTestId('staff-boundary-disabled').waitFor()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+  session.grantEnabled = true
+
+  session.pages = []
+  await visit('staff-home')
+  await page.getByTestId('staff-boundary-no-pages').waitFor()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+  session.pages = ['orders', 'custom-orders']
+
+  session.access = 503
+  await visit('order-center')
+  await page.getByTestId('staff-boundary-unavailable').getByRole('button', { name: 'Check Again' }).waitFor()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
   session.access = 200
   await visit('order-center')
   const input = page.getByLabel('多编号别名检索')
@@ -200,21 +255,28 @@ test('staff routes enforce grants, preserve drafts on 503, and keep role-specifi
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   const modal = page.getByRole('dialog', { name: '认证服务暂时不可用' })
   await modal.waitFor()
-  await modal.getByTestId('admin-lang-en').click()
-  const englishModal = page.getByRole('dialog', { name: 'Authentication service temporarily unavailable' })
-  await englishModal.getByRole('button', { name: 'Check Again' }).waitFor()
-  await englishModal.getByTestId('admin-lang-zhCN').click()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
   session.access = 200
   await modal.getByRole('button', { name: '重新检测' }).click()
   await modal.waitFor({ state: 'detached' })
   assert.equal(await input.inputValue(), 'draft')
   session.superAdmin = true
-  await visit('staff-access')
+  await visit('settings/staff-access')
   await page.getByTestId('staff-access-editor').waitFor()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
   await visit('staff-home')
   await page.getByRole('button', { name: /单事件受控重放/ }).click()
   await page.locator('#oc-replay-event-id').waitFor()
   assert.equal(new URL(page.url()).pathname, '/app/order-center')
+  session.superAdmin = false
+  session.pages = ['store-settings']
+  await visit('staff-home')
+  await page.getByRole('heading', { name: '店铺设置', exact: true }).first().waitFor()
+  assert.equal(new URL(page.url()).pathname, '/app/settings/store-settings')
+  session.pages = ['email-log']
+  await visit('staff-home')
+  await page.getByRole('heading', { name: '邮件日志与模板', exact: true }).first().waitFor()
+  assert.equal(new URL(page.url()).pathname, '/app/settings/email-log')
 })
 
 test('Order Center supports deep links, invoice-only staff, hidden aliases and legacy PDFs', async t => {
@@ -232,7 +294,9 @@ test('Order Center supports deep links, invoice-only staff, hidden aliases and l
   await page.getByRole('dialog').getByText('NO-A', { exact: true }).first().waitFor()
   assert.equal(page.url(), origin + '/app/order-center?order_id=A&foo=1')
   await page.getByRole('dialog').press('Escape')
-  await page.getByTestId('admin-lang-en').click()
+  assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
   await visit('legacy-orders?id=42')
   const pdf = page.getByRole('link', { name: 'Download PDF' })
   await pdf.waitFor()
@@ -246,7 +310,9 @@ test('Order Center supports deep links, invoice-only staff, hidden aliases and l
     assert.equal(await page.getByRole('link', { name: /Export selected PDFs/ }).getAttribute('href'),
       '/admin/order-management/pdf?ids=legacy%3A42')
   }
-  await page.getByTestId('admin-lang-zhCN').click()
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  await visit('order-center?view=legacy')
   await page.getByRole('tab', { name: /统一订单中心/ }).click()
   await page.getByLabel('多编号别名检索').waitFor()
   // The active Medusa menu item retains the query string.
@@ -255,17 +321,25 @@ test('Order Center supports deep links, invoice-only staff, hidden aliases and l
   )
   assert.equal(paths.filter(path => path === '/app/order-center').length, 1)
   assert.ok(paths.includes('/app/orders'))
-  for (const alias of ['invoices', 'legacy-orders', 'order-management', 'staff-home', 'billing']) {
-    assert.ok(!paths.includes('/app/' + alias))
+  for (const hidden of [
+    'invoices', 'legacy-orders', 'order-management', 'staff-home', 'billing',
+    'store-settings', 'staff-access', 'email-log',
+    'settings/store-settings', 'settings/staff-access', 'settings/email-log',
+  ]) {
+    assert.ok(!paths.includes('/app/' + hidden), 'Main nav must not include /app/' + hidden)
   }
 })
 
 type Locale = 'en' | 'zhCN'
 type DashboardPage = Awaited<ReturnType<typeof dashboard>>['page']
 
-async function checkLanguage(page: DashboardPage, language: Locale) {
+async function checkLanguage(page: DashboardPage, language: Locale, expectSwitch = false) {
   const zh = language === 'zhCN'
-  await page.getByTestId('admin-lang-' + language).and(page.locator('[aria-pressed=true]')).waitFor()
+  if (expectSwitch) {
+    await page.getByTestId('admin-lang-' + language).and(page.locator('[aria-pressed=true]')).waitFor()
+  } else {
+    assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+  }
   assert.equal(await page.evaluate(() => localStorage.getItem('lng')), language)
   assert.equal((await page.context().cookies(origin)).find(c => c.name === 'lng')?.value, language)
   const text = await page.locator('body').innerText()
@@ -321,7 +395,7 @@ test('built sign-in translates immediately, hides Medusa branding, toggles emerg
     const feishuBtn = page.getByRole('button', { name: zh ? '使用飞书登录' : 'Sign in with Feishu' })
     await feishuBtn.waitFor()
     assert.equal(await feishuBtn.locator('[data-testid="feishu-logo-svg"]').isVisible(), true)
-    await checkLanguage(page, language)
+    await checkLanguage(page, language, true)
     assert.equal(await page.title(), docTitle)
     const layout = await inspectLoginLayout(expectPasswordVisible)
     assert.equal(layout.avatarHidden, true, 'Medusa AvatarBox must be hidden')
@@ -365,61 +439,111 @@ test('built sign-in translates immediately, hides Medusa branding, toggles emerg
   await check('zhCN', false)
 })
 
-test('built custom workspaces and native navigation switch together without reloading', async t => {
+test('built custom workspaces, settings sidebar, redirects, and centralized language switch work cleanly', async t => {
   const { page, visit, session } = await dashboard(t, true)
   session.superAdmin = session.finance = true
-  const routes = [
+
+  const mainRoutes: Array<[string, string, string]> = [
     ['order-center', 'Order Center', '统一订单中心'],
     ['custom-orders', 'Custom Orders Workbench', '定制工作台'],
-    ['staff-access', 'Staff Access', '员工权限管理'],
-    ['store-settings', 'Store Settings', '店铺设置'],
     ['reviews', 'Store Reviews', '店铺评价'],
     ['product-reviews', 'Product Comments', '商品评价'],
-    ['email-log', 'Email Log & Templates', '邮件日志与模板'],
   ]
-  for (const [path, enTitle, zhTitle] of routes) {
-    await visit(path)
-    const check = async (language: Locale) => {
-      const zh = language === 'zhCN'
+  const settingsRoutes: Array<[string, string, string]> = [
+    ['settings/store-settings', 'Store Settings', '店铺设置'],
+    ['settings/staff-access', 'Staff Access', '员工权限管理'],
+    ['settings/email-log', 'Email Log & Templates', '邮件日志与模板'],
+  ]
+
+  // Legacy URLs silently redirect to /app/settings/* while preserving query and hash
+  for (const [legacy, expected] of [
+    ['store-settings?tab=website#hero', '/app/settings/store-settings?tab=website#hero'],
+    ['staff-access?filter=pending#top', '/app/settings/staff-access?filter=pending#top'],
+    ['email-log?state=failed#row', '/app/settings/email-log?state=failed#row'],
+  ]) {
+    await visit(legacy)
+    await page.waitForURL(origin + expected)
+    assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
+  }
+
+  // Switch between en and zhCN exclusively from /app/settings/profile and verify every workspace + sidebar
+  for (const language of ['en', 'zhCN'] as const) {
+    const zh = language === 'zhCN'
+    await visit('settings/profile')
+    const widget = page.getByTestId('profile-language-widget')
+    await widget.waitFor()
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin)
+    await widget.getByTestId('admin-lang-' + language).click()
+    await checkLanguage(page, language, true)
+    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin)
+    await page.getByText(zh ? '简体中文' : 'English', { exact: true }).waitFor()
+
+    for (const [path, enTitle, zhTitle] of mainRoutes) {
+      await visit(path)
       await page.getByRole('heading', { name: zh ? zhTitle : enTitle, exact: true }).first().waitFor()
       const menu = await page.locator('nav a').allInnerTexts()
       for (const label of zh
-        ? ['统一订单中心', '定制订单', '员工权限', '店铺设置', '店铺评价', '商品评价', '邮件日志', '订单', '产品', '客户']
-        : ['Order Center', 'Custom Orders', 'Staff Access', 'Store Settings', 'Store Reviews', 'Product Comments', 'Email Log', 'Orders', 'Products', 'Customers']
+        ? ['统一订单中心', '定制订单', '店铺评价', '商品评价', '订单', '产品', '客户']
+        : ['Order Center', 'Custom Orders', 'Store Reviews', 'Product Comments', 'Orders', 'Products', 'Customers']
       ) assert.ok(menu.includes(label), path + ' missing ' + label)
+      for (const movedLabel of zh
+        ? ['员工权限', '店铺设置', '邮件日志']
+        : ['Staff Access', 'Store Settings', 'Email Log']
+      ) assert.ok(!menu.includes(movedLabel), path + ' should not show ' + movedLabel + ' in main nav')
       await page.getByRole('link', { name: zh ? '设置' : 'Settings', exact: true }).waitFor()
-      await checkLanguage(page, language)
+      await checkLanguage(page, language, false)
+      if (path === 'custom-orders') {
+        await page.getByRole('tab', { name: zh ? '财务退款 & Outbox 监控' : 'Finance Refunds & Outbox' }).click()
+        await page.getByText(zh ? '独立 Outbox 领域事件投递监控' : 'Independent Outbox Domain Event Delivery Monitor').waitFor()
+      }
     }
-    await check('en')
-    if (path === 'custom-orders') {
-      await page.getByRole('tab', { name: 'Finance Refunds & Outbox' }).click()
-      await page.getByText('Independent Outbox Domain Event Delivery Monitor').waitFor()
+
+    for (const [path, enTitle, zhTitle] of settingsRoutes) {
+      await visit(path)
+      await page.getByRole('heading', { name: zh ? zhTitle : enTitle, exact: true }).first().waitFor()
+      const settingsLinks = await page.locator('aside a').evaluateAll(links =>
+        links.map(link => ({
+          pathname: (link as HTMLAnchorElement).pathname,
+          text: (link as HTMLAnchorElement).innerText.trim(),
+        }))
+      )
+      for (const [expectedPath, expectedLabel] of zh
+        ? [
+            ['/app/settings/store-settings', '店铺设置'],
+            ['/app/settings/staff-access', '员工权限'],
+            ['/app/settings/email-log', '邮件日志'],
+          ]
+        : [
+            ['/app/settings/store-settings', 'Store Settings'],
+            ['/app/settings/staff-access', 'Staff Access'],
+            ['/app/settings/email-log', 'Email Log'],
+          ]
+      ) {
+        assert.ok(
+          settingsLinks.some(item => item.pathname === expectedPath && item.text === expectedLabel),
+          `${path} missing settings sidebar link ${expectedLabel} (${expectedPath})`
+        )
+      }
+      await checkLanguage(page, language, false)
+      if (path === 'settings/store-settings') {
+        await page.getByRole('tab', { name: zh ? '网站内容' : 'Website Content' }).click()
+        await page.getByRole('heading', { name: zh ? '首页设置' : 'Homepage Settings' }).waitFor()
+      }
+      if (path === 'settings/email-log') {
+        await page.getByRole('tab', { name: zh ? '邮件模板' : 'Email Templates' }).click()
+        await page.getByRole('heading', { name: zh ? '发票与付款链接' : 'Invoice / payment link' }).waitFor()
+        assert.equal(await page.locator('fieldset input').inputValue(), 'Invoice #{{ORDER_ID}}')
+      }
     }
-    if (path === 'store-settings') await page.getByRole('tab', { name: 'Website Content' }).click()
-    if (path === 'email-log') await page.getByRole('tab', { name: 'Email Templates' }).click()
-    const timeOrigin = await page.evaluate(() => performance.timeOrigin)
-    await page.getByTestId('admin-lang-zhCN').click()
-    await check('zhCN')
-    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin)
-    if (path === 'custom-orders') await page.getByText('独立 Outbox 领域事件投递监控').waitFor()
-    if (path === 'store-settings') await page.getByRole('heading', { name: '首页设置' }).waitFor()
-    if (path === 'email-log') {
-      await page.getByRole('heading', { name: '发票与付款链接' }).waitFor()
-      assert.equal(await page.locator('fieldset input').inputValue(), 'Invoice #{{ORDER_ID}}')
-    }
-    await page.reload()
-    await check('zhCN')
-    await page.getByTestId('admin-lang-en').click()
-    await check('en')
-    await page.reload()
-    await check('en')
   }
 })
 
-test('native lists retain translations and Profile and the shortcut share language in both directions', async t => {
-  const { page, visit } = await dashboard(t, true)
-  await visit('order-center')
-  await page.getByTestId('admin-lang-zhCN').click()
+test('native lists retain translations and super-admin Profile widget and Edit dialog share language in both directions', async t => {
+  const { page, visit, session, apiCalls } = await dashboard(t, true)
+  session.superAdmin = true
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  await checkLanguage(page, 'zhCN', true)
   for (const current of ['zhCN', 'en'] as const) {
     const zh = current === 'zhCN'
     for (const [path, en, chinese] of [
@@ -435,15 +559,75 @@ test('native lists retain translations and Profile and the shortcut share langua
     await visit('settings/profile')
     await page.getByText(zh ? '管理您的个人资料详细信息。' : 'Manage your profile details.').waitFor()
     await page.getByText(zh ? '简体中文' : 'English', { exact: true }).waitFor()
+    await checkLanguage(page, current, true)
     await visit('settings/profile/edit')
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('combobox').click()
     await page.getByRole('option', { name: zh ? 'English' : '简体中文', exact: true }).click()
     await dialog.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click()
     await page.waitForURL(origin + '/app/settings/profile')
+    await dialog.waitFor({ state: 'detached' })
+    assert.ok(apiCalls.some(c => c.method === 'POST' && c.path === '/admin/users/me' && c.status === 200))
+    const nextLang = zh ? 'en' : 'zhCN'
+    await page.getByTestId('profile-language-widget').getByTestId('admin-lang-' + nextLang).and(page.locator('[aria-pressed=true]')).waitFor()
+    await page.getByText(zh ? 'English' : '简体中文', { exact: true }).waitFor()
+    await page.reload()
+    await checkLanguage(page, nextLang, true)
     await visit('order-center')
-    await checkLanguage(page, zh ? 'en' : 'zhCN')
+    await checkLanguage(page, nextLang, false)
   }
+})
+
+test('non-super-admin staff switches language via profile widget without POST write access and stays consistent after native 403', async t => {
+  const { page, visit, session, apiCalls, errors } = await dashboard(t, false)
+  session.superAdmin = false
+  session.pages = ['store-settings']
+
+  await visit('settings/profile')
+  const widget = page.getByTestId('profile-language-widget')
+  await widget.waitFor()
+
+  // Widget switches both en -> zhCN and zhCN -> en -> zhCN without reloading or POST /admin/users/me
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin)
+  for (const target of ['zhCN', 'en', 'zhCN'] as const) {
+    const zh = target === 'zhCN'
+    await widget.getByTestId('admin-lang-' + target).click()
+    await checkLanguage(page, target, true)
+    await page.getByText(zh ? '简体中文' : 'English', { exact: true }).waitFor()
+  }
+  assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin)
+  assert.equal(apiCalls.some(c => c.method === 'POST' && c.path === '/admin/users/me'), false)
+
+  // Persists across reload and across authorized business routes
+  await page.reload()
+  await checkLanguage(page, 'zhCN', true)
+  await visit('settings/store-settings')
+  await page.getByRole('heading', { name: '店铺设置', exact: true }).first().waitFor()
+  await checkLanguage(page, 'zhCN', false)
+
+  // Attempting native Edit Profile POST is rejected with 403 by allowsStaffRequest, leaving widget and storage consistent
+  await visit('settings/profile/edit')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('combobox').click()
+  await page.getByRole('option', { name: 'English', exact: true }).click()
+  const postDone = page.waitForResponse(
+    res => new URL(res.url()).pathname === '/admin/users/me' && res.request().method() === 'POST'
+  )
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  const postRes = await postDone
+  assert.equal(postRes.status(), 403)
+  assert.ok(apiCalls.some(c => c.method === 'POST' && c.path === '/admin/users/me' && c.status === 403))
+  assert.equal(new URL(page.url()).pathname, '/app/settings/profile/edit')
+  assert.equal(await page.evaluate(() => localStorage.getItem('lng')), 'zhCN')
+  assert.equal((await page.context().cookies(origin)).find(c => c.name === 'lng')?.value, 'zhCN')
+  await visit('settings/profile')
+  await page.getByText('简体中文', { exact: true }).waitFor()
+  await checkLanguage(page, 'zhCN', true)
+  // Native Medusa mutation surfaces the 403 FetchError; assert only expected Forbidden errors occurred.
+  for (const err of errors) {
+    assert.match(err.message, /Forbidden/i)
+  }
+  errors.length = 0
 })
 
 test('legacy Chinese preferences are migrated before native language detection', async t => {
@@ -452,7 +636,7 @@ test('legacy Chinese preferences are migrated before native language detection',
   await visit('login')
   await page.getByRole('button', { name: '使用飞书登录' }).waitFor()
   assert.equal(await page.title(), '欢迎使用 365d4u Store')
-  await checkLanguage(page, 'zhCN')
+  await checkLanguage(page, 'zhCN', true)
 })
 
 function srgbContrast(fgRgb: string, bgRgb: string): number {

@@ -242,7 +242,7 @@ function LegacyDetail({ data, onBack }: any) {
           </details>
         ))}
       </div>
-      <a className="action" href={'/app/email-log'}>
+      <a className="action" href={'/app/settings/email-log'}>
         {t('d4u.orderCenter.legacy.emailLogLink')}
       </a>
     </>

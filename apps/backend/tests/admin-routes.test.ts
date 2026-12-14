@@ -22,25 +22,55 @@ test('Admin uses native Dashboard routes and widgets without Vite overrides', ()
     ['product-attributes', 'product.details.after'],
     ['invoice-payment-link', 'order.details.side.after'],
     ['feishu-login', 'login.before'],
+    ['profile-language', 'profile.details.after'],
   ]) {
     const code = source('src/admin/widgets/' + widget + '.tsx')
     assert.match(code, /defineWidgetConfig\(/)
     assert.ok(code.includes(zone))
   }
   assert.doesNotMatch(source('src/admin/lib/staff-boundary.tsx'), /\bStaffNav\b/)
-  assert.doesNotMatch(source('src/admin/lib/unified-orders.tsx'), /\/app\/billing|\/invoices\/new\//)
-  assert.ok(page('email-log').includes('/app/order-center?id='))
+  assert.doesNotMatch(source('src/admin/lib/unified-orders.tsx'), /\/app\/billing|\/invoices\/new\/|\/app\/email-log/)
+  assert.ok(source('src/admin/lib/unified-orders.tsx').includes('/app/settings/email-log'))
+  assert.ok(page('settings/email-log').includes('/app/order-center?id='))
+  assert.doesNotMatch(source('src/admin/components/staff-iam/StaffSessionBar.tsx'), /AdminLanguageSwitch/)
+  assert.doesNotMatch(source('src/admin/lib/management-ui.tsx'), /AdminLanguageSwitch/)
+  assert.doesNotMatch(source('src/admin/lib/staff-boundary.tsx'), /AdminLanguageSwitch/)
 })
 
-test('business routes guard child components and only Order Center has a menu entry among its aliases', () => {
+test('business routes guard child components, move config pages to settings, and give main entries dedicated icons', () => {
   for (const route of [
-    'order-center', 'custom-orders', 'staff-access', 'store-settings', 'reviews',
-    'product-reviews', 'email-log', 'staff-home', 'legacy-orders',
+    'order-center', 'custom-orders', 'settings/staff-access', 'settings/store-settings',
+    'reviews', 'product-reviews', 'settings/email-log', 'staff-home', 'legacy-orders',
   ]) {
     assert.match(page(route), /<StaffBoundary>\s*(?:<\w+[^>]*\/>|\{null\})\s*<\/StaffBoundary>/, route)
   }
-  assert.match(page('order-center'), /defineRouteConfig\(\{\s*label:\s*'d4u\.nav\.orderCenter',\s*translationNs:\s*'translation'/)
-  for (const route of ['order-management', 'legacy-orders', 'invoices', 'staff-home']) {
+  for (const [route, labelKey, iconName] of [
+    ['order-center', 'd4u.nav.orderCenter', 'ShoppingBag'],
+    ['custom-orders', 'd4u.nav.customOrders', 'Sparkles'],
+    ['reviews', 'd4u.nav.reviews', 'Star'],
+    ['product-reviews', 'd4u.nav.productReviews', 'ChatBubbleLeftRight'],
+  ]) {
+    const code = page(route)
+    assert.match(code, new RegExp(`defineRouteConfig\\(\\{[\\s\\S]*label:\\s*'${labelKey.replaceAll('.', '\\.')}'[\\s\\S]*translationNs:\\s*'translation'[\\s\\S]*icon:\\s*${iconName}`), route)
+  }
+  for (const [route, labelKey] of [
+    ['settings/store-settings', 'd4u.nav.storeSettings'],
+    ['settings/staff-access', 'd4u.nav.staffAccess'],
+    ['settings/email-log', 'd4u.nav.emailLog'],
+  ]) {
+    const code = page(route)
+    assert.match(code, new RegExp(`defineRouteConfig\\(\\{\\s*label:\\s*'${labelKey.replaceAll('.', '\\.')}',\\s*translationNs:\\s*'translation'`), route)
+  }
+  for (const route of [
+    'order-management', 'legacy-orders', 'invoices', 'staff-home',
+    'store-settings', 'staff-access', 'email-log',
+  ]) {
     assert.doesNotMatch(page(route), /defineRouteConfig|export const config/, route)
+  }
+  for (const legacy of ['store-settings', 'staff-access', 'email-log']) {
+    const code = page(legacy)
+    assert.ok(code.includes(`/settings/${legacy}`), legacy)
+    assert.match(code, /search/, legacy)
+    assert.match(code, /hash/, legacy)
   }
 })

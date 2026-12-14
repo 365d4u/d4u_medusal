@@ -34,7 +34,6 @@ import {
   PlusMini,
   Trash,
 } from '@medusajs/icons'
-import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
 import { StaffSessionBar } from '../components/staff-iam/StaffSessionBar'
 import { translateAdmin, useAdminI18n } from './admin-i18n'
 import { useStaffAccess } from './staff-boundary'
@@ -144,10 +143,10 @@ export function Frame({ title, subtitle, showLanguageSwitch = true, actions, bar
               </Text>
             )}
           </div>
-          {(actions || showLanguageSwitch) && (
+          {(actions || (showLanguageSwitch && access)) && (
             <div className="flex flex-wrap items-center justify-end gap-2">
               {actions}
-              {showLanguageSwitch && (access ? <StaffSessionBar /> : <AdminLanguageSwitch compact />)}
+              {showLanguageSwitch && access && <StaffSessionBar />}
             </div>
           )}
         </div>

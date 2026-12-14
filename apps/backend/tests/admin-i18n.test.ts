@@ -123,7 +123,7 @@ test('all Admin literal and dynamic keys, route labels and supplied parameters r
     'd4u.emailLog.templates.': Object.keys(EMAIL_DEFAULTS).flatMap(id =>
       ['name', 'trigger', 'recipient'].map(field => id + '.' + field)
     ),
-    'd4u.emailLog.states.': options('routes/email-log/page.tsx', 'EMAIL_STATES'),
+    'd4u.emailLog.states.': options('routes/settings/email-log/page.tsx', 'EMAIL_STATES'),
     'd4u.widgets.productAttributes.fields.': [...fields('text'), ...fields('flags')],
     'd4u.orderCenter.legacy.statuses.': options('lib/unified-orders.tsx', 'LEGACY_STATUSES'),
     'd4u.orderCenter.kinds.': ORDER_FILTER_VALUES.order_kind,

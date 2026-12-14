@@ -30,6 +30,7 @@ import {
   PencilSquare,
   PlaySolid,
   Plus,
+  Star,
   StarSolid,
   Trash,
 } from '@medusajs/icons'
@@ -1055,4 +1056,8 @@ export default function Reviews() {
   )
 }
 
-export const config = defineRouteConfig({ label: 'd4u.nav.reviews', translationNs: 'translation' })
+export const config = defineRouteConfig({
+  label: 'd4u.nav.reviews',
+  translationNs: 'translation',
+  icon: Star,
+})
