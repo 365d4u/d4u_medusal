@@ -1,4 +1,5 @@
 import { defineRouteConfig } from '@medusajs/admin-sdk'
+import { ShoppingBag } from '@medusajs/icons'
 import { StaffBoundary } from '../../lib/staff-boundary'
 import UnifiedOrders from '../../lib/unified-orders'
 
@@ -10,4 +11,8 @@ export default function OrderCenterPage() {
   )
 }
 
-export const config = defineRouteConfig({ label: 'd4u.nav.orderCenter', translationNs: 'translation' })
+export const config = defineRouteConfig({
+  label: 'd4u.nav.orderCenter',
+  translationNs: 'translation',
+  icon: ShoppingBag,
+})

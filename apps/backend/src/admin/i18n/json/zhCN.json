@@ -25,7 +25,9 @@
     "language": {
       "switcherAria": "切换后台语言",
       "switchToEn": "切换为英文",
-      "switchToZh": "切换为简体中文"
+      "switchToZh": "切换为简体中文",
+      "profileTitle": "界面语言",
+      "profileDescription": "立即切换后台界面语言，并与个人资料中的语言偏好实时同步。"
     },
     "nav": {
       "orderCenter": "统一订单中心",

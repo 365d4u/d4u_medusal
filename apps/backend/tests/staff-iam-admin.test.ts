@@ -520,7 +520,8 @@ describe('staff IAM admin UI in offline Chromium', () => {
           import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
           import FeishuLogin from './widgets/feishu-login'
           import { StaffBoundary, useStaffAccess } from './lib/staff-boundary'
-          import StaffAccessPage from './routes/staff-access/page'
+          import StaffAccessPage from './routes/settings/staff-access/page'
+          import StaffAccessRedirect from './routes/staff-access/page'
 
           function LoginPage() {
             const loc = useLocation()
@@ -554,8 +555,12 @@ describe('staff IAM admin UI in offline Chromium', () => {
                   }
                 />
                 <Route
-                  path="/staff-access"
+                  path="/settings/staff-access"
                   element={<StaffAccessPage />}
+                />
+                <Route
+                  path="/staff-access"
+                  element={<StaffAccessRedirect />}
                 />
               </Routes>
             </BrowserRouter>
@@ -836,16 +841,19 @@ describe('staff IAM admin UI in offline Chromium', () => {
   })
 
   test('staff access requires a boolean super_admin even with an incorrect page mapping', async t => {
-    for (const super_admin of [false, 'false', 1]) {
-      const page = await browser.newPage()
-      t.after(() => page.close())
-      const app = await mountApp(page, '/app/staff-access')
-      await app.reply('/admin/staff-access/me', {
-        grant: { enabled: true, super_admin, pages: ['staff-access'] },
-        pages: [{ id: 'staff-access', label: 'Staff access', paths: ['/staff-access'] }],
-      })
-      await page.getByTestId('staff-boundary-page-denied').waitFor()
-      assert.ok(!app.seenRequests.some(request => request.path === '/admin/staff-access'))
+    for (const path of ['/app/settings/staff-access', '/app/staff-access']) {
+      for (const super_admin of [false, 'false', 1]) {
+        const page = await browser.newPage()
+        t.after(() => page.close())
+        const app = await mountApp(page, path)
+        await app.reply('/admin/staff-access/me', {
+          grant: { enabled: true, super_admin, pages: ['staff-access'] },
+          pages: [{ id: 'staff-access', label: 'Staff access', paths: ['/settings/staff-access', '/staff-access'] }],
+        })
+        await page.getByTestId('staff-boundary-page-denied').waitFor()
+        assert.equal(new URL(page.url()).pathname, '/app/settings/staff-access')
+        assert.ok(!app.seenRequests.some(request => request.path === '/admin/staff-access'))
+      }
     }
   })
 
@@ -957,14 +965,15 @@ describe('staff IAM admin UI in offline Chromium', () => {
   test('staff-access page supports null-email IAM staff, SSO create, existing user bind, self-lockout guard, and on-demand app switcher', async t => {
     const page = await browser.newPage()
     t.after(() => page.close())
-    const m = await mountApp(page, '/app/staff-access')
+    const m = await mountApp(page, '/app/settings/staff-access')
 
     await m.reply('/admin/staff-access/me', mePayload)
     await m.reply('/admin/staff-access', initialList)
 
-    // Verify pending no-email row is rendered first and legacy Feishu section is collapsed
+    // Verify pending no-email row is rendered first, no inline language switch, and legacy Feishu section is collapsed
     const iamSection = page.getByTestId('staff-iam-identities-section')
     await iamSection.waitFor()
+    assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
     const rows = iamSection.locator('tbody tr')
     assert.equal(await rows.count(), 2)
     const firstRowText = await rows.nth(0).innerText()
@@ -1117,7 +1126,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
       create_invoices: true, manage_payment_limit: true,
     }
     list.users.push({ ...account, id: 'unassigned', first_name: '未授权', grant: null })
-    const m = await mountApp(page, '/app/staff-access')
+    const m = await mountApp(page, '/app/settings/staff-access')
     await m.reply(mePath, mePayload)
     await m.reply(listPath, list)
     const editor = page.getByTestId('staff-access-editor')
@@ -1380,7 +1389,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
   test('local session logout stays on the page after failed DELETE and navigates only on confirmation', async t => {
     const page = await browser.newPage()
     t.after(() => page.close())
-    const m = await mountApp(page, '/app/staff-access')
+    const m = await mountApp(page, '/app/settings/staff-access')
     await m.reply(mePath, { ...mePayload, auth_provider: 'emailpass', iam_profile: null })
     await m.reply(listPath, { ...initialList, iam_enabled: false, iam_identities: [] })
     const bar = page.getByTestId('staff-session-bar')
@@ -1394,7 +1403,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
         await page.waitForURL('https://admin.invalid/app/login')
       } else {
         assert.match(await bar.getByRole('alert').innerText(), /退出.*重试/)
-        assert.equal(new URL(page.url()).pathname, '/app/staff-access')
+        assert.equal(new URL(page.url()).pathname, '/app/settings/staff-access')
       }
     }
     assert.deepEqual(m.pageErrors, [])

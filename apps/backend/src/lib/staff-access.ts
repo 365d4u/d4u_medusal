@@ -4,10 +4,10 @@ import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
 
 export const STAFF_PAGES = [
-  {id:'email-log',label:'Email log',paths:['/email-log'],api:['email-management']},
+  {id:'email-log',label:'Email log',paths:['/settings/email-log','/email-log'],api:['email-management']},
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
-  {id:'store-settings',label:'Store settings',paths:['/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
+  {id:'store-settings',label:'Store settings',paths:['/settings/store-settings','/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
   {id:'invoices',label:'Invoices',paths:['/order-center'],api:['invoices']},
   {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},

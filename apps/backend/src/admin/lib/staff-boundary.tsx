@@ -50,7 +50,14 @@ const Access = createContext<StaffAccessContextValue | null>(null)
 function allowed(data: StaffAccessMeResponse | null | undefined, path: string): boolean {
   if (!data?.grant?.enabled) return false
   if (data.grant.super_admin === true || path === '/staff-home') return true
-  if (path === '/staff-access' || path.startsWith('/staff-access/')) return false
+  if (
+    path === '/staff-access' ||
+    path.startsWith('/staff-access/') ||
+    path === '/settings/staff-access' ||
+    path.startsWith('/settings/staff-access/')
+  ) {
+    return false
+  }
   return (
     Array.isArray(data.pages) &&
     Array.isArray(data.grant.pages) &&

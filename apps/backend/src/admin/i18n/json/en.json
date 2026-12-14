@@ -25,7 +25,9 @@
     "language": {
       "switcherAria": "Switch admin language",
       "switchToEn": "Switch to English",
-      "switchToZh": "Switch to Simplified Chinese"
+      "switchToZh": "Switch to Simplified Chinese",
+      "profileTitle": "Interface Language",
+      "profileDescription": "Switch the admin console language immediately. Syncs with your profile preference."
     },
     "nav": {
       "orderCenter": "Order Center",
