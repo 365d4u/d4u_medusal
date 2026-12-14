@@ -6,6 +6,7 @@ import { Alert, Button, Text } from '@medusajs/ui'
 import { ShieldCheck } from '@medusajs/icons'
 import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
 import { useAdminI18n } from '../lib/admin-i18n'
+import { clearCachedStaffAccess } from '../lib/staff-boundary'
 import {
   buildIamStartUrl,
   fetchStaffIamConfig,
@@ -114,6 +115,8 @@ const FeishuLogin = () => {
   const [attempt, setAttempt] = useState(0)
   const [navigating, setNavigating] = useState(false)
   const requestSeqRef = useRef(0)
+
+  useEffect(clearCachedStaffAccess, [])
 
   useEffect(() => {
     const seq = ++requestSeqRef.current

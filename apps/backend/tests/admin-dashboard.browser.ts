@@ -187,6 +187,49 @@ test('native sign-in and StaffBoundary 401 both preserve app basename and return
   }
 })
 
+test('menu navigation shows granted Reviews during a slow recheck and removes it on 403', async t => {
+  const { page, visit, session, apiCalls } = await dashboard(t)
+  session.pages = ['orders', 'reviews']
+  await page.context().addCookies([{ name: 'lng', value: 'zhCN', url: origin }])
+  await visit('order-center')
+  await page.getByLabel('多编号别名检索').waitFor()
+  const me = '/admin/staff-access/me'
+  assert.ok(apiCalls.some(call => call.path === me && call.status === 200))
+
+  // Record even a loading card that disappears between Playwright assertions.
+  const flashes = await page.evaluateHandle(() => {
+    const seen = { count: 0 }
+    const selector = '[data-testid="staff-boundary-loading"]'
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) seen.count++
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true })
+    return seen
+  })
+  // Hold every recheck, including any superseding focus request, for at
+  // least 500 ms and until the DOM has been inspected on slower machines.
+  let release!: () => void
+  const inspected = new Promise<void>(resolve => { release = resolve })
+  await page.route(origin + me, async route => {
+    if (page.url() !== origin + '/app/reviews') return route.fallback()
+    await Promise.all([inspected, new Promise(resolve => setTimeout(resolve, 500))])
+    await route.fulfill({ status: 403, json: {} })
+  })
+  const recheck = page.waitForRequest(req => req.url() === origin + me && page.url() === origin + '/app/reviews')
+  await page.locator('nav a[href="/app/reviews"]').click()
+  assert.equal((await recheck).method(), 'GET')
+  const reviews = page.getByRole('heading', { name: '店铺评价', exact: true }).first()
+  assert.ok(await reviews.isVisible())
+  assert.equal(await page.getByTestId('staff-boundary-loading').count(), 0)
+  release()
+  await page.getByTestId('staff-boundary-forbidden').waitFor()
+  assert.equal(await reviews.count(), 0)
+  assert.equal((await flashes.jsonValue()).count, 0)
+})
+
 test('staff routes enforce grants, preserve drafts on 503, and keep role-specific tabs', async t => {
   const { page, visit, session, requests } = await dashboard(t)
   await page.context().addCookies([{ name: 'lng', value: 'zhCN', url: origin }])

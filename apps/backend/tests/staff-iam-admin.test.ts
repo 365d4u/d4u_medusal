@@ -517,11 +517,13 @@ describe('staff IAM admin UI in offline Chromium', () => {
         loader: 'tsx',
         contents: `
           import { createRoot } from 'react-dom/client'
-          import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
+          import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
           import FeishuLogin from './widgets/feishu-login'
           import { StaffBoundary, useStaffAccess } from './lib/staff-boundary'
           import StaffAccessPage from './routes/settings/staff-access/page'
           import StaffAccessRedirect from './routes/staff-access/page'
+          import StaffHome from './routes/staff-home/page'
+          import Reviews from './routes/reviews/page'
 
           function LoginPage() {
             const loc = useLocation()
@@ -544,8 +546,15 @@ describe('staff IAM admin UI in offline Chromium', () => {
 
           createRoot(document.getElementById('root')).render(
             <BrowserRouter basename="/app">
+              <nav>
+                {['order-center', 'reviews', 'staff-home', 'settings/staff-access', 'login'].map(path =>
+                  <Link key={path} to={'/' + path}>{path}</Link>
+                )}
+              </nav>
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/reviews" element={<Reviews />} />
+                <Route path="/staff-home" element={<StaffHome />} />
                 <Route
                   path="/order-center"
                   element={
@@ -1117,6 +1126,96 @@ describe('staff IAM admin UI in offline Chromium', () => {
   const mePath = '/admin/staff-access/me'
   const listPath = '/admin/staff-access'
   const focus = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+
+  const staff = {
+    ...mePayload,
+    grant: { ...mePayload.grant, super_admin: false, pages: ['orders', 'reviews'] },
+    pages: [...mePayload.pages, { id: 'reviews', label: 'Reviews', paths: ['/reviews'] }],
+  }
+  const navigate = (page: Page, path: string) => page.locator('nav a[href="/app/' + path + '"]').click()
+
+  async function mountOrders(page: Page) {
+    const app = await mountApp(page, '/app/order-center')
+    await page.getByTestId('staff-boundary-loading').waitFor()
+    assert.equal(await page.getByTestId('orders-stub').count(), 0)
+    await app.reply(mePath, staff, 200, 'GET')
+    await page.getByTestId('orders-stub').waitFor()
+    return app
+  }
+
+  for (const [status, json, expected] of [
+    [401, {}, 'login-page'],
+    [403, {}, 'staff-boundary-forbidden'],
+    [200, { ...staff, grant: { ...staff.grant, pages: [] } }, 'staff-boundary-page-denied'],
+    [200, { ...staff, grant: { ...staff.grant, enabled: false } }, 'staff-boundary-disabled'],
+  ] as const) {
+    test(`warm Reviews revalidation enforces ${expected} and drops the previous grant`, async t => {
+      const page = await browser.newPage()
+      t.after(() => page.close())
+      const app = await mountOrders(page)
+      await navigate(page, 'reviews')
+      const check = await app.take(mePath, 'GET')
+      assert.equal(await page.getByTestId('staff-boundary-loading').count(), 0)
+      const reviews = page.getByRole('searchbox')
+      assert.ok(await reviews.isVisible())
+      await app.reply('/admin/store-management/reviews', { reviews: [], count: 0 })
+      await check.fulfill({ status, json })
+      await page.getByTestId(expected).waitFor()
+      assert.equal(await reviews.count(), 0)
+      if (status === 401) assert.equal(new URL(page.url()).pathname, '/app/login')
+      await navigate(page, 'order-center')
+      await app.take(mePath, 'GET')
+      assert.ok(await page.getByTestId('staff-boundary-loading').isVisible())
+      assert.equal(await page.getByTestId('orders-stub').count(), 0)
+      assert.deepEqual(app.pageErrors, [])
+    })
+  }
+
+  test('warm navigation waits for fresh grants on staff access and before redirecting staff home', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const app = await mountOrders(page)
+    await navigate(page, 'settings/staff-access')
+    const check = await app.take(mePath, 'GET')
+    assert.ok(await page.getByTestId('staff-boundary-loading').isVisible())
+    assert.equal(await page.getByTestId('staff-access-editor').count(), 0)
+    await check.fulfill({ json: staff })
+    await page.getByTestId('staff-boundary-page-denied').waitFor()
+    assert.ok(!app.seenRequests.some(request => request.path === listPath))
+
+    await navigate(page, 'staff-home')
+    await page.getByTestId('staff-boundary-loading').waitFor()
+    assert.equal(new URL(page.url()).pathname, '/app/staff-home')
+    await app.reply(mePath, { ...staff, grant: { ...staff.grant, pages: [] } })
+    await page.getByTestId('staff-boundary-no-pages').waitFor()
+    assert.deepEqual(app.pageErrors, [])
+  })
+
+  test('SPA login and logout clear cached access even with a pending recheck', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const app = await mountOrders(page)
+    await navigate(page, 'login')
+    await app.reply('/auth/staff/iam/config', { enabled: true })
+    await navigate(page, 'reviews')
+    await page.getByTestId('staff-boundary-loading').waitFor()
+    await app.reply(mePath, staff)
+    await app.reply('/admin/store-management/reviews', { reviews: [], count: 0 })
+
+    const bar = page.getByTestId('staff-session-bar')
+    await focus(page)
+    const pending = await app.take(mePath)
+    await bar.getByRole('button', { name: '退出登录' }).click()
+    // A failed logout keeps the SPA open so we can inspect the next mount.
+    await app.reply('/auth/staff/iam/logout', {}, 403, 'POST')
+    await bar.getByRole('alert').waitFor()
+    await pending.fulfill({ json: { ...staff, iam_profile: { ...staff.iam_profile, display_name: 'Late' } } })
+    await bar.getByText('Late', { exact: true }).waitFor()
+    await navigate(page, 'order-center')
+    await page.getByTestId('staff-boundary-loading').waitFor()
+    assert.equal(await page.getByTestId('orders-stub').count(), 0)
+    assert.deepEqual(app.pageErrors, [])
+  })
 
   async function mountEditor(page: Page) {
     const list = structuredClone(initialList)
