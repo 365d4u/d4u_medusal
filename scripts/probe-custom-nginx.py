@@ -27,9 +27,10 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         self.send_response(204)
         key = 'X-D4U-Integration-Key'
         self.send_header('X-Probe-Key', 'present:' + self.headers[key] if key in self.headers else 'absent')
+        self.send_header('X-Test-Port', self.headers.get('X-Test-Port', 'missing'))
         self.end_headers()
 
-    do_POST = do_GET
+    do_POST = do_DELETE = do_GET
 
     def log_message(self, *args):
         pass
@@ -45,14 +46,15 @@ def probe(binary, root, upstream_port):
     prefix = ('include /etc/nginx/modules-enabled/*.conf;\npid nginx.pid; error_log error.log;\n'
               'events {}\nhttp { access_log access.log;\n')
     prefix += ''.join(f'{name}_temp_path {root}/{name};\n' for name in ('client_body','proxy','fastcgi','uwsgi','scgi'))
-    for script, renderer in [('configure-nginx.py','render_test_config'), ('deploy-feishu-test.py','test_nginx_config')]:
-        site = runpy.run_path(str(SCRIPTS/script))[renderer]()
-        site = site.replace('listen 80;', f'listen 127.0.0.1:{http_port};').replace('listen 443 ssl', f'listen 127.0.0.1:{tls_port} ssl')
-        site = site.replace('/etc/letsencrypt/live/testmedusa.365d4u.com/', str(root) + '/')
-        for port in (3001, 9055, 8100):
-            site = site.replace('127.0.0.1:' + str(port) + ';', '127.0.0.1:' + str(upstream_port) + ';')
-        config.write_text(prefix + site + '\n}')
-        subprocess.run(cmd + ['-t'], check=True)
+    current = (SCRIPTS/'fixtures/testmedusa-before.conf').read_text()
+    site = runpy.run_path(str(SCRIPTS/'configure-nginx.py'))['render_test_config'](current)
+    site = site.replace('listen 80;', f'listen 127.0.0.1:{http_port};').replace('listen 443 ssl', f'listen 127.0.0.1:{tls_port} ssl')
+    site = site.replace('/etc/letsencrypt/live/testmedusa.365d4u.com/', str(root) + '/')
+    for port in (3001, 9055, 8100):
+        site = site.replace(f'proxy_pass http://127.0.0.1:{port};',
+                            f'proxy_set_header X-Test-Port {port}; proxy_pass http://127.0.0.1:{upstream_port};')
+    config.write_text(prefix + site + '\n}')
+    subprocess.run(cmd + ['-t'], check=True)
     proc = subprocess.Popen(cmd + ['-g', 'daemon off; master_process off;'])
     try:
         for _ in range(100):
@@ -77,6 +79,21 @@ def probe(binary, root, upstream_port):
         def logs():
             return [(root/name).read_bytes() for name in ('access.log','error.log')]
 
+        routes = {
+            '3001': ('/', '/shop', '/product/x', '/product-category/x', '/cart', '/checkout', '/checkout/return',
+                     '/checkout/callback', '/pay', '/pay/callback', '/account', '/account/login', '/_next/static/x',
+                     '/account/api/cart', '/about-us', '/assets/other.js'),
+            '9055': ('/auth/staff/iam/callback', '/app/invoices', '/app/invoices/', '/store/products',
+                     '/admin/orders', '/wp-admin/admin-ajax.php?action=rest-nonce'),
+            '8100': ('/wp-admin/admin-ajax.php', '/api/collection', '/payit/x', '/checkout/order-pay/x',
+                     '/api/invoices/x', '/assets/invoice-payment.js', '/assets/fonts/example.woff2',
+                     '/assets/vendor/oceanpayment-applepay-b57c3ce46ca9.js'),
+        }
+        for port, paths in routes.items():
+            for path in paths:
+                status, headers, _ = request('GET', path)
+                assert status == 204 and headers.get('X-Test-Port') == port, (path, status, headers)
+        print('Verified Next, Medusa, Woo nonce and legacy invoice upstream selection.')
         assert request('GET', '/log-control')[0] == 204
         assert b'/log-control' in logs()[0]
         before = logs()
@@ -86,6 +103,18 @@ def probe(binary, root, upstream_port):
                 assert request('GET', path, tls)[0] == 404
                 assert request('GET', path, tls, 'fixture')[0] == 403
         assert logs() == before
+        for tls in (False, True):
+            assert request('GET', '/ready', tls)[0] == 404
+        before = logs()
+        for tls in (False, True):
+            for path in ('/checkout/callback', '/pay/callback', '/auth/staff/iam/callback'):
+                assert request('GET', path + '?code=private-ref', tls)[0] == (204 if tls else 301)
+        assert logs() == before
+        for _ in range(12):
+            assert request('GET', '/auth/staff/iam/config')[0] == 204
+            assert request('DELETE', '/auth/session')[0] == 204
+        assert request('GET', '/wp-admin/admin-ajax.php?action=rest-nonce')[0] == 204
+        assert request('GET', '/wp-admin/admin-ajax.php?action=rest-nonce', key='fixture')[0] == 403
         print('HTTP and HTTPS: 8 retired requests returned 404, 8 mixed requests returned 403. Both log files stayed byte-identical.')
         for method, path in [('GET','/admin/custom-orders?limit=1'), ('POST','/admin/custom-orders/drafts'),
                              ('GET','/admin/custom-orders/CO_test'), ('GET','/admin/payment-cards'),
@@ -103,6 +132,8 @@ def probe(binary, root, upstream_port):
         # Stock Nginx passes an empty machine header to the backend on proxied routes.
         status, headers, _ = request('GET', '/store/staff/invoices', key='')
         assert (status, headers.get('X-Probe-Key')) == (204, 'present:')
+        status, headers, _ = request('GET', '/store/staff/invoices')
+        assert (status, headers.get('X-Probe-Key')) == (204, 'absent')
         print('Six CRM method/path combinations reached the upstream. 20 out-of-scope requests returned 403. Empty machine headers reached the upstream.')
         for _ in range(60):
             status, headers, body = request('POST', '/store/payment-cards/returns/confirm?ref=private-limit')
