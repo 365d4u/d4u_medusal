@@ -14,14 +14,15 @@ import {
 } from '@medusajs/ui'
 import { ArrowPath, Funnel, MagnifyingGlass } from '@medusajs/icons'
 import {
-  STAGE_LABELS,
   customOrdersApi,
   formatDateTime,
   formatMoney,
   getOrderStatusMeta,
+  getStageLabel,
   type CustomOrderDbStatus,
   type CustomOrderRecord,
 } from '../../lib/custom-orders-api'
+import { translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 
 interface OrdersFulfillmentTabProps {
   refreshToken: number
@@ -31,6 +32,7 @@ interface OrdersFulfillmentTabProps {
 const PAGE_LIMIT = 20
 
 function StageProgressDots({ order }: { order: CustomOrderRecord }) {
+  const { t, locale } = useAdminI18n()
   const unlockedStage =
     order.status === 'shipped' || order.status === 'completed'
       ? 4
@@ -46,7 +48,7 @@ function StageProgressDots({ order }: { order: CustomOrderRecord }) {
           return (
             <div key={stageNo} className="flex items-center gap-1">
               <span
-                title={STAGE_LABELS[stageNo].full}
+                title={getStageLabel(stageNo, true, locale)}
                 className={clx(
                   'inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums',
                   order.status === 'cancelled'
@@ -74,16 +76,19 @@ function StageProgressDots({ order }: { order: CustomOrderRecord }) {
       </div>
       <span className="text-[11px] text-ui-fg-subtle">
         {order.status === 'draft'
-          ? '草稿未转正'
+          ? t('d4u.customOrders.fulfillment.dotsDraft')
           : order.status === 'cancelled'
-            ? '已取消'
+            ? t('d4u.customOrders.fulfillment.dotsCancelled')
             : order.status === 'shipped'
-              ? '已发货 · 运输中'
+              ? t('d4u.customOrders.fulfillment.dotsShipped')
               : order.status === 'completed'
-                ? '全流程已完成'
+                ? t('d4u.customOrders.fulfillment.dotsCompleted')
                 : order.stage_started
-                  ? `第 ${order.current_stage} 阶 · ${STAGE_LABELS[order.current_stage].short}`
-                  : '首付已入账 · 待启动'}
+                  ? t('d4u.customOrders.fulfillment.dotsStage', {
+                      stage: order.current_stage,
+                      label: getStageLabel(order.current_stage, false, locale),
+                    })
+                  : t('d4u.customOrders.fulfillment.dotsPendingStart')}
       </span>
     </div>
   )
@@ -93,6 +98,7 @@ export function OrdersFulfillmentTab({
   refreshToken,
   onSelectOrder,
 }: OrdersFulfillmentTabProps) {
+  const { t, locale } = useAdminI18n()
   const [statusFilter, setStatusFilter] = useState<'all' | CustomOrderDbStatus>('all')
   const [emailInput, setEmailInput] = useState('')
   const [bundleInput, setBundleInput] = useState('')
@@ -130,7 +136,7 @@ export function OrdersFulfillmentTab({
       setCount(res.count)
     } catch (err) {
       if (seq !== reqSeqRef.current) return
-      setError(err instanceof Error ? err.message : '加载定制单列表失败')
+      setError(err instanceof Error ? err.message : translateAdmin('d4u.customOrders.fulfillment.loadFailed'))
     } finally {
       if (seq === reqSeqRef.current) {
         setLoading(false)
@@ -173,9 +179,10 @@ export function OrdersFulfillmentTab({
         >
           <div>
             <Text size="xsmall" weight="plus" className="mb-1.5 text-ui-fg-subtle">
-              订单状态
+              {t('d4u.customOrders.fulfillment.filterStatus')}
             </Text>
             <Select
+              key={'statusFilter-' + locale}
               value={statusFilter}
               onValueChange={v => {
                 const next = v as 'all' | CustomOrderDbStatus
@@ -188,19 +195,19 @@ export function OrdersFulfillmentTab({
                 <Select.Value />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="all">全部状态</Select.Item>
-                <Select.Item value="draft">初创草稿（Draft）</Select.Item>
-                <Select.Item value="active">进行中（Active）</Select.Item>
-                <Select.Item value="shipped">已发货（Shipped）</Select.Item>
-                <Select.Item value="completed">已完结（Completed）</Select.Item>
-                <Select.Item value="cancelled">已取消（Cancelled）</Select.Item>
+                <Select.Item value="all">{t('d4u.customOrders.fulfillment.allStatuses')}</Select.Item>
+                <Select.Item value="draft">{t('d4u.customOrders.fulfillment.statusDraft')}</Select.Item>
+                <Select.Item value="active">{t('d4u.customOrders.fulfillment.statusActive')}</Select.Item>
+                <Select.Item value="shipped">{t('d4u.customOrders.fulfillment.statusShipped')}</Select.Item>
+                <Select.Item value="completed">{t('d4u.customOrders.fulfillment.statusCompleted')}</Select.Item>
+                <Select.Item value="cancelled">{t('d4u.customOrders.fulfillment.statusCancelled')}</Select.Item>
               </Select.Content>
             </Select>
           </div>
 
           <div>
             <Text size="xsmall" weight="plus" className="mb-1.5 text-ui-fg-subtle">
-              客户邮箱（精确匹配）
+              {t('d4u.customOrders.fulfillment.filterEmail')}
             </Text>
             <Input
               type="text"
@@ -212,11 +219,11 @@ export function OrdersFulfillmentTab({
 
           <div>
             <Text size="xsmall" weight="plus" className="mb-1.5 text-ui-fg-subtle">
-              合包组号
+              {t('d4u.customOrders.fulfillment.filterBundle')}
             </Text>
             <Input
               type="text"
-              placeholder="如 BUNDLE-01"
+              placeholder={t('d4u.customOrders.fulfillment.bundlePlaceholder')}
               value={bundleInput}
               onChange={e => setBundleInput(e.target.value)}
             />
@@ -225,11 +232,11 @@ export function OrdersFulfillmentTab({
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" variant="primary" isLoading={loading}>
               <MagnifyingGlass />
-              筛选
+              {t('d4u.customOrders.fulfillment.applyFilter')}
             </Button>
             <Button type="button" variant="secondary" disabled={loading} onClick={handleReset}>
               <Funnel />
-              重置
+              {t('d4u.customOrders.fulfillment.resetFilter')}
             </Button>
             <Button
               type="button"
@@ -238,7 +245,7 @@ export function OrdersFulfillmentTab({
               onClick={() => void loadOrders()}
             >
               <ArrowPath />
-              刷新
+              {t('d4u.common.refresh')}
             </Button>
           </div>
         </form>
@@ -255,24 +262,24 @@ export function OrdersFulfillmentTab({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ui-border-base px-5 py-4">
           <div>
             <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-              定制单管理与履约进度池
+              {t('d4u.customOrders.fulfillment.poolTitle')}
             </Heading>
             <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-              点击任意定制单即可打开全生命周期跟单抽屉，处理阶段推进、交付物确认、改价修订与取消测算。
+              {t('d4u.customOrders.fulfillment.poolSubtitle')}
             </Text>
           </div>
           <Badge color="grey" size="2xsmall">
-            共 {count} 笔订单
+            {t('d4u.customOrders.fulfillment.totalCount', { count })}
           </Badge>
         </div>
 
         {loading && orders.length === 0 ? (
           <div className="p-10 text-center text-sm text-ui-fg-subtle">
-            正在加载定制单列表…
+            {t('d4u.customOrders.fulfillment.loading')}
           </div>
         ) : orders.length === 0 ? (
           <div className="p-12 text-center text-sm text-ui-fg-subtle">
-            暂无符合当前筛选条件的定制单。
+            {t('d4u.customOrders.fulfillment.empty')}
           </div>
         ) : (
           <>
@@ -280,17 +287,17 @@ export function OrdersFulfillmentTab({
               <Table>
                 <Table.Header>
                   <Table.Row>
-                    <Table.HeaderCell>定制单号 / 商品</Table.HeaderCell>
-                    <Table.HeaderCell>客户邮箱</Table.HeaderCell>
-                    <Table.HeaderCell>四阶段履约进度</Table.HeaderCell>
-                    <Table.HeaderCell>实付 / 总价进度</Table.HeaderCell>
-                    <Table.HeaderCell>状态</Table.HeaderCell>
-                    <Table.HeaderCell>更新时间</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.fulfillment.colOrder')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.fulfillment.colEmail')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.fulfillment.colStages')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.fulfillment.colPayment')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.fulfillment.colStatus')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.fulfillment.colUpdated')}</Table.HeaderCell>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
                   {orders.map(order => {
-                    const statusMeta = getOrderStatusMeta(order)
+                    const statusMeta = getOrderStatusMeta(order, locale)
                     const grandTotal = order.product_total_cents + order.shipping_fee_cents
                     const netPaid = Math.max(0, order.paid_total_cents - order.refunded_total_cents)
                     const isSettled = grandTotal > 0 && netPaid >= grandTotal
@@ -316,12 +323,14 @@ export function OrdersFulfillmentTab({
                             </span>
                             {order.bundle_group_no && (
                               <Badge color="purple" size="2xsmall">
-                                合包 {order.bundle_group_no}
+                                {t('d4u.customOrders.fulfillment.bundleBadge', {
+                                  code: order.bundle_group_no,
+                                })}
                               </Badge>
                             )}
                             {order.medusa_order_id && (
                               <Badge color="blue" size="2xsmall">
-                                已转正
+                                {t('d4u.customOrders.fulfillment.promotedBadge')}
                               </Badge>
                             )}
                           </div>
@@ -364,7 +373,12 @@ export function OrdersFulfillmentTab({
                               </span>
                               {order.refunded_total_cents > 0 && (
                                 <span className="text-amber-700">
-                                  已退 {formatMoney(order.refunded_total_cents, order.currency_code)}
+                                  {t('d4u.customOrders.fulfillment.refundedShort', {
+                                    amount: formatMoney(
+                                      order.refunded_total_cents,
+                                      order.currency_code
+                                    ),
+                                  })}
                                 </span>
                               )}
                             </div>
@@ -391,7 +405,7 @@ export function OrdersFulfillmentTab({
                         </Table.Cell>
 
                         <Table.Cell className="text-xs text-ui-fg-subtle">
-                          {formatDateTime(order.updated_at)}
+                          {formatDateTime(order.updated_at, locale)}
                         </Table.Cell>
                       </Table.Row>
                     )
@@ -406,8 +420,12 @@ export function OrdersFulfillmentTab({
           <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
             <span>
               {orders.length > 0
-                ? `第 ${offset + 1}–${Math.min(offset + orders.length, count)} 条，共 ${count} 条`
-                : `当前页暂无记录，共 ${count} 条`}
+                ? t('d4u.customOrders.fulfillment.pagination', {
+                    start: offset + 1,
+                    end: Math.min(offset + orders.length, count),
+                    total: count,
+                  })
+                : t('d4u.customOrders.fulfillment.paginationEmpty', { total: count })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -417,7 +435,7 @@ export function OrdersFulfillmentTab({
                 disabled={offset === 0 || loading}
                 onClick={() => setOffset(prev => Math.max(0, prev - PAGE_LIMIT))}
               >
-                上一页
+                {t('d4u.common.previous')}
               </Button>
               <Button
                 type="button"
@@ -426,7 +444,7 @@ export function OrdersFulfillmentTab({
                 disabled={offset + PAGE_LIMIT >= count || loading}
                 onClick={() => setOffset(prev => prev + PAGE_LIMIT)}
               >
-                下一页
+                {t('d4u.common.next')}
               </Button>
             </div>
           </div>

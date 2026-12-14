@@ -39,7 +39,7 @@ test('business routes guard child components and only Order Center has a menu en
   ]) {
     assert.match(page(route), /<StaffBoundary>\s*(?:<\w+[^>]*\/>|\{null\})\s*<\/StaffBoundary>/, route)
   }
-  assert.match(page('order-center'), /defineRouteConfig\(\{\s*label:\s*'Order Center'/)
+  assert.match(page('order-center'), /defineRouteConfig\(\{\s*label:\s*'d4u\.nav\.orderCenter',\s*translationNs:\s*'translation'/)
   for (const route of ['order-management', 'legacy-orders', 'invoices', 'staff-home']) {
     assert.doesNotMatch(page(route), /defineRouteConfig|export const config/, route)
   }

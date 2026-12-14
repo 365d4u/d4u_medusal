@@ -1,4 +1,5 @@
 import { Alert, Badge, Container, Skeleton, Text } from '@medusajs/ui'
+import { useAdminI18n } from '../../lib/admin-i18n'
 import {
   formatMinorAmount,
   type OrderPage,
@@ -11,6 +12,7 @@ interface OrderCenterSummaryBarProps {
 }
 
 function CurrencySummaryCard({ bucket }: { bucket: OrderTotalBucket }) {
+  const { t, locale } = useAdminI18n()
   const code = bucket.currency_code.toUpperCase()
   return (
     <div className="rounded-lg border border-ui-border-base bg-ui-bg-subtle/40 p-4">
@@ -20,36 +22,36 @@ function CurrencySummaryCard({ bucket }: { bucket: OrderTotalBucket }) {
             {code}
           </Badge>
           <Text size="small" weight="plus" className="text-ui-fg-base tabular-nums">
-            已核金额 {bucket.count} 单
+            {t('d4u.orderCenter.summary.pricedOrdersCount', { count: bucket.count })}
           </Text>
         </div>
         <Text size="xsmall" className="text-ui-fg-muted">
-          精度 {bucket.minor_digits} 位小数
+          {t('d4u.orderCenter.summary.minorDigits', { digits: bucket.minor_digits })}
         </Text>
       </div>
 
       <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <div>
           <Text size="xsmall" className="text-ui-fg-subtle">
-            应收总额
+            {t('d4u.orderCenter.summary.totalReceivable')}
           </Text>
           <Text size="small" weight="plus" className="mt-0.5 text-ui-fg-base tabular-nums">
-            {formatMinorAmount(bucket.total_minor, bucket.currency_code, bucket.minor_digits)}
+            {formatMinorAmount(bucket.total_minor, bucket.currency_code, bucket.minor_digits, undefined, locale)}
           </Text>
         </div>
 
         <div>
           <Text size="xsmall" className="text-ui-fg-subtle">
-            净实收
+            {t('d4u.orderCenter.summary.netCaptured')}
           </Text>
           <Text size="small" weight="plus" className="mt-0.5 text-ui-fg-base tabular-nums">
-            {formatMinorAmount(bucket.net_minor, bucket.currency_code, bucket.minor_digits)}
+            {formatMinorAmount(bucket.net_minor, bucket.currency_code, bucket.minor_digits, undefined, locale)}
           </Text>
         </div>
 
         <div>
           <Text size="xsmall" className="text-ui-fg-subtle">
-            待收余额
+            {t('d4u.orderCenter.summary.dueBalance')}
           </Text>
           <Text
             size="small"
@@ -60,13 +62,13 @@ function CurrencySummaryCard({ bucket }: { bucket: OrderTotalBucket }) {
                 : 'mt-0.5 text-ui-fg-muted tabular-nums'
             }
           >
-            {formatMinorAmount(bucket.due_minor, bucket.currency_code, bucket.minor_digits)}
+            {formatMinorAmount(bucket.due_minor, bucket.currency_code, bucket.minor_digits, undefined, locale)}
           </Text>
         </div>
 
         <div>
           <Text size="xsmall" className="text-ui-fg-subtle">
-            超收待退
+            {t('d4u.orderCenter.summary.overpaidRefund')}
           </Text>
           <Text
             size="small"
@@ -77,25 +79,25 @@ function CurrencySummaryCard({ bucket }: { bucket: OrderTotalBucket }) {
                 : 'mt-0.5 text-ui-fg-muted tabular-nums'
             }
           >
-            {formatMinorAmount(bucket.overpaid_minor, bucket.currency_code, bucket.minor_digits)}
+            {formatMinorAmount(bucket.overpaid_minor, bucket.currency_code, bucket.minor_digits, undefined, locale)}
           </Text>
         </div>
 
         <div>
           <Text size="xsmall" className="text-ui-fg-subtle">
-            累计已收
+            {t('d4u.orderCenter.summary.totalCaptured')}
           </Text>
           <Text size="small" className="mt-0.5 text-ui-fg-subtle tabular-nums">
-            {formatMinorAmount(bucket.captured_minor, bucket.currency_code, bucket.minor_digits)}
+            {formatMinorAmount(bucket.captured_minor, bucket.currency_code, bucket.minor_digits, undefined, locale)}
           </Text>
         </div>
 
         <div>
           <Text size="xsmall" className="text-ui-fg-subtle">
-            累计实退
+            {t('d4u.orderCenter.summary.totalRefunded')}
           </Text>
           <Text size="small" className="mt-0.5 text-ui-fg-subtle tabular-nums">
-            {formatMinorAmount(bucket.refunded_minor, bucket.currency_code, bucket.minor_digits)}
+            {formatMinorAmount(bucket.refunded_minor, bucket.currency_code, bucket.minor_digits, undefined, locale)}
           </Text>
         </div>
       </div>
@@ -104,6 +106,8 @@ function CurrencySummaryCard({ bucket }: { bucket: OrderTotalBucket }) {
 }
 
 export function OrderCenterSummaryBar({ page, loading }: OrderCenterSummaryBarProps) {
+  const { t } = useAdminI18n()
+
   if (loading) {
     return (
       <Container className="p-4">
@@ -123,35 +127,35 @@ export function OrderCenterSummaryBar({ page, loading }: OrderCenterSummaryBarPr
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <Text size="small" weight="plus" className="text-ui-fg-base">
-            当前筛选权威汇总
+            {t('d4u.orderCenter.summary.title')}
           </Text>
           <Badge color="grey" size="2xsmall" className="tabular-nums">
-            匹配总单数：{page.count}
+            {t('d4u.orderCenter.summary.matchedCount', { count: page.count })}
           </Badge>
           <Badge
             color={page.unpriced_count > 0 ? 'orange' : 'green'}
             size="2xsmall"
             className="tabular-nums"
           >
-            金额待核单数：{page.unpriced_count}
+            {t('d4u.orderCenter.summary.unpricedCount', { count: page.unpriced_count })}
           </Badge>
         </div>
         <Text size="xsmall" className="text-ui-fg-muted">
-          汇总由服务端按币种逐单计算差额后聚合，覆盖筛选后的全部页
+          {t('d4u.orderCenter.summary.subtitle')}
         </Text>
       </div>
 
       {page.unpriced_count > 0 && (
         <Alert variant="warning">
-          当前筛选结果中有 {page.unpriced_count} 笔订单权威金额无法核验（amounts = null），已自动排除在各币种汇总之外，绝不按 0 计入统计。请筛查待核风险原因后复核。
+          {t('d4u.orderCenter.summary.unpricedWarning', { count: page.unpriced_count })}
         </Alert>
       )}
 
       {page.totals.length === 0 ? (
         <div className="rounded-lg border border-dashed border-ui-border-base px-4 py-3 text-xs text-ui-fg-subtle">
           {page.count === 0
-            ? '当前筛选条件下暂无订单。'
-            : '当前筛选结果均为金额待核订单，暂无可聚合的币种统计。'}
+            ? t('d4u.orderCenter.summary.emptyNoOrders')
+            : t('d4u.orderCenter.summary.emptyAllUnpriced')}
         </div>
       ) : (
         <div className="space-y-2.5">

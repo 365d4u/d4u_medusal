@@ -12,12 +12,15 @@ import {
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { Alert, Badge, Button, Container, Heading, Text } from '@medusajs/ui'
 import { ArrowPath, ArrowRightOnRectangle, ExclamationCircleSolid, ShieldCheck } from '@medusajs/icons'
+import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
+import { translateAdmin, useAdminI18n } from './admin-i18n'
 import {
   DEFAULT_IAM_LOGOUT_PATH,
   DEFAULT_LOGIN_PATH,
   buildLoginRedirectTarget,
   classifyStaffAccessStatus,
   filterSafeIamApplications,
+  getStaffPageLabel,
   navigateTopWindow,
   performStaffIamLogout,
   type StaffAccessErrorKind,
@@ -60,17 +63,26 @@ function allowed(data: StaffAccessMeResponse | null | undefined, path: string): 
   )
 }
 
-function defaultLanding(data: StaffAccessMeResponse | null | undefined): { path: string; label: string } {
-  if (data?.grant?.super_admin === true) return { path: '/order-center', label: 'Order Center' }
+function defaultLanding(
+  data: StaffAccessMeResponse | null | undefined,
+  locale?: string | null
+): { path: string; label: string } {
+  const orderCenterLabel = translateAdmin('d4u.nav.orderCenter', undefined, locale)
+  if (data?.grant?.super_admin === true) return { path: '/order-center', label: orderCenterLabel }
   const granted = Array.isArray(data?.grant?.pages) ? data.grant.pages : []
   const pages = Array.isArray(data?.pages) ? data.pages : []
   for (const page of pages) {
     if (granted.includes(page.id) && Array.isArray(page.paths)) {
       const firstPath = page.paths.find((p): p is string => typeof p === 'string' && p.startsWith('/'))
-      if (firstPath) return { path: firstPath, label: page.label || page.id }
+      if (firstPath) {
+        return {
+          path: firstPath,
+          label: getStaffPageLabel(page.id, page.label || page.id, locale),
+        }
+      }
     }
   }
-  return { path: '/order-center', label: 'Order Center' }
+  return { path: '/order-center', label: orderCenterLabel }
 }
 
 interface BoundaryErrorState {
@@ -102,16 +114,19 @@ function BoundaryStateCard({
       data-testid={testId}
     >
       <Container className="flex w-full max-w-lg flex-col gap-4 p-6">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ExclamationCircleSolid className="text-ui-fg-error h-5 w-5 shrink-0" />
             <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
               {title}
             </Heading>
           </div>
-          <Badge color={badgeColor} size="2xsmall">
-            {badge}
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Badge color={badgeColor} size="2xsmall">
+              {badge}
+            </Badge>
+            <AdminLanguageSwitch compact />
+          </div>
         </div>
 
         <Text size="small" className="text-ui-fg-subtle leading-relaxed">
@@ -131,7 +146,7 @@ function BoundaryStateCard({
 }
 
 // A modal dialog also makes content rendered through portals inert.
-function UnavailableOverlay({ children }: { children: ReactNode }) {
+function UnavailableOverlay({ ariaLabel, children }: { ariaLabel: string; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -141,7 +156,7 @@ function UnavailableOverlay({ children }: { children: ReactNode }) {
   return (
     <dialog
       ref={ref}
-      aria-label="认证服务暂时不可用"
+      aria-label={ariaLabel}
       onCancel={event => event.preventDefault()}
       className="bg-ui-bg-subtle"
       style={{ margin: 0, padding: 0, border: 0, width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none' }}
@@ -152,6 +167,7 @@ function UnavailableOverlay({ children }: { children: ReactNode }) {
 }
 
 export function StaffBoundary({ children }: { children: ReactNode }) {
+  const { t, locale } = useAdminI18n()
   const location = useLocation()
   const [data, setData] = useState<StaffAccessMeResponse | null>(null)
   const [errorState, setErrorState] = useState<BoundaryErrorState | null>(null)
@@ -232,7 +248,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
       if (result.ok) {
         navigateTopWindow(result.redirectUrl)
       } else {
-        setLogoutError(result.error || '退出登录失败，请稍后重试。')
+        setLogoutError(result.error || translateAdmin('d4u.boundary.logoutFailed'))
       }
       return result
     } finally {
@@ -262,8 +278,8 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
           applications: [],
           error:
             res.status === 503
-              ? '365D IAM 应用目录暂时不可用（503），请稍后重试。'
-              : `暂无法加载 365D 应用列表（HTTP ${res.status}）。`,
+              ? translateAdmin('d4u.boundary.appsUnavailable503')
+              : translateAdmin('d4u.boundary.appsLoadFailed', { status: res.status }),
         }
       }
       const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
@@ -275,7 +291,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
       return {
         ok: false,
         applications: [],
-        error: '网络异常，暂无法加载 365D 应用列表，请稍后重试。',
+        error: translateAdmin('d4u.boundary.appsNetworkError'),
       }
     }
   }, [authProvider])
@@ -303,8 +319,8 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
       testId="staff-boundary-unavailable"
       badge={errorState.code ? `HTTP ${errorState.status} · ${errorState.code}` : `HTTP ${errorState.status}`}
       badgeColor="orange"
-      title="认证服务暂时不可用（503）"
-      description="认证服务暂时不可用（503），当前登录状态已保留，请稍后重试。无需重新登录，服务恢复后点击下方按钮即可继续。"
+      title={t('d4u.boundary.unavailableTitle')}
+      description={t('d4u.boundary.unavailableDesc')}
     >
       <Button
         type="button"
@@ -314,7 +330,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
         onClick={() => void refreshAccess()}
       >
         <ArrowPath className="h-4 w-4" />
-        {checking ? '检测中…' : '重新检测'}
+        {checking ? t('d4u.boundary.rechecking') : t('d4u.boundary.recheck')}
       </Button>
     </BoundaryStateCard>
   ) : null
@@ -330,8 +346,8 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
         testId="staff-boundary-forbidden"
         badge="HTTP 403"
         badgeColor="red"
-        title="暂未分配后台权限"
-        description="你的账号暂未分配后台权限，请联系超级管理员在「员工权限管理（Staff Access）」中为你配置后重试。"
+        title={t('d4u.boundary.forbiddenTitle')}
+        description={t('d4u.boundary.forbiddenDesc')}
         logoutError={logoutError}
       >
         <Button
@@ -342,13 +358,13 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
           onClick={() => void signOut()}
         >
           <ArrowRightOnRectangle className="h-4 w-4" />
-          {signingOut ? '退出中…' : '安全退出'}
+          {signingOut ? t('d4u.boundary.signingOut') : t('d4u.boundary.signOut')}
         </Button>
         <a
           href={DEFAULT_LOGIN_PATH}
           className="text-ui-fg-interactive hover:underline text-sm font-medium"
         >
-          返回登录页
+          {t('d4u.boundary.backToLogin')}
         </a>
       </BoundaryStateCard>
     )
@@ -359,7 +375,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
       <div className="flex min-h-[40vh] items-center justify-center p-8" data-testid="staff-boundary-loading">
         <div className="flex items-center gap-2 text-sm text-ui-fg-subtle">
           <ShieldCheck className="h-4 w-4" />
-          <Text size="small">正在校验员工后台权限…</Text>
+          <Text size="small">{t('d4u.boundary.checking')}</Text>
         </div>
       </div>
     )
@@ -369,10 +385,10 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     return (
       <BoundaryStateCard
         testId="staff-boundary-disabled"
-        badge="未授权"
+        badge={t('d4u.boundary.disabledBadge')}
         badgeColor="red"
-        title="暂未分配后台权限"
-        description="你的账号暂未分配后台权限或已被停用，请联系超级管理员在「员工权限管理（Staff Access）」中启用并分配页面。"
+        title={t('d4u.boundary.forbiddenTitle')}
+        description={t('d4u.boundary.disabledDesc')}
         logoutError={logoutError}
       >
         <Button
@@ -383,28 +399,28 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
           onClick={() => void signOut()}
         >
           <ArrowRightOnRectangle className="h-4 w-4" />
-          {signingOut ? '退出中…' : '安全退出'}
+          {signingOut ? t('d4u.boundary.signingOut') : t('d4u.boundary.signOut')}
         </Button>
         <a
           href={DEFAULT_LOGIN_PATH}
           className="text-ui-fg-interactive hover:underline text-sm font-medium"
         >
-          返回登录页
+          {t('d4u.boundary.backToLogin')}
         </a>
       </BoundaryStateCard>
     )
   }
 
-  const landing = defaultLanding(data)
+  const landing = defaultLanding(data, locale)
   if (path === '/' || path === '/staff-home') {
     if (allowed(data, landing.path)) return <Navigate to={landing.path} replace />
     return (
       <BoundaryStateCard
         testId="staff-boundary-no-pages"
-        badge="无可用页面"
+        badge={t('d4u.boundary.noPagesBadge')}
         badgeColor="grey"
-        title="未分配可访问的后台页面"
-        description="你的账号暂未分配任何后台页面，请联系超级管理员配置权限。"
+        title={t('d4u.boundary.noPagesTitle')}
+        description={t('d4u.boundary.noPagesDesc')}
         logoutError={logoutError}
       >
         <Button
@@ -415,7 +431,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
           onClick={() => void signOut()}
         >
           <ArrowRightOnRectangle className="h-4 w-4" />
-          {signingOut ? '退出中…' : '安全退出'}
+          {signingOut ? t('d4u.boundary.signingOut') : t('d4u.boundary.signOut')}
         </Button>
       </BoundaryStateCard>
     )
@@ -425,10 +441,10 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     return (
       <BoundaryStateCard
         testId="staff-boundary-page-denied"
-        badge="页面无权限"
+        badge={t('d4u.boundary.pageDeniedBadge')}
         badgeColor="red"
-        title="当前页面未授权访问"
-        description="你的账号尚未获得该页面的访问权限。如需使用请联系超级管理员。"
+        title={t('d4u.boundary.pageDeniedTitle')}
+        description={t('d4u.boundary.pageDeniedDesc')}
         logoutError={logoutError}
       >
         {allowed(data, landing.path) && (
@@ -436,7 +452,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
             to={landing.path}
             className="text-ui-fg-interactive hover:underline text-sm font-medium"
           >
-            前往 {landing.label}
+            {t('d4u.boundary.goToLanding', { label: landing.label })}
           </Link>
         )}
         <Button
@@ -447,7 +463,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
           onClick={() => void signOut()}
         >
           <ArrowRightOnRectangle className="h-4 w-4" />
-          {signingOut ? '退出中…' : '安全退出'}
+          {signingOut ? t('d4u.boundary.signingOut') : t('d4u.boundary.signOut')}
         </Button>
       </BoundaryStateCard>
     )
@@ -457,7 +473,11 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
   return (
     <Access.Provider key={identityKey} value={contextValue}>
       {children}
-      {unavailable && <UnavailableOverlay>{unavailable}</UnavailableOverlay>}
+      {unavailable && (
+        <UnavailableOverlay ariaLabel={t('d4u.boundary.unavailableDialogAria')}>
+          {unavailable}
+        </UnavailableOverlay>
+      )}
     </Access.Provider>
   )
 }

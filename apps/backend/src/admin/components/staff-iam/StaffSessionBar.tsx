@@ -7,6 +7,8 @@ import {
   SquaresPlus,
   User,
 } from '@medusajs/icons'
+import { AdminLanguageSwitch } from '../AdminLanguageSwitch'
+import { useAdminI18n } from '../../lib/admin-i18n'
 import { useStaffAccess } from '../../lib/staff-boundary'
 import {
   formatIamIdentityDisplay,
@@ -14,6 +16,7 @@ import {
 } from '../../lib/staff-iam'
 
 export function StaffSessionBar() {
+  const { t, locale, isZh } = useAdminI18n()
   const access = useStaffAccess()
   const [appsOpen, setAppsOpen] = useState(false)
   const [appsLoading, setAppsLoading] = useState(false)
@@ -29,11 +32,14 @@ export function StaffSessionBar() {
   const isIamSession = access?.auth_provider === 'staff-iam'
   const iamProfile = access?.iam_profile ?? null
   const display = iamProfile
-    ? formatIamIdentityDisplay({
-        display_name: iamProfile.display_name,
-        email: iamProfile.email,
-        subject: iamProfile.subject,
-      })
+    ? formatIamIdentityDisplay(
+        {
+          display_name: iamProfile.display_name,
+          email: iamProfile.email,
+          subject: iamProfile.subject,
+        },
+        locale
+      )
     : null
 
   const fetchApps = useCallback(async () => {
@@ -48,12 +54,12 @@ export function StaffSessionBar() {
         setApps(result.applications)
         setAppsLoaded(true)
       } else {
-        setAppsError(result.error || '暂无法获取 365D 应用列表，请稍后重试。')
+        setAppsError(result.error || t('d4u.session.appsLoadFallback'))
       }
     } finally {
       if (seq === appsSeq.current) setAppsLoading(false)
     }
-  }, [access, isIamSession])
+  }, [access, isIamSession, t])
 
   const handleOpenChange = (open: boolean) => {
     setAppsOpen(open)
@@ -69,7 +75,7 @@ export function StaffSessionBar() {
     try {
       const result = await access.signOut()
       if (!result.ok) {
-        setLogoutError(result.error || '退出登录失败，请稍后重试。')
+        setLogoutError(result.error || t('d4u.session.logoutFallback'))
       }
     } finally {
       setSigningOut(false)
@@ -81,6 +87,8 @@ export function StaffSessionBar() {
   return (
     <div className="flex flex-col items-end gap-2" data-testid="staff-session-bar">
       <div className="flex flex-wrap items-center justify-end gap-2">
+        <AdminLanguageSwitch />
+
         {isIamSession && display ? (
           <div className="border-ui-border-base bg-ui-bg-subtle flex items-center gap-2 rounded-md border px-2.5 py-1.5">
             <User className="text-ui-fg-subtle h-3.5 w-3.5 shrink-0" />
@@ -100,7 +108,7 @@ export function StaffSessionBar() {
           </div>
         ) : (
           <Badge color="grey" size="2xsmall">
-            本地后台会话
+            {t('d4u.session.localSession')}
           </Badge>
         )}
 
@@ -109,13 +117,13 @@ export function StaffSessionBar() {
             <Popover.Trigger asChild>
               <Button type="button" variant="secondary" size="small">
                 <SquaresPlus className="h-3.5 w-3.5" />
-                切换 365D 应用
+                {t('d4u.session.switchApps')}
               </Button>
             </Popover.Trigger>
             <Popover.Content align="end" className="w-72 p-3">
               <div className="mb-2 flex items-center justify-between">
                 <Text size="small" weight="plus" className="text-ui-fg-base">
-                  365D 工作台应用
+                  {t('d4u.session.workspaceApps')}
                 </Text>
                 <Button
                   type="button"
@@ -125,13 +133,13 @@ export function StaffSessionBar() {
                   onClick={() => void fetchApps()}
                 >
                   <ArrowPath className="h-3.5 w-3.5" />
-                  刷新
+                  {t('d4u.common.refresh')}
                 </Button>
               </div>
 
               {appsLoading ? (
                 <Text size="xsmall" className="text-ui-fg-subtle py-3 text-center">
-                  正在加载应用列表…
+                  {t('d4u.session.loadingApps')}
                 </Text>
               ) : appsError ? (
                 <div className="flex flex-col gap-2">
@@ -144,55 +152,59 @@ export function StaffSessionBar() {
                     size="small"
                     onClick={() => void fetchApps()}
                   >
-                    重试加载
+                    {t('d4u.session.retryLoad')}
                   </Button>
                 </div>
               ) : apps.length === 0 ? (
                 <Text size="xsmall" className="text-ui-fg-subtle py-2">
-                  暂无可切换的其他 365D 应用。
+                  {t('d4u.session.noOtherApps')}
                 </Text>
               ) : (
                 <ul className="flex flex-col gap-1" data-testid="staff-iam-applications-list">
-                  {apps.map(app => (
-                    <li key={app.id}>
-                      {app.current ? (
-                        <div className="bg-ui-bg-subtle flex items-center justify-between rounded-md px-2.5 py-2">
-                          <div className="min-w-0">
-                            <Text size="small" weight="plus" className="truncate text-ui-fg-base">
-                              {app.nameZh || app.name}
-                            </Text>
-                            {app.nameZh && app.nameZh !== app.name && (
-                              <Text size="xsmall" className="truncate text-ui-fg-subtle">
-                                {app.name}
+                  {apps.map(app => {
+                    const primaryName = isZh ? (app.nameZh || app.name) : app.name
+                    const showEnglishSubtitle = isZh && Boolean(app.nameZh && app.nameZh !== app.name)
+                    return (
+                      <li key={app.id}>
+                        {app.current ? (
+                          <div className="bg-ui-bg-subtle flex items-center justify-between rounded-md px-2.5 py-2">
+                            <div className="min-w-0">
+                              <Text size="small" weight="plus" className="truncate text-ui-fg-base">
+                                {primaryName}
                               </Text>
-                            )}
+                              {showEnglishSubtitle && (
+                                <Text size="xsmall" className="truncate text-ui-fg-subtle">
+                                  {app.name}
+                                </Text>
+                              )}
+                            </div>
+                            <Badge color="green" size="2xsmall">
+                              {t('d4u.session.currentApp')}
+                            </Badge>
                           </div>
-                          <Badge color="green" size="2xsmall">
-                            当前应用
-                          </Badge>
-                        </div>
-                      ) : (
-                        <a
-                          href={app.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="hover:bg-ui-bg-base-hover flex items-center justify-between rounded-md px-2.5 py-2 transition-colors"
-                        >
-                          <div className="min-w-0">
-                            <Text size="small" weight="plus" className="truncate text-ui-fg-base">
-                              {app.nameZh || app.name}
-                            </Text>
-                            {app.nameZh && app.nameZh !== app.name && (
-                              <Text size="xsmall" className="truncate text-ui-fg-subtle">
-                                {app.name}
+                        ) : (
+                          <a
+                            href={app.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="hover:bg-ui-bg-base-hover flex items-center justify-between rounded-md px-2.5 py-2 transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <Text size="small" weight="plus" className="truncate text-ui-fg-base">
+                                {primaryName}
                               </Text>
-                            )}
-                          </div>
-                          <ArrowUpRightOnBox className="text-ui-fg-subtle h-3.5 w-3.5 shrink-0" />
-                        </a>
-                      )}
-                    </li>
-                  ))}
+                              {showEnglishSubtitle && (
+                                <Text size="xsmall" className="truncate text-ui-fg-subtle">
+                                  {app.name}
+                                </Text>
+                              )}
+                            </div>
+                            <ArrowUpRightOnBox className="text-ui-fg-subtle h-3.5 w-3.5 shrink-0" />
+                          </a>
+                        )}
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
             </Popover.Content>
@@ -207,7 +219,7 @@ export function StaffSessionBar() {
           onClick={() => void handleSignOut()}
         >
           <ArrowRightOnRectangle className="h-3.5 w-3.5" />
-          {signingOut ? '退出中…' : '退出登录'}
+          {signingOut ? t('d4u.session.signingOut') : t('d4u.session.signOut')}
         </Button>
       </div>
 

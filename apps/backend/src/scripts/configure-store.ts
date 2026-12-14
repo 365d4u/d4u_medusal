@@ -19,7 +19,16 @@ export default async function configure({ container }: ExecArgs) {
   if(!location) [location]=(await createStockLocationsWorkflow(container).run({input:{locations:[{name:"365D4U Warehouse"}]}})).result
   await linkSalesChannelsToStockLocationWorkflow(container).run({input:{id:location.id,add:[channel.id]}})
   const [store]=await container.resolve(Modules.STORE).listStores()
-  await updateStoresWorkflow(container).run({input:{selector:{id:store.id},update:{default_location_id:location.id}}})
+  const useDefaultName = !store.name || ["Medusa Store", "365D4U Commerce"].includes(store.name)
+  await updateStoresWorkflow(container).run({
+    input: {
+      selector: { id: store.id },
+      update: {
+        ...(useDefaultName ? { name: "365d4u Store" } : {}),
+        default_location_id: location.id,
+      },
+    },
+  })
   const [profile]=await fulfillment.listShippingProfiles({type:"default"})
   let [set]=await fulfillment.listFulfillmentSets({name:"365D4U Delivery"},{relations:["service_zones"]})
   if(!set){

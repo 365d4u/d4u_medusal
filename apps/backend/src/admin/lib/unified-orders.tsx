@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Outlet, useSearchParams } from 'react-router-dom'
 import { Tabs } from '@medusajs/ui'
+import { getIntlLocale, translateAdmin, useAdminI18n } from './admin-i18n'
 import { Frame, label } from './management-ui'
 import { useStaffAccess } from './staff-boundary'
+import { StaffSessionBar } from '../components/staff-iam/StaffSessionBar'
 import { OrderCenterWorkbench } from '../components/order-center/OrderCenterWorkbench'
 
 export type OrdersWorkspaceView = 'center' | 'legacy'
@@ -15,14 +17,18 @@ export function resolveOrdersViewMode(params: URLSearchParams): OrdersWorkspaceV
   return 'center'
 }
 
-const date = (v: any) =>
-  v ? new Date(v).toLocaleString('en-GB', { timeZone: 'Asia/Shanghai' }) : '—'
+const LEGACY_STATUSES = ['pending', 'paid', 'refunded', 'partially_refunded', 'failed', 'draft', 'canceled'] as const
+
+const formatLegacyDate = (v: any, locale?: string | null) =>
+  v ? new Date(v).toLocaleString(getIntlLocale(locale), { timeZone: 'Asia/Shanghai' }) : '—'
+
 const money = (n: any, c: string) => `${(c || 'USD').toUpperCase()} ${Number(n || 0).toFixed(2)}`
-const method = (s: string) =>
+
+const formatLegacyMethod = (s: string, creditCardLabel: string) =>
   s?.includes('apple')
     ? 'Apple Pay'
     : s?.includes('ocean')
-      ? 'Credit card'
+      ? creditCardLabel
       : s?.includes('paypal') || s?.includes('ppcp')
         ? 'PayPal'
         : s || '—'
@@ -33,11 +39,12 @@ async function legacyApi(query: string) {
     cache: 'no-store',
   })
   const d = await r.json()
-  if (!r.ok) throw Error(d.message || 'Unable to load orders')
+  if (!r.ok) throw Error(d.message || translateAdmin('d4u.orderCenter.legacy.loadError'))
   return d
 }
 
 function Address({ title, value }: any) {
+  const { t } = useAdminI18n()
   return (
     <div className="card">
       <h2>{title}</h2>
@@ -56,62 +63,81 @@ function Address({ title, value }: any) {
           <p>{value.phone}</p>
         </>
       ) : (
-        <p>Not provided</p>
+        <p>{t('d4u.orderCenter.legacy.notProvided')}</p>
       )}
     </div>
   )
 }
 
 function LegacyDetail({ data, onBack }: any) {
+  const { t, locale } = useAdminI18n()
   const o = data.order
+  const creditCardLabel = t('d4u.orderCenter.legacy.methodCreditCard')
+  const formatStatus = (s: string) =>
+    LEGACY_STATUSES.includes(s as (typeof LEGACY_STATUSES)[number])
+      ? t(`d4u.orderCenter.legacy.statuses.${s}`)
+      : label(s)
+
   return (
     <>
-      <button onClick={onBack}>← Back to orders</button>
+      <button onClick={onBack}>{t('d4u.orderCenter.legacy.backToOrders')}</button>
       <div className="toolbar">
-        <h2>Order #{o.display_id}</h2>
+        <h2>{t('d4u.orderCenter.legacy.orderHeading', { id: o.display_id })}</h2>
         <a className="action" href={'/admin/order-management/pdf?id=' + encodeURIComponent(o.id)}>
-          Download PDF
+          {t('d4u.orderCenter.legacy.downloadPdf')}
         </a>
         {!data.legacy && (
           <a className="action" href={'/app/orders/' + o.id}>
-            Edit order / payment actions
+            {t('d4u.orderCenter.legacy.editOrderActions')}
           </a>
         )}
         {data.invoice && (
           <a className="action" href={data.invoice.payment_url} target="_blank" rel="noreferrer">
-            View payment page
+            {t('d4u.orderCenter.legacy.viewPaymentPage')}
           </a>
         )}
       </div>
       <div className="grid">
         <div className="card">
-          <h2>General</h2>
-          <p>Status: {data.invoice?.status || o.status}</p>
-          <p>Created: {date(o.created_at)}</p>
+          <h2>{t('d4u.orderCenter.legacy.general')}</h2>
           <p>
-            Paid: {date(data.invoice?.paid_at || data.payments?.find((p: any) => p.captured_at)?.captured_at)}
+            {t('d4u.orderCenter.legacy.status')}: {formatStatus(data.invoice?.status || o.status)}
           </p>
-          <p>Email: {o.email || 'Not provided'}</p>
-          <p>Total: {money(o.total, o.currency_code)}</p>
-          {o.metadata?.delivery_no && <p>Delivery: {o.metadata.delivery_no}</p>}
-          {data.legacy && (
-            <p className="muted">
-              Imported WordPress order. Financial actions use the original store.
+          <p>
+            {t('d4u.orderCenter.legacy.created')}: {formatLegacyDate(o.created_at, locale)}
+          </p>
+          <p>
+            {t('d4u.orderCenter.legacy.paid')}:{' '}
+            {formatLegacyDate(
+              data.invoice?.paid_at || data.payments?.find((p: any) => p.captured_at)?.captured_at,
+              locale
+            )}
+          </p>
+          <p>
+            {t('d4u.orderCenter.legacy.email')}: {o.email || t('d4u.orderCenter.legacy.notProvided')}
+          </p>
+          <p>
+            {t('d4u.orderCenter.legacy.total')}: {money(o.total, o.currency_code)}
+          </p>
+          {o.metadata?.delivery_no && (
+            <p>
+              {t('d4u.orderCenter.legacy.delivery')}: {o.metadata.delivery_no}
             </p>
           )}
+          {data.legacy && <p className="muted">{t('d4u.orderCenter.legacy.importedNotice')}</p>}
         </div>
-        <Address title="Billing" value={o.billing_address} />
-        <Address title="Shipping" value={o.shipping_address} />
+        <Address title={t('d4u.orderCenter.legacy.billing')} value={o.billing_address} />
+        <Address title={t('d4u.orderCenter.legacy.shipping')} value={o.shipping_address} />
       </div>
       <div className="card">
-        <h2>Items</h2>
+        <h2>{t('d4u.orderCenter.legacy.items')}</h2>
         <table>
           <thead>
             <tr>
-              <th>Item</th>
-              <th>Quantity</th>
-              <th>Unit price</th>
-              <th>Total</th>
+              <th>{t('d4u.orderCenter.legacy.colItem')}</th>
+              <th>{t('d4u.orderCenter.legacy.colQuantity')}</th>
+              <th>{t('d4u.orderCenter.legacy.colUnitPrice')}</th>
+              <th>{t('d4u.orderCenter.legacy.colTotal')}</th>
             </tr>
           </thead>
           <tbody>
@@ -125,15 +151,17 @@ function LegacyDetail({ data, onBack }: any) {
             ))}
           </tbody>
         </table>
-        <p style={{ textAlign: 'right' }}>Order total: {money(o.total, o.currency_code)}</p>
+        <p style={{ textAlign: 'right' }}>
+          {t('d4u.orderCenter.legacy.orderTotal', { amount: money(o.total, o.currency_code) })}
+        </p>
         <p style={{ whiteSpace: 'pre-wrap' }}>{data.invoice?.customer_note || data.note}</p>
       </div>
       <div className="card">
-        <h2>Payments</h2>
+        <h2>{t('d4u.orderCenter.legacy.payments')}</h2>
         {data.payments?.length ? (
           data.payments.map((p: any, i: number) => (
             <section key={i}>
-              <h3>{method(p.provider_id)}</h3>
+              <h3>{formatLegacyMethod(p.provider_id, creditCardLabel)}</h3>
               <div className="grid">
                 {Object.entries(p)
                   .filter(([k, v]) => v !== null && !['captures', 'receipt'].includes(k))
@@ -145,7 +173,7 @@ function LegacyDetail({ data, onBack }: any) {
               </div>
               {p.receipt && (
                 <details>
-                  <summary>Gateway receipt</summary>
+                  <summary>{t('d4u.orderCenter.legacy.gatewayReceipt')}</summary>
                   {Object.entries(p.receipt).map(([k, v]) => (
                     <p key={k}>
                       {label(k)}: {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
@@ -156,15 +184,16 @@ function LegacyDetail({ data, onBack }: any) {
             </section>
           ))
         ) : (
-          <p>No captured payment.</p>
+          <p>{t('d4u.orderCenter.legacy.noCapturedPayment')}</p>
         )}
         {data.attempts?.length > 0 && (
           <details>
-            <summary>Payment attempts ({data.attempts.length})</summary>
+            <summary>{t('d4u.orderCenter.legacy.paymentAttempts', { count: data.attempts.length })}</summary>
             {data.attempts.map((p: any) => (
               <div className="card" key={p.id}>
                 <p>
-                  {method(p.provider_id)} · {p.status} · {date(p.created_at)}
+                  {formatLegacyMethod(p.provider_id, creditCardLabel)} · {p.status} ·{' '}
+                  {formatLegacyDate(p.created_at, locale)}
                 </p>
                 <p>{p.id}</p>
                 {p.receipt && <p>{p.receipt.details}</p>}
@@ -174,35 +203,36 @@ function LegacyDetail({ data, onBack }: any) {
         )}
         {data.refunds?.length > 0 && (
           <details>
-            <summary>Refunds</summary>
+            <summary>{t('d4u.orderCenter.legacy.refunds')}</summary>
             {data.refunds.map((r: any) => (
               <p key={r.id}>
-                {money(r.amount, o.currency_code)} · {date(r.created_at)} · {r.note}
+                {money(r.amount, o.currency_code)} · {formatLegacyDate(r.created_at, locale)} · {r.note}
               </p>
             ))}
           </details>
         )}
       </div>
       <div className="card">
-        <h2>Activity & change history</h2>
+        <h2>{t('d4u.orderCenter.legacy.activityHistory')}</h2>
         {data.history?.events?.map((e: any) => (
           <details key={e.id}>
             <summary>
-              {date(e.occurred_at)} · {e.actor_name || e.actor || 'System'} ·{' '}
-              {label(e.source || e.operation || 'Order note')}
+              {formatLegacyDate(e.occurred_at, locale)} ·{' '}
+              {e.actor_name || e.actor || t('d4u.orderCenter.legacy.systemActor')} ·{' '}
+              {e.source || e.operation ? label(e.source || e.operation) : t('d4u.orderCenter.legacy.orderNote')}
             </summary>
             {e.content ? (
               <p>{e.content}</p>
             ) : (
               <div className="grid">
                 <div>
-                  <h3>Before</h3>
+                  <h3>{t('d4u.orderCenter.legacy.before')}</h3>
                   <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {JSON.stringify(e.before_value, null, 2)}
                   </pre>
                 </div>
                 <div>
-                  <h3>After</h3>
+                  <h3>{t('d4u.orderCenter.legacy.after')}</h3>
                   <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {JSON.stringify(e.after_value, null, 2)}
                   </pre>
@@ -213,13 +243,14 @@ function LegacyDetail({ data, onBack }: any) {
         ))}
       </div>
       <a className="action" href={'/app/email-log'}>
-        Email log
+        {t('d4u.orderCenter.legacy.emailLogLink')}
       </a>
     </>
   )
 }
 
 function LegacyOrderManagementView() {
+  const { t, locale } = useAdminI18n()
   const [params, setParams] = useSearchParams()
   const id = params.get('id')
   const [data, setData] = useState<any>({ orders: [], counts: {}, methods: [] })
@@ -283,8 +314,14 @@ function LegacyOrderManagementView() {
     setSelected([])
   }
 
+  const creditCardLabel = t('d4u.orderCenter.legacy.methodCreditCard')
+  const formatStatus = (s: string) =>
+    LEGACY_STATUSES.includes(s as (typeof LEGACY_STATUSES)[number])
+      ? t(`d4u.orderCenter.legacy.statuses.${s}`)
+      : label(s)
+
   return (
-    <Frame title="历史与原版订单管理">
+    <Frame title={t('d4u.orderCenter.legacy.title')} showLanguageSwitch={false}>
       <p className="error" role="status">
         {error}
       </p>
@@ -292,85 +329,77 @@ function LegacyOrderManagementView() {
         detail?.order?.id === id ? (
           <LegacyDetail data={detail} onBack={() => navigate({ id: null })} />
         ) : (
-          <p>Loading order…</p>
+          <p>{t('d4u.orderCenter.legacy.loadingOrder')}</p>
         )
       ) : (
         <>
           <div className="toolbar">
-            {['', 'pending', 'paid', 'refunded', 'partially_refunded', 'failed', 'draft', 'canceled'].map(
-              s => (
-                <button
-                  className={filter.status === s ? 'primary' : ''}
-                  key={s}
-                  onClick={() => change('status', s)}
-                >
-                  {s ? label(s) : 'All'} (
-                  {s
-                    ? data.counts[s] || 0
-                    : (Object.values(data.counts).reduce(
-                        (n: number, v: any) => n + Number(v),
-                        0
-                      ) as number)}
-                  )
-                </button>
-              )
-            )}
+            {['', ...LEGACY_STATUSES].map(s => (
+              <button
+                className={filter.status === s ? 'primary' : ''}
+                key={s}
+                onClick={() => change('status', s)}
+              >
+                {s ? formatStatus(s) : t('d4u.common.all')} (
+                {s
+                  ? data.counts[s] || 0
+                  : (Object.values(data.counts).reduce((n: number, v: any) => n + Number(v), 0) as number)}
+                )
+              </button>
+            ))}
           </div>
           <div className="toolbar">
             <input
-              placeholder="Order, email, transaction, cdNo or delivery"
+              placeholder={t('d4u.orderCenter.legacy.searchPlaceholder')}
               value={filter.q}
               onChange={e => change('q', e.target.value)}
             />
             <select
-              aria-label="Source"
+              aria-label={t('d4u.orderCenter.legacy.sourceAria')}
               value={filter.source}
               onChange={e => change('source', e.target.value)}
             >
-              <option value="">All sources</option>
-              <option value="medusa">New orders</option>
-              <option value="wordpress">WooCommerce</option>
+              <option value="">{t('d4u.orderCenter.legacy.allSources')}</option>
+              <option value="medusa">{t('d4u.orderCenter.legacy.sourceNew')}</option>
+              <option value="wordpress">{t('d4u.orderCenter.legacy.sourceWoo')}</option>
             </select>
             <select
-              aria-label="Payment method"
+              aria-label={t('d4u.orderCenter.legacy.paymentMethodAria')}
               value={filter.method}
               onChange={e => change('method', e.target.value)}
             >
-              <option value="">All payment methods</option>
+              <option value="">{t('d4u.orderCenter.legacy.allPaymentMethods')}</option>
               {data.methods.map((m: string) => (
                 <option key={m} value={m}>
-                  {method(m)} ({m})
+                  {formatLegacyMethod(m, creditCardLabel)} ({m})
                 </option>
               ))}
             </select>
-            <select
-              value={filter.date_field}
-              onChange={e => change('date_field', e.target.value)}
-            >
-              <option value="created">Created date</option>
-              <option value="paid">Payment date</option>
+            <select value={filter.date_field} onChange={e => change('date_field', e.target.value)}>
+              <option value="created">{t('d4u.orderCenter.legacy.dateCreated')}</option>
+              <option value="paid">{t('d4u.orderCenter.legacy.datePaid')}</option>
             </select>
             <input
-              aria-label="From date"
+              aria-label={t('d4u.orderCenter.legacy.fromDateAria')}
               type="date"
               value={filter.from}
               onChange={e => change('from', e.target.value)}
             />
             <input
-              aria-label="To date"
+              aria-label={t('d4u.orderCenter.legacy.toDateAria')}
               type="date"
               value={filter.to}
               onChange={e => change('to', e.target.value)}
             />
             <select
-              aria-label="Sort"
+              aria-label={t('d4u.orderCenter.legacy.sortAria')}
               value={filter.sort}
               onChange={e => change('sort', e.target.value)}
             >
-              <option value="paid">Sort: Payment time</option>
-              <option value="created">Sort: Created</option>
-              <option value="number">Sort: Order number</option>
-              <option value="amount">Sort: Amount</option>
+              <option value="paid">{t('d4u.orderCenter.legacy.sortPaid')}</option>
+              <option value="created">{t('d4u.orderCenter.legacy.sortCreated')}</option>
+              <option value="number">{t('d4u.orderCenter.legacy.sortNumber')}</option>
+              <option value="amount">{t('d4u.orderCenter.legacy.sortAmount')}</option>
             </select>
           </div>
           <div className="toolbar">
@@ -379,10 +408,10 @@ function LegacyOrderManagementView() {
                 className="action"
                 href={'/admin/order-management/pdf?ids=' + encodeURIComponent(selected.join(','))}
               >
-                Export selected PDFs ({selected.length})
+                {t('d4u.orderCenter.legacy.exportSelectedPdfs', { count: selected.length })}
               </a>
             )}
-            <span>{data.count || 0} orders · Beijing time (UTC+8)</span>
+            <span>{t('d4u.orderCenter.legacy.ordersCountTz', { count: data.count || 0 })}</span>
           </div>
           <div className="scroll">
             <table>
@@ -390,17 +419,17 @@ function LegacyOrderManagementView() {
                 <tr>
                   {[
                     '',
-                    'Order',
-                    'cdNo',
-                    'Created',
-                    'Status',
-                    'Pay time',
-                    'Payment method',
-                    'Transaction ID',
-                    'Delivery No',
-                    'Total',
-                    'Export status',
-                    'Origin',
+                    t('d4u.orderCenter.legacy.colOrder'),
+                    t('d4u.orderCenter.legacy.colCdNo'),
+                    t('d4u.orderCenter.legacy.colCreated'),
+                    t('d4u.orderCenter.legacy.colStatus'),
+                    t('d4u.orderCenter.legacy.colPayTime'),
+                    t('d4u.orderCenter.legacy.colPaymentMethod'),
+                    t('d4u.orderCenter.legacy.colTransactionId'),
+                    t('d4u.orderCenter.legacy.colDeliveryNo'),
+                    t('d4u.orderCenter.legacy.colTotal'),
+                    t('d4u.orderCenter.legacy.colExportStatus'),
+                    t('d4u.orderCenter.legacy.colOrigin'),
                   ].map((v, i) => (
                     <th key={i}>{v}</th>
                   ))}
@@ -412,14 +441,12 @@ function LegacyOrderManagementView() {
                     <td>
                       <input
                         type="checkbox"
-                        aria-label={'Select ' + o.number}
+                        aria-label={t('d4u.orderCenter.legacy.selectOrderAria', { number: o.number })}
                         checked={selected.includes(o.id)}
                         disabled={!selected.includes(o.id) && selected.length >= 20}
                         onChange={e =>
                           setSelected(
-                            e.target.checked
-                              ? [...selected, o.id]
-                              : selected.filter(v => v !== o.id)
+                            e.target.checked ? [...selected, o.id] : selected.filter(v => v !== o.id)
                           )
                         }
                       />
@@ -429,10 +456,10 @@ function LegacyOrderManagementView() {
                       <p>{o.email}</p>
                     </td>
                     <td>{o.cd_no || '—'}</td>
-                    <td>{date(o.created_at)}</td>
-                    <td>{label(o.status)}</td>
-                    <td>{date(o.paid_at)}</td>
-                    <td>{method(o.method)}</td>
+                    <td>{formatLegacyDate(o.created_at, locale)}</td>
+                    <td>{formatStatus(o.status)}</td>
+                    <td>{formatLegacyDate(o.paid_at, locale)}</td>
+                    <td>{formatLegacyMethod(o.method, creditCardLabel)}</td>
                     <td>{o.transaction_id || '—'}</td>
                     <td>{o.delivery_no || '—'}</td>
                     <td>{money(o.amount, o.currency_code)}</td>
@@ -445,11 +472,11 @@ function LegacyOrderManagementView() {
           </div>
           <div className="toolbar">
             <button disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 25))}>
-              Previous
+              {t('d4u.common.previous')}
             </button>
-            <span>Page {Math.floor(offset / 25) + 1}</span>
+            <span>{t('d4u.orderCenter.legacy.pageNumber', { page: Math.floor(offset / 25) + 1 })}</span>
             <button disabled={offset + 25 >= data.count} onClick={() => setOffset(offset + 25)}>
-              Next
+              {t('d4u.common.next')}
             </button>
           </div>
         </>
@@ -459,12 +486,18 @@ function LegacyOrderManagementView() {
 }
 
 export default function Orders() {
+  const { t } = useAdminI18n('d4u.nav.orderCenter')
   const [params, setParams] = useSearchParams()
   const access = useStaffAccess()
   const isSuperAdmin = access?.grant?.super_admin === true
   // A new grant replaces both the list and the drawer before the next paint.
   const accessKey = JSON.stringify([
-    access?.grant, access?.user_id, access?.actor_id, access?.roles, access?.scopes, access?.permissions,
+    access?.grant,
+    access?.user_id,
+    access?.actor_id,
+    access?.roles,
+    access?.scopes,
+    access?.permissions,
   ])
   const activeView = resolveOrdersViewMode(params)
 
@@ -486,10 +519,13 @@ export default function Orders() {
     <>
       <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 pb-10">
         <Tabs value={activeView} onValueChange={handleViewChange}>
-          <Tabs.List className="flex flex-wrap gap-1">
-            <Tabs.Trigger value="center">统一订单中心（主视图）</Tabs.Trigger>
-            <Tabs.Trigger value="legacy">历史与原版订单管理（含 WooCommerce / PDF）</Tabs.Trigger>
-          </Tabs.List>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Tabs.List className="flex flex-wrap gap-1">
+              <Tabs.Trigger value="center">{t('d4u.orderCenter.tabs.center')}</Tabs.Trigger>
+              <Tabs.Trigger value="legacy">{t('d4u.orderCenter.tabs.legacy')}</Tabs.Trigger>
+            </Tabs.List>
+            <StaffSessionBar />
+          </div>
 
           <Tabs.Content value="center" className="pt-4">
             <OrderCenterWorkbench key={accessKey} isSuperAdmin={isSuperAdmin} />

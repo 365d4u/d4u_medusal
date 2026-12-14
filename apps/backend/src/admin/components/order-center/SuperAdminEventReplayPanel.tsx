@@ -13,6 +13,7 @@ import {
   toast,
 } from '@medusajs/ui'
 import { ArrowPath, ShieldCheck } from '@medusajs/icons'
+import { useAdminI18n } from '../../lib/admin-i18n'
 import {
   MAX_REPLAY_WINDOW_MS,
   mapOrderCenterErrorMessage,
@@ -45,6 +46,7 @@ export function SuperAdminEventReplayPanel({ isSuperAdmin }: { isSuperAdmin: boo
 }
 
 function ReplayForm() {
+  const { t, locale } = useAdminI18n()
   const initialWindow = useMemo(() => buildWindowPreset(6), [])
   const [environment, setEnvironment] = useState<OrderEventEnvironment>('production')
   const [target, setTarget] = useState<OrderEventTarget>('webhook')
@@ -61,24 +63,24 @@ function ReplayForm() {
     const start = Date.parse(fromValue)
     const end = Date.parse(toValue)
     if (!Number.isFinite(start) || !Number.isFinite(end)) {
-      return { valid: false, label: '请输入有效的起止时间' }
+      return { valid: false, label: t('d4u.orderCenter.replay.windowInvalid') }
     }
     const diff = end - start
     if (diff <= 0) {
-      return { valid: false, label: '结束时间必须晚于开始时间' }
+      return { valid: false, label: t('d4u.orderCenter.replay.windowEndBeforeStart') }
     }
     const hours = diff / 3_600_000
     if (diff > MAX_REPLAY_WINDOW_MS) {
       return {
         valid: false,
-        label: `当前时间窗 ${hours.toFixed(1)}h，超出 24h 上限`,
+        label: t('d4u.orderCenter.replay.windowExceeds', { hours: hours.toFixed(1) }),
       }
     }
     return {
       valid: true,
-      label: `当前时间窗 ${hours.toFixed(1)}h（符合 ≤ 24h 约束）`,
+      label: t('d4u.orderCenter.replay.windowValid', { hours: hours.toFixed(1) }),
     }
-  }, [fromValue, toValue])
+  }, [fromValue, toValue, t])
 
   const applyPreset = (hours: number) => {
     const next = buildWindowPreset(hours)
@@ -92,14 +94,17 @@ function ReplayForm() {
     setError(null)
     setReceipt(null)
 
-    const validation = validateReplayRequest({
-      environment,
-      event_id: eventId,
-      target,
-      from: fromValue,
-      to: toValue,
-      reason: sanitizeSingleLineText(reason),
-    })
+    const validation = validateReplayRequest(
+      {
+        environment,
+        event_id: eventId,
+        target,
+        from: fromValue,
+        to: toValue,
+        reason: sanitizeSingleLineText(reason),
+      },
+      locale
+    )
 
     if (!validation.ok) {
       setError(validation.error)
@@ -110,9 +115,9 @@ function ReplayForm() {
     try {
       const result = await orderCenterApi.replayOrderEvent(validation.payload)
       setReceipt(result)
-      toast.success(`受控重放已受理：${result.replay_id}`)
+      toast.success(t('d4u.orderCenter.replay.acceptedToast', { id: result.replay_id }))
     } catch (err) {
-      setError(mapOrderCenterErrorMessage(err, '事件受控重放提交失败'))
+      setError(mapOrderCenterErrorMessage(err, t('d4u.orderCenter.errors.replayFailed'), locale))
     } finally {
       setSubmitting(false)
     }
@@ -124,64 +129,64 @@ function ReplayForm() {
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-              超管专属 · 单事件受控重放
+              {t('d4u.orderCenter.replay.title')}
             </Heading>
             <Badge color="purple" size="2xsmall">
               <ShieldCheck className="mr-1 h-3 w-3" />
-              Super Admin Only
+              {t('d4u.orderCenter.replay.superAdminOnly')}
             </Badge>
             <Badge color="grey" size="2xsmall">
               POST /admin/order-center/events/replay
             </Badge>
           </div>
           <Text size="small" className="mt-1 text-ui-fg-subtle">
-            仅限对已处于 held / dead_letter 状态的单条出站事件执行单一目标、有界时间窗（≤ 24 小时）审计重放；系统严禁全量重发。
+            {t('d4u.orderCenter.replay.subtitle')}
           </Text>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <Button type="button" size="small" variant="secondary" onClick={() => applyPreset(1)}>
-            近 1 小时
+            {t('d4u.orderCenter.replay.preset1h')}
           </Button>
           <Button type="button" size="small" variant="secondary" onClick={() => applyPreset(6)}>
-            近 6 小时
+            {t('d4u.orderCenter.replay.preset6h')}
           </Button>
           <Button type="button" size="small" variant="secondary" onClick={() => applyPreset(24)}>
-            近 24 小时
+            {t('d4u.orderCenter.replay.preset24h')}
           </Button>
         </div>
       </div>
 
-      <Alert variant="warning">
-        操作前须知：若目标记录为 DELIVERY_OUTCOME_UNKNOWN，请务必先按 event_id 向目标消费方核对回执，确认未受理后再填写审计原因提交；标记为 UNKNOWN_OCCURRENCE 的事件禁止直接重放。
-      </Alert>
+      <Alert variant="warning">{t('d4u.orderCenter.replay.warning')}</Alert>
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="space-y-1.5">
-            <Label htmlFor="oc-replay-env">目标环境 (environment)</Label>
+            <Label htmlFor="oc-replay-env">{t('d4u.orderCenter.replay.envLabel')}</Label>
             <Select
+              key={'environment-' + locale}
               value={environment}
               onValueChange={value => setEnvironment(value as OrderEventEnvironment)}
             >
               <Select.Trigger id="oc-replay-env">
-                <Select.Value placeholder="选择环境" />
+                <Select.Value placeholder={t('d4u.orderCenter.replay.envPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="production">production（生产环境）</Select.Item>
-                <Select.Item value="test">test（测试环境）</Select.Item>
+                <Select.Item value="production">{t('d4u.orderCenter.replay.envProd')}</Select.Item>
+                <Select.Item value="test">{t('d4u.orderCenter.replay.envTest')}</Select.Item>
               </Select.Content>
             </Select>
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="oc-replay-target">投递目标 (target)</Label>
+            <Label htmlFor="oc-replay-target">{t('d4u.orderCenter.replay.targetLabel')}</Label>
             <Select
+              key={'target-' + locale}
               value={target}
               onValueChange={value => setTarget(value as OrderEventTarget)}
             >
               <Select.Trigger id="oc-replay-target">
-                <Select.Value placeholder="选择通道" />
+                <Select.Value placeholder={t('d4u.orderCenter.replay.targetPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
                 <Select.Item value="webhook">webhook</Select.Item>
@@ -191,17 +196,17 @@ function ReplayForm() {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="oc-replay-event-id">事件 ID (event_id)</Label>
+            <Label htmlFor="oc-replay-event-id">{t('d4u.orderCenter.replay.eventIdLabel')}</Label>
             <Input
               id="oc-replay-event-id"
-              placeholder="例如：order-v1:production:order_01...:fully_paid:1"
+              placeholder={t('d4u.orderCenter.replay.eventIdPlaceholder')}
               value={eventId}
               onPaste={e => {
                 const raw = e.clipboardData.getData('text')
                 if (/[\r\n]/.test(raw)) {
                   e.preventDefault()
                   setEventId('')
-                  setError('请粘贴单一事件 ID，不能包含换行。')
+                  setError(t('d4u.orderCenter.replay.eventIdNewlineError'))
                 }
               }}
               onChange={e => setEventId(e.target.value)}
@@ -212,7 +217,7 @@ function ReplayForm() {
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="space-y-1.5">
-            <Label htmlFor="oc-replay-from">窗口起点 (from)</Label>
+            <Label htmlFor="oc-replay-from">{t('d4u.orderCenter.replay.fromLabel')}</Label>
             <Input
               id="oc-replay-from"
               type="datetime-local"
@@ -224,7 +229,7 @@ function ReplayForm() {
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="oc-replay-to">窗口终点 (to)</Label>
+              <Label htmlFor="oc-replay-to">{t('d4u.orderCenter.replay.toLabel')}</Label>
               <Badge color={windowStatus.valid ? 'green' : 'red'} size="2xsmall">
                 {windowStatus.label}
               </Badge>
@@ -241,7 +246,7 @@ function ReplayForm() {
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <Label htmlFor="oc-replay-reason">审计原因 (reason，必填，≤ 500 字)</Label>
+            <Label htmlFor="oc-replay-reason">{t('d4u.orderCenter.replay.reasonLabel')}</Label>
             <Text size="xsmall" className="text-ui-fg-muted tabular-nums">
               {reason.trim().length} / 500
             </Text>
@@ -249,7 +254,7 @@ function ReplayForm() {
           <Textarea
             id="oc-replay-reason"
             rows={2}
-            placeholder="请记录核对回执结果与本次单事件重放原因（将写入 d4u_order_replay 审计表）"
+            placeholder={t('d4u.orderCenter.replay.reasonPlaceholder')}
             value={reason}
             onChange={e => setReason(e.target.value)}
             required
@@ -261,10 +266,10 @@ function ReplayForm() {
         {receipt && (
           <Alert variant="success">
             <div className="space-y-1 text-xs">
-              <div className="font-semibold">单事件受控重放已受理（HTTP 202）</div>
-              <div className="font-mono">replay_id: {receipt.replay_id}</div>
+              <div className="font-semibold">{t('d4u.orderCenter.replay.acceptedTitle')}</div>
+              <div className="font-mono">{t('d4u.orderCenter.replay.replayId', { id: receipt.replay_id })}</div>
               <div className="font-mono">
-                event_id: {receipt.event_id} · target: {receipt.target}
+                {t('d4u.orderCenter.replay.eventInfo', { id: receipt.event_id, target: receipt.target })}
               </div>
             </div>
           </Alert>
@@ -278,7 +283,7 @@ function ReplayForm() {
             isLoading={submitting}
           >
             <ArrowPath />
-            提交单事件审计重放
+            {t('d4u.orderCenter.replay.submitButton')}
           </Button>
         </div>
       </form>

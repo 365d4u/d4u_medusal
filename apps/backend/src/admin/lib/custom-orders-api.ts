@@ -1,3 +1,5 @@
+import { getIntlLocale, translateAdmin } from './admin-i18n'
+
 export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
 export type FulfillmentStageNo = 1 | 2 | 3 | 4
 export type CustomOrderDbStatus = 'draft' | 'active' | 'shipped' | 'completed' | 'cancelled'
@@ -626,11 +628,14 @@ export function formatSignedDeltaMoney(cents: number, currencyCode = 'usd'): str
   return formatMoney(0, currencyCode)
 }
 
-export function formatDateTime(iso: string | null | undefined): string {
+export function formatDateTime(
+  iso: string | null | undefined,
+  locale?: string | null
+): string {
   if (!iso) return '—'
   const timestamp = Date.parse(iso)
   if (Number.isNaN(timestamp)) return iso
-  return new Date(timestamp).toLocaleString('zh-CN', {
+  return new Date(timestamp).toLocaleString(getIntlLocale(locale), {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -653,18 +658,19 @@ export function generateIdempotencyKey(prefix: string): string {
 // Business Domain Labels, Badges & Helpers
 // ---------------------------------------------------------------------------
 
-export const STAGE_LABELS: Record<FulfillmentStageNo, { short: string; full: string }> = {
-  1: { short: '平面概念', full: '第 1 阶 · 平面概念设计' },
-  2: { short: '3D 设计', full: '第 2 阶 · 3D 建模设计' },
-  3: { short: '生产 QC', full: '第 3 阶 · 工厂生产与成品 QC' },
-  4: { short: '成品发货', full: '第 4 阶 · 成品发货交付' },
-}
-
-export function getStageLabel(stage: number | null | undefined, full = false): string {
+export function getStageLabel(
+  stage: number | null | undefined,
+  full = false,
+  locale?: string | null
+): string {
   if (stage === 1 || stage === 2 || stage === 3 || stage === 4) {
-    return full ? STAGE_LABELS[stage].full : STAGE_LABELS[stage].short
+    return translateAdmin(
+      `d4u.customOrders.stages.s${stage}${full ? 'Full' : 'Short'}`,
+      undefined,
+      locale
+    )
   }
-  return '待启动'
+  return translateAdmin('d4u.customOrders.stages.pending', undefined, locale)
 }
 
 export interface StatusMeta {
@@ -673,115 +679,216 @@ export interface StatusMeta {
 }
 
 export function getOrderStatusMeta(
-  order: Pick<CustomOrderRecord, 'status' | 'current_stage' | 'stage_started'>
+  order: Pick<CustomOrderRecord, 'status' | 'current_stage' | 'stage_started'>,
+  locale?: string | null
 ): StatusMeta {
   if (order.status === 'draft') {
-    return { label: '初创草稿', color: 'grey' }
+    return { label: translateAdmin('d4u.customOrders.orderStatuses.draft', undefined, locale), color: 'grey' }
   }
   if (order.status === 'shipped') {
-    return { label: '已发货', color: 'purple' }
+    return { label: translateAdmin('d4u.customOrders.orderStatuses.shipped', undefined, locale), color: 'purple' }
   }
   if (order.status === 'completed') {
-    return { label: '已完结', color: 'green' }
+    return { label: translateAdmin('d4u.customOrders.orderStatuses.completed', undefined, locale), color: 'green' }
   }
   if (order.status === 'cancelled') {
-    return { label: '已取消', color: 'red' }
+    return { label: translateAdmin('d4u.customOrders.orderStatuses.cancelled', undefined, locale), color: 'red' }
   }
   if (!order.stage_started) {
-    return { label: '已付待排单', color: 'blue' }
+    return {
+      label: translateAdmin('d4u.customOrders.orderStatuses.paidPendingStart', undefined, locale),
+      color: 'blue',
+    }
   }
   if (order.current_stage === 4) {
-    return { label: '在制·第 4 阶 待发货', color: 'green' }
+    return {
+      label: translateAdmin('d4u.customOrders.orderStatuses.stage4Ready', undefined, locale),
+      color: 'green',
+    }
   }
   return {
-    label: `在制·第 ${order.current_stage} 阶 ${getStageLabel(order.current_stage)}`,
+    label: translateAdmin(
+      'd4u.customOrders.orderStatuses.activeStage',
+      { stage: order.current_stage, label: getStageLabel(order.current_stage, false, locale) },
+      locale
+    ),
     color: 'blue',
   }
 }
 
-export function getPaymentCardStatusMeta(status: PaymentCardEffectiveStatus | string): StatusMeta {
+export function getPaymentCardStatusMeta(
+  status: PaymentCardEffectiveStatus | string,
+  locale?: string | null
+): StatusMeta {
   switch (status) {
     case 'open':
-      return { label: '待支付', color: 'green' }
+      return { label: translateAdmin('d4u.customOrders.cardStatuses.open', undefined, locale), color: 'green' }
     case 'processing':
-      return { label: '支付处理中', color: 'purple' }
+      return {
+        label: translateAdmin('d4u.customOrders.cardStatuses.processing', undefined, locale),
+        color: 'purple',
+      }
     case 'paid':
-      return { label: '已支付', color: 'blue' }
+      return { label: translateAdmin('d4u.customOrders.cardStatuses.paid', undefined, locale), color: 'blue' }
     case 'expired':
-      return { label: '已过期', color: 'orange' }
+      return {
+        label: translateAdmin('d4u.customOrders.cardStatuses.expired', undefined, locale),
+        color: 'orange',
+      }
     case 'cancelled':
-      return { label: '已取消', color: 'grey' }
+      return {
+        label: translateAdmin('d4u.customOrders.cardStatuses.cancelled', undefined, locale),
+        color: 'grey',
+      }
     default:
       return { label: status, color: 'grey' }
   }
 }
 
-export function getPaymentIntentStatusMeta(status: PaymentIntentStatus | string): StatusMeta {
+export function getPaymentIntentStatusMeta(
+  status: PaymentIntentStatus | string,
+  locale?: string | null
+): StatusMeta {
   switch (status) {
     case 'unallocated_needs_refund':
-      return { label: '异常待退款', color: 'red' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.unallocated_needs_refund', undefined, locale),
+        color: 'red',
+      }
     case 'captured_pending_allocation':
-      return { label: '已扣款待拆账', color: 'orange' }
+      return {
+        label: translateAdmin(
+          'd4u.customOrders.intentStatuses.captured_pending_allocation',
+          undefined,
+          locale
+        ),
+        color: 'orange',
+      }
     case 'settled':
-      return { label: '已入账', color: 'green' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.settled', undefined, locale),
+        color: 'green',
+      }
     case 'pending_gateway':
-      return { label: '网关处理中', color: 'blue' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.pending_gateway', undefined, locale),
+        color: 'blue',
+      }
     case 'created':
-      return { label: '已创建', color: 'grey' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.created', undefined, locale),
+        color: 'grey',
+      }
     case 'failed':
-      return { label: '失败', color: 'red' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.failed', undefined, locale),
+        color: 'red',
+      }
     case 'cancelled':
-      return { label: '已取消/已退清', color: 'grey' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.cancelled', undefined, locale),
+        color: 'grey',
+      }
     case 'expired':
-      return { label: '已过期', color: 'orange' }
+      return {
+        label: translateAdmin('d4u.customOrders.intentStatuses.expired', undefined, locale),
+        color: 'orange',
+      }
     default:
       return { label: status, color: 'grey' }
   }
 }
 
-export function getRefundStatusMeta(status: RefundStatus | string): StatusMeta {
+export function getRefundStatusMeta(
+  status: RefundStatus | string,
+  locale?: string | null
+): StatusMeta {
   switch (status) {
     case 'succeeded':
-      return { label: '退款成功', color: 'green' }
+      return {
+        label: translateAdmin('d4u.customOrders.refundStatuses.succeeded', undefined, locale),
+        color: 'green',
+      }
     case 'pending':
-      return { label: '退款处理中', color: 'orange' }
+      return {
+        label: translateAdmin('d4u.customOrders.refundStatuses.pending', undefined, locale),
+        color: 'orange',
+      }
     case 'failed':
-      return { label: '退款失败/已结案', color: 'red' }
+      return {
+        label: translateAdmin('d4u.customOrders.refundStatuses.failed', undefined, locale),
+        color: 'red',
+      }
     default:
       return { label: status, color: 'grey' }
   }
 }
 
-export function getOutboxStatusMeta(status: OutboxStatus | string): StatusMeta {
+export function getOutboxStatusMeta(
+  status: OutboxStatus | string,
+  locale?: string | null
+): StatusMeta {
   switch (status) {
     case 'delivered':
-      return { label: '已投递', color: 'green' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxStatuses.delivered', undefined, locale),
+        color: 'green',
+      }
     case 'pending':
-      return { label: '待投递', color: 'blue' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxStatuses.pending', undefined, locale),
+        color: 'blue',
+      }
     case 'processing':
-      return { label: '投递中', color: 'purple' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxStatuses.processing', undefined, locale),
+        color: 'purple',
+      }
     case 'dead_letter':
-      return { label: '死信待处理', color: 'red' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxStatuses.dead_letter', undefined, locale),
+        color: 'red',
+      }
     default:
       return { label: status, color: 'grey' }
   }
 }
 
-export function getOutboxChannelMeta(channel?: OutboxDeliveryChannel | string | null): StatusMeta {
+export function getOutboxChannelMeta(
+  channel?: OutboxDeliveryChannel | string | null,
+  locale?: string | null
+): StatusMeta {
   switch (channel) {
     case 'webhook':
-      return { label: 'Webhook', color: 'blue' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxChannels.webhook', undefined, locale),
+        color: 'blue',
+      }
     case 'amqp':
-      return { label: '阿里云 RabbitMQ', color: 'purple' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxChannels.amqp', undefined, locale),
+        color: 'purple',
+      }
     case 'customer_email':
-      return { label: '客户收款邮件', color: 'green' }
+      return {
+        label: translateAdmin('d4u.customOrders.outboxChannels.customer_email', undefined, locale),
+        color: 'green',
+      }
     default:
-      return { label: channel ? String(channel) : 'Webhook', color: 'grey' }
+      return {
+        label: channel
+          ? String(channel)
+          : translateAdmin('d4u.customOrders.outboxChannels.webhook', undefined, locale),
+        color: 'grey',
+      }
   }
 }
 
-export function getOutboxChannelLabel(channel?: OutboxDeliveryChannel | string | null): string {
-  return getOutboxChannelMeta(channel).label
+export function getOutboxChannelLabel(
+  channel?: OutboxDeliveryChannel | string | null,
+  locale?: string | null
+): string {
+  return getOutboxChannelMeta(channel, locale).label
 }
 
 export function resolveArtifactReviewStatus(
@@ -804,146 +911,179 @@ export function resolveArtifactReviewStatus(
 }
 
 export function getArtifactReviewStatusMeta(
-  artifact: Pick<CustomOrderArtifactRecord, 'review_status' | 'customer_confirmed_at' | 'review_json'>
+  artifact: Pick<CustomOrderArtifactRecord, 'review_status' | 'customer_confirmed_at' | 'review_json'>,
+  locale?: string | null
 ): StatusMeta {
   const status = resolveArtifactReviewStatus(artifact)
   switch (status) {
     case 'approved':
-      return { label: '已确认', color: 'green' }
+      return {
+        label: translateAdmin('d4u.customOrders.artifactReviewStatuses.approved', undefined, locale),
+        color: 'green',
+      }
     case 'revision_requested':
-      return { label: '需修改', color: 'red' }
+      return {
+        label: translateAdmin(
+          'd4u.customOrders.artifactReviewStatuses.revision_requested',
+          undefined,
+          locale
+        ),
+        color: 'red',
+      }
     case 'pending_review':
     default:
-      return { label: '待确认', color: 'orange' }
+      return {
+        label: translateAdmin(
+          'd4u.customOrders.artifactReviewStatuses.pending_review',
+          undefined,
+          locale
+        ),
+        color: 'orange',
+      }
   }
 }
 
 export function getArtifactReviewChannelLabel(
-  channel?: ArtifactReviewChannel | string | null
+  channel?: ArtifactReviewChannel | string | null,
+  locale?: string | null
 ): string {
   switch (channel) {
     case 'customer_self':
     case 'customer':
-      return '客户自助'
+      return translateAdmin(
+        'd4u.customOrders.artifactReviewChannels.customer_self',
+        undefined,
+        locale
+      )
     case 'staff_proxy':
-      return '员工代确认'
+      return translateAdmin(
+        'd4u.customOrders.artifactReviewChannels.staff_proxy',
+        undefined,
+        locale
+      )
     default:
       return ''
   }
 }
 
-export function getRoleLabel(role: StaffRole, isSuperadmin: boolean): string {
-  if (isSuperadmin) return '超级管理员'
+export function getRoleLabel(
+  role: StaffRole,
+  isSuperadmin: boolean,
+  locale?: string | null
+): string {
+  if (isSuperadmin) {
+    return translateAdmin('d4u.customOrders.roles.superadmin', undefined, locale)
+  }
   switch (role) {
     case 'admin':
-      return '管理员'
+      return translateAdmin('d4u.customOrders.roles.admin', undefined, locale)
     case 'finance':
-      return '财务专员'
+      return translateAdmin('d4u.customOrders.roles.finance', undefined, locale)
     case 'supervisor':
-      return '业务主管'
+      return translateAdmin('d4u.customOrders.roles.supervisor', undefined, locale)
     case 'staff':
     default:
-      return '客服 / 跟单'
+      return translateAdmin('d4u.customOrders.roles.staff', undefined, locale)
   }
 }
 
-export function getProviderLabel(provider: string): string {
+export function getProviderLabel(provider: string, locale?: string | null): string {
   switch (provider) {
     case 'paypal_ppcp':
-      return 'PayPal'
+      return translateAdmin('d4u.customOrders.providers.paypal_ppcp', undefined, locale)
     case 'paypal_pay_in_4':
-      return 'PayPal Pay in 4'
+      return translateAdmin('d4u.customOrders.providers.paypal_pay_in_4', undefined, locale)
     case 'ocean_card':
-      return 'Oceanpayment 信用卡'
+      return translateAdmin('d4u.customOrders.providers.ocean_card', undefined, locale)
     case 'ocean_applepay':
-      return 'Oceanpayment Apple Pay'
+      return translateAdmin('d4u.customOrders.providers.ocean_applepay', undefined, locale)
     case 'klarna':
-      return 'Klarna 分期'
+      return translateAdmin('d4u.customOrders.providers.klarna', undefined, locale)
     case 'afterpay':
-      return 'Afterpay 分期'
+      return translateAdmin('d4u.customOrders.providers.afterpay', undefined, locale)
     case 'affirm':
-      return 'Affirm 分期'
+      return translateAdmin('d4u.customOrders.providers.affirm', undefined, locale)
     case 'bank_wire':
-      return '银行电汇'
+      return translateAdmin('d4u.customOrders.providers.bank_wire', undefined, locale)
     case 'manual_recorded':
-      return '线下人工录款'
+      return translateAdmin('d4u.customOrders.providers.manual_recorded', undefined, locale)
     default:
       return provider
   }
 }
 
-export function getArtifactKindLabel(kind: string): string {
+export function getArtifactKindLabel(kind: string, locale?: string | null): string {
   switch (kind) {
     case 'concept_sketch':
-      return '平面概念草图'
+      return translateAdmin('d4u.customOrders.artifactKinds.concept_sketch', undefined, locale)
     case 'cad_3d_render':
     case 'cad_3d':
-      return '3D 建模渲染图'
+      return translateAdmin('d4u.customOrders.artifactKinds.cad_3d_render', undefined, locale)
     case 'wax_model':
-      return '蜡模实拍'
+      return translateAdmin('d4u.customOrders.artifactKinds.wax_model', undefined, locale)
     case 'production_qc_photo':
     case 'production_photo':
-      return '生产 / 成品实拍'
+      return translateAdmin('d4u.customOrders.artifactKinds.production_qc_photo', undefined, locale)
     case 'production_qc_video':
     case 'qc_video':
-      return '成品 QC 视频'
+      return translateAdmin('d4u.customOrders.artifactKinds.production_qc_video', undefined, locale)
     case 'packaging_photo':
-      return '出货包装照'
+      return translateAdmin('d4u.customOrders.artifactKinds.packaging_photo', undefined, locale)
     case 'other':
-      return '规格单 / 其他交付物'
+      return translateAdmin('d4u.customOrders.artifactKinds.other', undefined, locale)
     default:
       return kind
   }
 }
 
-export function getOverrideTypeLabel(type: string): string {
+export function getOverrideTypeLabel(type: string, locale?: string | null): string {
   switch (type) {
     case 'supervisor_override':
-      return '主管特批放行'
+      return translateAdmin('d4u.customOrders.overrideTypes.supervisor_override', undefined, locale)
     case 'superadmin_final_shipment_override':
-      return '超管尾款发货特批'
+      return translateAdmin(
+        'd4u.customOrders.overrideTypes.superadmin_final_shipment_override',
+        undefined,
+        locale
+      )
     case 'ready_to_ship_cancellation':
-      return '待发货取消审批'
+      return translateAdmin(
+        'd4u.customOrders.overrideTypes.ready_to_ship_cancellation',
+        undefined,
+        locale
+      )
     case 'finance_refund':
-      return '财务核准覆盖退款额'
+      return translateAdmin('d4u.customOrders.overrideTypes.finance_refund', undefined, locale)
     default:
       return type
   }
 }
 
-export function getEventTypeLabel(eventType: string): string {
-  switch (eventType) {
-    case 'custom_order.promoted':
-      return '草稿首付转正'
-    case 'custom_order.payment_recorded':
-      return '订单实收入账'
-    case 'custom_order.fully_paid':
-      return '订单 100% 结清'
-    case 'custom_order.stage_unlocked':
-      return '履约阶段放行'
-    case 'custom_order.stage_advanced':
-      return '履约阶段推进'
-    case 'custom_order.artifact_reviewed':
-      return '交付物审阅确认'
-    case 'custom_order.shipped':
-      return '订单已发货'
-    case 'custom_order.completed':
-      return '订单已完结'
-    case 'custom_order.quote_revised':
-      return '报价变更修订'
-    case 'custom_order.cancelled':
-      return '订单取消'
-    case 'custom_order.refund_recorded':
-      return '订单实退入账'
-    case 'custom_payment_card.settled':
-      return '聚合支付卡片结清'
-    case 'custom_payment_intent.unallocated_needs_refund':
-      return '异常扣款待退款'
-    case 'custom_payment_intent.refund_recorded':
-      return '异常意图实退入账'
-    default:
-      return eventType
+export function getEventTypeLabel(eventType: string, locale?: string | null): string {
+  const knownEventTypes = new Set([
+    'custom_order.promoted',
+    'custom_order.payment_recorded',
+    'custom_order.fully_paid',
+    'custom_order.stage_unlocked',
+    'custom_order.stage_advanced',
+    'custom_order.artifact_reviewed',
+    'custom_order.shipped',
+    'custom_order.completed',
+    'custom_order.quote_revised',
+    'custom_order.cancelled',
+    'custom_order.refund_recorded',
+    'custom_payment_card.settled',
+    'custom_payment_intent.unallocated_needs_refund',
+    'custom_payment_intent.refund_recorded',
+  ])
+  if (knownEventTypes.has(eventType)) {
+    return translateAdmin(
+      `d4u.customOrders.eventTypes.${eventType.replace(/\./g, '_')}`,
+      undefined,
+      locale
+    )
   }
+  return eventType
 }
 
 export function matchesOrderLookup(
@@ -1073,14 +1213,22 @@ export function shouldApplyOrderDetailSnapshot(
   return incoming.version >= current.version
 }
 
-export function getBlockingReasonLabel(reason: string): string {
+export function getBlockingReasonLabel(reason: string, locale?: string | null): string {
   switch (reason) {
     case 'PREVIOUS_STAGE_ARTIFACT_UNAPPROVED':
-      return '上一阶段交付物尚未确认通过'
+      return translateAdmin(
+        'd4u.customOrders.blockingReasons.PREVIOUS_STAGE_ARTIFACT_UNAPPROVED',
+        undefined,
+        locale
+      )
     case 'INSUFFICIENT_PAYMENT':
-      return '累计实付尚未达到本阶段放行水位线'
+      return translateAdmin(
+        'd4u.customOrders.blockingReasons.INSUFFICIENT_PAYMENT',
+        undefined,
+        locale
+      )
     case 'NOT_NEXT_STAGE':
-      return '需按顺序先推进前置阶段'
+      return translateAdmin('d4u.customOrders.blockingReasons.NOT_NEXT_STAGE', undefined, locale)
     default:
       return reason
   }
@@ -1134,15 +1282,46 @@ export function buildCustomerLookupQuery(
   return { customer_id: trimmed, displayLabel: trimmed }
 }
 
-export function summarizeSpecs(specJson: CustomOrderSpecs | null | undefined): string {
+export function summarizeSpecs(
+  specJson: CustomOrderSpecs | null | undefined,
+  locale?: string | null
+): string {
   if (!specJson) return ''
   const parts: string[] = []
-  if (specJson.metal_type) parts.push(`材质：${specJson.metal_type}`)
-  if (specJson.main_stone) parts.push(`主石：${specJson.main_stone}`)
-  if (specJson.ring_size_or_dimension) parts.push(`尺寸：${specJson.ring_size_or_dimension}`)
-  if (specJson.side_stones) parts.push(`副石：${specJson.side_stones}`)
-  if (specJson.engraving_text) parts.push(`刻字：${specJson.engraving_text}`)
-  if (specJson.note) parts.push(`备注：${specJson.note}`)
+  if (specJson.metal_type) {
+    parts.push(translateAdmin('d4u.customOrders.specLabels.metal', { value: specJson.metal_type }, locale))
+  }
+  if (specJson.main_stone) {
+    parts.push(
+      translateAdmin('d4u.customOrders.specLabels.mainStone', { value: specJson.main_stone }, locale)
+    )
+  }
+  if (specJson.ring_size_or_dimension) {
+    parts.push(
+      translateAdmin(
+        'd4u.customOrders.specLabels.size',
+        { value: specJson.ring_size_or_dimension },
+        locale
+      )
+    )
+  }
+  if (specJson.side_stones) {
+    parts.push(
+      translateAdmin('d4u.customOrders.specLabels.sideStones', { value: specJson.side_stones }, locale)
+    )
+  }
+  if (specJson.engraving_text) {
+    parts.push(
+      translateAdmin(
+        'd4u.customOrders.specLabels.engraving',
+        { value: specJson.engraving_text },
+        locale
+      )
+    )
+  }
+  if (specJson.note) {
+    parts.push(translateAdmin('d4u.customOrders.specLabels.note', { value: specJson.note }, locale))
+  }
   return parts.join(' · ')
 }
 
@@ -1200,91 +1379,104 @@ export async function findOpenPaymentCardAcrossPages(
 // Error Mapping & Unified Authenticated Fetch Client
 // ---------------------------------------------------------------------------
 
-const CONFLICT_REASON_ZH: Record<string, string> = {
-  ORDER_NOT_FOUND: '定制单不存在',
-  ORDER_ALREADY_PAID_IN_FULL: '定制单已 100% 结清',
-  ORDER_ALREADY_PROMOTED: '草稿已转正为在制单',
-  ORDER_SHIPPED: '该定制单已发货，不可再收款',
-  ORDER_CANCELLED: '定制单已取消',
-  AMOUNT_EXCEEDS_REMAINING_BALANCE: '收款金额超过当前剩余欠款',
-  CURRENCY_MISMATCH: '币种不一致',
-  CUSTOMER_MISMATCH: '所选订单不属于同一客户',
-  CARD_NOT_PAYABLE: '该支付卡片已不可支付',
-  REMAINING_BALANCE_CHANGED: '订单实时欠款已变动，请刷新后重试',
-  CARD_EXPIRED: '该支付卡片已过期',
-  DUPLICATE_ORDER_IN_CARD: '卡片内包含重复定制单',
-}
+const KNOWN_CONFLICT_REASONS = new Set([
+  'ORDER_NOT_FOUND',
+  'ORDER_ALREADY_PAID_IN_FULL',
+  'ORDER_ALREADY_PROMOTED',
+  'ORDER_SHIPPED',
+  'ORDER_CANCELLED',
+  'AMOUNT_EXCEEDS_REMAINING_BALANCE',
+  'CURRENCY_MISMATCH',
+  'CUSTOMER_MISMATCH',
+  'CARD_NOT_PAYABLE',
+  'REMAINING_BALANCE_CHANGED',
+  'CARD_EXPIRED',
+  'DUPLICATE_ORDER_IN_CARD',
+])
+
+const KNOWN_ERROR_CODES = new Set([
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'PHYSICAL_ANCHOR_REQUIRED',
+  'PHYSICAL_ANCHOR_SHIPPING_REQUIRED',
+  'DIGITAL_GOOD_FORBIDDEN',
+  'INVALID_PRODUCT_CLASSIFICATION',
+  'INVALID_AMOUNT_CENTS',
+  'INVALID_DRAFT_REQUEST',
+  'INVALID_SPECS_REQUEST',
+  'INVALID_QUOTE_REVISION',
+  'INVALID_ARTIFACT_REQUEST',
+  'INVALID_ARTIFACT_URL',
+  'STAFF_PROXY_AUDIT_REQUIRED',
+  'INVALID_SHIPMENT',
+  'ORDER_NOT_READY_TO_SHIP',
+  'ORDER_ALREADY_SHIPPED',
+  'ORDER_NOT_SHIPPED',
+  'ORDER_ALREADY_COMPLETED',
+  'ORDER_CANCELLED',
+  'ORDER_NOT_REVIEWABLE',
+  'ARTIFACT_ALREADY_REVIEWED',
+  'STAGE_GATE_NOT_MET',
+  'PREVIOUS_STAGE_NOT_APPROVED',
+  'OVERRIDE_AUDIT_REQUIRED',
+  'FINAL_SHIPMENT_OVERRIDE_LOCKED',
+  'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP',
+  'INVALID_REFUND_AMOUNT',
+  'INVALID_CANCELLATION_REQUEST',
+  'COMBINED_PAYMENT_CONFLICT',
+  'COMBINED_CARD_EMPTY',
+  'COMBINED_CARD_ITEM_INVALID',
+  'CARD_EXPIRED',
+  'OCEAN_LIMIT_EXCEEDED',
+  'PAYMENT_EVIDENCE_REQUIRED',
+  'INVALID_PAYMENT_REFERENCE',
+  'CRM_CONTACT_CUSTOMER_MISMATCH',
+  'CRM_SCOPE_FORBIDDEN',
+  'CRM_UNAUTHORIZED',
+  'RECEIPT_UNAVAILABLE',
+  'REFUND_EVIDENCE_REQUIRED',
+  'REFUND_RECONCILIATION_REQUIRED',
+  'PAYMENT_CONFIG_UNAVAILABLE',
+  'PAYMENT_CONFLICT',
+  'CONFLICT',
+  'INVALID_FILTER',
+  'INVALID_PAGE',
+  'CUSTOMIZATION_UNAVAILABLE',
+])
 
 export function mapApiErrorMessage(
   code?: string,
   fallbackMessage?: string,
   status?: number,
-  conflicts?: CombinedPaymentConflict[]
+  conflicts?: CombinedPaymentConflict[],
+  locale?: string | null
 ): string {
   if (code === 'COMBINED_PAYMENT_CONFLICT' && Array.isArray(conflicts) && conflicts.length > 0) {
+    const separator = translateAdmin('d4u.customOrders.conflicts.separator', undefined, locale)
     const detail = conflicts
-      .map(c => CONFLICT_REASON_ZH[c.reason] ?? c.message ?? c.reason)
-      .join('；')
-    return `聚合支付卡片冲突：${detail}`
+      .map(c =>
+        KNOWN_CONFLICT_REASONS.has(c.reason)
+          ? translateAdmin(`d4u.customOrders.conflicts.${c.reason}`, undefined, locale)
+          : c.message ?? c.reason
+      )
+      .join(separator)
+    return translateAdmin('d4u.customOrders.conflicts.prefix', { detail }, locale)
   }
 
-  const byCode: Record<string, string> = {
-    UNAUTHORIZED: '登录态已失效，请重新登录后台',
-    FORBIDDEN: '当前账号无权限执行该操作',
-    NOT_FOUND: '未找到对应记录，请刷新后重试',
-    PHYSICAL_ANCHOR_REQUIRED: '缺少实体珠宝 SKU 锚点（合规要求，禁止创建无实体商品账单）',
-    PHYSICAL_ANCHOR_SHIPPING_REQUIRED: '所选 SKU 不支持实体发运，不符合实体珠宝合规要求',
-    DIGITAL_GOOD_FORBIDDEN: '禁止将虚拟/数字商品作为定制单计费锚点',
-    INVALID_PRODUCT_CLASSIFICATION: '所选 SKU 不属于实体珠宝分类',
-    INVALID_AMOUNT_CENTS: '金额格式无效或超出允许范围（须为正数且最多两位小数）',
-    INVALID_DRAFT_REQUEST: '草稿参数校验失败，请检查客户邮箱、标题和报价',
-    INVALID_SPECS_REQUEST: '规格信息格式不正确，请检查输入内容',
-    INVALID_QUOTE_REVISION: '报价修订参数无效，请填写有效新报价和改价原因',
-    INVALID_ARTIFACT_REQUEST: '交付物信息不完整，请检查阶段、类型、审阅说明或媒体链接',
-    INVALID_ARTIFACT_URL: '媒体链接必须是有效的 http:// 或 https:// 地址',
-    STAFF_PROXY_AUDIT_REQUIRED: '客服代客户确认必须填写沟通渠道编号或确认凭据摘要',
-    INVALID_SHIPMENT: '物流发货参数无效，请检查承运商（1–80 字）、运单号（1–120 字）、追踪链接（须为无凭据的 http(s):// 地址）及备注长度',
-    ORDER_NOT_READY_TO_SHIP: '订单尚未正式放行至第 4 阶待发货，暂不可登记发货',
-    ORDER_ALREADY_SHIPPED: '该定制单已登记发货，请勿重复提交',
-    ORDER_NOT_SHIPPED: '仅已发货状态的定制单才可执行确认签收完结',
-    ORDER_ALREADY_COMPLETED: '该定制单已完结，无需重复操作',
-    ORDER_CANCELLED: '该定制单已取消，无法执行当前操作',
-    ORDER_NOT_REVIEWABLE: '仅活跃在制状态的定制单支持交付物审阅确认',
-    ARTIFACT_ALREADY_REVIEWED: '该条交付物已有审阅结论，不可重复确认（如需修改稿请重新上传新交付物）',
-    STAGE_GATE_NOT_MET: '累计实付尚未达到目标阶段水位线，需补款或使用特批放行',
-    PREVIOUS_STAGE_NOT_APPROVED: '上一阶段交付物尚未确认通过，无法推进至下一阶段',
-    OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写明确的特批原因（第 4 阶还须提供超管审批单号）',
-    FINAL_SHIPMENT_OVERRIDE_LOCKED: '第 4 阶发货前须 100% 结清含运费全款，常规主管特批已锁定',
-    FINAL_PAYMENT_REQUIRED_BEFORE_SHIP:
-      '尚有未结清尾款且缺少覆盖当前差额的超管特批，请先补齐尾款或由超管续签第 4 阶发货特批',
-    INVALID_REFUND_AMOUNT: '退款金额无效或超出可退额度上限',
-    INVALID_CANCELLATION_REQUEST: '取消订单必须填写明确的取消原因（覆盖退款额时须填写审批说明）',
-    COMBINED_PAYMENT_CONFLICT: '聚合支付卡片状态冲突，请刷新客户订单与卡片列表后重试',
-    COMBINED_CARD_EMPTY: '请至少勾选一笔待付定制单再生成支付卡片',
-    COMBINED_CARD_ITEM_INVALID: '卡片明细参数有误，请检查各笔收款金额和到期日期',
-    CARD_EXPIRED: '该支付卡片已过期，无法继续操作，请刷新卡片列表',
-    OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额，请引导客户使用 PayPal / 分期，或申请限额豁免',
-    PAYMENT_EVIDENCE_REQUIRED: '录款缺少交易凭证：线上/BNPL 渠道必填外部交易号，线下录款须填交易号或备注',
-    INVALID_PAYMENT_REFERENCE: '外部交易号无效或缺少已绑定的支付网关会话，请核对支付渠道与凭证号',
-    CRM_CONTACT_CUSTOMER_MISMATCH: '该 CRM 联系人已绑定其他客户，无法跨客户创建草稿或支付卡片',
-    CRM_SCOPE_FORBIDDEN: '当前 CRM 集成凭证权限不足，禁止访问该后台接口',
-    CRM_UNAUTHORIZED: 'CRM 集成凭证无效或未启用，请检查服务端集成配置',
-    RECEIPT_UNAVAILABLE: '支付收据暂未就绪，请稍后刷新核对',
-    REFUND_EVIDENCE_REQUIRED: '线下/非网关收款退款必须填写已核对的商户或线下退款凭据号',
-    REFUND_RECONCILIATION_REQUIRED: 'PayPal 退款状态待核对，请提供商户后台 PayPal 退款号进行对账',
-    PAYMENT_CONFIG_UNAVAILABLE: '对应支付网关配置暂不可用，请联系管理员核查',
-    PAYMENT_CONFLICT: '数据版本或金额状态已变化，请刷新最新数据后重试',
-    CONFLICT: '记录已存在或存在并发冲突，请刷新后核对',
-    INVALID_FILTER: '筛选参数无效，请检查输入格式',
-    INVALID_PAGE: '分页参数无效',
-    CUSTOMIZATION_UNAVAILABLE: '定制工作台服务暂时不可用，请稍后重试',
+  if (code && KNOWN_ERROR_CODES.has(code)) {
+    return translateAdmin(`d4u.customOrders.errors.${code}`, undefined, locale)
   }
-
-  if (code && byCode[code]) return byCode[code]
-  if (status === 401) return byCode.UNAUTHORIZED
-  if (status === 403) return byCode.FORBIDDEN
-  if (status === 404) return byCode.NOT_FOUND
-  return fallbackMessage || '请求未能完成，请稍后重试'
+  if (status === 401) {
+    return translateAdmin('d4u.customOrders.errors.UNAUTHORIZED', undefined, locale)
+  }
+  if (status === 403) {
+    return translateAdmin('d4u.customOrders.errors.FORBIDDEN', undefined, locale)
+  }
+  if (status === 404) {
+    return translateAdmin('d4u.customOrders.errors.NOT_FOUND', undefined, locale)
+  }
+  return fallbackMessage || translateAdmin('d4u.customOrders.errors.default', undefined, locale)
 }
 
 export class CustomOrderApiError extends Error {

@@ -53,6 +53,7 @@ import {
   type PaymentCardItemKind,
   type WorkbenchContext,
 } from '../../lib/custom-orders-api'
+import { translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 
 interface CsBillingTabProps {
   context: WorkbenchContext
@@ -126,6 +127,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBillingTabProps) {
+  const { t } = useAdminI18n()
   const [lookupInput, setLookupInput] = useState('')
   const [activeLookup, setActiveLookup] = useState<CustomerLookup | null>(null)
 
@@ -298,7 +300,8 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         }
       } catch (err) {
         if (seq !== cardsReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
-        const msg = err instanceof Error ? err.message : '加载支付卡片失败'
+        const msg =
+          err instanceof Error ? err.message : translateAdmin('d4u.customOrders.csBilling.toasts.loadCardsFailed')
         toast.error(msg)
       } finally {
         if (seq === cardsReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
@@ -498,7 +501,8 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         })
       } catch (err) {
         if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
-        const msg = err instanceof Error ? err.message : '检索客户数据失败'
+        const msg =
+          err instanceof Error ? err.message : translateAdmin('d4u.customOrders.csBilling.toasts.lookupFailed')
         setCustomerError(msg)
         toast.error(msg)
       } finally {
@@ -601,7 +605,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       }
     } catch (err) {
       if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
-      toast.error(err instanceof Error ? err.message : '加载更多定制单失败')
+      toast.error(
+        err instanceof Error ? err.message : t('d4u.customOrders.csBilling.toasts.loadMoreFailed')
+      )
     } finally {
       if (seq === workspaceReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
         setLoadingMoreOrders(false)
@@ -627,7 +633,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       }
     } catch (err) {
       if (seq !== workspaceReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
-      toast.error(err instanceof Error ? err.message : '重试加载订单进度失败')
+      toast.error(
+        err instanceof Error ? err.message : t('d4u.customOrders.csBilling.toasts.retryDetailFailed')
+      )
     } finally {
       if (seq === workspaceReqSeqRef.current && activeCustomerKeyRef.current === targetKey) {
         setRetryingOrderIds(prev => ({ ...prev, [orderId]: false }))
@@ -639,7 +647,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     e.preventDefault()
     const query = buildCustomerLookupQuery(lookupInput)
     if (!query) {
-      toast.error('请输入客户邮箱或客户 ID（如 cus_...）')
+      toast.error(t('d4u.customOrders.csBilling.toasts.enterLookup'))
       return
     }
     void loadCustomerWorkspace(query, { clearExisting: true })
@@ -670,17 +678,17 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     e.preventDefault()
     const email = draftEmail.trim().toLowerCase()
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      toast.error('请填写有效的客户邮箱')
+      toast.error(t('d4u.customOrders.csBilling.toasts.invalidEmail'))
       return
     }
     const title = draftTitle.trim()
     if (!title) {
-      toast.error('请填写定制商品标题')
+      toast.error(t('d4u.customOrders.csBilling.toasts.missingTitle'))
       return
     }
     const productCents = parseMajorToCents(draftProductTotal)
     if (productCents === null) {
-      toast.error('预估商品总价必须为正数且最多两位小数（不支持逗号作为小数点，上限 $1,000,000.00）')
+      toast.error(t('d4u.customOrders.csBilling.toasts.invalidProductPrice'))
       return
     }
     const shippingCents =
@@ -688,12 +696,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         ? 0
         : parseMajorToCents(draftShippingFee, { allowZero: true })
     if (shippingCents === null) {
-      toast.error('运费必须为非负数且最多两位小数（不支持逗号作为小数点）')
+      toast.error(t('d4u.customOrders.csBilling.toasts.invalidShipping'))
       return
     }
     if (productCents + shippingCents > MAX_CUSTOM_ORDER_AMOUNT_CENTS) {
       toast.error(
-        `预估商品总价与运费之和不能超过单笔订单上限 ${formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, 'usd')}`
+        t('d4u.customOrders.csBilling.toasts.exceedsOrderCap', {
+          max: formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, 'usd'),
+        })
       )
       return
     }
@@ -721,10 +731,17 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         ...(draftNote.trim() ? { note: draftNote.trim() } : {}),
       })
       if (workspaceReqSeqRef.current !== submitWorkspaceSeq) {
-        toast.info(`草稿已创建（原客户 ${created.customer_email} · ${created.order_no}）`)
+        toast.info(
+          t('d4u.customOrders.csBilling.toasts.draftCreatedOtherCustomer', {
+            email: created.customer_email,
+            orderNo: created.order_no,
+          })
+        )
         return
       }
-      toast.success(`已创建定制草稿 ${created.order_no}，并自动勾选待发卡`)
+      toast.success(
+        t('d4u.customOrders.csBilling.toasts.draftCreated', { orderNo: created.order_no })
+      )
       resetDraftForm(true)
       setLookupInput(created.customer_email)
       await loadCustomerWorkspace(
@@ -734,11 +751,18 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     } catch (err) {
       if (workspaceReqSeqRef.current !== submitWorkspaceSeq) {
         toast.error(
-          `原客户草稿创建失败：${err instanceof Error ? err.message : '创建定制草稿失败'}`
+          t('d4u.customOrders.csBilling.toasts.draftFailedOtherCustomer', {
+            error:
+              err instanceof Error
+                ? err.message
+                : t('d4u.customOrders.csBilling.toasts.draftFailed'),
+          })
         )
         return
       }
-      toast.error(err instanceof Error ? err.message : '创建定制草稿失败')
+      toast.error(
+        err instanceof Error ? err.message : t('d4u.customOrders.csBilling.toasts.draftFailed')
+      )
     } finally {
       if (draftSeq === draftReqSeqRef.current) {
         setCreatingDraft(false)
@@ -785,11 +809,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
   const handleIssueCard = async () => {
     if (loadingCustomer || !activeLookup) return
     if (selectedBreakdown.items.length === 0) {
-      toast.error('请先勾选至少一笔待付定制单')
+      toast.error(t('d4u.customOrders.csBilling.toasts.selectAtLeastOne'))
       return
     }
     if (selectedBreakdown.hasInvalid) {
-      toast.error('请检查已勾选订单的收款金额（须为正数、不使用逗号作为小数点，且不超过当前剩余欠款）')
+      toast.error(t('d4u.customOrders.csBilling.toasts.invalidSelectedAmounts'))
       return
     }
 
@@ -798,11 +822,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       activeLookup.customer_email &&
       firstOrder.customer_email.toLowerCase() !== activeLookup.customer_email.toLowerCase()
     ) {
-      toast.error('当前订单归属客户与检索客户不一致，请刷新后重试')
+      toast.error(t('d4u.customOrders.csBilling.toasts.customerMismatch'))
       return
     }
     if (activeLookup.customer_id && firstOrder.customer_id !== activeLookup.customer_id) {
-      toast.error('当前订单归属客户与检索客户不一致，请刷新后重试')
+      toast.error(t('d4u.customOrders.csBilling.toasts.customerMismatch'))
       return
     }
 
@@ -840,12 +864,18 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       if (seq !== issueReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
       setIssuedCard(created)
       setRequestOceanExemption(false)
-      toast.success(`组合支付卡片 ${created.card_no} 已生成`)
+      toast.success(
+        t('d4u.customOrders.csBilling.toasts.cardIssued', { cardNo: created.card_no })
+      )
       setCardsOffset(0)
       void fetchCustomerCards(lookupSnapshot, cardStatusFilter, 0)
     } catch (err) {
       if (seq !== issueReqSeqRef.current || activeCustomerKeyRef.current !== targetKey) return
-      toast.error(err instanceof Error ? err.message : '生成组合支付卡片失败')
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t('d4u.customOrders.csBilling.toasts.cardIssueFailed')
+      )
     } finally {
       if (seq === issueReqSeqRef.current) {
         setIssuingCard(false)
@@ -860,18 +890,18 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       if (issuedCard?.id === card.id) {
         setIssuedCard(null)
       }
-      toast.error('该卡片已关闭或过期，不再提供收款链接')
+      toast.error(t('d4u.customOrders.csBilling.toasts.cardClosedNoLink'))
       return
     }
     const ok = await copyTextToClipboard(target.url)
     if (ok) {
       toast.success(
         target.isFullUrl
-          ? '客户付款链接已复制到剪贴板'
-          : '付款路径已复制（当前环境未配置店铺域名，请拼接店铺域名后发送）'
+          ? t('d4u.customOrders.csBilling.toasts.linkCopied')
+          : t('d4u.customOrders.csBilling.toasts.pathCopied')
       )
     } else {
-      toast.error('浏览器阻止了自动复制，请手动选中链接复制')
+      toast.error(t('d4u.customOrders.csBilling.toasts.copyBlocked'))
     }
   }
 
@@ -883,7 +913,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     setCancelCardBusy(true)
     try {
       await customOrdersApi.cancelPaymentCard(targetCard.id)
-      toast.success(`支付卡片 ${targetCard.card_no} 已作废`)
+      toast.success(
+        t('d4u.customOrders.csBilling.toasts.cardVoided', { cardNo: targetCard.card_no })
+      )
       if (activeCustomerKeyRef.current === targetKey) {
         if (issuedCard?.id === targetCard.id) {
           setIssuedCard(null)
@@ -894,7 +926,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         }
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '作废卡片失败')
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t('d4u.customOrders.csBilling.toasts.cardVoidFailed')
+      )
     } finally {
       setCancelCardBusy(false)
     }
@@ -931,13 +967,13 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
           <form onSubmit={handleSearchSubmit} className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-end">
             <div className="flex-1 max-w-xl">
               <Label htmlFor="cs-customer-lookup" size="small" weight="plus" className="mb-1.5 block text-ui-fg-base">
-                检索客户待付定制单与近期支付卡片
+                {t('d4u.customOrders.csBilling.lookupLabel')}
               </Label>
               <div className="relative">
                 <Input
                   id="cs-customer-lookup"
                   type="text"
-                  placeholder="输入客户邮箱（如 vip@example.com）或客户 ID（cus_...）"
+                  placeholder={t('d4u.customOrders.csBilling.lookupPlaceholder')}
                   value={lookupInput}
                   onChange={e => setLookupInput(e.target.value)}
                 />
@@ -946,7 +982,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
             <div className="flex items-center gap-2">
               <Button type="submit" variant="primary" isLoading={loadingCustomer}>
                 <MagnifyingGlass />
-                查询客户
+                {t('d4u.customOrders.csBilling.searchCustomer')}
               </Button>
               {activeLookup && (
                 <Button
@@ -956,7 +992,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                   onClick={() => void loadCustomerWorkspace(activeLookup)}
                 >
                   <ArrowPath />
-                  刷新
+                  {t('d4u.common.refresh')}
                 </Button>
               )}
             </div>
@@ -969,7 +1005,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
               onClick={openDraftForm}
             >
               {draftOpen ? <XMark /> : <Plus />}
-              {draftOpen ? '收起新建表单' : '新建定制 Draft'}
+              {draftOpen
+                ? t('d4u.customOrders.csBilling.collapseDraft')
+                : t('d4u.customOrders.csBilling.newDraft')}
             </Button>
           </div>
         </div>
@@ -983,22 +1021,25 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <Heading level="h3" className="text-base font-semibold text-ui-fg-base">
-                  新建非标定制草稿（1 件 1 独立定制单）
+                  {t('d4u.customOrders.csBilling.draftHeading')}
                 </Heading>
                 <Text size="small" className="text-ui-fg-subtle">
-                  创建后自动刷新客户待付清单并默认勾选，支持与老单自由混勾一次发卡。
+                  {t('d4u.customOrders.csBilling.draftSubtitle')}
                 </Text>
               </div>
               <Badge color="green" size="2xsmall">
                 <ShieldCheck className="mr-1 h-3.5 w-3.5" />
-                实体珠宝合规锚点：{draftSku.trim() || context.default_sku}
+                {t('d4u.customOrders.csBilling.skuAnchorBadge', {
+                  sku: draftSku.trim() || context.default_sku,
+                })}
               </Badge>
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               <div>
                 <Label htmlFor="draft-email" size="small" weight="plus" className="mb-1 block">
-                  客户邮箱 <span className="text-ui-fg-error">*</span>
+                  {t('d4u.customOrders.csBilling.customerEmail')}{' '}
+                  <span className="text-ui-fg-error">*</span>
                 </Label>
                 <Input
                   id="draft-email"
@@ -1012,13 +1053,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div className="lg:col-span-2">
                 <Label htmlFor="draft-title" size="small" weight="plus" className="mb-1 block">
-                  定制商品标题 <span className="text-ui-fg-error">*</span>
+                  {t('d4u.customOrders.csBilling.customTitle')}{' '}
+                  <span className="text-ui-fg-error">*</span>
                 </Label>
                 <Input
                   id="draft-title"
                   type="text"
                   required
-                  placeholder="例：18K 黄金 2.5ct 椭圆培育钻定制求婚戒"
+                  placeholder={t('d4u.customOrders.csBilling.customTitlePlaceholder')}
                   value={draftTitle}
                   onChange={e => setDraftTitle(e.target.value)}
                 />
@@ -1026,7 +1068,8 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div>
                 <Label htmlFor="draft-price" size="small" weight="plus" className="mb-1 block">
-                  预估商品总价（USD）<span className="text-ui-fg-error">*</span>
+                  {t('d4u.customOrders.csBilling.estimatedPrice')}{' '}
+                  <span className="text-ui-fg-error">*</span>
                 </Label>
                 <Input
                   id="draft-price"
@@ -1041,7 +1084,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div>
                 <Label htmlFor="draft-shipping" size="small" weight="plus" className="mb-1 block">
-                  预估运费（USD）
+                  {t('d4u.customOrders.csBilling.estimatedShipping')}
                 </Label>
                 <Input
                   id="draft-shipping"
@@ -1055,16 +1098,17 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div>
                 <Label htmlFor="draft-policy" size="small" weight="plus" className="mb-1 block">
-                  阶段门槛策略模板
+                  {t('d4u.customOrders.csBilling.policyTemplate')}
                 </Label>
                 <Select value={draftPolicyCode} onValueChange={setDraftPolicyCode}>
                   <Select.Trigger id="draft-policy">
-                    <Select.Value placeholder="选择门槛策略" />
+                    <Select.Value placeholder={t('d4u.customOrders.csBilling.policyPlaceholder')} />
                   </Select.Trigger>
                   <Select.Content>
                     {context.policies.map(policy => (
                       <Select.Item key={policy.code} value={policy.code}>
-                        {policy.name} {policy.is_default ? '（默认）' : ''}
+                        {policy.name}
+                        {policy.is_default ? t('d4u.customOrders.csBilling.policyDefaultTag') : ''}
                       </Select.Item>
                     ))}
                   </Select.Content>
@@ -1073,12 +1117,12 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div>
                 <Label htmlFor="draft-bundle" size="small" weight="plus" className="mb-1 block">
-                  合包组号（可选）
+                  {t('d4u.customOrders.csBilling.bundleGroup')}
                 </Label>
                 <Input
                   id="draft-bundle"
                   type="text"
-                  placeholder="同单合并发货组号，如 GRP-2026-01"
+                  placeholder={t('d4u.customOrders.csBilling.bundleGroupPlaceholder')}
                   value={draftBundleGroup}
                   onChange={e => setDraftBundleGroup(e.target.value)}
                 />
@@ -1086,12 +1130,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div>
                 <Label htmlFor="draft-sku" size="small" weight="plus" className="mb-1 block">
-                  实物珠宝 SKU（可选）
+                  {t('d4u.customOrders.csBilling.physicalSku')}
                 </Label>
                 <Input
                   id="draft-sku"
                   type="text"
-                  placeholder={`留空默认锚定 ${context.default_sku}`}
+                  placeholder={t('d4u.customOrders.csBilling.physicalSkuPlaceholder', {
+                    sku: context.default_sku,
+                  })}
                   value={draftSku}
                   onChange={e => setDraftSku(e.target.value)}
                 />
@@ -1099,12 +1145,12 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               <div>
                 <Label htmlFor="draft-customer-id" size="small" weight="plus" className="mb-1 block">
-                  客户 ID（可选）
+                  {t('d4u.customOrders.csBilling.customerIdOptional')}
                 </Label>
                 <Input
                   id="draft-customer-id"
                   type="text"
-                  placeholder="cus_...（留空按邮箱自动匹配）"
+                  placeholder={t('d4u.customOrders.csBilling.customerIdPlaceholder')}
                   value={draftCustomerId}
                   onChange={e => setDraftCustomerId(e.target.value)}
                 />
@@ -1114,44 +1160,44 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
             <div className="mt-4 grid grid-cols-1 gap-4 border-t border-ui-border-base pt-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <Label htmlFor="draft-metal" size="small" className="mb-1 block text-ui-fg-subtle">
-                  材质（可选）
+                  {t('d4u.customOrders.csBilling.metalOptional')}
                 </Label>
                 <Input
                   id="draft-metal"
-                  placeholder="18K Yellow Gold / PT950"
+                  placeholder={t('d4u.customOrders.examples.metal')}
                   value={draftMetal}
                   onChange={e => setDraftMetal(e.target.value)}
                 />
               </div>
               <div>
                 <Label htmlFor="draft-stone" size="small" className="mb-1 block text-ui-fg-subtle">
-                  主石（可选）
+                  {t('d4u.customOrders.csBilling.stoneOptional')}
                 </Label>
                 <Input
                   id="draft-stone"
-                  placeholder="2ct Oval Lab Diamond D VVS2"
+                  placeholder={t('d4u.customOrders.examples.mainStone')}
                   value={draftMainStone}
                   onChange={e => setDraftMainStone(e.target.value)}
                 />
               </div>
               <div>
                 <Label htmlFor="draft-size" size="small" className="mb-1 block text-ui-fg-subtle">
-                  尺寸 / 手寸（可选）
+                  {t('d4u.customOrders.csBilling.sizeOptional')}
                 </Label>
                 <Input
                   id="draft-size"
-                  placeholder="US 6.5 / 18 inch"
+                  placeholder={t('d4u.customOrders.examples.size')}
                   value={draftSize}
                   onChange={e => setDraftSize(e.target.value)}
                 />
               </div>
               <div>
                 <Label htmlFor="draft-engraving" size="small" className="mb-1 block text-ui-fg-subtle">
-                  刻字内容（可选）
+                  {t('d4u.customOrders.csBilling.engravingOptional')}
                 </Label>
                 <Input
                   id="draft-engraving"
-                  placeholder="Forever 2026"
+                  placeholder={t('d4u.customOrders.examples.engraving')}
                   value={draftEngraving}
                   onChange={e => setDraftEngraving(e.target.value)}
                 />
@@ -1160,12 +1206,12 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
             <div className="mt-4">
               <Label htmlFor="draft-note" size="small" className="mb-1 block text-ui-fg-subtle">
-                需求简述 / 跟单内部备注（可选，仅后台可见）
+                {t('d4u.customOrders.csBilling.noteOptional')}
               </Label>
               <Textarea
                 id="draft-note"
                 rows={2}
-                placeholder="记录客户参考图要点、交期要求、特殊戒托工艺等"
+                placeholder={t('d4u.customOrders.csBilling.notePlaceholder')}
                 value={draftNote}
                 onChange={e => setDraftNote(e.target.value)}
               />
@@ -1178,11 +1224,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 disabled={creatingDraft}
                 onClick={() => setDraftOpen(false)}
               >
-                取消
+                {t('d4u.common.cancel')}
               </Button>
               <Button type="submit" variant="primary" isLoading={creatingDraft}>
                 <Sparkles />
-                创建草稿并加入待付清单
+                {t('d4u.customOrders.csBilling.submitDraft')}
               </Button>
             </div>
           </form>
@@ -1196,10 +1242,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
             <CreditCard />
           </div>
           <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-            输入客户邮箱或 ID，开始建单与组合发卡
+            {t('d4u.customOrders.csBilling.emptyTitle')}
           </Heading>
           <Text size="small" className="mt-1 max-w-md text-ui-fg-subtle">
-            检索后将同屏展示该客户所有初创草稿（Draft）与在制定制单，支持自由混勾一键生成组合支付卡片；或直接点击右上角「新建定制 Draft」发起首单。
+            {t('d4u.customOrders.csBilling.emptyDesc')}
           </Text>
         </Container>
       ) : (
@@ -1218,19 +1264,24 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 <div>
                   <div className="flex items-center gap-2">
                     <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                      客户待付定制单清单
+                      {t('d4u.customOrders.csBilling.payableListTitle')}
                     </Heading>
                     <Badge color="blue" size="2xsmall">
                       {activeLookup.displayLabel}
                     </Badge>
                     <Badge color="grey" size="2xsmall">
                       {hasMoreOrders
-                        ? `已加载 ${payableRows.length} / ${totalOpenCount} 笔`
-                        : `共 ${payableRows.length} 笔`}
+                        ? t('d4u.customOrders.csBilling.loadedPartial', {
+                            loaded: payableRows.length,
+                            total: totalOpenCount,
+                          })
+                        : t('d4u.customOrders.csBilling.loadedTotal', {
+                            count: payableRows.length,
+                          })}
                     </Badge>
                   </div>
                   <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-                    可同时勾选新草稿与在制订单。请逐单确认收款金额，发卡后金额锁定。
+                    {t('d4u.customOrders.csBilling.payableListSubtitle')}
                   </Text>
                 </div>
 
@@ -1240,19 +1291,21 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                       checked={allSelectableChecked}
                       onCheckedChange={checked => toggleSelectAll(checked === true)}
                     />
-                    全选可收款订单（{selectableRows.length}）
+                    {t('d4u.customOrders.csBilling.selectAllPayable', {
+                      count: selectableRows.length,
+                    })}
                   </label>
                 )}
               </div>
 
               {loadingCustomer ? (
                 <div className="p-8 text-center text-sm text-ui-fg-subtle">
-                  正在拉取客户定制单与服务端进度水位线…
+                  {t('d4u.customOrders.csBilling.loadingWorkspace')}
                 </div>
               ) : payableRows.length === 0 ? (
                 <div className="p-10 text-center">
                   <Text size="small" className="text-ui-fg-subtle">
-                    该客户名下暂无未完结的草稿或进行中定制单。
+                    {t('d4u.customOrders.csBilling.noOpenOrders')}
                   </Text>
                   <Button
                     type="button"
@@ -1262,7 +1315,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     onClick={openDraftForm}
                   >
                     <Plus />
-                    为该客户新建定制 Draft
+                    {t('d4u.customOrders.csBilling.createDraftForCustomer')}
                   </Button>
                 </div>
               ) : (
@@ -1322,7 +1375,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                               <StatusBadge color={statusMeta.color}>{statusMeta.label}</StatusBadge>
                               {order.bundle_group_no && (
                                 <Badge color="purple" size="2xsmall">
-                                  合包：{order.bundle_group_no}
+                                  {t('d4u.customOrders.csBilling.bundleBadge', {
+                                    code: order.bundle_group_no,
+                                  })}
                                 </Badge>
                               )}
                               <Badge color="grey" size="2xsmall">
@@ -1333,7 +1388,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                 className="ml-auto text-xs font-medium text-ui-fg-interactive hover:underline"
                                 onClick={() => onInspectOrder(order.id)}
                               >
-                                查看履约详情 →
+                                {t('d4u.customOrders.csBilling.inspectOrder')}
                               </button>
                             </div>
 
@@ -1350,22 +1405,22 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                             <div className="mt-3 flex flex-col gap-1.5">
                               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                 <span className="text-ui-fg-subtle">
-                                  已实付{' '}
+                                  {t('d4u.customOrders.csBilling.paidLabel')}{' '}
                                   <strong className="tabular-nums text-ui-fg-base">
                                     {formatMoney(paidCents, order.currency_code)}
                                   </strong>{' '}
-                                  / 总额{' '}
+                                  {t('d4u.customOrders.csBilling.ofTotalLabel')}{' '}
                                   <span className="tabular-nums text-ui-fg-base">
                                     {formatMoney(grandTotalCents, order.currency_code)}
                                   </span>{' '}
                                   <span className="tabular-nums text-ui-fg-muted">
-                                    （{paidPct.toFixed(1)}%）
+                                    ({paidPct.toFixed(1)}%)
                                   </span>
                                 </span>
                                 <span className="tabular-nums text-ui-fg-subtle">
                                   {detailFailed ? (
                                     <span className="inline-flex items-center gap-2 text-amber-800">
-                                      <span>状态加载失败，点击重试</span>
+                                      <span>{t('d4u.customOrders.csBilling.detailFailedText')}</span>
                                       <Button
                                         type="button"
                                         size="small"
@@ -1374,23 +1429,27 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                         disabled={loadingCustomer}
                                         onClick={() => void handleRetryRowDetail(order.id)}
                                       >
-                                        重试
+                                        {t('d4u.common.retry')}
                                       </Button>
                                     </span>
                                   ) : isFullyPaid ? (
-                                    <span className="font-medium text-emerald-700">已 100% 结清</span>
+                                    <span className="font-medium text-emerald-700">
+                                      {t('d4u.customOrders.csBilling.fullyPaid')}
+                                    </span>
                                   ) : progress?.next_stage_no && progress.next_stage_shortfall_cents > 0 ? (
                                     <span className="font-medium text-amber-700">
-                                      距第 {progress.next_stage_no} 阶（
-                                      {getStageLabel(progress.next_stage_no)}）差{' '}
-                                      {formatMoney(
-                                        progress.next_stage_shortfall_cents,
-                                        order.currency_code
-                                      )}
+                                      {t('d4u.customOrders.csBilling.stageShortfall', {
+                                        stage: progress.next_stage_no,
+                                        label: getStageLabel(progress.next_stage_no),
+                                        amount: formatMoney(
+                                          progress.next_stage_shortfall_cents,
+                                          order.currency_code
+                                        ),
+                                      })}
                                     </span>
                                   ) : (
                                     <span>
-                                      当前阶段已达标 · 剩余待付{' '}
+                                      {t('d4u.customOrders.csBilling.stageMetRemaining')}{' '}
                                       <strong className="text-ui-fg-base">
                                         {formatMoney(remainingCents, order.currency_code)}
                                       </strong>
@@ -1413,7 +1472,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                             {!isFullyPaid && (
                               <div className="mt-3 flex flex-wrap items-center gap-2.5">
                                 <label className="text-xs font-medium text-ui-fg-subtle">
-                                  本次收款（{orderCurrencyCode}）
+                                  {t('d4u.customOrders.csBilling.chargeAmountLabel', {
+                                    currency: orderCurrencyCode,
+                                  })}
                                 </label>
                                 <div className="w-36">
                                   <Input
@@ -1421,7 +1482,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                     type="text"
                                     inputMode="decimal"
                                     className="tabular-nums"
-                                    placeholder={detailFailed ? '请先重试或手动输入' : undefined}
+                                    placeholder={
+                                      detailFailed
+                                        ? t('d4u.customOrders.csBilling.chargePlaceholderFailed')
+                                        : undefined
+                                    }
                                     aria-invalid={inputInvalid}
                                     value={currentInput}
                                     onChange={e =>
@@ -1450,12 +1515,13 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                         setSelectedIds(prev => ({ ...prev, [order.id]: true }))
                                       }}
                                     >
-                                      补至第 {progress.next_stage_no} 阶（
-                                      {formatMoney(
-                                        progress.next_stage_shortfall_cents,
-                                        order.currency_code
-                                      )}
-                                      ）
+                                      {t('d4u.customOrders.csBilling.fillStageShortfall', {
+                                        stage: progress.next_stage_no ?? '',
+                                        amount: formatMoney(
+                                          progress.next_stage_shortfall_cents,
+                                          order.currency_code
+                                        ),
+                                      })}
                                     </Button>
                                   )}
 
@@ -1471,13 +1537,16 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                     setSelectedIds(prev => ({ ...prev, [order.id]: true }))
                                   }}
                                 >
-                                  收齐余额（{formatMoney(remainingCents, order.currency_code)}）
+                                  {t('d4u.customOrders.csBilling.fillRemaining', {
+                                    amount: formatMoney(remainingCents, order.currency_code),
+                                  })}
                                 </Button>
 
                                 {inputInvalid && (
                                   <Text size="xsmall" className="text-ui-fg-error">
-                                    须大于 0 且不超过剩余欠款{' '}
-                                    {formatMoney(remainingCents, order.currency_code)}
+                                    {t('d4u.customOrders.csBilling.invalidChargeAmount', {
+                                      amount: formatMoney(remainingCents, order.currency_code),
+                                    })}
                                   </Text>
                                 )}
                               </div>
@@ -1493,7 +1562,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
               {!loadingCustomer && hasMoreOrders && (
                 <div className="flex items-center justify-between border-t border-ui-border-base bg-ui-bg-subtle/40 px-5 py-3 text-xs text-ui-fg-subtle">
                   <span>
-                    已加载 {payableRows.length} 笔，共 {totalOpenCount} 笔未完结定制单
+                    {t('d4u.customOrders.csBilling.moreOrdersFooter', {
+                      loaded: payableRows.length,
+                      total: totalOpenCount,
+                    })}
                   </span>
                   <Button
                     type="button"
@@ -1502,7 +1574,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     isLoading={loadingMoreOrders}
                     onClick={() => void handleLoadMoreOrders()}
                   >
-                    加载更多
+                    {t('d4u.customOrders.csBilling.loadMore')}
                   </Button>
                 </div>
               )}
@@ -1513,21 +1585,21 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ui-border-base px-5 py-4">
                 <div>
                   <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                    该客户近期组合支付卡片
+                    {t('d4u.customOrders.csBilling.cardsTitle')}
                   </Heading>
                   <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-                    建议总额与实际实付总额分列展示；仅「待支付」卡片支持复制链接与作废。
+                    {t('d4u.customOrders.csBilling.cardsSubtitle')}
                   </Text>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
                     [
-                      ['all', '全部'],
-                      ['open', '待支付'],
-                      ['paid', '已支付'],
-                      ['cancelled', '已取消'],
-                      ['expired', '已过期'],
+                      ['all', t('d4u.customOrders.csBilling.filterAll')],
+                      ['open', t('d4u.customOrders.csBilling.filterOpen')],
+                      ['paid', t('d4u.customOrders.csBilling.filterPaid')],
+                      ['cancelled', t('d4u.customOrders.csBilling.filterCancelled')],
+                      ['expired', t('d4u.customOrders.csBilling.filterExpired')],
                     ] as const
                   ).map(([val, label]) => (
                     <Button
@@ -1550,11 +1622,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
               {loadingCards ? (
                 <div className="p-6 text-center text-sm text-ui-fg-subtle">
-                  正在加载组合支付卡片…
+                  {t('d4u.customOrders.csBilling.loadingCards')}
                 </div>
               ) : cards.length === 0 ? (
                 <div className="p-8 text-center text-sm text-ui-fg-subtle">
-                  暂无符合条件的组合支付卡片。
+                  {t('d4u.customOrders.csBilling.noCards')}
                 </div>
               ) : (
                 <>
@@ -1562,13 +1634,19 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     <Table>
                       <Table.Header>
                         <Table.Row>
-                          <Table.HeaderCell>卡号 / 创建时间</Table.HeaderCell>
-                          <Table.HeaderCell>状态</Table.HeaderCell>
-                          <Table.HeaderCell>包含明细</Table.HeaderCell>
-                          <Table.HeaderCell className="text-right">建议总额</Table.HeaderCell>
-                          <Table.HeaderCell className="text-right">实际实付</Table.HeaderCell>
-                          <Table.HeaderCell>到期时间</Table.HeaderCell>
-                          <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                          <Table.HeaderCell>{t('d4u.customOrders.csBilling.colCardNo')}</Table.HeaderCell>
+                          <Table.HeaderCell>{t('d4u.customOrders.csBilling.colStatus')}</Table.HeaderCell>
+                          <Table.HeaderCell>{t('d4u.customOrders.csBilling.colItems')}</Table.HeaderCell>
+                          <Table.HeaderCell className="text-right">
+                            {t('d4u.customOrders.csBilling.colSuggested')}
+                          </Table.HeaderCell>
+                          <Table.HeaderCell className="text-right">
+                            {t('d4u.customOrders.csBilling.colSettled')}
+                          </Table.HeaderCell>
+                          <Table.HeaderCell>{t('d4u.customOrders.csBilling.colExpires')}</Table.HeaderCell>
+                          <Table.HeaderCell className="text-right">
+                            {t('d4u.customOrders.csBilling.colActions')}
+                          </Table.HeaderCell>
                         </Table.Row>
                       </Table.Header>
                       <Table.Body>
@@ -1597,15 +1675,17 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                       size="2xsmall"
                                     >
                                       {card.ocean_exempt_by_staff_id
-                                        ? 'Ocean 已豁免'
-                                        : '超 Ocean 限额'}
+                                        ? t('d4u.customOrders.csBilling.oceanExemptBadge')
+                                        : t('d4u.customOrders.csBilling.oceanOverLimitBadge')}
                                     </Badge>
                                   )}
                                 </div>
                               </Table.Cell>
                               <Table.Cell>
                                 <div className="text-xs text-ui-fg-base">
-                                  {card.items.length} 笔定制单
+                                  {t('d4u.customOrders.csBilling.cardItemsCount', {
+                                    count: card.items.length,
+                                  })}
                                 </div>
                                 <div className="mt-0.5 max-w-[200px] truncate font-mono text-[11px] text-ui-fg-muted">
                                   {card.items.map(i => i.custom_order_no).join(', ')}
@@ -1627,7 +1707,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                 )}
                               </Table.Cell>
                               <Table.Cell className="text-xs text-ui-fg-subtle">
-                                {card.expires_at ? formatDateTime(card.expires_at) : '长期有效'}
+                                {card.expires_at
+                                  ? formatDateTime(card.expires_at)
+                                  : t('d4u.customOrders.csBilling.noExpiry')}
                               </Table.Cell>
                               <Table.Cell className="text-right">
                                 {isOpen ? (
@@ -1640,7 +1722,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                       onClick={() => void handleCopyCardLink(card)}
                                     >
                                       <Link />
-                                      复制链接
+                                      {t('d4u.customOrders.csBilling.copyLink')}
                                     </Button>
                                     <Button
                                       type="button"
@@ -1649,11 +1731,13 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                                       disabled={loadingCustomer}
                                       onClick={() => setCancellingCard(card)}
                                     >
-                                      作废
+                                      {t('d4u.customOrders.csBilling.voidCard')}
                                     </Button>
                                   </div>
                                 ) : (
-                                  <span className="text-xs text-ui-fg-muted">不可操作</span>
+                                  <span className="text-xs text-ui-fg-muted">
+                                    {t('d4u.customOrders.csBilling.notActionable')}
+                                  </span>
                                 )}
                               </Table.Cell>
                             </Table.Row>
@@ -1669,8 +1753,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
                   <span>
                     {cards.length > 0
-                      ? `第 ${cardsOffset + 1}–${Math.min(cardsOffset + cards.length, cardsCount)} 条，共 ${cardsCount} 张卡片`
-                      : `当前页暂无记录，共 ${cardsCount} 张卡片`}
+                      ? t('d4u.customOrders.csBilling.cardsPagination', {
+                          start: cardsOffset + 1,
+                          end: Math.min(cardsOffset + cards.length, cardsCount),
+                          total: cardsCount,
+                        })
+                      : t('d4u.customOrders.csBilling.cardsPaginationEmpty', {
+                          total: cardsCount,
+                        })}
                   </span>
                   <div className="flex items-center gap-2">
                     <Button
@@ -1684,7 +1774,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                         void fetchCustomerCards(activeLookup, cardStatusFilter, nextOffset)
                       }}
                     >
-                      上一页
+                      {t('d4u.common.previous')}
                     </Button>
                     <Button
                       type="button"
@@ -1697,7 +1787,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                         void fetchCustomerCards(activeLookup, cardStatusFilter, nextOffset)
                       }}
                     >
-                      下一页
+                      {t('d4u.common.next')}
                     </Button>
                   </div>
                 </div>
@@ -1710,16 +1800,18 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
             <Container className="p-5">
               <div className="flex items-center justify-between">
                 <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                  一键发卡汇总
+                  {t('d4u.customOrders.csBilling.summaryTitle')}
                 </Heading>
                 <Badge color={selectedBreakdown.items.length > 0 ? 'blue' : 'grey'} size="2xsmall">
-                  已选 {selectedBreakdown.items.length} 笔
+                  {t('d4u.customOrders.csBilling.selectedCount', {
+                    count: selectedBreakdown.items.length,
+                  })}
                 </Badge>
               </div>
 
               <div className="mt-4 rounded-lg border border-ui-border-base bg-ui-bg-subtle px-4 py-3.5">
                 <Text size="xsmall" className="text-ui-fg-subtle">
-                  本次收款合计
+                  {t('d4u.customOrders.csBilling.totalChargeLabel')}
                 </Text>
                 <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums text-ui-fg-base">
                   {formatMoney(selectedBreakdown.totalCents, cardCurrency)}
@@ -1738,7 +1830,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                           {row.order.order_no}
                         </div>
                         <div className="truncate text-[11px] text-ui-fg-muted">
-                          {row.order.status === 'draft' ? '新草稿首付' : '在制订单收款'}
+                          {row.order.status === 'draft'
+                            ? t('d4u.customOrders.csBilling.itemKindDraft')
+                            : t('d4u.customOrders.csBilling.itemKindActive')}
                         </div>
                       </div>
                       <div
@@ -1751,7 +1845,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                       >
                         {amountCents !== null
                           ? formatMoney(amountCents, row.order.currency_code)
-                          : '金额无效'}
+                          : t('d4u.customOrders.csBilling.invalidAmountShort')}
                       </div>
                     </div>
                   ))}
@@ -1765,26 +1859,20 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     <ExclamationCircleSolid className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div className="text-xs leading-relaxed">
                       <div className="font-semibold">
-                        {oceanCurrencyMismatch ? (
-                          <>
-                            当前币种（{formatCurrencyCode(cardCurrency)}）与 Oceanpayment 限额币种（
-                            {formatCurrencyCode(context.ocean_policy.currency_code)}）不一致，触发限额管控
-                          </>
-                        ) : (
-                          <>
-                            已达 Oceanpayment 单笔限额（
-                            <span className="tabular-nums">
-                              {formatMoney(
+                        {oceanCurrencyMismatch
+                          ? t('d4u.customOrders.csBilling.oceanMismatchTitle', {
+                              currency: formatCurrencyCode(cardCurrency),
+                              limitCurrency: formatCurrencyCode(context.ocean_policy.currency_code),
+                            })
+                          : t('d4u.customOrders.csBilling.oceanOverLimitTitle', {
+                              limit: formatMoney(
                                 context.ocean_policy.limit_cents,
                                 context.ocean_policy.currency_code
-                              )}
-                            </span>
-                            ）
-                          </>
-                        )}
+                              ),
+                            })}
                       </div>
                       <p className="mt-1 text-amber-900/90">
-                        建议引导客户使用 PayPal 或 BNPL 分期支付；未豁免时，客户侧 Oceanpayment 信用卡 / Apple Pay 将被自动拦截。
+                        {t('d4u.customOrders.csBilling.oceanLimitHint')}
                       </p>
                       {context.actor.can_exempt_ocean && (
                         <label className="mt-2.5 flex cursor-pointer items-center gap-2 font-medium text-amber-950">
@@ -1792,7 +1880,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                             checked={requestOceanExemption}
                             onCheckedChange={checked => setRequestOceanExemption(checked === true)}
                           />
-                          申请本次卡片 Ocean 限额豁免（记录当前员工授权）
+                          {t('d4u.customOrders.csBilling.requestOceanExemption')}
                         </label>
                       )}
                     </div>
@@ -1805,10 +1893,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <Label htmlFor="card-allow-deselect" size="small" weight="plus">
-                      允许客户取消勾选单品
+                      {t('d4u.customOrders.csBilling.allowDeselectLabel')}
                     </Label>
                     <Text size="xsmall" className="text-ui-fg-muted">
-                      开启后，客户可取消勾选部分订单。付款后卡片结清，未选订单需另行收款。
+                      {t('d4u.customOrders.csBilling.allowDeselectHint')}
                     </Text>
                   </div>
                   <Switch
@@ -1820,7 +1908,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
                 <div>
                   <Label htmlFor="card-expires-date" size="small" weight="plus" className="mb-1 block">
-                    卡片到期日期（可选）
+                    {t('d4u.customOrders.csBilling.expiresDateLabel')}
                   </Label>
                   <Input
                     id="card-expires-date"
@@ -1829,7 +1917,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     onChange={e => setExpiresDate(e.target.value)}
                   />
                   <Text size="xsmall" className="mt-1 text-ui-fg-muted">
-                    留空表示不设过期时间；填写后在所选日期 UTC 23:59:59 失效。
+                    {t('d4u.customOrders.csBilling.expiresDateHint')}
                   </Text>
                 </div>
               </div>
@@ -1847,7 +1935,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 onClick={() => void handleIssueCard()}
               >
                 <CreditCard />
-                一键生成组合支付卡片
+                {t('d4u.customOrders.csBilling.issueCardButton')}
               </Button>
             </Container>
 
@@ -1859,14 +1947,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <Text size="small" weight="plus" className="text-emerald-950">
-                        组合支付卡片已生成
+                        {t('d4u.customOrders.csBilling.issuedSuccessTitle')}
                       </Text>
                       <button
                         type="button"
                         className="text-xs text-emerald-800 hover:underline"
                         onClick={() => setIssuedCard(null)}
                       >
-                        关闭
+                        {t('d4u.common.close')}
                       </button>
                     </div>
                     <div className="mt-1 flex items-center gap-2 text-xs text-emerald-900">
@@ -1883,7 +1971,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
                     {!issuedShareTarget.isFullUrl && (
                       <Text size="xsmall" className="mt-1.5 text-amber-800">
-                        提示：当前环境尚未配置店铺域名，已展示相对付款路径，请拼接正式店铺域名后发给客户。
+                        {t('d4u.customOrders.csBilling.relativePathNotice')}
                       </Text>
                     )}
 
@@ -1896,7 +1984,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                       onClick={() => void handleCopyCardLink(issuedCard)}
                     >
                       <Link />
-                      一键复制客户付款链接
+                      {t('d4u.customOrders.csBilling.copyPaymentLinkFull')}
                     </Button>
                   </div>
                 </div>
@@ -1915,17 +2003,21 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       >
         <Prompt.Content>
           <Prompt.Header>
-            <Prompt.Title>作废组合支付卡片</Prompt.Title>
+            <Prompt.Title>{t('d4u.customOrders.csBilling.voidPromptTitle')}</Prompt.Title>
             <Prompt.Description>
-              确认作废卡片 <strong className="font-mono">{cancellingCard?.card_no}</strong>（建议总额{' '}
-              <span className="tabular-nums">
-                {formatMoney(cancellingCard?.total_amount_cents, cancellingCard?.currency_code)}
-              </span>
-              ）？作废后原客户付款链接将立即失效，不可恢复。
+              {t('d4u.customOrders.csBilling.voidPromptDesc', {
+                cardNo: cancellingCard?.card_no ?? '',
+                amount: formatMoney(
+                  cancellingCard?.total_amount_cents,
+                  cancellingCard?.currency_code
+                ),
+              })}
             </Prompt.Description>
           </Prompt.Header>
           <Prompt.Footer>
-            <Prompt.Cancel disabled={cancelCardBusy}>返回</Prompt.Cancel>
+            <Prompt.Cancel disabled={cancelCardBusy}>
+              {t('d4u.customOrders.csBilling.back')}
+            </Prompt.Cancel>
             <Prompt.Action
               disabled={cancelCardBusy}
               onClick={e => {
@@ -1933,7 +2025,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 void handleConfirmCancelCard()
               }}
             >
-              {cancelCardBusy ? '正在作废…' : '确认作废'}
+              {cancelCardBusy
+                ? t('d4u.customOrders.csBilling.voiding')
+                : t('d4u.customOrders.csBilling.confirmVoid')}
             </Prompt.Action>
           </Prompt.Footer>
         </Prompt.Content>

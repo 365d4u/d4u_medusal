@@ -25,12 +25,11 @@ import {
   SquareTwoStack,
   Trash,
 } from '@medusajs/icons'
+import { translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 import {
   FULFILLMENT_STATUS_META,
   ORDER_ACTION_META,
-  ORDER_ALIAS_SOURCE_LABELS,
   ORDER_KIND_META,
-  ORDER_SOURCE_LABELS,
   ORDER_STATUS_META,
   PAYMENT_STATUS_META,
   REFUND_STATUS_META,
@@ -45,7 +44,17 @@ import {
   formatOrderDateTime,
   getBlockReasonLabel,
   getEffectiveRefundCapMinor,
+  getFulfillmentStatusLabel,
+  getOrderActionDescription,
+  getOrderActionLabel,
+  getOrderAliasSourceLabel,
+  getOrderKindLabel,
+  getOrderSourceLabel,
+  getOrderStatusLabel,
+  getPaymentStatusLabel,
+  getRefundStatusLabel,
   getReviewReasonLabel,
+  getRiskStatusLabel,
   isOrderAccessError,
   prepareOrderAction,
   type PreparedOrderAction,
@@ -135,8 +144,7 @@ function createInitialFormState(order: StaffOrderDetail): ActionFormState {
     order.finance?.allocations[0]?.allocation_id ??
     ''
   const firstPendingArtifact =
-    order.custom?.artifacts.find(a => a.review_status === 'pending_review')?.id ??
-    ''
+    order.custom?.artifacts.find(a => a.review_status === 'pending_review')?.id ?? ''
   const defaultRefundCap = getEffectiveRefundCapMinor(order, firstRefundableAlloc)
 
   return {
@@ -149,12 +157,8 @@ function createInitialFormState(order: StaffOrderDetail): ActionFormState {
     country_code: 'us',
     postal_code: '',
     phone: '',
-    product_major: order.custom
-      ? formatMinorInputDefault(order.custom.product_minor, digits)
-      : '',
-    shipping_major: order.custom
-      ? formatMinorInputDefault(order.custom.shipping_minor, digits)
-      : '0.00',
+    product_major: order.custom ? formatMinorInputDefault(order.custom.product_minor, digits) : '',
+    shipping_major: order.custom ? formatMinorInputDefault(order.custom.shipping_minor, digits) : '0.00',
     revision: order.custom?.pending_quote
       ? String(order.custom.pending_quote.revision)
       : order.custom
@@ -199,6 +203,7 @@ function OpenOrderDrawer({
   orderId: string
   commands: Map<string, PreparedOrderAction>
 }) {
+  const { t, locale } = useAdminI18n()
   const [detail, setDetail] = useState<StaffOrderDetail | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -216,8 +221,10 @@ function OpenOrderDrawer({
   const currentIdRef = useRef<string | null>(null)
   const reqSeqRef = useRef(0)
 
-  const isCurrent = useCallback((seq: number) =>
-    currentIdRef.current === orderId && reqSeqRef.current === seq, [orderId])
+  const isCurrent = useCallback(
+    (seq: number) => currentIdRef.current === orderId && reqSeqRef.current === seq,
+    [orderId]
+  )
 
   const invalidate = useCallback(() => {
     currentIdRef.current = null
@@ -232,16 +239,19 @@ function OpenOrderDrawer({
     setActionError(null)
   }, [])
 
-  const denyAccess = useCallback((err: unknown) => {
-    snapshotRef.current = null
-    commands.delete(orderId)
-    setPending(undefined)
-    setDetail(null)
-    setLastExecution(null)
-    setLoadError(mapOrderCenterErrorMessage(err))
-    clearForm()
-    onOrderMutated()
-  }, [clearForm, commands, onOrderMutated, orderId])
+  const denyAccess = useCallback(
+    (err: unknown) => {
+      snapshotRef.current = null
+      commands.delete(orderId)
+      setPending(undefined)
+      setDetail(null)
+      setLastExecution(null)
+      setLoadError(mapOrderCenterErrorMessage(err))
+      clearForm()
+      onOrderMutated()
+    },
+    [clearForm, commands, onOrderMutated, orderId]
+  )
 
   const loadDetail = useCallback(async () => {
     if (currentIdRef.current !== orderId || inFlightRef.current) return
@@ -256,7 +266,7 @@ function OpenOrderDrawer({
       const order = await orderCenterApi.getOrderDetail(orderId)
       if (!isCurrent(seq)) return
       if (order.version === conflictVersionRef.current) {
-        setLoadError('订单版本仍然过期，请稍后刷新并重新核对。')
+        setLoadError(translateAdmin('d4u.orderCenter.drawer.versionStillStale'))
         return
       }
       conflictVersionRef.current = null
@@ -266,7 +276,7 @@ function OpenOrderDrawer({
     } catch (err) {
       if (!isCurrent(seq)) return
       if (isOrderAccessError(err)) denyAccess(err)
-      else setLoadError(mapOrderCenterErrorMessage(err, '无法加载权威订单详情'))
+      else setLoadError(mapOrderCenterErrorMessage(err, translateAdmin('d4u.orderCenter.errors.detailLoadFailed')))
     } finally {
       if (isCurrent(seq)) {
         inFlightRef.current = false
@@ -283,9 +293,13 @@ function OpenOrderDrawer({
 
   const actionsLocked = loading || submitting || !!loadError || !!pending || versionConflict
   const canStart = (action: StaffOrderAction) =>
-    !actionsLocked && !inFlightRef.current && currentIdRef.current === orderId &&
-    detail?.order_id === orderId && detail === snapshotRef.current &&
-    !commands.has(orderId) && detail.allowed_actions.includes(action)
+    !actionsLocked &&
+    !inFlightRef.current &&
+    currentIdRef.current === orderId &&
+    detail?.order_id === orderId &&
+    detail === snapshotRef.current &&
+    !commands.has(orderId) &&
+    detail.allowed_actions.includes(action)
 
   const openActionPanel = (action: StaffOrderAction) => {
     if (!detail || !canStart(action)) return
@@ -331,15 +345,15 @@ function OpenOrderDrawer({
   const formattedAmounts = useMemo(
     () =>
       detail
-        ? formatOrderAmountsSummary(detail.amounts, detail.currency_code, detail.minor_digits)
+        ? formatOrderAmountsSummary(detail.amounts, detail.currency_code, detail.minor_digits, locale)
         : null,
-    [detail]
+    [detail, locale]
   )
 
   const handleCopy = async (label: string, value: string) => {
     const ok = await copyText(value)
-    if (ok) toast.success(`已复制 ${label}`)
-    else toast.error('复制失败，请手动复制')
+    if (ok) toast.success(t('d4u.orderCenter.drawer.copiedToast', { label }))
+    else toast.error(t('d4u.orderCenter.drawer.copyFailedToast'))
   }
 
   const buildDraftFromForm = (action: StaffOrderAction, form: ActionFormState): OrderCommandDraft => {
@@ -461,9 +475,11 @@ function OpenOrderDrawer({
         // Missing or uncertain outcome. Never issue a fresh key for this operation.
         clearForm()
         setPending(command)
-        setActionError(err instanceof OrderCenterApiError && err.isActionPending
-          ? '原操作仍在处理中（409），操作结果待核对。'
-          : '操作结果待核对，请使用原幂等键核对，避免重复执行。')
+        setActionError(
+          err instanceof OrderCenterApiError && err.isActionPending
+            ? translateAdmin('d4u.orderCenter.drawer.pendingStillProcessing')
+            : translateAdmin('d4u.orderCenter.drawer.pendingNeedsCheck')
+        )
       } else {
         commands.delete(orderId)
         setPending(undefined)
@@ -472,7 +488,7 @@ function OpenOrderDrawer({
           conflictVersionRef.current = command.version
           setVersionConflict(true)
         }
-        setActionError(mapOrderCenterErrorMessage(err, '执行订单动作失败'))
+        setActionError(mapOrderCenterErrorMessage(err, translateAdmin('d4u.orderCenter.errors.actionFailed')))
       }
     } finally {
       if (isCurrent(seq)) {
@@ -486,7 +502,7 @@ function OpenOrderDrawer({
   const handleActionSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (!detail || !activeAction || !formState || !canStart(activeAction)) return
-    const built = buildOrderCommandPayload(detail, buildDraftFromForm(activeAction, formState))
+    const built = buildOrderCommandPayload(detail, buildDraftFromForm(activeAction, formState), locale)
     if (!built.ok) {
       setActionError(built.error)
       return
@@ -503,27 +519,30 @@ function OpenOrderDrawer({
   }, [detail, formState])
 
   return (
-    <Drawer open onOpenChange={open => {
-      if (!open) {
-        invalidate()
-        onClose()
-      }
-    }}>
+    <Drawer
+      open
+      onOpenChange={open => {
+        if (!open) {
+          invalidate()
+          onClose()
+        }
+      }}
+    >
       <Drawer.Content className="max-w-3xl">
         <Drawer.Header>
           <div className="flex w-full items-start justify-between gap-3 pr-6">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Drawer.Title className="text-lg font-semibold text-ui-fg-base">
-                  {detail ? detail.order_no : '权威订单详情'}
+                  {detail ? detail.order_no : t('d4u.orderCenter.drawer.titleFallback')}
                 </Drawer.Title>
                 {detail && (
                   <>
                     <Badge color={ORDER_KIND_META[detail.order_kind].color} size="2xsmall">
-                      {ORDER_KIND_META[detail.order_kind].label}
+                      {getOrderKindLabel(detail.order_kind, locale)}
                     </Badge>
                     <Badge color={RISK_STATUS_META[detail.risk_status].color} size="2xsmall">
-                      {RISK_STATUS_META[detail.risk_status].label}
+                      {getRiskStatusLabel(detail.risk_status, locale)}
                     </Badge>
                   </>
                 )}
@@ -533,16 +552,20 @@ function OpenOrderDrawer({
                   <span className="font-mono">{detail.order_id}</span>
                   <button
                     type="button"
-                    onClick={() => void handleCopy('原生订单 ID', detail.order_id)}
+                    onClick={() => void handleCopy(t('d4u.orderCenter.drawer.copyIdLabel'), detail.order_id)}
                     className="inline-flex items-center gap-1 text-ui-fg-interactive hover:underline"
                   >
                     <SquareTwoStack className="h-3.5 w-3.5" />
-                    复制 ID
+                    {t('d4u.orderCenter.drawer.copyId')}
                   </button>
                   <span>·</span>
-                  <span>来源：{ORDER_SOURCE_LABELS[detail.source]}</span>
+                  <span>
+                    {t('d4u.orderCenter.drawer.sourceLabel', {
+                      source: getOrderSourceLabel(detail.source, locale),
+                    })}
+                  </span>
                   <span>·</span>
-                  <span className="font-mono" title={`权威快照版本：${detail.version}`}>
+                  <span className="font-mono" title={t('d4u.orderCenter.drawer.versionTitle', { version: detail.version })}>
                     v:{detail.version.slice(0, 12)}
                   </span>
                 </div>
@@ -559,7 +582,7 @@ function OpenOrderDrawer({
                   onClick={() => void loadDetail()}
                 >
                   <ArrowPath />
-                  刷新快照
+                  {t('d4u.orderCenter.drawer.refreshSnapshot')}
                 </Button>
               </div>
             )}
@@ -570,8 +593,12 @@ function OpenOrderDrawer({
           {pending && (
             <Alert variant="warning">
               <div className="space-y-2 text-xs">
-                <div>原操作「{ORDER_ACTION_META[pending.action].label}」结果待核对。仅重送原请求，清除记录不会撤销操作。</div>
-                <div className="font-mono">idempotency_key: {pending.idempotencyKey}</div>
+                <div>
+                  {t('d4u.orderCenter.drawer.pendingBanner', {
+                    action: getOrderActionLabel(pending.action, locale),
+                  })}
+                </div>
+                <div className="font-mono">{t('d4u.orderCenter.drawer.idempotencyKey', { key: pending.idempotencyKey })}</div>
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
@@ -581,7 +608,7 @@ function OpenOrderDrawer({
                       if (commands.get(orderId) === pending) void sendCommand(pending)
                     }}
                   >
-                    核对原操作（同幂等键重查）
+                    {t('d4u.orderCenter.drawer.reconcileAction')}
                   </Button>
                   <Button
                     type="button"
@@ -596,7 +623,7 @@ function OpenOrderDrawer({
                       void loadDetail()
                     }}
                   >
-                    清除待核对记录
+                    {t('d4u.orderCenter.drawer.clearPending')}
                   </Button>
                 </div>
               </div>
@@ -614,17 +641,17 @@ function OpenOrderDrawer({
               <div className="space-y-1 text-xs">
                 <div className="font-semibold">
                   {lastExecution.httpStatus === 202 || lastExecution.receipt.status === 'pending'
-                    ? `操作已受理等待最终确认（HTTP ${lastExecution.httpStatus} · status: pending）`
-                    : `操作已生效（HTTP ${lastExecution.httpStatus} · status: applied）`}
+                    ? t('d4u.orderCenter.drawer.receiptPending', { status: lastExecution.httpStatus })
+                    : t('d4u.orderCenter.drawer.receiptApplied', { status: lastExecution.httpStatus })}
                 </div>
                 <div className="font-mono">
-                  action: {lastExecution.receipt.action} · action_id: {lastExecution.receipt.action_id}
+                  {t('d4u.orderCenter.drawer.actionInfo', { action: lastExecution.receipt.action, id: lastExecution.receipt.action_id })}
                   {lastExecution.receipt.resource_id
-                    ? ` · resource_id: ${lastExecution.receipt.resource_id}`
+                    ? t('d4u.orderCenter.drawer.resourceId', { id: lastExecution.receipt.resource_id })
                     : ''}
                 </div>
                 <div className="font-mono text-ui-fg-subtle">
-                  idempotency_key: {lastExecution.idempotencyKey}
+                  {t('d4u.orderCenter.drawer.idempotencyKey', { key: lastExecution.idempotencyKey })}
                 </div>
               </div>
             </Alert>
@@ -639,7 +666,7 @@ function OpenOrderDrawer({
           ) : loadError && !detail ? (
             <div className="space-y-3">
               <Alert variant="error">
-                {lastExecution && '动作已提交成功，但最新快照刷新失败，请手动刷新。'}
+                {lastExecution && t('d4u.orderCenter.drawer.refreshAfterExecFailed')}
                 {loadError}
               </Alert>
               {orderId && (
@@ -650,7 +677,7 @@ function OpenOrderDrawer({
                   onClick={() => void loadDetail()}
                 >
                   <ArrowPath />
-                  重试加载
+                  {t('d4u.orderCenter.drawer.retryLoad')}
                 </Button>
               )}
             </div>
@@ -660,14 +687,14 @@ function OpenOrderDrawer({
               <section className="space-y-3 rounded-lg border border-ui-border-base p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                    主单号与关联别名
+                    {t('d4u.orderCenter.drawer.sectionAliases')}
                   </Heading>
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <a
                       href={`/app/orders/${encodeURIComponent(detail.order_id)}`}
                       className="text-ui-fg-interactive hover:underline"
                     >
-                      查看原生订单详情页 →
+                      {t('d4u.orderCenter.drawer.viewNativeOrder')}
                     </a>
                   </div>
                 </div>
@@ -675,48 +702,54 @@ function OpenOrderDrawer({
                 <div className="flex flex-wrap gap-2">
                   <div className="inline-flex items-center gap-1.5 rounded-md border border-ui-border-strong bg-ui-bg-subtle px-2.5 py-1 text-xs">
                     <Badge color="blue" size="2xsmall">
-                      主单号
+                      {t('d4u.orderCenter.drawer.primaryOrderNo')}
                     </Badge>
                     <span className="font-mono font-semibold text-ui-fg-base">{detail.order_no}</span>
                     <button
                       type="button"
-                      onClick={() => void handleCopy('主单号', detail.order_no)}
+                      onClick={() => void handleCopy(t('d4u.orderCenter.drawer.primaryOrderNo'), detail.order_no)}
                       className="text-ui-fg-muted hover:text-ui-fg-base"
-                      aria-label="复制主单号"
+                      aria-label={t('d4u.orderCenter.drawer.copyPrimaryNoAria')}
                     >
                       <SquareTwoStack className="h-3.5 w-3.5" />
                     </button>
                   </div>
 
-                  {detail.aliases.map((alias, idx) => (
-                    <div
-                      key={`${alias.source}-${alias.value}-${idx}`}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-ui-border-base bg-ui-bg-base px-2.5 py-1 text-xs"
-                    >
-                      <Badge color="grey" size="2xsmall">
-                        {ORDER_ALIAS_SOURCE_LABELS[alias.source]}
-                      </Badge>
-                      <span className="font-mono text-ui-fg-base">{alias.value}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopy(ORDER_ALIAS_SOURCE_LABELS[alias.source], alias.value)
-                        }
-                        className="text-ui-fg-muted hover:text-ui-fg-base"
-                        aria-label={`复制 ${ORDER_ALIAS_SOURCE_LABELS[alias.source]}`}
+                  {detail.aliases.map((alias, idx) => {
+                    const aliasLabel = getOrderAliasSourceLabel(alias.source, locale)
+                    return (
+                      <div
+                        key={`${alias.source}-${alias.value}-${idx}`}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-ui-border-base bg-ui-bg-base px-2.5 py-1 text-xs"
                       >
-                        <SquareTwoStack className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <Badge color="grey" size="2xsmall">
+                          {aliasLabel}
+                        </Badge>
+                        <span className="font-mono text-ui-fg-base">{alias.value}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(aliasLabel, alias.value)}
+                          className="text-ui-fg-muted hover:text-ui-fg-base"
+                          aria-label={t('d4u.orderCenter.drawer.copyAliasAria', { label: aliasLabel })}
+                        >
+                          <SquareTwoStack className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-1 text-xs text-ui-fg-subtle sm:grid-cols-3">
-                  <div>创建时间：{formatOrderDateTime(detail.created_at)}</div>
-                  <div>最近变更：{formatOrderDateTime(detail.updated_at)}</div>
+                  <div>{t('d4u.orderCenter.drawer.createdAt', { value: formatOrderDateTime(detail.created_at, locale) })}</div>
+                  <div>{t('d4u.orderCenter.drawer.updatedAt', { value: formatOrderDateTime(detail.updated_at, locale) })}</div>
                   <div>
-                    币种与精度：{detail.currency_code.toUpperCase()} /{' '}
-                    {detail.minor_digits === null ? '未知' : `${detail.minor_digits} 位小数`}
+                    {t('d4u.orderCenter.drawer.currencyPrecision', {
+                      currency: detail.currency_code.toUpperCase(),
+                      precision:
+                        detail.minor_digits === null
+                          ? t('d4u.orderCenter.drawer.unknownPrecision')
+                          : t('d4u.orderCenter.summary.minorDigits', { digits: detail.minor_digits }),
+                    })}
                   </div>
                 </div>
               </section>
@@ -725,11 +758,16 @@ function OpenOrderDrawer({
               <section className="space-y-3 rounded-lg border border-ui-border-base p-4">
                 <div className="flex items-center justify-between gap-2">
                   <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                    独立四态与风险核对
+                    {t('d4u.orderCenter.drawer.sectionStates')}
                   </Heading>
                   {detail.custom_stage !== null && (
                     <Badge color="purple" size="2xsmall">
-                      定制当前阶段：{detail.custom_stage === 0 ? '待启动（第 0 阶）' : `第 ${detail.custom_stage} 阶`}
+                      {t('d4u.orderCenter.drawer.customStageBadge', {
+                        stage:
+                          detail.custom_stage === 0
+                            ? t('d4u.orderCenter.drawer.customStage0')
+                            : t('d4u.orderCenter.drawer.customStageN', { stage: detail.custom_stage }),
+                      })}
                     </Badge>
                   )}
                 </div>
@@ -737,41 +775,41 @@ function OpenOrderDrawer({
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle/30 p-2.5">
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      订单态
+                      {t('d4u.orderCenter.drawer.stateOrder')}
                     </Text>
                     <div className="mt-1">
                       <StatusBadge color={ORDER_STATUS_META[detail.order_status].color}>
-                        {ORDER_STATUS_META[detail.order_status].label}
+                        {getOrderStatusLabel(detail.order_status, locale)}
                       </StatusBadge>
                     </div>
                   </div>
                   <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle/30 p-2.5">
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      支付态
+                      {t('d4u.orderCenter.drawer.statePayment')}
                     </Text>
                     <div className="mt-1">
                       <StatusBadge color={PAYMENT_STATUS_META[detail.payment_status].color}>
-                        {PAYMENT_STATUS_META[detail.payment_status].label}
+                        {getPaymentStatusLabel(detail.payment_status, locale)}
                       </StatusBadge>
                     </div>
                   </div>
                   <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle/30 p-2.5">
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      退款态
+                      {t('d4u.orderCenter.drawer.stateRefund')}
                     </Text>
                     <div className="mt-1">
                       <StatusBadge color={REFUND_STATUS_META[detail.refund_status].color}>
-                        {REFUND_STATUS_META[detail.refund_status].label}
+                        {getRefundStatusLabel(detail.refund_status, locale)}
                       </StatusBadge>
                     </div>
                   </div>
                   <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle/30 p-2.5">
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      履约态
+                      {t('d4u.orderCenter.drawer.stateFulfillment')}
                     </Text>
                     <div className="mt-1">
                       <StatusBadge color={FULFILLMENT_STATUS_META[detail.fulfillment_status].color}>
-                        {FULFILLMENT_STATUS_META[detail.fulfillment_status].label}
+                        {getFulfillmentStatusLabel(detail.fulfillment_status, locale)}
                       </StatusBadge>
                     </div>
                   </div>
@@ -782,13 +820,13 @@ function OpenOrderDrawer({
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5 text-xs font-semibold">
                         <ExclamationCircleSolid className="h-4 w-4 shrink-0" />
-                        待核风险原因（{detail.review_reasons.length} 项）
+                        {t('d4u.orderCenter.drawer.reviewReasonsTitle', { count: detail.review_reasons.length })}
                       </div>
                       <ul className="list-disc space-y-1 pl-5 text-xs">
                         {detail.review_reasons.map((reason, idx) => (
                           <li key={`${reason}-${idx}`}>
-                            <span className="font-mono font-medium">{reason}</span>：
-                            {getReviewReasonLabel(reason)}
+                            <span className="font-mono font-medium">{reason}</span>:{' '}
+                            {getReviewReasonLabel(reason, locale)}
                           </li>
                         ))}
                       </ul>
@@ -797,7 +835,7 @@ function OpenOrderDrawer({
                 ) : (
                   <div className="flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs text-emerald-800">
                     <CheckCircleSolid className="h-4 w-4 shrink-0 text-emerald-600" />
-                    当前无待核风险（risk_status: clear）
+                    {t('d4u.orderCenter.drawer.riskClearNotice')}
                   </div>
                 )}
               </section>
@@ -806,28 +844,26 @@ function OpenOrderDrawer({
               <section className="space-y-3 rounded-lg border border-ui-border-base p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                    权威金额与财务分摊
+                    {t('d4u.orderCenter.drawer.sectionFinance')}
                   </Heading>
                   {detail.finance ? (
                     <Badge color="green" size="2xsmall">
-                      财务权限已解锁
+                      {t('d4u.orderCenter.drawer.financeUnlocked')}
                     </Badge>
                   ) : (
                     <Badge color="grey" size="2xsmall">
-                      仅展示基础账目（无财务分摊或金额待核）
+                      {t('d4u.orderCenter.drawer.financeBasicOnly')}
                     </Badge>
                   )}
                 </div>
 
                 {!formattedAmounts.priced ? (
-                  <Alert variant="error">
-                    当前订单金额待核（amounts = null），不可作为 0 元处理或发起收款/退款，请依据上方待核原因完成人工核对。
-                  </Alert>
+                  <Alert variant="error">{t('d4u.orderCenter.drawer.unpricedAlert')}</Alert>
                 ) : (
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        有效应收
+                        {t('d4u.orderCenter.drawer.effectiveReceivable')}
                       </Text>
                       <Text size="small" weight="plus" className="mt-0.5 tabular-nums">
                         {formattedAmounts.total}
@@ -835,7 +871,7 @@ function OpenOrderDrawer({
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        净实收（已收 - 实退）
+                        {t('d4u.orderCenter.drawer.netCollected')}
                       </Text>
                       <Text size="small" weight="plus" className="mt-0.5 tabular-nums">
                         {formattedAmounts.net}
@@ -843,7 +879,7 @@ function OpenOrderDrawer({
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        待收余额
+                        {t('d4u.orderCenter.drawer.dueBalance')}
                       </Text>
                       <Text
                         size="small"
@@ -858,7 +894,7 @@ function OpenOrderDrawer({
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        累计已收
+                        {t('d4u.orderCenter.drawer.totalCaptured')}
                       </Text>
                       <Text size="small" className="mt-0.5 tabular-nums">
                         {formattedAmounts.captured}
@@ -866,7 +902,7 @@ function OpenOrderDrawer({
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        累计实退
+                        {t('d4u.orderCenter.drawer.totalRefunded')}
                       </Text>
                       <Text size="small" className="mt-0.5 tabular-nums">
                         {formattedAmounts.refunded}
@@ -874,7 +910,7 @@ function OpenOrderDrawer({
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        超收金额
+                        {t('d4u.orderCenter.drawer.overpaidAmount')}
                       </Text>
                       <Text
                         size="small"
@@ -897,38 +933,44 @@ function OpenOrderDrawer({
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       <div className="rounded-md border border-ui-border-base p-2.5">
                         <Text size="xsmall" className="text-ui-fg-subtle">
-                          整单可退上限 (refundable_minor)
+                          {t('d4u.orderCenter.drawer.orderRefundCap')}
                         </Text>
                         <Text size="small" weight="plus" className="mt-0.5 text-ui-fg-base tabular-nums">
                           {formatMinorAmount(
                             detail.finance.refundable_minor,
                             detail.currency_code,
-                            detail.minor_digits
+                            detail.minor_digits,
+                            undefined,
+                            locale
                           )}
                         </Text>
                       </div>
                       <div className="rounded-md border border-ui-border-base p-2.5">
                         <Text size="xsmall" className="text-ui-fg-subtle">
-                          在途/保留退款额 (reserved_minor)
+                          {t('d4u.orderCenter.drawer.reservedRefund')}
                         </Text>
                         <Text size="small" weight="plus" className="mt-0.5 text-amber-700 tabular-nums">
                           {formatMinorAmount(
                             detail.finance.reserved_minor,
                             detail.currency_code,
-                            detail.minor_digits
+                            detail.minor_digits,
+                            undefined,
+                            locale
                           )}
                         </Text>
                       </div>
                       {typeof detail.finance.approved_difference_minor === 'number' && (
                         <div className="rounded-md border border-ui-border-base p-2.5">
                           <Text size="xsmall" className="text-ui-fg-subtle">
-                            批准退差/取消可退上限
+                            {t('d4u.orderCenter.drawer.approvedDiffCap')}
                           </Text>
                           <Text size="small" weight="plus" className="mt-0.5 text-purple-700 tabular-nums">
                             {formatMinorAmount(
                               detail.finance.approved_difference_minor,
                               detail.currency_code,
-                              detail.minor_digits
+                              detail.minor_digits,
+                              undefined,
+                              locale
                             )}
                           </Text>
                         </div>
@@ -936,24 +978,24 @@ function OpenOrderDrawer({
                     </div>
 
                     <Text size="xsmall" className="text-ui-fg-muted">
-                      注意：单笔可退上限同时受原分摊余额与整单审批上限约束，多笔分摊上限不可相加突破整单限额。原生 payment 仅显示整笔扣款级上限（capture_refundable_minor 始终为 null）。
+                      {t('d4u.orderCenter.drawer.allocCapNote')}
                     </Text>
 
                     {detail.finance.allocations.length === 0 ? (
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        暂无已过账的收款分摊记录。
+                        {t('d4u.orderCenter.drawer.noAllocations')}
                       </Text>
                     ) : (
                       <div className="overflow-x-auto rounded-md border border-ui-border-base">
                         <Table>
                           <Table.Header>
                             <Table.Row>
-                              <Table.HeaderCell>分摊 / 支付 ID</Table.HeaderCell>
-                              <Table.HeaderCell>口径</Table.HeaderCell>
-                              <Table.HeaderCell>已收</Table.HeaderCell>
-                              <Table.HeaderCell>实退</Table.HeaderCell>
-                              <Table.HeaderCell>保留</Table.HeaderCell>
-                              <Table.HeaderCell>可退上限</Table.HeaderCell>
+                              <Table.HeaderCell>{t('d4u.orderCenter.drawer.colAllocId')}</Table.HeaderCell>
+                              <Table.HeaderCell>{t('d4u.orderCenter.drawer.colBasis')}</Table.HeaderCell>
+                              <Table.HeaderCell>{t('d4u.orderCenter.drawer.colCaptured')}</Table.HeaderCell>
+                              <Table.HeaderCell>{t('d4u.orderCenter.drawer.colRefunded')}</Table.HeaderCell>
+                              <Table.HeaderCell>{t('d4u.orderCenter.drawer.colReserved')}</Table.HeaderCell>
+                              <Table.HeaderCell>{t('d4u.orderCenter.drawer.colRefundable')}</Table.HeaderCell>
                             </Table.Row>
                           </Table.Header>
                           <Table.Body>
@@ -964,35 +1006,45 @@ function OpenOrderDrawer({
                                 </Table.Cell>
                                 <Table.Cell>
                                   <Badge color={alloc.basis === 'custom_tranche' ? 'purple' : 'blue'} size="2xsmall">
-                                    {alloc.basis === 'custom_tranche' ? '定制分摊' : '原生支付'}
+                                    {alloc.basis === 'custom_tranche'
+                                      ? t('d4u.orderCenter.drawer.basisCustom')
+                                      : t('d4u.orderCenter.drawer.basisNative')}
                                   </Badge>
                                 </Table.Cell>
                                 <Table.Cell className="tabular-nums text-xs">
                                   {formatMinorAmount(
                                     alloc.captured_minor,
                                     detail.currency_code,
-                                    detail.minor_digits
+                                    detail.minor_digits,
+                                    undefined,
+                                    locale
                                   )}
                                 </Table.Cell>
                                 <Table.Cell className="tabular-nums text-xs">
                                   {formatMinorAmount(
                                     alloc.refunded_minor,
                                     detail.currency_code,
-                                    detail.minor_digits
+                                    detail.minor_digits,
+                                    undefined,
+                                    locale
                                   )}
                                 </Table.Cell>
                                 <Table.Cell className="tabular-nums text-xs">
                                   {formatMinorAmount(
                                     alloc.reserved_minor,
                                     detail.currency_code,
-                                    detail.minor_digits
+                                    detail.minor_digits,
+                                    undefined,
+                                    locale
                                   )}
                                 </Table.Cell>
                                 <Table.Cell className="font-semibold tabular-nums text-xs">
                                   {formatMinorAmount(
                                     alloc.refundable_minor,
                                     detail.currency_code,
-                                    detail.minor_digits
+                                    detail.minor_digits,
+                                    undefined,
+                                    locale
                                   )}
                                 </Table.Cell>
                               </Table.Row>
@@ -1010,42 +1062,46 @@ function OpenOrderDrawer({
                 <section className="space-y-3 rounded-lg border border-ui-border-base p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                      定制单报价与履约阶段
+                      {t('d4u.orderCenter.drawer.sectionCustom')}
                     </Heading>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-ui-fg-subtle">
                       <span className="font-mono">{detail.custom.custom_order_id}</span>
                       <span>·</span>
-                      <span>报价版本 Rev.{detail.custom.quote_revision}</span>
+                      <span>{t('d4u.orderCenter.drawer.quoteRev', { rev: detail.custom.quote_revision })}</span>
                       <span>·</span>
-                      <span>定制账本 v{detail.custom.version}</span>
+                      <span>{t('d4u.orderCenter.drawer.customLedgerVer', { ver: detail.custom.version })}</span>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3">
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
-                      <span className="text-ui-fg-subtle">有效商品价：</span>
+                      <span className="text-ui-fg-subtle">{t('d4u.orderCenter.drawer.effectiveProductPrice')}</span>
                       <span className="font-semibold tabular-nums">
                         {formatMinorAmount(
                           detail.custom.product_minor,
                           detail.currency_code,
-                          detail.minor_digits
+                          detail.minor_digits,
+                          undefined,
+                          locale
                         )}
                       </span>
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
-                      <span className="text-ui-fg-subtle">有效运费：</span>
+                      <span className="text-ui-fg-subtle">{t('d4u.orderCenter.drawer.effectiveShippingFee')}</span>
                       <span className="font-semibold tabular-nums">
                         {formatMinorAmount(
                           detail.custom.shipping_minor,
                           detail.currency_code,
-                          detail.minor_digits
+                          detail.minor_digits,
+                          undefined,
+                          locale
                         )}
                       </span>
                     </div>
                     <div className="rounded-md bg-ui-bg-subtle/40 p-2.5">
-                      <span className="text-ui-fg-subtle">交付物数：</span>
+                      <span className="text-ui-fg-subtle">{t('d4u.orderCenter.drawer.deliverablesCount')}</span>
                       <span className="font-semibold tabular-nums">
-                        {detail.custom.artifacts.length} 份
+                        {t('d4u.orderCenter.drawer.deliverablesUnit', { count: detail.custom.artifacts.length })}
                       </span>
                     </div>
                   </div>
@@ -1053,23 +1109,23 @@ function OpenOrderDrawer({
                   {detail.custom.pending_quote && (
                     <Alert variant="warning">
                       <div className="text-xs">
-                        存在待确认报价提案 Rev.{detail.custom.pending_quote.revision}：拟调整商品价为{' '}
-                        <span className="font-semibold tabular-nums">
-                          {formatMinorAmount(
+                        {t('d4u.orderCenter.drawer.pendingQuoteBanner', {
+                          rev: detail.custom.pending_quote.revision,
+                          product: formatMinorAmount(
                             detail.custom.pending_quote.product_minor,
                             detail.currency_code,
-                            detail.minor_digits
-                          )}
-                        </span>
-                        ，运费为{' '}
-                        <span className="font-semibold tabular-nums">
-                          {formatMinorAmount(
+                            detail.minor_digits,
+                            undefined,
+                            locale
+                          ),
+                          shipping: formatMinorAmount(
                             detail.custom.pending_quote.shipping_minor,
                             detail.currency_code,
-                            detail.minor_digits
-                          )}
-                        </span>
-                        （确认前不改变当前有效应收）。
+                            detail.minor_digits,
+                            undefined,
+                            locale
+                          ),
+                        })}
                       </div>
                     </Alert>
                   )}
@@ -1082,18 +1138,25 @@ function OpenOrderDrawer({
                           className="rounded-md border border-ui-border-base p-2 text-xs"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="font-semibold">第 {stage.stage} 阶</span>
+                            <span className="font-semibold">
+                              {t('d4u.orderCenter.drawer.stageLabel', { stage: stage.stage })}
+                            </span>
                             <Badge color={stage.previous_approved ? 'green' : 'orange'} size="2xsmall">
-                              {stage.previous_approved ? '前置已批' : '待前序批准'}
+                              {stage.previous_approved
+                                ? t('d4u.orderCenter.drawer.priorApproved')
+                                : t('d4u.orderCenter.drawer.awaitingPrior')}
                             </Badge>
                           </div>
                           <div className="mt-1 text-ui-fg-subtle tabular-nums">
-                            门槛：
-                            {formatMinorAmount(
-                              stage.threshold_minor,
-                              detail.currency_code,
-                              detail.minor_digits
-                            )}
+                            {t('d4u.orderCenter.drawer.stageThreshold', {
+                              amount: formatMinorAmount(
+                                stage.threshold_minor,
+                                detail.currency_code,
+                                detail.minor_digits,
+                                undefined,
+                                locale
+                              ),
+                            })}
                           </div>
                         </div>
                       ))}
@@ -1107,21 +1170,21 @@ function OpenOrderDrawer({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                      服务端驱动动作栏
+                      {t('d4u.orderCenter.drawer.sectionActions')}
                     </Heading>
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      可执行动作及受阻原因来自当前订单快照。请在提交前核对订单号和金额。
+                      {t('d4u.orderCenter.drawer.actionsSubtitle')}
                     </Text>
                   </div>
                   <Badge color={allowedStaffActions.length > 0 ? 'green' : 'grey'} size="2xsmall">
-                    可执行 {allowedStaffActions.length} 项
+                    {t('d4u.orderCenter.drawer.actionsCount', { count: allowedStaffActions.length })}
                   </Badge>
                 </div>
 
                 {/* Allowed Action Buttons */}
                 {allowedStaffActions.length === 0 ? (
                   <div className="rounded-md border border-dashed border-ui-border-base px-3 py-2.5 text-xs text-ui-fg-subtle">
-                    当前账号在此订单状态下暂无可执行的统一订单中心动作（请查看下方服务端受阻原因）。
+                    {t('d4u.orderCenter.drawer.noAllowedActions')}
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-2">
@@ -1143,7 +1206,7 @@ function OpenOrderDrawer({
                           disabled={actionsLocked}
                           onClick={() => openActionPanel(action)}
                         >
-                          {meta.label}
+                          {getOrderActionLabel(action, locale)}
                         </Button>
                       )
                     })}
@@ -1159,10 +1222,10 @@ function OpenOrderDrawer({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <Text size="small" weight="plus" className="text-ui-fg-base">
-                          {ORDER_ACTION_META[activeAction].label}（{activeAction}）
+                          {getOrderActionLabel(activeAction, locale)} ({activeAction})
                         </Text>
                         <Text size="xsmall" className="text-ui-fg-subtle">
-                          {ORDER_ACTION_META[activeAction].description}
+                          {getOrderActionDescription(activeAction, locale)}
                         </Text>
                       </div>
                       <Button
@@ -1172,20 +1235,20 @@ function OpenOrderDrawer({
                         disabled={submitting || versionConflict}
                         onClick={clearForm}
                       >
-                        收起
+                        {t('d4u.orderCenter.drawer.collapseForm')}
                       </Button>
                     </div>
 
                     {activeAction === 'verify_address' && (
                       <Alert variant="info">
-                        将基于当前快照版本 <span className="font-mono">{detail.version.slice(0, 12)}</span> 对该单当前收货地址摘要记录员工审核通过。提交前会生成 UUID 幂等键，提交后会请求最新快照。
+                        {t('d4u.orderCenter.drawer.verifyAddressHint', { version: detail.version.slice(0, 12) })}
                       </Alert>
                     )}
 
                     {activeAction === 'set_address' && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
-                          <Label htmlFor="oc-addr-first">名 (first_name) *</Label>
+                          <Label htmlFor="oc-addr-first">{t('d4u.orderCenter.drawer.addrFirst')}</Label>
                           <Input
                             id="oc-addr-first"
                             value={formState.first_name}
@@ -1196,7 +1259,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-addr-last">姓 (last_name) *</Label>
+                          <Label htmlFor="oc-addr-last">{t('d4u.orderCenter.drawer.addrLast')}</Label>
                           <Input
                             id="oc-addr-last"
                             value={formState.last_name}
@@ -1207,7 +1270,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1 sm:col-span-2">
-                          <Label htmlFor="oc-addr-1">详细地址 1 (address_1) *</Label>
+                          <Label htmlFor="oc-addr-1">{t('d4u.orderCenter.drawer.addr1')}</Label>
                           <Input
                             id="oc-addr-1"
                             value={formState.address_1}
@@ -1218,7 +1281,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1 sm:col-span-2">
-                          <Label htmlFor="oc-addr-2">详细地址 2 (address_2，可选)</Label>
+                          <Label htmlFor="oc-addr-2">{t('d4u.orderCenter.drawer.addr2')}</Label>
                           <Input
                             id="oc-addr-2"
                             value={formState.address_2}
@@ -1228,7 +1291,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-addr-city">城市 (city) *</Label>
+                          <Label htmlFor="oc-addr-city">{t('d4u.orderCenter.drawer.addrCity')}</Label>
                           <Input
                             id="oc-addr-city"
                             value={formState.city}
@@ -1239,7 +1302,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-addr-prov">省/州 (province，可选)</Label>
+                          <Label htmlFor="oc-addr-prov">{t('d4u.orderCenter.drawer.addrProvince')}</Label>
                           <Input
                             id="oc-addr-prov"
                             value={formState.province}
@@ -1249,7 +1312,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-addr-country">国家代码 (2 位 ISO，如 us) *</Label>
+                          <Label htmlFor="oc-addr-country">{t('d4u.orderCenter.drawer.addrCountry')}</Label>
                           <Input
                             id="oc-addr-country"
                             maxLength={2}
@@ -1264,7 +1327,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-addr-postal">邮编 (postal_code) *</Label>
+                          <Label htmlFor="oc-addr-postal">{t('d4u.orderCenter.drawer.addrPostal')}</Label>
                           <Input
                             id="oc-addr-postal"
                             value={formState.postal_code}
@@ -1275,7 +1338,7 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1 sm:col-span-2">
-                          <Label htmlFor="oc-addr-phone">联系电话 (phone) *</Label>
+                          <Label htmlFor="oc-addr-phone">{t('d4u.orderCenter.drawer.addrPhone')}</Label>
                           <Input
                             id="oc-addr-phone"
                             value={formState.phone}
@@ -1291,16 +1354,18 @@ function OpenOrderDrawer({
                     {activeAction === 'propose_quote' && (
                       <div className="space-y-3">
                         <Text size="xsmall" className="text-ui-fg-muted">
-                          商品价、运费及合计上限均为 {formatMinorAmount(MAX_ORDER_CENTS, detail.currency_code, detail.minor_digits)}。
+                          {t('d4u.orderCenter.drawer.quoteCapHint', {
+                            max: formatMinorAmount(MAX_ORDER_CENTS, detail.currency_code, detail.minor_digits, undefined, locale),
+                          })}
                         </Text>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
                             <Label htmlFor="oc-quote-prod">
-                              新商品价（{detail.currency_code.toUpperCase()}）*
+                              {t('d4u.orderCenter.drawer.quoteProdLabel', { currency: detail.currency_code.toUpperCase() })}
                             </Label>
                             <Input
                               id="oc-quote-prod"
-                              placeholder="例如：1500.00"
+                              placeholder={t('d4u.orderCenter.drawer.quoteProdPlaceholder')}
                               value={formState.product_major}
                               onChange={e =>
                                 setFormState(
@@ -1312,11 +1377,11 @@ function OpenOrderDrawer({
                           </div>
                           <div className="space-y-1">
                             <Label htmlFor="oc-quote-ship">
-                              新运费（{detail.currency_code.toUpperCase()}，可为 0）*
+                              {t('d4u.orderCenter.drawer.quoteShipLabel', { currency: detail.currency_code.toUpperCase() })}
                             </Label>
                             <Input
                               id="oc-quote-ship"
-                              placeholder="例如：0.00"
+                              placeholder={t('d4u.orderCenter.drawer.quoteShipPlaceholder')}
                               value={formState.shipping_major}
                               onChange={e =>
                                 setFormState(
@@ -1328,11 +1393,11 @@ function OpenOrderDrawer({
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-quote-reason">改价原因 (reason) *</Label>
+                          <Label htmlFor="oc-quote-reason">{t('d4u.orderCenter.drawer.quoteReasonLabel')}</Label>
                           <Textarea
                             id="oc-quote-reason"
                             rows={2}
-                            placeholder="说明调整商品价或运费的业务原因"
+                            placeholder={t('d4u.orderCenter.drawer.quoteReasonPlaceholder')}
                             value={formState.reason}
                             onChange={e =>
                               setFormState(prev => prev && { ...prev, reason: e.target.value })
@@ -1345,11 +1410,9 @@ function OpenOrderDrawer({
 
                     {activeAction === 'confirm_quote' && (
                       <div className="space-y-3">
-                        <Alert variant="warning">
-                          员工代确认报价必须填写明确的客户确认凭据（如聊天记录编号、邮件确认主题/时间或工单号），空白凭据将被拒绝。
-                        </Alert>
+                        <Alert variant="warning">{t('d4u.orderCenter.drawer.confirmQuoteWarning')}</Alert>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-confirm-rev">待确认修订号 (revision) *</Label>
+                          <Label htmlFor="oc-confirm-rev">{t('d4u.orderCenter.drawer.confirmRevLabel')}</Label>
                           <Input
                             id="oc-confirm-rev"
                             type="number"
@@ -1363,11 +1426,11 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-confirm-evidence">客户确认凭据 (evidence) *</Label>
+                          <Label htmlFor="oc-confirm-evidence">{t('d4u.orderCenter.drawer.confirmEvidenceLabel')}</Label>
                           <Textarea
                             id="oc-confirm-evidence"
                             rows={2}
-                            placeholder="例如：WhatsApp 2026-12-14 10:30 客户回复同意 Rev.2 新报价"
+                            placeholder={t('d4u.orderCenter.drawer.confirmEvidencePlaceholder')}
                             value={formState.evidence}
                             onChange={e =>
                               setFormState(prev => prev && { ...prev, evidence: e.target.value })
@@ -1381,7 +1444,7 @@ function OpenOrderDrawer({
                     {activeAction === 'void_quote' && (
                       <div className="space-y-3">
                         <div className="space-y-1">
-                          <Label htmlFor="oc-void-rev">待作废修订号 (revision) *</Label>
+                          <Label htmlFor="oc-void-rev">{t('d4u.orderCenter.drawer.voidRevLabel')}</Label>
                           <Input
                             id="oc-void-rev"
                             type="number"
@@ -1395,11 +1458,11 @@ function OpenOrderDrawer({
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-void-reason">作废原因 (reason) *</Label>
+                          <Label htmlFor="oc-void-reason">{t('d4u.orderCenter.drawer.voidReasonLabel')}</Label>
                           <Textarea
                             id="oc-void-reason"
                             rows={2}
-                            placeholder="说明撤销该待确认报价提案的原因"
+                            placeholder={t('d4u.orderCenter.drawer.voidReasonPlaceholder')}
                             value={formState.reason}
                             onChange={e =>
                               setFormState(prev => prev && { ...prev, reason: e.target.value })
@@ -1415,11 +1478,11 @@ function OpenOrderDrawer({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
                             <Label htmlFor="oc-pay-amount">
-                              实收金额（{detail.currency_code.toUpperCase()}）*
+                              {t('d4u.orderCenter.drawer.payAmountLabel', { currency: detail.currency_code.toUpperCase() })}
                             </Label>
                             <Input
                               id="oc-pay-amount"
-                              placeholder="例如：500.00"
+                              placeholder={t('d4u.orderCenter.drawer.payAmountPlaceholder')}
                               value={formState.amount_major}
                               onChange={e =>
                                 setFormState(
@@ -1430,20 +1493,23 @@ function OpenOrderDrawer({
                             />
                             {detail.amounts && detail.minor_digits !== null && (
                               <Text size="xsmall" className="text-ui-fg-muted tabular-nums">
-                                当前待收上限：
-                                {formatMinorAmount(
-                                  detail.amounts.due_minor,
-                                  detail.currency_code,
-                                  detail.minor_digits
-                                )}
+                                {t('d4u.orderCenter.drawer.payDueCap', {
+                                  amount: formatMinorAmount(
+                                    detail.amounts.due_minor,
+                                    detail.currency_code,
+                                    detail.minor_digits,
+                                    undefined,
+                                    locale
+                                  ),
+                                })}
                               </Text>
                             )}
                           </div>
                           <div className="space-y-1">
-                            <Label htmlFor="oc-pay-ref">收款凭据 / 流水号 (reference) *</Label>
+                            <Label htmlFor="oc-pay-ref">{t('d4u.orderCenter.drawer.payRefLabel')}</Label>
                             <Input
                               id="oc-pay-ref"
-                              placeholder="银行回单号或交易流水号"
+                              placeholder={t('d4u.orderCenter.drawer.payRefPlaceholder')}
                               value={formState.reference}
                               onChange={e =>
                                 setFormState(prev => prev && { ...prev, reference: e.target.value })
@@ -1453,11 +1519,11 @@ function OpenOrderDrawer({
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-pay-reason">收款说明 (reason) *</Label>
+                          <Label htmlFor="oc-pay-reason">{t('d4u.orderCenter.drawer.payReasonLabel')}</Label>
                           <Textarea
                             id="oc-pay-reason"
                             rows={2}
-                            placeholder="记录人工收款渠道与核对说明"
+                            placeholder={t('d4u.orderCenter.drawer.payReasonPlaceholder')}
                             value={formState.reason}
                             onChange={e =>
                               setFormState(prev => prev && { ...prev, reason: e.target.value })
@@ -1472,8 +1538,9 @@ function OpenOrderDrawer({
                       <div className="space-y-3">
                         {detail.finance && detail.finance.allocations.length > 0 ? (
                           <div className="space-y-1">
-                            <Label htmlFor="oc-refund-alloc">选择原收款分摊 / 支付记录 *</Label>
+                            <Label htmlFor="oc-refund-alloc">{t('d4u.orderCenter.drawer.refundAllocLabel')}</Label>
                             <Select
+                              key={'allocation_id-' + locale}
                               value={formState.allocation_id}
                               onValueChange={value => {
                                 const cap = getEffectiveRefundCapMinor(detail, value)
@@ -1494,18 +1561,22 @@ function OpenOrderDrawer({
                               }}
                             >
                               <Select.Trigger id="oc-refund-alloc">
-                                <Select.Value placeholder="请选择分摊记录" />
+                                <Select.Value placeholder={t('d4u.orderCenter.drawer.refundAllocPlaceholder')} />
                               </Select.Trigger>
                               <Select.Content>
                                 {detail.finance.allocations.map(alloc => (
                                   <Select.Item key={alloc.allocation_id} value={alloc.allocation_id}>
                                     {alloc.allocation_id} ·{' '}
-                                    {alloc.basis === 'custom_tranche' ? '定制分摊' : '原生支付'} ·
-                                    可退上限{' '}
+                                    {alloc.basis === 'custom_tranche'
+                                      ? t('d4u.orderCenter.drawer.basisCustom')
+                                      : t('d4u.orderCenter.drawer.basisNative')}{' '}
+                                    · {t('d4u.orderCenter.drawer.refundAllocOptionCap')}{' '}
                                     {formatMinorAmount(
                                       alloc.refundable_minor,
                                       detail.currency_code,
-                                      detail.minor_digits
+                                      detail.minor_digits,
+                                      undefined,
+                                      locale
                                     )}
                                   </Select.Item>
                                 ))}
@@ -1513,24 +1584,26 @@ function OpenOrderDrawer({
                             </Select>
                           </div>
                         ) : (
-                          <Alert variant="warning">暂无可选的退款分摊，请刷新或核对财务权限。</Alert>
+                          <Alert variant="warning">{t('d4u.orderCenter.drawer.refundNoAllocations')}</Alert>
                         )}
 
                         {customRefund && (
                           <fieldset className="space-y-2 text-sm">
-                            <legend>请核对原收款渠道并选择退款方式 *</legend>
+                            <legend>{t('d4u.orderCenter.drawer.refundModeLegend')}</legend>
                             <label className="flex items-center gap-2">
                               <input
                                 type="radio"
                                 name="refund-mode"
                                 value="gateway"
                                 checked={formState.refund_mode === 'gateway'}
-                                onChange={() => setFormState(prev =>
-                                  prev && { ...prev, refund_mode: 'gateway', offline_reference: '' }
-                                )}
+                                onChange={() =>
+                                  setFormState(prev =>
+                                    prev && { ...prev, refund_mode: 'gateway', offline_reference: '' }
+                                  )
+                                }
                                 required
                               />
-                              通过原网关原路退款（仅适用于通过网关收款的分摊）
+                              {t('d4u.orderCenter.drawer.refundModeGateway')}
                             </label>
                             <label className="flex items-center gap-2">
                               <input
@@ -1538,10 +1611,12 @@ function OpenOrderDrawer({
                                 name="refund-mode"
                                 value="offline"
                                 checked={formState.refund_mode === 'offline'}
-                                onChange={() => setFormState(prev => prev && { ...prev, refund_mode: 'offline' })}
+                                onChange={() =>
+                                  setFormState(prev => prev && { ...prev, refund_mode: 'offline' })
+                                }
                                 required
                               />
-                              已完成线下退款（补录凭据，仅适用于人工线下收款的分摊）
+                              {t('d4u.orderCenter.drawer.refundModeOffline')}
                             </label>
                           </fieldset>
                         )}
@@ -1549,11 +1624,11 @@ function OpenOrderDrawer({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
                             <Label htmlFor="oc-refund-amount">
-                              退款金额（{detail.currency_code.toUpperCase()}）*
+                              {t('d4u.orderCenter.drawer.refundAmountLabel', { currency: detail.currency_code.toUpperCase() })}
                             </Label>
                             <Input
                               id="oc-refund-amount"
-                              placeholder="例如：100.00"
+                              placeholder={t('d4u.orderCenter.drawer.refundAmountPlaceholder')}
                               value={formState.amount_major}
                               onChange={e =>
                                 setFormState(
@@ -1564,12 +1639,15 @@ function OpenOrderDrawer({
                             />
                             {selectedRefundCap !== null && detail.minor_digits !== null && (
                               <Text size="xsmall" className="text-ui-fg-muted tabular-nums">
-                                当前所选记录有效可退上限：
-                                {formatMinorAmount(
-                                  selectedRefundCap,
-                                  detail.currency_code,
-                                  detail.minor_digits
-                                )}
+                                {t('d4u.orderCenter.drawer.refundSelectedCap', {
+                                  amount: formatMinorAmount(
+                                    selectedRefundCap,
+                                    detail.currency_code,
+                                    detail.minor_digits,
+                                    undefined,
+                                    locale
+                                  ),
+                                })}
                               </Text>
                             )}
                           </div>
@@ -1577,11 +1655,11 @@ function OpenOrderDrawer({
                           {customRefund && formState.refund_mode === 'offline' && (
                             <div className="space-y-1">
                               <Label htmlFor="oc-refund-offline">
-                                线下实退凭据 (offline_reference) *
+                                {t('d4u.orderCenter.drawer.refundOfflineRefLabel')}
                               </Label>
                               <Input
                                 id="oc-refund-offline"
-                                placeholder="线下退款流水号"
+                                placeholder={t('d4u.orderCenter.drawer.refundOfflineRefPlaceholder')}
                                 required
                                 value={formState.offline_reference}
                                 onChange={e =>
@@ -1595,11 +1673,11 @@ function OpenOrderDrawer({
                         </div>
 
                         <div className="space-y-1">
-                          <Label htmlFor="oc-refund-reason">退款原因 (reason) *</Label>
+                          <Label htmlFor="oc-refund-reason">{t('d4u.orderCenter.drawer.refundReasonLabel')}</Label>
                           <Textarea
                             id="oc-refund-reason"
                             rows={2}
-                            placeholder="说明本次退差或取消退款的原因"
+                            placeholder={t('d4u.orderCenter.drawer.refundReasonPlaceholder')}
                             value={formState.reason}
                             onChange={e =>
                               setFormState(prev => prev && { ...prev, reason: e.target.value })
@@ -1614,32 +1692,39 @@ function OpenOrderDrawer({
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
-                            <Label htmlFor="oc-artifact-id">待审交付物 *</Label>
+                            <Label htmlFor="oc-artifact-id">{t('d4u.orderCenter.drawer.artifactLabel')}</Label>
                             {pendingArtifacts.length > 0 ? (
                               <Select
+                                key={'artifact_id-' + locale}
                                 value={formState.artifact_id}
                                 onValueChange={value =>
                                   setFormState(prev => prev && { ...prev, artifact_id: value })
                                 }
                               >
                                 <Select.Trigger id="oc-artifact-id">
-                                  <Select.Value placeholder="选择交付物" />
+                                  <Select.Value placeholder={t('d4u.orderCenter.drawer.artifactPlaceholder')} />
                                 </Select.Trigger>
                                 <Select.Content>
                                   {pendingArtifacts.map(art => (
                                     <Select.Item key={art.id} value={art.id}>
-                                      第 {art.stage} 阶 · {art.kind} · {art.review_status} ({art.id})
+                                      {t('d4u.orderCenter.drawer.artifactOption', {
+                                        stage: art.stage,
+                                        kind: art.kind,
+                                        status: art.review_status,
+                                        id: art.id,
+                                      })}
                                     </Select.Item>
                                   ))}
                                 </Select.Content>
                               </Select>
                             ) : (
-                              <Alert variant="warning">当前没有待审交付物，无法提交代审。</Alert>
+                              <Alert variant="warning">{t('d4u.orderCenter.drawer.noPendingArtifacts')}</Alert>
                             )}
                           </div>
                           <div className="space-y-1">
-                            <Label htmlFor="oc-artifact-decision">评审结论 *</Label>
+                            <Label htmlFor="oc-artifact-decision">{t('d4u.orderCenter.drawer.decisionLabel')}</Label>
                             <Select
+                              key={'decision-' + locale}
                               value={formState.decision}
                               onValueChange={value =>
                                 setFormState(
@@ -1655,21 +1740,21 @@ function OpenOrderDrawer({
                                 <Select.Value />
                               </Select.Trigger>
                               <Select.Content>
-                                <Select.Item value="approved">批准通过 (approved)</Select.Item>
+                                <Select.Item value="approved">{t('d4u.orderCenter.drawer.decisionApproved')}</Select.Item>
                                 <Select.Item value="revision_requested">
-                                  要求修改 (revision_requested)
+                                  {t('d4u.orderCenter.drawer.decisionRevision')}
                                 </Select.Item>
                               </Select.Content>
                             </Select>
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-artifact-evidence">代审凭据 (evidence) *</Label>
+                          <Label htmlFor="oc-artifact-evidence">{t('d4u.orderCenter.drawer.artifactEvidenceLabel')}</Label>
                           <Textarea
                             id="oc-artifact-evidence"
                             required
                             rows={2}
-                            placeholder="记录客户沟通确认截图/消息时间或修改意见"
+                            placeholder={t('d4u.orderCenter.drawer.artifactEvidencePlaceholder')}
                             value={formState.evidence}
                             onChange={e =>
                               setFormState(prev => prev && { ...prev, evidence: e.target.value })
@@ -1681,11 +1766,11 @@ function OpenOrderDrawer({
 
                     {activeAction === 'cancel' && (
                       <div className="space-y-1">
-                        <Label htmlFor="oc-cancel-reason">取消原因 (reason) *</Label>
+                        <Label htmlFor="oc-cancel-reason">{t('d4u.orderCenter.drawer.cancelReasonLabel')}</Label>
                         <Textarea
                           id="oc-cancel-reason"
                           rows={2}
-                          placeholder="说明取消该订单的业务原因与客户沟通情况"
+                          placeholder={t('d4u.orderCenter.drawer.cancelReasonPlaceholder')}
                           value={formState.reason}
                           onChange={e =>
                             setFormState(prev => prev && { ...prev, reason: e.target.value })
@@ -1699,10 +1784,10 @@ function OpenOrderDrawer({
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
-                            <Label htmlFor="oc-fulfill-pkg">包裹编号 (package_id) *</Label>
+                            <Label htmlFor="oc-fulfill-pkg">{t('d4u.orderCenter.drawer.fulfillPkgLabel')}</Label>
                             <Input
                               id="oc-fulfill-pkg"
-                              placeholder="例如：pkg_001"
+                              placeholder={t('d4u.orderCenter.drawer.fulfillPkgPlaceholder')}
                               value={formState.package_id}
                               onChange={e =>
                                 setFormState(
@@ -1713,10 +1798,10 @@ function OpenOrderDrawer({
                             />
                           </div>
                           <div className="space-y-1">
-                            <Label htmlFor="oc-fulfill-loc">库存点 ID (location_id) *</Label>
+                            <Label htmlFor="oc-fulfill-loc">{t('d4u.orderCenter.drawer.fulfillLocLabel')}</Label>
                             <Input
                               id="oc-fulfill-loc"
-                              placeholder="例如：sloc_01..."
+                              placeholder={t('d4u.orderCenter.drawer.fulfillLocPlaceholder')}
                               value={formState.location_id}
                               onChange={e =>
                                 setFormState(
@@ -1730,7 +1815,7 @@ function OpenOrderDrawer({
 
                         <div className="space-y-2">
                           <div className="flex items-center justify-between">
-                            <Label>履约商品行 (items) *</Label>
+                            <Label>{t('d4u.orderCenter.drawer.fulfillItemsLabel')}</Label>
                             <Button
                               type="button"
                               size="small"
@@ -1750,13 +1835,13 @@ function OpenOrderDrawer({
                               }
                             >
                               <Plus />
-                              添加行
+                              {t('d4u.orderCenter.drawer.addLine')}
                             </Button>
                           </div>
                           {formState.fulfill_items.map((item, idx) => (
                             <div key={idx} className="flex items-center gap-2">
                               <Input
-                                placeholder="订单行 ID（ordli_...）"
+                                placeholder={t('d4u.orderCenter.drawer.lineIdPlaceholder')}
                                 value={item.id}
                                 onChange={e =>
                                   setFormState(prev => {
@@ -1773,7 +1858,7 @@ function OpenOrderDrawer({
                                 min={1}
                                 step={1}
                                 className="w-24"
-                                placeholder="数量"
+                                placeholder={t('d4u.orderCenter.drawer.lineQtyPlaceholder')}
                                 value={item.quantity}
                                 onChange={e =>
                                   setFormState(prev => {
@@ -1790,15 +1875,13 @@ function OpenOrderDrawer({
                                   type="button"
                                   size="small"
                                   variant="transparent"
-                                  aria-label="移除该行"
+                                  aria-label={t('d4u.orderCenter.drawer.removeLineAria')}
                                   onClick={() =>
                                     setFormState(prev =>
                                       prev
                                         ? {
                                             ...prev,
-                                            fulfill_items: prev.fulfill_items.filter(
-                                              (_, i) => i !== idx
-                                            ),
+                                            fulfill_items: prev.fulfill_items.filter((_, i) => i !== idx),
                                           }
                                         : prev
                                     )
@@ -1817,11 +1900,18 @@ function OpenOrderDrawer({
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
-                            <Label htmlFor="oc-ship-carrier">承运商 (carrier){detail.order_kind === 'custom' && '，最多 80 字符'} *</Label>
+                            <Label htmlFor="oc-ship-carrier">
+                              {t('d4u.orderCenter.drawer.shipCarrierLabel', {
+                                limitHint:
+                                  detail.order_kind === 'custom'
+                                    ? t('d4u.orderCenter.drawer.maxCharsHint', { count: 80 })
+                                    : '',
+                              })}
+                            </Label>
                             <Input
                               id="oc-ship-carrier"
                               maxLength={detail.order_kind === 'custom' ? 80 : undefined}
-                              placeholder="例如：DHL / FedEx / UPS"
+                              placeholder={t('d4u.orderCenter.drawer.shipCarrierPlaceholder')}
                               value={formState.carrier}
                               onChange={e =>
                                 setFormState(prev => prev && { ...prev, carrier: e.target.value })
@@ -1830,11 +1920,18 @@ function OpenOrderDrawer({
                             />
                           </div>
                           <div className="space-y-1">
-                            <Label htmlFor="oc-ship-tracking">运单号 (tracking_number){detail.order_kind === 'custom' && '，最多 120 字符'} *</Label>
+                            <Label htmlFor="oc-ship-tracking">
+                              {t('d4u.orderCenter.drawer.shipTrackingLabel', {
+                                limitHint:
+                                  detail.order_kind === 'custom'
+                                    ? t('d4u.orderCenter.drawer.maxCharsHint', { count: 120 })
+                                    : '',
+                              })}
+                            </Label>
                             <Input
                               id="oc-ship-tracking"
                               maxLength={detail.order_kind === 'custom' ? 120 : undefined}
-                              placeholder="请输入快递运单号"
+                              placeholder={t('d4u.orderCenter.drawer.shipTrackingPlaceholder')}
                               value={formState.tracking_number}
                               onChange={e =>
                                 setFormState(
@@ -1848,11 +1945,11 @@ function OpenOrderDrawer({
                         {detail.order_kind !== 'custom' && (
                           <div className="space-y-1">
                             <Label htmlFor="oc-ship-fulfillment">
-                              原生履约包裹 ID (fulfillment_id) *
+                              {t('d4u.orderCenter.drawer.fulfillmentIdLabel')}
                             </Label>
                             <Input
                               id="oc-ship-fulfillment"
-                              placeholder="例如：ful_01..."
+                              placeholder={t('d4u.orderCenter.drawer.fulfillmentIdPlaceholder')}
                               value={formState.fulfillment_id}
                               onChange={e =>
                                 setFormState(
@@ -1871,11 +1968,11 @@ function OpenOrderDrawer({
                         {detail.order_kind !== 'custom' ? (
                           <div className="space-y-1">
                             <Label htmlFor="oc-complete-fulfillment">
-                              原生履约包裹 ID (fulfillment_id) *
+                              {t('d4u.orderCenter.drawer.fulfillmentIdLabel')}
                             </Label>
                             <Input
                               id="oc-complete-fulfillment"
-                              placeholder="例如：ful_01..."
+                              placeholder={t('d4u.orderCenter.drawer.fulfillmentIdPlaceholder')}
                               value={formState.fulfillment_id}
                               onChange={e =>
                                 setFormState(
@@ -1886,9 +1983,7 @@ function OpenOrderDrawer({
                             />
                           </div>
                         ) : (
-                          <Alert variant="info">
-                            确认客户已签收该定制单，提交后状态将推进为已完成并自动刷新最新权威快照。
-                          </Alert>
+                          <Alert variant="info">{t('d4u.orderCenter.drawer.completeCustomHint')}</Alert>
                         )}
                       </div>
                     )}
@@ -1905,7 +2000,7 @@ function OpenOrderDrawer({
                               onClick={() => void loadDetail()}
                             >
                               <ArrowPath />
-                              立即刷新最新快照
+                              {t('d4u.orderCenter.drawer.refreshLatestNow')}
                             </Button>
                           )}
                         </div>
@@ -1920,18 +2015,24 @@ function OpenOrderDrawer({
                         disabled={submitting || versionConflict}
                         onClick={clearForm}
                       >
-                        取消
+                        {t('d4u.common.cancel')}
                       </Button>
                       <Button
                         type="submit"
                         size="small"
                         variant={ORDER_ACTION_META[activeAction].destructive ? 'danger' : 'primary'}
-                        disabled={actionsLocked ||
-                          (activeAction === 'review_artifact' && (!pendingArtifacts.length || !formState.evidence.trim())) ||
-                          (activeAction === 'refund' && (!selectedAllocation || (customRefund && !formState.refund_mode)))}
+                        disabled={
+                          actionsLocked ||
+                          (activeAction === 'review_artifact' &&
+                            (!pendingArtifacts.length || !formState.evidence.trim())) ||
+                          (activeAction === 'refund' &&
+                            (!selectedAllocation || (customRefund && !formState.refund_mode)))
+                        }
                         isLoading={submitting}
                       >
-                        确认执行：{ORDER_ACTION_META[activeAction].label}
+                        {t('d4u.orderCenter.drawer.confirmExecute', {
+                          label: getOrderActionLabel(activeAction, locale),
+                        })}
                       </Button>
                     </div>
                   </form>
@@ -1942,14 +2043,16 @@ function OpenOrderDrawer({
                   <div className="space-y-2 border-t border-ui-border-base pt-3">
                     <div className="flex items-center justify-between">
                       <Text size="xsmall" weight="plus" className="text-ui-fg-subtle">
-                        当前受阻动作与服务端原因（{blockedStaffActions.length} 项）
+                        {t('d4u.orderCenter.drawer.blockedTitle', { count: blockedStaffActions.length })}
                       </Text>
                       <button
                         type="button"
                         onClick={() => setShowBlockedList(prev => !prev)}
                         className="text-xs text-ui-fg-interactive hover:underline"
                       >
-                        {showBlockedList ? '折叠' : '展开'}
+                        {showBlockedList
+                          ? t('d4u.orderCenter.drawer.collapseBlocked')
+                          : t('d4u.orderCenter.drawer.expandBlocked')}
                       </button>
                     </div>
 
@@ -1963,10 +2066,10 @@ function OpenOrderDrawer({
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 font-medium text-ui-fg-muted">
                                 <LockClosedSolid className="h-3.5 w-3.5 shrink-0" />
-                                <span>{ORDER_ACTION_META[action].label}</span>
+                                <span>{getOrderActionLabel(action, locale)}</span>
                               </div>
                               <div className="mt-0.5 text-[11px] text-ui-fg-subtle">
-                                {getBlockReasonLabel(reason)}
+                                {getBlockReasonLabel(reason, locale)}
                               </div>
                             </div>
                             <Badge color="grey" size="2xsmall" className="shrink-0 font-mono">

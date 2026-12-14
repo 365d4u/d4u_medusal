@@ -1,4 +1,5 @@
 import { MAX_ORDER_CENTS } from '../../shared/contracts/money'
+import { getIntlLocale, translateAdmin } from './admin-i18n'
 
 export const ORDER_FILTER_VALUES = {
   order_kind: ['standard', 'custom', 'invoice'],
@@ -318,31 +319,33 @@ export function isOrderAccessError(err: unknown): boolean {
 
 export function mapOrderCenterErrorMessage(
   err: unknown,
-  fallback = '订单中心请求失败，请稍后重试。'
+  fallback?: string,
+  locale?: string | null
 ): string {
+  const effectiveFallback = fallback ?? translateAdmin('d4u.orderCenter.errors.default', undefined, locale)
   if (err instanceof OrderCenterApiError) {
-    if (err.status === 401) return '登录会话已失效，请重新登录后台。'
-    if (err.status === 403) return '当前账号缺少此订单域或操作的权限，无法执行。'
-    if (err.status === 404) return '未找到该订单，或当前账号无权查看该订单。'
+    if (err.status === 401) return translateAdmin('d4u.orderCenter.errors.http401', undefined, locale)
+    if (err.status === 403) return translateAdmin('d4u.orderCenter.errors.http403', undefined, locale)
+    if (err.status === 404) return translateAdmin('d4u.orderCenter.errors.http404', undefined, locale)
     switch (err.code) {
       case 'ORDER_VERSION_CONFLICT':
-        return '订单版本已过期（409 版本冲突），期间订单状态或金额已变更，请先刷新获取最新权威快照后再操作。'
+        return translateAdmin('d4u.orderCenter.errors.versionConflict', undefined, locale)
       case 'ORDER_ACTION_PENDING':
-        return '原操作仍在处理中或结果待核对（409），系统已冻结重复提交，请刷新快照并核对结果。'
+        return translateAdmin('d4u.orderCenter.errors.actionPending', undefined, locale)
       case 'ORDER_ACTION_CONFLICT':
-        return '当前动作与最新订单状态、金额上限或同键请求冲突（409），请刷新订单详情后重试。'
+        return translateAdmin('d4u.orderCenter.errors.actionConflict', undefined, locale)
       case 'INVALID_ORDER_QUERY':
-        return '筛选条件或分页参数格式无效，请检查后重试。'
+        return translateAdmin('d4u.orderCenter.errors.invalidQuery', undefined, locale)
       case 'INVALID_ORDER_ACTION':
-        return '提交的操作参数不符合契约校验，请检查必填字段、金额与时间窗范围。'
+        return translateAdmin('d4u.orderCenter.errors.invalidAction', undefined, locale)
       case 'ORDER_SOURCE_UNAVAILABLE':
-        return '权威订单数据源暂不可用或需对账恢复（503），请稍后重试。'
+        return translateAdmin('d4u.orderCenter.errors.sourceUnavailable', undefined, locale)
       default:
-        return err.message || fallback
+        return err.message || effectiveFallback
     }
   }
   if (err instanceof Error && err.message) return err.message
-  return fallback
+  return effectiveFallback
 }
 
 export function generateOrderCenterIdempotencyKey(): string {
@@ -364,13 +367,13 @@ export function generateOrderCenterIdempotencyKey(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-export function orderSearchError(q: string): string | null {
-  if (q.length > 128) return '精确搜索编号不能超过 128 个字符。'
-  if (CONTROL_CHAR_RE.test(q)) return '精确搜索编号不能包含制表符、换行或其他控制字符。'
+export function orderSearchError(q: string, locale?: string | null): string | null {
+  if (q.length > 128) return translateAdmin('d4u.orderCenter.errors.searchTooLong', undefined, locale)
+  if (CONTROL_CHAR_RE.test(q)) return translateAdmin('d4u.orderCenter.errors.searchControlChars', undefined, locale)
   return null
 }
 
-export function buildOrderCenterListQuery(params: OrderListQueryParams = {}): string {
+export function buildOrderCenterListQuery(params: OrderListQueryParams = {}, locale?: string | null): string {
   const qs = new URLSearchParams()
   const filterKeys: Array<keyof typeof ORDER_FILTER_VALUES> = [
     'order_kind',
@@ -391,7 +394,7 @@ export function buildOrderCenterListQuery(params: OrderListQueryParams = {}): st
     }
   }
   if (typeof params.q === 'string') {
-    const error = orderSearchError(params.q)
+    const error = orderSearchError(params.q, locale)
     if (error) throw new OrderCenterApiError(400, 'INVALID_ORDER_QUERY', error)
     if (params.q.trim()) qs.set('q', params.q.trim())
   }
@@ -403,16 +406,24 @@ export function buildOrderCenterListQuery(params: OrderListQueryParams = {}): st
   }
   if (params.offset !== undefined) {
     if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset > MAX_ORDER_OFFSET) {
-      throw new OrderCenterApiError(400, 'INVALID_ORDER_QUERY', '分页偏移量必须是 0 至 2147483647 的整数。')
+      throw new OrderCenterApiError(
+        400,
+        'INVALID_ORDER_QUERY',
+        translateAdmin('d4u.orderCenter.errors.invalidOffset', undefined, locale)
+      )
     }
     qs.set('offset', String(params.offset))
   }
   return qs.toString()
 }
 
-export function validateOrderIdParam(orderId: string): string {
+export function validateOrderIdParam(orderId: string, locale?: string | null): string {
   if (typeof orderId !== 'string' || !orderId || orderId.length > 128 || ORDER_ID_INVALID_RE.test(orderId)) {
-    throw new OrderCenterApiError(400, 'INVALID_ORDER_QUERY', '无效的原生订单 ID')
+    throw new OrderCenterApiError(
+      400,
+      'INVALID_ORDER_QUERY',
+      translateAdmin('d4u.orderCenter.errors.invalidOrderId', undefined, locale)
+    )
   }
   return orderId
 }
@@ -425,8 +436,10 @@ export function formatMinorAmount(
   minor: number | null | undefined,
   currencyCode: string,
   minorDigits: number | null | undefined,
-  fallback = '金额待核'
+  fallback?: string,
+  locale?: string | null
 ): string {
+  const effectiveFallback = fallback ?? translateAdmin('d4u.orderCenter.unpriced', undefined, locale)
   if (
     minor === null ||
     minor === undefined ||
@@ -437,7 +450,7 @@ export function formatMinorAmount(
     minorDigits < 0 ||
     minorDigits > 6
   ) {
-    return fallback
+    return effectiveFallback
   }
   const code = (currencyCode || 'USD').trim().toUpperCase()
   const negative = minor < 0
@@ -525,32 +538,34 @@ export interface FormattedOrderAmounts {
 
 /**
  * Formats an OrderAmounts object safely. When `amounts` is null (unpriced order),
- * every field explicitly displays `金额待核` and NEVER substitutes 0.
+ * every field explicitly displays the localized unpriced label and NEVER substitutes 0.
  */
 export function formatOrderAmountsSummary(
   amounts: OrderAmounts | null,
   currencyCode: string,
-  minorDigits: number | null
+  minorDigits: number | null,
+  locale?: string | null
 ): FormattedOrderAmounts {
+  const unpriced = translateAdmin('d4u.orderCenter.unpriced', undefined, locale)
   if (!amounts || minorDigits === null || !Number.isSafeInteger(minorDigits)) {
     return {
       priced: false,
-      total: '金额待核',
-      captured: '金额待核',
-      refunded: '金额待核',
-      net: '金额待核',
-      due: '金额待核',
-      overpaid: '金额待核',
+      total: unpriced,
+      captured: unpriced,
+      refunded: unpriced,
+      net: unpriced,
+      due: unpriced,
+      overpaid: unpriced,
     }
   }
   return {
     priced: true,
-    total: formatMinorAmount(amounts.total_minor, currencyCode, minorDigits),
-    captured: formatMinorAmount(amounts.captured_minor, currencyCode, minorDigits),
-    refunded: formatMinorAmount(amounts.refunded_minor, currencyCode, minorDigits),
-    net: formatMinorAmount(amounts.net_minor, currencyCode, minorDigits),
-    due: formatMinorAmount(amounts.due_minor, currencyCode, minorDigits),
-    overpaid: formatMinorAmount(amounts.overpaid_minor, currencyCode, minorDigits),
+    total: formatMinorAmount(amounts.total_minor, currencyCode, minorDigits, unpriced, locale),
+    captured: formatMinorAmount(amounts.captured_minor, currencyCode, minorDigits, unpriced, locale),
+    refunded: formatMinorAmount(amounts.refunded_minor, currencyCode, minorDigits, unpriced, locale),
+    net: formatMinorAmount(amounts.net_minor, currencyCode, minorDigits, unpriced, locale),
+    due: formatMinorAmount(amounts.due_minor, currencyCode, minorDigits, unpriced, locale),
+    overpaid: formatMinorAmount(amounts.overpaid_minor, currencyCode, minorDigits, unpriced, locale),
   }
 }
 
@@ -561,13 +576,25 @@ export function sanitizeSingleLineText(raw: string): string {
 function validateContractString(
   raw: unknown,
   label: string,
-  maxLength = 256
+  maxLength = 256,
+  locale?: string | null
 ): { ok: true; value: string } | { ok: false; error: string } {
-  if (typeof raw !== 'string') return { ok: false, error: `${label} 必须为文本` }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: translateAdmin('d4u.orderCenter.errors.stringRequiredType', { label }, locale) }
+  }
   const trimmed = raw.trim()
-  if (!trimmed) return { ok: false, error: `请填写 ${label}` }
-  if (trimmed.length > maxLength) return { ok: false, error: `${label} 长度不能超过 ${maxLength} 个字符` }
-  if (CONTROL_CHAR_RE.test(trimmed)) return { ok: false, error: `${label} 不能包含换行或控制字符` }
+  if (!trimmed) {
+    return { ok: false, error: translateAdmin('d4u.orderCenter.errors.stringRequiredEmpty', { label }, locale) }
+  }
+  if (trimmed.length > maxLength) {
+    return {
+      ok: false,
+      error: translateAdmin('d4u.orderCenter.errors.stringTooLong', { label, max: maxLength }, locale),
+    }
+  }
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, error: translateAdmin('d4u.orderCenter.errors.stringControlChars', { label }, locale) }
+  }
   return { ok: true, value: trimmed }
 }
 
@@ -648,10 +675,14 @@ export type OrderCommandOrderContext = Pick<
  */
 export function buildOrderCommandPayload(
   order: OrderCommandOrderContext,
-  draft: OrderCommandDraft
+  draft: OrderCommandDraft,
+  locale?: string | null
 ): ValidationResult<OrderCommandBody & { version: string }> {
+  const tr = (key: string, params?: Record<string, string | number | null | undefined>) =>
+    translateAdmin(key, params, locale)
+
   if (!VERSION_HEX_RE.test(order.version)) {
-    return { ok: false, error: '当前订单快照版本无效，请刷新页面后重试。' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.invalidSnapshotVersion') }
   }
   const version = order.version
   const currencyCode = order.currency_code.trim().toLowerCase()
@@ -660,12 +691,16 @@ export function buildOrderCommandPayload(
     const prefix = currencyPrefix(raw.trim())
     const code = currencyCode.toUpperCase()
     return prefix && prefix.code !== code
-      ? `${label}的前缀 ${prefix.text} 与订单币种 ${code} 不匹配，请核对后重填。`
-      : `${label}必须是${zeroAllowed ? '非负' : '大于 0 的'}有效 ${code} 金额，请检查格式和小数位数。`
+      ? tr('d4u.orderCenter.errors.currencyPrefixMismatch', { label, prefix: prefix.text, code })
+      : tr('d4u.orderCenter.errors.invalidAmount', {
+          label,
+          code,
+          constraint: zeroAllowed ? tr('d4u.orderCenter.errors.nonNegative') : tr('d4u.orderCenter.errors.greaterThanZero'),
+        })
   }
 
   if ((draft.action === 'record_payment' || draft.action === 'refund') && (!order.amounts || !order.finance)) {
-    return { ok: false, error: '缺少权威金额或财务快照，无法收款或退款，请刷新或核对权限。' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.missingFinancialSnapshot') }
   }
 
   switch (draft.action) {
@@ -675,32 +710,32 @@ export function buildOrderCommandPayload(
     case 'set_address': {
       const a = draft.address
       const requiredFields: Array<['first_name' | 'last_name' | 'address_1' | 'city' | 'postal_code' | 'phone', string]> = [
-        ['first_name', '收件人名 (first_name)'],
-        ['last_name', '收件人姓 (last_name)'],
-        ['address_1', '详细地址 (address_1)'],
-        ['city', '城市 (city)'],
-        ['postal_code', '邮编 (postal_code)'],
-        ['phone', '联系电话 (phone)'],
+        ['first_name', tr('d4u.orderCenter.fieldLabels.first_name')],
+        ['last_name', tr('d4u.orderCenter.fieldLabels.last_name')],
+        ['address_1', tr('d4u.orderCenter.fieldLabels.address_1')],
+        ['city', tr('d4u.orderCenter.fieldLabels.city')],
+        ['postal_code', tr('d4u.orderCenter.fieldLabels.postal_code')],
+        ['phone', tr('d4u.orderCenter.fieldLabels.phone')],
       ]
       const cleaned: Record<string, string> = {}
       for (const [key, label] of requiredFields) {
-        const res = validateContractString(a[key], label)
+        const res = validateContractString(a[key], label, 256, locale)
         if (!res.ok) return res
         cleaned[key] = res.value
       }
       const countryRaw = a.country_code.trim().toLowerCase()
       if (!/^[a-z]{2}$/.test(countryRaw)) {
-        return { ok: false, error: '国家/地区代码必须为 2 位 ISO 字母（如 us、gb、ca）' }
+        return { ok: false, error: tr('d4u.orderCenter.fieldLabels.country_code') }
       }
       cleaned.country_code = countryRaw
 
       if (a.address_2 && a.address_2.trim()) {
-        const res = validateContractString(a.address_2, '地址补充 (address_2)')
+        const res = validateContractString(a.address_2, tr('d4u.orderCenter.fieldLabels.address_2'), 256, locale)
         if (!res.ok) return res
         cleaned.address_2 = res.value
       }
       if (a.province && a.province.trim()) {
-        const res = validateContractString(a.province, '省/州 (province)')
+        const res = validateContractString(a.province, tr('d4u.orderCenter.fieldLabels.province'), 256, locale)
         if (!res.ok) return res
         cleaned.province = res.value
       }
@@ -716,20 +751,25 @@ export function buildOrderCommandPayload(
 
     case 'propose_quote': {
       if (minorDigits === null || !Number.isSafeInteger(minorDigits)) {
-        return { ok: false, error: '当前订单缺少币种精度信息，无法构造报价。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.missingCurrencyPrecision') }
       }
       const productMinor = parseMajorToMinor(draft.product_major, minorDigits, currencyCode)
       if (productMinor === null || productMinor < 1) {
-        return { ok: false, error: amountError(draft.product_major, '商品金额') }
+        return { ok: false, error: amountError(draft.product_major, tr('d4u.orderCenter.fieldLabels.productPrice')) }
       }
       const shippingMinor = parseMajorToMinor(draft.shipping_major, minorDigits, currencyCode, { allowZero: true })
       if (shippingMinor === null || shippingMinor < 0) {
-        return { ok: false, error: amountError(draft.shipping_major, '运费', true) }
+        return { ok: false, error: amountError(draft.shipping_major, tr('d4u.orderCenter.fieldLabels.shippingFee'), true) }
       }
       if (productMinor > MAX_ORDER_CENTS || shippingMinor > MAX_ORDER_CENTS || productMinor + shippingMinor > MAX_ORDER_CENTS) {
-        return { ok: false, error: `商品金额、运费及两者合计均不能超过 ${formatMinorAmount(MAX_ORDER_CENTS, currencyCode, minorDigits)}。` }
+        return {
+          ok: false,
+          error: tr('d4u.orderCenter.errors.quoteExceedsMax', {
+            max: formatMinorAmount(MAX_ORDER_CENTS, currencyCode, minorDigits, undefined, locale),
+          }),
+        }
       }
-      const reason = validateContractString(draft.reason, '改价原因')
+      const reason = validateContractString(draft.reason, tr('d4u.orderCenter.fieldLabels.quoteReason'), 256, locale)
       if (!reason.ok) return reason
       return {
         ok: true,
@@ -746,10 +786,10 @@ export function buildOrderCommandPayload(
     case 'confirm_quote': {
       const revision = Number(draft.revision)
       if (!Number.isSafeInteger(revision) || revision < 1) {
-        return { ok: false, error: '待确认的报价修订号 (revision) 必须为正整数' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.invalidRevision') }
       }
       // Staff proxy confirmation strictly requires customer confirmation evidence.
-      const evidence = validateContractString(draft.evidence, '客户确认凭据 (evidence)')
+      const evidence = validateContractString(draft.evidence, tr('d4u.orderCenter.fieldLabels.quoteEvidence'), 256, locale)
       if (!evidence.ok) return evidence
       return {
         ok: true,
@@ -765,9 +805,9 @@ export function buildOrderCommandPayload(
     case 'void_quote': {
       const revision = Number(draft.revision)
       if (!Number.isSafeInteger(revision) || revision < 1) {
-        return { ok: false, error: '作废的报价修订号 (revision) 必须为正整数' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.invalidRevision') }
       }
-      const reason = validateContractString(draft.reason, '作废原因')
+      const reason = validateContractString(draft.reason, tr('d4u.orderCenter.fieldLabels.voidReason'), 256, locale)
       if (!reason.ok) return reason
       return {
         ok: true,
@@ -782,21 +822,23 @@ export function buildOrderCommandPayload(
 
     case 'record_payment': {
       if (minorDigits === null || !Number.isSafeInteger(minorDigits) || !/^[a-z]{3}$/.test(currencyCode)) {
-        return { ok: false, error: '当前订单币种或精度异常，无法登记人工收款。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.invalidCurrencyOrPrecision') }
       }
       const amountMinor = parseMajorToMinor(draft.amount_major, minorDigits, currencyCode)
       if (amountMinor === null || amountMinor < 1) {
-        return { ok: false, error: amountError(draft.amount_major, '收款金额') }
+        return { ok: false, error: amountError(draft.amount_major, tr('d4u.orderCenter.fieldLabels.paymentAmount')) }
       }
       if (order.amounts && amountMinor > order.amounts.due_minor) {
         return {
           ok: false,
-          error: `收款金额超过当前待收余额（上限 ${formatMinorAmount(order.amounts.due_minor, currencyCode, minorDigits)}）`,
+          error: tr('d4u.orderCenter.errors.paymentExceedsDue', {
+            max: formatMinorAmount(order.amounts.due_minor, currencyCode, minorDigits, undefined, locale),
+          }),
         }
       }
-      const reference = validateContractString(draft.reference, '收款凭据/流水号 (reference)')
+      const reference = validateContractString(draft.reference, tr('d4u.orderCenter.fieldLabels.paymentReference'), 256, locale)
       if (!reference.ok) return reference
-      const reason = validateContractString(draft.reason, '收款说明 (reason)')
+      const reason = validateContractString(draft.reason, tr('d4u.orderCenter.fieldLabels.paymentReason'), 256, locale)
       if (!reason.ok) return reason
       return {
         ok: true,
@@ -813,38 +855,40 @@ export function buildOrderCommandPayload(
 
     case 'refund': {
       if (minorDigits === null || !Number.isSafeInteger(minorDigits) || !/^[a-z]{3}$/.test(currencyCode)) {
-        return { ok: false, error: '当前订单金额待核或币种精度异常，无法发起退款。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.refundPrecisionInvalid') }
       }
-      const allocationId = validateContractString(draft.allocation_id, '退款分摊/支付记录 (allocation_id)')
+      const allocationId = validateContractString(draft.allocation_id, tr('d4u.orderCenter.fieldLabels.allocationId'), 256, locale)
       if (!allocationId.ok) return allocationId
       const amountMinor = parseMajorToMinor(draft.amount_major, minorDigits, currencyCode)
       if (amountMinor === null || amountMinor < 1) {
-        return { ok: false, error: amountError(draft.amount_major, '退款金额') }
+        return { ok: false, error: amountError(draft.amount_major, tr('d4u.orderCenter.fieldLabels.refundAmount')) }
       }
       const alloc = order.finance?.allocations.find(item => item.allocation_id === allocationId.value)
       if (!alloc) {
-        return { ok: false, error: '所选分摊记录不在当前财务可退清单中，请刷新后重试。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.allocationNotFound') }
       }
       const cap = getEffectiveRefundCapMinor(order, alloc.allocation_id)
       if (cap === null || amountMinor > cap) {
         return {
           ok: false,
-          error: `退款金额超过可退上限（当前上限 ${formatMinorAmount(cap, currencyCode, minorDigits)}）`,
+          error: tr('d4u.orderCenter.errors.refundExceedsCap', {
+            max: formatMinorAmount(cap, currencyCode, minorDigits, undefined, locale),
+          }),
         }
       }
-      const reason = validateContractString(draft.reason, '退款原因')
+      const reason = validateContractString(draft.reason, tr('d4u.orderCenter.fieldLabels.refundReason'), 256, locale)
       if (!reason.ok) return reason
       const custom = order.order_kind === 'custom' && alloc.basis === 'custom_tranche'
       if (custom && draft.refund_mode !== 'gateway' && draft.refund_mode !== 'offline') {
-        return { ok: false, error: '请核对原收款渠道并选择退款方式。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.chooseRefundMode') }
       }
       let offlineRef: string | undefined
       if (custom && draft.refund_mode === 'offline') {
-        const res = validateContractString(draft.offline_reference ?? '', '线下退款凭据 (offline_reference)')
+        const res = validateContractString(draft.offline_reference ?? '', tr('d4u.orderCenter.fieldLabels.offlineReference'), 256, locale)
         if (!res.ok) return res
         offlineRef = res.value
       } else if (draft.refund_mode === 'offline' || draft.offline_reference?.trim()) {
-        return { ok: false, error: '原生支付或网关退款不能填写线下退款凭据。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.nativeNoOfflineRef') }
       }
       return {
         ok: true,
@@ -861,15 +905,15 @@ export function buildOrderCommandPayload(
     }
 
     case 'review_artifact': {
-      const artifactId = validateContractString(draft.artifact_id, '交付物 ID')
+      const artifactId = validateContractString(draft.artifact_id, tr('d4u.orderCenter.fieldLabels.artifactId'), 256, locale)
       if (!artifactId.ok) return artifactId
       if (draft.decision !== 'approved' && draft.decision !== 'revision_requested') {
-        return { ok: false, error: '请选择评审结论（通过或要求修改）' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.invalidReviewDecision') }
       }
       if (!order.custom?.artifacts.some(a => a.id === artifactId.value && a.review_status === 'pending_review')) {
-        return { ok: false, error: '所选交付物不在当前待审清单中，请刷新后重试。' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.artifactNotPending') }
       }
-      const evidence = validateContractString(draft.evidence ?? '', '代审凭据 (evidence)')
+      const evidence = validateContractString(draft.evidence ?? '', tr('d4u.orderCenter.fieldLabels.reviewEvidence'), 256, locale)
       if (!evidence.ok) return evidence
       return {
         ok: true,
@@ -884,7 +928,7 @@ export function buildOrderCommandPayload(
     }
 
     case 'cancel': {
-      const reason = validateContractString(draft.reason, '取消原因')
+      const reason = validateContractString(draft.reason, tr('d4u.orderCenter.fieldLabels.cancelReason'), 256, locale)
       if (!reason.ok) return reason
       return {
         ok: true,
@@ -897,25 +941,25 @@ export function buildOrderCommandPayload(
     }
 
     case 'fulfill': {
-      const packageId = validateContractString(draft.package_id, '包裹编号 (package_id)')
+      const packageId = validateContractString(draft.package_id, tr('d4u.orderCenter.fieldLabels.packageId'), 256, locale)
       if (!packageId.ok) return packageId
-      const locationId = validateContractString(draft.location_id, '发货仓/库存点 ID (location_id)')
+      const locationId = validateContractString(draft.location_id, tr('d4u.orderCenter.fieldLabels.locationId'), 256, locale)
       if (!locationId.ok) return locationId
       if (!Array.isArray(draft.items) || draft.items.length === 0 || draft.items.length > 100) {
-        return { ok: false, error: '请至少填写 1 条履约商品行（最多 100 条）' }
+        return { ok: false, error: tr('d4u.orderCenter.errors.fulfillItemsRequired') }
       }
       const seen = new Set<string>()
       const items: Array<{ id: string; quantity: number }> = []
       for (const entry of draft.items) {
-        const lineId = validateContractString(entry.id, '订单行 ID (item.id)')
+        const lineId = validateContractString(entry.id, tr('d4u.orderCenter.fieldLabels.lineItemId'), 256, locale)
         if (!lineId.ok) return lineId
         if (seen.has(lineId.value)) {
-          return { ok: false, error: `订单行 ID 重复：${lineId.value}` }
+          return { ok: false, error: tr('d4u.orderCenter.errors.duplicateLineItem', { id: lineId.value }) }
         }
         seen.add(lineId.value)
         const qty = Number(entry.quantity)
         if (!Number.isSafeInteger(qty) || qty < 1) {
-          return { ok: false, error: `订单行 ${lineId.value} 的数量必须为正整数` }
+          return { ok: false, error: tr('d4u.orderCenter.errors.invalidLineQty', { id: lineId.value }) }
         }
         items.push({ id: lineId.value, quantity: qty })
       }
@@ -933,14 +977,14 @@ export function buildOrderCommandPayload(
 
     case 'ship': {
       const custom = order.order_kind === 'custom'
-      const carrier = validateContractString(draft.carrier, '承运商 (carrier)', custom ? 80 : undefined)
+      const carrier = validateContractString(draft.carrier, tr('d4u.orderCenter.fieldLabels.carrier'), custom ? 80 : 256, locale)
       if (!carrier.ok) return carrier
-      const tracking = validateContractString(draft.tracking_number, '运单号 (tracking_number)', custom ? 120 : undefined)
+      const tracking = validateContractString(draft.tracking_number, tr('d4u.orderCenter.fieldLabels.trackingNumber'), custom ? 120 : 256, locale)
       if (!tracking.ok) return tracking
       const rawFulfillmentId = draft.fulfillment_id?.trim() ?? ''
       if (order.order_kind === 'custom') {
         if (rawFulfillmentId) {
-          return { ok: false, error: '定制单为单包裹履约，不能指定原生 fulfillment_id' }
+          return { ok: false, error: tr('d4u.orderCenter.errors.customNoFulfillmentIdShip') }
         }
         return {
           ok: true,
@@ -952,7 +996,7 @@ export function buildOrderCommandPayload(
           },
         }
       }
-      const fulfillmentId = validateContractString(rawFulfillmentId, '原生履约包裹 ID (fulfillment_id)')
+      const fulfillmentId = validateContractString(rawFulfillmentId, tr('d4u.orderCenter.fieldLabels.fulfillmentId'), 256, locale)
       if (!fulfillmentId.ok) return fulfillmentId
       return {
         ok: true,
@@ -970,11 +1014,11 @@ export function buildOrderCommandPayload(
       const rawFulfillmentId = draft.fulfillment_id?.trim() ?? ''
       if (order.order_kind === 'custom') {
         if (rawFulfillmentId) {
-          return { ok: false, error: '定制单无原生履约包裹，不能指定 fulfillment_id' }
+          return { ok: false, error: tr('d4u.orderCenter.errors.customNoFulfillmentIdComplete') }
         }
         return { ok: true, payload: { action: 'complete', version } }
       }
-      const fulfillmentId = validateContractString(rawFulfillmentId, '原生履约包裹 ID (fulfillment_id)')
+      const fulfillmentId = validateContractString(rawFulfillmentId, tr('d4u.orderCenter.fieldLabels.fulfillmentId'), 256, locale)
       if (!fulfillmentId.ok) return fulfillmentId
       return {
         ok: true,
@@ -1001,33 +1045,37 @@ export interface ReplayFormDraft {
  * Validates super-admin bounded single-event replay inputs, enforcing exact <= 24h window.
  */
 export function validateReplayRequest(
-  draft: ReplayFormDraft
+  draft: ReplayFormDraft,
+  locale?: string | null
 ): ValidationResult<OrderEventReplayRequest> {
+  const tr = (key: string, params?: Record<string, string | number | null | undefined>) =>
+    translateAdmin(key, params, locale)
+
   if (draft.environment !== 'test' && draft.environment !== 'production') {
-    return { ok: false, error: '环境仅支持 test 或 production' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.invalidReplayEnv') }
   }
   if (draft.target !== 'webhook' && draft.target !== 'amqp') {
-    return { ok: false, error: '目标通道仅支持 webhook 或 amqp' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.invalidReplayTarget') }
   }
   if (typeof draft.event_id !== 'string' || !draft.event_id || /\s/.test(draft.event_id) || CONTROL_CHAR_RE.test(draft.event_id)) {
-    return { ok: false, error: '请填写单一事件 ID，不能包含空白或控制字符。' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.invalidReplayEventId') }
   }
-  const reason = validateContractString(draft.reason, '审计重放原因 (reason)', 500)
+  const reason = validateContractString(draft.reason, tr('d4u.orderCenter.fieldLabels.replayReason'), 500, locale)
   if (!reason.ok) return reason
 
   if (typeof draft.from !== 'string' || !draft.from.trim() || typeof draft.to !== 'string' || !draft.to.trim()) {
-    return { ok: false, error: '请填写完整的起止时间窗 (from / to)' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.missingReplayWindow') }
   }
   const start = Date.parse(draft.from.trim())
   const end = Date.parse(draft.to.trim())
   if (!Number.isFinite(start) || !Number.isFinite(end)) {
-    return { ok: false, error: '时间窗格式无效，请输入有效的日期时间' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.invalidReplayWindow') }
   }
   if (end <= start) {
-    return { ok: false, error: '结束时间 (to) 必须严格晚于开始时间 (from)' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.replayEndBeforeStart') }
   }
   if (end - start > MAX_REPLAY_WINDOW_MS) {
-    return { ok: false, error: '受控重放时间窗不能超过 24 小时（≤ 24h）' }
+    return { ok: false, error: tr('d4u.orderCenter.errors.replayWindowTooLong') }
   }
 
   return {
@@ -1045,7 +1093,7 @@ export function validateReplayRequest(
 
 async function parseErrorResponse(response: Response): Promise<OrderCenterApiError> {
   let code = `HTTP_${response.status}`
-  let message = `请求失败 (${response.status})`
+  let message = translateAdmin('d4u.orderCenter.errors.requestFailedHttp', { status: response.status })
   try {
     const body = (await response.json()) as { code?: unknown; message?: unknown }
     if (typeof body?.code === 'string' && body.code.trim()) {
@@ -1064,14 +1112,14 @@ async function parseErrorResponse(response: Response): Promise<OrderCenterApiErr
 export function prepareOrderAction(orderId: string, input: OrderCommandInput) {
   const safeId = validateOrderIdParam(orderId)
   if (typeof input.version !== 'string' || !VERSION_HEX_RE.test(input.version)) {
-    throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', '缺少有效的订单快照版本 (version)')
+    throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', translateAdmin('d4u.orderCenter.errors.missingVersion'))
   }
   const idempotencyKey =
     typeof input.idempotency_key === 'string' && input.idempotency_key.trim()
       ? input.idempotency_key.trim()
       : generateOrderCenterIdempotencyKey()
   if (!IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
-    throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', '幂等键 (idempotency_key) 格式非法')
+    throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', translateAdmin('d4u.orderCenter.errors.invalidIdempotencyKey'))
   }
   const payload: OrderCommandPayload = {
     ...input,
@@ -1101,7 +1149,7 @@ export function prepareOrderAction(orderId: string, input: OrderCommandInput) {
       !((response.status === 200 && receipt.status === 'applied') ||
         (response.status === 202 && receipt.status === 'pending'))
     ) {
-      throw new OrderCenterApiError(503, 'INVALID_ACTION_RECEIPT', '动作回执异常，请按原幂等键核对。')
+      throw new OrderCenterApiError(503, 'INVALID_ACTION_RECEIPT', translateAdmin('d4u.orderCenter.errors.invalidActionReceipt'))
     }
     return {
       receipt: data.receipt,
@@ -1145,7 +1193,7 @@ export const orderCenterApi = {
     if (!response.ok) throw await parseErrorResponse(response)
     const data = (await response.json()) as { order: StaffOrderDetail }
     if (data?.order?.order_id !== safeId) {
-      throw new OrderCenterApiError(503, 'ORDER_SOURCE_UNAVAILABLE', '订单详情响应缺失')
+      throw new OrderCenterApiError(503, 'ORDER_SOURCE_UNAVAILABLE', translateAdmin('d4u.orderCenter.errors.missingDetailResponse'))
     }
     return data.order
   },
@@ -1180,7 +1228,7 @@ export const orderCenterApi = {
     const receipt = await response.json().catch(() => null) as OrderEventReplayReceipt | null
     if (response.status !== 202 || typeof receipt?.replay_id !== 'string' || !receipt.replay_id.trim() ||
         receipt.event_id !== validated.payload.event_id || receipt.target !== validated.payload.target) {
-      throw new OrderCenterApiError(response.status, 'INVALID_REPLAY_RECEIPT', '重放响应异常，结果待核对。')
+      throw new OrderCenterApiError(response.status, 'INVALID_REPLAY_RECEIPT', translateAdmin('d4u.orderCenter.errors.invalidReplayReceipt'))
     }
     return receipt
   },
@@ -1188,113 +1236,143 @@ export const orderCenterApi = {
 
 // --- Display metadata & server-driven UI label catalogs ---
 
-export const ORDER_KIND_META: Record<OrderKind, { label: string; color: SemanticBadgeColor }> = {
-  standard: { label: '标品单', color: 'blue' },
-  custom: { label: '定制单', color: 'purple' },
-  invoice: { label: '人工账单', color: 'orange' },
+export const ORDER_KIND_META: Record<OrderKind, { color: SemanticBadgeColor }> = {
+  standard: { color: 'blue' },
+  custom: { color: 'purple' },
+  invoice: { color: 'orange' },
 }
 
-export const ORDER_SOURCE_LABELS: Record<OrderSource, string> = {
-  storefront: '官网商城',
-  admin_workbench: '后台工作台',
-  crm_inbox: 'CRM 会话',
-  customization: '定制模块',
-  manual_invoice: '人工开单',
+export const ORDER_STATUS_META: Record<OrderStatus, { color: SemanticBadgeColor }> = {
+  active: { color: 'blue' },
+  completed: { color: 'green' },
+  cancelled: { color: 'grey' },
+  review: { color: 'red' },
 }
 
-export const ORDER_STATUS_META: Record<OrderStatus, { label: string; color: SemanticBadgeColor }> = {
-  active: { label: '进行中', color: 'blue' },
-  completed: { label: '已完成', color: 'green' },
-  cancelled: { label: '已取消', color: 'grey' },
-  review: { label: '状态待核', color: 'red' },
+export const PAYMENT_STATUS_META: Record<PaymentStatus, { color: SemanticBadgeColor }> = {
+  unpaid: { color: 'grey' },
+  partial: { color: 'orange' },
+  settled: { color: 'green' },
+  overpaid: { color: 'purple' },
+  review: { color: 'red' },
 }
 
-export const PAYMENT_STATUS_META: Record<PaymentStatus, { label: string; color: SemanticBadgeColor }> = {
-  unpaid: { label: '未收款', color: 'grey' },
-  partial: { label: '部分收款', color: 'orange' },
-  settled: { label: '已结清', color: 'green' },
-  overpaid: { label: '超收待退', color: 'purple' },
-  review: { label: '账务待核', color: 'red' },
-}
-
-export const REFUND_STATUS_META: Record<RefundStatus, { label: string; color: SemanticBadgeColor }> = {
-  none: { label: '无退款', color: 'grey' },
-  pending: { label: '退款处理中', color: 'orange' },
-  partial: { label: '部分退款', color: 'blue' },
-  full: { label: '已全额退款', color: 'purple' },
-  review: { label: '退款待核', color: 'red' },
+export const REFUND_STATUS_META: Record<RefundStatus, { color: SemanticBadgeColor }> = {
+  none: { color: 'grey' },
+  pending: { color: 'orange' },
+  partial: { color: 'blue' },
+  full: { color: 'purple' },
+  review: { color: 'red' },
 }
 
 export const FULFILLMENT_STATUS_META: Record<
   FulfillmentStatus,
-  { label: string; color: SemanticBadgeColor }
+  { color: SemanticBadgeColor }
 > = {
-  unfulfilled: { label: '未履约', color: 'grey' },
-  partially_fulfilled: { label: '部分配货', color: 'blue' },
-  fulfilled: { label: '已配货', color: 'blue' },
-  partially_shipped: { label: '部分发货', color: 'orange' },
-  shipped: { label: '已发货', color: 'purple' },
-  partially_delivered: { label: '部分签收', color: 'blue' },
-  delivered: { label: '已签收', color: 'green' },
-  design: { label: '设计阶段', color: 'blue' },
-  production: { label: '生产阶段', color: 'orange' },
-  ready_to_ship: { label: '待发货', color: 'purple' },
-  manual: { label: '人工履约', color: 'grey' },
-  review: { label: '履约待核', color: 'red' },
+  unfulfilled: { color: 'grey' },
+  partially_fulfilled: { color: 'blue' },
+  fulfilled: { color: 'blue' },
+  partially_shipped: { color: 'orange' },
+  shipped: { color: 'purple' },
+  partially_delivered: { color: 'blue' },
+  delivered: { color: 'green' },
+  design: { color: 'blue' },
+  production: { color: 'orange' },
+  ready_to_ship: { color: 'purple' },
+  manual: { color: 'grey' },
+  review: { color: 'red' },
 }
 
-export const RISK_STATUS_META: Record<RiskStatus, { label: string; color: SemanticBadgeColor }> = {
-  clear: { label: '正常', color: 'green' },
-  review: { label: '待核风险', color: 'red' },
-}
-
-export const ORDER_ALIAS_SOURCE_LABELS: Record<OrderAlias['source'], string> = {
-  medusa: '原生展示号',
-  custom_id: '定制单 ID',
-  custom_number: '定制单号',
-  invoice: 'Invoice 号',
-  cd_no: 'CD 编号',
+export const RISK_STATUS_META: Record<RiskStatus, { color: SemanticBadgeColor }> = {
+  clear: { color: 'green' },
+  review: { color: 'red' },
 }
 
 export const ORDER_BLOCK_REASON_LABELS: Record<OrderBlock, string> = {
-  FORBIDDEN: '当前账号角色或授权域无权执行该动作',
-  REVIEW_REQUIRED: '存在未消除的待核风险、在途操作或金额异常，需先核对',
-  CLOSED: '订单已关闭或已进入发货/终态，禁止此操作',
-  NO_BALANCE: '当前无待收余额',
-  NO_PENDING_REVIEW: '当前没有待评审的交付物',
-  REFUND_LIMIT: '无可退余额或未达到批准退款条件',
-  FINAL_PAYMENT_REQUIRED: '需先结清含运费在内的全部应收款项',
-  FULFILLMENT_REQUIRED: '当前履约阶段或可发货/可签收包裹条件未满足',
-  ADDRESS_UNVERIFIED: '收货地址尚未通过有效审核（或改址后未重新核验）',
-  NATIVE_WORKFLOW: '该订单类型不走此路径，请使用对应原生/专有流程',
+  FORBIDDEN: 'd4u.orderCenter.blockReasons.FORBIDDEN',
+  REVIEW_REQUIRED: 'd4u.orderCenter.blockReasons.REVIEW_REQUIRED',
+  CLOSED: 'd4u.orderCenter.blockReasons.CLOSED',
+  NO_BALANCE: 'd4u.orderCenter.blockReasons.NO_BALANCE',
+  NO_PENDING_REVIEW: 'd4u.orderCenter.blockReasons.NO_PENDING_REVIEW',
+  REFUND_LIMIT: 'd4u.orderCenter.blockReasons.REFUND_LIMIT',
+  FINAL_PAYMENT_REQUIRED: 'd4u.orderCenter.blockReasons.FINAL_PAYMENT_REQUIRED',
+  FULFILLMENT_REQUIRED: 'd4u.orderCenter.blockReasons.FULFILLMENT_REQUIRED',
+  ADDRESS_UNVERIFIED: 'd4u.orderCenter.blockReasons.ADDRESS_UNVERIFIED',
+  NATIVE_WORKFLOW: 'd4u.orderCenter.blockReasons.NATIVE_WORKFLOW',
 }
 
 export const REVIEW_REASON_LABELS: Record<string, string> = {
-  STATE_REVIEW: '存在结果待核的操作记录，或订单/履约状态异常',
-  CUSTOM_LINK: '定制单与原生订单绑定归属或标记不一致',
-  INVOICE_MANUAL: '人工过渡账单，资料与收款状态需人工复核',
-  INVOICE_MISMATCH: '账单金额、收款集合或贷项核对不一致',
-  NATIVE_CONFLICT: '原生订单状态或履约记录与定制单状态存在冲突',
-  QUOTE_REVIEW: '存在待确认报价修订，或报价快照与当前有效价不一致',
-  CUSTOM_LEDGER: '定制账本已收/已退汇总与分摊明细不一致，或存在原生双记账',
-  PAYMENT_MISMATCH: '收款/退款明细、组合支付卡或分摊关联异常',
-  POLICY_REVIEW: '定制履约门槛策略快照缺失或无效',
-  NATIVE_LEDGER: '原生 payment collection 捕获合计与明细对不上',
-  UNRESOLVED_CAPTURE: '存在未落账或待核对的收款会话/网关证据',
-  REFUND_RESERVED: '存在在途或已保留额度的待核退款',
-  PRIOR_APPROVAL: '定制前置阶段交付物未获得客户确认批准',
-  CURRENCY_MISMATCH: '跨币种冲突或币种最小单位精度不符',
-  AMOUNT_UNAVAILABLE: '权威金额无法核验（amounts=null，不计入汇总）',
-  OVERPAID: '净实收大于当前有效应收，存在超收需核对退差',
-  BALANCE_REVIEW: '订单状态、退款或发货后仍存在未结清差额需复核',
+  STATE_REVIEW: 'd4u.orderCenter.reviewReasons.STATE_REVIEW',
+  CUSTOM_LINK: 'd4u.orderCenter.reviewReasons.CUSTOM_LINK',
+  INVOICE_MANUAL: 'd4u.orderCenter.reviewReasons.INVOICE_MANUAL',
+  INVOICE_MISMATCH: 'd4u.orderCenter.reviewReasons.INVOICE_MISMATCH',
+  NATIVE_CONFLICT: 'd4u.orderCenter.reviewReasons.NATIVE_CONFLICT',
+  QUOTE_REVIEW: 'd4u.orderCenter.reviewReasons.QUOTE_REVIEW',
+  CUSTOM_LEDGER: 'd4u.orderCenter.reviewReasons.CUSTOM_LEDGER',
+  PAYMENT_MISMATCH: 'd4u.orderCenter.reviewReasons.PAYMENT_MISMATCH',
+  POLICY_REVIEW: 'd4u.orderCenter.reviewReasons.POLICY_REVIEW',
+  NATIVE_LEDGER: 'd4u.orderCenter.reviewReasons.NATIVE_LEDGER',
+  UNRESOLVED_CAPTURE: 'd4u.orderCenter.reviewReasons.UNRESOLVED_CAPTURE',
+  REFUND_RESERVED: 'd4u.orderCenter.reviewReasons.REFUND_RESERVED',
+  PRIOR_APPROVAL: 'd4u.orderCenter.reviewReasons.PRIOR_APPROVAL',
+  CURRENCY_MISMATCH: 'd4u.orderCenter.reviewReasons.CURRENCY_MISMATCH',
+  AMOUNT_UNAVAILABLE: 'd4u.orderCenter.reviewReasons.AMOUNT_UNAVAILABLE',
+  OVERPAID: 'd4u.orderCenter.reviewReasons.OVERPAID',
+  BALANCE_REVIEW: 'd4u.orderCenter.reviewReasons.BALANCE_REVIEW',
 }
 
-export function getReviewReasonLabel(code: string): string {
-  return REVIEW_REASON_LABELS[code] ?? `未知待核原因 (${code})`
+export function getOrderKindLabel(kind: OrderKind, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.kinds.${kind}`, undefined, locale)
 }
 
-export function getBlockReasonLabel(code: OrderBlock | string): string {
-  return (ORDER_BLOCK_REASON_LABELS as Record<string, string>)[code] ?? `受阻原因 (${code})`
+export function getOrderSourceLabel(source: OrderSource, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.sources.${source}`, undefined, locale)
+}
+
+export function getOrderStatusLabel(status: OrderStatus, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.orderStatuses.${status}`, undefined, locale)
+}
+
+export function getPaymentStatusLabel(status: PaymentStatus, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.paymentStatuses.${status}`, undefined, locale)
+}
+
+export function getRefundStatusLabel(status: RefundStatus, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.refundStatuses.${status}`, undefined, locale)
+}
+
+export function getFulfillmentStatusLabel(status: FulfillmentStatus, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.fulfillmentStatuses.${status}`, undefined, locale)
+}
+
+export function getRiskStatusLabel(status: RiskStatus, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.riskStatuses.${status}`, undefined, locale)
+}
+
+export function getOrderAliasSourceLabel(source: OrderAlias['source'], locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.aliasSources.${source}`, undefined, locale)
+}
+
+export function getReviewReasonLabel(code: string, locale?: string | null): string {
+  if (Object.prototype.hasOwnProperty.call(REVIEW_REASON_LABELS, code)) {
+    return translateAdmin(REVIEW_REASON_LABELS[code], undefined, locale)
+  }
+  return translateAdmin('d4u.orderCenter.reviewReasons.unknown', { code }, locale)
+}
+
+export function getBlockReasonLabel(code: OrderBlock | string, locale?: string | null): string {
+  if (Object.prototype.hasOwnProperty.call(ORDER_BLOCK_REASON_LABELS, code)) {
+    return translateAdmin(ORDER_BLOCK_REASON_LABELS[code as OrderBlock], undefined, locale)
+  }
+  return translateAdmin('d4u.orderCenter.blockReasons.unknown', { code }, locale)
+}
+
+export function getOrderActionLabel(action: StaffOrderAction, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.actions.${action}.label`, undefined, locale)
+}
+
+export function getOrderActionDescription(action: StaffOrderAction, locale?: string | null): string {
+  return translateAdmin(`d4u.orderCenter.actions.${action}.description`, undefined, locale)
 }
 
 export const STAFF_ACTION_ORDER: readonly StaffOrderAction[] = [
@@ -1314,66 +1392,27 @@ export const STAFF_ACTION_ORDER: readonly StaffOrderAction[] = [
 
 export const ORDER_ACTION_META: Record<
   StaffOrderAction,
-  { label: string; description: string; destructive?: boolean }
+  { destructive?: boolean }
 > = {
-  verify_address: {
-    label: '核验地址',
-    description: '对当前收货地址摘要记录员工审核通过（改址后须重新审核）',
-  },
-  set_address: {
-    label: '修改收货地址',
-    description: '通过原生订单服务更新收货地址（修改后需重新核验地址）',
-  },
-  propose_quote: {
-    label: '发起改价提案',
-    description: '提交新的商品价、运费与改价原因（待确认前不改变有效报价）',
-  },
-  confirm_quote: {
-    label: '代确认报价',
-    description: '员工代客户确认当前待审报价修订（必须填写客户确认凭据）',
-  },
-  void_quote: {
-    label: '作废待审报价',
-    description: '撤销当前待确认的报价修订并记录作废原因',
-    destructive: true,
-  },
-  record_payment: {
-    label: '登记人工收款',
-    description: '定制财务按金额、凭据与原因补录已发生的线下/人工收款',
-  },
-  refund: {
-    label: '执行退款',
-    description: '按服务端授权上限与原分摊/支付记录发起退款',
-    destructive: true,
-  },
-  review_artifact: {
-    label: '代审交付物',
-    description: '对当前待审交付物作出批准或要求修改决定',
-  },
-  fulfill: {
-    label: '创建履约包裹',
-    description: '标品管理员按包裹号、库存点与订单行数量创建原生履约包裹',
-  },
-  ship: {
-    label: '登记发货',
-    description: '填写承运商与运单号发出包裹（标品需指定原生 fulfillment_id）',
-  },
-  complete: {
-    label: '确认签收完成',
-    description: '确认订单或原生履约包裹已完成交付签收',
-  },
-  cancel: {
-    label: '取消订单',
-    description: '按服务端取消规则与留存策略终止订单',
-    destructive: true,
-  },
+  verify_address: {},
+  set_address: {},
+  propose_quote: {},
+  confirm_quote: {},
+  void_quote: { destructive: true },
+  record_payment: {},
+  refund: { destructive: true },
+  review_artifact: {},
+  fulfill: {},
+  ship: {},
+  complete: {},
+  cancel: { destructive: true },
 }
 
-export function formatOrderDateTime(iso: string | null | undefined): string {
+export function formatOrderDateTime(iso: string | null | undefined, locale?: string | null): string {
   if (!iso) return '—'
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return iso
-  return new Date(ts).toLocaleString('zh-CN', {
+  return new Date(ts).toLocaleString(getIntlLocale(locale), {
     timeZone: 'Asia/Shanghai',
     hour12: false,
     year: 'numeric',
