@@ -94,8 +94,10 @@ function EmailLog() {
   const [q, setQ] = useState('')
   const [state, setState] = useState('')
   const [offset, setOffset] = useState(0)
-  const [errorMessage, setErrorMessage] = useState('')
-  const [noticeMessage, setNoticeMessage] = useState('')
+  const [logError, setLogError] = useState('')
+  const [templateError, setTemplateError] = useState('')
+  const [templateSyncError, setTemplateSyncError] = useState('')
+  const [templateNotice, setTemplateNotice] = useState('')
   const [preview, setPreview] = useState<EmailPreviewState | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -106,9 +108,9 @@ function EmailLog() {
         `?q=${encodeURIComponent(q)}&state=${encodeURIComponent(state)}&offset=${offset}`
       )
       setData(res)
-      setErrorMessage('')
+      setLogError('')
     } catch (e: any) {
-      setErrorMessage(e.message)
+      setLogError(e.message)
     } finally {
       setLoadingLog(false)
     }
@@ -120,8 +122,12 @@ function EmailLog() {
       const d = await api('?templates=true')
       setTemplates(d)
       setSelected(previous => previous || d.templates?.[0]?.id || '')
+      setTemplateError('')
+      setTemplateSyncError('')
+      return d
     } catch (e: any) {
-      setErrorMessage(e.message)
+      setTemplateError(e.message)
+      return null
     } finally {
       setLoadingTemplates(false)
     }
@@ -145,8 +151,9 @@ function EmailLog() {
       ),
     })
     setDirty(true)
-    setErrorMessage('')
-    setNoticeMessage('')
+    setTemplateError('')
+    setTemplateSyncError('')
+    setTemplateNotice('')
   }
 
   const stateLabel = (s: string) =>
@@ -185,18 +192,6 @@ function EmailLog() {
         </div>
       </Container>
 
-      {/* Status & Error Feedback */}
-      {errorMessage && (
-        <Alert variant="error" role="alert">
-          <Text size="small">{errorMessage}</Text>
-        </Alert>
-      )}
-      {noticeMessage && (
-        <Alert variant="success" role="status">
-          <Text size="small">{noticeMessage}</Text>
-        </Alert>
-      )}
-
       {/* Main Tabs */}
       <Tabs value={tab} onValueChange={setTab}>
         <Tabs.List className="flex flex-wrap gap-1">
@@ -206,6 +201,24 @@ function EmailLog() {
 
         {/* Delivery Log Tab */}
         <Tabs.Content value="log" className="mt-4 space-y-4">
+          {logError && (
+            <Alert variant="error" role="alert">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Text size="small">{logError}</Text>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  disabled={loadingLog}
+                  onClick={() => void loadLog()}
+                >
+                  <ArrowPath />
+                  {t('d4u.common.retry')}
+                </Button>
+              </div>
+            </Alert>
+          )}
+
           {/* Toolbar */}
           <Container className="p-4">
             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -272,7 +285,7 @@ function EmailLog() {
               </div>
             ) : data.emails.length === 0 ? (
               <div className="px-6 py-12 text-center">
-                <Text size="small" className="text-ui-fg-muted">
+                <Text size="small" className="text-ui-fg-subtle">
                   {t('d4u.emailLog.countEmails', { count: data.count ?? 0 })}
                 </Text>
               </div>
@@ -319,7 +332,7 @@ function EmailLog() {
                           {e.order_id ? (
                             <a
                               href={'/app/order-center?id=' + encodeURIComponent(e.order_id)}
-                              className="font-mono text-sm font-medium text-ui-fg-interactive hover:underline"
+                              className="font-mono text-sm font-medium text-ui-tag-blue-text underline underline-offset-2 decoration-ui-tag-blue-text/40 hover:decoration-ui-tag-blue-text"
                             >
                               #{e.order_number}
                             </a>
@@ -328,7 +341,7 @@ function EmailLog() {
                               #{e.order_number}
                             </Text>
                           ) : (
-                            <Text size="xsmall" className="text-ui-fg-muted">
+                            <Text size="xsmall" className="text-ui-fg-subtle">
                               —
                             </Text>
                           )}
@@ -364,7 +377,7 @@ function EmailLog() {
                               </Text>
                             )}
                             {e.sent_at && (
-                              <Text size="xsmall" className="font-mono tabular-nums text-ui-fg-muted">
+                              <Text size="xsmall" className="font-mono tabular-nums text-ui-fg-subtle">
                                 {formatTime(e.sent_at)}
                               </Text>
                             )}
@@ -407,7 +420,7 @@ function EmailLog() {
 
                             {e.message_id && (
                               <details className="text-right">
-                                <summary className="cursor-pointer text-xs text-ui-fg-muted hover:text-ui-fg-subtle">
+                                <summary className="cursor-pointer text-xs text-ui-fg-subtle hover:text-ui-fg-base">
                                   {t('d4u.emailLog.messageId')}
                                 </summary>
                                 <code className="mt-1 block max-w-[220px] break-all rounded border border-ui-border-base bg-ui-bg-subtle px-2 py-1 font-mono text-[11px] text-ui-fg-subtle">
@@ -454,11 +467,67 @@ function EmailLog() {
         </Tabs.Content>
 
         {/* Email Templates Tab */}
-        <Tabs.Content value="templates" className="mt-4">
+        <Tabs.Content value="templates" className="mt-4 space-y-4">
+          {templateError && (
+            <Alert variant="error" role="alert">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Text size="small">{templateError}</Text>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  disabled={loadingTemplates || busy}
+                  onClick={() => void loadTemplates()}
+                >
+                  <ArrowPath />
+                  {t('d4u.common.retry')}
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {templateNotice && (
+            <Alert variant="success" role="status">
+              <Text size="small">{templateNotice}</Text>
+            </Alert>
+          )}
+          {templateSyncError && (
+            <Alert variant="warning" role="alert">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Text size="small">{templateSyncError}</Text>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  disabled={loadingTemplates || busy}
+                  onClick={() => void loadTemplates()}
+                >
+                  <ArrowPath />
+                  {t('d4u.common.retry')}
+                </Button>
+              </div>
+            </Alert>
+          )}
+
           {loadingTemplates && !templates ? (
             <Container className="space-y-4 p-6">
               <Skeleton className="h-8 w-64" />
               <Skeleton className="h-64 w-full" />
+            </Container>
+          ) : !templates ? (
+            <Container className="flex flex-wrap items-center justify-between gap-3 p-6">
+              <Text size="small" className="text-ui-fg-subtle">
+                {templateError || t('d4u.common.requestFailed')}
+              </Text>
+              <Button
+                type="button"
+                variant="secondary"
+                size="small"
+                disabled={loadingTemplates}
+                onClick={() => void loadTemplates()}
+              >
+                <ArrowPath />
+                {t('d4u.common.retry')}
+              </Button>
             </Container>
           ) : (
             <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
@@ -500,11 +569,11 @@ function EmailLog() {
               </Container>
 
               {/* Right Template Editor */}
-              <Container className="overflow-hidden p-0">
+              <Container className="p-0">
                 {current && (
                   <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
                     {/* Template Header & Delivery Rules */}
-                    <div className="border-b border-ui-border-base bg-ui-bg-subtle/40 p-5">
+                    <div className="rounded-t-lg border-b border-ui-border-base bg-ui-bg-subtle/40 p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
                           {templateInfo(current.id, 'name', current.name)}
@@ -517,7 +586,7 @@ function EmailLog() {
                         <Text size="small" className="text-ui-fg-subtle">
                           {templateInfo(current.id, 'recipient', current.recipient)}
                         </Text>
-                        <Text size="xsmall" className="text-ui-fg-muted">
+                        <Text size="xsmall" className="text-ui-fg-subtle">
                           {templateInfo(current.id, 'trigger', current.trigger)}
                         </Text>
                       </div>
@@ -560,7 +629,7 @@ function EmailLog() {
                     </div>
 
                     {/* Sticky Bottom Action Bar */}
-                    <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t border-ui-border-base bg-ui-bg-base px-5 py-3.5">
+                    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-b-lg border-t border-ui-border-base bg-ui-bg-base px-5 py-3.5">
                       <div className="flex items-center gap-2">
                         {dirty && (
                           <Badge color="orange" size="2xsmall">
@@ -576,7 +645,7 @@ function EmailLog() {
                           size="small"
                           disabled={busy}
                           onClick={async () => {
-                            setErrorMessage('')
+                            setTemplateError('')
                             try {
                               const sample = await api('', { preview: current })
                               setPreview({
@@ -585,7 +654,7 @@ function EmailLog() {
                                 type: current.id,
                               })
                             } catch (e: any) {
-                              setErrorMessage(e.message)
+                              setTemplateError(e.message)
                             }
                           }}
                         >
@@ -600,15 +669,43 @@ function EmailLog() {
                           disabled={busy}
                           onClick={async () => {
                             setBusy(true)
-                            setErrorMessage('')
-                            setNoticeMessage('')
+                            setTemplateError('')
+                            setTemplateSyncError('')
+                            setTemplateNotice('')
                             try {
-                              await api('', templates)
-                              await loadTemplates()
+                              const saved = await api('', templates)
+                              const nextRevision =
+                                typeof saved?.revision === 'number'
+                                  ? saved.revision
+                                  : Number(templates?.revision || 0) + 1
+                              setTemplates((prev: any) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      revision: nextRevision,
+                                      templates: prev.templates.map((tpl: any) => {
+                                        const updated = saved?.templates?.find(
+                                          (item: any) => item.id === tpl.id
+                                        )
+                                        return updated
+                                          ? { ...tpl, subject: updated.subject, html: updated.html }
+                                          : tpl
+                                      }),
+                                    }
+                                  : prev
+                              )
                               setDirty(false)
-                              setNoticeMessage(t('d4u.emailLog.templatesSaved'))
+                              setTemplateNotice(t('d4u.emailLog.templatesSaved'))
+                              try {
+                                const refreshed = await api('?templates=true')
+                                setTemplates(refreshed)
+                                setSelected(previous => previous || refreshed.templates?.[0]?.id || '')
+                                setTemplateSyncError('')
+                              } catch (syncErr: any) {
+                                setTemplateSyncError(syncErr.message)
+                              }
                             } catch (e: any) {
-                              setErrorMessage(e.message)
+                              setTemplateError(e.message)
                             } finally {
                               setBusy(false)
                             }
@@ -644,12 +741,12 @@ function EmailLog() {
           </Drawer.Header>
 
           {preview && (
-            <Drawer.Body className="flex flex-col gap-4 overflow-y-auto p-5">
+            <Drawer.Body className="space-y-4 overflow-y-auto p-5">
               {(preview.recipient || preview.state || preview.messageId || preview.createdAt) && (
                 <div className="grid grid-cols-1 gap-3 rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4 sm:grid-cols-2">
                   {preview.recipient && (
                     <div className="space-y-0.5">
-                      <Text size="xsmall" className="text-ui-fg-muted">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
                         {t('d4u.emailLog.colRecipient')}
                       </Text>
                       <Text size="small" weight="plus" className="break-all text-ui-fg-base">
@@ -660,7 +757,7 @@ function EmailLog() {
 
                   {preview.state && (
                     <div className="space-y-1">
-                      <Text size="xsmall" className="text-ui-fg-muted">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
                         {t('d4u.emailLog.colState')}
                       </Text>
                       <div>
@@ -673,7 +770,7 @@ function EmailLog() {
 
                   {preview.createdAt && (
                     <div className="space-y-0.5">
-                      <Text size="xsmall" className="text-ui-fg-muted">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
                         {t('d4u.emailLog.colCreated')}
                       </Text>
                       <Text size="xsmall" className="font-mono tabular-nums text-ui-fg-base">
@@ -684,7 +781,7 @@ function EmailLog() {
 
                   {preview.messageId && (
                     <div className="space-y-0.5">
-                      <Text size="xsmall" className="text-ui-fg-muted">
+                      <Text size="xsmall" className="text-ui-fg-subtle">
                         {t('d4u.emailLog.messageId')}
                       </Text>
                       <code className="block break-all font-mono text-xs text-ui-fg-subtle">
@@ -701,13 +798,14 @@ function EmailLog() {
                 </Alert>
               )}
 
-              <div className="overflow-hidden rounded-lg border border-ui-border-base bg-ui-bg-base">
+              <div className="shrink-0 rounded-lg border border-ui-border-base">
                 <iframe
                   title={t('d4u.emailLog.previewFrameTitle')}
                   sandbox=""
                   referrerPolicy="no-referrer"
                   srcDoc={preview.html}
-                  className="block h-[580px] w-full border-0 bg-ui-bg-base"
+                  style={{ backgroundColor: 'white', colorScheme: 'light' }}
+                  className="block h-[580px] w-full rounded-lg border-0"
                 />
               </div>
             </Drawer.Body>

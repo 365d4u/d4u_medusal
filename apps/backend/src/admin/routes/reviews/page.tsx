@@ -1,7 +1,7 @@
 import { StaffBoundary } from '../../lib/staff-boundary'
 import { StaffSessionBar } from '../../components/staff-iam/StaffSessionBar'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -89,9 +89,51 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [edit, setEdit] = useState<any>(null)
+  const [drawerError, setDrawerError] = useState('')
+  const [uploadingMedia, setUploadingMedia] = useState(false)
+  const drawerSessionRef = useRef(0)
+  const [drawerSession, setDrawerSession] = useState(0)
+  const uploadWrapperRef = useRef<HTMLDivElement | null>(null)
   const [busy, setBusy] = useState(false)
   const [options, setOptions] = useState<any>(null)
   const [loadingOptions, setLoadingOptions] = useState(false)
+
+  const openEditor = useCallback((draft: any) => {
+    const nextSession = ++drawerSessionRef.current
+    setDrawerSession(nextSession)
+    setDrawerError('')
+    setUploadingMedia(false)
+    setEdit(draft)
+  }, [])
+
+  const closeEditor = useCallback(() => {
+    const nextSession = ++drawerSessionRef.current
+    setDrawerSession(nextSession)
+    setDrawerError('')
+    setUploadingMedia(false)
+    setEdit(null)
+  }, [])
+
+  useEffect(() => {
+    const container = uploadWrapperRef.current
+    if (!container || !edit) return
+    const syncUploading = () => {
+      const inFlight = Boolean(
+        container.querySelector('small[role="status"]') ||
+          container.querySelector('input[type="file"]:disabled')
+      )
+      setUploadingMedia(inFlight)
+    }
+    syncUploading()
+    const observer = new MutationObserver(syncUploading)
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['disabled'],
+    })
+    return () => observer.disconnect()
+  }, [drawerSession, Boolean(edit)])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -112,16 +154,27 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
     void load()
   }, [load])
 
-  async function save(review: any) {
+  async function save(review: any, fromDrawer = false) {
+    if (fromDrawer && uploadingMedia) return
     setBusy(true)
-    setError('')
-    setNotice('')
+    if (fromDrawer) {
+      setDrawerError('')
+    } else {
+      setError('')
+      setNotice('')
+    }
     try {
       await adminApi(endpoint, { review, revision: data.revision })
-      setEdit(null)
+      if (fromDrawer) {
+        closeEditor()
+      }
       await load()
     } catch (e: any) {
-      setError(e.message)
+      if (fromDrawer) {
+        setDrawerError(e.message)
+      } else {
+        setError(e.message)
+      }
     } finally {
       setBusy(false)
     }
@@ -152,9 +205,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
     : t('d4u.reviews.countReviews', { count: data.count ?? 0 })
 
   const openNewEditor = () => {
-    setError('')
-    setNotice('')
-    setEdit({
+    openEditor({
       reviewer_name: '',
       content: '',
       title: '',
@@ -296,7 +347,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
               </div>
             ) : data.reviews.length === 0 ? (
               <div className="px-6 py-12 text-center">
-                <Text size="small" className="text-ui-fg-muted">
+                <Text size="small" className="text-ui-fg-subtle">
                   {totalCountLabel}
                 </Text>
               </div>
@@ -347,7 +398,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                               <Text size="xsmall" className="font-mono text-ui-fg-base">
                                 {t('d4u.reviews.productRef', { id: r.product_id })}
                               </Text>
-                              <Text size="xsmall" className="font-mono text-ui-fg-muted">
+                              <Text size="xsmall" className="font-mono text-ui-fg-subtle">
                                 {r.parent_id
                                   ? t('d4u.reviews.replyToRef', { id: r.parent_id })
                                   : t('d4u.reviews.commentRef', { id: r.id })}
@@ -412,7 +463,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                               ))}
                             </div>
                           ) : (
-                            <Text size="xsmall" className="text-ui-fg-muted">
+                            <Text size="xsmall" className="text-ui-fg-subtle">
                               —
                             </Text>
                           )}
@@ -437,7 +488,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                               variant="secondary"
                               size="small"
                               onClick={() =>
-                                setEdit({
+                                openEditor({
                                   ...r,
                                   media: Array.isArray(r.media) ? [...r.media] : [],
                                 })
@@ -453,7 +504,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                                 variant="secondary"
                                 size="small"
                                 onClick={() =>
-                                  setEdit({
+                                  openEditor({
                                     reviewer_name: '365d4u Store',
                                     content: '',
                                     title: '',
@@ -633,12 +684,10 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="flex flex-col justify-between gap-4 rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4">
-                <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <ArrowDownTray className="h-4 w-4 text-ui-fg-subtle" />
                   <Text size="small" weight="plus" className="text-ui-fg-base">
                     {t('d4u.reviews.exportJson')}
-                  </Text>
-                  <Text size="xsmall" className="text-ui-fg-subtle">
-                    {totalCountLabel}
                   </Text>
                 </div>
                 <div>
@@ -720,7 +769,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
       <Drawer
         open={Boolean(edit)}
         onOpenChange={open => {
-          if (!open && !busy) setEdit(null)
+          if (!open && !busy) closeEditor()
         }}
       >
         <Drawer.Content className="max-w-xl">
@@ -735,6 +784,12 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
 
           {edit && (
             <Drawer.Body className="space-y-5 overflow-y-auto p-5">
+              {drawerError && (
+                <Alert variant="error" role="alert">
+                  <Text size="small">{drawerError}</Text>
+                </Alert>
+              )}
+
               {productReviews && edit.parent_id && (
                 <Alert variant="info">
                   <Text size="small">
@@ -895,13 +950,26 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                   </div>
                 )}
 
-                <div className="rounded-md border border-dashed border-ui-border-strong bg-ui-bg-base p-3 [&_input[type=file]]:block [&_input[type=file]]:w-full [&_input[type=file]]:text-xs [&_input[type=file]]:text-ui-fg-subtle [&_input[type=file]]:file:mr-3 [&_input[type=file]]:file:cursor-pointer [&_input[type=file]]:file:rounded-md [&_input[type=file]]:file:border [&_input[type=file]]:file:border-ui-border-base [&_input[type=file]]:file:bg-ui-bg-subtle [&_input[type=file]]:file:px-3 [&_input[type=file]]:file:py-1.5 [&_input[type=file]]:file:text-xs [&_input[type=file]]:file:font-medium [&_input[type=file]]:file:text-ui-fg-base [&_p]:mt-2 [&_p]:text-xs [&_p]:text-ui-fg-error [&_small]:mt-2 [&_small]:block [&_small]:text-xs [&_small]:text-ui-fg-subtle">
+                <div
+                  ref={uploadWrapperRef}
+                  onChangeCapture={e => {
+                    const target = e.target as HTMLInputElement | null
+                    if (target?.type === 'file' && target.files && target.files.length > 0) {
+                      setUploadingMedia(true)
+                    }
+                  }}
+                  className="rounded-md border border-dashed border-ui-border-strong bg-ui-bg-base p-3 [&_input[type=file]]:block [&_input[type=file]]:w-full [&_input[type=file]]:text-xs [&_input[type=file]]:text-ui-fg-subtle [&_input[type=file]]:file:mr-3 [&_input[type=file]]:file:cursor-pointer [&_input[type=file]]:file:rounded-md [&_input[type=file]]:file:border [&_input[type=file]]:file:border-ui-border-base [&_input[type=file]]:file:bg-ui-bg-subtle [&_input[type=file]]:file:px-3 [&_input[type=file]]:file:py-1.5 [&_input[type=file]]:file:text-xs [&_input[type=file]]:file:font-medium [&_input[type=file]]:file:text-ui-fg-base [&_p]:mt-2 [&_p]:text-xs [&_p]:text-ui-fg-error [&_small]:mt-2 [&_small]:block [&_small]:text-xs [&_small]:text-ui-fg-subtle"
+                >
                   <MediaUpload
-                    onChange={(url: string, type: string) =>
+                    key={drawerSession}
+                    onChange={(url: string, type: string) => {
+                      const sessionId = drawerSession
+                      if (drawerSessionRef.current !== sessionId) return
+                      setUploadingMedia(false)
                       setEdit((prev: any) =>
                         prev ? { ...prev, media: [...(prev.media || []), { url, type }] } : prev
                       )
-                    }
+                    }}
                   />
                 </div>
               </div>
@@ -913,15 +981,15 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
               type="button"
               variant="secondary"
               disabled={busy}
-              onClick={() => setEdit(null)}
+              onClick={closeEditor}
             >
               {t('d4u.common.cancel')}
             </Button>
             <Button
               type="button"
               variant="primary"
-              disabled={busy || !edit}
-              onClick={() => edit && void save(edit)}
+              disabled={busy || uploadingMedia || !edit}
+              onClick={() => edit && void save(edit, true)}
             >
               {busy ? t('d4u.common.saving') : t('d4u.reviews.saveReview')}
             </Button>
