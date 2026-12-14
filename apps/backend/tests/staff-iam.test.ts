@@ -16,10 +16,11 @@ import { runtimeIssues } from '../src/lib/runtime-preflight'
 import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { Migration20261214150000 as Migration } from '../src/modules/staff-iam/migrations/Migration20261214150000'
+import { Migration20261214210000 as LifetimeMigration } from '../src/modules/staff-iam/migrations/Migration20261214210000'
 import { iamConfig, iamIssues, passwordEnabled } from '../src/modules/staff-iam/config'
 import { createClient, IamUnavailableError } from '../src/modules/staff-iam/client'
 import { safeReturn } from '../src/modules/staff-iam/http'
-import { randomToken, seal, open } from '../src/modules/staff-iam/sessions'
+import { randomToken, seal, open, validateSession } from '../src/modules/staff-iam/sessions'
 import { fixture } from './customization-fixture'
 import { nativeReadFixture } from './order-center-fixture'
 
@@ -30,7 +31,7 @@ const makeEnv = (origin: string, backend: string) => ({
   STAFF_IAM_ENABLED: 'true', IAM_ISSUER: origin+'/api/auth', IAM_ORIGIN: origin,
   IAM_CLIENT_ID: randomUUID(), IAM_CLIENT_SECRET: randomToken(), IAM_RESOURCE: backend+'/resource',
   IAM_INTERNAL_RESOURCE: origin+'/internal', IAM_REDIRECT_URI: backend+prefix+'/callback',
-  IAM_SCOPES: 'openid profile email fixture:access', STAFF_IAM_TOKEN_ENCRYPTION_KEY: randomToken(),
+  IAM_SCOPES: 'openid profile email fixture:access offline_access', STAFF_IAM_TOKEN_ENCRYPTION_KEY: randomToken(),
   STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS: '["first"]', STAFF_IAM_REVOKE_SECRET: randomToken(),
   STAFF_IAM_LOGOUT_REDIRECT_URI: backend+'/app/login', COOKIE_SECRET: randomToken(), JWT_SECRET: randomToken(),
   FEISHU_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'invoice', STAFF_PASSWORD_LOGIN_ENABLED: '',
@@ -56,6 +57,19 @@ test('staff-only configuration and projection boundaries', () => {
   assert.equal(open(key,'access:1',encrypted),value)
   for (const aad of ['access:2','refresh:1']) assert.throws(() => open(key,aad,encrypted))
   assert.equal(redactWooUrl(prefix+'/callback?code='+value+'&state=anything'),prefix+'/callback')
+})
+
+test('persistent IAM cookie lifetime is a bounded integer in all environments', () => {
+  const env = makeEnv('https://issuer.test','https://backend.test')
+  assert.equal(iamConfig(env).cookieMaxAgeMs,2592000000)
+  for (const age of ['300','7776000'])
+    assert.equal(iamConfig({ ...env,STAFF_IAM_COOKIE_MAX_AGE_SECONDS:age }).cookieMaxAgeMs,Number(age)*1000)
+  for (const production of [true,false]) {
+    for (const age of ['','0','-1','299','7776001','600.5','1e3','Infinity','300s',' 600']) {
+      assert(iamIssues({ ...env,STAFF_IAM_COOKIE_MAX_AGE_SECONDS:age },production)
+        .includes('STAFF_IAM_COOKIE_MAX_AGE_SECONDS'))
+    }
+  }
 })
 
 test('IAM key derivation trims the configured secret and falls back only outside production', () => {
@@ -87,9 +101,11 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL`)
   await nativeReadFixture(pg)
   async function migrate(direction: 'up'|'down') {
-    const migration = new Migration(null!,null!)
-    await migration[direction]()
-    for (const sql of migration.getQueries()) await pg.query(String(sql))
+    const migrations = [new Migration(null!,null!),new LifetimeMigration(null!,null!)]
+    for (const migration of direction === 'up' ? migrations : migrations.reverse()) {
+      await migration[direction]()
+      for (const sql of migration.getQueries()) await pg.query(String(sql))
+    }
   }
   await migrate('up')
   const listen = async (app: express.Express) => {
@@ -101,12 +117,15 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   const upstream = express(), app = express()
   const origin = await listen(upstream), base = await listen(app)
   const env = makeEnv(origin,base)
+  delete process.env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS
   Object.assign(process.env,env)
   const config = iamConfig()
   const codes = new Map<string,URLSearchParams>(), users = new Map<string,any>()
   const machines = new Set<string>(), refreshes = new Map<string,string>()
   const sensitive = [env.IAM_CLIENT_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY,env.STAFF_IAM_REVOKE_SECRET]
   let subject = 'first', mode = '', discovery = '', machineError = 0, renewable = false
+  let lifetime = 3600, localSessionExpiresAt: string | undefined
+  let beforeValidate: (() => Promise<void>) | undefined
   let refreshError: number | 'offline' | 'timeout' | 'malformed' = 0
   let validations = 0, grants = 0, exchanges = 0, rotations = 0, appRequests = 0
   upstream.use(express.urlencoded({ extended:false }),express.json())
@@ -121,7 +140,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const b = req.body
     if (!req.is('application/x-www-form-urlencoded') || b.client_id !== config.clientId || b.client_secret !== config.clientSecret)
       return res.sendStatus(401)
-    const access_token = randomToken(), token = { access_token,token_type:'Bearer',expires_in:3600 }
+    const access_token = randomToken(), token = { access_token,token_type:'Bearer',expires_in:lifetime }
     sensitive.push(access_token)
     if (b.grant_type === 'client_credentials') {
       grants++
@@ -140,7 +159,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       const prior = refreshes.get(b.refresh_token)
       refreshes.delete(b.refresh_token)
       if (!prior || mode === 'refresh-denied') return res.status(400).json({ error:'invalid_grant' })
-      users.set(access_token,users.get(prior))
+      users.set(access_token,{ ...users.get(prior),expiresAt:new Date(Date.now()+lifetime*1000).toISOString() })
     } else {
       exchanges++
       const params = codes.get(b.code)
@@ -152,7 +171,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
         return res.sendStatus(400)
       sensitive.push(b.code_verifier)
       users.set(access_token,{ subject,sessionId:randomUUID(),clientId:config.clientId,authorizationMode:'application',
-        administrator:'super-admin',scopes:config.scopes.split(' '),expiresAt:new Date(Date.now()+3600000).toISOString(),
+        administrator:'super-admin',scopes:config.scopes.split(' '),expiresAt:new Date(Date.now()+lifetime*1000).toISOString(),
         user:{ name:'Same name',email:null,image:null }, upstreamIdentity:{ provider:'feishu',subject:'open-'+subject } })
     }
     if (!renewable) return res.json(token)
@@ -161,8 +180,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     refreshes.set(refresh_token,access_token)
     res.json({ ...token,refresh_token })
   })
-  upstream.post('/api/auth/iam/token/validate',(req,res) => {
+  upstream.post('/api/auth/iam/token/validate',async (req,res) => {
     validations++
+    await beforeValidate?.()
     const { token,resource,includeApplications } = req.body
     if (!machines.has(req.get('authorization')?.slice(7) ?? '')) return res.sendStatus(401)
     if (mode === 'offline') return req.socket.destroy()
@@ -172,6 +192,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     if (includeApplications) appRequests++
     const data = structuredClone(users.get(token))
     if (data) {
+      data.localSessionExpiresAt = localSessionExpiresAt
       if (mode === 'legacy') delete data.authorizationMode
       if (mode === 'iam') data.authorizationMode = 'iam'
       if (mode === 'schema') delete data.sessionId
@@ -185,7 +206,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   })
 
   const query = pg.query.bind(pg)
-  t.mock.method(database(env.DATABASE_URL),'query',query)
+  const dbQuery = t.mock.method(database(env.DATABASE_URL),'query',query)
   // PGlite has one connection. Queue transactions as PostgreSQL would for
   // competing requests locking the same session row.
   let available = Promise.resolve()
@@ -219,7 +240,8 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   registerWooLogRedaction()
   app.use(require('morgan')(':url :referrer',{ stream:{ write:log } }))
   app.use(cookies(),session({ secret:env.COOKIE_SECRET,resave:true,saveUninitialized:false }))
-  app.use((req:any,_res,next) => { req.scope=scope; next() })
+  let onArrival: (() => void) | undefined
+  app.use((req:any,_res,next) => { req.scope=scope; onArrival?.(); next() })
   app.get('/fixture/check/session',(req:any,res) => res.sendStatus(req.session.auth_context ? 200 : 401))
   app.get('/fixture/:provider',(req:any,res) => {
     req.session.auth_context = { actor_id:adminId, actor_type:'user',auth_provider:req.params.provider }
@@ -257,12 +279,23 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     sensitive.push(code)
     return { path:prefix+'/callback?state='+state+'&code='+code,tx:cookie(res,'d4u_staff_iam_tx'),params,code,state }
   }
+  const sidHeader = (res: Response) => res.headers.getSetCookie().find(c => c.startsWith('d4u_staff_iam_sid=')) ?? ''
+  function checkAge(res: Response, seconds: number, tolerance = 0) {
+    const header = sidHeader(res)
+    assert(/^d4u_staff_iam_sid=[\w-]{43}; /.test(header))
+    assert(header.includes('Path=/; Expires=') && header.includes('HttpOnly; SameSite=Lax'))
+    const age = Number(/Max-Age=(\d+)/.exec(header)?.[1])
+    assert(age > 0 && age <= seconds && age >= seconds-tolerance,`expected ${seconds}s ± ${tolerance}s, got ${age}s`)
+  }
   async function login(who: string) {
     subject = who
     const { path,tx } = await begin()
     const { res,location } = await request(path,302,tx)
     assert.equal(location,'/app/products')
-    assert.match(res.headers.get('set-cookie')!,/d4u_staff_iam_sid=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax/)
+    if (!renewable) checkAge(res,lifetime,5)
+    else if (localSessionExpiresAt) checkAge(res,Math.min(iamConfig().cookieMaxAgeMs/1000,
+      Math.ceil((Date.parse(localSessionExpiresAt)-Date.now())/1000)),2)
+    else checkAge(res,iamConfig().cookieMaxAgeMs/1000)
     return cookie(res,'d4u_staff_iam_sid')
   }
 
@@ -429,16 +462,94 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     return { jar,read,expire }
   }
 
-  await t.test('optional refresh rotates encrypted tokens once, invalid_grant erases both',async t => {
-    t.after(() => { renewable=false; mode='' })
+  // Hold the upstream response until the entire HTTP burst has reached Medusa.
+  // This exercises real overlap without a timing assumption about localhost.
+  function overlap(count: number) {
+    const arrived = new Promise<void>(resolve => {
+      onArrival = () => { if (--count === 0) setImmediate(resolve) }
+    })
+    beforeValidate = () => arrived
+  }
+
+  await t.test('access-only cookies follow access expiry, renewable cookies respect both ceilings',async t => {
+    t.after(() => {
+      renewable=false
+      localSessionExpiresAt=undefined
+      delete process.env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS
+    })
+    process.env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS='600'
+    await login('first')
+    renewable=true
+    await login('first')
+    localSessionExpiresAt=new Date(Date.now()+1200000).toISOString()
+    await login('first')
+    localSessionExpiresAt=new Date(Date.now()+120000).toISOString()
+    await login('first')
+  })
+
+  await t.test('15 concurrent admin requests share one validation and update, next request sees revocation',async t => {
+    t.after(() => { onArrival=undefined; beforeValidate=undefined; mode='' })
+    const jar = await login('first')
+    const count = validations
+    const updates = () => dbQuery.mock.calls.filter(call => String(call.arguments[0]).includes('SET last_validated_at')).length
+    const before = updates()
+    overlap(15)
+    const results = await Promise.all(Array.from({ length:15 },() => request(me,200,jar)))
+    assert(results.every(({res,data}) => !sidHeader(res) && data.auth_provider === 'staff-iam'))
+    assert.equal(validations-count,1)
+    assert.equal(updates()-before,1)
+    mode='invalid'
+    const { res } = await request(me,401,jar)
+    assert.equal(validations-count,2)
+    assert.equal(cookie(res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
+  })
+
+  await t.test('CSRF checks are request-local during an authorized flight',async t => {
+    t.after(() => { onArrival=undefined; beforeValidate=undefined })
+    const count = validations
+    overlap(3)
+    const [,denied] = await Promise.all([request(me,200,root),request(admin,403,root,{}, {origin}),
+      request(admin,401,'d4u_staff_iam_sid='+randomToken(),{}, {origin})])
+    assert(!sidHeader(denied.res))
+    assert.equal(validations-count,1)
+  })
+
+  await t.test('application projection keys are separate and each waiter owns its nested objects',async () => {
+    const sid = root.split('=')[1], count = validations
+    const [a,b,c] = await Promise.all([true,true,false].map(apps => validateSession(config,sid,apps,true)))
+    assert(a && a !== 'forbidden' && b && b !== 'forbidden' && c && c !== 'forbidden')
+    assert.equal(validations-count,2)
+    assert.equal(c.applications,undefined)
+    assert.deepEqual(a,b)
+    assert.notEqual(a.context.user_metadata.iam,b.context.user_metadata.iam)
+    assert.notEqual(a.profile,b.profile)
+    assert.notEqual(a.applications![0],b.applications![0])
+  })
+
+  await t.test('five-minute lead rotates once, refreshes every waiting cookie and erases tokens on denial',async t => {
+    t.after(() => {
+      renewable=false; mode=''; lifetime=3600; localSessionExpiresAt=undefined
+      onArrival=undefined; beforeValidate=undefined
+    })
+    lifetime=7200
     const { jar,read,expire } = await renewableSession()
     const before = await read()
-    await expire()
+    const start = rotations
+    await expire(320)
+    assert(!sidHeader((await request(me,200,jar)).res))
+    assert.equal(rotations,start)
+    await expire(295)
+    localSessionExpiresAt=new Date(Date.now()+1800000).toISOString()
     const attempts = validations
-    await Promise.all([request(me,200,jar),request(me,200,jar),request(me,200,jar)])
-    assert.equal(validations-attempts,3)
+    overlap(3)
+    const results = await Promise.all([request(me,200,jar),request(me,200,jar),request(me,200,jar)])
+    for (const {res} of results) {
+      assert(cookie(res,'d4u_staff_iam_sid') === jar)
+      checkAge(res,1800,5)
+    }
+    assert.equal(validations-attempts,1)
     const after = await read()
-    assert.equal(rotations,1)
+    assert.equal(rotations-start,1)
     assert.notEqual(before.access_token_enc,after.access_token_enc)
     assert.notEqual(before.refresh_token_enc,after.refresh_token_enc)
     assert(refreshes.has(open(config.key,'refresh:'+after.id,after.refresh_token_enc)))
@@ -451,6 +562,79 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(denied.revoked_reason,'refresh')
     assert.equal(denied.refresh_token_enc,null)
     assert.equal(denied.access_token_enc,null)
+  })
+
+  await t.test('lead follows the issued token lifetime across rotations, including short grants',async t => {
+    t.after(() => { renewable=false; lifetime=3600 })
+    const { jar,expire,read } = await renewableSession()
+    const start = rotations
+    lifetime=60
+    await expire(290)
+    checkAge((await request(me,200,jar)).res,2592000)
+    assert.equal(rotations-start,1)
+    assert.equal(Number((await read()).access_token_lifetime_ms),60000)
+    await expire(45)
+    assert(!sidHeader((await request(me,200,jar)).res))
+    assert.equal(rotations-start,1)
+    await expire(25)
+    await request(me,200,jar)
+    assert.equal(rotations-start,2)
+  })
+
+  async function unexpectedlyExpired() {
+    const session = await renewableSession()
+    const row = await session.read()
+    assert(+new Date(row.expires_at) > Date.now()+300000)
+    users.get(open(config.key,'access:'+row.id,row.access_token_enc)).expiresAt=new Date(0).toISOString()
+    return session
+  }
+
+  await t.test('unexpected access expiry gets one locked rotation and a fresh online validation',async t => {
+    t.after(() => { renewable=false })
+    const { jar,read } = await unexpectedlyExpired()
+    const before = await read(), start = rotations, count = validations
+    const { res } = await request(me,200,jar)
+    assert.equal(validations-count,2)
+    assert.equal(rotations-start,1)
+    checkAge(res,2592000)
+    assert.notEqual((await read()).refresh_token_enc,before.refresh_token_enc)
+    assert(!sidHeader((await request(me,200,jar)).res))
+    assert.equal(validations-count,3)
+  })
+
+  await t.test('fallback rejects invalid grants, inactive tokens and mismatched identities without looping',async t => {
+    t.after(() => { renewable=false; mode='' })
+    for (const failure of ['refresh-denied','invalid','subject','sessionId','clientId']) {
+      const { jar,read } = await unexpectedlyExpired()
+      const start = rotations, count = validations
+      mode=failure
+      const { res } = await request(me,401,jar)
+      mode=''
+      assert.equal(cookie(res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
+      assert.equal(validations-count,failure === 'refresh-denied' ? 1 : 2)
+      assert.equal(rotations-start,1)
+      const row = await read()
+      assert(row.revoked_at)
+      assert.equal(row.refresh_token_enc,null)
+      assert.equal(row.access_token_enc,null)
+    }
+  })
+
+  await t.test('fallback rolls back on dependency failure and releases rejected flights for retry',async t => {
+    t.after(() => { renewable=false; refreshError=0 })
+    const { jar,read } = await unexpectedlyExpired()
+    const before = await read()
+    for (refreshError of [500,429,'offline'] as const) {
+      const count = validations, start = rotations
+      const { res,data } = await request(me,503,jar)
+      assert.equal(data.code,'IAM_UNAVAILABLE')
+      assert(!sidHeader(res))
+      assert.equal(validations-count,1)
+      assert.equal(rotations-start,1)
+      assert.deepEqual(await read(),before)
+    }
+    refreshError=0
+    checkAge((await request(me,200,jar)).res,2592000)
   })
 
   await t.test('refresh dependency failures preserve the cookie and both ciphertexts for retry',async t => {
@@ -532,9 +716,23 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert(result.data.ok)
     assert.equal(new URL(result.data.end_session_url).searchParams.get('post_logout_redirect_uri'),env.STAFF_IAM_LOGOUT_REDIRECT_URI)
     for (const name of ['connect.sid','d4u_staff_iam_sid']) assert(cookie(result.res,name)===name+'=')
+    assert(!sidHeader(result.res).includes('Max-Age='))
+    assert(sidHeader(result.res).includes('Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax'))
     await request('/fixture/check/session',401,legacy)
     await request(me,401,local)
     assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_revoked_session')).rows.length,2)
+  })
+
+  await t.test('a tombstone recorded during the IAM round trip blocks the final update',async t => {
+    t.after(() => { beforeValidate=undefined })
+    const jar = await login('first')
+    const sessionId = Array.from(users.values()).at(-1).sessionId
+    beforeValidate = async () => {
+      await pg.query(`INSERT INTO d4u_staff_iam_revoked_session(issuer,iam_session_id,source)
+        VALUES ($1,$2,'push')`,[config.issuer,sessionId])
+    }
+    const { res } = await request(me,401,jar)
+    assert.equal(cookie(res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
   })
 
   await t.test('Feishu closure and emergency password switch',async () => {

@@ -15,7 +15,8 @@ const application = z.object({
 // out of Medusa's authorization decisions and application-switcher responses.
 const identity = z.object({
   subject: text, sessionId: text, clientId: text, authorizationMode: z.literal('application').optional(),
-  expiresAt: z.string().datetime(), scopes: z.array(z.string()),
+  expiresAt: z.string().datetime(), localSessionExpiresAt: z.string().datetime().optional(),
+  scopes: z.array(z.string()),
   user: z.object({ name: z.string(), email: z.string().nullable(), image: z.string().nullable() }),
   upstreamIdentity: z.object({ provider: z.literal('feishu'), subject: text }).nullable(),
   applications: z.array(application).optional(),

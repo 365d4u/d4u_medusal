@@ -18,6 +18,9 @@ export function iamIssues(env: NodeJS.ProcessEnv, production: boolean) {
     if (env[flag] && !['true','false'].includes(env[flag]!)) issues.add(flag)
   }
   if (env.STAFF_IAM_ENABLED !== 'true') return [...issues]
+  const age = env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS
+  if (age !== undefined && (!/^[1-9]\d*$/.test(age) || Number(age) < 300 || Number(age) > 7776000))
+    issues.add('STAFF_IAM_COOKIE_MAX_AGE_SECONDS')
   for (const key of ['IAM_CLIENT_ID','IAM_CLIENT_SECRET','IAM_SCOPES']) {
     if (!env[key]?.trim()) issues.add(key)
   }
@@ -54,6 +57,7 @@ export function iamConfig(env = process.env) {
   const redirect = env.IAM_REDIRECT_URI!
   return {
     issuer, origin, redirect, appOrigin: new URL(redirect).origin,
+    cookieMaxAgeMs: Number(env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS ?? 2592000) * 1000,
     resource: env.IAM_RESOURCE!, internalResource: env.IAM_INTERNAL_RESOURCE!,
     clientId: env.IAM_CLIENT_ID!, clientSecret: env.IAM_CLIENT_SECRET!, scopes: env.IAM_SCOPES!,
     logoutRedirect: env.STAFF_IAM_LOGOUT_REDIRECT_URI,

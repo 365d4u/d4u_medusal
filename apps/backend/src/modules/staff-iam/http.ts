@@ -11,6 +11,14 @@ const cookie = (config: IamConfig) => ({
   httpOnly: true, sameSite: 'lax' as const, secure: config.appOrigin.startsWith('https:'), path: '/',
 })
 
+function sessionCookie(config: IamConfig, localSessionExpiresAt?: string, accessOnlyExpiresAt?: string) {
+  const now = Date.now()
+  const remaining = accessOnlyExpiresAt ? Date.parse(accessOnlyExpiresAt) - now :
+    Math.min(config.cookieMaxAgeMs, localSessionExpiresAt ? Date.parse(localSessionExpiresAt) - now : Infinity)
+  // Express serializes Max-Age in whole seconds.
+  return { ...cookie(config), maxAge: Math.max(1000,remaining) }
+}
+
 function headers(res: MedusaResponse) {
   res.setHeader('Cache-Control','private, no-store')
   res.setHeader('Referrer-Policy','no-referrer')
@@ -89,7 +97,7 @@ export const callback = endpoint(async (req,res,config) => {
   const sid = await login(req.scope,config,data,tokens)
   if (!sid) return fail('access_denied')
   if (sid === 'pending') return fail('access_pending')
-  res.cookie(SID,sid,cookie(config))
+  res.cookie(SID,sid,sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt))
   res.redirect(302,safeReturn(flow.return_to))
 })
 
@@ -172,6 +180,7 @@ export async function authenticateStaffIam(req: any, res: MedusaResponse, next: 
       res.clearCookie(SID,cookie(config))
       return res.status(401).json({ message: 'Sign in with IAM' })
     }
+    if (result.refreshed) res.cookie(SID,sid,sessionCookie(config,result.localSessionExpiresAt))
     verified.set(req,result)
     req.auth_context = result.context
     // Medusa 2.23 authenticates session.auth_context before file middleware.
