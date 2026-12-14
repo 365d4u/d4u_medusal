@@ -672,7 +672,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     return { take, reply, seenRequests, pageErrors }
   }
 
-  test('login widget renders 365D IAM entry, safe iam_error mapping, password-disabled notice, and legacy fallback rules', async t => {
+  test('login widget renders streamlined 365D IAM entry, official Feishu logo, safe iam_error mapping, and legacy fallback rules', async t => {
     // 1. IAM enabled + password disabled + access_pending + unsafe returnTo
     const page1 = await browser.newPage()
     t.after(() => page1.close())
@@ -691,6 +691,10 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await iamBtn.waitFor()
     assert.equal(await page1.getByTestId('d4u-brand-mark').count(), 1)
     assert.equal(await page1.getByTestId('feishu-logo-svg').count(), 1)
+    const feishuFills = await page1.getByTestId('feishu-logo-svg').locator('path').evaluateAll(
+      nodes => nodes.map(node => node.getAttribute('fill'))
+    )
+    assert.deepEqual(feishuFills, ['#00D6B9', '#1456CC', '#3370FF'])
     assert.equal(await page1.locator('[data-d4u-login-shell="true"]').getAttribute('data-d4u-password-disabled'), 'true')
     assert.equal(
       await iamBtn.getAttribute('data-iam-start-url'),
@@ -698,7 +702,9 @@ describe('staff IAM admin UI in offline Chromium', () => {
     )
     const alertText = await page1.getByRole('alert').innerText()
     assert.match(alertText, /员工权限管理（Staff Access）/)
-    assert.match(await page1.getByTestId('staff-iam-password-disabled-notice').innerText(), /飞书 SSO/)
+    const shellText = await page1.locator('[data-d4u-login-shell="true"]').innerText()
+    assert.doesNotMatch(shellText, /员工工作台|Staff Console|飞书 SSO|Authorized staff only/i)
+    assert.equal(await page1.getByTestId('staff-iam-password-disabled-notice').count(), 0)
     assert.equal(await page1.getByTestId('d4u-emergency-password-divider').count(), 0)
     assert.equal(await page1.getByTestId('legacy-feishu-login-card').count(), 0)
     assert.deepEqual(m1.pageErrors, [])

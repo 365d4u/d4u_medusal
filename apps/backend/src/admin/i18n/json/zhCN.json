@@ -65,13 +65,11 @@
       "sections": "分组"
     },
     "login": {
-      "consoleBadge": "员工工作台",
       "brandSubtitle": "员工统一工作台 · 订单、定制与运营中心",
       "loadingConfig": "正在加载登录配置…",
       "loadConfigError": "无法加载 365D IAM 登录配置，请检查网络后重试。",
       "signInWithFeishu": "使用飞书登录",
       "redirectingToFeishu": "正在跳转至飞书登录…",
-      "ssoSecurityNote": "通过 365D 统一身份认证（飞书 SSO）安全登录，仅限授权员工访问",
       "emergencyPasswordDivider": "管理员应急密码登录",
       "legacyFeishuError": "飞书登录未完成，请从飞书客户端重新发起登录。",
       "legacyFeishuHint": "使用飞书登录即可创建与查看账单，无需手动分配账号。",

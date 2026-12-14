@@ -65,13 +65,11 @@
       "sections": "Sections"
     },
     "login": {
-      "consoleBadge": "Staff Console",
       "brandSubtitle": "Staff Operations Console · Orders & Bespoke Fulfillment",
       "loadingConfig": "Loading sign-in configuration…",
       "loadConfigError": "Unable to load 365D IAM sign-in configuration. Please check your network and retry.",
       "signInWithFeishu": "Sign in with Feishu",
       "redirectingToFeishu": "Redirecting to Feishu…",
-      "ssoSecurityNote": "Secured by 365D Unified SSO (Feishu). Authorized staff only.",
       "emergencyPasswordDivider": "Emergency Password Sign-In",
       "legacyFeishuError": "Feishu sign-in could not be completed. Please try again from the Feishu application.",
       "legacyFeishuHint": "Sign in with Feishu to create and view invoices. No account assignment is required.",
