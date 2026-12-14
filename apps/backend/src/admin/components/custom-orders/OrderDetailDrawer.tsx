@@ -29,9 +29,9 @@ import {
   ShieldCheck,
   SquareTwoStack,
 } from '@medusajs/icons'
+import { adminMessage, translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 import {
   MAX_CUSTOM_ORDER_AMOUNT_CENTS,
-  STAGE_LABELS,
   customOrdersApi,
   formatCentsToMajor,
   formatCurrencyCode,
@@ -98,14 +98,14 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-const ARTIFACT_KIND_OPTIONS: Array<{ value: ArtifactKind; label: string }> = [
-  { value: 'concept_sketch', label: '平面概念草图' },
-  { value: 'cad_3d_render', label: '3D 建模渲染图' },
-  { value: 'wax_model', label: '蜡模实拍' },
-  { value: 'production_qc_photo', label: '生产 / 成品实拍' },
-  { value: 'production_qc_video', label: '成品 QC 视频' },
-  { value: 'packaging_photo', label: '出货包装照' },
-  { value: 'other', label: '规格单 / 其他交付物' },
+const ARTIFACT_KIND_VALUES: readonly ArtifactKind[] = [
+  'concept_sketch',
+  'cad_3d_render',
+  'wax_model',
+  'production_qc_photo',
+  'production_qc_video',
+  'packaging_photo',
+  'other',
 ]
 
 export function OrderDetailDrawer({
@@ -115,6 +115,7 @@ export function OrderDetailDrawer({
   onOrderChanged,
   onOpenFinanceAction,
 }: OrderDetailDrawerProps) {
+  const { t, locale } = useAdminI18n()
   const [detail, setDetail] = useState<CustomOrderDetailResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -271,10 +272,7 @@ export function OrderDetailDrawer({
   }, [])
 
   const applyDetailIfFresh = useCallback(
-    (
-      nextDetail: CustomOrderDetailResponse,
-      expectedSeq?: number
-    ): boolean => {
+    (nextDetail: CustomOrderDetailResponse, expectedSeq?: number): boolean => {
       const activeLookup = currentOrderIdRef.current
       if (!activeLookup || !matchesOrderLookup(nextDetail.order, activeLookup)) {
         return false
@@ -312,7 +310,7 @@ export function OrderDetailDrawer({
         applyDetailIfFresh(res, seq)
       } catch (err) {
         if (seq !== reqSeqRef.current || currentOrderIdRef.current !== id) return
-        const msg = err instanceof Error ? err.message : '加载定制单详情失败'
+        const msg = err instanceof Error ? err.message : translateAdmin('d4u.customOrders.drawer.loadFailed')
         setError(msg)
       } finally {
         if (seq === reqSeqRef.current && currentOrderIdRef.current === id) {
@@ -370,9 +368,9 @@ export function OrderDetailDrawer({
         setCopiedOrderId(false)
         copyTimerRef.current = null
       }, 1600)
-      toast.success(`已复制内部主键 ${idToCopy}`)
+      toast.success(t('d4u.customOrders.drawer.copiedIdToast', { id: idToCopy }))
     } else {
-      toast.error('复制失败，请手动选中主键复制')
+      toast.error(t('d4u.customOrders.drawer.copyIdFailed'))
     }
   }
 
@@ -387,9 +385,9 @@ export function OrderDetailDrawer({
         setCopiedTrackingNo(false)
         trackingCopyTimerRef.current = null
       }, 1600)
-      toast.success(`已复制运单号 ${trackingNo}`)
+      toast.success(t('d4u.customOrders.drawer.copiedTrackingToast', { tracking: trackingNo }))
     } else {
-      toast.error('复制失败，请手动选中运单号复制')
+      toast.error(t('d4u.customOrders.drawer.copyTrackingFailed'))
     }
   }
 
@@ -410,19 +408,17 @@ export function OrderDetailDrawer({
   const canQuickRecordPayment = Boolean(canUseFinanceShortcuts && order && isMutable)
   const canQuickRefund = Boolean(
     canUseFinanceShortcuts &&
-      order &&
-      detail &&
-      order.status !== 'draft' &&
-      orderRefundableCents > 0 &&
-      detail.payments.some(
-        p =>
-          p.status === 'captured' &&
-          getEffectiveTrancheRefundableCents(p, orderRefundableCents) > 0
-      )
+    order &&
+    detail &&
+    order.status !== 'draft' &&
+    orderRefundableCents > 0 &&
+    detail.payments.some(
+      p => p.status === 'captured' && getEffectiveTrancheRefundableCents(p, orderRefundableCents) > 0
+    )
   )
   const nextStage =
     progress && progress.next_stage_no
-      ? progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null
+      ? (progress.stages.find(s => s.stage_no === progress.next_stage_no) ?? null)
       : null
   const shipmentGate = detail
     ? resolveOrderShipmentGate(detail)
@@ -440,28 +436,28 @@ export function OrderDetailDrawer({
   const orderCurrencyLabel = formatCurrencyCode(order?.currency_code)
   const policyAllowsSupervisorOverrideForNextStage = Boolean(
     nextStage &&
-      nextStage.stage_no !== 4 &&
-      (!Array.isArray(progress?.policy?.allow_stage_override_for_stages) ||
-        progress.policy.allow_stage_override_for_stages.includes(nextStage.stage_no))
+    nextStage.stage_no !== 4 &&
+    (!Array.isArray(progress?.policy?.allow_stage_override_for_stages) ||
+      progress.policy.allow_stage_override_for_stages.includes(nextStage.stage_no))
   )
 
   const handleAdvanceStage = async () => {
     if (!detail || !order || !nextStage || !orderId || detail.order.id !== orderId) return
     const needsOverride = !nextStage.is_threshold_met
     if (needsOverride && nextStage.stage_no !== 4 && !policyAllowsSupervisorOverrideForNextStage) {
-      toast.error('当前订单的门槛策略不允许对该阶段执行主管特批')
+      toast.error(t('d4u.customOrders.drawer.toasts.policyNoOverride'))
       return
     }
     if (needsOverride && !useOverride) {
-      toast.error('当前累计实付未达标，请补足款项或勾选对应特批选项')
+      toast.error(t('d4u.customOrders.drawer.toasts.shortfallNeedOverride'))
       return
     }
     if (needsOverride && !overrideReason.trim()) {
-      toast.error('特批放行必须填写明确的特批理由')
+      toast.error(t('d4u.customOrders.drawer.toasts.overrideReasonRequired'))
       return
     }
     if (needsOverride && nextStage.stage_no === 4 && !overrideApprovalRef.trim()) {
-      toast.error('第 4 阶超级管理员尾款特批必须填写审批单号')
+      toast.error(t('d4u.customOrders.drawer.toasts.stage4ApprovalRequired'))
       return
     }
 
@@ -481,10 +477,15 @@ export function OrderDetailDrawer({
             }
           : {}),
       })
-      toast.success(`已成功推进至第 ${nextStage.stage_no} 阶（${getStageLabel(nextStage.stage_no)}）`)
+      toast.success(
+        t('d4u.customOrders.drawer.toasts.stageAdvanced', {
+          stage: nextStage.stage_no,
+          label: getStageLabel(nextStage.stage_no),
+        })
+      )
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '推进阶段失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.stageAdvanceFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setAdvancingStage(false)
@@ -495,15 +496,15 @@ export function OrderDetailDrawer({
   const handleRenewStage4Override = async () => {
     if (!detail || !order || !orderId || !matchesOrderLookup(detail.order, orderId)) return
     if (!context.actor.can_override_stage_4) {
-      toast.error('仅超级管理员可续签第 4 阶发货特批')
+      toast.error(t('d4u.customOrders.drawer.toasts.onlySuperAdminRenew'))
       return
     }
     if (!overrideApprovalRef.trim()) {
-      toast.error('第 4 阶超级管理员尾款特批续签必须填写审批单号')
+      toast.error(t('d4u.customOrders.drawer.toasts.renewRefRequired'))
       return
     }
     if (!overrideReason.trim()) {
-      toast.error('第 4 阶超级管理员尾款特批续签必须填写明确的特批理由')
+      toast.error(t('d4u.customOrders.drawer.toasts.renewReasonRequired'))
       return
     }
 
@@ -517,10 +518,10 @@ export function OrderDetailDrawer({
         approval_ref: overrideApprovalRef.trim(),
         override_reason: overrideReason.trim(),
       })
-      toast.success('已成功续签第 4 阶超管发货特批，正在刷新最新发货门禁状态')
+      toast.success(t('d4u.customOrders.drawer.toasts.renewSuccess'))
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '续签第 4 阶超管发货特批失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.renewFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setAdvancingStage(false)
@@ -532,9 +533,7 @@ export function OrderDetailDrawer({
     e.preventDefault()
     if (!detail || !order || !orderId || detail.order.id !== orderId || submittingShip) return
     if (!canShipOrder) {
-      toast.error(
-        mapApiErrorMessage(shipBlockedReason ?? 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP')
-      )
+      toast.error(mapApiErrorMessage(shipBlockedReason ?? 'FINAL_PAYMENT_REQUIRED_BEFORE_SHIP'))
       return
     }
     const carrier = shipCarrier.trim()
@@ -543,28 +542,28 @@ export function OrderDetailDrawer({
     const note = shipNote.trim()
 
     if (!carrier || carrier.length > 80) {
-      toast.error('请填写承运商名称（1–80 字）')
+      toast.error(t('d4u.customOrders.drawer.toasts.invalidCarrier'))
       return
     }
     if (!trackingNo || trackingNo.length > 120) {
-      toast.error('请填写运单号（1–120 字）')
+      toast.error(t('d4u.customOrders.drawer.toasts.invalidTrackingNo'))
       return
     }
     let safeTrackingUrl: string | undefined
     if (rawTrackingUrl) {
       if (rawTrackingUrl.length > 500) {
-        toast.error('物流追踪链接最多 500 字符')
+        toast.error(t('d4u.customOrders.drawer.toasts.trackingUrlTooLong'))
         return
       }
       const validated = toSafeHttpUrl(rawTrackingUrl)
       if (!validated) {
-        toast.error('物流追踪链接必须为有效的 http:// 或 https:// 绝对地址且不含内嵌凭据')
+        toast.error(t('d4u.customOrders.drawer.toasts.invalidTrackingUrl'))
         return
       }
       safeTrackingUrl = validated
     }
     if (note.length > 1000) {
-      toast.error('发货备注最多 1000 字符')
+      toast.error(t('d4u.customOrders.drawer.toasts.shipNoteTooLong'))
       return
     }
 
@@ -587,7 +586,13 @@ export function OrderDetailDrawer({
         reqSeqRef.current += 1
         detailVersionRef.current = { id: res.order.id, version: res.order.version }
       }
-      toast.success(`定制单 ${order.order_no} 已登记发货（${carrier} · ${trackingNo}）`)
+      toast.success(
+        t('d4u.customOrders.drawer.toasts.shippedSuccess', {
+          orderNo: order.order_no,
+          carrier,
+          tracking: trackingNo,
+        })
+      )
       if (currentOrderIdRef.current === targetOrderId) {
         setShipCarrier('')
         setShipTrackingNumber('')
@@ -596,7 +601,7 @@ export function OrderDetailDrawer({
       }
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '登记发货失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.shipFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setSubmittingShip(false)
@@ -609,7 +614,7 @@ export function OrderDetailDrawer({
     if (!detail || !order || !orderId || detail.order.id !== orderId || submittingComplete) return
     const note = completionNote.trim()
     if (note.length > 1000) {
-      toast.error('完结备注最多 1000 字符')
+      toast.error(t('d4u.customOrders.drawer.toasts.completionNoteTooLong'))
       return
     }
 
@@ -629,13 +634,13 @@ export function OrderDetailDrawer({
         reqSeqRef.current += 1
         detailVersionRef.current = { id: res.order.id, version: res.order.version }
       }
-      toast.success(`定制单 ${order.order_no} 已确认签收并完结`)
+      toast.success(t('d4u.customOrders.drawer.toasts.completedSuccess', { orderNo: order.order_no }))
       if (currentOrderIdRef.current === targetOrderId) {
         setCompletionNote('')
       }
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '确认签收完结失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.completeFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setSubmittingComplete(false)
@@ -643,22 +648,19 @@ export function OrderDetailDrawer({
     }
   }
 
-  const handleReviewArtifact = async (
-    artifactId: string,
-    decision: ArtifactReviewDecision
-  ) => {
+  const handleReviewArtifact = async (artifactId: string, decision: ArtifactReviewDecision) => {
     if (!detail || !order || !orderId || detail.order.id !== orderId || reviewingArtifactId) return
     const note = (artifactReviewNotes[artifactId] ?? '').trim()
     if (!note) {
       toast.error(
         decision === 'approved'
-          ? '员工代客户确认必须填写沟通确认凭据说明'
-          : '标记需修改必须填写具体修改意见'
+          ? t('d4u.customOrders.drawer.toasts.approveEvidenceRequired')
+          : t('d4u.customOrders.drawer.toasts.revisionNoteRequired')
       )
       return
     }
     if (note.length > 1000) {
-      toast.error('审阅说明最多 1000 字符')
+      toast.error(t('d4u.customOrders.drawer.toasts.reviewNoteTooLong'))
       return
     }
 
@@ -680,15 +682,20 @@ export function OrderDetailDrawer({
       onOrderChanged?.()
       if (decision === 'approved' && updated.progress.current_unlocked_stage > prevUnlockedStage) {
         toast.success(
-          `已代客户确认通过，订单已自动放行至第 ${updated.progress.current_unlocked_stage} 阶（${getStageLabel(updated.progress.current_unlocked_stage)}）`
+          t('d4u.customOrders.drawer.toasts.reviewedAndUnlocked', {
+            stage: updated.progress.current_unlocked_stage,
+            label: getStageLabel(updated.progress.current_unlocked_stage),
+          })
         )
       } else {
         toast.success(
-          decision === 'approved' ? '已记录代客户确认通过' : '已标记该交付物需修改'
+          decision === 'approved'
+            ? t('d4u.customOrders.drawer.toasts.reviewedApproved')
+            : t('d4u.customOrders.drawer.toasts.reviewedRevision')
         )
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '提交交付物审阅失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.reviewFailed'))
     } finally {
       setReviewingArtifactId(prev => (prev === artifactId ? null : prev))
     }
@@ -741,10 +748,10 @@ export function OrderDetailDrawer({
         specs,
         ...notePayload,
       })
-      toast.success('跟单规格与换款信息已保存')
+      toast.success(t('d4u.customOrders.drawer.toasts.specsSaved'))
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '保存规格失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.specsFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setSavingSpecs(false)
@@ -757,7 +764,7 @@ export function OrderDetailDrawer({
     if (!detail || !order || !orderId || detail.order.id !== orderId) return
     const title = artTitle.trim()
     if (!title) {
-      toast.error('请填写交付物标题')
+      toast.error(t('d4u.customOrders.drawer.toasts.artTitleRequired'))
       return
     }
     const rawLines = artUrls
@@ -765,26 +772,21 @@ export function OrderDetailDrawer({
       .map(u => u.trim())
       .filter(Boolean)
     if (rawLines.length === 0) {
-      toast.error('请至少填写 1 条有效的 http:// 或 https:// 媒体链接')
+      toast.error(t('d4u.customOrders.drawer.toasts.artUrlsRequired'))
       return
     }
     const safeUrls: string[] = []
     for (const line of rawLines) {
       const safe = toSafeHttpUrl(line)
       if (!safe) {
-        toast.error(`媒体链接格式或协议无效（仅允许 http:// 或 https://）：${line.slice(0, 60)}`)
+        toast.error(t('d4u.customOrders.drawer.toasts.artUrlInvalid', { url: line.slice(0, 60) }))
         return
       }
       safeUrls.push(safe)
     }
     const canProxyReview = artStage !== 4
-    if (
-      canProxyReview &&
-      artProxyConfirm &&
-      !artProxyEvidence.trim() &&
-      !artProxyCrmRef.trim()
-    ) {
-      toast.error('客服代客户确认必须填写沟通渠道编号或凭据摘要')
+    if (canProxyReview && artProxyConfirm && !artProxyEvidence.trim() && !artProxyCrmRef.trim()) {
+      toast.error(t('d4u.customOrders.drawer.toasts.artProxyAuditRequired'))
       return
     }
 
@@ -809,7 +811,7 @@ export function OrderDetailDrawer({
             }
           : {}),
       })
-      toast.success('交付物已上传并记录留痕')
+      toast.success(t('d4u.customOrders.drawer.toasts.artUploaded'))
       if (currentOrderIdRef.current === targetOrderId) {
         setArtTitle('')
         setArtUrls('')
@@ -820,7 +822,7 @@ export function OrderDetailDrawer({
       }
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '上传交付物失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.artFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setSubmittingArtifact(false)
@@ -833,22 +835,24 @@ export function OrderDetailDrawer({
     if (!detail || !order || !orderId || detail.order.id !== orderId) return
     const newProductCents = parseMajorToCents(revProductTotal)
     if (newProductCents === null) {
-      toast.error('新商品总价必须为正数且最多两位小数（不支持逗号作为小数点）')
+      toast.error(t('d4u.customOrders.drawer.toasts.invalidNewProductPrice'))
       return
     }
     const newShippingCents = parseMajorToCents(revShippingFee, { allowZero: true })
     if (newShippingCents === null) {
-      toast.error('新运费必须为非负数且最多两位小数（不支持逗号作为小数点）')
+      toast.error(t('d4u.customOrders.drawer.toasts.invalidNewShipping'))
       return
     }
     if (newProductCents + newShippingCents > MAX_CUSTOM_ORDER_AMOUNT_CENTS) {
       toast.error(
-        `新商品总价与运费之和不能超过单笔订单上限 ${formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, order.currency_code)}`
+        t('d4u.customOrders.drawer.toasts.quoteExceedsCap', {
+          max: formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, order.currency_code),
+        })
       )
       return
     }
     if (!revReason.trim()) {
-      toast.error('请填写改价原因')
+      toast.error(t('d4u.customOrders.drawer.toasts.revReasonRequired'))
       return
     }
 
@@ -864,14 +868,14 @@ export function OrderDetailDrawer({
         customer_acknowledged: revAgreed,
         ...(revCrmRef.trim() ? { crm_message_ref: revCrmRef.trim() } : {}),
       })
-      toast.success('报价修订已生效，阶段水位线已按服务端策略重算')
+      toast.success(t('d4u.customOrders.drawer.toasts.quoteRevised'))
       if (currentOrderIdRef.current === targetOrderId) {
         setRevReason('')
         setRevCrmRef('')
       }
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '改价修订失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.quoteFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setSubmittingQuote(false)
@@ -883,11 +887,11 @@ export function OrderDetailDrawer({
     e.preventDefault()
     if (!detail || !order || !orderId || detail.order.id !== orderId) return
     if (!cancelReason.trim()) {
-      toast.error('请填写取消原因')
+      toast.error(t('d4u.customOrders.drawer.toasts.cancelReasonRequired'))
       return
     }
     if (isReadyToShipStage && !(context.actor.can_finance || context.actor.can_admin)) {
-      toast.error('订单已进入第 4 阶待发货，须由财务或管理员执行取消')
+      toast.error(t('d4u.customOrders.drawer.toasts.stage4CancelRoleRequired'))
       return
     }
     if (context.actor.can_finance && cancelOverrideRefund) {
@@ -897,12 +901,15 @@ export function OrderDetailDrawer({
       })
       if (parsed === null || parsed > detail.progress.total_paid_cents) {
         toast.error(
-          `核准退款额必须在 ${formatMoney(0, order.currency_code)} 至累计实付 ${formatMoney(detail.progress.total_paid_cents, order.currency_code)} 之间`
+          t('d4u.customOrders.drawer.toasts.cancelRefundRange', {
+            zero: formatMoney(0, order.currency_code),
+            max: formatMoney(detail.progress.total_paid_cents, order.currency_code),
+          })
         )
         return
       }
       if (!cancelDecisionNote.trim()) {
-        toast.error('财务覆盖核准退款额时必须填写核准说明')
+        toast.error(t('d4u.customOrders.drawer.toasts.cancelDecisionNoteRequired'))
         return
       }
     }
@@ -919,7 +926,7 @@ export function OrderDetailDrawer({
           })
         : null
     if (context.actor.can_finance && cancelOverrideRefund && parsedOverride === null) {
-      toast.error('财务核准退款额格式无效或超出累计实付上限')
+      toast.error(t('d4u.customOrders.drawer.toasts.cancelRefundInvalid'))
       return
     }
 
@@ -938,7 +945,7 @@ export function OrderDetailDrawer({
           : {}),
         ...(cancelApprovalRef.trim() ? { approval_ref: cancelApprovalRef.trim() } : {}),
       })
-      toast.success(`定制单 ${order.order_no} 已取消`)
+      toast.success(t('d4u.customOrders.drawer.toasts.orderCancelled', { orderNo: order.order_no }))
       if (currentOrderIdRef.current === targetOrderId) {
         setCancelPromptOpen(false)
         setCancelReason('')
@@ -948,7 +955,7 @@ export function OrderDetailDrawer({
       }
       await refreshAfterMutation(targetOrderId)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '取消定制单失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.drawer.toasts.cancelFailed'))
     } finally {
       if (actionSeq === actionSeqRef.current) {
         setSubmittingCancel(false)
@@ -958,22 +965,25 @@ export function OrderDetailDrawer({
 
   return (
     <>
-      <Drawer open={Boolean(orderId)} onOpenChange={open => { if (!open) onClose() }}>
+      <Drawer
+        open={Boolean(orderId)}
+        onOpenChange={open => {
+          if (!open) onClose()
+        }}
+      >
         <Drawer.Content className="max-w-4xl w-full">
           <Drawer.Header className="border-b border-ui-border-base">
             <div className="flex flex-1 flex-wrap items-center justify-between gap-2 pr-6">
               <div>
                 <Drawer.Title className="flex flex-wrap items-center gap-2 text-base font-semibold">
-                  <span>定制单履约详情</span>
+                  <span>{t('d4u.customOrders.drawer.title')}</span>
                   {order && (
-                    <span className="font-mono text-sm font-medium text-ui-fg-base">
-                      {order.order_no}
-                    </span>
+                    <span className="font-mono text-sm font-medium text-ui-fg-base">{order.order_no}</span>
                   )}
                   {order && (
                     <button
                       type="button"
-                      title="点击复制内部主键"
+                      title={t('d4u.customOrders.drawer.copyIdTitle')}
                       onClick={() => void handleCopyOrderId(order.id)}
                       className="inline-flex items-center gap-1 rounded-md border border-ui-border-base bg-ui-bg-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ui-fg-subtle transition-colors hover:border-ui-border-strong hover:text-ui-fg-base"
                     >
@@ -988,8 +998,11 @@ export function OrderDetailDrawer({
                 </Drawer.Title>
                 {order && (
                   <Drawer.Description className="mt-0.5 text-xs text-ui-fg-subtle">
-                    客户：{order.customer_email} · 版本 v{order.version} · 创建于{' '}
-                    {formatDateTime(order.created_at)}
+                    {t('d4u.customOrders.drawer.headerMeta', {
+                      email: order.customer_email,
+                      version: order.version,
+                      created: formatDateTime(order.created_at),
+                    })}
                   </Drawer.Description>
                 )}
               </div>
@@ -1002,7 +1015,7 @@ export function OrderDetailDrawer({
                     onClick={() => onOpenFinanceAction('record_payment', order.order_no)}
                   >
                     <Plus />
-                    去财务录款
+                    {t('d4u.customOrders.drawer.goRecordPayment')}
                   </Button>
                 )}
                 {canQuickRefund && order && onOpenFinanceAction && (
@@ -1013,7 +1026,7 @@ export function OrderDetailDrawer({
                     onClick={() => onOpenFinanceAction('order_refund', order.order_no)}
                   >
                     <CurrencyDollar />
-                    发起退款
+                    {t('d4u.customOrders.drawer.goRefund')}
                   </Button>
                 )}
                 {orderId && (
@@ -1025,7 +1038,7 @@ export function OrderDetailDrawer({
                     onClick={() => void loadDetail(orderId)}
                   >
                     <ArrowPath />
-                    刷新
+                    {t('d4u.common.refresh')}
                   </Button>
                 )}
               </div>
@@ -1035,14 +1048,14 @@ export function OrderDetailDrawer({
           <Drawer.Body className="overflow-y-auto p-6">
             {loading && !detail ? (
               <div className="py-16 text-center text-sm text-ui-fg-subtle">
-                正在加载定制单全生命周期数据…
+                {t('d4u.customOrders.drawer.loading')}
               </div>
             ) : error ? (
               <div className="space-y-3 py-8">
                 <Alert variant="error">{error}</Alert>
                 {orderId && (
                   <Button type="button" variant="secondary" onClick={() => void loadDetail(orderId)}>
-                    重新加载
+                    {t('d4u.customOrders.drawer.reload')}
                   </Button>
                 )}
               </div>
@@ -1060,12 +1073,12 @@ export function OrderDetailDrawer({
                       </StatusBadge>
                       {order.medusa_order_id && (
                         <Badge color="blue" size="2xsmall">
-                          原生订单：{order.medusa_order_id}
+                          {t('d4u.customOrders.drawer.nativeOrderBadge', { id: order.medusa_order_id })}
                         </Badge>
                       )}
                       {order.bundle_group_no && (
                         <Badge color="purple" size="2xsmall">
-                          合包：{order.bundle_group_no}
+                          {t('d4u.customOrders.csBilling.bundleBadge', { code: order.bundle_group_no })}
                         </Badge>
                       )}
                     </div>
@@ -1075,7 +1088,7 @@ export function OrderDetailDrawer({
                       size="2xsmall"
                     >
                       <ShieldCheck className="mr-1 h-3.5 w-3.5" />
-                      实体 SKU：{order.sku}
+                      {t('d4u.customOrders.drawer.physicalSkuBadge', { sku: order.sku })}
                     </Badge>
                   </div>
 
@@ -1083,32 +1096,36 @@ export function OrderDetailDrawer({
                   <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        订单总额（含运费）
+                        {t('d4u.customOrders.drawer.kpiGrandTotal')}
                       </Text>
                       <div className="mt-1 text-base font-semibold tabular-nums text-ui-fg-base">
                         {formatMoney(progress.grand_total_cents, order.currency_code)}
                       </div>
                       <Text size="xsmall" className="mt-0.5 tabular-nums text-ui-fg-muted">
-                        商品 {formatMoney(order.product_total_cents, order.currency_code)} + 运费{' '}
-                        {formatMoney(order.shipping_fee_cents, order.currency_code)}
+                        {t('d4u.customOrders.drawer.kpiBreakdown', {
+                          product: formatMoney(order.product_total_cents, order.currency_code),
+                          shipping: formatMoney(order.shipping_fee_cents, order.currency_code),
+                        })}
                       </Text>
                     </div>
 
                     <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        累计净实付
+                        {t('d4u.customOrders.drawer.kpiNetPaid')}
                       </Text>
                       <div className="mt-1 text-base font-semibold tabular-nums text-emerald-700">
                         {formatMoney(progress.total_paid_cents, order.currency_code)}
                       </div>
                       <Text size="xsmall" className="mt-0.5 tabular-nums text-ui-fg-muted">
-                        收款进度 {progress.paid_percentage.toFixed(2)}%
+                        {t('d4u.customOrders.drawer.kpiPaidProgress', {
+                          pct: progress.paid_percentage.toFixed(2),
+                        })}
                       </Text>
                     </div>
 
                     <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        剩余待付余额
+                        {t('d4u.customOrders.drawer.kpiRemaining')}
                       </Text>
                       <div className="mt-1 text-base font-semibold tabular-nums text-ui-fg-base">
                         {formatMoney(progress.remaining_balance_cents, order.currency_code)}
@@ -1116,25 +1133,29 @@ export function OrderDetailDrawer({
                       <Text size="xsmall" className="mt-0.5 text-ui-fg-muted">
                         {progress.overpaid_cents > 0 ? (
                           <span className="font-medium text-amber-700">
-                            超付 {formatMoney(progress.overpaid_cents, order.currency_code)}（待财务复核）
+                            {t('d4u.customOrders.drawer.kpiOverpaid', {
+                              amount: formatMoney(progress.overpaid_cents, order.currency_code),
+                            })}
                           </span>
                         ) : progress.is_fully_paid ? (
-                          <span className="text-emerald-700">已 100% 结清</span>
+                          <span className="text-emerald-700">{t('d4u.customOrders.drawer.kpiSettled')}</span>
                         ) : (
-                          `策略：${order.threshold_policy_code}`
+                          t('d4u.customOrders.drawer.kpiPolicy', { code: order.threshold_policy_code })
                         )}
                       </Text>
                     </div>
 
                     <div className="rounded-md border border-ui-border-base bg-ui-bg-base p-3">
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        累计已退金额
+                        {t('d4u.customOrders.drawer.kpiRefunded')}
                       </Text>
                       <div className="mt-1 text-base font-semibold tabular-nums text-ui-fg-base">
                         {formatMoney(order.refunded_total_cents, order.currency_code)}
                       </div>
                       <Text size="xsmall" className="mt-0.5 text-ui-fg-muted">
-                        历史实收 {formatMoney(order.paid_total_cents, order.currency_code)}
+                        {t('d4u.customOrders.drawer.kpiGrossPaid', {
+                          amount: formatMoney(order.paid_total_cents, order.currency_code),
+                        })}
                       </Text>
                     </div>
                   </div>
@@ -1144,13 +1165,13 @@ export function OrderDetailDrawer({
                 <div className="rounded-lg border border-ui-border-base bg-ui-bg-base p-4">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                      四阶段履约放行进度与水位线门控
+                      {t('d4u.customOrders.drawer.stagesTitle')}
                     </Heading>
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      当前已解锁：
+                      {t('d4u.customOrders.drawer.currentUnlocked')}
                       {progress.current_unlocked_stage > 0
                         ? getStageLabel(progress.current_unlocked_stage, true)
-                        : '尚未启动（等待首付达标或主管放行）'}
+                        : t('d4u.customOrders.drawer.notStartedHint')}
                     </Text>
                   </div>
 
@@ -1171,7 +1192,7 @@ export function OrderDetailDrawer({
                         >
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-xs font-semibold text-ui-fg-base">
-                              {stage.stage_no}. {STAGE_LABELS[stage.stage_no].short}
+                              {stage.stage_no}. {getStageLabel(stage.stage_no)}
                             </span>
                             {stage.is_already_unlocked ? (
                               <CheckCircleSolid className="h-4 w-4 text-emerald-600" />
@@ -1183,7 +1204,7 @@ export function OrderDetailDrawer({
                           </div>
 
                           <div className="mt-2 text-xs text-ui-fg-subtle">
-                            水位线：
+                            {t('d4u.customOrders.drawer.thresholdLabel')}
                             <span className="font-semibold tabular-nums text-ui-fg-base">
                               {formatMoney(stage.unlock_threshold_cents, order.currency_code)}
                             </span>
@@ -1192,38 +1213,44 @@ export function OrderDetailDrawer({
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {stage.is_already_unlocked ? (
                               <Badge color="green" size="2xsmall">
-                                已放行
+                                {t('d4u.customOrders.drawer.badgeUnlocked')}
                               </Badge>
                             ) : stage.is_threshold_met ? (
                               <Badge color="blue" size="2xsmall">
-                                资金已达标
+                                {t('d4u.customOrders.drawer.badgeThresholdMet')}
                               </Badge>
                             ) : (
                               <Badge color="orange" size="2xsmall">
-                                差 {formatMoney(stage.shortfall_cents, order.currency_code)}
+                                {t('d4u.customOrders.drawer.badgeShortfall', {
+                                  amount: formatMoney(stage.shortfall_cents, order.currency_code),
+                                })}
                               </Badge>
                             )}
 
                             {stage.has_supervisor_override && (
                               <Badge color="purple" size="2xsmall">
-                                含特批
+                                {t('d4u.customOrders.drawer.badgeOverride')}
                               </Badge>
                             )}
                           </div>
 
                           {stage.is_underfunded_after_repricing && (
                             <Text size="xsmall" className="mt-1.5 text-amber-700">
-                              加价后差额顺延下阶补齐，当前阶段不回退。
+                              {t('d4u.customOrders.drawer.underfundedRepriceHint')}
                             </Text>
                           )}
 
                           {stage.stage_no > 1 && !stage.is_already_unlocked && (
                             <Text size="xsmall" className="mt-1 text-ui-fg-muted">
-                              前置交付物：
+                              {t('d4u.customOrders.drawer.priorArtifactLabel')}
                               {stage.previous_stage_artifact_approved ? (
-                                <span className="text-emerald-700">已确认</span>
+                                <span className="text-emerald-700">
+                                  {t('d4u.customOrders.drawer.priorApproved')}
+                                </span>
                               ) : (
-                                <span className="text-amber-700">待确认</span>
+                                <span className="text-amber-700">
+                                  {t('d4u.customOrders.drawer.priorPending')}
+                                </span>
                               )}
                             </Text>
                           )}
@@ -1238,7 +1265,9 @@ export function OrderDetailDrawer({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <Text size="small" weight="plus" className="text-ui-fg-base">
-                            下一推进目标：{STAGE_LABELS[nextStage.stage_no].full}
+                            {t('d4u.customOrders.drawer.nextTarget', {
+                              stage: getStageLabel(nextStage.stage_no, true),
+                            })}
                           </Text>
                           {nextStage.blocking_reasons.length > 0 ? (
                             <div className="mt-1 flex flex-wrap gap-2 text-xs text-amber-800">
@@ -1247,14 +1276,16 @@ export function OrderDetailDrawer({
                                   <ExclamationCircleSolid className="h-3.5 w-3.5 text-amber-600" />
                                   {getBlockingReasonLabel(reason)}
                                   {reason === 'INSUFFICIENT_PAYMENT'
-                                    ? `（差 ${formatMoney(nextStage.shortfall_cents, order.currency_code)}）`
+                                    ? t('d4u.customOrders.drawer.shortfallParen', {
+                                        amount: formatMoney(nextStage.shortfall_cents, order.currency_code),
+                                      })
                                     : ''}
                                 </span>
                               ))}
                             </div>
                           ) : (
                             <Text size="xsmall" className="mt-0.5 text-emerald-700">
-                              前置交付物与资金水位线均已达标，可直接推进。
+                              {t('d4u.customOrders.drawer.readyToAdvance')}
                             </Text>
                           )}
                         </div>
@@ -1267,7 +1298,10 @@ export function OrderDetailDrawer({
                             isLoading={advancingStage}
                             onClick={() => void handleAdvanceStage()}
                           >
-                            推进至第 {nextStage.stage_no} 阶（{STAGE_LABELS[nextStage.stage_no].short}）
+                            {t('d4u.customOrders.drawer.advanceButton', {
+                              stage: nextStage.stage_no,
+                              label: getStageLabel(nextStage.stage_no),
+                            })}
                           </Button>
                         )}
                       </div>
@@ -1283,28 +1317,28 @@ export function OrderDetailDrawer({
                                     checked={useOverride}
                                     onCheckedChange={c => setUseOverride(c === true)}
                                   />
-                                  超级管理员尾款特批放行发货（仍须第 3 阶成品 QC 交付物已确认）
+                                  {t('d4u.customOrders.drawer.stage4OverrideLabel')}
                                 </label>
                                 {useOverride && (
                                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                     <div>
                                       <Label size="small" weight="plus" className="mb-1 block">
-                                        超管审批单号 *
+                                        {t('d4u.customOrders.drawer.approvalRefLabel')}
                                       </Label>
                                       <Input
                                         size="small"
-                                        placeholder="如 APPR-2026-8801"
+                                        placeholder={t('d4u.customOrders.drawer.approvalRefPlaceholder')}
                                         value={overrideApprovalRef}
                                         onChange={e => setOverrideApprovalRef(e.target.value)}
                                       />
                                     </div>
                                     <div>
                                       <Label size="small" weight="plus" className="mb-1 block">
-                                        特批理由 *
+                                        {t('d4u.customOrders.drawer.overrideReasonLabel')}
                                       </Label>
                                       <Input
                                         size="small"
-                                        placeholder="填写尾款未清仍放行发货的审批理由"
+                                        placeholder={t('d4u.customOrders.drawer.overrideReasonPlaceholder')}
                                         value={overrideReason}
                                         onChange={e => setOverrideReason(e.target.value)}
                                       />
@@ -1318,7 +1352,7 @@ export function OrderDetailDrawer({
                                         isLoading={advancingStage}
                                         onClick={() => void handleAdvanceStage()}
                                       >
-                                        提交超管尾款特批并推进至第 4 阶
+                                        {t('d4u.customOrders.drawer.submitStage4Override')}
                                       </Button>
                                     </div>
                                   </div>
@@ -1328,11 +1362,13 @@ export function OrderDetailDrawer({
                               <div className="flex items-center gap-2 rounded bg-amber-50 px-3 py-2 text-xs text-amber-900">
                                 <LockClosedSolid className="h-4 w-4 shrink-0 text-amber-600" />
                                 <span>
-                                  发货前须 100% 结清含运费全款（还差{' '}
-                                  <strong className="tabular-nums">
-                                    {formatMoney(nextStage.shortfall_cents, order.currency_code)}
-                                  </strong>
-                                  ）。第 4 阶已锁定常规主管特批，仅超级管理员可凭审批单号特批。
+                                  {adminMessage('d4u.customOrders.drawer.stage4LockedNotice', {
+                                    amount: (
+                                      <strong key="amount" className="tabular-nums">
+                                        {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                                      </strong>
+                                    ),
+                                  })}
                                 </span>
                               </div>
                             )
@@ -1344,21 +1380,24 @@ export function OrderDetailDrawer({
                                   checked={useOverride}
                                   onCheckedChange={c => setUseOverride(c === true)}
                                 />
-                                主管特批放行至第 {nextStage.stage_no} 阶（差额{' '}
-                                <span className="tabular-nums">
-                                  {formatMoney(nextStage.shortfall_cents, order.currency_code)}
-                                </span>
-                                ，将生成不可篡改审计记录）
+                                {adminMessage('d4u.customOrders.drawer.supervisorOverrideLabel', {
+                                  stage: nextStage.stage_no,
+                                  amount: (
+                                    <span key="amount" className="tabular-nums">
+                                      {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                                    </span>
+                                  ),
+                                })}
                               </label>
                               {useOverride && (
                                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                                   <div className="flex-1">
                                     <Label size="small" weight="plus" className="mb-1 block">
-                                      主管特批理由 *
+                                      {t('d4u.customOrders.drawer.supervisorReasonLabel')}
                                     </Label>
                                     <Input
                                       size="small"
-                                      placeholder="例：VIP 老客承诺本周补齐尾款，先启动工厂打版"
+                                      placeholder={t('d4u.customOrders.drawer.supervisorReasonPlaceholder')}
                                       value={overrideReason}
                                       onChange={e => setOverrideReason(e.target.value)}
                                     />
@@ -1368,32 +1407,36 @@ export function OrderDetailDrawer({
                                     variant="primary"
                                     size="small"
                                     disabled={
-                                      nextStage.stage_no > 1 &&
-                                      !nextStage.previous_stage_artifact_approved
+                                      nextStage.stage_no > 1 && !nextStage.previous_stage_artifact_approved
                                     }
                                     isLoading={advancingStage}
                                     onClick={() => void handleAdvanceStage()}
                                   >
-                                    主管特批并推进
+                                    {t('d4u.customOrders.drawer.submitSupervisorOverride')}
                                   </Button>
                                 </div>
                               )}
                             </div>
                           ) : context.actor.can_override_stage_1_to_3 ? (
                             <Text size="xsmall" className="text-ui-fg-subtle">
-                              该订单所绑定的门槛策略不支持对第 {nextStage.stage_no} 阶执行主管特批，请引导客户补齐差额{' '}
-                              <span className="tabular-nums font-medium">
-                                {formatMoney(nextStage.shortfall_cents, order.currency_code)}
-                              </span>{' '}
-                              后推进。
+                              {adminMessage('d4u.customOrders.drawer.policyNoOverride', {
+                                stage: nextStage.stage_no,
+                                amount: (
+                                  <span key="amount" className="tabular-nums font-medium">
+                                    {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                                  </span>
+                                ),
+                              })}
                             </Text>
                           ) : (
                             <Text size="xsmall" className="text-ui-fg-subtle">
-                              当前账号无主管特批权限，请引导客户补齐差额{' '}
-                              <span className="tabular-nums font-medium">
-                                {formatMoney(nextStage.shortfall_cents, order.currency_code)}
-                              </span>{' '}
-                              后推进，或联系主管特批放行。
+                              {adminMessage('d4u.customOrders.drawer.noSupervisorPerm', {
+                                amount: (
+                                  <span key="amount" className="tabular-nums font-medium">
+                                    {formatMoney(nextStage.shortfall_cents, order.currency_code)}
+                                  </span>
+                                ),
+                              })}
                             </Text>
                           )}
                         </div>
@@ -1403,7 +1446,7 @@ export function OrderDetailDrawer({
 
                   {order.status === 'draft' && (
                     <Text size="xsmall" className="mt-3 text-ui-fg-subtle">
-                      初创草稿收到首笔有效付款后将自动转正进入跟单池，随后可按阶段推进履约。
+                      {t('d4u.customOrders.drawer.draftHint')}
                     </Text>
                   )}
 
@@ -1412,24 +1455,24 @@ export function OrderDetailDrawer({
                     <div
                       className={clx(
                         'mt-4 rounded-md border p-4 space-y-3.5',
-                        canShipOrder
-                          ? 'border-emerald-300 bg-emerald-50/40'
-                          : 'border-red-300 bg-red-50/40'
+                        canShipOrder ? 'border-emerald-300 bg-emerald-50/40' : 'border-red-300 bg-red-50/40'
                       )}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <Text size="small" weight="plus" className="text-ui-fg-base">
-                            第 4 阶发货登记
+                            {t('d4u.customOrders.drawer.shipCardTitle')}
                           </Text>
                           <Text size="xsmall" className="mt-0.5 text-ui-fg-subtle">
                             {canShipOrder
-                              ? `订单已正式放行至第 4 阶待发货且满足发货资金门禁；提交物流信息后订单将流转至「已发货（shipped）」，并携带乐观锁 v${order.version} 校验。`
-                              : '订单虽已处于第 4 阶，但服务端实时发货门禁当前未放行，已暂停提交发货。'}
+                              ? t('d4u.customOrders.drawer.shipReadyDesc', { version: order.version })
+                              : t('d4u.customOrders.drawer.shipBlockedDesc')}
                           </Text>
                         </div>
                         <Badge color={canShipOrder ? 'green' : 'red'} size="2xsmall">
-                          {canShipOrder ? '待发货' : '发货受阻'}
+                          {canShipOrder
+                            ? t('d4u.customOrders.drawer.badgeReadyShip')
+                            : t('d4u.customOrders.drawer.badgeShipBlocked')}
                         </Badge>
                       </div>
 
@@ -1439,13 +1482,16 @@ export function OrderDetailDrawer({
                             <div className="space-y-1.5 text-xs">
                               <div className="font-semibold">
                                 {isShipBlockedByFinalPayment
-                                  ? `尾款欠款阻断发货（当前尚差 ${formatMoney(progress.remaining_balance_cents, order.currency_code)}）`
+                                  ? t('d4u.customOrders.drawer.shipBlockedFinalPaymentTitle', {
+                                      amount: formatMoney(
+                                        progress.remaining_balance_cents,
+                                        order.currency_code
+                                      ),
+                                    })
                                   : mapApiErrorMessage(shipBlockedReason ?? undefined)}
                               </div>
                               {isShipBlockedByFinalPayment && (
-                                <div>
-                                  因事后退款或报价变更产生了新的未结清尾款缺口，原有放行或历史超管特批已不再覆盖当前差额。请先引导客户补齐尾款，或由超级管理员续签第 4 阶发货特批后再登记发货。
-                                </div>
+                                <div>{t('d4u.customOrders.drawer.shipBlockedFinalPaymentDesc')}</div>
                               )}
                             </div>
                           </Alert>
@@ -1458,21 +1504,23 @@ export function OrderDetailDrawer({
                                     checked={useOverride}
                                     onCheckedChange={c => setUseOverride(c === true)}
                                   />
-                                  超级管理员续签第 4 阶尾款发货特批（覆盖当前差额{' '}
-                                  <span className="tabular-nums font-semibold">
-                                    {formatMoney(progress.remaining_balance_cents, order.currency_code)}
-                                  </span>
-                                  ）
+                                  {adminMessage('d4u.customOrders.drawer.renewOverrideLabel', {
+                                    amount: (
+                                      <span key="amount" className="tabular-nums font-semibold">
+                                        {formatMoney(progress.remaining_balance_cents, order.currency_code)}
+                                      </span>
+                                    ),
+                                  })}
                                 </label>
                                 {useOverride && (
                                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                     <div>
                                       <Label size="small" weight="plus" className="mb-1 block">
-                                        超管审批单号 *
+                                        {t('d4u.customOrders.drawer.approvalRefLabel')}
                                       </Label>
                                       <Input
                                         size="small"
-                                        placeholder="如 FIN-2026-8802"
+                                        placeholder={t('d4u.customOrders.drawer.approvalRefPlaceholder')}
                                         disabled={advancingStage}
                                         value={overrideApprovalRef}
                                         onChange={e => setOverrideApprovalRef(e.target.value)}
@@ -1480,11 +1528,11 @@ export function OrderDetailDrawer({
                                     </div>
                                     <div>
                                       <Label size="small" weight="plus" className="mb-1 block">
-                                        特批续签理由 *
+                                        {t('d4u.customOrders.drawer.renewReasonLabel')}
                                       </Label>
                                       <Input
                                         size="small"
-                                        placeholder="填写覆盖最新欠款差额的发货审批理由"
+                                        placeholder={t('d4u.customOrders.drawer.renewReasonPlaceholder')}
                                         disabled={advancingStage}
                                         value={overrideReason}
                                         onChange={e => setOverrideReason(e.target.value)}
@@ -1498,7 +1546,7 @@ export function OrderDetailDrawer({
                                         isLoading={advancingStage}
                                         onClick={() => void handleRenewStage4Override()}
                                       >
-                                        提交超管续签第 4 阶发货特批
+                                        {t('d4u.customOrders.drawer.submitRenewOverride')}
                                       </Button>
                                     </div>
                                   </div>
@@ -1508,9 +1556,7 @@ export function OrderDetailDrawer({
                               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
                                 <div className="flex items-center gap-2">
                                   <LockClosedSolid className="h-4 w-4 shrink-0 text-amber-600" />
-                                  <span>
-                                    当前账号非超级管理员，无法续签第 4 阶发货特批；请先补齐尾款或联系超级管理员续签特批。
-                                  </span>
+                                  <span>{t('d4u.customOrders.drawer.noSuperAdminRenew')}</span>
                                 </div>
                                 {canQuickRecordPayment && onOpenFinanceAction && (
                                   <Button
@@ -1519,7 +1565,7 @@ export function OrderDetailDrawer({
                                     variant="secondary"
                                     onClick={() => onOpenFinanceAction('record_payment', order.order_no)}
                                   >
-                                    去财务补录尾款
+                                    {t('d4u.customOrders.drawer.goCollectFinal')}
                                   </Button>
                                 )}
                               </div>
@@ -1531,21 +1577,21 @@ export function OrderDetailDrawer({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              物流承运商 *
+                              {t('d4u.customOrders.drawer.carrierLabel')}
                             </Label>
                             <Input
                               size="small"
                               required
                               maxLength={80}
                               disabled={!canShipOrder || submittingShip}
-                              placeholder="如 DHL Express / FedEx / UPS"
+                              placeholder={t('d4u.customOrders.drawer.carrierPlaceholder')}
                               value={shipCarrier}
                               onChange={e => setShipCarrier(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              运单号 *
+                              {t('d4u.customOrders.drawer.trackingNoLabel')}
                             </Label>
                             <Input
                               size="small"
@@ -1553,14 +1599,14 @@ export function OrderDetailDrawer({
                               maxLength={120}
                               disabled={!canShipOrder || submittingShip}
                               className="font-mono"
-                              placeholder="输入快递追踪单号"
+                              placeholder={t('d4u.customOrders.drawer.trackingNoPlaceholder')}
                               value={shipTrackingNumber}
                               onChange={e => setShipTrackingNumber(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                              物流追踪外链（可选，仅支持 http(s)://）
+                              {t('d4u.customOrders.drawer.trackingUrlLabel')}
                             </Label>
                             <Input
                               size="small"
@@ -1573,13 +1619,13 @@ export function OrderDetailDrawer({
                           </div>
                           <div>
                             <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                              内部发货备注（可选，不向客户公开）
+                              {t('d4u.customOrders.drawer.shipNoteLabel')}
                             </Label>
                             <Input
                               size="small"
                               maxLength={1000}
                               disabled={!canShipOrder || submittingShip}
-                              placeholder="如 保价单号、礼盒随附证书说明"
+                              placeholder={t('d4u.customOrders.drawer.shipNotePlaceholder')}
                               value={shipNote}
                               onChange={e => setShipNote(e.target.value)}
                             />
@@ -1594,7 +1640,7 @@ export function OrderDetailDrawer({
                             disabled={!canShipOrder}
                             isLoading={submittingShip}
                           >
-                            确认登记发货
+                            {t('d4u.customOrders.drawer.submitShip')}
                           </Button>
                         </div>
                       </form>
@@ -1607,7 +1653,7 @@ export function OrderDetailDrawer({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <Text size="small" weight="plus" className="text-ui-fg-base">
-                            第 4 阶发货与履约闭环记录
+                            {t('d4u.customOrders.drawer.logisticsTitle')}
                           </Text>
                           <StatusBadge color={getOrderStatusMeta(order).color}>
                             {getOrderStatusMeta(order).label}
@@ -1623,7 +1669,7 @@ export function OrderDetailDrawer({
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center rounded-md border border-ui-border-base bg-ui-bg-base px-2.5 py-1 text-xs font-medium text-ui-fg-interactive hover:underline"
                               >
-                                查看物流追踪 ↗
+                                {t('d4u.customOrders.drawer.viewTracking')}
                               </a>
                             ) : null
                           })()}
@@ -1631,13 +1677,15 @@ export function OrderDetailDrawer({
 
                       <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-muted">承运商</div>
+                          <div className="text-ui-fg-muted">{t('d4u.customOrders.drawer.carrierField')}</div>
                           <div className="mt-0.5 font-medium text-ui-fg-base">
                             {order.shipping_carrier || '—'}
                           </div>
                         </div>
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-muted">运单号</div>
+                          <div className="text-ui-fg-muted">
+                            {t('d4u.customOrders.drawer.trackingNoField')}
+                          </div>
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <span className="truncate font-mono font-semibold text-ui-fg-base">
                               {order.tracking_number || '—'}
@@ -1651,12 +1699,12 @@ export function OrderDetailDrawer({
                                 {copiedTrackingNo ? (
                                   <>
                                     <Check className="h-3 w-3 text-emerald-600" />
-                                    已复制
+                                    {t('d4u.common.copied')}
                                   </>
                                 ) : (
                                   <>
                                     <SquareTwoStack className="h-3 w-3" />
-                                    复制
+                                    {t('d4u.common.copy')}
                                   </>
                                 )}
                               </button>
@@ -1664,13 +1712,15 @@ export function OrderDetailDrawer({
                           </div>
                         </div>
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-muted">发货时间 / 操作人</div>
+                          <div className="text-ui-fg-muted">
+                            {t('d4u.customOrders.drawer.shippedAtField')}
+                          </div>
                           <div className="mt-0.5 font-medium text-ui-fg-base">
                             {formatDateTime(order.shipped_at)}
                           </div>
                           {order.shipped_by && (
                             <div className="font-mono text-[11px] text-ui-fg-muted">
-                              经办：{order.shipped_by}
+                              {t('d4u.customOrders.drawer.handledBy', { actor: order.shipped_by })}
                             </div>
                           )}
                         </div>
@@ -1678,18 +1728,26 @@ export function OrderDetailDrawer({
 
                       {order.shipping_note && (
                         <div className="text-xs text-ui-fg-subtle">
-                          发货内部备注：{order.shipping_note}
+                          {t('d4u.customOrders.drawer.internalShipNote', { note: order.shipping_note })}
                         </div>
                       )}
 
                       {order.status === 'completed' && (
                         <div className="rounded border border-emerald-200 bg-emerald-50/50 p-3 text-xs space-y-1">
                           <div className="font-medium text-emerald-900">
-                            订单已于 {formatDateTime(order.completed_at)} 签收完结
-                            {order.completed_by ? `（操作人：${order.completed_by}）` : ''}
+                            {t('d4u.customOrders.drawer.completedBanner', {
+                              date: formatDateTime(order.completed_at),
+                              actor: order.completed_by
+                                ? t('d4u.customOrders.drawer.completedBy', { actor: order.completed_by })
+                                : '',
+                            })}
                           </div>
                           {order.completion_note && (
-                            <div className="text-emerald-800">完结备注：{order.completion_note}</div>
+                            <div className="text-emerald-800">
+                              {t('d4u.customOrders.drawer.completionNoteDisplay', {
+                                note: order.completion_note,
+                              })}
+                            </div>
                           )}
                         </div>
                       )}
@@ -1701,24 +1759,19 @@ export function OrderDetailDrawer({
                         >
                           <div className="flex-1">
                             <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                              签收 / 完结备注（可选，最多 1000 字）
+                              {t('d4u.customOrders.drawer.completionNoteLabel')}
                             </Label>
                             <Input
                               size="small"
                               maxLength={1000}
                               disabled={submittingComplete}
-                              placeholder="如 客户已本人签收确认无误"
+                              placeholder={t('d4u.customOrders.drawer.completionNotePlaceholder')}
                               value={completionNote}
                               onChange={e => setCompletionNote(e.target.value)}
                             />
                           </div>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            size="small"
-                            isLoading={submittingComplete}
-                          >
-                            确认签收 / 完结订单
+                          <Button type="submit" variant="primary" size="small" isLoading={submittingComplete}>
+                            {t('d4u.customOrders.drawer.submitComplete')}
                           </Button>
                         </form>
                       )}
@@ -1729,82 +1782,86 @@ export function OrderDetailDrawer({
                 {/* 3. Operational Tabs inside Drawer */}
                 <Tabs value={innerTab} onValueChange={setInnerTab}>
                   <Tabs.List className="flex flex-wrap gap-1 border-b border-ui-border-base pb-2">
-                    <Tabs.Trigger value="specs">跟单补录 & 换款</Tabs.Trigger>
+                    <Tabs.Trigger value="specs">{t('d4u.customOrders.drawer.tabSpecs')}</Tabs.Trigger>
                     <Tabs.Trigger value="artifacts">
-                      交付物 & 确认（{detail.artifacts.length}）
+                      {t('d4u.customOrders.drawer.tabArtifacts', { count: detail.artifacts.length })}
                     </Tabs.Trigger>
                     <Tabs.Trigger value="quote">
-                      变更改价（{detail.quote_revisions.length}）
+                      {t('d4u.customOrders.drawer.tabQuote', { count: detail.quote_revisions.length })}
                     </Tabs.Trigger>
-                    <Tabs.Trigger value="cancel">取消 & 退款测算</Tabs.Trigger>
-                    <Tabs.Trigger value="audit">审计时间线</Tabs.Trigger>
+                    <Tabs.Trigger value="cancel">{t('d4u.customOrders.drawer.tabCancel')}</Tabs.Trigger>
+                    <Tabs.Trigger value="audit">{t('d4u.customOrders.drawer.tabAudit')}</Tabs.Trigger>
                   </Tabs.List>
 
                   {/* Subtab A: Specs & SKU replacement */}
                   <Tabs.Content value="specs" className="pt-4">
                     <form onSubmit={handleSaveSpecs} className="space-y-4">
                       {!isMutable && (
-                        <Alert variant="warning">当前订单已闭环（{getOrderStatusMeta(order).label}），规格信息为只读。</Alert>
+                        <Alert variant="warning">
+                          {t('d4u.customOrders.drawer.specsReadOnly', {
+                            status: getOrderStatusMeta(order).label,
+                          })}
+                        </Alert>
                       )}
                       <fieldset disabled={!isMutable || savingSpecs} className="space-y-4">
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              材质
+                              {t('d4u.customOrders.drawer.fieldMetal')}
                             </Label>
                             <Input
                               value={specMetal}
-                              placeholder="18K Rose Gold / Platinum（留空可清空）"
+                              placeholder={t('d4u.customOrders.drawer.fieldMetalPlaceholder')}
                               onChange={e => setSpecMetal(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              尺寸 / 手寸
+                              {t('d4u.customOrders.drawer.fieldSize')}
                             </Label>
                             <Input
                               value={specSize}
-                              placeholder="US 6.5 / 45cm（留空可清空）"
+                              placeholder={t('d4u.customOrders.drawer.fieldSizePlaceholder')}
                               onChange={e => setSpecSize(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              主石
+                              {t('d4u.customOrders.drawer.fieldMainStone')}
                             </Label>
                             <Input
                               value={specMainStone}
-                              placeholder="2.0ct Radiant Lab Diamond"
+                              placeholder={t('d4u.customOrders.examples.radiant')}
                               onChange={e => setSpecMainStone(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              副石
+                              {t('d4u.customOrders.drawer.fieldSideStones')}
                             </Label>
                             <Input
                               value={specSideStones}
-                              placeholder="Hidden halo pavé diamonds"
+                              placeholder={t('d4u.customOrders.examples.sideStones')}
                               onChange={e => setSpecSideStones(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              刻字内容
+                              {t('d4u.customOrders.drawer.fieldEngraving')}
                             </Label>
                             <Input
                               value={specEngraving}
-                              placeholder="刻字文字（留空保存将清空旧刻字）"
+                              placeholder={t('d4u.customOrders.drawer.fieldEngravingPlaceholder')}
                               onChange={e => setSpecEngraving(e.target.value)}
                             />
                           </div>
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              合包组号
+                              {t('d4u.customOrders.drawer.fieldBundleGroup')}
                             </Label>
                             <Input
                               value={specBundleGroup}
-                              placeholder="留空清空合包组号"
+                              placeholder={t('d4u.customOrders.drawer.fieldBundlePlaceholder')}
                               onChange={e => setSpecBundleGroup(e.target.value)}
                             />
                           </div>
@@ -1812,46 +1869,49 @@ export function OrderDetailDrawer({
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            工艺说明
+                            {t('d4u.customOrders.drawer.fieldCraftsmanship')}
                           </Label>
                           <Textarea
                             rows={2}
                             value={specCraftsmanship}
-                            placeholder="戒臂宽度、爪型、抛光/拉丝要求等"
+                            placeholder={t('d4u.customOrders.drawer.fieldCraftsmanshipPlaceholder')}
                             onChange={e => setSpecCraftsmanship(e.target.value)}
                           />
                         </div>
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            跟单内部备注（仅后台可见）
+                            {t('d4u.customOrders.drawer.fieldInternalNote')}
                           </Label>
                           <Textarea
                             rows={2}
                             value={specNote}
-                            placeholder="内部交期或沟通备忘（留空保存将清空旧备注）"
+                            placeholder={t('d4u.customOrders.drawer.fieldInternalNotePlaceholder')}
                             onChange={e => setSpecNote(e.target.value)}
                           />
                         </div>
 
                         <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3.5">
                           <Label size="small" weight="plus" className="mb-1 block">
-                            替换实物参考款 SKU（可选，当前：{order.sku}）
+                            {t('d4u.customOrders.drawer.replaceSkuLabel', { sku: order.sku })}
                           </Label>
                           <Input
                             value={specReplacementSku}
-                            placeholder={`输入新的实体珠宝 SKU（留空保持 ${order.sku}，默认通用占位为 ${context.default_sku}）`}
+                            placeholder={t('d4u.customOrders.drawer.replaceSkuPlaceholder', {
+                              sku: order.sku,
+                              defaultSku: context.default_sku,
+                            })}
                             onChange={e => setSpecReplacementSku(e.target.value)}
                           />
                           <Text size="xsmall" className="mt-1 text-ui-fg-muted">
-                            服务端将强校验目标 SKU 满足实体发运与非虚拟商品合规要求，并携带乐观锁 v{order.version} 提交。
+                            {t('d4u.customOrders.drawer.replaceSkuHint', { version: order.version })}
                           </Text>
                         </div>
 
                         {isMutable && (
                           <div className="flex justify-end">
                             <Button type="submit" variant="primary" isLoading={savingSpecs}>
-                              保存规格与换款更新
+                              {t('d4u.customOrders.drawer.saveSpecs')}
                             </Button>
                           </div>
                         )}
@@ -1867,15 +1927,16 @@ export function OrderDetailDrawer({
                         className="rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4 space-y-4"
                       >
                         <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                          上传阶段交付物与确认留痕
+                          {t('d4u.customOrders.drawer.uploadArtifactTitle')}
                         </Heading>
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              所属阶段
+                              {t('d4u.customOrders.drawer.artStageLabel')}
                             </Label>
                             <Select
+                              key={'artStage-' + locale}
                               value={String(artStage)}
                               onValueChange={v => {
                                 const stageNum = Number(v) as FulfillmentStageNo
@@ -1889,7 +1950,7 @@ export function OrderDetailDrawer({
                               <Select.Content>
                                 {([1, 2, 3, 4] as const).map(n => (
                                   <Select.Item key={n} value={String(n)}>
-                                    {STAGE_LABELS[n].full}
+                                    {getStageLabel(n, true)}
                                   </Select.Item>
                                 ))}
                               </Select.Content>
@@ -1898,9 +1959,10 @@ export function OrderDetailDrawer({
 
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              交付物类型
+                              {t('d4u.customOrders.drawer.artKindLabel')}
                             </Label>
                             <Select
+                              key={'artKind-' + locale}
                               value={artKind}
                               onValueChange={v => setArtKind(v as ArtifactKind)}
                             >
@@ -1908,9 +1970,9 @@ export function OrderDetailDrawer({
                                 <Select.Value />
                               </Select.Trigger>
                               <Select.Content>
-                                {ARTIFACT_KIND_OPTIONS.map(opt => (
-                                  <Select.Item key={opt.value} value={opt.value}>
-                                    {opt.label}
+                                {ARTIFACT_KIND_VALUES.map(kind => (
+                                  <Select.Item key={kind} value={kind}>
+                                    {getArtifactKindLabel(kind)}
                                   </Select.Item>
                                 ))}
                               </Select.Content>
@@ -1919,11 +1981,11 @@ export function OrderDetailDrawer({
 
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              交付物标题 *
+                              {t('d4u.customOrders.drawer.artTitleLabel')}
                             </Label>
                             <Input
                               required
-                              placeholder="例：3D 戒托正侧视图 v2"
+                              placeholder={t('d4u.customOrders.drawer.artTitlePlaceholder')}
                               value={artTitle}
                               onChange={e => setArtTitle(e.target.value)}
                             />
@@ -1932,7 +1994,7 @@ export function OrderDetailDrawer({
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            媒体文件 URL（每行 1 条，须为 http:// 或 https://）*
+                            {t('d4u.customOrders.drawer.artUrlsLabel')}
                           </Label>
                           <Textarea
                             rows={2}
@@ -1945,10 +2007,10 @@ export function OrderDetailDrawer({
 
                         <div>
                           <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                            跟单补充说明（可选）
+                            {t('d4u.customOrders.drawer.artNotesLabel')}
                           </Label>
                           <Input
-                            placeholder="交付物细节说明"
+                            placeholder={t('d4u.customOrders.drawer.artNotesPlaceholder')}
                             value={artNotes}
                             onChange={e => setArtNotes(e.target.value)}
                           />
@@ -1961,16 +2023,17 @@ export function OrderDetailDrawer({
                                 checked={artProxyConfirm}
                                 onCheckedChange={c => setArtProxyConfirm(c === true)}
                               />
-                              客服代客户确认（客户已在 WhatsApp / 邮件 / 站外明确确认）
+                              {t('d4u.customOrders.drawer.proxyConfirmLabel')}
                             </label>
 
                             {artProxyConfirm && (
                               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                                 <div>
                                   <Label size="small" weight="plus" className="mb-1 block">
-                                    确认结论
+                                    {t('d4u.customOrders.drawer.proxyDecisionLabel')}
                                   </Label>
                                   <Select
+                                    key={'artProxyDecision-' + locale}
                                     value={artProxyDecision}
                                     onValueChange={v =>
                                       setArtProxyDecision(v as 'approved' | 'revision_requested')
@@ -1980,29 +2043,31 @@ export function OrderDetailDrawer({
                                       <Select.Value />
                                     </Select.Trigger>
                                     <Select.Content>
-                                      <Select.Item value="approved">已确认通过</Select.Item>
+                                      <Select.Item value="approved">
+                                        {t('d4u.customOrders.drawer.proxyApproved')}
+                                      </Select.Item>
                                       <Select.Item value="revision_requested">
-                                        客户要求修改
+                                        {t('d4u.customOrders.drawer.proxyRevision')}
                                       </Select.Item>
                                     </Select.Content>
                                   </Select>
                                 </div>
                                 <div>
                                   <Label size="small" weight="plus" className="mb-1 block">
-                                    沟通渠道 / 消息编号
+                                    {t('d4u.customOrders.drawer.proxyCrmRefLabel')}
                                   </Label>
                                   <Input
-                                    placeholder="如 WhatsApp #MSG-8821"
+                                    placeholder={t('d4u.customOrders.drawer.proxyCrmRefPlaceholder')}
                                     value={artProxyCrmRef}
                                     onChange={e => setArtProxyCrmRef(e.target.value)}
                                   />
                                 </div>
                                 <div>
                                   <Label size="small" weight="plus" className="mb-1 block">
-                                    客户确认凭据摘要 *
+                                    {t('d4u.customOrders.drawer.proxyEvidenceLabel')}
                                   </Label>
                                   <Input
-                                    placeholder="如 客户回复 OK 可排产"
+                                    placeholder={t('d4u.customOrders.drawer.proxyEvidencePlaceholder')}
                                     value={artProxyEvidence}
                                     onChange={e => setArtProxyEvidence(e.target.value)}
                                   />
@@ -2012,13 +2077,13 @@ export function OrderDetailDrawer({
                           </div>
                         ) : (
                           <Text size="xsmall" className="text-ui-fg-muted">
-                            注：第 4 阶为成品发货交付记录，交付物确认放行门控仅适用于第 1–3 阶。
+                            {t('d4u.customOrders.drawer.stage4NoProxyNote')}
                           </Text>
                         )}
 
                         <div className="flex justify-end">
                           <Button type="submit" variant="primary" isLoading={submittingArtifact}>
-                            提交交付物
+                            {t('d4u.customOrders.drawer.submitArtifact')}
                           </Button>
                         </div>
                       </form>
@@ -2027,11 +2092,11 @@ export function OrderDetailDrawer({
                     {/* Existing artifacts list */}
                     <div className="space-y-2.5">
                       <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                        已上传交付物列表
+                        {t('d4u.customOrders.drawer.artifactsListTitle')}
                       </Heading>
                       {detail.artifacts.length === 0 ? (
                         <Text size="small" className="text-ui-fg-subtle">
-                          暂无交付物记录。
+                          {t('d4u.customOrders.drawer.noArtifacts')}
                         </Text>
                       ) : (
                         detail.artifacts.map(art => {
@@ -2041,145 +2106,169 @@ export function OrderDetailDrawer({
                             art.review_channel ?? art.review_json?.actor_type
                           )
                           const reviewedTimestamp = art.reviewed_at ?? art.customer_confirmed_at
-                          const reviewerActor =
-                            art.reviewed_by ?? art.review_json?.acted_by_staff_id ?? null
+                          const reviewerActor = art.reviewed_by ?? art.review_json?.acted_by_staff_id ?? null
                           const primaryReviewNote =
-                            art.review_note ?? art.review_json?.evidence_note ?? art.review_json?.comment ?? null
+                            art.review_note ??
+                            art.review_json?.evidence_note ??
+                            art.review_json?.comment ??
+                            null
                           const canStaffProxyReview =
                             order.status === 'active' && reviewStatus === 'pending_review'
                           const isReviewingThis = reviewingArtifactId === art.id
 
                           return (
-                          <div
-                            key={art.id}
-                            className="rounded-md border border-ui-border-base bg-ui-bg-base p-3.5 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Badge color="blue" size="2xsmall">
-                                  第 {art.stage} 阶 · {getStageLabel(art.stage)}
-                                </Badge>
-                                <Badge color="grey" size="2xsmall">
-                                  {getArtifactKindLabel(art.kind)}
-                                </Badge>
-                                <span className="font-semibold text-ui-fg-base">{art.title}</span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {reviewChannelLabel && reviewStatus !== 'pending_review' && (
-                                  <Badge
-                                    color={
-                                      (art.review_channel ?? art.review_json?.actor_type) ===
-                                      'customer_self'
-                                        ? 'blue'
-                                        : 'purple'
-                                    }
-                                    size="2xsmall"
-                                  >
-                                    {reviewChannelLabel}
+                            <div
+                              key={art.id}
+                              className="rounded-md border border-ui-border-base bg-ui-bg-base p-3.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge color="blue" size="2xsmall">
+                                    {t('d4u.customOrders.drawer.artStageBadge', {
+                                      stage: art.stage,
+                                      label: getStageLabel(art.stage),
+                                    })}
                                   </Badge>
-                                )}
-                                <StatusBadge color={reviewStatusMeta.color}>
-                                  {reviewStatusMeta.label}
-                                  {reviewStatus !== 'pending_review' && reviewedTimestamp
-                                    ? ` · ${formatDateTime(reviewedTimestamp)}`
-                                    : ''}
-                                </StatusBadge>
-                              </div>
-                            </div>
-
-                            <div className="mt-2 flex flex-wrap gap-2">
-                              {(art.media_urls?.length ? art.media_urls : [art.url]).map((u, idx) => {
-                                const safeUrl = toSafeHttpUrl(u)
-                                if (!safeUrl) {
-                                  return (
-                                    <span
-                                      key={`${art.id}-${idx}`}
-                                      className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[11px] text-amber-900"
-                                      title="非 http(s) 安全链接，已禁止点击打开"
+                                  <Badge color="grey" size="2xsmall">
+                                    {getArtifactKindLabel(art.kind)}
+                                  </Badge>
+                                  <span className="font-semibold text-ui-fg-base">{art.title}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {reviewChannelLabel && reviewStatus !== 'pending_review' && (
+                                    <Badge
+                                      color={
+                                        (art.review_channel ?? art.review_json?.actor_type) ===
+                                        'customer_self'
+                                          ? 'blue'
+                                          : 'purple'
+                                      }
+                                      size="2xsmall"
                                     >
-                                      媒体附件 #{idx + 1}（非安全链接已禁用）
-                                    </span>
-                                  )
-                                }
-                                return (
-                                  <a
-                                    key={`${art.id}-${idx}`}
-                                    href={safeUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center rounded border border-ui-border-base bg-ui-bg-subtle px-2 py-1 font-mono text-[11px] text-ui-fg-interactive hover:underline"
-                                  >
-                                    媒体附件 #{idx + 1}
-                                  </a>
-                                )
-                              })}
-                            </div>
-
-                            {(art.notes || reviewStatus !== 'pending_review' || art.review_json) && (
-                              <div className="mt-2 space-y-1 text-ui-fg-subtle">
-                                {art.notes && <div>备注：{art.notes}</div>}
-                                {(reviewStatus !== 'pending_review' || art.review_json) && (
-                                  <div>
-                                    审阅留痕：{reviewChannelLabel || '已审阅'}
-                                    {reviewerActor ? `（操作人 ${reviewerActor}）` : ''}
-                                    {art.review_json?.crm_message_ref
-                                      ? ` · 渠道编号：${art.review_json.crm_message_ref}`
+                                      {reviewChannelLabel}
+                                    </Badge>
+                                  )}
+                                  <StatusBadge color={reviewStatusMeta.color}>
+                                    {reviewStatusMeta.label}
+                                    {reviewStatus !== 'pending_review' && reviewedTimestamp
+                                      ? ` · ${formatDateTime(reviewedTimestamp)}`
                                       : ''}
-                                    {primaryReviewNote ? ` · 说明：${primaryReviewNote}` : ''}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            {canStaffProxyReview && (
-                              <div className="mt-3 rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 space-y-2">
-                                <div className="text-[11px] font-medium text-ui-fg-base">
-                                  员工代客户审阅（须填写沟通确认凭据或修改意见，最多 1000 字）
+                                  </StatusBadge>
                                 </div>
-                                <Input
-                                  size="small"
-                                  maxLength={1000}
-                                  disabled={Boolean(reviewingArtifactId)}
-                                  placeholder="例：客户在 WhatsApp #8821 回复确认通过，可推进下一阶段"
-                                  value={artifactReviewNotes[art.id] ?? ''}
-                                  onChange={e =>
-                                    setArtifactReviewNotes(prev => ({
-                                      ...prev,
-                                      [art.id]: e.target.value,
-                                    }))
+                              </div>
+
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                {(art.media_urls?.length ? art.media_urls : [art.url]).map((u, idx) => {
+                                  const safeUrl = toSafeHttpUrl(u)
+                                  if (!safeUrl) {
+                                    return (
+                                      <span
+                                        key={`${art.id}-${idx}`}
+                                        className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[11px] text-amber-900"
+                                        title={t('d4u.customOrders.drawer.unsafeUrlTitle')}
+                                      >
+                                        {t('d4u.customOrders.drawer.unsafeAttachment', { index: idx + 1 })}
+                                      </span>
+                                    )
                                   }
-                                />
-                                <div className="flex flex-wrap justify-end gap-2">
-                                  <Button
-                                    type="button"
-                                    size="small"
-                                    variant="secondary"
-                                    disabled={Boolean(reviewingArtifactId) && !isReviewingThis}
-                                    isLoading={isReviewingThis}
-                                    onClick={() =>
-                                      void handleReviewArtifact(art.id, 'revision_requested')
-                                    }
-                                  >
-                                    标记需修改
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="small"
-                                    variant="primary"
-                                    disabled={Boolean(reviewingArtifactId) && !isReviewingThis}
-                                    isLoading={isReviewingThis}
-                                    onClick={() => void handleReviewArtifact(art.id, 'approved')}
-                                  >
-                                    代客户确认通过
-                                  </Button>
-                                </div>
+                                  return (
+                                    <a
+                                      key={`${art.id}-${idx}`}
+                                      href={safeUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center rounded border border-ui-border-base bg-ui-bg-subtle px-2 py-1 font-mono text-[11px] text-ui-fg-interactive hover:underline"
+                                    >
+                                      {t('d4u.customOrders.drawer.mediaAttachment', { index: idx + 1 })}
+                                    </a>
+                                  )
+                                })}
                               </div>
-                            )}
 
-                            <div className="mt-1.5 text-[11px] text-ui-fg-muted">
-                              上传人：{art.uploaded_by_staff_id} · {formatDateTime(art.created_at)}
+                              {(art.notes || reviewStatus !== 'pending_review' || art.review_json) && (
+                                <div className="mt-2 space-y-1 text-ui-fg-subtle">
+                                  {art.notes && (
+                                    <div>
+                                      {t('d4u.customOrders.drawer.artNoteDisplay', { note: art.notes })}
+                                    </div>
+                                  )}
+                                  {(reviewStatus !== 'pending_review' || art.review_json) && (
+                                    <div>
+                                      {t('d4u.customOrders.drawer.artReviewRecord', {
+                                        channel:
+                                          reviewChannelLabel ||
+                                          t('d4u.customOrders.drawer.artReviewedFallback'),
+                                        actor: reviewerActor
+                                          ? t('d4u.customOrders.drawer.artReviewerActor', {
+                                              actor: reviewerActor,
+                                            })
+                                          : '',
+                                        ref: art.review_json?.crm_message_ref
+                                          ? t('d4u.customOrders.drawer.artChannelRef', {
+                                              ref: art.review_json.crm_message_ref,
+                                            })
+                                          : '',
+                                        note: primaryReviewNote
+                                          ? t('d4u.customOrders.drawer.artReviewNoteDisplay', {
+                                              note: primaryReviewNote,
+                                            })
+                                          : '',
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {canStaffProxyReview && (
+                                <div className="mt-3 rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 space-y-2">
+                                  <div className="text-[11px] font-medium text-ui-fg-base">
+                                    {t('d4u.customOrders.drawer.postUploadReviewTitle')}
+                                  </div>
+                                  <Input
+                                    size="small"
+                                    maxLength={1000}
+                                    disabled={Boolean(reviewingArtifactId)}
+                                    placeholder={t('d4u.customOrders.drawer.postUploadReviewPlaceholder')}
+                                    value={artifactReviewNotes[art.id] ?? ''}
+                                    onChange={e =>
+                                      setArtifactReviewNotes(prev => ({
+                                        ...prev,
+                                        [art.id]: e.target.value,
+                                      }))
+                                    }
+                                  />
+                                  <div className="flex flex-wrap justify-end gap-2">
+                                    <Button
+                                      type="button"
+                                      size="small"
+                                      variant="secondary"
+                                      disabled={Boolean(reviewingArtifactId) && !isReviewingThis}
+                                      isLoading={isReviewingThis}
+                                      onClick={() => void handleReviewArtifact(art.id, 'revision_requested')}
+                                    >
+                                      {t('d4u.customOrders.drawer.markRevision')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="small"
+                                      variant="primary"
+                                      disabled={Boolean(reviewingArtifactId) && !isReviewingThis}
+                                      isLoading={isReviewingThis}
+                                      onClick={() => void handleReviewArtifact(art.id, 'approved')}
+                                    >
+                                      {t('d4u.customOrders.drawer.approveProxy')}
+                                    </Button>
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="mt-1.5 text-[11px] text-ui-fg-muted">
+                                {t('d4u.customOrders.drawer.uploadedBy', {
+                                  staff: art.uploaded_by_staff_id,
+                                  date: formatDateTime(art.created_at),
+                                })}
+                              </div>
                             </div>
-                          </div>
                           )
                         })
                       )}
@@ -2188,18 +2277,16 @@ export function OrderDetailDrawer({
 
                   {/* Subtab C: Quote Revision */}
                   <Tabs.Content value="quote" className="pt-4 space-y-4">
-                    <Alert variant="info">
-                      加价不会回退或锁死已开工阶段，差额自然顺延至下一未付阶段补齐；若降价导致累计实付超过新总额，系统将自动标记超付并通知财务复核。
-                    </Alert>
+                    <Alert variant="info">{t('d4u.customOrders.drawer.quoteInfoAlert')}</Alert>
 
                     {!isMutable ? (
-                      <Alert variant="warning">当前订单已闭环，不可再修订报价。</Alert>
+                      <Alert variant="warning">{t('d4u.customOrders.drawer.quoteReadOnly')}</Alert>
                     ) : (
                       <form onSubmit={handleReviseQuote} className="space-y-4">
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              新商品总价（{orderCurrencyLabel}）*
+                              {t('d4u.customOrders.drawer.newProductPrice', { currency: orderCurrencyLabel })}
                             </Label>
                             <Input
                               type="text"
@@ -2210,13 +2297,15 @@ export function OrderDetailDrawer({
                               onChange={e => setRevProductTotal(e.target.value)}
                             />
                             <Text size="xsmall" className="mt-1 text-ui-fg-muted">
-                              当前：{formatMoney(order.product_total_cents, order.currency_code)}
+                              {t('d4u.customOrders.drawer.currentAmount', {
+                                amount: formatMoney(order.product_total_cents, order.currency_code),
+                              })}
                             </Text>
                           </div>
 
                           <div>
                             <Label size="small" weight="plus" className="mb-1 block">
-                              新运费（{orderCurrencyLabel}）
+                              {t('d4u.customOrders.drawer.newShippingFee', { currency: orderCurrencyLabel })}
                             </Label>
                             <Input
                               type="text"
@@ -2226,19 +2315,21 @@ export function OrderDetailDrawer({
                               onChange={e => setRevShippingFee(e.target.value)}
                             />
                             <Text size="xsmall" className="mt-1 text-ui-fg-muted">
-                              当前：{formatMoney(order.shipping_fee_cents, order.currency_code)}
+                              {t('d4u.customOrders.drawer.currentAmount', {
+                                amount: formatMoney(order.shipping_fee_cents, order.currency_code),
+                              })}
                             </Text>
                           </div>
                         </div>
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            改价原因 *
+                            {t('d4u.customOrders.drawer.revReasonLabel')}
                           </Label>
                           <Textarea
                             rows={2}
                             required
-                            placeholder="例：客户升级主石至 2.5ct D VVS1，戒托增重 1.8g"
+                            placeholder={t('d4u.customOrders.drawer.revReasonPlaceholder')}
                             value={revReason}
                             onChange={e => setRevReason(e.target.value)}
                           />
@@ -2247,27 +2338,24 @@ export function OrderDetailDrawer({
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
                           <div>
                             <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                              沟通留痕编号（可选）
+                              {t('d4u.customOrders.drawer.revCrmRefLabel')}
                             </Label>
                             <Input
-                              placeholder="CRM 会话 / 邮件编号"
+                              placeholder={t('d4u.customOrders.drawer.revCrmRefPlaceholder')}
                               value={revCrmRef}
                               onChange={e => setRevCrmRef(e.target.value)}
                             />
                           </div>
 
                           <label className="flex cursor-pointer items-center gap-2 pb-2 text-xs font-medium text-ui-fg-base">
-                            <Checkbox
-                              checked={revAgreed}
-                              onCheckedChange={c => setRevAgreed(c === true)}
-                            />
-                            客户已明确同意本次新报价
+                            <Checkbox checked={revAgreed} onCheckedChange={c => setRevAgreed(c === true)} />
+                            {t('d4u.customOrders.drawer.revAgreedLabel')}
                           </label>
                         </div>
 
                         <div className="flex justify-end">
                           <Button type="submit" variant="primary" isLoading={submittingQuote}>
-                            提交报价修订
+                            {t('d4u.customOrders.drawer.submitQuote')}
                           </Button>
                         </div>
                       </form>
@@ -2278,28 +2366,30 @@ export function OrderDetailDrawer({
                   <Tabs.Content value="cancel" className="pt-4 space-y-4">
                     <div className="rounded-lg border border-ui-border-base bg-ui-bg-subtle p-4">
                       <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                        服务端取消与退款参考测算
+                        {t('d4u.customOrders.drawer.cancelPreviewTitle')}
                       </Heading>
                       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-subtle">最高已开工阶段</div>
+                          <div className="text-ui-fg-subtle">{t('d4u.customOrders.drawer.highestStage')}</div>
                           <div className="mt-1 font-semibold text-ui-fg-base">
                             {detail.cancellation_preview.highest_started_stage_no > 0
-                              ? `第 ${detail.cancellation_preview.highest_started_stage_no} 阶 · ${getStageLabel(detail.cancellation_preview.highest_started_stage_no)}`
-                              : '尚未开工'}
+                              ? t('d4u.customOrders.drawer.artStageBadge', {
+                                  stage: detail.cancellation_preview.highest_started_stage_no,
+                                  label: getStageLabel(detail.cancellation_preview.highest_started_stage_no),
+                                })
+                              : t('d4u.customOrders.drawer.notStartedStage')}
                           </div>
                         </div>
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-subtle">累计实付总额</div>
+                          <div className="text-ui-fg-subtle">
+                            {t('d4u.customOrders.drawer.totalPaidLabel')}
+                          </div>
                           <div className="mt-1 font-semibold tabular-nums text-ui-fg-base">
-                            {formatMoney(
-                              detail.cancellation_preview.total_paid_cents,
-                              order.currency_code
-                            )}
+                            {formatMoney(detail.cancellation_preview.total_paid_cents, order.currency_code)}
                           </div>
                         </div>
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-subtle">已消耗基准</div>
+                          <div className="text-ui-fg-subtle">{t('d4u.customOrders.drawer.consumedBase')}</div>
                           <div className="mt-1 font-semibold tabular-nums text-amber-800">
                             {formatMoney(
                               detail.cancellation_preview.reference_consumed_cents,
@@ -2308,7 +2398,9 @@ export function OrderDetailDrawer({
                           </div>
                         </div>
                         <div className="rounded border border-ui-border-base bg-ui-bg-base p-2.5">
-                          <div className="text-ui-fg-subtle">建议可退参考额</div>
+                          <div className="text-ui-fg-subtle">
+                            {t('d4u.customOrders.drawer.suggestedRefund')}
+                          </div>
                           <div className="mt-1 font-semibold tabular-nums text-emerald-700">
                             {formatMoney(
                               detail.cancellation_preview.reference_refundable_cents,
@@ -2321,42 +2413,44 @@ export function OrderDetailDrawer({
 
                     {order.status === 'cancelled' ? (
                       <Alert variant="warning">
-                        该订单已于 {formatDateTime(order.cancelled_at)} 取消。核准可退额：
-                        {formatMoney(
-                          detail.cancellation_preview.approved_refund_cents,
-                          order.currency_code
-                        )}
-                        {detail.cancellation_preview.reason
-                          ? `（原因：${detail.cancellation_preview.reason}）`
-                          : ''}
+                        {t('d4u.customOrders.drawer.alreadyCancelled', {
+                          date: formatDateTime(order.cancelled_at),
+                          amount: formatMoney(
+                            detail.cancellation_preview.approved_refund_cents,
+                            order.currency_code
+                          ),
+                          reason: detail.cancellation_preview.reason
+                            ? t('d4u.customOrders.drawer.cancelReasonParen', {
+                                reason: detail.cancellation_preview.reason,
+                              })
+                            : '',
+                        })}
                       </Alert>
                     ) : !isMutable ? (
                       <Alert variant="info">
                         {order.status === 'shipped'
-                          ? '当前订单已发货，无法取消（如需售后退款请前往财务对账处理）。'
-                          : '当前订单已完结，无法取消。'}
+                          ? t('d4u.customOrders.drawer.cannotCancelShipped')
+                          : t('d4u.customOrders.drawer.cannotCancelCompleted')}
                       </Alert>
                     ) : (
                       <form onSubmit={validateAndOpenCancelPrompt} className="space-y-4">
                         {isReadyToShipStage &&
                           (context.actor.can_finance || context.actor.can_admin ? (
                             <Alert variant="warning">
-                              该订单已进入第 4 阶待发货，您具备财务/管理员权限，执行取消将写入待发货取消审批审计。
+                              {t('d4u.customOrders.drawer.stage4CancelAllowed')}
                             </Alert>
                           ) : (
-                            <Alert variant="error">
-                              该订单已进入第 4 阶待发货，发货前取消必须由财务或管理员审批操作。
-                            </Alert>
+                            <Alert variant="error">{t('d4u.customOrders.drawer.stage4CancelDenied')}</Alert>
                           ))}
 
                         <div>
                           <Label size="small" weight="plus" className="mb-1 block">
-                            取消原因 *
+                            {t('d4u.customOrders.drawer.cancelReasonLabel')}
                           </Label>
                           <Textarea
                             rows={2}
                             required
-                            placeholder="详细说明客户取消原因与协商结论"
+                            placeholder={t('d4u.customOrders.drawer.cancelReasonPlaceholder')}
                             value={cancelReason}
                             onChange={e => setCancelReason(e.target.value)}
                           />
@@ -2369,14 +2463,18 @@ export function OrderDetailDrawer({
                                 checked={cancelOverrideRefund}
                                 onCheckedChange={c => setCancelOverrideRefund(c === true)}
                               />
-                              财务核准覆盖退款额（允许在 {formatMoney(0, order.currency_code)} 至累计实付之间调整最终核准可退上限）
+                              {t('d4u.customOrders.drawer.overrideRefundLabel', {
+                                zero: formatMoney(0, order.currency_code),
+                              })}
                             </label>
 
                             {cancelOverrideRefund && (
                               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                 <div>
                                   <Label size="small" weight="plus" className="mb-1 block">
-                                    财务核准退款额（{orderCurrencyLabel}）*
+                                    {t('d4u.customOrders.drawer.approvedRefundLabel', {
+                                      currency: orderCurrencyLabel,
+                                    })}
                                   </Label>
                                   <Input
                                     type="text"
@@ -2388,20 +2486,20 @@ export function OrderDetailDrawer({
                                 </div>
                                 <div>
                                   <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                                    审批单号（可选）
+                                    {t('d4u.customOrders.drawer.cancelApprovalRefLabel')}
                                   </Label>
                                   <Input
-                                    placeholder="如 FIN-REF-2026-09"
+                                    placeholder={t('d4u.customOrders.drawer.cancelApprovalRefPlaceholder')}
                                     value={cancelApprovalRef}
                                     onChange={e => setCancelApprovalRef(e.target.value)}
                                   />
                                 </div>
                                 <div className="sm:col-span-2">
                                   <Label size="small" weight="plus" className="mb-1 block">
-                                    财务核准覆盖理由 *
+                                    {t('d4u.customOrders.drawer.cancelDecisionNoteLabel')}
                                   </Label>
                                   <Input
-                                    placeholder="说明调整退款额的成本核算与协商依据"
+                                    placeholder={t('d4u.customOrders.drawer.cancelDecisionNotePlaceholder')}
                                     value={cancelDecisionNote}
                                     onChange={e => setCancelDecisionNote(e.target.value)}
                                   />
@@ -2416,11 +2514,10 @@ export function OrderDetailDrawer({
                             type="submit"
                             variant="danger"
                             disabled={
-                              isReadyToShipStage &&
-                              !(context.actor.can_finance || context.actor.can_admin)
+                              isReadyToShipStage && !(context.actor.can_finance || context.actor.can_admin)
                             }
                           >
-                            确认取消该定制单
+                            {t('d4u.customOrders.drawer.submitCancel')}
                           </Button>
                         </div>
                       </form>
@@ -2433,7 +2530,9 @@ export function OrderDetailDrawer({
                     <section className="space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                          收款流水（{detail.payments.length}）
+                          {t('d4u.customOrders.drawer.paymentsSectionTitle', {
+                            count: detail.payments.length,
+                          })}
                         </Heading>
                         {detail.payments.length > 0 && (
                           <Badge
@@ -2441,13 +2540,15 @@ export function OrderDetailDrawer({
                             size="2xsmall"
                             className="tabular-nums"
                           >
-                            订单级剩余可退上限：{formatMoney(orderRefundableCents, order.currency_code)}
+                            {t('d4u.customOrders.drawer.orderRefundCapBadge', {
+                              amount: formatMoney(orderRefundableCents, order.currency_code),
+                            })}
                           </Badge>
                         )}
                       </div>
                       {detail.payments.length === 0 ? (
                         <Text size="small" className="text-ui-fg-subtle">
-                          暂无实收流水。
+                          {t('d4u.customOrders.drawer.noPayments')}
                         </Text>
                       ) : (
                         <div className="space-y-2">
@@ -2466,45 +2567,60 @@ export function OrderDetailDrawer({
                                   <div className="space-y-0.5">
                                     <div className="flex flex-wrap items-center gap-2">
                                       <span className="font-semibold tabular-nums text-emerald-700">
-                                        实收 {formatMoney(refundSummary.amount_cents, tranche.currency_code)}
+                                        {t('d4u.customOrders.drawer.trancheCaptured', {
+                                          amount: formatMoney(
+                                            refundSummary.amount_cents,
+                                            tranche.currency_code
+                                          ),
+                                        })}
                                       </span>
                                       <Badge color="grey" size="2xsmall">
                                         {getProviderLabel(tranche.provider)}
                                       </Badge>
                                       {tranche.payment_card_id && (
                                         <Badge color="blue" size="2xsmall">
-                                          聚合卡片拆账
+                                          {t('d4u.customOrders.drawer.combinedSplitBadge')}
                                         </Badge>
                                       )}
                                     </div>
                                     <div className="text-ui-fg-subtle">
-                                      流水号：<span className="font-mono">{tranche.id}</span>
+                                      {t('d4u.customOrders.drawer.trancheIdLabel')}
+                                      <span className="font-mono">{tranche.id}</span>
                                       {tranche.provider_payment_id
-                                        ? ` · 外部单号：${tranche.provider_payment_id}`
+                                        ? t('d4u.customOrders.drawer.externalRefDisplay', {
+                                            ref: tranche.provider_payment_id,
+                                          })
                                         : ''}
                                       {tranche.metadata_json?.note
-                                        ? ` · 备注：${tranche.metadata_json.note}`
+                                        ? t('d4u.customOrders.drawer.trancheNoteDisplay', {
+                                            note: tranche.metadata_json.note,
+                                          })
                                         : ''}
                                     </div>
                                   </div>
                                   <div className="text-right text-[11px] text-ui-fg-muted">
                                     <div>{formatDateTime(tranche.paid_at)}</div>
                                     <div>
-                                      操作方：{tranche.actor_type === 'staff' ? '员工录款' : '客户支付'}（
-                                      {tranche.actor_id}）
+                                      {t('d4u.customOrders.drawer.actorDisplay', {
+                                        type:
+                                          tranche.actor_type === 'staff'
+                                            ? t('d4u.customOrders.drawer.actorStaff')
+                                            : t('d4u.customOrders.drawer.actorCustomer'),
+                                        id: tranche.actor_id,
+                                      })}
                                     </div>
                                   </div>
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-ui-border-base/70 pt-2 text-[11px] tabular-nums text-ui-fg-subtle">
                                   <span>
-                                    实收：
+                                    {t('d4u.customOrders.drawer.trancheStatCaptured')}
                                     <strong className="font-medium text-ui-fg-base">
                                       {formatMoney(refundSummary.amount_cents, tranche.currency_code)}
                                     </strong>
                                   </span>
                                   <span>
-                                    已退：
+                                    {t('d4u.customOrders.drawer.trancheStatRefunded')}
                                     <strong
                                       className={clx(
                                         'font-medium',
@@ -2517,7 +2633,7 @@ export function OrderDetailDrawer({
                                     </strong>
                                   </span>
                                   <span>
-                                    在途：
+                                    {t('d4u.customOrders.drawer.trancheStatPending')}
                                     <strong
                                       className={clx(
                                         'font-medium',
@@ -2526,14 +2642,11 @@ export function OrderDetailDrawer({
                                           : 'text-ui-fg-muted'
                                       )}
                                     >
-                                      {formatMoney(
-                                        refundSummary.pending_refund_cents,
-                                        tranche.currency_code
-                                      )}
+                                      {formatMoney(refundSummary.pending_refund_cents, tranche.currency_code)}
                                     </strong>
                                   </span>
                                   <span>
-                                    单笔剩余可退：
+                                    {t('d4u.customOrders.drawer.trancheStatSingleRem')}
                                     <strong
                                       className={clx(
                                         'font-semibold',
@@ -2542,26 +2655,18 @@ export function OrderDetailDrawer({
                                           : 'text-ui-fg-muted'
                                       )}
                                     >
-                                      {formatMoney(
-                                        refundSummary.refundable_cents,
-                                        tranche.currency_code
-                                      )}
+                                      {formatMoney(refundSummary.refundable_cents, tranche.currency_code)}
                                     </strong>
                                   </span>
                                   <span>
-                                    本次实际可退上限：
+                                    {t('d4u.customOrders.drawer.trancheStatEffective')}
                                     <strong
                                       className={clx(
                                         'font-semibold',
-                                        effectiveRefundableCents > 0
-                                          ? 'text-emerald-700'
-                                          : 'text-ui-fg-muted'
+                                        effectiveRefundableCents > 0 ? 'text-emerald-700' : 'text-ui-fg-muted'
                                       )}
                                     >
-                                      {formatMoney(
-                                        effectiveRefundableCents,
-                                        tranche.currency_code
-                                      )}
+                                      {formatMoney(effectiveRefundableCents, tranche.currency_code)}
                                     </strong>
                                   </span>
                                 </div>
@@ -2575,11 +2680,13 @@ export function OrderDetailDrawer({
                     {/* Quote Revisions */}
                     <section className="space-y-2">
                       <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                        报价修订历史（{detail.quote_revisions.length}）
+                        {t('d4u.customOrders.drawer.quotesSectionTitle', {
+                          count: detail.quote_revisions.length,
+                        })}
                       </Heading>
                       {detail.quote_revisions.length === 0 ? (
                         <Text size="small" className="text-ui-fg-subtle">
-                          暂无改价记录。
+                          {t('d4u.customOrders.drawer.noQuotes')}
                         </Text>
                       ) : (
                         <div className="space-y-2">
@@ -2591,7 +2698,7 @@ export function OrderDetailDrawer({
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                   <Badge color="blue" size="2xsmall">
-                                    第 {rev.revision_no} 次修订
+                                    {t('d4u.customOrders.drawer.revBadge', { no: rev.revision_no })}
                                   </Badge>
                                   <span
                                     className={clx(
@@ -2603,23 +2710,32 @@ export function OrderDetailDrawer({
                                           : 'text-ui-fg-base'
                                     )}
                                   >
-                                    总价变动 {formatSignedDeltaMoney(rev.delta_cents, order.currency_code)}
+                                    {t('d4u.customOrders.drawer.totalDelta', {
+                                      delta: formatSignedDeltaMoney(rev.delta_cents, order.currency_code),
+                                    })}
                                   </span>
                                   <Badge color={rev.customer_agreed ? 'green' : 'orange'} size="2xsmall">
-                                    {rev.customer_agreed ? '客户已同意' : '待客户确认'}
+                                    {rev.customer_agreed
+                                      ? t('d4u.customOrders.drawer.customerAgreed')
+                                      : t('d4u.customOrders.drawer.pendingCustomer')}
                                   </Badge>
                                 </div>
                                 <span className="text-[11px] text-ui-fg-muted">
-                                  {formatDateTime(rev.created_at)} · 经办人 {rev.actor_staff_id}
+                                  {formatDateTime(rev.created_at)} ·{' '}
+                                  {t('d4u.customOrders.drawer.handledByShort', { staff: rev.actor_staff_id })}
                                 </span>
                               </div>
                               <div className="mt-1 tabular-nums text-ui-fg-subtle">
-                                商品价：{formatMoney(rev.prev_product_total_cents, order.currency_code)}{' '}
-                                → {formatMoney(rev.new_product_total_cents, order.currency_code)} · 运费：
-                                {formatMoney(rev.prev_shipping_fee_cents, order.currency_code)} →{' '}
-                                {formatMoney(rev.new_shipping_fee_cents, order.currency_code)}
+                                {t('d4u.customOrders.drawer.quoteTransition', {
+                                  prevProd: formatMoney(rev.prev_product_total_cents, order.currency_code),
+                                  newProd: formatMoney(rev.new_product_total_cents, order.currency_code),
+                                  prevShip: formatMoney(rev.prev_shipping_fee_cents, order.currency_code),
+                                  newShip: formatMoney(rev.new_shipping_fee_cents, order.currency_code),
+                                })}
                               </div>
-                              <div className="mt-1 text-ui-fg-base">原因：{rev.reason}</div>
+                              <div className="mt-1 text-ui-fg-base">
+                                {t('d4u.customOrders.drawer.reasonDisplay', { reason: rev.reason })}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -2629,11 +2745,13 @@ export function OrderDetailDrawer({
                     {/* Stage Overrides & Cancellation Audits */}
                     <section className="space-y-2">
                       <Heading level="h3" className="text-sm font-semibold text-ui-fg-base">
-                        特批放行与审批审计（{detail.stage_overrides.length}）
+                        {t('d4u.customOrders.drawer.overridesSectionTitle', {
+                          count: detail.stage_overrides.length,
+                        })}
                       </Heading>
                       {detail.stage_overrides.length === 0 ? (
                         <Text size="small" className="text-ui-fg-subtle">
-                          暂无特批或审批审计记录。
+                          {t('d4u.customOrders.drawer.noOverrides')}
                         </Text>
                       ) : (
                         <div className="space-y-2">
@@ -2649,20 +2767,27 @@ export function OrderDetailDrawer({
                                   </Badge>
                                   {ovr.target_stage && (
                                     <span className="font-medium text-ui-fg-base">
-                                      目标：第 {ovr.target_stage} 阶（{getStageLabel(ovr.target_stage)}）
+                                      {t('d4u.customOrders.drawer.overrideTarget', {
+                                        stage: ovr.target_stage,
+                                        label: getStageLabel(ovr.target_stage),
+                                      })}
                                     </span>
                                   )}
                                   {ovr.approval_ref && (
                                     <Badge color="grey" size="2xsmall">
-                                      审批单号：{ovr.approval_ref}
+                                      {t('d4u.customOrders.drawer.overrideRefBadge', {
+                                        ref: ovr.approval_ref,
+                                      })}
                                     </Badge>
                                   )}
                                 </div>
                                 <span className="text-[11px] text-ui-fg-muted">
-                                  {formatDateTime(ovr.created_at)} · {ovr.actor_staff_id}（{ovr.actor_role}）
+                                  {formatDateTime(ovr.created_at)} · {ovr.actor_staff_id} ({ovr.actor_role})
                                 </span>
                               </div>
-                              <div className="mt-1 text-ui-fg-base">说明：{ovr.reason}</div>
+                              <div className="mt-1 text-ui-fg-base">
+                                {t('d4u.customOrders.drawer.overrideNoteDisplay', { reason: ovr.reason })}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -2685,23 +2810,39 @@ export function OrderDetailDrawer({
       >
         <Prompt.Content>
           <Prompt.Header>
-            <Prompt.Title>确认取消定制单</Prompt.Title>
+            <Prompt.Title>{t('d4u.customOrders.drawer.cancelPromptTitle')}</Prompt.Title>
             <Prompt.Description>
-              即将不可逆取消定制单 <strong className="font-mono">{order?.order_no}</strong>
-              {order?.medusa_order_id ? `（并同步取消关联原生订单 ${order.medusa_order_id}）` : ''}。
-              {context.actor.can_finance && cancelOverrideRefund
-                ? `财务核准退款上限将设为 ${formatMoney(
-                    parseMajorToCents(cancelApprovedRefund, {
-                      allowZero: true,
-                      maxCents: detail?.progress.total_paid_cents,
-                    }),
-                    order?.currency_code
-                  )}。`
-                : `将按服务端参考可退额 ${formatMoney(detail?.cancellation_preview.reference_refundable_cents, order?.currency_code)} 核算。`}
+              {adminMessage('d4u.customOrders.drawer.cancelPromptDesc', {
+                orderNo: (
+                  <strong key="order" className="font-mono">
+                    {order?.order_no}
+                  </strong>
+                ),
+                medusaNote: order?.medusa_order_id
+                  ? t('d4u.customOrders.drawer.cancelPromptMedusa', { id: order.medusa_order_id })
+                  : '',
+                refundNote:
+                  context.actor.can_finance && cancelOverrideRefund
+                    ? t('d4u.customOrders.drawer.cancelPromptOverride', {
+                        amount: formatMoney(
+                          parseMajorToCents(cancelApprovedRefund, {
+                            allowZero: true,
+                            maxCents: detail?.progress.total_paid_cents,
+                          }),
+                          order?.currency_code
+                        ),
+                      })
+                    : t('d4u.customOrders.drawer.cancelPromptRef', {
+                        amount: formatMoney(
+                          detail?.cancellation_preview.reference_refundable_cents,
+                          order?.currency_code
+                        ),
+                      }),
+              })}
             </Prompt.Description>
           </Prompt.Header>
           <Prompt.Footer>
-            <Prompt.Cancel disabled={submittingCancel}>返回</Prompt.Cancel>
+            <Prompt.Cancel disabled={submittingCancel}>{t('d4u.customOrders.csBilling.back')}</Prompt.Cancel>
             <Prompt.Action
               disabled={submittingCancel}
               onClick={e => {
@@ -2709,7 +2850,9 @@ export function OrderDetailDrawer({
                 void handleConfirmCancelOrder()
               }}
             >
-              {submittingCancel ? '正在取消…' : '确认取消订单'}
+              {submittingCancel
+                ? t('d4u.customOrders.drawer.cancelling')
+                : t('d4u.customOrders.drawer.confirmCancelOrder')}
             </Prompt.Action>
           </Prompt.Footer>
         </Prompt.Content>

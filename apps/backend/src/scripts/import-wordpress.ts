@@ -25,7 +25,17 @@ export default async function importWordPress({ container }: ExecArgs) {
   let [channel] = await channelModule.listSalesChannels({ name: "365D4U Storefront" })
   if (!channel) [channel] = (await createSalesChannelsWorkflow(container).run({ input: { salesChannelsData: [{ name: "365D4U Storefront" }] } })).result
   const [store] = await storeModule.listStores()
-  await updateStoresWorkflow(container).run({ input: { selector: { id: store.id }, update: { default_sales_channel_id: channel.id, supported_currencies: [{ currency_code: "usd", is_default: true }] } } })
+  const useDefaultName = !store.name || ["Medusa Store", "365D4U Commerce"].includes(store.name)
+  await updateStoresWorkflow(container).run({
+    input: {
+      selector: { id: store.id },
+      update: {
+        ...(useDefaultName ? { name: "365d4u Store" } : {}),
+        default_sales_channel_id: channel.id,
+        supported_currencies: [{ currency_code: "usd", is_default: true }],
+      },
+    },
+  })
   let [region] = await regionModule.listRegions({ name: "365D4U International" })
   if (!region) [region] = (await createRegionsWorkflow(container).run({ input: { regions: [{ name: "365D4U International", currency_code: "usd", countries: ["us", "ca", "gb", "au", "nz", "de", "fr", "it", "es", "nl", "be", "ie", "se", "no", "dk", "ch", "jp", "sg", "hk"], payment_providers: [] }] } })).result
   let [profile] = await fulfillment.listShippingProfiles({ type: "default" })

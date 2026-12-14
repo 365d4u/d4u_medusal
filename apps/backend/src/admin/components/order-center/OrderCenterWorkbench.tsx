@@ -21,18 +21,25 @@ import {
   MagnifyingGlass,
   ShieldCheck,
 } from '@medusajs/icons'
+import { useAdminI18n } from '../../lib/admin-i18n'
 import {
   FULFILLMENT_STATUS_META,
   MAX_ORDER_OFFSET,
   ORDER_FILTER_VALUES,
   ORDER_KIND_META,
-  ORDER_SOURCE_LABELS,
   ORDER_STATUS_META,
   PAYMENT_STATUS_META,
   REFUND_STATUS_META,
   RISK_STATUS_META,
   formatOrderAmountsSummary,
   formatOrderDateTime,
+  getFulfillmentStatusLabel,
+  getOrderKindLabel,
+  getOrderSourceLabel,
+  getOrderStatusLabel,
+  getPaymentStatusLabel,
+  getRefundStatusLabel,
+  getRiskStatusLabel,
   isOrderAccessError,
   mapOrderCenterErrorMessage,
   orderCenterApi,
@@ -56,18 +63,24 @@ interface OrderCenterWorkbenchProps {
 
 const PAGE_LIMIT = 25
 
-const KIND_TABS: Array<{ value: '' | OrderKind; label: string }> = [
-  { value: '', label: '全部订单 (All)' },
-  { value: 'standard', label: '标品单 (Standard)' },
-  { value: 'custom', label: '定制单 (Custom)' },
-  { value: 'invoice', label: '人工账单 (Invoice)' },
-]
+const KIND_TAB_VALUES: Array<'' | OrderKind> = ['', 'standard', 'custom', 'invoice']
 
 export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
+  const { t, locale } = useAdminI18n()
   const isSuperAdmin = props.isSuperAdmin === true
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const orderKind = KIND_TABS.find(tab => tab.value === searchParams.get('order_kind'))?.value ?? ''
+  const kindTabs = useMemo(
+    () => [
+      { value: '' as '' | OrderKind, label: t('d4u.orderCenter.kindTabs.all') },
+      { value: 'standard' as '' | OrderKind, label: t('d4u.orderCenter.kindTabs.standard') },
+      { value: 'custom' as '' | OrderKind, label: t('d4u.orderCenter.kindTabs.custom') },
+      { value: 'invoice' as '' | OrderKind, label: t('d4u.orderCenter.kindTabs.invoice') },
+    ],
+    [t]
+  )
+
+  const orderKind = KIND_TAB_VALUES.find(value => value === searchParams.get('order_kind')) ?? ''
   const setOrderKind = (kind: '' | OrderKind) => {
     const next = new URLSearchParams(searchParams)
     if (kind) next.set('order_kind', kind)
@@ -149,12 +162,12 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
   const loading = result?.query !== query
   const page = !loading && !inputError ? result?.page ?? null : null
   const error = inputError ?? (!loading && !page
-    ? mapOrderCenterErrorMessage(result?.error, '无法加载统一订单中心列表')
+    ? mapOrderCenterErrorMessage(result?.error, t('d4u.orderCenter.errors.listLoadFailed'), locale)
     : null)
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault()
-    const invalidQuery = orderSearchError(qInput)
+    const invalidQuery = orderSearchError(qInput, locale)
     if (invalidQuery) {
       setInputError(invalidQuery)
       return
@@ -162,7 +175,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
     const cleanQ = qInput.trim()
     const cleanCurrency = currencyInput.trim().toLowerCase()
     if (cleanCurrency && !/^[a-z]{3}$/.test(cleanCurrency)) {
-      setInputError('币种筛选须为 3 位 ISO 字母代码（如 usd、cad、eur），或留空。')
+      setInputError(t('d4u.orderCenter.invalidCurrencyError'))
       return
     }
     setInputError(null)
@@ -216,20 +229,20 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
-                统一订单中心 · Order Center
+                {t('d4u.orderCenter.title')}
               </Heading>
               <Badge color="blue" size="2xsmall">
-                权威单源 · Server-Driven Actions
+                {t('d4u.orderCenter.authoritativeBadge')}
               </Badge>
               {isSuperAdmin && (
                 <Badge color="purple" size="2xsmall">
                   <ShieldCheck className="mr-1 h-3 w-3" />
-                  超级管理员
+                  {t('d4u.orderCenter.superAdminBadge')}
                 </Badge>
               )}
             </div>
             <Text size="small" className="mt-1 text-ui-fg-subtle">
-              统一检索标品单、定制单与过渡账单；独立四态展示、精确安全整数账目汇总与服务端驱动动作工作台。
+              {t('d4u.orderCenter.subtitle')}
             </Text>
           </div>
 
@@ -242,7 +255,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                 onClick={() => setShowReplayPanel(prev => !prev)}
               >
                 <ShieldCheck />
-                {showReplayPanel ? '收起事件受控重放' : '超管：单事件受控重放'}
+                {showReplayPanel ? t('d4u.orderCenter.hideReplay') : t('d4u.orderCenter.showReplay')}
               </Button>
             )}
             <Button
@@ -253,7 +266,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
               onClick={refreshList}
             >
               <ArrowPath />
-              刷新列表
+              {t('d4u.orderCenter.refreshList')}
             </Button>
           </div>
         </div>
@@ -269,8 +282,8 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
       <Container className="space-y-4 p-4">
         {/* Top Row: Order Kind Tabs + Quick Review Risk Filter */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="订单类型筛选">
-            {KIND_TABS.map(tab => {
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('d4u.orderCenter.kindFilterAria')}>
+            {kindTabs.map(tab => {
               const active = orderKind === tab.value
               return (
                 <Button
@@ -297,11 +310,13 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
               onClick={handleToggleReviewOnly}
             >
               <ExclamationCircleSolid />
-              {riskStatus === 'review' ? '仅看「待核单」中（点击取消）' : '一键筛出待核单'}
+              {riskStatus === 'review'
+                ? t('d4u.orderCenter.reviewOnlyActive')
+                : t('d4u.orderCenter.reviewOnlyInactive')}
             </Button>
             {hasActiveFilters && (
               <Button type="button" size="small" variant="transparent" onClick={handleResetFilters}>
-                清空筛选
+                {t('d4u.orderCenter.resetFilters')}
               </Button>
             )}
           </div>
@@ -312,7 +327,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
           <div className="flex flex-col gap-2 md:flex-row">
             <div className="relative flex-1">
               <Input
-                placeholder="精确搜索：原生订单 ID / 主单号 (#1001, INV-1002, CO-...) / 原生展示号 / 定制 ID / cd_no"
+                placeholder={t('d4u.orderCenter.searchPlaceholder')}
                 value={qInput}
                 onPaste={e => {
                   // A single-line input silently strips newlines before onChange.
@@ -320,124 +335,130 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                   if (/[\r\n]/.test(raw)) {
                     e.preventDefault()
                     setQInput(raw)
-                    setInputError(orderSearchError(raw))
+                    setInputError(orderSearchError(raw, locale))
                   }
                 }}
                 onChange={e => setQInput(e.target.value)}
-                aria-label="多编号别名检索"
+                aria-label={t('d4u.orderCenter.searchAria')}
               />
             </div>
             <div className="w-full md:w-36">
               <Input
-                placeholder="币种 (如 usd)"
+                placeholder={t('d4u.orderCenter.currencyPlaceholder')}
                 maxLength={3}
                 value={currencyInput}
                 onChange={e => setCurrencyInput(e.target.value)}
-                aria-label="币种过滤"
+                aria-label={t('d4u.orderCenter.currencyAria')}
               />
             </div>
             <Button type="submit" size="small" variant="primary">
               <MagnifyingGlass />
-              精确查询
+              {t('d4u.orderCenter.searchButton')}
             </Button>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            {/* Radix caches native option text by value. Remount controlled selects on language changes. */}
             <Select
+              key={'orderStatus-' + locale}
               value={orderStatus || 'all'}
               onValueChange={v => {
                 setOrderStatus(v === 'all' ? '' : (v as OrderStatus))
                 setOffset(0)
               }}
             >
-              <Select.Trigger aria-label="订单态筛选">
-                <Select.Value placeholder="订单态" />
+              <Select.Trigger aria-label={t('d4u.orderCenter.filters.orderStatusAria')}>
+                <Select.Value placeholder={t('d4u.orderCenter.filters.orderStatusPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="all">全部订单态</Select.Item>
+                <Select.Item value="all">{t('d4u.orderCenter.filters.allOrderStatus')}</Select.Item>
                 {ORDER_FILTER_VALUES.order_status.map(st => (
                   <Select.Item key={st} value={st}>
-                    订单：{ORDER_STATUS_META[st].label}
+                    {t('d4u.orderCenter.filters.orderStatusPrefix', { label: getOrderStatusLabel(st, locale) })}
                   </Select.Item>
                 ))}
               </Select.Content>
             </Select>
 
             <Select
+              key={'paymentStatus-' + locale}
               value={paymentStatus || 'all'}
               onValueChange={v => {
                 setPaymentStatus(v === 'all' ? '' : (v as PaymentStatus))
                 setOffset(0)
               }}
             >
-              <Select.Trigger aria-label="支付态筛选">
-                <Select.Value placeholder="支付态" />
+              <Select.Trigger aria-label={t('d4u.orderCenter.filters.paymentStatusAria')}>
+                <Select.Value placeholder={t('d4u.orderCenter.filters.paymentStatusPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="all">全部支付态</Select.Item>
+                <Select.Item value="all">{t('d4u.orderCenter.filters.allPaymentStatus')}</Select.Item>
                 {ORDER_FILTER_VALUES.payment_status.map(st => (
                   <Select.Item key={st} value={st}>
-                    支付：{PAYMENT_STATUS_META[st].label}
+                    {t('d4u.orderCenter.filters.paymentStatusPrefix', { label: getPaymentStatusLabel(st, locale) })}
                   </Select.Item>
                 ))}
               </Select.Content>
             </Select>
 
             <Select
+              key={'refundStatus-' + locale}
               value={refundStatus || 'all'}
               onValueChange={v => {
                 setRefundStatus(v === 'all' ? '' : (v as RefundStatus))
                 setOffset(0)
               }}
             >
-              <Select.Trigger aria-label="退款态筛选">
-                <Select.Value placeholder="退款态" />
+              <Select.Trigger aria-label={t('d4u.orderCenter.filters.refundStatusAria')}>
+                <Select.Value placeholder={t('d4u.orderCenter.filters.refundStatusPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="all">全部退款态</Select.Item>
+                <Select.Item value="all">{t('d4u.orderCenter.filters.allRefundStatus')}</Select.Item>
                 {ORDER_FILTER_VALUES.refund_status.map(st => (
                   <Select.Item key={st} value={st}>
-                    退款：{REFUND_STATUS_META[st].label}
+                    {t('d4u.orderCenter.filters.refundStatusPrefix', { label: getRefundStatusLabel(st, locale) })}
                   </Select.Item>
                 ))}
               </Select.Content>
             </Select>
 
             <Select
+              key={'fulfillmentStatus-' + locale}
               value={fulfillmentStatus || 'all'}
               onValueChange={v => {
                 setFulfillmentStatus(v === 'all' ? '' : (v as FulfillmentStatus))
                 setOffset(0)
               }}
             >
-              <Select.Trigger aria-label="履约态筛选">
-                <Select.Value placeholder="履约态" />
+              <Select.Trigger aria-label={t('d4u.orderCenter.filters.fulfillmentStatusAria')}>
+                <Select.Value placeholder={t('d4u.orderCenter.filters.fulfillmentStatusPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="all">全部履约态</Select.Item>
+                <Select.Item value="all">{t('d4u.orderCenter.filters.allFulfillmentStatus')}</Select.Item>
                 {ORDER_FILTER_VALUES.fulfillment_status.map(st => (
                   <Select.Item key={st} value={st}>
-                    履约：{FULFILLMENT_STATUS_META[st].label}
+                    {t('d4u.orderCenter.filters.fulfillmentStatusPrefix', { label: getFulfillmentStatusLabel(st, locale) })}
                   </Select.Item>
                 ))}
               </Select.Content>
             </Select>
 
             <Select
+              key={'riskStatus-' + locale}
               value={riskStatus || 'all'}
               onValueChange={v => {
                 setRiskStatus(v === 'all' ? '' : (v as RiskStatus))
                 setOffset(0)
               }}
             >
-              <Select.Trigger aria-label="风险态筛选">
-                <Select.Value placeholder="风险态" />
+              <Select.Trigger aria-label={t('d4u.orderCenter.filters.riskStatusAria')}>
+                <Select.Value placeholder={t('d4u.orderCenter.filters.riskStatusPlaceholder')} />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="all">全部风险态</Select.Item>
+                <Select.Item value="all">{t('d4u.orderCenter.filters.allRiskStatus')}</Select.Item>
                 {ORDER_FILTER_VALUES.risk_status.map(st => (
                   <Select.Item key={st} value={st}>
-                    风险：{RISK_STATUS_META[st].label}
+                    {t('d4u.orderCenter.filters.riskStatusPrefix', { label: getRiskStatusLabel(st, locale) })}
                   </Select.Item>
                 ))}
               </Select.Content>
@@ -451,9 +472,13 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
           <Alert variant="info">
             <div className="flex items-center gap-1.5 text-xs">
               <Funnel className="h-4 w-4 shrink-0" />
-              别名检索「<span className="font-mono font-semibold">{query.q}</span>」命中{' '}
-              <span className="font-semibold">{page.count}</span>{' '}
-              笔授权候选订单，本页显示 {page.orders.length} 笔。请核对原生订单 ID 后打开详情。
+              <span>
+                {t('d4u.orderCenter.aliasMultiHit', {
+                  query: query.q,
+                  count: page.count,
+                  shown: page.orders.length,
+                })}
+              </span>
             </div>
           </Alert>
         )}
@@ -471,10 +496,10 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
         ) : !page ? null : page.orders.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
             <Text size="small" weight="plus" className="text-ui-fg-base">
-              未找到匹配的统一订单记录
+              {t('d4u.orderCenter.emptyTitle')}
             </Text>
             <Text size="xsmall" className="text-ui-fg-subtle">
-              请尝试切换筛选条件或核对精确编号（历史 WooCommerce 订单请切换至顶部「历史与原版订单管理」视图查看）。
+              {t('d4u.orderCenter.emptySubtitle')}
             </Text>
           </div>
         ) : (
@@ -482,13 +507,13 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
             <Table>
               <Table.Header>
                 <Table.Row>
-                  <Table.HeaderCell>主单号 / 类型 / 原生 ID</Table.HeaderCell>
-                  <Table.HeaderCell>独立四态（订单 / 支付 / 退款 / 履约）</Table.HeaderCell>
-                  <Table.HeaderCell>风险态</Table.HeaderCell>
-                  <Table.HeaderCell>应收 / 净收 / 差额</Table.HeaderCell>
-                  <Table.HeaderCell>可执行动作</Table.HeaderCell>
-                  <Table.HeaderCell>创建 / 更新 (UTC+8)</Table.HeaderCell>
-                  <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.orderCenter.table.colOrder')}</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.orderCenter.table.colStates')}</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.orderCenter.table.colRisk')}</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.orderCenter.table.colAmounts')}</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.orderCenter.table.colActionsCount')}</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.orderCenter.table.colTimestamps')}</Table.HeaderCell>
+                  <Table.HeaderCell className="text-right">{t('d4u.orderCenter.table.colActions')}</Table.HeaderCell>
                 </Table.Row>
               </Table.Header>
               <Table.Body>
@@ -496,7 +521,8 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                   const amounts = formatOrderAmountsSummary(
                     order.amounts,
                     order.currency_code,
-                    order.minor_digits
+                    order.minor_digits,
+                    locale
                   )
                   const staffAllowedCount = order.allowed_actions.filter(a => a !== 'pay').length
                   return (
@@ -514,7 +540,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                             {order.order_no}
                           </span>
                           <Badge color={ORDER_KIND_META[order.order_kind].color} size="2xsmall">
-                            {ORDER_KIND_META[order.order_kind].label}
+                            {getOrderKindLabel(order.order_kind, locale)}
                           </Badge>
                           {order.custom_stage !== null && (
                             <Badge color="grey" size="2xsmall">
@@ -525,32 +551,32 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-ui-fg-muted">
                           <span className="font-mono">{order.order_id}</span>
                           <span>·</span>
-                          <span>{ORDER_SOURCE_LABELS[order.source]}</span>
+                          <span>{getOrderSourceLabel(order.source, locale)}</span>
                         </div>
                       </Table.Cell>
 
                       <Table.Cell className="py-3">
                         <div className="flex flex-wrap gap-1.5">
                           <StatusBadge color={ORDER_STATUS_META[order.order_status].color}>
-                            {ORDER_STATUS_META[order.order_status].label}
+                            {getOrderStatusLabel(order.order_status, locale)}
                           </StatusBadge>
                           <StatusBadge color={PAYMENT_STATUS_META[order.payment_status].color}>
-                            {PAYMENT_STATUS_META[order.payment_status].label}
+                            {getPaymentStatusLabel(order.payment_status, locale)}
                           </StatusBadge>
                           <StatusBadge color={REFUND_STATUS_META[order.refund_status].color}>
-                            {REFUND_STATUS_META[order.refund_status].label}
+                            {getRefundStatusLabel(order.refund_status, locale)}
                           </StatusBadge>
                           <StatusBadge
                             color={FULFILLMENT_STATUS_META[order.fulfillment_status].color}
                           >
-                            {FULFILLMENT_STATUS_META[order.fulfillment_status].label}
+                            {getFulfillmentStatusLabel(order.fulfillment_status, locale)}
                           </StatusBadge>
                         </div>
                       </Table.Cell>
 
                       <Table.Cell className="py-3">
                         <Badge color={RISK_STATUS_META[order.risk_status].color} size="2xsmall">
-                          {RISK_STATUS_META[order.risk_status].label}
+                          {getRiskStatusLabel(order.risk_status, locale)}
                         </Badge>
                       </Table.Cell>
 
@@ -558,22 +584,28 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                         {!amounts.priced ? (
                           <div className="space-y-0.5">
                             <Badge color="orange" size="2xsmall">
-                              金额待核
+                              {t('d4u.orderCenter.unpriced')}
                             </Badge>
                             <div className="text-[11px] text-ui-fg-muted">
-                              amounts = null（不计为 0）
+                              {t('d4u.orderCenter.table.unpricedNullHint')}
                             </div>
                           </div>
                         ) : (
                           <div className="space-y-0.5 text-xs tabular-nums">
-                            <div className="font-medium text-ui-fg-base">应收：{amounts.total}</div>
-                            <div className="text-ui-fg-subtle">净收：{amounts.net}</div>
+                            <div className="font-medium text-ui-fg-base">
+                              {t('d4u.orderCenter.table.totalLabel', { amount: amounts.total })}
+                            </div>
+                            <div className="text-ui-fg-subtle">
+                              {t('d4u.orderCenter.table.netLabel', { amount: amounts.net })}
+                            </div>
                             {(order.amounts?.due_minor ?? 0) > 0 && (
-                              <div className="font-medium text-amber-700">待收：{amounts.due}</div>
+                              <div className="font-medium text-amber-700">
+                                {t('d4u.orderCenter.table.dueLabel', { amount: amounts.due })}
+                              </div>
                             )}
                             {(order.amounts?.overpaid_minor ?? 0) > 0 && (
                               <div className="font-medium text-purple-700">
-                                超收：{amounts.overpaid}
+                                {t('d4u.orderCenter.table.overpaidLabel', { amount: amounts.overpaid })}
                               </div>
                             )}
                           </div>
@@ -586,14 +618,20 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                           size="2xsmall"
                           className="tabular-nums"
                         >
-                          {staffAllowedCount} 项可用
+                          {t('d4u.orderCenter.table.actionsAvailable', { count: staffAllowedCount })}
                         </Badge>
                       </Table.Cell>
 
                       <Table.Cell className="py-3 text-xs text-ui-fg-subtle tabular-nums">
-                        <div>建：{formatOrderDateTime(order.created_at)}</div>
+                        <div>
+                          {t('d4u.orderCenter.table.createdShort', {
+                            value: formatOrderDateTime(order.created_at, locale),
+                          })}
+                        </div>
                         <div className="text-[11px] text-ui-fg-muted">
-                          更：{formatOrderDateTime(order.updated_at)}
+                          {t('d4u.orderCenter.table.updatedShort', {
+                            value: formatOrderDateTime(order.updated_at, locale),
+                          })}
                         </div>
                       </Table.Cell>
 
@@ -607,7 +645,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                             setSelectedOrderId(order.order_id)
                           }}
                         >
-                          详情 / 动作
+                          {t('d4u.orderCenter.table.detailAction')}
                         </Button>
                       </Table.Cell>
                     </Table.Row>
@@ -622,7 +660,12 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
         {page && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ui-border-base px-4 py-3 text-xs text-ui-fg-subtle">
             <div className="tabular-nums">
-              显示第 {rangeStart} - {rangeEnd} 条，共 {totalCount} 条（每页 {page.limit} 条）
+              {t('d4u.orderCenter.table.pagination', {
+                start: rangeStart,
+                end: rangeEnd,
+                total: totalCount,
+                limit: page.limit,
+              })}
             </div>
             <div className="flex items-center gap-2">
               <Button
@@ -632,7 +675,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                 disabled={page.offset === 0}
                 onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
               >
-                上一页
+                {t('d4u.common.previous')}
               </Button>
               <Button
                 type="button"
@@ -641,7 +684,7 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
                 disabled={page.offset + page.limit >= totalCount || page.offset + page.limit > MAX_ORDER_OFFSET}
                 onClick={() => setOffset(page.offset + page.limit)}
               >
-                下一页
+                {t('d4u.common.next')}
               </Button>
             </div>
           </div>

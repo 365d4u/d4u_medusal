@@ -1,3 +1,4 @@
+import { adminMessage, translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
@@ -16,13 +17,7 @@ import {
   Textarea,
   toast,
 } from '@medusajs/ui'
-import {
-  ArrowPath,
-  CurrencyDollar,
-  ExclamationCircleSolid,
-  Plus,
-  ShieldCheck,
-} from '@medusajs/icons'
+import { ArrowPath, CurrencyDollar, ExclamationCircleSolid, Plus, ShieldCheck } from '@medusajs/icons'
 import {
   clearPendingFinanceOp,
   customOrdersApi,
@@ -76,14 +71,13 @@ const OUTBOX_LIMIT = 20
 
 const FINANCE_PAYMENT_PROVIDERS: Array<{
   value: PaymentProviderCode
-  label: string
   online: boolean
 }> = [
-  { value: 'manual_recorded', label: '线下人工录款（现金 / 转账 / 刷卡）', online: false },
-  { value: 'bank_wire', label: '银行电汇', online: false },
-  { value: 'klarna', label: 'Klarna 分期', online: true },
-  { value: 'afterpay', label: 'Afterpay 分期', online: true },
-  { value: 'affirm', label: 'Affirm 分期', online: true },
+  { value: 'manual_recorded', online: false },
+  { value: 'bank_wire', online: false },
+  { value: 'klarna', online: true },
+  { value: 'afterpay', online: true },
+  { value: 'affirm', online: true },
 ]
 
 const MANUAL_BNPL_PROVIDERS: ReadonlyArray<PaymentProviderCode> = ['klarna', 'afterpay', 'affirm']
@@ -113,10 +107,9 @@ export function FinanceOutboxTab({
   pendingShortcut,
   onConsumeShortcut,
 }: FinanceOutboxTabProps) {
+  const { t, locale } = useAdminI18n()
   // --- Section 1: Payment Intents (Unallocated Exception Queue) ---
-  const [intentStatus, setIntentStatus] = useState<'all' | PaymentIntentStatus>(
-    'unallocated_needs_refund'
-  )
+  const [intentStatus, setIntentStatus] = useState<'all' | PaymentIntentStatus>('unallocated_needs_refund')
   const [intentsOffset, setIntentsOffset] = useState(0)
   const [intents, setIntents] = useState<CustomPaymentIntentRecord[]>([])
   const [intentsCount, setIntentsCount] = useState(0)
@@ -214,7 +207,11 @@ export function FinanceOutboxTab({
       setIntentsCount(typeof res.count === 'number' ? res.count : res.payment_intents.length)
     } catch (err) {
       if (seq !== intentsReqSeqRef.current) return
-      setIntentsError(err instanceof Error ? err.message : '加载异常支付意图失败')
+      setIntentsError(
+        err instanceof Error
+          ? err.message
+          : translateAdmin('d4u.customOrders.finance.toasts.loadIntentsFailed')
+      )
     } finally {
       if (seq === intentsReqSeqRef.current) {
         setLoadingIntents(false)
@@ -240,7 +237,11 @@ export function FinanceOutboxTab({
       if (seq !== refundsReqSeqRef.current) return
       setRefunds([])
       setRefundsCount(0)
-      setRefundsError(err instanceof Error ? err.message : '加载退款流水失败')
+      setRefundsError(
+        err instanceof Error
+          ? err.message
+          : translateAdmin('d4u.customOrders.finance.toasts.loadRefundsFailed')
+      )
     } finally {
       if (seq === refundsReqSeqRef.current) {
         setLoadingRefunds(false)
@@ -266,7 +267,11 @@ export function FinanceOutboxTab({
       setOutboxCount(typeof res.count === 'number' ? res.count : res.events.length)
     } catch (err) {
       if (seq !== outboxReqSeqRef.current) return
-      setOutboxError(err instanceof Error ? err.message : '加载 Outbox 事件失败')
+      setOutboxError(
+        err instanceof Error
+          ? err.message
+          : translateAdmin('d4u.customOrders.finance.toasts.loadOutboxFailed')
+      )
     } finally {
       if (seq === outboxReqSeqRef.current) {
         setLoadingOutbox(false)
@@ -302,13 +307,18 @@ export function FinanceOutboxTab({
     if (saved) {
       setIntentRefundRecovered(saved)
       setIntentRefundAmount(saved.amount_major)
-      setIntentRefundReason(saved.reason ?? (intent.failure_reason || '异常未拆账扣款原路退回'))
+      setIntentRefundReason(
+        saved.reason ??
+          (intent.failure_reason || t('d4u.customOrders.finance.toasts.defaultIntentRefundReason'))
+      )
       setIntentRefundProviderRefundId(saved.provider_refund_id ?? '')
       setIntentRefundKey(saved.idempotency_key)
     } else {
       setIntentRefundRecovered(null)
       setIntentRefundAmount(formatCentsToMajor(intent.amount_cents))
-      setIntentRefundReason(intent.failure_reason || '异常未拆账扣款原路退回')
+      setIntentRefundReason(
+        intent.failure_reason || t('d4u.customOrders.finance.toasts.defaultIntentRefundReason')
+      )
       setIntentRefundProviderRefundId('')
       setIntentRefundKey(generateIdempotencyKey('rf_intent'))
     }
@@ -319,7 +329,7 @@ export function FinanceOutboxTab({
     clearPendingFinanceOp('intent_refund', refundingIntent.id)
     setIntentRefundRecovered(null)
     setIntentRefundKey(generateIdempotencyKey('rf_intent'))
-    toast.info('已放弃上次未明结果的防重键并生成全新防重键')
+    toast.info(t('d4u.customOrders.finance.toasts.discardedKey'))
   }
 
   const handleSubmitIntentRefund = async (e: FormEvent) => {
@@ -334,9 +344,7 @@ export function FinanceOutboxTab({
       intentRefundRecovered ? intentRefundRecovered.amount_major : intentRefundAmount
     ).trim()
     const effectiveReason = (
-      intentRefundRecovered?.reason !== undefined
-        ? intentRefundRecovered.reason
-        : intentRefundReason
+      intentRefundRecovered?.reason !== undefined ? intentRefundRecovered.reason : intentRefundReason
     ).trim()
     const effectiveProviderRefundId = intentRefundProviderRefundId.trim()
 
@@ -345,16 +353,19 @@ export function FinanceOutboxTab({
     })
     if (amountCents === null || amountCents > targetIntent.amount_cents) {
       toast.error(
-        `退款金额必须大于 ${formatMoney(0, targetIntent.currency_code)}、不使用逗号作为小数点，且不超过捕获金额 ${formatMoney(targetIntent.amount_cents, targetIntent.currency_code)}`
+        t('d4u.customOrders.finance.toasts.invalidIntentRefundAmount', {
+          zero: formatMoney(0, targetIntent.currency_code),
+          max: formatMoney(targetIntent.amount_cents, targetIntent.currency_code),
+        })
       )
       return
     }
     if (!effectiveReason) {
-      toast.error('请填写退款原因')
+      toast.error(t('d4u.customOrders.finance.toasts.refundReasonRequired'))
       return
     }
     if (!effectiveKey) {
-      toast.error('请填写防重幂等键')
+      toast.error(t('d4u.customOrders.finance.toasts.idempotencyKeyRequired'))
       return
     }
 
@@ -365,15 +376,16 @@ export function FinanceOutboxTab({
       amount_major: effectiveAmountMajor,
       reason: effectiveReason,
       provider_refund_id: effectiveProviderRefundId || undefined,
-      summary: `异常意图 ${targetIntent.intent_no} 原路退款 ${formatMoney(amountCents, targetIntent.currency_code)}`,
+      summary: t('d4u.customOrders.finance.toasts.intentSummary', {
+        no: targetIntent.intent_no,
+        amount: formatMoney(amountCents, targetIntent.currency_code),
+      }),
       saved_at: new Date().toISOString(),
     }
     if (!isRestored) {
       const persisted = savePendingFinanceOp(basePendingRecord)
       if (!persisted) {
-        toast.warning(
-          '浏览器会话存储不可用，无法自动暂存防重键；如遇超时请手动记下当前防重幂等键再核对重试'
-        )
+        toast.warning(t('d4u.customOrders.finance.toasts.storageWarnSave'))
       }
     }
 
@@ -392,29 +404,30 @@ export function FinanceOutboxTab({
           refund_id: res.id,
           refund_no: res.refund_no,
           provider_refund_id:
-            res.provider_refund_id ??
-            (effectiveProviderRefundId || basePendingRecord.provider_refund_id),
+            res.provider_refund_id ?? (effectiveProviderRefundId || basePendingRecord.provider_refund_id),
         }
         const persisted = savePendingFinanceOp(pendingReceiptRecord)
         if (!persisted) {
-          toast.warning(
-            '浏览器会话存储不可用，未能持久化在途退款防重键，请手动记录原防重幂等键与退款单号'
-          )
+          toast.warning(t('d4u.customOrders.finance.toasts.storageWarnPending'))
         }
         setIntentRefundRecovered(pendingReceiptRecord)
-        toast.warning(
-          `退款单 ${res.refund_no} 在途处理中（pending），已保留原防重键；如超时请重开并填写 PayPal 商户退款号继续使用原防重键对账`
-        )
+        toast.warning(t('d4u.customOrders.finance.toasts.refundPendingWarn', { refundNo: res.refund_no }))
       } else {
         clearPendingFinanceOp('intent_refund', targetIntent.id)
         setIntentRefundRecovered(null)
         if (res.status === 'failed') {
           toast.error(
-            `原路退款单 ${res.refund_no} 执行失败${res.failure_reason ? `：${res.failure_reason}` : ''}`
+            t('d4u.customOrders.finance.toasts.refundFailed', {
+              refundNo: res.refund_no,
+              reason: res.failure_reason ? `: ${res.failure_reason}` : '',
+            })
           )
         } else {
           toast.success(
-            `原路退款单 ${res.refund_no} 已提交（当前状态：${getRefundStatusMeta(res.status).label}）`
+            t('d4u.customOrders.finance.toasts.refundSubmitted', {
+              refundNo: res.refund_no,
+              status: getRefundStatusMeta(res.status).label,
+            })
           )
         }
       }
@@ -430,7 +443,9 @@ export function FinanceOutboxTab({
         clearPendingFinanceOp('intent_refund', targetIntent.id)
         setIntentRefundRecovered(null)
       }
-      toast.error(err instanceof Error ? err.message : '发起异常意图原路退款失败')
+      toast.error(
+        err instanceof Error ? err.message : t('d4u.customOrders.finance.toasts.intentRefundFailed')
+      )
     } finally {
       setIntentRefundBusy(false)
     }
@@ -441,7 +456,7 @@ export function FinanceOutboxTab({
     e.preventDefault()
     if (!closingRefund) return
     if (!closeReason.trim()) {
-      toast.error('请填写商户后台核对未执行退款的明确依据')
+      toast.error(t('d4u.customOrders.finance.toasts.closeReasonRequired'))
       return
     }
     setCloseBusy(true)
@@ -449,13 +464,13 @@ export function FinanceOutboxTab({
       await customOrdersApi.closePendingRefund(closingRefund.id, {
         reason: closeReason.trim(),
       })
-      toast.success(`退款单 ${closingRefund.refund_no} 已人工结案并释放预留额度`)
+      toast.success(t('d4u.customOrders.finance.toasts.refundClosed', { refundNo: closingRefund.refund_no }))
       setClosingRefund(null)
       setCloseReason('')
       await loadRefunds()
       onDataMutated?.()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '人工结案失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.finance.toasts.refundCloseFailed'))
     } finally {
       setCloseBusy(false)
     }
@@ -495,7 +510,7 @@ export function FinanceOutboxTab({
     async (overrideId?: string) => {
       const id = (overrideId ?? orderRefundLookupId).trim()
       if (!id) {
-        toast.error('请输入定制业务单号（CO_...）或内部主键（co_...）')
+        toast.error(translateAdmin('d4u.customOrders.finance.toasts.enterOrderLookup'))
         return
       }
       const seq = ++orderRefundLookupSeqRef.current
@@ -511,9 +526,7 @@ export function FinanceOutboxTab({
         if (saved) {
           setOrderRefundRecovered(saved)
           setOrderRefundKey(saved.idempotency_key)
-          const matchedTranche = saved.tranche_id
-            ? captured.find(p => p.id === saved.tranche_id)
-            : undefined
+          const matchedTranche = saved.tranche_id ? captured.find(p => p.id === saved.tranche_id) : undefined
           if (matchedTranche) {
             setOrderRefundTrancheId(matchedTranche.id)
           } else if (captured.length > 0) {
@@ -534,17 +547,13 @@ export function FinanceOutboxTab({
           if (captured.length > 0) {
             const orderRefundableCap = getOrderRefundableCents(detail)
             const preferredTranche =
-              captured.find(
-                p => getEffectiveTrancheRefundableCents(p, orderRefundableCap) > 0
-              ) ?? captured[0]
+              captured.find(p => getEffectiveTrancheRefundableCents(p, orderRefundableCap) > 0) ?? captured[0]
             const effectiveRefundable = getEffectiveTrancheRefundableCents(
               preferredTranche,
               orderRefundableCap
             )
             setOrderRefundTrancheId(preferredTranche.id)
-            setOrderRefundAmount(
-              effectiveRefundable > 0 ? formatCentsToMajor(effectiveRefundable) : ''
-            )
+            setOrderRefundAmount(effectiveRefundable > 0 ? formatCentsToMajor(effectiveRefundable) : '')
           } else {
             setOrderRefundTrancheId('')
             setOrderRefundAmount('')
@@ -553,7 +562,11 @@ export function FinanceOutboxTab({
       } catch (err) {
         if (seq !== orderRefundLookupSeqRef.current) return
         setOrderRefundDetail(null)
-        toast.error(err instanceof Error ? err.message : '查询定制单失败')
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : translateAdmin('d4u.customOrders.finance.toasts.lookupOrderFailed')
+        )
       } finally {
         if (seq === orderRefundLookupSeqRef.current) {
           setOrderRefundLoading(false)
@@ -566,9 +579,7 @@ export function FinanceOutboxTab({
   const capturedOrderRefundTranches = orderRefundDetail
     ? orderRefundDetail.payments.filter(p => p.status === 'captured')
     : []
-  const orderRefundableCeiling = orderRefundDetail
-    ? getOrderRefundableCents(orderRefundDetail)
-    : 0
+  const orderRefundableCeiling = orderRefundDetail ? getOrderRefundableCents(orderRefundDetail) : 0
   const selectedOrderRefundTranche =
     capturedOrderRefundTranches.find(p => p.id === orderRefundTrancheId) ?? null
   const selectedOrderRefundSummary = selectedOrderRefundTranche
@@ -580,19 +591,17 @@ export function FinanceOutboxTab({
   const orderRefundDetailMatched = Boolean(
     orderRefundDetail && matchesOrderLookup(orderRefundDetail.order, orderRefundLookupId)
   )
-  const parsedOrderRefundInputCents = orderRefundAmount.trim()
-    ? parseMajorToCents(orderRefundAmount)
-    : null
+  const parsedOrderRefundInputCents = orderRefundAmount.trim() ? parseMajorToCents(orderRefundAmount) : null
   const orderRefundExceedsRefundable = Boolean(
     !orderRefundRecovered &&
-      selectedOrderRefundTranche &&
-      parsedOrderRefundInputCents !== null &&
-      parsedOrderRefundInputCents > selectedEffectiveRefundableCents
+    selectedOrderRefundTranche &&
+    parsedOrderRefundInputCents !== null &&
+    parsedOrderRefundInputCents > selectedEffectiveRefundableCents
   )
   const orderRefundCanSubmit = Boolean(
     orderRefundDetailMatched &&
-      selectedOrderRefundTranche &&
-      (Boolean(orderRefundRecovered) || selectedEffectiveRefundableCents > 0)
+    selectedOrderRefundTranche &&
+    (Boolean(orderRefundRecovered) || selectedEffectiveRefundableCents > 0)
   )
 
   const handleSelectOrderRefundTranche = (trancheId: string) => {
@@ -600,13 +609,8 @@ export function FinanceOutboxTab({
     setOrderRefundTrancheId(trancheId)
     const tranche = capturedOrderRefundTranches.find(p => p.id === trancheId)
     if (tranche) {
-      const effectiveRefundable = getEffectiveTrancheRefundableCents(
-        tranche,
-        orderRefundableCeiling
-      )
-      setOrderRefundAmount(
-        effectiveRefundable > 0 ? formatCentsToMajor(effectiveRefundable) : ''
-      )
+      const effectiveRefundable = getEffectiveTrancheRefundableCents(tranche, orderRefundableCeiling)
+      setOrderRefundAmount(effectiveRefundable > 0 ? formatCentsToMajor(effectiveRefundable) : '')
     }
   }
 
@@ -615,13 +619,13 @@ export function FinanceOutboxTab({
     clearPendingFinanceOp('order_refund', orderRefundDetail.order.id)
     setOrderRefundRecovered(null)
     setOrderRefundKey(generateIdempotencyKey('rf_ord'))
-    toast.info('已放弃上次未明结果的防重键并生成全新防重键')
+    toast.info(t('d4u.customOrders.finance.toasts.discardedKey'))
   }
 
   const handleSubmitOrderRefund = async (e: FormEvent) => {
     e.preventDefault()
     if (!orderRefundDetail || !matchesOrderLookup(orderRefundDetail.order, orderRefundLookupId)) {
-      toast.error('请先点击「查询实收流水」确认目标定制单信息一致后再提交')
+      toast.error(t('d4u.customOrders.finance.toasts.lookupTranchesFirst'))
       return
     }
     const isRestored = Boolean(orderRefundRecovered)
@@ -629,7 +633,7 @@ export function FinanceOutboxTab({
     const effectiveTranche =
       capturedOrderRefundTranches.find(p => p.id === effectiveTrancheId) ?? selectedOrderRefundTranche
     if (!effectiveTranche) {
-      toast.error('请选择要退回的实收流水')
+      toast.error(t('d4u.customOrders.finance.toasts.selectTranche'))
       return
     }
     const effectiveAmountMajor = (
@@ -642,35 +646,36 @@ export function FinanceOutboxTab({
       orderRefundRecovered ? (orderRefundRecovered.offline_reference ?? '') : orderRefundOfflineRef
     ).trim()
     const effectiveProviderRefundId = orderRefundProviderRefundId.trim()
-    const effectiveKey = (
-      orderRefundRecovered ? orderRefundRecovered.idempotency_key : orderRefundKey
-    ).trim()
+    const effectiveKey = (orderRefundRecovered ? orderRefundRecovered.idempotency_key : orderRefundKey).trim()
 
     const trancheSummary = getTrancheRefundSummary(effectiveTranche)
     const effectiveRefundableCents = getEffectiveTrancheRefundableCents(
       effectiveTranche,
       getOrderRefundableCents(orderRefundDetail)
     )
-    const maxAllowedCents = isRestored
-      ? trancheSummary.amount_cents
-      : effectiveRefundableCents
+    const maxAllowedCents = isRestored ? trancheSummary.amount_cents : effectiveRefundableCents
     if (!isRestored && maxAllowedCents <= 0) {
-      toast.error('该笔实收流水本次实际可退上限为 $0.00，请核对订单级可退上限或在途退款后再操作')
+      toast.error(t('d4u.customOrders.finance.toasts.trancheZeroCap'))
       return
     }
     const amountCents = parseMajorToCents(effectiveAmountMajor, { maxCents: maxAllowedCents })
     if (amountCents === null || amountCents > maxAllowedCents) {
       toast.error(
-        `退款金额必须为正数、不使用逗号作为小数点，且不超过${isRestored ? '实收流水金额' : '本次实际可退上限'} ${formatMoney(maxAllowedCents, effectiveTranche.currency_code)}`
+        t('d4u.customOrders.finance.toasts.invalidOrderRefundAmount', {
+          capLabel: isRestored
+            ? t('d4u.customOrders.finance.toasts.capLabelRestored')
+            : t('d4u.customOrders.finance.toasts.capLabelEffective'),
+          max: formatMoney(maxAllowedCents, effectiveTranche.currency_code),
+        })
       )
       return
     }
     if (!effectiveReason) {
-      toast.error('请填写退款原因')
+      toast.error(t('d4u.customOrders.finance.toasts.refundReasonRequired'))
       return
     }
     if (!effectiveKey) {
-      toast.error('请填写防重幂等键')
+      toast.error(t('d4u.customOrders.finance.toasts.idempotencyKeyRequired'))
       return
     }
 
@@ -684,15 +689,16 @@ export function FinanceOutboxTab({
       reason: effectiveReason,
       offline_reference: effectiveOfflineRef || undefined,
       provider_refund_id: effectiveProviderRefundId || undefined,
-      summary: `定制单 ${targetOrder.order_no} 退款 ${formatMoney(amountCents, targetOrder.currency_code)}`,
+      summary: t('d4u.customOrders.finance.toasts.orderRefundSummary', {
+        no: targetOrder.order_no,
+        amount: formatMoney(amountCents, targetOrder.currency_code),
+      }),
       saved_at: new Date().toISOString(),
     }
     if (!isRestored) {
       const persisted = savePendingFinanceOp(basePendingRecord)
       if (!persisted) {
-        toast.warning(
-          '浏览器会话存储不可用，无法自动暂存防重键；如遇超时请手动记下当前防重幂等键再核对重试'
-        )
+        toast.warning(t('d4u.customOrders.finance.toasts.storageWarnSave'))
       }
     }
 
@@ -713,29 +719,30 @@ export function FinanceOutboxTab({
           refund_id: res.id,
           refund_no: res.refund_no,
           provider_refund_id:
-            res.provider_refund_id ??
-            (effectiveProviderRefundId || basePendingRecord.provider_refund_id),
+            res.provider_refund_id ?? (effectiveProviderRefundId || basePendingRecord.provider_refund_id),
         }
         const persisted = savePendingFinanceOp(pendingReceiptRecord)
         if (!persisted) {
-          toast.warning(
-            '浏览器会话存储不可用，未能持久化在途退款防重键，请手动记录原防重幂等键与退款单号'
-          )
+          toast.warning(t('d4u.customOrders.finance.toasts.storageWarnPending'))
         }
         setOrderRefundRecovered(pendingReceiptRecord)
-        toast.warning(
-          `退款单 ${res.refund_no} 在途处理中（pending），已保留原防重键；如超时请重开并填写 PayPal 商户退款号继续使用原防重键对账`
-        )
+        toast.warning(t('d4u.customOrders.finance.toasts.refundPendingWarn', { refundNo: res.refund_no }))
       } else {
         clearPendingFinanceOp('order_refund', targetOrder.id)
         setOrderRefundRecovered(null)
         if (res.status === 'failed') {
           toast.error(
-            `订单退款单 ${res.refund_no} 执行失败${res.failure_reason ? `：${res.failure_reason}` : ''}`
+            t('d4u.customOrders.finance.toasts.refundFailed', {
+              refundNo: res.refund_no,
+              reason: res.failure_reason ? `: ${res.failure_reason}` : '',
+            })
           )
         } else {
           toast.success(
-            `订单退款单 ${res.refund_no} 已提交（当前状态：${getRefundStatusMeta(res.status).label}）`
+            t('d4u.customOrders.finance.toasts.refundSubmitted', {
+              refundNo: res.refund_no,
+              status: getRefundStatusMeta(res.status).label,
+            })
           )
         }
       }
@@ -751,7 +758,7 @@ export function FinanceOutboxTab({
         clearPendingFinanceOp('order_refund', targetOrder.id)
         setOrderRefundRecovered(null)
       }
-      toast.error(err instanceof Error ? err.message : '发起订单退款失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.finance.toasts.orderRefundFailed'))
     } finally {
       setOrderRefundBusy(false)
     }
@@ -794,7 +801,7 @@ export function FinanceOutboxTab({
     async (overrideId?: string) => {
       const id = (overrideId ?? recordPayLookupId).trim()
       if (!id) {
-        toast.error('请输入定制业务单号（CO_...）或内部主键（co_...）')
+        toast.error(translateAdmin('d4u.customOrders.finance.toasts.enterOrderLookup'))
         return
       }
       const seq = ++recordPayLookupSeqRef.current
@@ -846,7 +853,11 @@ export function FinanceOutboxTab({
       } catch (err) {
         if (seq !== recordPayLookupSeqRef.current) return
         setRecordPayDetail(null)
-        toast.error(err instanceof Error ? err.message : '查询定制单失败')
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : translateAdmin('d4u.customOrders.finance.toasts.lookupOrderFailed')
+        )
       } finally {
         if (seq === recordPayLookupSeqRef.current) {
           setRecordPayLoading(false)
@@ -900,34 +911,28 @@ export function FinanceOutboxTab({
   const isRecordPayRestored = Boolean(recordPayRecovered)
   const recordPayIsClosedOrder = Boolean(
     recordPayDetail &&
-      (recordPayDetail.order.status === 'shipped' ||
-        recordPayDetail.order.status === 'completed' ||
-        recordPayDetail.order.status === 'cancelled')
+    (recordPayDetail.order.status === 'shipped' ||
+      recordPayDetail.order.status === 'completed' ||
+      recordPayDetail.order.status === 'cancelled')
   )
-  const recordPayHasBalance = Boolean(
-    recordPayDetail && recordPayDetail.progress.remaining_balance_cents > 0
-  )
+  const recordPayHasBalance = Boolean(recordPayDetail && recordPayDetail.progress.remaining_balance_cents > 0)
   const recordPayBlockedForNewPayment = Boolean(
-    recordPayDetailMatched &&
-      !isRecordPayRestored &&
-      (recordPayIsClosedOrder || !recordPayHasBalance)
+    recordPayDetailMatched && !isRecordPayRestored && (recordPayIsClosedOrder || !recordPayHasBalance)
   )
-  const recordPayCanSubmit = Boolean(
-    recordPayDetailMatched && !recordPayBlockedForNewPayment
-  )
+  const recordPayCanSubmit = Boolean(recordPayDetailMatched && !recordPayBlockedForNewPayment)
 
   const handleDiscardRecoveredRecordPay = () => {
     if (!recordPayDetail) return
     clearPendingFinanceOp('record_payment', recordPayDetail.order.id)
     setRecordPayRecovered(null)
     setRecordPayKey(generateIdempotencyKey('pay_fin'))
-    toast.info('已放弃上次未明结果的防重键并生成全新防重键')
+    toast.info(t('d4u.customOrders.finance.toasts.discardedKey'))
   }
 
   const handleSubmitRecordPayment = async (e: FormEvent) => {
     e.preventDefault()
     if (!recordPayDetail || !matchesOrderLookup(recordPayDetail.order, recordPayLookupId)) {
-      toast.error('请先点击「查询剩余欠款」核对目标定制单及币种后再提交')
+      toast.error(t('d4u.customOrders.finance.toasts.lookupBalanceFirst'))
       return
     }
     const targetOrder = recordPayDetail.order
@@ -939,12 +944,14 @@ export function FinanceOutboxTab({
         targetOrder.status === 'cancelled'
       ) {
         toast.error(
-          `当前定制单状态为「${getOrderStatusMeta(targetOrder).label}」，已处于关闭态，不可再新建财务录款`
+          t('d4u.customOrders.finance.toasts.orderClosedNoPay', {
+            status: getOrderStatusMeta(targetOrder).label,
+          })
         )
         return
       }
       if (recordPayDetail.progress.remaining_balance_cents <= 0) {
-        toast.error('当前定制单已无剩余应付余额，不可再新建财务录款')
+        toast.error(t('d4u.customOrders.finance.toasts.orderZeroBalanceNoPay'))
         return
       }
     }
@@ -960,9 +967,7 @@ export function FinanceOutboxTab({
     const effectiveTxId = (
       recordPayRecovered ? (recordPayRecovered.provider_transaction_id ?? '') : recordPayTxId
     ).trim()
-    const effectiveNote = (
-      recordPayRecovered ? (recordPayRecovered.note ?? '') : recordPayNote
-    ).trim()
+    const effectiveNote = (recordPayRecovered ? (recordPayRecovered.note ?? '') : recordPayNote).trim()
     const effectiveInstallmentCountStr = (
       recordPayRecovered ? (recordPayRecovered.installment_count ?? '') : recordPayInstallmentCount
     ).trim()
@@ -973,29 +978,25 @@ export function FinanceOutboxTab({
       typeof recordPayRecovered?.settled_upfront === 'boolean'
         ? recordPayRecovered.settled_upfront
         : recordPaySettledUpfront
-    const effectiveKey = (
-      recordPayRecovered ? recordPayRecovered.idempotency_key : recordPayKey
-    ).trim()
-    const effectiveProviderMeta = FINANCE_PAYMENT_PROVIDERS.find(
-      p => p.value === effectiveProvider
-    )
+    const effectiveKey = (recordPayRecovered ? recordPayRecovered.idempotency_key : recordPayKey).trim()
+    const effectiveProviderMeta = FINANCE_PAYMENT_PROVIDERS.find(p => p.value === effectiveProvider)
     const effectiveIsBnpl = MANUAL_BNPL_PROVIDERS.includes(effectiveProvider)
 
     const amountCents = parseMajorToCents(effectiveAmountMajor)
     if (amountCents === null) {
-      toast.error('录款金额必须为正数且最多两位小数（不支持逗号作为小数点）')
+      toast.error(t('d4u.customOrders.finance.toasts.invalidRecordPayAmount'))
       return
     }
     if (!effectiveKey) {
-      toast.error('请填写防重幂等键')
+      toast.error(t('d4u.customOrders.finance.toasts.idempotencyKeyRequired'))
       return
     }
     if (effectiveProviderMeta?.online && !effectiveTxId) {
-      toast.error('BNPL / 线上分期录款必须填写外部交易流水号')
+      toast.error(t('d4u.customOrders.finance.toasts.onlineTxRequired'))
       return
     }
     if (!effectiveProviderMeta?.online && !effectiveTxId && !effectiveNote) {
-      toast.error('线下录款须至少填写外部凭据号或财务备注')
+      toast.error(t('d4u.customOrders.finance.toasts.offlineEvidenceRequired'))
       return
     }
 
@@ -1006,7 +1007,7 @@ export function FinanceOutboxTab({
       installmentCountNum !== undefined &&
       (!Number.isSafeInteger(installmentCountNum) || installmentCountNum <= 0)
     ) {
-      toast.error('分期期数须为正整数')
+      toast.error(t('d4u.customOrders.finance.toasts.invalidInstallmentCount'))
       return
     }
 
@@ -1022,15 +1023,16 @@ export function FinanceOutboxTab({
       installment_count: effectiveInstallmentCountStr || undefined,
       plan_reference: effectivePlanRef || undefined,
       settled_upfront: effectiveSettledUpfront,
-      summary: `定制单 ${targetOrder.order_no} 录款 ${formatMoney(amountCents, targetOrder.currency_code)}`,
+      summary: t('d4u.customOrders.finance.toasts.recordPaySummary', {
+        no: targetOrder.order_no,
+        amount: formatMoney(amountCents, targetOrder.currency_code),
+      }),
       saved_at: new Date().toISOString(),
     }
     if (!isRestored) {
       const persisted = savePendingFinanceOp(basePendingRecord)
       if (!persisted) {
-        toast.warning(
-          '浏览器会话存储不可用，无法自动暂存防重键；如遇超时请手动记下当前防重幂等键再核对重试'
-        )
+        toast.warning(t('d4u.customOrders.finance.toasts.storageWarnSave'))
       }
     }
 
@@ -1057,7 +1059,7 @@ export function FinanceOutboxTab({
       })
       clearPendingFinanceOp('record_payment', targetOrder.id)
       setRecordPayRecovered(null)
-      toast.success('财务录款已成功入账并刷新订单进度池')
+      toast.success(t('d4u.customOrders.finance.toasts.recordPaySuccess'))
       setRecordPayOpen(false)
       await loadOutbox()
       onDataMutated?.()
@@ -1070,7 +1072,7 @@ export function FinanceOutboxTab({
         clearPendingFinanceOp('record_payment', targetOrder.id)
         setRecordPayRecovered(null)
       }
-      toast.error(err instanceof Error ? err.message : '财务录款失败')
+      toast.error(err instanceof Error ? err.message : t('d4u.customOrders.finance.toasts.recordPayFailed'))
     } finally {
       setRecordPayBusy(false)
     }
@@ -1082,10 +1084,14 @@ export function FinanceOutboxTab({
     try {
       await customOrdersApi.replayOutboxEvent(event.id)
       const channelLabel = getOutboxChannelMeta(event.delivery_channel).label
-      toast.success(`事件 ${event.event_key}（${channelLabel}）已重新加入待投递队列`)
+      toast.success(
+        t('d4u.customOrders.finance.toasts.outboxReplayed', { key: event.event_key, channel: channelLabel })
+      )
       await loadOutbox()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '单通道重推失败')
+      toast.error(
+        err instanceof Error ? err.message : t('d4u.customOrders.finance.toasts.outboxReplayFailed')
+      )
     } finally {
       setRetryingEventId(null)
     }
@@ -1105,20 +1111,21 @@ export function FinanceOutboxTab({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                  高优先级 · 异常待退款队列（Payment Intents）
+                  {t('d4u.customOrders.finance.intentsTitle')}
                 </Heading>
                 <Badge color="grey" size="2xsmall" className="tabular-nums">
-                  共 {intentsCount} 条
+                  {t('d4u.customOrders.finance.totalRows', { count: intentsCount })}
                 </Badge>
                 {unallocatedCount > 0 && (
                   <Badge color="red" size="2xsmall">
-                    {intentStatus === 'unallocated_needs_refund' ? intentsCount : unallocatedCount}{' '}
-                    笔异常扣款待原路退回
+                    {t('d4u.customOrders.finance.unallocatedBadge', {
+                      count: intentStatus === 'unallocated_needs_refund' ? intentsCount : unallocatedCount,
+                    })}
                   </Badge>
                 )}
               </div>
               <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-                客户网关已扣款但因卡片取消/过期/余额变动未能拆账的异常捕获单，请核对后及时发起原路退款。
+                {t('d4u.customOrders.finance.intentsSubtitle')}
               </Text>
             </div>
           </div>
@@ -1126,6 +1133,7 @@ export function FinanceOutboxTab({
           <div className="flex flex-wrap items-center gap-2">
             <div className="w-52">
               <Select
+                key={'intentStatus-' + locale}
                 size="small"
                 value={intentStatus}
                 onValueChange={v => {
@@ -1137,14 +1145,20 @@ export function FinanceOutboxTab({
                   <Select.Value />
                 </Select.Trigger>
                 <Select.Content>
-                  <Select.Item value="unallocated_needs_refund">仅异常待退款</Select.Item>
-                  <Select.Item value="captured_pending_allocation">已扣款待拆账</Select.Item>
-                  <Select.Item value="settled">已入账</Select.Item>
-                  <Select.Item value="pending_gateway">网关处理中</Select.Item>
-                  <Select.Item value="failed">失败</Select.Item>
-                  <Select.Item value="cancelled">已取消 / 已退清</Select.Item>
-                  <Select.Item value="expired">已过期</Select.Item>
-                  <Select.Item value="all">全部状态</Select.Item>
+                  <Select.Item value="unallocated_needs_refund">
+                    {t('d4u.customOrders.finance.filterNeedsRefund')}
+                  </Select.Item>
+                  <Select.Item value="captured_pending_allocation">
+                    {t('d4u.customOrders.finance.filterPendingAlloc')}
+                  </Select.Item>
+                  <Select.Item value="settled">{t('d4u.customOrders.finance.filterSettled')}</Select.Item>
+                  <Select.Item value="pending_gateway">
+                    {t('d4u.customOrders.finance.filterPendingGw')}
+                  </Select.Item>
+                  <Select.Item value="failed">{t('d4u.customOrders.finance.filterFailed')}</Select.Item>
+                  <Select.Item value="cancelled">{t('d4u.customOrders.finance.filterCancelled')}</Select.Item>
+                  <Select.Item value="expired">{t('d4u.customOrders.finance.filterExpired')}</Select.Item>
+                  <Select.Item value="all">{t('d4u.customOrders.finance.filterAllStatus')}</Select.Item>
                 </Select.Content>
               </Select>
             </div>
@@ -1156,7 +1170,7 @@ export function FinanceOutboxTab({
               onClick={() => void loadIntents()}
             >
               <ArrowPath />
-              刷新
+              {t('d4u.common.refresh')}
             </Button>
           </div>
         </div>
@@ -1169,11 +1183,11 @@ export function FinanceOutboxTab({
 
         {loadingIntents && intents.length === 0 ? (
           <div className="p-8 text-center text-sm text-ui-fg-subtle">
-            正在加载支付意图异常队列…
+            {t('d4u.customOrders.finance.loadingIntents')}
           </div>
         ) : intents.length === 0 ? (
           <div className="p-8 text-center text-sm text-ui-fg-subtle">
-            当前筛选条件下暂无异常待退款记录。
+            {t('d4u.customOrders.finance.noIntents')}
           </div>
         ) : (
           <>
@@ -1181,13 +1195,17 @@ export function FinanceOutboxTab({
               <Table>
                 <Table.Header>
                   <Table.Row>
-                    <Table.HeaderCell>原意图号 / 外部交易号</Table.HeaderCell>
-                    <Table.HeaderCell>状态</Table.HeaderCell>
-                    <Table.HeaderCell>支付渠道</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">异常捕获金额</Table.HeaderCell>
-                    <Table.HeaderCell>关联对象</Table.HeaderCell>
-                    <Table.HeaderCell>失败原因 / 捕获时间</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colIntentNo')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colStatus')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colProvider')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">
+                      {t('d4u.customOrders.finance.colCapturedAmount')}
+                    </Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colTarget')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colFailureTime')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">
+                      {t('d4u.customOrders.finance.colActions')}
+                    </Table.HeaderCell>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
@@ -1224,7 +1242,7 @@ export function FinanceOutboxTab({
                             </button>
                           ) : intent.payment_card_id ? (
                             <span className="font-mono text-ui-fg-subtle">
-                              卡片 {intent.payment_card_id}
+                              {t('d4u.customOrders.finance.cardTarget', { id: intent.payment_card_id })}
                             </span>
                           ) : (
                             '—'
@@ -1247,7 +1265,7 @@ export function FinanceOutboxTab({
                               variant="danger"
                               onClick={() => openIntentRefundModal(intent)}
                             >
-                              发起原路退款
+                              {t('d4u.customOrders.finance.issueOriginalRefund')}
                             </Button>
                           ) : (
                             <span className="text-xs text-ui-fg-muted">—</span>
@@ -1266,8 +1284,12 @@ export function FinanceOutboxTab({
           <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
             <span className="tabular-nums">
               {intents.length > 0
-                ? `第 ${intentsOffset + 1}–${Math.min(intentsOffset + intents.length, intentsCount)} 条，共 ${intentsCount} 条`
-                : `当前页暂无记录，共 ${intentsCount} 条`}
+                ? t('d4u.customOrders.finance.pagination', {
+                    start: intentsOffset + 1,
+                    end: Math.min(intentsOffset + intents.length, intentsCount),
+                    total: intentsCount,
+                  })
+                : t('d4u.customOrders.finance.paginationEmpty', { total: intentsCount })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -1277,7 +1299,7 @@ export function FinanceOutboxTab({
                 disabled={intentsOffset === 0 || loadingIntents}
                 onClick={() => setIntentsOffset(prev => Math.max(0, prev - INTENTS_LIMIT))}
               >
-                上一页
+                {t('d4u.common.previous')}
               </Button>
               <Button
                 type="button"
@@ -1286,7 +1308,7 @@ export function FinanceOutboxTab({
                 disabled={intentsOffset + INTENTS_LIMIT >= intentsCount || loadingIntents}
                 onClick={() => setIntentsOffset(prev => prev + INTENTS_LIMIT)}
               >
-                下一页
+                {t('d4u.common.next')}
               </Button>
             </div>
           </div>
@@ -1301,25 +1323,25 @@ export function FinanceOutboxTab({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                退款流水管理 · 订单退款与财务录款
+                {t('d4u.customOrders.finance.refundsTitle')}
               </Heading>
               <Badge color="grey" size="2xsmall" className="tabular-nums">
-                共 {refundsCount} 条
+                {t('d4u.customOrders.finance.totalRows', { count: refundsCount })}
               </Badge>
             </div>
             <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-              管理员仅对满足后端核对条件的滞留待处理退款执行人工结案。
+              {t('d4u.customOrders.finance.refundsSubtitle')}
             </Text>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="small" variant="secondary" onClick={openRecordPayModal}>
               <Plus />
-              财务录款（线下 / BNPL）
+              {t('d4u.customOrders.finance.recordPayBtn')}
             </Button>
             <Button type="button" size="small" variant="primary" onClick={openOrderRefundModal}>
               <CurrencyDollar />
-              发起订单退款
+              {t('d4u.customOrders.finance.orderRefundBtn')}
             </Button>
           </div>
         </div>
@@ -1328,10 +1350,10 @@ export function FinanceOutboxTab({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ['all', '全部'],
-                ['pending', '处理中（pending）'],
-                ['succeeded', '退款成功（succeeded）'],
-                ['failed', '失败 / 已结案（failed）'],
+                ['all', t('d4u.customOrders.finance.refundAll')],
+                ['pending', t('d4u.customOrders.finance.refundPending')],
+                ['succeeded', t('d4u.customOrders.finance.refundSucceeded')],
+                ['failed', t('d4u.customOrders.finance.refundFailed')],
               ] as const
             ).map(([val, label]) => (
               <Button
@@ -1359,13 +1381,13 @@ export function FinanceOutboxTab({
           >
             <Input
               size="small"
-              placeholder="按定制单号或主键过滤（CO_... / co_...）"
+              placeholder={t('d4u.customOrders.finance.refundOrderPlaceholder')}
               className="w-64"
               value={refundOrderFilter}
               onChange={e => setRefundOrderFilter(e.target.value)}
             />
             <Button type="submit" size="small" variant="secondary" disabled={loadingRefunds}>
-              筛选
+              {t('d4u.customOrders.finance.filterBtn')}
             </Button>
             <Button
               type="button"
@@ -1386,22 +1408,30 @@ export function FinanceOutboxTab({
         )}
 
         {loadingRefunds && refunds.length === 0 ? (
-          <div className="p-8 text-center text-sm text-ui-fg-subtle">正在加载退款流水…</div>
+          <div className="p-8 text-center text-sm text-ui-fg-subtle">
+            {t('d4u.customOrders.finance.loadingRefunds')}
+          </div>
         ) : refunds.length === 0 ? (
-          <div className="p-8 text-center text-sm text-ui-fg-subtle">暂无符合条件的退款记录。</div>
+          <div className="p-8 text-center text-sm text-ui-fg-subtle">
+            {t('d4u.customOrders.finance.noRefunds')}
+          </div>
         ) : (
           <>
             <div className="overflow-x-auto">
               <Table>
                 <Table.Header>
                   <Table.Row>
-                    <Table.HeaderCell>退款单号 / 创建时间</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">退款金额</Table.HeaderCell>
-                    <Table.HeaderCell>渠道 / 外部退款号</Table.HeaderCell>
-                    <Table.HeaderCell>状态</Table.HeaderCell>
-                    <Table.HeaderCell>关联订单 / 意图</Table.HeaderCell>
-                    <Table.HeaderCell>原因与失败 / 结案说明</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colRefundNo')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">
+                      {t('d4u.customOrders.finance.colRefundAmount')}
+                    </Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colRefundChannel')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colStatus')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colRefundTarget')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colRefundReason')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">
+                      {t('d4u.customOrders.finance.colActions')}
+                    </Table.HeaderCell>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
@@ -1424,7 +1454,7 @@ export function FinanceOutboxTab({
                         <Table.Cell className="text-xs">
                           <div className="text-ui-fg-base">{getProviderLabel(refund.provider)}</div>
                           <div className="font-mono text-[11px] text-ui-fg-muted">
-                            {refund.provider_refund_id || '暂无外部退款号'}
+                            {refund.provider_refund_id || t('d4u.customOrders.finance.noExternalRefundId')}
                           </div>
                         </Table.Cell>
                         <Table.Cell>
@@ -1441,7 +1471,7 @@ export function FinanceOutboxTab({
                             </button>
                           ) : refund.payment_intent_id ? (
                             <span className="font-mono text-ui-fg-subtle">
-                              意图 {refund.payment_intent_id}
+                              {t('d4u.customOrders.finance.intentTarget', { id: refund.payment_intent_id })}
                             </span>
                           ) : (
                             '—'
@@ -1451,12 +1481,15 @@ export function FinanceOutboxTab({
                           <div className="text-ui-fg-base">{refund.reason}</div>
                           {refund.failure_reason && (
                             <div className="mt-0.5 text-red-700">
-                              异常：{refund.failure_reason}
+                              {t('d4u.customOrders.finance.failurePrefix', { reason: refund.failure_reason })}
                             </div>
                           )}
                           {refund.closed_by && (
                             <div className="mt-0.5 text-ui-fg-muted">
-                              人工结案：{refund.closed_by}（{refund.closure_reason || '—'}）
+                              {t('d4u.customOrders.finance.closedByPrefix', {
+                                actor: refund.closed_by,
+                                reason: refund.closure_reason || '—',
+                              })}
                             </div>
                           )}
                         </Table.Cell>
@@ -1472,7 +1505,7 @@ export function FinanceOutboxTab({
                               }}
                             >
                               <ShieldCheck />
-                              管理员人工结案
+                              {t('d4u.customOrders.finance.adminCloseBtn')}
                             </Button>
                           ) : (
                             <span className="text-xs text-ui-fg-muted">—</span>
@@ -1491,8 +1524,12 @@ export function FinanceOutboxTab({
           <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
             <span>
               {refunds.length > 0
-                ? `第 ${refundsOffset + 1}–${Math.min(refundsOffset + refunds.length, refundsCount)} 条，共 ${refundsCount} 条`
-                : `当前页暂无记录，共 ${refundsCount} 条`}
+                ? t('d4u.customOrders.finance.pagination', {
+                    start: refundsOffset + 1,
+                    end: Math.min(refundsOffset + refunds.length, refundsCount),
+                    total: refundsCount,
+                  })
+                : t('d4u.customOrders.finance.paginationEmpty', { total: refundsCount })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -1502,7 +1539,7 @@ export function FinanceOutboxTab({
                 disabled={refundsOffset === 0 || loadingRefunds}
                 onClick={() => setRefundsOffset(prev => Math.max(0, prev - REFUNDS_LIMIT))}
               >
-                上一页
+                {t('d4u.common.previous')}
               </Button>
               <Button
                 type="button"
@@ -1511,7 +1548,7 @@ export function FinanceOutboxTab({
                 disabled={refundsOffset + REFUNDS_LIMIT >= refundsCount || loadingRefunds}
                 onClick={() => setRefundsOffset(prev => prev + REFUNDS_LIMIT)}
               >
-                下一页
+                {t('d4u.common.next')}
               </Button>
             </div>
           </div>
@@ -1526,14 +1563,14 @@ export function FinanceOutboxTab({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                独立 Outbox 领域事件投递监控
+                {t('d4u.customOrders.finance.outboxTitle')}
               </Heading>
               <Badge color="grey" size="2xsmall" className="tabular-nums">
-                共 {outboxCount} 条
+                {t('d4u.customOrders.finance.totalRows', { count: outboxCount })}
               </Badge>
             </div>
             <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-              按 Webhook、阿里云 RabbitMQ 与客户收款邮件三通道独立监控定制账本投递状态；管理员可对单条失败/死信记录执行单通道重推。
+              {t('d4u.customOrders.finance.outboxSubtitle')}
             </Text>
           </div>
           <Button
@@ -1544,7 +1581,7 @@ export function FinanceOutboxTab({
             onClick={() => void loadOutbox()}
           >
             <ArrowPath />
-            刷新队列
+            {t('d4u.customOrders.finance.refreshQueue')}
           </Button>
         </div>
 
@@ -1552,6 +1589,7 @@ export function FinanceOutboxTab({
           <div className="flex flex-wrap items-center gap-2">
             <div className="w-44">
               <Select
+                key={'outboxChannel-' + locale}
                 size="small"
                 value={outboxChannel}
                 onValueChange={v => {
@@ -1563,16 +1601,19 @@ export function FinanceOutboxTab({
                   <Select.Value />
                 </Select.Trigger>
                 <Select.Content>
-                  <Select.Item value="all">全部投递通道</Select.Item>
+                  <Select.Item value="all">{t('d4u.customOrders.finance.allChannels')}</Select.Item>
                   <Select.Item value="webhook">Webhook</Select.Item>
-                  <Select.Item value="amqp">阿里云 RabbitMQ</Select.Item>
-                  <Select.Item value="customer_email">客户收款邮件</Select.Item>
+                  <Select.Item value="amqp">{getOutboxChannelMeta('amqp').label}</Select.Item>
+                  <Select.Item value="customer_email">
+                    {getOutboxChannelMeta('customer_email').label}
+                  </Select.Item>
                 </Select.Content>
               </Select>
             </div>
 
             <div className="w-40">
               <Select
+                key={'outboxStatus-' + locale}
                 size="small"
                 value={outboxStatus}
                 onValueChange={v => {
@@ -1584,17 +1625,18 @@ export function FinanceOutboxTab({
                   <Select.Value />
                 </Select.Trigger>
                 <Select.Content>
-                  <Select.Item value="all">全部状态</Select.Item>
-                  <Select.Item value="dead_letter">死信（dead_letter）</Select.Item>
-                  <Select.Item value="pending">待投递（pending）</Select.Item>
-                  <Select.Item value="processing">投递中（processing）</Select.Item>
-                  <Select.Item value="delivered">已投递（delivered）</Select.Item>
+                  <Select.Item value="all">{t('d4u.customOrders.finance.filterAllStatus')}</Select.Item>
+                  <Select.Item value="dead_letter">{getOutboxStatusMeta('dead_letter').label}</Select.Item>
+                  <Select.Item value="pending">{getOutboxStatusMeta('pending').label}</Select.Item>
+                  <Select.Item value="processing">{getOutboxStatusMeta('processing').label}</Select.Item>
+                  <Select.Item value="delivered">{getOutboxStatusMeta('delivered').label}</Select.Item>
                 </Select.Content>
               </Select>
             </div>
 
             <div className="w-60">
               <Select
+                key={'outboxEventType-' + locale}
                 size="small"
                 value={outboxEventType}
                 onValueChange={v => {
@@ -1606,10 +1648,10 @@ export function FinanceOutboxTab({
                   <Select.Value />
                 </Select.Trigger>
                 <Select.Content>
-                  <Select.Item value="all">全部事件类型</Select.Item>
+                  <Select.Item value="all">{t('d4u.customOrders.finance.allEventTypes')}</Select.Item>
                   {OUTBOX_EVENT_TYPE_OPTIONS.filter(v => v !== 'all').map(type => (
                     <Select.Item key={type} value={type}>
-                      {getEventTypeLabel(type)}（{type}）
+                      {getEventTypeLabel(type)} ({type})
                     </Select.Item>
                   ))}
                 </Select.Content>
@@ -1628,12 +1670,12 @@ export function FinanceOutboxTab({
             <Input
               size="small"
               className="w-56"
-              placeholder="按聚合 ID 过滤（co_ / pi_）"
+              placeholder={t('d4u.customOrders.finance.outboxAggregatePlaceholder')}
               value={outboxAggregateInput}
               onChange={e => setOutboxAggregateInput(e.target.value)}
             />
             <Button type="submit" size="small" variant="secondary" disabled={loadingOutbox}>
-              筛选
+              {t('d4u.customOrders.finance.filterBtn')}
             </Button>
           </form>
         </div>
@@ -1645,23 +1687,31 @@ export function FinanceOutboxTab({
         )}
 
         {loadingOutbox && events.length === 0 ? (
-          <div className="p-8 text-center text-sm text-ui-fg-subtle">正在加载 Outbox 事件…</div>
+          <div className="p-8 text-center text-sm text-ui-fg-subtle">
+            {t('d4u.customOrders.finance.loadingOutbox')}
+          </div>
         ) : events.length === 0 ? (
-          <div className="p-8 text-center text-sm text-ui-fg-subtle">暂无符合条件的 Outbox 事件。</div>
+          <div className="p-8 text-center text-sm text-ui-fg-subtle">
+            {t('d4u.customOrders.finance.noOutbox')}
+          </div>
         ) : (
           <>
             <div className="overflow-x-auto">
               <Table>
                 <Table.Header>
                   <Table.Row>
-                    <Table.HeaderCell>投递通道</Table.HeaderCell>
-                    <Table.HeaderCell>事件键 / 创建时间</Table.HeaderCell>
-                    <Table.HeaderCell>事件类型</Table.HeaderCell>
-                    <Table.HeaderCell>聚合对象</Table.HeaderCell>
-                    <Table.HeaderCell>状态</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">重试次数</Table.HeaderCell>
-                    <Table.HeaderCell>最近脱敏错误 / 投递时间</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colChannel')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colEventKey')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colEventType')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colAggregate')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colStatus')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">
+                      {t('d4u.customOrders.finance.colAttempts')}
+                    </Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.customOrders.finance.colErrorTime')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">
+                      {t('d4u.customOrders.finance.colActions')}
+                    </Table.HeaderCell>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
@@ -1680,17 +1730,13 @@ export function FinanceOutboxTab({
                           <div className="max-w-[210px] truncate font-mono text-xs text-ui-fg-base">
                             {ev.event_key}
                           </div>
-                          <div className="text-[11px] text-ui-fg-muted">
-                            {formatDateTime(ev.created_at)}
-                          </div>
+                          <div className="text-[11px] text-ui-fg-muted">{formatDateTime(ev.created_at)}</div>
                         </Table.Cell>
                         <Table.Cell>
                           <div className="text-xs font-medium text-ui-fg-base">
                             {getEventTypeLabel(ev.event_type)}
                           </div>
-                          <div className="font-mono text-[11px] text-ui-fg-muted">
-                            {ev.event_type}
-                          </div>
+                          <div className="font-mono text-[11px] text-ui-fg-muted">{ev.event_type}</div>
                         </Table.Cell>
                         <Table.Cell className="text-xs">
                           <div className="text-[11px] text-ui-fg-muted">{ev.aggregate_type}</div>
@@ -1717,11 +1763,15 @@ export function FinanceOutboxTab({
                             <span className="font-mono text-red-700">{ev.last_error}</span>
                           ) : ev.delivered_at ? (
                             <span className="text-emerald-700">
-                              已投递 {formatDateTime(ev.delivered_at)}
+                              {t('d4u.customOrders.finance.deliveredAt', {
+                                date: formatDateTime(ev.delivered_at),
+                              })}
                             </span>
                           ) : (
                             <span className="text-ui-fg-muted">
-                              下次重试：{formatDateTime(ev.next_retry_at)}
+                              {t('d4u.customOrders.finance.nextRetry', {
+                                date: formatDateTime(ev.next_retry_at),
+                              })}
                             </span>
                           )}
                         </Table.Cell>
@@ -1734,7 +1784,7 @@ export function FinanceOutboxTab({
                               isLoading={retryingEventId === ev.id}
                               onClick={() => void handleRetryOutbox(ev)}
                             >
-                              手动重推
+                              {t('d4u.customOrders.finance.manualReplay')}
                             </Button>
                           ) : (
                             <span className="text-xs text-ui-fg-muted">—</span>
@@ -1753,8 +1803,12 @@ export function FinanceOutboxTab({
           <div className="flex items-center justify-between border-t border-ui-border-base px-5 py-3 text-xs text-ui-fg-subtle">
             <span className="tabular-nums">
               {events.length > 0
-                ? `第 ${outboxOffset + 1}–${Math.min(outboxOffset + events.length, outboxCount)} 条，共 ${outboxCount} 条`
-                : `当前页暂无记录，共 ${outboxCount} 条`}
+                ? t('d4u.customOrders.finance.pagination', {
+                    start: outboxOffset + 1,
+                    end: Math.min(outboxOffset + events.length, outboxCount),
+                    total: outboxCount,
+                  })
+                : t('d4u.customOrders.finance.paginationEmpty', { total: outboxCount })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -1764,7 +1818,7 @@ export function FinanceOutboxTab({
                 disabled={outboxOffset === 0 || loadingOutbox}
                 onClick={() => setOutboxOffset(prev => Math.max(0, prev - OUTBOX_LIMIT))}
               >
-                上一页
+                {t('d4u.common.previous')}
               </Button>
               <Button
                 type="button"
@@ -1773,7 +1827,7 @@ export function FinanceOutboxTab({
                 disabled={outboxOffset + OUTBOX_LIMIT >= outboxCount || loadingOutbox}
                 onClick={() => setOutboxOffset(prev => prev + OUTBOX_LIMIT)}
               >
-                下一页
+                {t('d4u.common.next')}
               </Button>
             </div>
           </div>
@@ -1791,24 +1845,28 @@ export function FinanceOutboxTab({
       >
         <FocusModal.Content className="max-w-lg mx-auto my-auto h-fit">
           <FocusModal.Header>
-            <FocusModal.Title>异常扣款原路退款</FocusModal.Title>
+            <FocusModal.Title>{t('d4u.customOrders.finance.modalIntentTitle')}</FocusModal.Title>
           </FocusModal.Header>
           <FocusModal.Body className="p-6">
             {refundingIntent && (
               <form id="intent-refund-form" onSubmit={handleSubmitIntentRefund} className="space-y-4">
                 <div className="rounded-md border border-red-200 bg-red-50/60 p-3.5 text-xs space-y-1">
                   <div className="font-mono font-semibold text-red-950">
-                    意图号：{refundingIntent.intent_no}
+                    {t('d4u.customOrders.finance.intentNoLabel', { no: refundingIntent.intent_no })}
                   </div>
                   <div className="text-red-900">
-                    渠道：{getProviderLabel(refundingIntent.payment_provider)} · 捕获金额：
+                    {t('d4u.customOrders.finance.intentChannelCaptured', {
+                      channel: getProviderLabel(refundingIntent.payment_provider),
+                    })}
                     <strong className="tabular-nums">
                       {formatMoney(refundingIntent.amount_cents, refundingIntent.currency_code)}
                     </strong>
                   </div>
                   {refundingIntent.provider_payment_id && (
                     <div className="font-mono text-red-800">
-                      外部捕获号：{refundingIntent.provider_payment_id}
+                      {t('d4u.customOrders.finance.externalCaptureId', {
+                        id: refundingIntent.provider_payment_id,
+                      })}
                     </div>
                   )}
                 </div>
@@ -1818,8 +1876,15 @@ export function FinanceOutboxTab({
                     <div className="space-y-2 text-xs">
                       <div>
                         {intentRefundRecovered.status === 'pending'
-                          ? `原路退款单 ${intentRefundRecovered.refund_no ?? intentRefundRecovered.refund_id ?? ''} 当前仍在途（pending），已锁定原交易参数并复用原防重键；如超时请填写 PayPal 商户退款号继续使用原防重键对账（${intentRefundRecovered.summary} · ${formatDateTime(intentRefundRecovered.saved_at)}）。`
-                          : `检测到上次同目标操作结果未明，已自动锁定原交易参数并复用原防重键以避免重复扣款/入账（${intentRefundRecovered.summary} · ${formatDateTime(intentRefundRecovered.saved_at)}）。如需对账可补充 PayPal 商户退款号后重试。`}
+                          ? t('d4u.customOrders.finance.recoveredPendingBanner', {
+                              ref: intentRefundRecovered.refund_no ?? intentRefundRecovered.refund_id ?? '',
+                              summary: intentRefundRecovered.summary,
+                              date: formatDateTime(intentRefundRecovered.saved_at),
+                            })
+                          : t('d4u.customOrders.finance.recoveredUnknownBanner', {
+                              summary: intentRefundRecovered.summary,
+                              date: formatDateTime(intentRefundRecovered.saved_at),
+                            })}
                       </div>
                       <div>
                         <Button
@@ -1829,7 +1894,7 @@ export function FinanceOutboxTab({
                           disabled={intentRefundBusy}
                           onClick={handleDiscardRecoveredIntentRefund}
                         >
-                          放弃旧键、开启全新一笔
+                          {t('d4u.customOrders.finance.discardOldKey')}
                         </Button>
                       </div>
                     </div>
@@ -1838,7 +1903,9 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    本次原路退款金额（{formatCurrencyCode(refundingIntent.currency_code)}）*
+                    {t('d4u.customOrders.finance.intentRefundAmountLabel', {
+                      currency: formatCurrencyCode(refundingIntent.currency_code),
+                    })}
                   </Label>
                   <Input
                     type="text"
@@ -1853,10 +1920,10 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                    PayPal 商户退款号（超时对账用，可选）
+                    {t('d4u.customOrders.finance.paypalRefundIdLabel')}
                   </Label>
                   <Input
-                    placeholder="仅在 PayPal 退款超时且商户后台已确认退款时填写"
+                    placeholder={t('d4u.customOrders.finance.paypalRefundIdPlaceholder')}
                     value={intentRefundProviderRefundId}
                     onChange={e => setIntentRefundProviderRefundId(e.target.value)}
                   />
@@ -1864,7 +1931,7 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    防重幂等键 *
+                    {t('d4u.customOrders.finance.idempotencyKeyLabel')}
                   </Label>
                   <div className="flex items-center gap-2">
                     <Input
@@ -1881,7 +1948,7 @@ export function FinanceOutboxTab({
                         variant="secondary"
                         onClick={() => setIntentRefundKey(generateIdempotencyKey('rf_intent'))}
                       >
-                        重新生成
+                        {t('d4u.customOrders.finance.regenerateKey')}
                       </Button>
                     )}
                   </div>
@@ -1889,7 +1956,7 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    退款原因 *
+                    {t('d4u.customOrders.finance.refundReasonLabel')}
                   </Label>
                   <Textarea
                     rows={2}
@@ -1909,15 +1976,10 @@ export function FinanceOutboxTab({
               disabled={intentRefundBusy}
               onClick={() => setRefundingIntent(null)}
             >
-              取消
+              {t('d4u.common.cancel')}
             </Button>
-            <Button
-              type="submit"
-              form="intent-refund-form"
-              variant="danger"
-              isLoading={intentRefundBusy}
-            >
-              确认发起原路退款
+            <Button type="submit" form="intent-refund-form" variant="danger" isLoading={intentRefundBusy}>
+              {t('d4u.customOrders.finance.confirmIntentRefund')}
             </Button>
           </FocusModal.Footer>
         </FocusModal.Content>
@@ -1934,25 +1996,30 @@ export function FinanceOutboxTab({
       >
         <FocusModal.Content className="max-w-lg mx-auto my-auto h-fit">
           <FocusModal.Header>
-            <FocusModal.Title>管理员人工结案（滞留 Pending 退款）</FocusModal.Title>
+            <FocusModal.Title>{t('d4u.customOrders.finance.modalCloseTitle')}</FocusModal.Title>
           </FocusModal.Header>
           <FocusModal.Body className="p-6">
             {closingRefund && (
               <form id="close-refund-form" onSubmit={handleConfirmCloseRefund} className="space-y-4">
                 <Alert variant="warning">
-                  请先在支付服务商商户后台人工核实该笔退款单{' '}
-                  <strong className="font-mono">{closingRefund.refund_no}</strong>（
-                  {formatMoney(closingRefund.amount_cents, closingRefund.currency_code)}）确未执行出款。结案后状态将置为{' '}
-                  <code>failed</code> 并释放退款预留额度。
+                  {adminMessage('d4u.customOrders.finance.closeWarning', {
+                    refundNo: (
+                      <strong key="refund" className="font-mono">
+                        {closingRefund.refund_no}
+                      </strong>
+                    ),
+                    amount: formatMoney(closingRefund.amount_cents, closingRefund.currency_code),
+                    status: <code key="status">failed</code>,
+                  })}
                 </Alert>
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    商户后台核对依据 *
+                    {t('d4u.customOrders.finance.closeReasonLabel')}
                   </Label>
                   <Textarea
                     rows={3}
                     required
-                    placeholder="例：已在 PayPal / Oceanpayment 商户后台按原交易号核查，无对应退款流水，确认未出款"
+                    placeholder={t('d4u.customOrders.finance.closeReasonPlaceholder')}
                     value={closeReason}
                     onChange={e => setCloseReason(e.target.value)}
                   />
@@ -1967,10 +2034,10 @@ export function FinanceOutboxTab({
               disabled={closeBusy}
               onClick={() => setClosingRefund(null)}
             >
-              取消
+              {t('d4u.common.cancel')}
             </Button>
             <Button type="submit" form="close-refund-form" variant="danger" isLoading={closeBusy}>
-              确认人工结案
+              {t('d4u.customOrders.finance.confirmAdminClose')}
             </Button>
           </FocusModal.Footer>
         </FocusModal.Content>
@@ -1990,16 +2057,16 @@ export function FinanceOutboxTab({
       >
         <FocusModal.Content className="max-w-xl mx-auto my-auto h-fit">
           <FocusModal.Header>
-            <FocusModal.Title>发起定制单退款</FocusModal.Title>
+            <FocusModal.Title>{t('d4u.customOrders.finance.modalOrderRefundTitle')}</FocusModal.Title>
           </FocusModal.Header>
           <FocusModal.Body className="p-6 space-y-4 overflow-y-auto max-h-[75vh]">
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <Label size="small" weight="plus" className="mb-1 block">
-                  定制单号 / 内部主键 *
+                  {t('d4u.customOrders.finance.orderLookupLabel')}
                 </Label>
                 <Input
-                  placeholder="支持定制业务单号 CO_... 或内部主键 co_..."
+                  placeholder={t('d4u.customOrders.finance.orderLookupPlaceholder')}
                   value={orderRefundLookupId}
                   onChange={e => handleOrderRefundLookupIdChange(e.target.value)}
                 />
@@ -2010,13 +2077,13 @@ export function FinanceOutboxTab({
                 isLoading={orderRefundLoading}
                 onClick={() => void handleLoadOrderForRefund()}
               >
-                查询实收流水
+                {t('d4u.customOrders.finance.lookupTranchesBtn')}
               </Button>
             </div>
 
             {!orderRefundDetailMatched && (
               <Text size="xsmall" className="text-ui-fg-subtle">
-                支持输入定制业务单号（CO_...）或内部主键（co_...），点击「查询实收流水」核对实收记录、剩余可退金额及币种后方可提交退款。
+                {t('d4u.customOrders.finance.orderRefundHint')}
               </Text>
             )}
 
@@ -2027,8 +2094,15 @@ export function FinanceOutboxTab({
                     <div className="space-y-2 text-xs">
                       <div>
                         {orderRefundRecovered.status === 'pending'
-                          ? `订单退款单 ${orderRefundRecovered.refund_no ?? orderRefundRecovered.refund_id ?? ''} 当前仍在途（pending），已锁定原交易参数并复用原防重键；如超时请填写 PayPal 商户退款号继续使用原防重键对账（${orderRefundRecovered.summary} · ${formatDateTime(orderRefundRecovered.saved_at)}）。`
-                          : `检测到上次同目标操作结果未明，已自动锁定原交易参数并复用原防重键以避免重复扣款/入账（${orderRefundRecovered.summary} · ${formatDateTime(orderRefundRecovered.saved_at)}）。如需对账可补充 PayPal 商户退款号后重试。`}
+                          ? t('d4u.customOrders.finance.recoveredPendingBanner', {
+                              ref: orderRefundRecovered.refund_no ?? orderRefundRecovered.refund_id ?? '',
+                              summary: orderRefundRecovered.summary,
+                              date: formatDateTime(orderRefundRecovered.saved_at),
+                            })
+                          : t('d4u.customOrders.finance.recoveredUnknownBanner', {
+                              summary: orderRefundRecovered.summary,
+                              date: formatDateTime(orderRefundRecovered.saved_at),
+                            })}
                       </div>
                       <div>
                         <Button
@@ -2038,7 +2112,7 @@ export function FinanceOutboxTab({
                           disabled={orderRefundBusy}
                           onClick={handleDiscardRecoveredOrderRefund}
                         >
-                          放弃旧键、开启全新一笔
+                          {t('d4u.customOrders.finance.discardOldKey')}
                         </Button>
                       </div>
                     </div>
@@ -2053,15 +2127,29 @@ export function FinanceOutboxTab({
                     <span className="text-ui-fg-subtle">{orderRefundDetail.order.customer_email}</span>
                   </div>
                   <div className="tabular-nums text-ui-fg-subtle">
-                    累计实收 {formatMoney(orderRefundDetail.order.paid_total_cents, orderRefundDetail.order.currency_code)}{' '}
-                    · 已退 {formatMoney(orderRefundDetail.order.refunded_total_cents, orderRefundDetail.order.currency_code)}
-                    {orderRefundDetail.order.status === 'cancelled'
-                      ? ` · 取消核准可退额 ${formatMoney(orderRefundDetail.cancellation_preview.approved_refund_cents, orderRefundDetail.order.currency_code)}`
-                      : ''}
+                    {t('d4u.customOrders.finance.orderRefundStats', {
+                      paid: formatMoney(
+                        orderRefundDetail.order.paid_total_cents,
+                        orderRefundDetail.order.currency_code
+                      ),
+                      refunded: formatMoney(
+                        orderRefundDetail.order.refunded_total_cents,
+                        orderRefundDetail.order.currency_code
+                      ),
+                      cancelCap:
+                        orderRefundDetail.order.status === 'cancelled'
+                          ? t('d4u.customOrders.finance.cancelCapSuffix', {
+                              amount: formatMoney(
+                                orderRefundDetail.cancellation_preview.approved_refund_cents,
+                                orderRefundDetail.order.currency_code
+                              ),
+                            })
+                          : '',
+                    })}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ui-border-base pt-1.5 tabular-nums">
                     <span className="font-medium text-ui-fg-base">
-                      订单级剩余可退上限（已综合取消核准额与全部预留）
+                      {t('d4u.customOrders.finance.orderCapLine')}
                     </span>
                     <strong
                       className={
@@ -2077,20 +2165,19 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    选择对应实收流水 *
+                    {t('d4u.customOrders.finance.selectTrancheLabel')}
                   </Label>
                   {capturedOrderRefundTranches.length === 0 ? (
-                    <Alert variant="warning">
-                      该定制单暂无已捕获的实收流水，当前无法发起订单退款。
-                    </Alert>
+                    <Alert variant="warning">{t('d4u.customOrders.finance.noCapturedTranches')}</Alert>
                   ) : (
                     <Select
+                      key={'orderRefundTrancheId-' + locale}
                       value={orderRefundTrancheId}
                       disabled={isOrderRefundRestored}
                       onValueChange={handleSelectOrderRefundTranche}
                     >
                       <Select.Trigger>
-                        <Select.Value placeholder="选择已捕获的实收流水" />
+                        <Select.Value placeholder={t('d4u.customOrders.finance.selectTranchePlaceholder')} />
                       </Select.Trigger>
                       <Select.Content>
                         {capturedOrderRefundTranches.map(tranche => {
@@ -2101,10 +2188,13 @@ export function FinanceOutboxTab({
                           )
                           return (
                             <Select.Item key={tranche.id} value={tranche.id}>
-                              实收 {formatMoney(summary.amount_cents, tranche.currency_code)} · 单笔剩余{' '}
-                              {formatMoney(summary.refundable_cents, tranche.currency_code)} · 本次可退{' '}
-                              {formatMoney(effectiveRefundable, tranche.currency_code)} ·{' '}
-                              {getProviderLabel(tranche.provider)} · {formatDateTime(tranche.paid_at)}
+                              {t('d4u.customOrders.finance.trancheOption', {
+                                paid: formatMoney(summary.amount_cents, tranche.currency_code),
+                                rem: formatMoney(summary.refundable_cents, tranche.currency_code),
+                                cap: formatMoney(effectiveRefundable, tranche.currency_code),
+                                provider: getProviderLabel(tranche.provider),
+                                date: formatDateTime(tranche.paid_at),
+                              })}
                             </Select.Item>
                           )
                         })}
@@ -2117,7 +2207,9 @@ export function FinanceOutboxTab({
                   <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3 text-xs space-y-2">
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 tabular-nums">
                       <div>
-                        <div className="text-[11px] text-ui-fg-muted">实收金额</div>
+                        <div className="text-[11px] text-ui-fg-muted">
+                          {t('d4u.customOrders.finance.statPaid')}
+                        </div>
                         <div className="mt-0.5 font-semibold text-ui-fg-base">
                           {formatMoney(
                             selectedOrderRefundSummary.amount_cents,
@@ -2126,7 +2218,9 @@ export function FinanceOutboxTab({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-ui-fg-muted">已退</div>
+                        <div className="text-[11px] text-ui-fg-muted">
+                          {t('d4u.customOrders.finance.statRefunded')}
+                        </div>
                         <div className="mt-0.5 font-semibold text-ui-fg-base">
                           {formatMoney(
                             selectedOrderRefundSummary.refunded_cents,
@@ -2135,7 +2229,9 @@ export function FinanceOutboxTab({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-ui-fg-muted">在途</div>
+                        <div className="text-[11px] text-ui-fg-muted">
+                          {t('d4u.customOrders.finance.statPending')}
+                        </div>
                         <div
                           className={
                             selectedOrderRefundSummary.pending_refund_cents > 0
@@ -2150,7 +2246,9 @@ export function FinanceOutboxTab({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-ui-fg-muted">单笔剩余</div>
+                        <div className="text-[11px] text-ui-fg-muted">
+                          {t('d4u.customOrders.finance.statTrancheRem')}
+                        </div>
                         <div
                           className={
                             selectedOrderRefundSummary.refundable_cents > 0
@@ -2165,7 +2263,9 @@ export function FinanceOutboxTab({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-ui-fg-muted">本次实际可退上限</div>
+                        <div className="text-[11px] text-ui-fg-muted">
+                          {t('d4u.customOrders.finance.statEffectiveCap')}
+                        </div>
                         <div
                           className={
                             selectedEffectiveRefundableCents > 0
@@ -2183,14 +2283,27 @@ export function FinanceOutboxTab({
                     {!isOrderRefundRestored &&
                       selectedEffectiveRefundableCents < selectedOrderRefundSummary.refundable_cents && (
                         <div className="text-amber-800 tabular-nums">
-                          注：该笔流水单笔剩余 {formatMoney(selectedOrderRefundSummary.refundable_cents, selectedOrderRefundTranche.currency_code)}，但受订单级剩余可退上限（{formatMoney(orderRefundableCeiling, orderRefundDetail.order.currency_code)}）约束，本次实际最多可退 {formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}。
+                          {t('d4u.customOrders.finance.trancheCappedNote', {
+                            trancheRem: formatMoney(
+                              selectedOrderRefundSummary.refundable_cents,
+                              selectedOrderRefundTranche.currency_code
+                            ),
+                            orderCap: formatMoney(
+                              orderRefundableCeiling,
+                              orderRefundDetail.order.currency_code
+                            ),
+                            effective: formatMoney(
+                              selectedEffectiveRefundableCents,
+                              selectedOrderRefundTranche.currency_code
+                            ),
+                          })}
                         </div>
                       )}
                     {!isOrderRefundRestored && selectedEffectiveRefundableCents === 0 && (
                       <div className="text-red-700">
                         {orderRefundableCeiling === 0
-                          ? '订单级剩余可退上限为 0（已达取消核准上限、已全额退清或被在途退款全额预留），当前不可发起新退款。'
-                          : '该笔流水剩余可退金额为 0（已全额退回或存在在途退款占用），请切换其他流水或核对在途退款。'}
+                          ? t('d4u.customOrders.finance.orderCapZeroNote')
+                          : t('d4u.customOrders.finance.trancheCapZeroNote')}
                       </div>
                     )}
                   </div>
@@ -2200,7 +2313,9 @@ export function FinanceOutboxTab({
                   <div>
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <Label size="small" weight="plus" className="block">
-                        本次退款金额（{formatCurrencyCode(orderRefundDetail.order.currency_code)}）*
+                        {t('d4u.customOrders.finance.orderRefundAmountLabel', {
+                          currency: formatCurrencyCode(orderRefundDetail.order.currency_code),
+                        })}
                       </Label>
                       {!isOrderRefundRestored &&
                         selectedOrderRefundTranche &&
@@ -2209,12 +2324,10 @@ export function FinanceOutboxTab({
                             type="button"
                             className="text-[11px] font-medium text-ui-fg-interactive hover:underline"
                             onClick={() =>
-                              setOrderRefundAmount(
-                                formatCentsToMajor(selectedEffectiveRefundableCents)
-                              )
+                              setOrderRefundAmount(formatCentsToMajor(selectedEffectiveRefundableCents))
                             }
                           >
-                            填入剩余可退
+                            {t('d4u.customOrders.finance.fillMaxRefundable')}
                           </button>
                         )}
                     </div>
@@ -2237,20 +2350,35 @@ export function FinanceOutboxTab({
                         }
                       >
                         {orderRefundExceedsRefundable
-                          ? `超出本次实际可退上限 ${formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}`
+                          ? t('d4u.customOrders.finance.exceedsEffectiveCap', {
+                              amount: formatMoney(
+                                selectedEffectiveRefundableCents,
+                                selectedOrderRefundTranche.currency_code
+                              ),
+                            })
                           : !orderRefundAmount.trim() && selectedEffectiveRefundableCents > 0
-                            ? `本次实际可退上限 ${formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}，可点击右上角快速填入`
-                            : `本次实际可退上限 ${formatMoney(selectedEffectiveRefundableCents, selectedOrderRefundTranche.currency_code)}`}
+                            ? t('d4u.customOrders.finance.effectiveCapQuickFill', {
+                                amount: formatMoney(
+                                  selectedEffectiveRefundableCents,
+                                  selectedOrderRefundTranche.currency_code
+                                ),
+                              })
+                            : t('d4u.customOrders.finance.effectiveCapHint', {
+                                amount: formatMoney(
+                                  selectedEffectiveRefundableCents,
+                                  selectedOrderRefundTranche.currency_code
+                                ),
+                              })}
                       </Text>
                     )}
                   </div>
                   <div>
                     <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                      线下 / 商户退款凭据号
+                      {t('d4u.customOrders.finance.offlineRefLabel')}
                     </Label>
                     <Input
                       disabled={isOrderRefundRestored}
-                      placeholder="线下收款必填；网关原路退留空"
+                      placeholder={t('d4u.customOrders.finance.offlineRefPlaceholder')}
                       value={orderRefundOfflineRef}
                       onChange={e => setOrderRefundOfflineRef(e.target.value)}
                     />
@@ -2259,10 +2387,10 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                    PayPal 商户退款号（超时对账用，可选）
+                    {t('d4u.customOrders.finance.paypalRefundIdLabel')}
                   </Label>
                   <Input
-                    placeholder="仅在 PayPal 退款超时且商户后台已确认退款时填写"
+                    placeholder={t('d4u.customOrders.finance.paypalRefundIdPlaceholder')}
                     value={orderRefundProviderRefundId}
                     onChange={e => setOrderRefundProviderRefundId(e.target.value)}
                   />
@@ -2270,7 +2398,7 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    防重幂等键 *
+                    {t('d4u.customOrders.finance.idempotencyKeyLabel')}
                   </Label>
                   <div className="flex items-center gap-2">
                     <Input
@@ -2287,7 +2415,7 @@ export function FinanceOutboxTab({
                         variant="secondary"
                         onClick={() => setOrderRefundKey(generateIdempotencyKey('rf_ord'))}
                       >
-                        重新生成
+                        {t('d4u.customOrders.finance.regenerateKey')}
                       </Button>
                     )}
                   </div>
@@ -2295,13 +2423,13 @@ export function FinanceOutboxTab({
 
                 <div>
                   <Label size="small" weight="plus" className="mb-1 block">
-                    退款原因 *
+                    {t('d4u.customOrders.finance.refundReasonLabel')}
                   </Label>
                   <Textarea
                     rows={2}
                     required
                     disabled={isOrderRefundRestored}
-                    placeholder="例：客户中途取消订单，按核准金额退回部分实付款"
+                    placeholder={t('d4u.customOrders.finance.orderRefundReasonPlaceholder')}
                     value={orderRefundReason}
                     onChange={e => setOrderRefundReason(e.target.value)}
                   />
@@ -2316,7 +2444,7 @@ export function FinanceOutboxTab({
               disabled={orderRefundBusy}
               onClick={() => setOrderRefundOpen(false)}
             >
-              取消
+              {t('d4u.common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -2325,7 +2453,7 @@ export function FinanceOutboxTab({
               disabled={!orderRefundCanSubmit}
               isLoading={orderRefundBusy}
             >
-              确认发起订单退款
+              {t('d4u.customOrders.finance.confirmOrderRefund')}
             </Button>
           </FocusModal.Footer>
         </FocusModal.Content>
@@ -2345,16 +2473,16 @@ export function FinanceOutboxTab({
       >
         <FocusModal.Content className="max-w-xl mx-auto my-auto h-fit">
           <FocusModal.Header>
-            <FocusModal.Title>财务录款（线下 / Klarna / Afterpay / Affirm）</FocusModal.Title>
+            <FocusModal.Title>{t('d4u.customOrders.finance.modalRecordPayTitle')}</FocusModal.Title>
           </FocusModal.Header>
           <FocusModal.Body className="p-6 space-y-4 overflow-y-auto max-h-[75vh]">
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <Label size="small" weight="plus" className="mb-1 block">
-                  定制单号 / 内部主键 *
+                  {t('d4u.customOrders.finance.orderLookupLabel')}
                 </Label>
                 <Input
-                  placeholder="支持定制业务单号 CO_... 或内部主键 co_..."
+                  placeholder={t('d4u.customOrders.finance.orderLookupPlaceholder')}
                   value={recordPayLookupId}
                   onChange={e => handleRecordPayLookupIdChange(e.target.value)}
                 />
@@ -2365,13 +2493,13 @@ export function FinanceOutboxTab({
                 isLoading={recordPayLoading}
                 onClick={() => void handleLoadOrderForPayment()}
               >
-                查询剩余欠款
+                {t('d4u.customOrders.finance.lookupBalanceBtn')}
               </Button>
             </div>
 
             {!recordPayDetailMatched && (
               <Text size="xsmall" className="text-ui-fg-subtle">
-                支持输入定制业务单号（CO_...）或内部主键（co_...），点击「查询剩余欠款」核对订单号、版本与币种后方可入账。
+                {t('d4u.customOrders.finance.recordPayHint')}
               </Text>
             )}
 
@@ -2381,8 +2509,10 @@ export function FinanceOutboxTab({
                   <Alert variant="warning">
                     <div className="space-y-2 text-xs">
                       <div>
-                        检测到上次同目标操作结果未明，已自动锁定原交易参数并复用原防重键以避免重复入账（
-                        {recordPayRecovered.summary} · {formatDateTime(recordPayRecovered.saved_at)}）。如需修改参数请先核实原交易未入账后再点击下方放弃旧键。
+                        {t('d4u.customOrders.finance.recordPayRecoveredBanner', {
+                          summary: recordPayRecovered.summary,
+                          date: formatDateTime(recordPayRecovered.saved_at),
+                        })}
                       </div>
                       <div>
                         <Button
@@ -2392,7 +2522,7 @@ export function FinanceOutboxTab({
                           disabled={recordPayBusy}
                           onClick={handleDiscardRecoveredRecordPay}
                         >
-                          放弃旧键、开启全新一笔
+                          {t('d4u.customOrders.finance.discardOldKey')}
                         </Button>
                       </div>
                     </div>
@@ -2410,27 +2540,30 @@ export function FinanceOutboxTab({
                     </span>
                   </div>
                   <div className="tabular-nums text-ui-fg-subtle">
-                    剩余待付余额：
+                    {t('d4u.customOrders.finance.balanceSummary')}
                     <strong className="text-ui-fg-base">
                       {formatMoney(
                         recordPayDetail.progress.remaining_balance_cents,
                         recordPayDetail.order.currency_code
                       )}
-                    </strong>{' '}
-                    · 已实付{' '}
-                    {formatMoney(
-                      recordPayDetail.progress.total_paid_cents,
-                      recordPayDetail.order.currency_code
-                    )}{' '}
-                    · 状态：{getOrderStatusMeta(recordPayDetail.order).label}
+                    </strong>
+                    {t('d4u.customOrders.finance.paidSummary', {
+                      paid: formatMoney(
+                        recordPayDetail.progress.total_paid_cents,
+                        recordPayDetail.order.currency_code
+                      ),
+                      status: getOrderStatusMeta(recordPayDetail.order).label,
+                    })}
                   </div>
                 </div>
 
                 {recordPayBlockedForNewPayment && (
                   <Alert variant="warning">
                     {recordPayIsClosedOrder
-                      ? `该定制单当前处于「${getOrderStatusMeta(recordPayDetail.order).label}」关闭态，不可再新建财务录款。`
-                      : '该定制单剩余待付余额为 $0.00，已无应付余额，不可再新建财务录款。'}
+                      ? t('d4u.customOrders.finance.closedOrderBlocked', {
+                          status: getOrderStatusMeta(recordPayDetail.order).label,
+                        })
+                      : t('d4u.customOrders.finance.zeroBalanceBlocked')}
                   </Alert>
                 )}
               </>
@@ -2438,176 +2571,191 @@ export function FinanceOutboxTab({
 
             <form id="record-pay-form" onSubmit={handleSubmitRecordPayment} className="space-y-4">
               <fieldset disabled={recordPayBlockedForNewPayment} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <Label size="small" weight="plus" className="mb-1 block">
-                    收款渠道 *
-                  </Label>
-                  <Select
-                    value={recordPayProvider}
-                    disabled={isRecordPayRestored}
-                    onValueChange={v => {
-                      if (isRecordPayRestored) return
-                      const next = v as PaymentProviderCode
-                      setRecordPayProvider(next)
-                      if (MANUAL_BNPL_PROVIDERS.includes(next)) {
-                        setRecordPayMode('installment')
-                      }
-                    }}
-                  >
-                    <Select.Trigger>
-                      <Select.Value />
-                    </Select.Trigger>
-                    <Select.Content>
-                      {FINANCE_PAYMENT_PROVIDERS.map(p => (
-                        <Select.Item key={p.value} value={p.value}>
-                          {p.label}
-                        </Select.Item>
-                      ))}
-                    </Select.Content>
-                  </Select>
-                </div>
-
-                <div>
-                  <Label size="small" weight="plus" className="mb-1 block">
-                    付款模式
-                  </Label>
-                  <Select
-                    value={recordPayMode}
-                    disabled={isRecordPayRestored}
-                    onValueChange={v => {
-                      if (isRecordPayRestored) return
-                      setRecordPayMode(v as PaymentMode)
-                    }}
-                  >
-                    <Select.Trigger>
-                      <Select.Value />
-                    </Select.Trigger>
-                    <Select.Content>
-                      <Select.Item value="partial">分笔部分付</Select.Item>
-                      <Select.Item value="full">一次全款</Select.Item>
-                      <Select.Item value="installment">BNPL 分期</Select.Item>
-                    </Select.Content>
-                  </Select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <Label size="small" weight="plus" className="mb-1 block">
-                    实收金额（
-                    {recordPayDetailMatched && recordPayDetail
-                      ? formatCurrencyCode(recordPayDetail.order.currency_code)
-                      : '请先查单'}
-                    ）*
-                  </Label>
-                  <Input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    disabled={!recordPayDetailMatched || isRecordPayRestored}
-                    className="tabular-nums"
-                    placeholder="500.00"
-                    value={recordPayAmount}
-                    onChange={e => setRecordPayAmount(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <Label size="small" weight="plus" className="mb-1 block">
-                    外部交易号 {selectedProviderMeta?.online ? '*' : '（可选）'}
-                  </Label>
-                  <Input
-                    disabled={isRecordPayRestored}
-                    placeholder={
-                      selectedProviderMeta?.online
-                        ? 'BNPL / 网关交易流水号（必填）'
-                        : '银行回单号或 POS 凭证号'
-                    }
-                    value={recordPayTxId}
-                    onChange={e => setRecordPayTxId(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {(isBnplProvider || recordPayMode === 'installment') && (
-                <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3.5 space-y-3">
-                  <Text size="xsmall" weight="plus" className="text-ui-fg-base">
-                    BNPL 分期元数据（可选）
-                  </Text>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                        分期期数
-                      </Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        disabled={isRecordPayRestored}
-                        placeholder="如 4 或 12"
-                        value={recordPayInstallmentCount}
-                        onChange={e => setRecordPayInstallmentCount(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                        分期计划编号
-                      </Label>
-                      <Input
-                        disabled={isRecordPayRestored}
-                        placeholder="如 KLARNA-PLAN-9921"
-                        value={recordPayPlanRef}
-                        onChange={e => setRecordPayPlanRef(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-ui-fg-base">
-                    <Checkbox
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label size="small" weight="plus" className="mb-1 block">
+                      {t('d4u.customOrders.finance.channelLabel')}
+                    </Label>
+                    <Select
+                      key={'recordPayProvider-' + locale}
+                      value={recordPayProvider}
                       disabled={isRecordPayRestored}
-                      checked={recordPaySettledUpfront}
-                      onCheckedChange={c => setRecordPaySettledUpfront(c === true)}
-                    />
-                    平台已向商户一次性全额结算本笔分期款
-                  </label>
-                </div>
-              )}
-
-              <div>
-                <Label size="small" weight="plus" className="mb-1 block">
-                  防重幂等键 *
-                </Label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    required
-                    disabled={isRecordPayRestored}
-                    className="font-mono text-xs"
-                    value={recordPayKey}
-                    onChange={e => setRecordPayKey(e.target.value)}
-                  />
-                  {!isRecordPayRestored && (
-                    <Button
-                      type="button"
-                      size="small"
-                      variant="secondary"
-                      onClick={() => setRecordPayKey(generateIdempotencyKey('pay_fin'))}
+                      onValueChange={v => {
+                        if (isRecordPayRestored) return
+                        const next = v as PaymentProviderCode
+                        setRecordPayProvider(next)
+                        if (MANUAL_BNPL_PROVIDERS.includes(next)) {
+                          setRecordPayMode('installment')
+                        }
+                      }}
                     >
-                      重新生成
-                    </Button>
-                  )}
-                </div>
-              </div>
+                      <Select.Trigger>
+                        <Select.Value />
+                      </Select.Trigger>
+                      <Select.Content>
+                        {FINANCE_PAYMENT_PROVIDERS.map(p => (
+                          <Select.Item key={p.value} value={p.value}>
+                            {p.value === 'manual_recorded'
+                              ? t('d4u.customOrders.providers.manual_recorded_long')
+                              : getProviderLabel(p.value)}
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select>
+                  </div>
 
-              <div>
-                <Label size="small" className="mb-1 block text-ui-fg-subtle">
-                  财务录款备注 {!selectedProviderMeta?.online ? '（无外部单号时必填）' : '（可选）'}
-                </Label>
-                <Textarea
-                  rows={2}
-                  disabled={isRecordPayRestored}
-                  placeholder="记录到账银行账户、客户汇款人姓名或核对说明"
-                  value={recordPayNote}
-                  onChange={e => setRecordPayNote(e.target.value)}
-                />
-              </div>
+                  <div>
+                    <Label size="small" weight="plus" className="mb-1 block">
+                      {t('d4u.customOrders.finance.paymentModeLabel')}
+                    </Label>
+                    <Select
+                      key={'recordPayMode-' + locale}
+                      value={recordPayMode}
+                      disabled={isRecordPayRestored}
+                      onValueChange={v => {
+                        if (isRecordPayRestored) return
+                        setRecordPayMode(v as PaymentMode)
+                      }}
+                    >
+                      <Select.Trigger>
+                        <Select.Value />
+                      </Select.Trigger>
+                      <Select.Content>
+                        <Select.Item value="partial">{t('d4u.customOrders.finance.modePartial')}</Select.Item>
+                        <Select.Item value="full">{t('d4u.customOrders.finance.modeFull')}</Select.Item>
+                        <Select.Item value="installment">
+                          {t('d4u.customOrders.finance.modeInstallment')}
+                        </Select.Item>
+                      </Select.Content>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label size="small" weight="plus" className="mb-1 block">
+                      {t('d4u.customOrders.finance.receivedAmountLabel', {
+                        currency:
+                          recordPayDetailMatched && recordPayDetail
+                            ? formatCurrencyCode(recordPayDetail.order.currency_code)
+                            : t('d4u.customOrders.finance.lookupFirst'),
+                      })}
+                    </Label>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      required
+                      disabled={!recordPayDetailMatched || isRecordPayRestored}
+                      className="tabular-nums"
+                      placeholder="500.00"
+                      value={recordPayAmount}
+                      onChange={e => setRecordPayAmount(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label size="small" weight="plus" className="mb-1 block">
+                      {t('d4u.customOrders.finance.externalTxLabel', {
+                        suffix: selectedProviderMeta?.online
+                          ? '*'
+                          : t('d4u.customOrders.finance.optionalParen'),
+                      })}
+                    </Label>
+                    <Input
+                      disabled={isRecordPayRestored}
+                      placeholder={
+                        selectedProviderMeta?.online
+                          ? t('d4u.customOrders.finance.externalTxPlaceholderOnline')
+                          : t('d4u.customOrders.finance.externalTxPlaceholderOffline')
+                      }
+                      value={recordPayTxId}
+                      onChange={e => setRecordPayTxId(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {(isBnplProvider || recordPayMode === 'installment') && (
+                  <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle p-3.5 space-y-3">
+                    <Text size="xsmall" weight="plus" className="text-ui-fg-base">
+                      {t('d4u.customOrders.finance.bnplMetaTitle')}
+                    </Text>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                          {t('d4u.customOrders.finance.installmentCountLabel')}
+                        </Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          disabled={isRecordPayRestored}
+                          placeholder={t('d4u.customOrders.finance.installmentCountPlaceholder')}
+                          value={recordPayInstallmentCount}
+                          onChange={e => setRecordPayInstallmentCount(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                          {t('d4u.customOrders.finance.planRefLabel')}
+                        </Label>
+                        <Input
+                          disabled={isRecordPayRestored}
+                          placeholder={t('d4u.customOrders.finance.planRefPlaceholder')}
+                          value={recordPayPlanRef}
+                          onChange={e => setRecordPayPlanRef(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-ui-fg-base">
+                      <Checkbox
+                        disabled={isRecordPayRestored}
+                        checked={recordPaySettledUpfront}
+                        onCheckedChange={c => setRecordPaySettledUpfront(c === true)}
+                      />
+                      {t('d4u.customOrders.finance.settledUpfrontLabel')}
+                    </label>
+                  </div>
+                )}
+
+                <div>
+                  <Label size="small" weight="plus" className="mb-1 block">
+                    {t('d4u.customOrders.finance.idempotencyKeyLabel')}
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      required
+                      disabled={isRecordPayRestored}
+                      className="font-mono text-xs"
+                      value={recordPayKey}
+                      onChange={e => setRecordPayKey(e.target.value)}
+                    />
+                    {!isRecordPayRestored && (
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="secondary"
+                        onClick={() => setRecordPayKey(generateIdempotencyKey('pay_fin'))}
+                      >
+                        {t('d4u.customOrders.finance.regenerateKey')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <Label size="small" className="mb-1 block text-ui-fg-subtle">
+                    {t('d4u.customOrders.finance.recordPayNoteLabel', {
+                      hint: !selectedProviderMeta?.online
+                        ? t('d4u.customOrders.finance.noteRequiredIfNoRef')
+                        : t('d4u.customOrders.finance.optionalParen'),
+                    })}
+                  </Label>
+                  <Textarea
+                    rows={2}
+                    disabled={isRecordPayRestored}
+                    placeholder={t('d4u.customOrders.finance.recordPayNotePlaceholder')}
+                    value={recordPayNote}
+                    onChange={e => setRecordPayNote(e.target.value)}
+                  />
+                </div>
               </fieldset>
             </form>
           </FocusModal.Body>
@@ -2618,7 +2766,7 @@ export function FinanceOutboxTab({
               disabled={recordPayBusy}
               onClick={() => setRecordPayOpen(false)}
             >
-              取消
+              {t('d4u.common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -2627,7 +2775,7 @@ export function FinanceOutboxTab({
               disabled={!recordPayCanSubmit}
               isLoading={recordPayBusy}
             >
-              确认财务入账
+              {t('d4u.customOrders.finance.confirmRecordPay')}
             </Button>
           </FocusModal.Footer>
         </FocusModal.Content>

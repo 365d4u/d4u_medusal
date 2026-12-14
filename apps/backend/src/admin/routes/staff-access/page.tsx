@@ -20,13 +20,15 @@ import {
   Users,
 } from '@medusajs/icons'
 import { StaffSessionBar } from '../../components/staff-iam/StaffSessionBar'
+import { translateAdmin, useAdminI18n, type AdminTranslateFn } from '../../lib/admin-i18n'
 import {
-  CUSTOM_ORDER_ROLE_OPTIONS,
   buildStaffAccessSubmitPayload,
   checkSelfLockoutGuard,
   formatIamIdentityDisplay,
   formatStaffDateTime,
   formatStaffUserDisplay,
+  getCustomOrderRoleOptions,
+  getStaffPageLabel,
   mapStaffAccessErrorMessage,
   sortIamIdentities,
   type CustomOrderRole,
@@ -101,6 +103,7 @@ function targetSnapshot(data: StaffAccessListResponse, form: EditorFormState) {
 }
 
 function CopySubjectButton({ value }: { value: string }) {
+  const { t } = useAdminI18n()
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<number | null>(null)
 
@@ -126,56 +129,56 @@ function CopySubjectButton({ value }: { value: string }) {
     <button
       type="button"
       onClick={() => void handleCopy()}
-      aria-label={`复制标识 ${value}`}
-      title="复制 Subject"
+      aria-label={t('d4u.staffAccess.copySubjectAria', { value })}
+      title={t('d4u.staffAccess.copySubjectTitle')}
       className="border-ui-border-base bg-ui-bg-base text-ui-fg-subtle hover:bg-ui-bg-base-hover hover:text-ui-fg-base inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-colors"
     >
       {copied ? <CheckMini className="text-ui-fg-interactive h-3 w-3" /> : null}
-      {copied ? '已复制' : '复制'}
+      {copied ? t('d4u.common.copied') : t('d4u.common.copy')}
     </button>
   )
 }
 
-function renderGrantSummaryBadges(grant: StaffGrant | null | undefined) {
+function renderGrantSummaryBadges(grant: StaffGrant | null | undefined, t: AdminTranslateFn) {
   if (!grant) {
     return (
       <Badge color="grey" size="2xsmall">
-        未配置权限
+        {t('d4u.staffAccess.badges.unconfigured')}
       </Badge>
     )
   }
   if (!grant.enabled) {
     return (
       <Badge color="red" size="2xsmall">
-        已停用
+        {t('d4u.staffAccess.badges.disabled')}
       </Badge>
     )
   }
   if (grant.super_admin) {
     return (
       <Badge color="purple" size="2xsmall">
-        超级管理员
+        {t('d4u.staffAccess.badges.superAdmin')}
       </Badge>
     )
   }
   return (
     <div className="flex flex-wrap items-center gap-1">
       <Badge color="green" size="2xsmall">
-        已启用 · {grant.pages.length} 个页面
+        {t('d4u.staffAccess.badges.enabledPages', { count: grant.pages.length })}
       </Badge>
       {grant.custom_order_role && (
         <Badge color="blue" size="2xsmall">
-          定制: {grant.custom_order_role}
+          {t('d4u.staffAccess.badges.customRole', { role: grant.custom_order_role })}
         </Badge>
       )}
       {grant.create_invoices && (
         <Badge color="grey" size="2xsmall">
-          可开票
+          {t('d4u.staffAccess.badges.canInvoice')}
         </Badge>
       )}
       {grant.manage_payment_limit && (
         <Badge color="orange" size="2xsmall">
-          限额管理
+          {t('d4u.staffAccess.badges.paymentLimit')}
         </Badge>
       )}
     </div>
@@ -187,6 +190,7 @@ export default function StaffAccessRoute() {
 }
 
 function StaffAccessPage() {
+  const { t, locale } = useAdminI18n('d4u.nav.staffAccess')
   const [data, setData] = useState<StaffAccessListResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null)
@@ -202,6 +206,8 @@ function StaffAccessPage() {
   const [snapshot, setSnapshot] = useState<string | null>(null)
   const stale = !!data && (!snapshot || snapshot !== targetSnapshot(data, form))
   const editorRef = useRef<HTMLDivElement | null>(null)
+
+  const roleOptions = useMemo(() => getCustomOrderRoleOptions(locale), [locale])
 
   // Once invalidated, a later GET that happens to match the original values
   // must not revive the draft. Only an explicit selection can start it again.
@@ -249,7 +255,7 @@ function StaffAccessPage() {
           message: mapStaffAccessErrorMessage(
             response.status,
             body,
-            '仅超级管理员可查看并管理员工权限。'
+            translateAdmin('d4u.staffAccess.messages.loadOnlySuperAdmin')
           ),
         })
         return
@@ -277,7 +283,7 @@ function StaffAccessPage() {
       if (!current()) return
       setLoadError({
         status: 503,
-        message: '365D IAM 或后台服务暂时不可用（503），当前登录状态已保留，请稍后重试。',
+        message: translateAdmin('d4u.staffAccess.messages.loadUnavailable503'),
       })
     } finally {
       if (current()) {
@@ -340,8 +346,9 @@ function StaffAccessPage() {
           form.mode === 'iam_create' || form.mode === 'iam_bind' ? selectedIamIdentity : null,
         enabled: form.enabled,
         superAdmin: form.super_admin,
+        locale,
       }),
-    [data?.self, form.mode, form.user_id, form.enabled, form.super_admin, selectedIamIdentity]
+    [data?.self, form.mode, form.user_id, form.enabled, form.super_admin, selectedIamIdentity, locale]
   )
 
   const selectTarget = (next: EditorFormState, scroll = true) => {
@@ -430,6 +437,7 @@ function StaffAccessPage() {
       createInvoices: form.create_invoices,
       managePaymentLimit: form.manage_payment_limit,
       validPageIds: data.pages.map(p => p.id),
+      locale,
     })
 
     if (!built.ok) {
@@ -456,7 +464,14 @@ function StaffAccessPage() {
 
       if (!isCurrentEdit(edit)) return
       if (!response.ok || !body?.user_id || !body.grant) {
-        setSubmitError(mapStaffAccessErrorMessage(response.status, body, '保存权限失败，请重试。'))
+        setSubmitError(
+          mapStaffAccessErrorMessage(
+            response.status,
+            body,
+            translateAdmin('d4u.staffAccess.messages.saveFailed'),
+            locale
+          )
+        )
         return
       }
 
@@ -471,11 +486,12 @@ function StaffAccessPage() {
         ...grantToFormFields(body.grant),
       }
       // The endpoint may reuse an existing binding even if the request omitted user_id.
-      const message = form.mode === 'iam_create'
-        ? `已为该员工分配 SSO 登录账号（${saved.user_id}）并保存权限。`
-        : iam
-          ? '已保存 365D IAM 账号绑定与权限配置。'
-          : '员工权限已保存并实时生效。'
+      const message =
+        form.mode === 'iam_create'
+          ? translateAdmin('d4u.staffAccess.messages.savedIamCreate', { userId: saved.user_id })
+          : iam
+            ? translateAdmin('d4u.staffAccess.messages.savedIamBind')
+            : translateAdmin('d4u.staffAccess.messages.savedUserEdit')
       if (!latest) {
         // The previous list predates the successful POST. Require a fresh GET before editing.
         setStatusMessage(message)
@@ -504,7 +520,7 @@ function StaffAccessPage() {
       openEditor(saved, latest, message)
     } catch {
       if (!isCurrentEdit(edit)) return
-      setSubmitError('认证服务或网络暂时不可用（503），无法确认保存结果，请刷新列表后重试。')
+      setSubmitError(translateAdmin('d4u.staffAccess.messages.saveUnavailable503'))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -518,10 +534,10 @@ function StaffAccessPage() {
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div>
               <Heading level="h1" className="text-xl font-semibold text-ui-fg-base">
-                员工权限管理 · Staff Access
+                {t('d4u.staffAccess.title')}
               </Heading>
               <Text size="small" className="mt-1 text-ui-fg-subtle">
-                当前处于旧版飞书自动开票权限模式，普通飞书员工自动具备查看与开票权限。
+                {t('d4u.staffAccess.automaticSubtitle')}
               </Text>
             </div>
             <StaffSessionBar />
@@ -531,22 +547,22 @@ function StaffAccessPage() {
           <Table>
             <Table.Header>
               <Table.Row>
-                <Table.HeaderCell>账号</Table.HeaderCell>
-                <Table.HeaderCell>权限状态</Table.HeaderCell>
+                <Table.HeaderCell>{t('d4u.staffAccess.automaticTable.account')}</Table.HeaderCell>
+                <Table.HeaderCell>{t('d4u.staffAccess.automaticTable.status')}</Table.HeaderCell>
               </Table.Row>
             </Table.Header>
             <Table.Body>
               {data.users.map(user => {
-                const display = formatStaffUserDisplay(user)
+                const display = formatStaffUserDisplay(user, locale)
                 return (
                   <Table.Row key={user.id}>
                     <Table.Cell>{display.name}</Table.Cell>
                     <Table.Cell>
                       {user.grant?.enabled
                         ? user.grant.super_admin
-                          ? '超级管理员'
-                          : '查看与开票'
-                        : '已停用'}
+                          ? t('d4u.staffAccess.automaticTable.superAdmin')
+                          : t('d4u.staffAccess.automaticTable.viewAndInvoice')
+                        : t('d4u.staffAccess.automaticTable.disabled')}
                     </Table.Cell>
                   </Table.Row>
                 )
@@ -578,22 +594,22 @@ function StaffAccessPage() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
-                员工权限管理 · Staff Access
+                {t('d4u.staffAccess.title')}
               </Heading>
               {data && (
                 <Badge color={data.iam_enabled ? 'green' : 'grey'} size="2xsmall">
                   <ShieldCheck className="mr-1 h-3 w-3" />
-                  {data.iam_enabled ? '365D IAM 已启用' : '传统登录模式'}
+                  {data.iam_enabled ? t('d4u.staffAccess.iamEnabledBadge') : t('d4u.staffAccess.legacyModeBadge')}
                 </Badge>
               )}
               {showIamSection && pendingIamCount > 0 && (
                 <Badge color="orange" size="2xsmall">
-                  待分配 {pendingIamCount} 人
+                  {t('d4u.staffAccess.pendingCountBadge', { count: pendingIamCount })}
                 </Badge>
               )}
             </div>
             <Text size="small" className="mt-1 text-ui-fg-subtle">
-              365D IAM 仅负责身份认证；后台页面访问、开票、定制单角色与超级管理员权限均由此处本地授权控制并立即生效。
+              {t('d4u.staffAccess.subtitle')}
             </Text>
           </div>
 
@@ -607,7 +623,7 @@ function StaffAccessPage() {
               onClick={() => void load()}
             >
               <ArrowPath className="h-3.5 w-3.5" />
-              {loading ? '刷新中…' : '刷新列表'}
+              {loading ? t('d4u.common.refreshing') : t('d4u.staffAccess.refreshList')}
             </Button>
           </div>
         </div>
@@ -619,7 +635,7 @@ function StaffAccessPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Text size="small">{loadError.message}</Text>
             <Button type="button" variant="secondary" size="small" disabled={loading || submitting} onClick={() => void load()}>
-              重新加载
+              {t('d4u.staffAccess.reload')}
             </Button>
           </div>
         </Alert>
@@ -654,17 +670,17 @@ function StaffAccessPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <Key className="text-ui-fg-interactive h-4 w-4" />
                 <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                  365D IAM 员工身份与授权
+                  {t('d4u.staffAccess.iamSection.title')}
                 </Heading>
                 <Badge color={pendingIamCount > 0 ? 'orange' : 'grey'} size="2xsmall">
-                  待分配 {pendingIamCount}
+                  {t('d4u.staffAccess.iamSection.pendingBadge', { count: pendingIamCount })}
                 </Badge>
                 <Badge color="green" size="2xsmall">
-                  已绑定 {boundIamCount}
+                  {t('d4u.staffAccess.iamSection.boundBadge', { count: boundIamCount })}
                 </Badge>
               </div>
               <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-                员工通过 365D IAM 首次登录后会自动登记身份（待分配员工优先展示在顶部），由超管新建无密码 SSO 账号或绑定到既有 Medusa 账号。
+                {t('d4u.staffAccess.iamSection.subtitle')}
               </Text>
             </div>
           </div>
@@ -672,7 +688,7 @@ function StaffAccessPage() {
           {pendingIamCount > 0 && (
             <Alert variant="warning" className="mb-4" data-testid="staff-iam-pending-banner">
               <Text size="small">
-                当前有 {pendingIamCount} 位 365D IAM 员工处于「待分配（未绑定账号）」状态。完成分配后，请通知员工重新点击「使用 365D IAM 登录」进入后台。
+                {t('d4u.staffAccess.iamSection.pendingBanner', { count: pendingIamCount })}
               </Text>
             </Alert>
           )}
@@ -680,7 +696,7 @@ function StaffAccessPage() {
           {sortedIamIdentities.length === 0 ? (
             <div className="border-ui-border-base bg-ui-bg-subtle rounded-lg border border-dashed p-6 text-center">
               <Text size="small" className="text-ui-fg-subtle">
-                暂无已登记的 365D IAM 员工身份。员工使用 365D IAM 登录一次后，其身份会自动出现在这里等待分配权限。
+                {t('d4u.staffAccess.iamSection.empty')}
               </Text>
             </div>
           ) : (
@@ -688,17 +704,17 @@ function StaffAccessPage() {
               <Table>
                 <Table.Header>
                   <Table.Row>
-                    <Table.HeaderCell>状态</Table.HeaderCell>
-                    <Table.HeaderCell>姓名 / 邮箱</Table.HeaderCell>
-                    <Table.HeaderCell>稳定标识（Subject）与飞书关联</Table.HeaderCell>
-                    <Table.HeaderCell>绑定账号与当前权限</Table.HeaderCell>
-                    <Table.HeaderCell>最近登录</Table.HeaderCell>
-                    <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.iamSection.colStatus')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.iamSection.colNameEmail')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.iamSection.colSubject')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.iamSection.colAccount')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.iamSection.colLastLogin')}</Table.HeaderCell>
+                    <Table.HeaderCell className="text-right">{t('d4u.staffAccess.iamSection.colActions')}</Table.HeaderCell>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
                   {sortedIamIdentities.map(identity => {
-                    const display = formatIamIdentityDisplay(identity)
+                    const display = formatIamIdentityDisplay(identity, locale)
                     const isPending = !identity.user_id
                     const isSelfRow = Boolean(identity.user_id && identity.user_id === data.self)
                     const boundUser = identity.user_id ? userById.get(identity.user_id) : undefined
@@ -721,9 +737,9 @@ function StaffAccessPage() {
                       >
                         <Table.Cell className="whitespace-nowrap">
                           {isPending ? (
-                            <StatusBadge color="orange">待分配（未绑定账号）</StatusBadge>
+                            <StatusBadge color="orange">{t('d4u.staffAccess.iamSection.statusPending')}</StatusBadge>
                           ) : (
-                            <StatusBadge color="green">已绑定</StatusBadge>
+                            <StatusBadge color="green">{t('d4u.staffAccess.iamSection.statusBound')}</StatusBadge>
                           )}
                         </Table.Cell>
 
@@ -735,7 +751,7 @@ function StaffAccessPage() {
                               </Text>
                               {isSelfRow && (
                                 <Badge color="purple" size="2xsmall">
-                                  当前登录超管
+                                  {t('d4u.staffAccess.iamSection.currentSuperAdmin')}
                                 </Badge>
                               )}
                             </div>
@@ -760,7 +776,9 @@ function StaffAccessPage() {
                             </div>
                             {identity.upstream_subject && (
                               <Text size="xsmall" className="text-ui-fg-subtle font-mono">
-                                {identity.upstream_provider === 'feishu' ? '飞书: ' : '上游: '}
+                                {identity.upstream_provider === 'feishu'
+                                  ? t('d4u.staffAccess.iamSection.upstreamFeishu')
+                                  : t('d4u.staffAccess.iamSection.upstreamGeneric')}
                                 {identity.upstream_subject}
                               </Text>
                             )}
@@ -770,23 +788,23 @@ function StaffAccessPage() {
                         <Table.Cell>
                           {isPending ? (
                             <Text size="xsmall" className="text-ui-fg-muted">
-                              尚未绑定 Medusa 员工账号
+                              {t('d4u.staffAccess.iamSection.unboundAccount')}
                             </Text>
                           ) : (
                             <div className="flex flex-col gap-1">
                               <Text size="xsmall" weight="plus" className="text-ui-fg-base">
                                 {boundUser
-                                  ? formatStaffUserDisplay(boundUser).name
+                                  ? formatStaffUserDisplay(boundUser, locale).name
                                   : identity.user_id}
                               </Text>
-                              {renderGrantSummaryBadges(effectiveGrant)}
+                              {renderGrantSummaryBadges(effectiveGrant, t)}
                             </div>
                           )}
                         </Table.Cell>
 
                         <Table.Cell className="whitespace-nowrap">
                           <Text size="xsmall" className="text-ui-fg-subtle tabular-nums">
-                            {formatStaffDateTime(identity.last_login_at)}
+                            {formatStaffDateTime(identity.last_login_at, locale)}
                           </Text>
                         </Table.Cell>
 
@@ -801,7 +819,7 @@ function StaffAccessPage() {
                                   disabled={submitting}
                                   onClick={() => selectIamCreate(identity)}
                                 >
-                                  新建账号并授权
+                                  {t('d4u.staffAccess.iamSection.createAndGrant')}
                                 </Button>
                                 <Button
                                   type="button"
@@ -810,7 +828,7 @@ function StaffAccessPage() {
                                   disabled={submitting}
                                   onClick={() => selectIamBind(identity)}
                                 >
-                                  绑定已有账号
+                                  {t('d4u.staffAccess.iamSection.bindExisting')}
                                 </Button>
                               </>
                             ) : (
@@ -821,7 +839,9 @@ function StaffAccessPage() {
                                 disabled={submitting}
                                 onClick={() => selectIamBind(identity)}
                               >
-                                {isSelfRow ? '查看 / 调整权限' : '管理权限 / 改绑'}
+                                {isSelfRow
+                                  ? t('d4u.staffAccess.iamSection.viewAdjust')
+                                  : t('d4u.staffAccess.iamSection.manageRebind')}
                               </Button>
                             )}
                           </div>
@@ -841,17 +861,17 @@ function StaffAccessPage() {
         <Container className="p-5" data-testid="staff-access-editor">
           <Alert variant="warning" role="alert" data-testid="staff-access-stale">
             <Text size="small">
-              {targetExists
-                ? '员工身份、绑定或权限已变更，当前草稿已过期。请载入最新状态后重新确认。'
-                : '所选员工已不在最新列表中，当前草稿已过期。请从列表重新选择员工。'}
+              {targetExists ? t('d4u.staffAccess.editor.staleChanged') : t('d4u.staffAccess.editor.staleMissing')}
             </Text>
             {targetExists && (
               <Button type="button" size="small" disabled={submitting || loading} onClick={reloadTarget}>
-                载入最新状态
+                {t('d4u.staffAccess.editor.loadLatest')}
               </Button>
             )}
           </Alert>
-          <Button type="button" disabled data-testid="staff-access-submit">草稿已过期</Button>
+          <Button type="button" disabled data-testid="staff-access-submit">
+            {t('d4u.staffAccess.editor.draftStale')}
+          </Button>
         </Container>
       )}
       {data && !stale && (
@@ -861,15 +881,15 @@ function StaffAccessPage() {
               <div>
                 <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
                   {form.mode === 'iam_create'
-                    ? '新建无密码 SSO 账号并分配权限'
+                    ? t('d4u.staffAccess.editor.modeIamCreate')
                     : form.mode === 'iam_bind'
-                      ? '365D IAM 绑定既有账号与权限配置'
+                      ? t('d4u.staffAccess.editor.modeIamBind')
                       : form.mode === 'legacy_feishu_create'
-                        ? '新建旧飞书后台账号'
-                        : 'Medusa 员工账号权限配置'}
+                        ? t('d4u.staffAccess.editor.modeLegacyCreate')
+                        : t('d4u.staffAccess.editor.modeUserEdit')}
                 </Heading>
                 <Text size="small" className="mt-0.5 text-ui-fg-subtle">
-                  页面查看权限默认最小化授予；禁用账号或重绑身份会立即生效并撤销旧会话。
+                  {t('d4u.staffAccess.editor.subtitle')}
                 </Text>
               </div>
 
@@ -883,7 +903,7 @@ function StaffAccessPage() {
                       disabled={submitting || form.mode === 'iam_create'}
                       onClick={() => selectIamCreate(selectedIamIdentity)}
                     >
-                      新建无密码 SSO 账号
+                      {t('d4u.staffAccess.editor.btnCreateSso')}
                     </Button>
                   )}
                   <Button
@@ -893,7 +913,7 @@ function StaffAccessPage() {
                     disabled={submitting || form.mode === 'iam_bind'}
                     onClick={() => selectIamBind(selectedIamIdentity)}
                   >
-                    绑定到既有 Medusa 账号
+                    {t('d4u.staffAccess.editor.btnBindExisting')}
                   </Button>
                   <Button
                     type="button"
@@ -905,7 +925,7 @@ function StaffAccessPage() {
                       if (fallbackUser) selectMedusaUser(fallbackUser.id)
                     }}
                   >
-                    切换为管理已有 Medusa 账号
+                    {t('d4u.staffAccess.editor.btnSwitchToUsers')}
                   </Button>
                 </div>
               )}
@@ -918,13 +938,13 @@ function StaffAccessPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge color="blue" size="2xsmall">
-                        365D IAM 身份
+                        {t('d4u.staffAccess.editor.iamIdentityBadge')}
                       </Badge>
                       <Text size="small" weight="plus" className="text-ui-fg-base">
-                        {formatIamIdentityDisplay(selectedIamIdentity).name}
+                        {formatIamIdentityDisplay(selectedIamIdentity, locale).name}
                       </Text>
                       <Text size="xsmall" className="text-ui-fg-subtle">
-                        {formatIamIdentityDisplay(selectedIamIdentity).emailLabel}
+                        {formatIamIdentityDisplay(selectedIamIdentity, locale).emailLabel}
                       </Text>
                     </div>
                     <code className="text-ui-fg-subtle font-mono text-xs">
@@ -934,30 +954,32 @@ function StaffAccessPage() {
 
                   {form.mode === 'iam_create' ? (
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      将通过公开 User 模块为该员工创建独立无密码 SSO-only 账号（不依赖邮箱匹配，不生成密码凭据），并立即授予下方选中的权限。
+                      {t('d4u.staffAccess.editor.iamCreateDesc')}
                     </Text>
                   ) : (
                     <div className="mt-1 flex flex-col gap-2">
                       <label className="flex flex-col gap-1.5">
                         <Text size="small" weight="plus" className="text-ui-fg-base">
-                          目标 Medusa 员工账号
+                          {t('d4u.staffAccess.editor.targetAccountLabel')}
                         </Text>
                         <select
-                          aria-label="目标 Medusa 员工账号"
+                          aria-label={t('d4u.staffAccess.editor.targetAccountLabel')}
                           className="border-ui-border-base bg-ui-bg-field text-ui-fg-base max-w-xl rounded-md border px-3 py-2 text-sm disabled:opacity-60"
                           value={form.user_id}
                           disabled={submitting || lockSelfIamRebind}
                           onChange={e => handleBindTargetUserChange(e.target.value)}
                         >
-                          <option value="">请选择要绑定的既有 Medusa 员工账号…</option>
+                          <option value="">{t('d4u.staffAccess.editor.targetAccountPlaceholder')}</option>
                           {data.users.map(user => {
-                            const display = formatStaffUserDisplay(user)
+                            const display = formatStaffUserDisplay(user, locale)
                             const isSelf = user.id === data.self
                             return (
                               <option key={user.id} value={user.id}>
                                 {display.name} ({display.emailLabel})
-                                {isSelf ? ' · 当前登录超管' : ''}
-                                {user.grant?.enabled ? ' · 已启用' : ' · 未启用'}
+                                {isSelf ? t('d4u.staffAccess.editor.optionSelf') : ''}
+                                {user.grant?.enabled
+                                  ? t('d4u.staffAccess.editor.optionEnabled')
+                                  : t('d4u.staffAccess.editor.optionNotEnabled')}
                               </option>
                             )
                           })}
@@ -970,8 +992,8 @@ function StaffAccessPage() {
                       >
                         <Text size="xsmall">
                           {lockSelfIamRebind
-                            ? '当前登录超级管理员不可将自身的 365D IAM 身份改绑给其他账号。'
-                            : '重绑将使该账号旧会话失效：若该 365D IAM 身份此前已绑定其他 Medusa 账号，提交后系统将立即吊销其旧会话。'}
+                            ? t('d4u.staffAccess.editor.rebindSelfBlocked')
+                            : t('d4u.staffAccess.editor.rebindWarning')}
                         </Text>
                       </Alert>
                     </div>
@@ -979,30 +1001,32 @@ function StaffAccessPage() {
                 </div>
               )}
 
-              {/* Target Context: Direct Medusa User / Legacy Feishu */}
+              {/* Target Context: Direct Store User / Legacy Feishu */}
               {(form.mode === 'user_edit' || form.mode === 'legacy_feishu_create') && (
                 <div className="grid gap-4 md:grid-cols-2">
                   <label className="flex flex-col gap-1.5">
                     <Text size="small" weight="plus" className="text-ui-fg-base">
-                      Medusa 后台账号
+                      {t('d4u.staffAccess.editor.storeAccountLabel')}
                     </Text>
                     <select
-                      aria-label="Medusa 后台账号"
+                      aria-label={t('d4u.staffAccess.editor.storeAccountLabel')}
                       className="border-ui-border-base bg-ui-bg-field text-ui-fg-base rounded-md border px-3 py-2 text-sm"
                       value={form.mode === 'legacy_feishu_create' ? '' : form.user_id}
                       disabled={submitting}
                       onChange={e => selectMedusaUser(e.target.value)}
                     >
                       {!data.iam_enabled && (
-                        <option value="">新建旧飞书后台账号（Allocate a new Feishu account）</option>
+                        <option value="">{t('d4u.staffAccess.editor.allocateLegacyOption')}</option>
                       )}
                       {data.users.map(user => {
-                        const display = formatStaffUserDisplay(user)
+                        const display = formatStaffUserDisplay(user, locale)
                         return (
                           <option key={user.id} value={user.id}>
                             {display.name} ({display.emailLabel})
-                            {user.id === data.self ? ' · 当前登录超管' : ''}
-                            {user.grant?.enabled ? ' · 已启用' : ' · 未授权 / 已停用'}
+                            {user.id === data.self ? t('d4u.staffAccess.editor.optionSelf') : ''}
+                            {user.grant?.enabled
+                              ? t('d4u.staffAccess.editor.optionEnabled')
+                              : t('d4u.staffAccess.editor.optionDisabledOrUnauth')}
                           </option>
                         )
                       })}
@@ -1012,10 +1036,10 @@ function StaffAccessPage() {
                   {!data.iam_enabled && (
                     <label className="flex flex-col gap-1.5">
                       <Text size="small" weight="plus" className="text-ui-fg-base">
-                        已验证的旧飞书身份
+                        {t('d4u.staffAccess.editor.legacyFeishuLabel')}
                       </Text>
                       <select
-                        aria-label="已验证的旧飞书身份"
+                        aria-label={t('d4u.staffAccess.editor.legacyFeishuLabel')}
                         className="border-ui-border-base bg-ui-bg-field text-ui-fg-base rounded-md border px-3 py-2 text-sm"
                         value={form.legacy_identity}
                         disabled={submitting}
@@ -1025,11 +1049,11 @@ function StaffAccessPage() {
                           legacy_identity: e.target.value,
                         }, false)}
                       >
-                        <option value="">保持现有绑定（Keep current binding）</option>
+                        <option value="">{t('d4u.staffAccess.editor.keepCurrentBinding')}</option>
                         {data.identities.map(item => (
                           <option key={item.identity} value={item.identity}>
                             {item.user.name || item.identity} · {item.user.open_id || ''}
-                            {item.binding?.user_id ? ' · 已绑定' : ''}
+                            {item.binding?.user_id ? t('d4u.staffAccess.editor.optionBound') : ''}
                           </option>
                         ))}
                       </select>
@@ -1042,8 +1066,7 @@ function StaffAccessPage() {
               {(selfGuard.isSelfAccount || selfGuard.blocked) && (
                 <Alert variant="warning" data-testid="staff-access-self-guard">
                   <Text size="small">
-                    {selfGuard.reason ||
-                      '当前正在编辑你自己的超级管理员账号：为防止自锁，已禁用「取消启用」「取消超级管理员」及「改绑他人」操作；如需调整请由其他超级管理员执行。'}
+                    {selfGuard.reason || t('d4u.staffAccess.editor.selfGuardDefault')}
                   </Text>
                 </Alert>
               )}
@@ -1057,7 +1080,7 @@ function StaffAccessPage() {
                     disabled={submitting || lockSelfAccountToggles}
                     onChange={e => updateFields({ enabled: e.target.checked })}
                   />
-                  <span className="text-ui-fg-base font-medium">启用该账号后台访问（Account enabled）</span>
+                  <span className="text-ui-fg-base font-medium">{t('d4u.staffAccess.editor.accountEnabled')}</span>
                 </label>
 
                 <label className="flex items-center gap-2 text-sm">
@@ -1068,7 +1091,7 @@ function StaffAccessPage() {
                     onChange={e => updateFields({ super_admin: e.target.checked })}
                   />
                   <span className="text-ui-fg-base font-medium">
-                    超级管理员（全部页面与员工权限管理）
+                    {t('d4u.staffAccess.editor.superAdminToggle')}
                   </span>
                 </label>
               </div>
@@ -1077,7 +1100,7 @@ function StaffAccessPage() {
               <fieldset className="border-ui-border-base rounded-lg border p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <legend className="text-ui-fg-base text-sm font-medium">
-                    可访问的后台页面（Pages）
+                    {t('d4u.staffAccess.editor.pagesLegend')}
                   </legend>
                   {!form.super_admin && (
                     <div className="flex items-center gap-2">
@@ -1088,7 +1111,7 @@ function StaffAccessPage() {
                         disabled={submitting}
                         onClick={() => updateFields({ pages: data.pages.map(p => p.id) })}
                       >
-                        全选
+                        {t('d4u.staffAccess.editor.selectAll')}
                       </Button>
                       <Button
                         type="button"
@@ -1097,7 +1120,7 @@ function StaffAccessPage() {
                         disabled={submitting}
                         onClick={() => updateFields({ pages: [] })}
                       >
-                        清空
+                        {t('d4u.staffAccess.editor.clearAll')}
                       </Button>
                     </div>
                   )}
@@ -1114,7 +1137,7 @@ function StaffAccessPage() {
                         disabled={submitting || form.super_admin}
                         onChange={e => togglePage(page.id, e.target.checked)}
                       />
-                      <span className="text-ui-fg-base">{page.label}</span>
+                      <span className="text-ui-fg-base">{getStaffPageLabel(page.id, page.label, locale)}</span>
                       <code className="text-ui-fg-muted ml-auto font-mono text-[11px]">
                         {page.id}
                       </code>
@@ -1126,7 +1149,7 @@ function StaffAccessPage() {
               {/* Invoice & Custom Order permissions */}
               <fieldset className="border-ui-border-base flex flex-col gap-3 rounded-lg border p-4">
                 <legend className="text-ui-fg-base px-1 text-sm font-medium">
-                  发票与定制订单专项权限
+                  {t('d4u.staffAccess.editor.specialLegend')}
                 </legend>
 
                 <label className="flex items-center gap-2 text-sm">
@@ -1136,7 +1159,7 @@ function StaffAccessPage() {
                     checked={form.create_invoices}
                     onChange={e => updateFields({ create_invoices: e.target.checked })}
                   />
-                  <span className="text-ui-fg-base">允许创建 / 编辑发票（Create invoices）</span>
+                  <span className="text-ui-fg-base">{t('d4u.staffAccess.editor.createInvoices')}</span>
                 </label>
 
                 <label className="flex items-center gap-2 text-sm">
@@ -1147,22 +1170,22 @@ function StaffAccessPage() {
                     onChange={e => updateFields({ manage_payment_limit: e.target.checked })}
                   />
                   <span className="text-ui-fg-base">
-                    允许调整 Oceanpayment 发票限额（同时授予定制单 Ocean 限额豁免）
+                    {t('d4u.staffAccess.editor.managePaymentLimit')}
                   </span>
                 </label>
 
                 <label className="mt-1 flex flex-col gap-1.5">
                   <Text size="small" weight="plus" className="text-ui-fg-base">
-                    定制订单角色（Custom Orders role）
+                    {t('d4u.staffAccess.editor.customOrderRoleLabel')}
                   </Text>
                   <select
-                    aria-label="定制订单角色"
+                    aria-label={t('d4u.staffAccess.editor.customOrderRoleLabel')}
                     className="border-ui-border-base bg-ui-bg-field text-ui-fg-base max-w-xl rounded-md border px-3 py-2 text-sm disabled:opacity-60"
                     value={form.custom_order_role}
                     disabled={submitting || form.super_admin}
                     onChange={e => updateFields({ custom_order_role: e.target.value as CustomOrderRole })}
                   >
-                    {CUSTOM_ORDER_ROLE_OPTIONS.map(option => (
+                    {roleOptions.map(option => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>
@@ -1174,7 +1197,7 @@ function StaffAccessPage() {
               {/* Submit Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <Text size="xsmall" className="text-ui-fg-subtle">
-                  所有授权变更均写入 staff-audit 审计记录并即时作用于当前与后续请求。
+                  {t('d4u.staffAccess.editor.auditFooter')}
                 </Text>
                 <Button
                   type="submit"
@@ -1183,12 +1206,12 @@ function StaffAccessPage() {
                   data-testid="staff-access-submit"
                 >
                   {submitting
-                    ? '提交中…'
+                    ? t('d4u.staffAccess.editor.submitting')
                     : form.mode === 'iam_create'
-                      ? '创建无密码 SSO 账号并保存权限'
+                      ? t('d4u.staffAccess.editor.submitIamCreate')
                       : form.mode === 'iam_bind'
-                        ? '保存 IAM 绑定与权限'
-                        : '保存账号权限'}
+                        ? t('d4u.staffAccess.editor.submitIamBind')
+                        : t('d4u.staffAccess.editor.submitUserEdit')}
                 </Button>
               </div>
             </form>
@@ -1196,18 +1219,18 @@ function StaffAccessPage() {
         </div>
       )}
 
-      {/* Section 3: Existing Medusa Staff Users */}
+      {/* Section 3: Existing 365d4u Store Staff Users */}
       {data && (
         <Container className="p-5" data-testid="staff-medusa-users-section">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Users className="text-ui-fg-subtle h-4 w-4" />
               <Heading level="h2" className="text-base font-semibold text-ui-fg-base">
-                Medusa 后台员工账号（{data.users.length}）
+                {t('d4u.staffAccess.usersSection.title', { count: data.users.length })}
               </Heading>
             </div>
             <Text size="xsmall" className="text-ui-fg-subtle">
-              可随时点击任意账号调整页面权限、定制单角色或停用访问。
+              {t('d4u.staffAccess.usersSection.subtitle')}
             </Text>
           </div>
 
@@ -1215,15 +1238,17 @@ function StaffAccessPage() {
             <Table>
               <Table.Header>
                 <Table.Row>
-                  <Table.HeaderCell>员工账号</Table.HeaderCell>
-                  {showIamSection && <Table.HeaderCell>已绑定 365D IAM 身份</Table.HeaderCell>}
-                  <Table.HeaderCell>权限状态</Table.HeaderCell>
-                  <Table.HeaderCell className="text-right">操作</Table.HeaderCell>
+                  <Table.HeaderCell>{t('d4u.staffAccess.usersSection.colAccount')}</Table.HeaderCell>
+                  {showIamSection && (
+                    <Table.HeaderCell>{t('d4u.staffAccess.usersSection.colIam')}</Table.HeaderCell>
+                  )}
+                  <Table.HeaderCell>{t('d4u.staffAccess.usersSection.colStatus')}</Table.HeaderCell>
+                  <Table.HeaderCell className="text-right">{t('d4u.staffAccess.usersSection.colActions')}</Table.HeaderCell>
                 </Table.Row>
               </Table.Header>
               <Table.Body>
                 {data.users.map(user => {
-                  const display = formatStaffUserDisplay(user)
+                  const display = formatStaffUserDisplay(user, locale)
                   const isSelf = user.id === data.self
                   const boundIams = iamByUserId.get(user.id) || []
                   const isEditingThisUser = form.mode === 'user_edit' && form.user_id === user.id
@@ -1241,7 +1266,7 @@ function StaffAccessPage() {
                             </Text>
                             {isSelf && (
                               <Badge color="purple" size="2xsmall">
-                                当前登录超管
+                                {t('d4u.staffAccess.iamSection.currentSuperAdmin')}
                               </Badge>
                             )}
                           </div>
@@ -1255,14 +1280,14 @@ function StaffAccessPage() {
                         <Table.Cell>
                           {boundIams.length === 0 ? (
                             <Text size="xsmall" className="text-ui-fg-muted">
-                              未绑定 IAM
+                              {t('d4u.staffAccess.usersSection.unboundIam')}
                             </Text>
                           ) : (
                             <div className="flex flex-col gap-1">
                               {boundIams.map(iam => (
                                 <div key={iam.id} className="flex items-center gap-1.5">
                                   <Badge color="blue" size="2xsmall">
-                                    {formatIamIdentityDisplay(iam).name}
+                                    {formatIamIdentityDisplay(iam, locale).name}
                                   </Badge>
                                   <code className="text-ui-fg-subtle font-mono text-[11px]">
                                     {iam.subject}
@@ -1274,7 +1299,7 @@ function StaffAccessPage() {
                         </Table.Cell>
                       )}
 
-                      <Table.Cell>{renderGrantSummaryBadges(user.grant)}</Table.Cell>
+                      <Table.Cell>{renderGrantSummaryBadges(user.grant, t)}</Table.Cell>
 
                       <Table.Cell className="text-right">
                         <Button
@@ -1284,7 +1309,7 @@ function StaffAccessPage() {
                           disabled={submitting}
                           onClick={() => selectMedusaUser(user.id)}
                         >
-                          配置权限
+                          {t('d4u.staffAccess.usersSection.configure')}
                         </Button>
                       </Table.Cell>
                     </Table.Row>
@@ -1301,18 +1326,18 @@ function StaffAccessPage() {
         <Container className="p-4" data-testid="legacy-feishu-history-section">
           <details>
             <summary className="text-ui-fg-subtle hover:text-ui-fg-base cursor-pointer text-sm font-medium select-none">
-              历史旧飞书直连身份记录（只读，共 {data.identities.length} 条）
+              {t('d4u.staffAccess.legacySection.summary', { count: data.identities.length })}
             </summary>
             <Text size="xsmall" className="mt-2 mb-3 text-ui-fg-subtle">
-              当前环境已启用 365D IAM，旧飞书直连身份仅保留历史审计展示，不可用于新的账号分配。
+              {t('d4u.staffAccess.legacySection.subtitle')}
             </Text>
             <div className="overflow-x-auto">
               <Table>
                 <Table.Header>
                   <Table.Row>
-                    <Table.HeaderCell>姓名</Table.HeaderCell>
-                    <Table.HeaderCell>Open ID / 标识</Table.HeaderCell>
-                    <Table.HeaderCell>历史绑定账号</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.legacySection.colName')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.legacySection.colOpenId')}</Table.HeaderCell>
+                    <Table.HeaderCell>{t('d4u.staffAccess.legacySection.colBoundAccount')}</Table.HeaderCell>
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
@@ -1323,7 +1348,7 @@ function StaffAccessPage() {
                         {item.user.open_id || item.identity}
                       </Table.Cell>
                       <Table.Cell className="font-mono text-xs">
-                        {item.binding?.user_id || '未绑定'}
+                        {item.binding?.user_id || t('d4u.staffAccess.legacySection.unbound')}
                       </Table.Cell>
                     </Table.Row>
                   ))}
@@ -1337,4 +1362,4 @@ function StaffAccessPage() {
   )
 }
 
-export const config = defineRouteConfig({ label: 'Staff access' })
+export const config = defineRouteConfig({ label: 'd4u.nav.staffAccess', translationNs: 'translation' })

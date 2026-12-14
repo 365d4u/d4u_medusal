@@ -1,23 +1,25 @@
+import { getIntlLocale, translateAdmin } from './admin-i18n'
+
 export const DEFAULT_STAFF_RETURN_TO = '/app/order-center'
 export const DEFAULT_IAM_START_PATH = '/auth/staff/iam/start'
 export const DEFAULT_IAM_LOGOUT_PATH = '/auth/staff/iam/logout'
 export const DEFAULT_LOGIN_PATH = '/app/login'
 
-export const CUSTOM_ORDER_ROLE_OPTIONS = [
-  { value: 'staff', label: '客服 / 跟单（staff）— 建单、发卡、上传交付物' },
-  { value: 'supervisor', label: '业务主管（supervisor）— 含第 1–3 阶欠款特批放行' },
-  { value: 'finance', label: '财务专员（finance）— 含录款、退款、第 4 阶取消审批' },
-  { value: 'admin', label: '定制管理员（admin）— 含滞留退款人工结案与 Outbox 手动重推' },
-] as const
+export const VALID_CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
+export type CustomOrderRole = (typeof VALID_CUSTOM_ORDER_ROLES)[number]
 
-export type CustomOrderRole = (typeof CUSTOM_ORDER_ROLE_OPTIONS)[number]['value']
+export function getCustomOrderRoleOptions(locale?: string | null): readonly { value: CustomOrderRole; label: string }[] {
+  return VALID_CUSTOM_ORDER_ROLES.map(role => ({
+    value: role,
+    label: translateAdmin(`d4u.staffAccess.roles.${role}`, undefined, locale),
+  }))
+}
 
-export const VALID_CUSTOM_ORDER_ROLES: readonly CustomOrderRole[] = [
-  'staff',
-  'supervisor',
-  'finance',
-  'admin',
-]
+export function getStaffPageLabel(pageId: string, fallback?: string, locale?: string | null): string {
+  const key = `d4u.staffAccess.pages.${pageId}`
+  const translated = translateAdmin(key, undefined, locale)
+  return translated !== key ? translated : (fallback || pageId)
+}
 
 export interface StaffIamPublicConfig {
   enabled: boolean
@@ -154,6 +156,7 @@ export interface StaffAccessSubmitInput {
   createInvoices: boolean
   managePaymentLimit: boolean
   validPageIds?: readonly string[]
+  locale?: string | null
 }
 
 export type StaffAccessSubmitBuildResult =
@@ -171,11 +174,6 @@ function parseUrlSafe(value: string, base?: string): URL | null {
   }
 }
 
-/**
- * Strictly validates that `returnTo` is a safe relative path within `/app`
- * (excluding `/app/login` to prevent redirect loops). Any unsafe, external,
- * protocol-relative, backslash, traversal, or non-`/app` value falls back to `/app/order-center`.
- */
 export function sanitizeStaffReturnTo(
   value: unknown,
   fallback: string = DEFAULT_STAFF_RETURN_TO
@@ -184,7 +182,6 @@ export function sanitizeStaffReturnTo(
   if (!/^\/app(?:[/?#]|$)/.test(value) || UNSAFE_RETURN_PATTERN.test(value)) {
     return fallback
   }
-  // URL normalizes dot segments before we can check the original path.
   if (/\/(?:\.|%2e){2}(?:[/?#]|$)/i.test(value.split(/[?#]/, 1)[0])) return fallback
   const parsed = parseUrlSafe(value, 'https://staff.invalid')
   if (!parsed || parsed.origin !== 'https://staff.invalid') return fallback
@@ -193,10 +190,6 @@ export function sanitizeStaffReturnTo(
   return value
 }
 
-/**
- * Validates that a relative backend endpoint path (e.g. start_path / logout_path)
- * is a safe same-origin path before navigating or fetching.
- */
 export function sanitizeRelativeEndpointPath(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback
   const trimmed = value.trim()
@@ -226,10 +219,6 @@ export function buildIamStartUrl(
   return `${safeStart}?${params.toString()}`
 }
 
-/**
- * Builds the React Router target for 401 redirect to `/login`, preserving a safe
- * `/app/...` returnTo parameter when the current route is not already `/login`.
- */
 export function buildLoginRedirectTarget(routerPathname: string, routerSearch = ''): string {
   const normalizedInner = routerPathname.replace(/^\/app(?=\/|$)/, '') || '/'
   if (/^\/login(?:\/|$)/.test(normalizedInner)) {
@@ -240,11 +229,10 @@ export function buildLoginRedirectTarget(routerPathname: string, routerSearch = 
   return `/login?returnTo=${encodeURIComponent(safeReturnTo)}`
 }
 
-/**
- * Allowlist mapping for `?iam_error=` query parameters.
- * Never reflects or interpolates untrusted query strings into UI copy.
- */
-export function resolveIamErrorMessage(code: string | null | undefined): IamErrorNotice | null {
+export function resolveIamErrorMessage(
+  code: string | null | undefined,
+  locale?: string | null
+): IamErrorNotice | null {
   if (typeof code !== 'string') return null
   const normalized = code.trim()
   if (!normalized) return null
@@ -253,38 +241,34 @@ export function resolveIamErrorMessage(code: string | null | undefined): IamErro
     case 'access_denied':
       return {
         code: 'access_denied',
-        title: '365D IAM 登录未完成',
-        message: '已取消或未通过 365D IAM 认证，请重试或联系管理员。',
+        title: translateAdmin('d4u.login.errors.access_denied.title', undefined, locale),
+        message: translateAdmin('d4u.login.errors.access_denied.message', undefined, locale),
         variant: 'error',
       }
     case 'invalid_state':
       return {
         code: 'invalid_state',
-        title: '登录请求已过期或失效',
-        message: '登录请求已过期或失效，请重新发起 365D IAM 登录。',
+        title: translateAdmin('d4u.login.errors.invalid_state.title', undefined, locale),
+        message: translateAdmin('d4u.login.errors.invalid_state.message', undefined, locale),
         variant: 'error',
       }
     case 'access_pending':
       return {
         code: 'access_pending',
-        title: '后台权限待分配',
-        message:
-          '已完成 365D IAM 身份验证，但你的后台页面权限尚未分配；请联系超级管理员在「员工权限管理（Staff Access）」中为你分配后重新登录。',
+        title: translateAdmin('d4u.login.errors.access_pending.title', undefined, locale),
+        message: translateAdmin('d4u.login.errors.access_pending.message', undefined, locale),
         variant: 'warning',
       }
     default:
       return {
         code: 'unknown',
-        title: '365D IAM 登录失败',
-        message: '无法完成 365D IAM 统一登录，请重试或联系超级管理员。',
+        title: translateAdmin('d4u.login.errors.unknown.title', undefined, locale),
+        message: translateAdmin('d4u.login.errors.unknown.message', undefined, locale),
         variant: 'error',
       }
   }
 }
 
-/**
- * Strict HTTPS validator for 365D application links and logos (rejects credentials & non-HTTPS).
- */
 export function toSafeHttpsUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -296,10 +280,6 @@ export function toSafeHttpsUrl(value: unknown): string | null {
   return parsed.href
 }
 
-/**
- * Validates `end_session_url` returned by `POST /auth/staff/iam/logout`.
- * Allows HTTPS without credentials, or loopback HTTP for local development/testing.
- */
 export function toSafeEndSessionUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -385,7 +365,8 @@ export async function fetchStaffIamConfig(
 
 export async function performStaffIamLogout(
   logoutPath: string = DEFAULT_IAM_LOGOUT_PATH,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  locale?: string | null
 ): Promise<StaffLogoutResult> {
   const safePath = sanitizeRelativeEndpointPath(logoutPath, DEFAULT_IAM_LOGOUT_PATH)
   try {
@@ -396,7 +377,6 @@ export async function performStaffIamLogout(
     })
 
     if (res.status === 404) {
-      // IAM disabled (e.g. legacy password/Feishu session): clear standard Medusa session.
       const session = await fetchFn('/auth/session', {
         method: 'DELETE',
         credentials: 'include',
@@ -409,7 +389,9 @@ export async function performStaffIamLogout(
         redirectUrl: DEFAULT_LOGIN_PATH,
         endSessionUrl: null,
         status: session.status,
-        error: ok ? undefined : `退出登录失败（HTTP ${session.status}），请稍后重试。`,
+        error: ok
+          ? undefined
+          : translateAdmin('d4u.staffAccess.messages.logoutFailedHttp', { status: session.status }, locale),
       }
     }
 
@@ -428,7 +410,7 @@ export async function performStaffIamLogout(
         redirectUrl: DEFAULT_LOGIN_PATH,
         endSessionUrl: null,
         status: 403,
-        error: '退出登录请求被拒绝（403），请确认从同源后台页面发起操作。',
+        error: translateAdmin('d4u.staffAccess.messages.logoutForbidden', undefined, locale),
       }
     }
 
@@ -440,8 +422,8 @@ export async function performStaffIamLogout(
         status: res.status,
         error:
           res.status === 503
-            ? '认证服务暂时不可用（503），退出未完成，请稍后重试。'
-            : `退出登录失败（HTTP ${res.status}），请稍后重试。`,
+            ? translateAdmin('d4u.staffAccess.messages.logoutUnavailable503', undefined, locale)
+            : translateAdmin('d4u.staffAccess.messages.logoutFailedHttp', { status: res.status }, locale),
       }
     }
 
@@ -459,7 +441,7 @@ export async function performStaffIamLogout(
       redirectUrl: DEFAULT_LOGIN_PATH,
       endSessionUrl: null,
       status: 503,
-      error: '网络连接异常，退出未完成，请稍后重试。',
+      error: translateAdmin('d4u.staffAccess.messages.logoutNetwork', undefined, locale),
     }
   }
 }
@@ -481,7 +463,8 @@ export function sortIamIdentities(
 }
 
 export function formatIamIdentityDisplay(
-  identity: Pick<StaffIamIdentityRecord, 'display_name' | 'email' | 'subject'>
+  identity: Pick<StaffIamIdentityRecord, 'display_name' | 'email' | 'subject'>,
+  locale?: string | null
 ): {
   name: string
   emailLabel: string
@@ -492,17 +475,20 @@ export function formatIamIdentityDisplay(
   const name =
     typeof identity.display_name === 'string' && identity.display_name.trim()
       ? identity.display_name.trim()
-      : subject || '未命名员工'
+      : subject || translateAdmin('d4u.staffAccess.unnamedStaff', undefined, locale)
   const cleanEmail = typeof identity.email === 'string' ? identity.email.trim() : ''
   return {
     name,
-    emailLabel: cleanEmail || '无邮箱',
+    emailLabel: cleanEmail || translateAdmin('d4u.staffAccess.noEmail', undefined, locale),
     hasEmail: cleanEmail.length > 0,
     subject,
   }
 }
 
-export function formatStaffUserDisplay(user: Pick<StaffUserRecord, 'id' | 'email' | 'first_name' | 'last_name'>): {
+export function formatStaffUserDisplay(
+  user: Pick<StaffUserRecord, 'id' | 'email' | 'first_name' | 'last_name'>,
+  locale?: string | null
+): {
   name: string
   emailLabel: string
 } {
@@ -513,16 +499,19 @@ export function formatStaffUserDisplay(user: Pick<StaffUserRecord, 'id' | 'email
   const email = typeof user.email === 'string' && user.email.trim() ? user.email.trim() : ''
   return {
     name: fullName || email || user.id,
-    emailLabel: email || '无邮箱',
+    emailLabel: email || translateAdmin('d4u.staffAccess.noEmail', undefined, locale),
   }
 }
 
-export function formatStaffDateTime(value: string | null | undefined): string {
+export function formatStaffDateTime(
+  value: string | null | undefined,
+  locale?: string | null
+): string {
   if (!value) return '—'
   const ts = Date.parse(value)
   if (!Number.isFinite(ts)) return '—'
   try {
-    return new Intl.DateTimeFormat('zh-CN', {
+    return new Intl.DateTimeFormat(getIntlLocale(locale), {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -541,6 +530,7 @@ export function checkSelfLockoutGuard(params: {
   selectedIamIdentity?: StaffIamIdentityRecord | null
   enabled: boolean
   superAdmin: boolean
+  locale?: string | null
 }): SelfLockoutCheckResult {
   const selfId = params.selfUserId.trim()
   const targetId = params.targetUserId.trim()
@@ -552,7 +542,7 @@ export function checkSelfLockoutGuard(params: {
   if (isSelfIamIdentity && resolvedUserId && resolvedUserId !== selfId) {
     return {
       blocked: true,
-      reason: '为防止超级管理员自锁，不能将当前登录超管的 365D IAM 身份改绑给其他账号。',
+      reason: translateAdmin('d4u.staffAccess.messages.selfRebindBlocked', undefined, params.locale),
       isSelfAccount: true,
       isSelfIamIdentity: true,
     }
@@ -561,8 +551,7 @@ export function checkSelfLockoutGuard(params: {
   if (isSelfAccount && (!params.enabled || !params.superAdmin)) {
     return {
       blocked: true,
-      reason:
-        '为防止超级管理员自锁，不能禁用当前登录账号或取消自身的超级管理员权限；请由其他超级管理员操作。',
+      reason: translateAdmin('d4u.staffAccess.messages.selfDowngradeBlocked', undefined, params.locale),
       isSelfAccount: true,
       isSelfIamIdentity,
     }
@@ -579,16 +568,17 @@ export function checkSelfLockoutGuard(params: {
 export function buildStaffAccessSubmitPayload(
   input: StaffAccessSubmitInput
 ): StaffAccessSubmitBuildResult {
+  const locale = input.locale
   const role = VALID_CUSTOM_ORDER_ROLES.includes(input.customOrderRole as CustomOrderRole)
     ? (input.customOrderRole as CustomOrderRole)
     : null
   if (!role) {
-    return { ok: false, error: '请选择有效的定制单角色（staff / supervisor / finance / admin）。' }
+    return { ok: false, error: translateAdmin('d4u.staffAccess.messages.invalidCustomRole', undefined, locale) }
   }
 
   const uniquePages = [...new Set(input.pages.filter(p => typeof p === 'string' && p.trim()))]
   if (input.validPageIds && uniquePages.some(p => !input.validPageIds!.includes(p))) {
-    return { ok: false, error: '包含无效的页面权限标识，请刷新后重试。' }
+    return { ok: false, error: translateAdmin('d4u.staffAccess.messages.invalidPageIds', undefined, locale) }
   }
 
   const baseGrant = {
@@ -603,10 +593,10 @@ export function buildStaffAccessSubmitPayload(
   if (input.mode === 'iam_create') {
     const bindingId = input.iamBindingId.trim()
     if (input.selectedIamIdentity?.user_id) {
-      return { ok: false, error: '该身份已绑定账号，请载入最新状态后重新确认。' }
+      return { ok: false, error: translateAdmin('d4u.staffAccess.messages.identityAlreadyBound', undefined, locale) }
     }
     if (!bindingId) {
-      return { ok: false, error: '请先选择一位待分配的 365D IAM 员工身份。' }
+      return { ok: false, error: translateAdmin('d4u.staffAccess.messages.selectPendingIam', undefined, locale) }
     }
     const guard = checkSelfLockoutGuard({
       selfUserId: input.selfUserId,
@@ -614,11 +604,14 @@ export function buildStaffAccessSubmitPayload(
       selectedIamIdentity: input.selectedIamIdentity,
       enabled: input.enabled,
       superAdmin: input.superAdmin,
+      locale,
     })
     if (guard.blocked) {
-      return { ok: false, error: guard.reason || '不允许修改当前登录超级管理员自身权限。' }
+      return {
+        ok: false,
+        error: guard.reason || translateAdmin('d4u.staffAccess.messages.noSelfModify', undefined, locale),
+      }
     }
-    // Omit user_id so backend creates a new passwordless SSO-only account (or reuses existing binding).
     return {
       ok: true,
       payload: {
@@ -632,10 +625,10 @@ export function buildStaffAccessSubmitPayload(
     const bindingId = input.iamBindingId.trim()
     const targetUserId = input.userId.trim()
     if (!bindingId) {
-      return { ok: false, error: '请先选择一位 365D IAM 员工身份。' }
+      return { ok: false, error: translateAdmin('d4u.staffAccess.messages.selectIam', undefined, locale) }
     }
     if (!targetUserId) {
-      return { ok: false, error: '请选择要绑定的既有 Medusa 员工账号。' }
+      return { ok: false, error: translateAdmin('d4u.staffAccess.messages.selectBindTarget', undefined, locale) }
     }
     const guard = checkSelfLockoutGuard({
       selfUserId: input.selfUserId,
@@ -643,9 +636,13 @@ export function buildStaffAccessSubmitPayload(
       selectedIamIdentity: input.selectedIamIdentity,
       enabled: input.enabled,
       superAdmin: input.superAdmin,
+      locale,
     })
     if (guard.blocked) {
-      return { ok: false, error: guard.reason || '不允许改绑或降权当前登录超级管理员。' }
+      return {
+        ok: false,
+        error: guard.reason || translateAdmin('d4u.staffAccess.messages.noSelfRebindOrDowngrade', undefined, locale),
+      }
     }
     return {
       ok: true,
@@ -660,10 +657,10 @@ export function buildStaffAccessSubmitPayload(
   if (input.mode === 'legacy_feishu_create') {
     const legacyId = (input.legacyIdentity || '').trim()
     if (input.iamEnabled) {
-      return { ok: false, error: '当前已启用 365D IAM，请使用 365D IAM 员工身份进行分配。' }
+      return { ok: false, error: translateAdmin('d4u.staffAccess.messages.iamEnabledNoLegacy', undefined, locale) }
     }
     if (!legacyId) {
-      return { ok: false, error: '请选择已验证的飞书身份以创建新账号。' }
+      return { ok: false, error: translateAdmin('d4u.staffAccess.messages.selectLegacyFeishu', undefined, locale) }
     }
     return {
       ok: true,
@@ -678,16 +675,20 @@ export function buildStaffAccessSubmitPayload(
   // user_edit
   const targetUserId = input.userId.trim()
   if (!targetUserId) {
-    return { ok: false, error: '请选择要配置权限的后台员工账号。' }
+    return { ok: false, error: translateAdmin('d4u.staffAccess.messages.selectAccountToEdit', undefined, locale) }
   }
   const guard = checkSelfLockoutGuard({
     selfUserId: input.selfUserId,
     targetUserId,
     enabled: input.enabled,
     superAdmin: input.superAdmin,
+    locale,
   })
   if (guard.blocked) {
-    return { ok: false, error: guard.reason || '不允许修改当前登录超级管理员自身权限。' }
+    return {
+      ok: false,
+      error: guard.reason || translateAdmin('d4u.staffAccess.messages.noSelfModify', undefined, locale),
+    }
   }
   const legacyId = !input.iamEnabled ? (input.legacyIdentity || '').trim() : ''
   return {
@@ -703,38 +704,41 @@ export function buildStaffAccessSubmitPayload(
 export function mapStaffAccessErrorMessage(
   status: number,
   body?: { code?: string; message?: string } | null,
-  fallback = '操作失败，请稍后重试。'
+  fallback?: string,
+  locale?: string | null
 ): string {
+  const effectiveFallback =
+    fallback ?? translateAdmin('d4u.staffAccess.messages.defaultError', undefined, locale)
   if (status === 401) {
-    return '登录会话已失效（401），请重新登录。'
+    return translateAdmin('d4u.staffAccess.messages.error401', undefined, locale)
   }
   if (status === 403) {
-    return '权限不足或同源校验未通过（403）：仅超级管理员可管理员工权限。'
+    return translateAdmin('d4u.staffAccess.messages.error403', undefined, locale)
   }
   if (status === 503 || body?.code === 'IAM_UNAVAILABLE') {
-    return '365D IAM 认证服务暂时不可用（503），当前登录状态已保留，请稍后重试。'
+    return translateAdmin('d4u.staffAccess.messages.error503', undefined, locale)
   }
   const raw = typeof body?.message === 'string' ? body.message.trim() : ''
   if (/Use another super administrator/i.test(raw)) {
-    return '为防止超级管理员自锁，不能取消自身的超级管理员权限或改绑自身身份，请由其他超级管理员操作。'
+    return translateAdmin('d4u.staffAccess.messages.serverSelfLockout', undefined, locale)
   }
   if (/Choose (one|a verified) IAM identity/i.test(raw)) {
-    return '所选 365D IAM 员工身份无效或不存在，请刷新列表后重试。'
+    return translateAdmin('d4u.staffAccess.messages.serverInvalidIam', undefined, locale)
   }
   if (/Administrator account not found/i.test(raw)) {
-    return '目标 Medusa 员工账号不存在或已被删除，请刷新列表后重试。'
+    return translateAdmin('d4u.staffAccess.messages.serverAccountNotFound', undefined, locale)
   }
   if (/Invalid page selection/i.test(raw)) {
-    return '所选页面权限无效，请刷新页面后重试。'
+    return translateAdmin('d4u.staffAccess.messages.serverInvalidPages', undefined, locale)
   }
   if (/Invalid custom order role/i.test(raw)) {
-    return '所选定制单角色无效，请重新选择。'
+    return translateAdmin('d4u.staffAccess.messages.serverInvalidRole', undefined, locale)
   }
   if (/Staff IAM is disabled/i.test(raw)) {
-    return '当前后端未启用 365D IAM，请刷新页面后重试。'
+    return translateAdmin('d4u.staffAccess.messages.serverIamDisabled', undefined, locale)
   }
   if (/Use a verified IAM identity/i.test(raw)) {
-    return '当前已启用 365D IAM，不再接受旧飞书直连身份分配。'
+    return translateAdmin('d4u.staffAccess.messages.serverNoLegacyFeishu', undefined, locale)
   }
-  return raw || fallback
+  return raw || effectiveFallback
 }

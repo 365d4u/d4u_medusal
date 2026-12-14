@@ -24,7 +24,7 @@ test('built Dashboard has no private Medusa imports or retired overrides', () =>
   }
 })
 
-async function dashboard(t: TestContext) {
+async function dashboard(t: TestContext, strictConsole = false) {
   const page = await browser.newPage({ serviceWorkers: 'block' })
   page.setDefaultTimeout(10000)
   const errors: Error[] = []
@@ -33,6 +33,9 @@ async function dashboard(t: TestContext) {
     signedIn: true, access: 200, superAdmin: false, finance: false,
     pages: ['orders', 'custom-orders'],
   }
+  if (strictConsole) page.on('console', message => {
+    if (message.type() === 'error') errors.push(new Error(message.text()))
+  })
   page.on('pageerror', error => errors.push(error))
   t.after(async () => {
     await page.close()
@@ -50,7 +53,25 @@ async function dashboard(t: TestContext) {
     if (path.startsWith('/app/assets/')) return route.fulfill({ path: root + path.slice(4) })
     requests.push(url)
     const reply = (json: unknown, status = 200) => route.fulfill({ json, status })
+    if (/^\/admin\/layouts\/[^/]+\/configuration$/.test(path)) return reply({ configuration: null })
     switch (path) {
+      case '/cloud/auth': return reply({ enabled: false })
+      case '/auth/user/providers': return reply({ providers: [] })
+      case '/auth/mfa/factors': return reply({ mfa_factors: [] })
+      case '/admin/layouts/configurations': return reply({ configurations: [], count: 0 })
+      case '/admin/modules': return reply({ modules: [] })
+      case '/admin/cloud/announcements': return reply({ announcements: [] })
+      case '/admin/search-indexes': return reply({ search_indexes: [] })
+      case '/admin/notifications':
+      case '/admin/orders':
+      case '/admin/products':
+      case '/admin/customers':
+      case '/admin/regions':
+      case '/admin/product-types':
+      case '/admin/product-tags':
+      case '/admin/customer-groups':
+      case '/admin/sales-channels':
+        return reply({ [path.slice(7).replaceAll('-', '_')]: [], count: 0, offset: 0, limit: 20 })
       case '/admin/feature-flags': return reply({ feature_flags: [] })
       case '/admin/users/me': return session.signedIn
         ? reply({ user: { id: 'usr', email: 'staff@admin.invalid' } }) : reply({}, 401)
@@ -63,6 +84,21 @@ async function dashboard(t: TestContext) {
       case '/admin/staff-access': return reply({
         self: 'usr', users: [], identities: [], automatic: false, iam_enabled: true, iam_identities: [], pages: STAFF_PAGES,
       })
+      case '/admin/store-management/payments': return reply({ settings: { methods: [], ocean: { enabled: false, threshold: 0 } } })
+      case '/admin/store-management/website': return reply({
+        records: [{ key: 'homepage_settings', value: { title: 'Content' } }],
+      })
+      case '/admin/store-management/payment-connections': return reply({
+        connections: { paypal: {}, ocean: {}, applepay: {} }, webhooks: {}, can_edit: false,
+      })
+      case '/admin/store-management/reviews':
+      case '/admin/store-management/product-reviews': return reply({ reviews: [], count: 0 })
+      case '/admin/email-management': return reply(url.searchParams.has('templates')
+        ? { templates: [{ id: 'invoice', enabled: true, name: 'Invoice', subject: 'Invoice #{{ORDER_ID}}', html: '{{CONTENT}}' }] }
+        : { emails: [], count: 0 })
+      case '/admin/custom-orders/payment-intents': return reply({ payment_intents: [], count: 0 })
+      case '/admin/custom-orders/outbox': return reply({ events: [], count: 0 })
+      case '/admin/custom-orders/refunds': return reply({ refunds: [], count: 0 })
       case '/admin/custom-orders/context': return reply({
         actor: { role: session.finance ? 'finance' : 'staff', can_finance: session.finance },
         policies: [], ocean_policy: { enabled: false }, default_sku: 'demo',
@@ -112,6 +148,7 @@ test('native sign-in and StaffBoundary 401 both preserve app basename and return
 
 test('staff routes enforce grants, preserve drafts on 503, and keep role-specific tabs', async t => {
   const { page, visit, session, requests } = await dashboard(t)
+  await page.context().addCookies([{ name: 'lng', value: 'zhCN', url: origin }])
   for (const path of ['store-settings', 'reviews', 'product-reviews', 'email-log']) {
     await visit(path)
     await page.getByTestId('staff-boundary-page-denied').waitFor()
@@ -130,6 +167,9 @@ test('staff routes enforce grants, preserve drafts on 503, and keep role-specifi
   session.access = 403
   await visit('order-center')
   await page.getByTestId('staff-boundary-forbidden').getByRole('button', { name: '安全退出' }).waitFor()
+  await page.getByTestId('admin-lang-en').click()
+  await page.getByRole('button', { name: 'Sign Out', exact: true }).waitFor()
+  await page.getByTestId('admin-lang-zhCN').click()
   session.access = 200
   await visit('order-center')
   const input = page.getByLabel('多编号别名检索')
@@ -139,6 +179,10 @@ test('staff routes enforce grants, preserve drafts on 503, and keep role-specifi
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   const modal = page.getByRole('dialog', { name: '认证服务暂时不可用' })
   await modal.waitFor()
+  await modal.getByTestId('admin-lang-en').click()
+  const englishModal = page.getByRole('dialog', { name: 'Authentication service temporarily unavailable' })
+  await englishModal.getByRole('button', { name: 'Check Again' }).waitFor()
+  await englishModal.getByTestId('admin-lang-zhCN').click()
   session.access = 200
   await modal.getByRole('button', { name: '重新检测' }).click()
   await modal.waitFor({ state: 'detached' })
@@ -154,6 +198,7 @@ test('staff routes enforce grants, preserve drafts on 503, and keep role-specifi
 
 test('Order Center supports deep links, invoice-only staff, hidden aliases and legacy PDFs', async t => {
   const { page, visit, session, requests } = await dashboard(t)
+  await page.context().addCookies([{ name: 'lng', value: 'zhCN', url: origin }])
   session.pages = ['invoices']
   await visit('staff-home')
   await page.getByLabel('多编号别名检索').waitFor()
@@ -165,6 +210,8 @@ test('Order Center supports deep links, invoice-only staff, hidden aliases and l
   await visit('order-management?order_id=A&foo=1')
   await page.getByRole('dialog').getByText('NO-A', { exact: true }).first().waitFor()
   assert.equal(page.url(), origin + '/app/order-center?order_id=A&foo=1')
+  await page.getByRole('dialog').press('Escape')
+  await page.getByTestId('admin-lang-en').click()
   await visit('legacy-orders?id=42')
   const pdf = page.getByRole('link', { name: 'Download PDF' })
   await pdf.waitFor()
@@ -178,6 +225,7 @@ test('Order Center supports deep links, invoice-only staff, hidden aliases and l
     assert.equal(await page.getByRole('link', { name: /Export selected PDFs/ }).getAttribute('href'),
       '/admin/order-management/pdf?ids=legacy%3A42')
   }
+  await page.getByTestId('admin-lang-zhCN').click()
   await page.getByRole('tab', { name: /统一订单中心/ }).click()
   await page.getByLabel('多编号别名检索').waitFor()
   // The active Medusa menu item retains the query string.
@@ -189,4 +237,132 @@ test('Order Center supports deep links, invoice-only staff, hidden aliases and l
   for (const alias of ['invoices', 'legacy-orders', 'order-management', 'staff-home', 'billing']) {
     assert.ok(!paths.includes('/app/' + alias))
   }
+})
+
+type Locale = 'en' | 'zhCN'
+type DashboardPage = Awaited<ReturnType<typeof dashboard>>['page']
+
+async function checkLanguage(page: DashboardPage, language: Locale) {
+  const zh = language === 'zhCN'
+  await page.getByTestId('admin-lang-' + language).and(page.locator('[aria-pressed=true]')).waitFor()
+  assert.equal(await page.evaluate(() => localStorage.getItem('lng')), language)
+  assert.equal((await page.context().cookies(origin)).find(c => c.name === 'lng')?.value, language)
+  const text = await page.locator('body').innerText()
+  const attributes = await page.locator('[aria-label], [placeholder], [title]').evaluateAll(nodes =>
+    nodes.flatMap(n => ['aria-label', 'placeholder', 'title'].map(k => n.getAttribute(k))).join(' ')
+  )
+  assert.doesNotMatch(text + attributes, /d4u\.|Medusa Store|Welcome to Medusa|365D4U Commerce/)
+  // The switch always identifies each language in its own script.
+  if (!zh) assert.doesNotMatch(text.replaceAll('中文', '') + attributes, /\p{Script=Han}/u)
+  assert.match(await page.title(), /365d4u Store$/)
+}
+
+test('built sign-in translates immediately and persists both language choices', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.signedIn = false
+  await visit('login')
+  async function check(language: Locale) {
+    const zh = language === 'zhCN'
+    const title = zh ? '欢迎使用 365d4u Store' : 'Welcome to 365d4u Store'
+    await page.getByText(title, { exact: true }).waitFor()
+    await page.getByRole('button', { name: zh ? '使用 365D IAM 登录' : 'Sign in with 365D IAM' }).waitFor()
+    await checkLanguage(page, language)
+    assert.equal(await page.title(), title)
+  }
+  await check('en')
+  for (const language of ['zhCN', 'en'] as const) {
+    await page.getByTestId('admin-lang-' + language).click()
+    await check(language)
+    await page.reload()
+    await check(language)
+  }
+})
+
+test('built custom workspaces and native navigation switch together without reloading', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.superAdmin = session.finance = true
+  const routes = [
+    ['order-center', 'Order Center', '统一订单中心'],
+    ['custom-orders', 'Custom Orders Workbench', '定制工作台'],
+    ['staff-access', 'Staff Access', '员工权限管理'],
+    ['store-settings', 'Store Settings', '店铺设置'],
+    ['reviews', 'Store Reviews', '店铺评价'],
+    ['product-reviews', 'Product Comments', '商品评价'],
+    ['email-log', 'Email Log & Templates', '邮件日志与模板'],
+  ]
+  for (const [path, enTitle, zhTitle] of routes) {
+    await visit(path)
+    const check = async (language: Locale) => {
+      const zh = language === 'zhCN'
+      await page.getByRole('heading', { name: zh ? zhTitle : enTitle, exact: true }).first().waitFor()
+      const menu = await page.locator('nav a').allInnerTexts()
+      for (const label of zh
+        ? ['统一订单中心', '定制订单', '员工权限', '店铺设置', '店铺评价', '商品评价', '邮件日志', '订单', '产品', '客户']
+        : ['Order Center', 'Custom Orders', 'Staff Access', 'Store Settings', 'Store Reviews', 'Product Comments', 'Email Log', 'Orders', 'Products', 'Customers']
+      ) assert.ok(menu.includes(label), path + ' missing ' + label)
+      await page.getByRole('link', { name: zh ? '设置' : 'Settings', exact: true }).waitFor()
+      await checkLanguage(page, language)
+    }
+    await check('en')
+    if (path === 'custom-orders') {
+      await page.getByRole('tab', { name: 'Finance Refunds & Outbox' }).click()
+      await page.getByText('Independent Outbox Domain Event Delivery Monitor').waitFor()
+    }
+    if (path === 'store-settings') await page.getByRole('tab', { name: 'Website Content' }).click()
+    if (path === 'email-log') await page.getByRole('tab', { name: 'Email Templates' }).click()
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin)
+    await page.getByTestId('admin-lang-zhCN').click()
+    await check('zhCN')
+    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin)
+    if (path === 'custom-orders') await page.getByText('独立 Outbox 领域事件投递监控').waitFor()
+    if (path === 'store-settings') await page.getByRole('heading', { name: '首页设置' }).waitFor()
+    if (path === 'email-log') {
+      await page.getByRole('heading', { name: '发票与付款链接' }).waitFor()
+      assert.equal(await page.locator('fieldset input').inputValue(), 'Invoice #{{ORDER_ID}}')
+    }
+    await page.reload()
+    await check('zhCN')
+    await page.getByTestId('admin-lang-en').click()
+    await check('en')
+    await page.reload()
+    await check('en')
+  }
+})
+
+test('native lists retain translations and Profile and the shortcut share language in both directions', async t => {
+  const { page, visit } = await dashboard(t, true)
+  await visit('order-center')
+  await page.getByTestId('admin-lang-zhCN').click()
+  for (const current of ['zhCN', 'en'] as const) {
+    const zh = current === 'zhCN'
+    for (const [path, en, chinese] of [
+      ['orders', 'Your orders will show up here.', '您的订单将显示在这里。'],
+      ['products', 'Create your first product to start selling.', '创建您的第一个产品以开始销售。'],
+      ['customers', 'Your customers will show up here.', '您的客户将显示在这里。'],
+    ]) {
+      await visit(path)
+      await page.getByText(zh ? chinese : en, { exact: true }).waitFor()
+      assert.doesNotMatch(await page.locator('body').innerText(), /d4u\./)
+      assert.match(await page.title(), /365d4u Store$/)
+    }
+    await visit('settings/profile')
+    await page.getByText(zh ? '管理您的个人资料详细信息。' : 'Manage your profile details.').waitFor()
+    await page.getByText(zh ? '简体中文' : 'English', { exact: true }).waitFor()
+    await visit('settings/profile/edit')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('combobox').click()
+    await page.getByRole('option', { name: zh ? 'English' : '简体中文', exact: true }).click()
+    await dialog.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click()
+    await page.waitForURL(origin + '/app/settings/profile')
+    await visit('order-center')
+    await checkLanguage(page, zh ? 'en' : 'zhCN')
+  }
+})
+
+test('legacy Chinese preferences are migrated before native language detection', async t => {
+  const { page, visit } = await dashboard(t, true)
+  await page.context().addCookies([{ name: 'lng', value: 'zh-CN', url: origin }])
+  await visit('login')
+  await page.getByText('欢迎使用 365d4u Store', { exact: true }).waitFor()
+  await checkLanguage(page, 'zhCN')
 })

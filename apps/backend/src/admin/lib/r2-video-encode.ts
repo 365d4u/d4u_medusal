@@ -1,3 +1,5 @@
+import { translateAdmin } from './admin-i18n'
+
 type CoreFileName = 'ffmpeg-core.js' | 'ffmpeg-core.wasm'
 
 const CORE_FILES: Record<CoreFileName, string> = {
@@ -121,7 +123,7 @@ async function fetchCoreFile(name: CoreFileName, signal: AbortSignal): Promise<B
       clearTimeout(deadline)
     }
   }
-  throw new Error('The video encoder could not be loaded. Please try again.')
+  throw new Error(translateAdmin('d4u.video.encoderFailed'))
 }
 
 let videoQueue: Promise<void> = Promise.resolve()
@@ -132,7 +134,7 @@ export async function prepareVideo(
   signal: AbortSignal,
   onStatus: (status: string) => void
 ): Promise<File> {
-  onStatus('Checking video format…')
+  onStatus(translateAdmin('d4u.video.checking'))
   const codecs = await mp4Codecs(file, signal)
   const needsMp4 = /\.mov$/i.test(file.name) || file.type === 'video/quicktime'
   const fits = file.size <= maxBytes
@@ -156,7 +158,7 @@ async function encode(
   onStatus: (status: string) => void
 ): Promise<File> {
   signal.throwIfAborted()
-  onStatus('Loading video encoder…')
+  onStatus(translateAdmin('d4u.video.loading'))
   const [{ FFmpeg }, core, wasm] = await Promise.all([
     import('./r2-video-ffmpeg/classes.js'),
     fetchCoreFile('ffmpeg-core.js', signal),
@@ -176,7 +178,7 @@ async function encode(
       clearTimeout(deadline)
     }
     signal.throwIfAborted()
-    onStatus('Checking video format…')
+    onStatus(translateAdmin('d4u.video.checking'))
     await ffmpeg.createDir('media')
     const input = 'media/input'
     if (!(await ffmpeg.mount('WORKERFS', { blobs: [{ name: 'input', data: file }] }, 'media'))) {
@@ -192,15 +194,15 @@ async function encode(
       if (probed > 0) throw new Error('ffprobe failed')
       probe = JSON.parse(await ffmpeg.readFile('probe.json', 'utf8')) as ProbeResult
     } catch {
-      throw new Error('This video could not be read. Please choose another file.')
+      throw new Error(translateAdmin('d4u.video.unreadable'))
     }
     const { streams = [], format } = probe
     const videoStreams = streams.filter(stream => stream.codec_type === 'video')
-    if (!videoStreams.length) throw new Error('No video track was found.')
+    if (!videoStreams.length) throw new Error(translateAdmin('d4u.video.noTrack'))
     if (!force && !videoStreams.some(stream => stream.codec_name === 'hevc')) return file
 
     const duration = Number(format?.duration || videoStreams[0].duration)
-    if (!Number.isFinite(duration) || duration <= 0) throw new Error('This video has no readable duration.')
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error(translateAdmin('d4u.video.noDuration'))
     const targetBytes = Math.min(maxBytes, Math.max(256 * 1024, Math.floor(file.size * 0.8)))
     const budget = Math.floor((targetBytes * 8 * 0.9) / duration / 1000)
     const audioKbps = streams.some(stream => stream.codec_type === 'audio')
@@ -212,13 +214,13 @@ async function encode(
       const next = Math.min(99, Math.floor(progress * 100))
       if (signal.aborted || next <= percent || !Number.isFinite(next)) return
       percent = next
-      onStatus(`Compressing video ${percent}%…`)
+      onStatus(translateAdmin('d4u.video.compressing', { percent }))
     })
     const output = 'compressed.mp4'
     for (let attempt = 0; attempt < 3 && videoKbps >= 16; attempt++) {
       signal.throwIfAborted()
       percent = 0
-      onStatus('Compressing video 0%…')
+      onStatus(translateAdmin('d4u.video.compressing', { percent: 0 }))
       const result = await ffmpeg.exec(
         [
           '-i', input, '-map', '0:V:0', '-map', '0:a:0?', '-map_metadata', '-1',
@@ -230,16 +232,16 @@ async function encode(
         ],
         600000
       )
-      if (result !== 0) throw new Error('Video compression failed. Please try again.')
+      if (result !== 0) throw new Error(translateAdmin('d4u.video.compressionFailed'))
       const bytes = await ffmpeg.readFile(output)
-      if (!bytes.length) throw new Error('Video compression failed. Please try again.')
+      if (!bytes.length) throw new Error(translateAdmin('d4u.video.compressionFailed'))
       if (bytes.length <= targetBytes) {
         return new File([bytes as BlobPart], file.name.replace(/\.[^.]+$/, '') + '.mp4', { type: 'video/mp4' })
       }
       videoKbps = Math.floor(((videoKbps * targetBytes) / bytes.length) * 0.85)
       await ffmpeg.deleteFile(output)
     }
-    throw new Error('The compressed video is too large. Please choose a shorter clip.')
+    throw new Error(translateAdmin('d4u.video.compressedTooLarge'))
   } finally {
     signal.removeEventListener('abort', cancel)
     ffmpeg.terminate()

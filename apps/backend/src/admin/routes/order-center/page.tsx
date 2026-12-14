@@ -3,7 +3,11 @@ import { StaffBoundary } from '../../lib/staff-boundary'
 import UnifiedOrders from '../../lib/unified-orders'
 
 export default function OrderCenterPage() {
-  return <StaffBoundary><UnifiedOrders /></StaffBoundary>
+  return (
+    <StaffBoundary>
+      <UnifiedOrders />
+    </StaffBoundary>
+  )
 }
 
-export const config = defineRouteConfig({ label: 'Order Center' })
+export const config = defineRouteConfig({ label: 'd4u.nav.orderCenter', translationNs: 'translation' })

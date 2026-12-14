@@ -1,4 +1,6 @@
 import { StaffBoundary } from '../../lib/staff-boundary'
+import { StaffSessionBar } from '../../components/staff-iam/StaffSessionBar'
+import { translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -32,6 +34,7 @@ export default function CustomOrdersRoute() {
 }
 
 function CustomOrdersWorkbenchPage() {
+  const { t, locale } = useAdminI18n('d4u.nav.customOrders')
   const [context, setContext] = useState<WorkbenchContext | null>(null)
   const [loadingContext, setLoadingContext] = useState(true)
   const [contextError, setContextError] = useState<string | null>(null)
@@ -76,7 +79,7 @@ function CustomOrdersWorkbenchPage() {
       }
     } catch (err) {
       if (seq !== contextReqSeqRef.current) return
-      setContextError(err instanceof Error ? err.message : '无法加载定制工作台上下文')
+      setContextError(err instanceof Error ? err.message : translateAdmin('d4u.customOrders.contextLoadError'))
     } finally {
       if (seq === contextReqSeqRef.current) {
         setLoadingContext(false)
@@ -100,50 +103,53 @@ function CustomOrdersWorkbenchPage() {
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
-                定制工作台 · Custom Orders
+                {t('d4u.customOrders.title')}
               </Heading>
               {context && (
                 <Badge color={context.actor.is_superadmin ? 'purple' : 'blue'} size="2xsmall">
-                  {getRoleLabel(context.actor.role, context.actor.is_superadmin)}
+                  {getRoleLabel(context.actor.role, context.actor.is_superadmin, locale)}
                 </Badge>
               )}
             </div>
             <Text size="small" className="mt-1 text-ui-fg-subtle">
-              非标定制珠宝全生命周期工作台：客服建单与组合支付发卡、四阶段履约门控跟单、财务原路退款与独立 Outbox 投递监控。
+              {t('d4u.customOrders.subtitle')}
             </Text>
           </div>
 
-          {context && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge color="green" size="2xsmall">
-                <ShieldCheck className="mr-1 h-3.5 w-3.5" />
-                默认实体 SKU：{context.default_sku}
-              </Badge>
-              <Badge color={context.ocean_policy.enabled ? 'orange' : 'grey'} size="2xsmall">
-                Ocean 限额：
-                {context.ocean_policy.enabled ? (
-                  <span className="ml-0.5 tabular-nums">
-                    {formatMoney(
-                      context.ocean_policy.limit_cents,
-                      context.ocean_policy.currency_code
-                    )}
-                  </span>
-                ) : (
-                  '未启用'
-                )}
-              </Badge>
-              <Button
-                type="button"
-                size="small"
-                variant="secondary"
-                disabled={loadingContext}
-                onClick={() => void loadContext()}
-              >
-                <ArrowPath />
-                同步配置
-              </Button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <StaffSessionBar />
+            {context && (
+              <>
+                <Badge color="green" size="2xsmall">
+                  <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                  {t('d4u.customOrders.defaultSkuBadge', { sku: context.default_sku })}
+                </Badge>
+                <Badge color={context.ocean_policy.enabled ? 'orange' : 'grey'} size="2xsmall">
+                  {t('d4u.customOrders.oceanLimitLabel')}
+                  {context.ocean_policy.enabled ? (
+                    <span className="ml-0.5 tabular-nums">
+                      {formatMoney(
+                        context.ocean_policy.limit_cents,
+                        context.ocean_policy.currency_code
+                      )}
+                    </span>
+                  ) : (
+                    t('d4u.customOrders.oceanDisabled')
+                  )}
+                </Badge>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="secondary"
+                  disabled={loadingContext}
+                  onClick={() => void loadContext()}
+                >
+                  <ArrowPath />
+                  {t('d4u.customOrders.syncConfig')}
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </Container>
 
@@ -157,22 +163,22 @@ function CustomOrdersWorkbenchPage() {
       ) : contextError || !context ? (
         <Container className="space-y-4 p-6">
           <Alert variant="error">
-            {contextError || '无法获取当前员工权限上下文，请确认已分配 custom-orders 页面访问权限。'}
+            {contextError || t('d4u.customOrders.contextFallbackError')}
           </Alert>
           <div>
             <Button type="button" variant="secondary" onClick={() => void loadContext()}>
               <ArrowPath />
-              重试加载
+              {t('d4u.customOrders.retryLoad')}
             </Button>
           </div>
         </Container>
       ) : (
         <Tabs value={activeTab} onValueChange={v => setActiveTab(v as WorkbenchTab)}>
           <Tabs.List className="mb-1 flex flex-wrap gap-1">
-            <Tabs.Trigger value="cs_billing">客服建单 & 一键收款</Tabs.Trigger>
-            <Tabs.Trigger value="fulfillment">定制单管理 & 跟单履约</Tabs.Trigger>
+            <Tabs.Trigger value="cs_billing">{t('d4u.customOrders.tabs.csBilling')}</Tabs.Trigger>
+            <Tabs.Trigger value="fulfillment">{t('d4u.customOrders.tabs.fulfillment')}</Tabs.Trigger>
             {canViewFinanceTab && (
-              <Tabs.Trigger value="finance">财务退款 & Outbox 监控</Tabs.Trigger>
+              <Tabs.Trigger value="finance">{t('d4u.customOrders.tabs.finance')}</Tabs.Trigger>
             )}
           </Tabs.List>
 
@@ -220,6 +226,7 @@ function CustomOrdersWorkbenchPage() {
 }
 
 export const config = defineRouteConfig({
-  label: 'Custom Orders',
+  label: 'd4u.nav.customOrders',
+  translationNs: 'translation',
   icon: Sparkles,
 })

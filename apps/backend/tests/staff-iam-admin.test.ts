@@ -685,7 +685,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     })
     await page4.getByTestId('legacy-feishu-login-card').waitFor()
     assert.equal(
-      await page4.getByRole('link', { name: 'Sign in with Feishu' }).getAttribute('href'),
+      await page4.getByRole('link', { name: '使用飞书登录' }).getAttribute('href'),
       '/api/staff/feishu/start?target=admin'
     )
     assert.deepEqual(m4.pageErrors, [])
@@ -922,7 +922,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
 
     // 2. Create new passwordless SSO account for pending no-email IAM employee (omits user_id)
     await rows.nth(0).getByRole('button', { name: '新建账号并授权' }).click()
-    await page.getByLabel(/Orders/).check()
+    await page.getByLabel(/订单管理/).check()
     await page.getByLabel('定制订单角色').selectOption('finance')
     await page.getByTestId('staff-access-submit').click()
 
@@ -948,14 +948,14 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await m.reply('/admin/staff-access', createdList)
     const status = page.getByTestId('staff-access-status')
     assert.match(await status.innerText(), /usr_new_sso/)
-    assert.equal(await page.getByLabel('目标 Medusa 员工账号').inputValue(), newAccount.id)
+    assert.equal(await page.getByLabel('目标 365d4u Store 员工账号').inputValue(), newAccount.id)
 
     // 3. Bind IAM employee to existing Medusa user (sends iam_binding_id + user_id + shows rebind warning)
     const employeeRow = page.getByTestId('iam-identity-row-bind_pending_no_email')
     await employeeRow.getByRole('button', { name: '管理权限 / 改绑' }).click()
     await page.getByTestId('staff-iam-rebind-notice').waitFor()
     assert.match(await page.getByTestId('staff-iam-rebind-notice').innerText(), /重绑将使该账号旧会话失效/)
-    await page.getByLabel('目标 Medusa 员工账号').selectOption('usr_existing')
+    await page.getByLabel('目标 365d4u Store 员工账号').selectOption('usr_existing')
     await page.getByTestId('staff-access-submit').click()
 
     const bindReq = await m.take('/admin/staff-access', 'POST')
@@ -973,12 +973,12 @@ describe('staff IAM admin UI in offline Chromium', () => {
     pending.grant = initialList.users[1].grant
     await m.reply('/admin/staff-access', createdList)
     assert.match(await status.innerText(), /已保存 365D IAM 账号绑定/)
-    assert.equal(await page.getByLabel('目标 Medusa 员工账号').inputValue(), 'usr_existing')
+    assert.equal(await page.getByLabel('目标 365d4u Store 员工账号').inputValue(), 'usr_existing')
 
     // 4. Self-lockout guard disables target user rebind & enabled/super_admin toggles for current super admin
     await page.getByRole('button', { name: '查看 / 调整权限' }).click()
     await page.getByTestId('staff-access-self-guard').waitFor()
-    assert.equal(await page.getByLabel('目标 Medusa 员工账号').isDisabled(), true)
+    assert.equal(await page.getByLabel('目标 365d4u Store 员工账号').isDisabled(), true)
     assert.equal(await page.getByLabel(/启用该账号后台访问/).isDisabled(), true)
     assert.equal(await page.getByLabel(/超级管理员（全部页面与员工权限管理）/).isDisabled(), true)
 
@@ -1043,7 +1043,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     return {
       ...m, list, first, second, account, editor,
       submit: page.getByTestId('staff-access-submit'),
-      target: page.getByLabel('目标 Medusa 员工账号'),
+      target: page.getByLabel('目标 365d4u Store 员工账号'),
       role: page.getByLabel('定制订单角色'),
       bind: page.getByTestId(`iam-identity-row-${first.id}`).getByRole('button', { name: '绑定已有账号' }),
     }
@@ -1069,7 +1069,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
       if (destination === 'create') {
         await editor.getByRole('button', { name: '新建无密码 SSO 账号' }).click()
         await defaults()
-        await editor.getByRole('button', { name: '绑定到既有 Medusa 账号' }).click()
+        await editor.getByRole('button', { name: '绑定到既有 365d4u Store 账号' }).click()
         assert.equal(await target.inputValue(), '')
       } else {
         await target.selectOption(destination)
