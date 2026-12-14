@@ -5,6 +5,7 @@ import { redactPaymentUrlSecrets } from './payment-url-redaction'
 export function redactWooUrl(value:unknown){
   if(typeof value!=='string')return '-'
   if (/\/store\/account\/auth(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
+  if (/\/(?:auth\/staff\/iam|api\/staff\/feishu)(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
   const path = redactPaymentUrlSecrets(value)
   return path.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g,(whole,separator,key)=>{
     let decoded:string;try{decoded=decodeURIComponent(key.replace(/\+/g,' ')).toLowerCase()}catch{return whole}

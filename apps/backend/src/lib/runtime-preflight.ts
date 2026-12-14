@@ -1,3 +1,4 @@
+import { iamIssues } from '../modules/staff-iam/config'
 import { isIP } from 'node:net'
 import { Pool } from 'pg'
 import type { Connection } from '../modules/customization/store'
@@ -16,12 +17,13 @@ export function runtimeIssues(env: NodeJS.ProcessEnv) {
   if (!productionRuntime(env)) return []
   const keys = [...required]
   if (env.CRM_INTEGRATION_ENABLED==='true') keys.push('CRM_INTEGRATION_SECRET')
-  if (env.FEISHU_ENABLED==='true') keys.push('FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_BRIDGE_SECRET','FEISHU_TENANT_KEY')
+  if (env.STAFF_IAM_ENABLED!=='true' && env.FEISHU_ENABLED==='true') keys.push('FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_BRIDGE_SECRET','FEISHU_TENANT_KEY')
   if (env.CUSTOM_ORDER_WEBHOOK_URL || env.CUSTOM_ORDER_WEBHOOK_SECRET) keys.push('CUSTOM_ORDER_WEBHOOK_URL','CUSTOM_ORDER_WEBHOOK_SECRET')
   if (env.CUSTOM_ORDER_AMQP_URL || env.CUSTOM_ORDER_AMQP_QUEUE) keys.push('CUSTOM_ORDER_AMQP_URL','CUSTOM_ORDER_AMQP_QUEUE')
   if (env.PAYPAL_ENABLED==='true') keys.push('PAYPAL_CLIENT_ID','PAYPAL_CLIENT_SECRET','PAYPAL_WEBHOOK_ID','PAYPAL_ENVIRONMENT')
   if (env.OCEAN_ENABLED==='true' || env.APPLEPAY_ENABLED==='true') keys.push('OCEAN_ACCOUNT','OCEAN_TERMINAL','OCEAN_SECURE_CODE','OCEAN_ENVIRONMENT')
   const issues = new Set(keys.filter(k=>!env[k]?.trim()))
+  for (const key of iamIssues(env, true)) issues.add(key)
   if (!['test','production'].includes(env.BUSINESS_ENVIRONMENT ?? '')) issues.add('BUSINESS_ENVIRONMENT')
   if (env.STAFF_ACCESS_ENABLED!=='true') issues.add('STAFF_ACCESS_ENABLED')
   if (env.MEDUSA_MEDIA_PROVIDER && env.MEDUSA_MEDIA_PROVIDER!=='r2') issues.add('MEDUSA_MEDIA_PROVIDER')

@@ -1,4 +1,5 @@
 import { ApiLoader } from '@medusajs/framework/http'
+import { authenticateStaffIam } from './src/modules/staff-iam/http'
 import { crmIntegrationAccess } from './src/lib/crm-integration-auth'
 
 // Medusa mounts root parsers, native Admin auth and Store publishable-key
@@ -8,6 +9,8 @@ export function register() {
   const previous = ApiLoader.traceMiddleware
   ApiLoader.traceMiddleware = (handler, route) => {
     const wrapped = previous?.(handler, route) ?? handler
+    if (route.route === '/admin' && !route.method)
+      return (req, res, next) => authenticateStaffIam(req, res, () => wrapped(req, res, next))
     if (route.route !== '/' || route.method) return wrapped
     return (req, res, next) => crmIntegrationAccess(req, res, () => wrapped(req, res, next))
   }

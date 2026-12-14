@@ -7,6 +7,7 @@ export async function requireFeishuAccess(req:any,_res:any,next:any){
     if(req.auth_context?.actor_type==='invoice_staff')throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Feishu authentication is required')
     return next()
   }
+  if(process.env.STAFF_IAM_ENABLED==='true')throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Sign in with IAM')
   try{
     const user=req.auth_context.user_metadata?.feishu
     const permissions=req.auth_context.actor_type==='user'?await currentFeishuPermissions(user):feishuPermissions(user)

@@ -9,7 +9,7 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
   static DISPLAY_NAME='Feishu'
   async authenticate(input:AuthenticationInput,identities:AuthIdentityProviderService):Promise<AuthenticationResponse> {
     try {
-      if(process.env.FEISHU_ENABLED!=='true')throw new Error('Feishu login is not configured')
+      if(process.env.STAFF_IAM_ENABLED==='true'||process.env.FEISHU_ENABLED!=='true')throw new Error('Feishu login is not configured')
       const actor=String((input as any).actor_type)
       const request=verifyFeishuBridge(input.body?.assertion,input.body?.signature,process.env.FEISHU_BRIDGE_SECRET||'',actor,process.env.STOREFRONT_URL!)
       // Feishu's authen/v1/authorize documentation currently pairs PKCE with

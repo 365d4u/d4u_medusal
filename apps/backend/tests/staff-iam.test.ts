@@ -1,0 +1,573 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { resolve } from 'node:path'
+import type { AddressInfo } from 'node:net'
+import express from 'express'
+import cookies from 'cookie-parser'
+import session from 'express-session'
+import { createMedusaContainer } from '@medusajs/framework/utils'
+import { asValue } from '@medusajs/framework/awilix'
+import { configManager } from '@medusajs/framework/config'
+import loadApi from '@medusajs/medusa/loaders/api'
+import { register } from '../instrumentation'
+import { runtimeIssues } from '../src/lib/runtime-preflight'
+import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-logging'
+import { database, sha256 } from '../src/modules/payment-shared/security'
+import { Migration20261214150000 as Migration } from '../src/modules/staff-iam/migrations/Migration20261214150000'
+import { iamConfig, iamIssues, passwordEnabled } from '../src/modules/staff-iam/config'
+import { createClient, IamUnavailableError } from '../src/modules/staff-iam/client'
+import { safeReturn } from '../src/modules/staff-iam/http'
+import { randomToken, seal, open } from '../src/modules/staff-iam/sessions'
+import { fixture } from './customization-fixture'
+import { nativeReadFixture } from './order-center-fixture'
+
+const prefix = '/auth/staff/iam'
+const revokePath = '/api/internal/iam/session-revoked'
+const admin = '/admin/staff-access', me = admin+'/me'
+const makeEnv = (origin: string, backend: string) => ({
+  STAFF_IAM_ENABLED: 'true', IAM_ISSUER: origin+'/api/auth', IAM_ORIGIN: origin,
+  IAM_CLIENT_ID: randomUUID(), IAM_CLIENT_SECRET: randomToken(), IAM_RESOURCE: backend+'/resource',
+  IAM_INTERNAL_RESOURCE: origin+'/internal', IAM_REDIRECT_URI: backend+prefix+'/callback',
+  IAM_SCOPES: 'openid profile email fixture:access', STAFF_IAM_TOKEN_ENCRYPTION_KEY: randomToken(),
+  STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS: '["first"]', STAFF_IAM_REVOKE_SECRET: randomToken(),
+  STAFF_IAM_LOGOUT_REDIRECT_URI: backend+'/app/login', COOKIE_SECRET: randomToken(), JWT_SECRET: randomToken(),
+  FEISHU_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'invoice', STAFF_PASSWORD_LOGIN_ENABLED: '',
+  DATABASE_URL: 'postgres://local-staff-iam-fixture', NODE_ENV: 'test',
+})
+
+test('staff-only configuration and projection boundaries', () => {
+  const env = makeEnv('https://issuer.test','https://backend.test')
+  assert.deepEqual(iamIssues(env,true),[])
+  for (const key of ['IAM_ISSUER','IAM_RESOURCE','IAM_INTERNAL_RESOURCE','IAM_SCOPES','IAM_CLIENT_ID',
+    'IAM_CLIENT_SECRET','IAM_REDIRECT_URI','STAFF_IAM_TOKEN_ENCRYPTION_KEY'])
+    assert(runtimeIssues({ ...env, NODE_ENV:'production', [key]:'' }).includes(key))
+  for (const value of ['http://iam.test','https://user@iam.test','https://iam.test/','https://iam.test?q','https://iam.test#x'])
+    assert.throws(() => iamConfig({ ...env,IAM_ISSUER:value }))
+  for (const value of ['short',env.COOKIE_SECRET,env.JWT_SECRET])
+    assert.throws(() => iamConfig({ ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:value }))
+  assert.throws(() => iamConfig({ ...env,IAM_ORIGIN:'https://origin.test/path' }))
+  assert.throws(() => iamConfig({ ...env,IAM_RESOURCE:env.IAM_ISSUER }))
+  assert.throws(() => iamConfig({ ...env,STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS:'[1]' }))
+  const { key } = iamConfig({ ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:'' })
+  const value = randomToken(), encrypted = seal(key,'access:1',value)
+  assert.notEqual(encrypted,seal(key,'access:1',value))
+  assert.equal(open(key,'access:1',encrypted),value)
+  for (const aad of ['access:2','refresh:1']) assert.throws(() => open(key,aad,encrypted))
+  assert.equal(redactWooUrl(prefix+'/callback?code='+value+'&state=anything'),prefix+'/callback')
+})
+
+test('IAM key derivation trims the configured secret and falls back only outside production', () => {
+  const env = makeEnv('https://issuer.test','https://backend.test')
+  const blank = { ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:'   ',COOKIE_SECRET:'  '+env.COOKIE_SECRET+'  ' }
+  assert.deepEqual(iamConfig(blank).key,iamConfig({ ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:'' }).key)
+  assert.throws(() => iamConfig({ ...blank,NODE_ENV:'production' }))
+  assert.deepEqual(iamConfig({ ...env,STAFF_IAM_TOKEN_ENCRYPTION_KEY:' '+env.STAFF_IAM_TOKEN_ENCRYPTION_KEY+' ' }).key,
+    iamConfig(env).key)
+})
+
+test('IAM return paths allow queries and fragments at the app root and stay inside /app', () => {
+  for (const path of ['/app','/app?tab=1','/app#orders','/app/products?page=2'])
+    assert.equal(safeReturn(path),path)
+  for (const path of ['//evil.com','https://elsewhere','/app@evil.com','/app//evil','/app/../admin',
+    '/app/%2e%2e/admin','/app/\\evil','/app/\r','/app/%0a','/app?x=//evil','/app?x=%5c','/app#%2f'])
+    assert.equal(safeReturn(path),'/app/orders')
+})
+
+test('365D IAM with the real Medusa file router, isolated user module and PGlite',async t => {
+  const original = { ...process.env }
+  t.after(() => { process.env = original })
+  const { pg, rt } = await fixture()
+  t.after(() => pg.close())
+  await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,
+    created_at timestamptz DEFAULT now(),deleted_at timestamptz);
+    CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
+    CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL`)
+  await nativeReadFixture(pg)
+  async function migrate(direction: 'up'|'down') {
+    const migration = new Migration(null!,null!)
+    await migration[direction]()
+    for (const sql of migration.getQueries()) await pg.query(String(sql))
+  }
+  await migrate('up')
+  const listen = async (app: express.Express) => {
+    const server = app.listen(0,'127.0.0.1')
+    await once(server,'listening')
+    t.after(() => { server.closeAllConnections(); server.close() })
+    return 'http://127.0.0.1:'+(server.address() as AddressInfo).port
+  }
+  const upstream = express(), app = express()
+  const origin = await listen(upstream), base = await listen(app)
+  const env = makeEnv(origin,base)
+  Object.assign(process.env,env)
+  const config = iamConfig()
+  const codes = new Map<string,URLSearchParams>(), users = new Map<string,any>()
+  const machines = new Set<string>(), refreshes = new Map<string,string>()
+  const sensitive = [env.IAM_CLIENT_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY,env.STAFF_IAM_REVOKE_SECRET]
+  let subject = 'first', mode = '', discovery = '', machineError = 0, renewable = false
+  let refreshError: number | 'offline' | 'timeout' | 'malformed' = 0
+  let validations = 0, grants = 0, exchanges = 0, rotations = 0, appRequests = 0
+  upstream.use(express.urlencoded({ extended:false }),express.json())
+  upstream.get('/.well-known/openid-configuration',(_req,res) => {
+    res.json({ issuer:discovery === 'issuer' ? origin : config.issuer,
+      code_challenge_methods_supported: discovery === 'plain' ? ['plain'] : ['S256'],
+      authorization_endpoint:config.issuer+'/authorize',
+      token_endpoint:discovery === 'endpoint' ? 'https://elsewhere.invalid/token' : config.issuer+'/token',
+      end_session_endpoint:config.issuer+'/end' })
+  })
+  upstream.post('/api/auth/token',(req,res) => {
+    const b = req.body
+    if (!req.is('application/x-www-form-urlencoded') || b.client_id !== config.clientId || b.client_secret !== config.clientSecret)
+      return res.sendStatus(401)
+    const access_token = randomToken(), token = { access_token,token_type:'Bearer',expires_in:3600 }
+    sensitive.push(access_token)
+    if (b.grant_type === 'client_credentials') {
+      grants++
+      if (machineError) return res.set('X-Retry-After','60').sendStatus(machineError)
+      if (b.resource !== config.internalResource || b.scope !== 'iam:token:validate') return res.sendStatus(403)
+      machines.add(access_token)
+      return res.json(token)
+    }
+    if (b.resource !== config.resource) return res.sendStatus(400)
+    if (b.grant_type === 'refresh_token') {
+      rotations++
+      if (refreshError === 'offline') return req.socket.destroy()
+      if (refreshError === 'timeout') return
+      if (refreshError === 'malformed') return res.send('invalid')
+      if (refreshError) return res.sendStatus(refreshError)
+      const prior = refreshes.get(b.refresh_token)
+      refreshes.delete(b.refresh_token)
+      if (!prior || mode === 'refresh-denied') return res.status(400).json({ error:'invalid_grant' })
+      users.set(access_token,users.get(prior))
+    } else {
+      exchanges++
+      const params = codes.get(b.code)
+      codes.delete(b.code)
+      if (b.grant_type !== 'authorization_code' || !params || params.get('resource') !== b.resource ||
+        params.get('redirect_uri') !== b.redirect_uri || b.redirect_uri !== config.redirect ||
+        !/^[\w-]{43}$/.test(b.code_verifier) ||
+        params.get('code_challenge') !== createHash('sha256').update(b.code_verifier).digest('base64url'))
+        return res.sendStatus(400)
+      sensitive.push(b.code_verifier)
+      users.set(access_token,{ subject,sessionId:randomUUID(),clientId:config.clientId,authorizationMode:'application',
+        administrator:'super-admin',scopes:config.scopes.split(' '),expiresAt:new Date(Date.now()+3600000).toISOString(),
+        user:{ name:'Same name',email:null,image:null }, upstreamIdentity:{ provider:'feishu',subject:'open-'+subject } })
+    }
+    if (!renewable) return res.json(token)
+    const refresh_token = randomToken()
+    sensitive.push(refresh_token)
+    refreshes.set(refresh_token,access_token)
+    res.json({ ...token,refresh_token })
+  })
+  upstream.post('/api/auth/iam/token/validate',(req,res) => {
+    validations++
+    const { token,resource,includeApplications } = req.body
+    if (!machines.has(req.get('authorization')?.slice(7) ?? '')) return res.sendStatus(401)
+    if (mode === 'offline') return req.socket.destroy()
+    if (mode === 'timeout') return
+    if (mode === 'malformed') return res.send('invalid')
+    if (Number(mode)) return res.set('Retry-After','60').sendStatus(Number(mode))
+    if (includeApplications) appRequests++
+    const data = structuredClone(users.get(token))
+    if (data) {
+      if (mode === 'legacy') delete data.authorizationMode
+      if (mode === 'iam') data.authorizationMode = 'iam'
+      if (mode === 'schema') delete data.sessionId
+      if (mode === 'expired') data.expiresAt = new Date(0).toISOString()
+      if (['subject','clientId','sessionId'].includes(mode)) data[mode] = 'other'
+      if (includeApplications) data.applications = [{ id:'fixture',name:'Test',url:'https://launch.test',
+        logoUrl:null,current:true,token }]
+    }
+    res.json({ issuer:mode === 'issuer' ? origin : config.issuer, data:
+      resource !== config.resource || mode === 'invalid' || !data ? null : data })
+  })
+
+  const query = pg.query.bind(pg)
+  t.mock.method(database(env.DATABASE_URL),'query',query)
+  // PGlite has one connection. Queue transactions as PostgreSQL would for
+  // competing requests locking the same session row.
+  let available = Promise.resolve()
+  t.mock.method(database(env.DATABASE_URL),'connect',async () => {
+    const previous = available
+    let release!: () => void
+    available = new Promise<void>(done => { release = done })
+    await previous
+    return { query,release }
+  })
+  const scope = createMedusaContainer()
+  const logs: string[] = []
+  const log = (...args: unknown[]) => logs.push(String(args))
+  const services = {
+    configModule:configManager.loadConfig({ projectConfig:{ projectConfig:{ http:{
+      jwtSecret:env.JWT_SECRET,cookieSecret:env.COOKIE_SECRET,adminCors:base,storeCors:base,authCors:base,
+    } } },baseDir:process.cwd() }),
+    logger:{ debug:log,warn:log,error:log,info:log },customizationRuntime:rt,
+    auth:{ async listProviderIdentities(){return []},async authenticate(){return {success:false,error:'fixture'}} },
+    user:{ async createUsers({email,first_name}) {
+      const id = 'user_'+randomUUID()
+      await pg.query('INSERT INTO "user"(id,email,first_name) VALUES($1,$2,$3)',[id,email,first_name])
+      return { id }
+    } },
+    async remoteQuery(input) {
+      if (input.entryPoint === 'orders') return { rows:[],metadata:{ count:0,skip:0,take:20 } }
+      return [{ id:input.__value.user.__args.id }]
+    },
+  }
+  for (const [key,value] of Object.entries(services)) scope.register(key,asValue(value))
+  registerWooLogRedaction()
+  app.use(require('morgan')(':url :referrer',{ stream:{ write:log } }))
+  app.use(cookies(),session({ secret:env.COOKIE_SECRET,resave:true,saveUninitialized:false }))
+  app.use((req:any,_res,next) => { req.scope=scope; next() })
+  app.get('/fixture/check/session',(req:any,res) => res.sendStatus(req.session.auth_context ? 200 : 401))
+  app.get('/fixture/:provider',(req:any,res) => {
+    req.session.auth_context = { actor_id:adminId, actor_type:'user',auth_provider:req.params.provider }
+    res.sendStatus(200)
+  })
+  register()
+  await loadApi({ app,container:scope as any,plugins:[{ resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{} }] })
+  let adminId = ''
+  const cookie = (res: Response, name: string) => res.headers.getSetCookie().find(c => c.startsWith(name+'='))?.split(';')[0] ?? ''
+  async function request(path: string, status: number, jar = '', body?: any, headers: Record<string,string> = {}) {
+    const res = await fetch(base+path,{ redirect:'manual',headers:{ cookie:jar,'content-type':'application/json',...headers },
+      method: body !== undefined ? 'POST':'GET',body:typeof body === 'string' ? body : JSON.stringify(body) })
+    const text = await res.text()
+    assert.equal(res.status,status,path.split('?')[0]+' status')
+    if (path.startsWith(prefix) || path === revokePath) {
+      assert.equal(res.headers.get('cache-control'),'private, no-store')
+      assert.equal(res.headers.get('referrer-policy'),'no-referrer')
+    }
+    for (const secret of sensitive) assert(![text,...res.headers.values()].join(' ').includes(secret),'private data in response')
+    return { res,location:res.headers.get('location'),data:text.startsWith('{') ? JSON.parse(text) : null }
+  }
+  async function begin() {
+    const { res,location } = await request(prefix+'/start?reauth=1&returnTo=/app/products',302)
+    const params = new URL(location!).searchParams
+    assert.equal(params.get('response_type'),'code')
+    assert.equal(params.get('client_id'),config.clientId)
+    assert.equal(params.get('resource'),config.resource)
+    assert.equal(params.get('scope'),config.scopes)
+    assert.equal(params.get('code_challenge_method'),'S256')
+    assert.equal(params.get('prompt'),'login')
+    assert.equal(params.get('max_age'),'0')
+    assert.match(res.headers.get('set-cookie')!,/HttpOnly; SameSite=Lax/)
+    const code = randomToken(),state = params.get('state')!
+    codes.set(code,params)
+    sensitive.push(code)
+    return { path:prefix+'/callback?state='+state+'&code='+code,tx:cookie(res,'d4u_staff_iam_tx'),params,code,state }
+  }
+  async function login(who: string) {
+    subject = who
+    const { path,tx } = await begin()
+    const { res,location } = await request(path,302,tx)
+    assert.equal(location,'/app/products')
+    assert.match(res.headers.get('set-cookie')!,/d4u_staff_iam_sid=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax/)
+    return cookie(res,'d4u_staff_iam_sid')
+  }
+
+  await t.test('discovery rejects wrong issuer, missing S256, foreign endpoint',async () => {
+    for (discovery of ['issuer','plain','endpoint']) await request(prefix+'/start',503)
+    discovery = ''
+  })
+  await t.test('CSRF, expired/replayed state, code replay, PKCE, callback, audience and foreign client',async () => {
+    const deny = async (path:string,jar:string,reason:string) => {
+      const { res,location } = await request(path,302,jar)
+      assert.equal(location,'/app/login?iam_error='+reason)
+      assert.equal(cookie(res,'d4u_staff_iam_sid'),'')
+      assert.equal(cookie(res,'d4u_staff_iam_tx'),'d4u_staff_iam_tx=')
+    }
+    const flow = await begin()
+    await deny(flow.path+'&error=denied',flow.tx,'access_denied')
+    await deny(flow.path,'','invalid_state')
+    await deny(flow.path,flow.tx+'other','invalid_state')
+    await deny(flow.path.replace(flow.state,'wrong'),flow.tx,'invalid_state')
+    await pg.query("UPDATE d4u_staff_iam_login_state SET expires_at=now()")
+    await deny(flow.path,flow.tx,'invalid_state')
+    assert.equal(exchanges,0)
+    for (const key of ['code_challenge','redirect_uri','resource']) {
+      const failed = await begin()
+      failed.params.set(key,'wrong')
+      await deny(failed.path,failed.tx,'access_denied')
+      await deny(failed.path,failed.tx,'invalid_state')
+      const again = await begin()
+      await deny(again.path.replace(again.code,failed.code),again.tx,'access_denied')
+    }
+    mode='clientId'
+    const other = await begin()
+    await deny(other.path,other.tx,'access_denied')
+    mode=''
+    assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_binding')).rows.length,0)
+  })
+  const root = await login('first')
+  await t.test('bootstrap and cookie-only access through native Medusa authentication and StaffGrant',async () => {
+    const start = validations
+    const current = (await request(me,200,root)).data
+    assert.equal(current.grant.super_admin,true)
+    assert.equal(current.auth_provider,'staff-iam')
+    assert.equal(current.iam_profile.email,null)
+    assert.equal(current.applications,undefined)
+    assert.equal(appRequests,0)
+    const listing = (await request(admin,200,root)).data
+    adminId = listing.self
+    assert.equal(listing.automatic,false)
+    assert.match(listing.users[0].email,/^iam-.*@staff.invalid$/)
+    assert.equal(listing.iam_identities[0].user_id,adminId)
+    assert.equal((await request('/admin/users/me',200,root)).data.user.id,adminId)
+    assert.equal((await request('/admin/orders',200,root)).data.count,0)
+    await request('/admin/order-center/orders',200,root)
+    assert.equal(validations-start,5)
+    const apps = (await request(me+'?include_applications=true',200,root)).data.applications
+    assert.equal(apps[0].id,'fixture')
+    assert.equal(appRequests,1)
+    assert.equal(grants,1)
+    assert(!cookie((await request(me,200,root)).res,'connect.sid'))
+    await request(me,401)
+  })
+
+  const allocation = { enabled:true,super_admin:false,pages:['orders'],custom_order_role:'finance',
+    create_invoices:false,manage_payment_limit:true }
+  const same = { origin:base }
+  await t.test('null email, pending allocation, CSRF, explicit binding, local grants and immediate denial',async () => {
+    subject='employee'
+    const flow = await begin()
+    const pending = await request(flow.path,302,flow.tx)
+    assert.equal(pending.location,'/app/login?iam_error=access_pending')
+    assert(!cookie(pending.res,'d4u_staff_iam_sid'))
+    const listing = (await request(admin,200,root)).data
+    assert.equal(listing.users.length,1)
+    const entry = listing.iam_identities.find(b => b.subject === subject)
+    assert.equal(entry.email,null)
+    assert.equal(entry.user_id,null)
+    assert.equal(entry.grant,null)
+    const body = { ...allocation,iam_binding_id:entry.id }
+    await request(admin,403,root,body,{ origin:origin,referer:base+'/app' })
+    await request(admin,403,root,body)
+    await request(admin,401,'d4u_staff_iam_sid='+randomToken(),body)
+    await request(admin,400,root,{ ...body,iam_binding_id:'missing' },same)
+    await request(admin,400,root,{ ...body,user_id:adminId },same)
+    const saved = (await request(admin,200,root,body,same)).data
+    assert.notEqual(saved.user_id,adminId)
+    const staff = await login(subject)
+    const current = (await request(me,200,staff)).data
+    assert.equal(current.grant.super_admin,false)
+    assert.equal(current.grant.custom_order_role,'finance')
+    assert.equal(current.grant.manage_payment_limit,true)
+    await request(admin,403,staff)
+    await request('/admin/orders',200,staff)
+    await request('/admin/customers',403,staff)
+    const update = { ...allocation,iam_issuer:config.issuer,iam_subject:subject,pages:[] }
+    const edited = (await request(admin,200,root,update,{referer:base+'/app/staff-access'})).data
+    assert.equal(edited.user_id,saved.user_id)
+    await request('/admin/orders',403,staff)
+    await request(admin,200,root,{ ...body,enabled:false },same)
+    await request(me,403,staff)
+    await pg.query('INSERT INTO "user"(id) VALUES ($1)',['existing'])
+    await request(admin,200,root,{ ...body,user_id:'existing' },same)
+    await request(me,401,staff)
+    const rebound = await login(subject)
+    assert.equal((await request('/admin/users/me',200,rebound)).data.user.id,'existing')
+    await pg.query('UPDATE "user" SET deleted_at=now() WHERE id=$1',['existing'])
+    await request(me,401,rebound)
+    assert((await pg.query("SELECT 1 FROM d4u_content_record WHERE key LIKE 'staff-audit:%'")).rows.length>=5)
+  })
+
+  await t.test('application or legacy mode, no cached validation, dependency failures preserve cookies',async () => {
+    mode='legacy'
+    await request(me,200,root)
+    const before = grants
+    for (mode of ['offline','timeout','500','403','malformed','schema','issuer','iam','401']) {
+      const failed = await request(me,503,root)
+      assert.equal(failed.data.code,'IAM_UNAVAILABLE')
+      assert(!cookie(failed.res,'d4u_staff_iam_sid'))
+    }
+    mode=''
+    machineError=401
+    await request(me,503,root)
+    machineError=0
+    await request(me,200,root)
+    assert.equal(grants-before,2)
+  })
+
+  await t.test('machine grant single-flight, cooldown on grant and validation',async () => {
+    const client = createClient(config), value = Array.from(users.keys())[0]
+    const before = grants
+    await Promise.all([client.validate(value),client.validate(value),client.validate(value)])
+    assert.equal(grants-before,1)
+    mode='429'
+    const count = validations
+    for (let i=0;i<2;i++) await assert.rejects(client.validate(value),IamUnavailableError)
+    assert.equal(validations-count,1)
+    mode=''
+    const other = createClient(config)
+    machineError=429
+    for (let i=0;i<2;i++) await assert.rejects(other.validate(value),IamUnavailableError)
+    assert.equal(grants-before,2)
+    machineError=0
+  })
+
+  await t.test('inactive, expired and mismatched identities revoke locally and clear the cookie',async () => {
+    for (const failure of ['invalid','expired','clientId','subject','sessionId']) {
+      const jar = await login('first')
+      mode=failure
+      const { res } = await request(me,401,jar)
+      assert(cookie(res,'d4u_staff_iam_sid') === 'd4u_staff_iam_sid=')
+      mode=''
+      const count = validations
+      await request(me,401,jar)
+      assert.equal(validations,count)
+    }
+  })
+
+  async function renewableSession() {
+    renewable=true
+    const jar = await login('first')
+    const hash = sha256(jar.split('=')[1])
+    const read = async () => (await pg.query<any>('SELECT * FROM d4u_staff_iam_session WHERE session_token_hash=$1',[hash])).rows[0]
+    const expire = (seconds = 0) => pg.query(`UPDATE d4u_staff_iam_session
+      SET expires_at=now()+$2*interval '1 second' WHERE session_token_hash=$1`,[hash,seconds])
+    return { jar,read,expire }
+  }
+
+  await t.test('optional refresh rotates encrypted tokens once, invalid_grant erases both',async t => {
+    t.after(() => { renewable=false; mode='' })
+    const { jar,read,expire } = await renewableSession()
+    const before = await read()
+    await expire()
+    const attempts = validations
+    await Promise.all([request(me,200,jar),request(me,200,jar),request(me,200,jar)])
+    assert.equal(validations-attempts,3)
+    const after = await read()
+    assert.equal(rotations,1)
+    assert.notEqual(before.access_token_enc,after.access_token_enc)
+    assert.notEqual(before.refresh_token_enc,after.refresh_token_enc)
+    assert(refreshes.has(open(config.key,'refresh:'+after.id,after.refresh_token_enc)))
+    await expire()
+    mode='refresh-denied'
+    const result = await request(me,401,jar)
+    assert(cookie(result.res,'d4u_staff_iam_sid') === 'd4u_staff_iam_sid=')
+    const denied = await read()
+    assert(denied.revoked_at)
+    assert.equal(denied.revoked_reason,'refresh')
+    assert.equal(denied.refresh_token_enc,null)
+    assert.equal(denied.access_token_enc,null)
+  })
+
+  await t.test('refresh dependency failures preserve the cookie and both ciphertexts for retry',async t => {
+    t.after(() => { renewable=false; refreshError=0 })
+    const { jar,read,expire } = await renewableSession()
+    await expire(15)
+    const before = await read()
+    assert(before.access_token_enc && before.refresh_token_enc)
+    const count = validations
+    for (refreshError of [500,502,503,429,401,403,'offline','malformed','timeout'] as const) {
+      const attempts = rotations
+      const { res,data } = await request(me,503,jar)
+      assert.equal(data.code,'IAM_UNAVAILABLE')
+      assert.equal(cookie(res,'d4u_staff_iam_sid'),'')
+      assert.equal(rotations,attempts+1)
+      assert.equal(validations,count)
+      const current = await read()
+      assert.equal(current.revoked_at,null)
+      assert.equal(current.revoked_reason,null)
+      assert.equal(current.access_token_enc,before.access_token_enc)
+      assert.equal(current.refresh_token_enc,before.refresh_token_enc)
+    }
+    refreshError=0
+    await request(me,200,jar)
+    assert.notEqual((await read()).refresh_token_enc,before.refresh_token_enc)
+  })
+
+  for (const token of ['access','refresh']) {
+    await t.test('key rotation invalidates unreadable '+token+' tokens and clears the cookie',async t => {
+      t.after(() => {
+        process.env.STAFF_IAM_TOKEN_ENCRYPTION_KEY=env.STAFF_IAM_TOKEN_ENCRYPTION_KEY
+        renewable=false
+      })
+      const { jar,read,expire } = await renewableSession()
+      if (token === 'refresh') await expire()
+      process.env.STAFF_IAM_TOKEN_ENCRYPTION_KEY=randomToken()
+      const attempts = rotations, count = validations
+      const { res } = await request(me,401,jar)
+      assert.equal(cookie(res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
+      assert.equal(rotations,attempts)
+      assert.equal(validations,count)
+      const row = await read()
+      assert(row.revoked_at)
+      assert.equal(row.revoked_reason,'invalid')
+      assert.equal(row.access_token_enc,null)
+      assert.equal(row.refresh_token_enc,null)
+    })
+  }
+
+  await t.test('revocation notifier protocol, idempotent durable tombstones, logout and session isolation',async () => {
+    const jar = await login('first')
+    const sessionId = Array.from(users.values()).at(-1).sessionId
+    const payload = JSON.stringify({ issuer:config.issuer,sessionId },null,2)
+    const sign = (raw:string,time=String(Math.floor(Date.now()/1000))) => ({
+      'x-iam-revocation-time':time,
+      'x-iam-revocation-signature':createHmac('sha256',Buffer.from(env.STAFF_IAM_REVOKE_SECRET,'base64url'))
+        .update(['365d4u/iam/session-revocation/v1','POST',revokePath,base,time,raw].join('\n')).digest('hex'),
+    })
+    delete process.env.STAFF_IAM_REVOKE_SECRET
+    await request(revokePath,404,'',payload,sign(payload))
+    process.env.STAFF_IAM_REVOKE_SECRET=env.STAFF_IAM_REVOKE_SECRET
+    await request(revokePath,401,'',payload,sign(payload+' '))
+    await request(revokePath,401,'',payload,sign(payload,'1'))
+    const wrong = JSON.stringify({ issuer:origin,sessionId })
+    await request(revokePath,400,'',wrong,sign(wrong))
+    await request(me,200,jar)
+    for (let i=0;i<2;i++) await request(revokePath,204,'',payload,sign(payload))
+    const count = validations
+    await request(me,401,jar)
+    assert.equal(validations,count)
+    const local = await login('first')
+    const legacy = cookie((await request('/fixture/feishu',200)).res,'connect.sid')
+    await request(me,401,legacy)
+    await request(me,200,legacy+'; '+local)
+    await request(me,401,legacy)
+    await request('/fixture/check/session',200,legacy)
+    await request(prefix+'/logout',403,local,{}, {origin})
+    const result = await request(prefix+'/logout',200,legacy+'; '+local,{},same)
+    assert(result.data.ok)
+    assert.equal(new URL(result.data.end_session_url).searchParams.get('post_logout_redirect_uri'),env.STAFF_IAM_LOGOUT_REDIRECT_URI)
+    for (const name of ['connect.sid','d4u_staff_iam_sid']) assert(cookie(result.res,name)===name+'=')
+    await request('/fixture/check/session',401,legacy)
+    await request(me,401,local)
+    assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_revoked_session')).rows.length,2)
+  })
+
+  await t.test('Feishu closure and emergency password switch',async () => {
+    const flags = (await request(prefix+'/config',200)).data
+    assert.deepEqual(flags,{ enabled:true,password_login_enabled:false,legacy_feishu_enabled:false,
+      start_path:prefix+'/start',logout_path:prefix+'/logout' })
+    assert.equal((await request('/api/staff/feishu/config',200)).data.enabled,false)
+    for (const path of ['/api/staff/feishu/start','/api/staff/feishu/callback','/auth/user/feishu'])
+      await request(path,403)
+    const password = '/auth/user/emailpass'
+    assert.equal((await request(password,403,'',{})).data.code,'PASSWORD_LOGIN_DISABLED')
+    const emergency = cookie((await request('/fixture/emailpass',200)).res,'connect.sid')
+    await request(me,401,emergency)
+    process.env.STAFF_PASSWORD_LOGIN_ENABLED='true'
+    await request(password,401,'',{})
+    await request(me,200,emergency)
+    process.env.STAFF_IAM_ENABLED='false'
+    delete process.env.STAFF_PASSWORD_LOGIN_ENABLED
+    assert.equal(passwordEnabled(),true)
+    await request(prefix+'/start',404)
+    Object.assign(process.env,env)
+  })
+
+  await t.test('encrypted persistence, redacted logs and migration rollback preserve data',async () => {
+    const read = async () => JSON.stringify(await Promise.all(['login_state','binding','session','revoked_session']
+      .map(async name => (await pg.query('SELECT * FROM d4u_staff_iam_'+name+' ORDER BY 1')).rows)))
+    const before = await read()
+    for (const value of [...sensitive,root.split('=')[1]]) {
+      assert(!before.includes(value),'secret in database')
+      assert(!logs.join('\n').includes(value),'secret in logs')
+    }
+    await migrate('down')
+    await migrate('up')
+    assert(before === await read())
+    await request(me,200,root)
+  })
+})

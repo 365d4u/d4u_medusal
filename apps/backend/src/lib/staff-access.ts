@@ -17,7 +17,7 @@ export const STAFF_PAGES = [
 ]
 export const CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
 export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;custom_order_role?:typeof CUSTOM_ORDER_ROLES[number]}
-export function automaticFeishuAccess(){return process.env.FEISHU_DEFAULT_ROLE==='invoice'}
+export function automaticFeishuAccess(){return process.env.STAFF_IAM_ENABLED!=='true' && process.env.FEISHU_DEFAULT_ROLE==='invoice'}
 export function isFeishuAdministrator(user:FeishuUser,env:NodeJS.ProcessEnv=process.env){
   if(!user||!env.FEISHU_TENANT_KEY||user.tenant_key!==env.FEISHU_TENANT_KEY)return false
   const ids:unknown=JSON.parse(env.FEISHU_ADMIN_IDENTITIES||'[]')
@@ -76,7 +76,7 @@ export async function currentFeishuPermissions(user:FeishuUser){
   return {...permissions,admin_id:staffAccessEnabled()&&!grant?.enabled?null:admin_id}
 }
 export function staffAccessEnabled(env: NodeJS.ProcessEnv=process.env) {
-  return env.STAFF_ACCESS_ENABLED==='true' || env.NODE_ENV==='production' || env.BUSINESS_ENVIRONMENT==='production' ||
+  return env.STAFF_IAM_ENABLED==='true' || env.STAFF_ACCESS_ENABLED==='true' || env.NODE_ENV==='production' || env.BUSINESS_ENVIRONMENT==='production' ||
     !(['test','development'].includes(env.NODE_ENV ?? '') || env.BUSINESS_ENVIRONMENT==='test' || env.NODE_TEST_CONTEXT)
 }
 
