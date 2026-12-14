@@ -1,5 +1,4 @@
 import { StaffBoundary } from '../../../lib/staff-boundary'
-import { StaffSessionBar } from '../../../components/staff-iam/StaffSessionBar'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -204,21 +203,18 @@ function EmailLog() {
     <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 pb-10">
       {/* Page Header */}
       <Container className="p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
-                {t('d4u.emailLog.title')}
-              </Heading>
-              <Badge color="grey" size="2xsmall" className="tabular-nums">
-                {t('d4u.emailLog.countEmails', { count: data.count ?? 0 })}
-              </Badge>
-            </div>
-            <Text size="small" className="mt-1 text-ui-fg-subtle">
-              {tab === 'log' ? t('d4u.emailLog.smtpHint') : t('d4u.emailLog.templatesHint')}
-            </Text>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
+              {t('d4u.emailLog.title')}
+            </Heading>
+            <Badge color="grey" size="2xsmall" className="tabular-nums">
+              {t('d4u.emailLog.countEmails', { count: data.count ?? 0 })}
+            </Badge>
           </div>
-          <StaffSessionBar />
+          <Text size="small" className="mt-1 text-ui-fg-subtle">
+            {tab === 'log' ? t('d4u.emailLog.smtpHint') : t('d4u.emailLog.templatesHint')}
+          </Text>
         </div>
       </Container>
 

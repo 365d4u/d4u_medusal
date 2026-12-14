@@ -4,7 +4,6 @@ import { Tabs } from '@medusajs/ui'
 import { getIntlLocale, translateAdmin, useAdminI18n } from './admin-i18n'
 import { Frame, label } from './management-ui'
 import { useStaffAccess } from './staff-boundary'
-import { StaffSessionBar } from '../components/staff-iam/StaffSessionBar'
 import { OrderCenterWorkbench } from '../components/order-center/OrderCenterWorkbench'
 
 export type OrdersWorkspaceView = 'center' | 'legacy'
@@ -321,7 +320,7 @@ function LegacyOrderManagementView() {
       : label(s)
 
   return (
-    <Frame title={t('d4u.orderCenter.legacy.title')} showLanguageSwitch={false}>
+    <Frame title={t('d4u.orderCenter.legacy.title')}>
       <p className="error" role="status">
         {error}
       </p>
@@ -519,13 +518,10 @@ export default function Orders() {
     <>
       <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 pb-10">
         <Tabs value={activeView} onValueChange={handleViewChange}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Tabs.List className="flex flex-wrap gap-1">
-              <Tabs.Trigger value="center">{t('d4u.orderCenter.tabs.center')}</Tabs.Trigger>
-              <Tabs.Trigger value="legacy">{t('d4u.orderCenter.tabs.legacy')}</Tabs.Trigger>
-            </Tabs.List>
-            <StaffSessionBar />
-          </div>
+          <Tabs.List className="flex flex-wrap gap-1">
+            <Tabs.Trigger value="center">{t('d4u.orderCenter.tabs.center')}</Tabs.Trigger>
+            <Tabs.Trigger value="legacy">{t('d4u.orderCenter.tabs.legacy')}</Tabs.Trigger>
+          </Tabs.List>
 
           <Tabs.Content value="center" className="pt-4">
             <OrderCenterWorkbench key={accessKey} isSuperAdmin={isSuperAdmin} />

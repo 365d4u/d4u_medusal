@@ -1,5 +1,4 @@
 import { StaffBoundary } from '../../lib/staff-boundary'
-import { StaffSessionBar } from '../../components/staff-iam/StaffSessionBar'
 import { translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -116,40 +115,37 @@ function CustomOrdersWorkbenchPage() {
             </Text>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <StaffSessionBar />
-            {context && (
-              <>
-                <Badge color="green" size="2xsmall">
-                  <ShieldCheck className="mr-1 h-3.5 w-3.5" />
-                  {t('d4u.customOrders.defaultSkuBadge', { sku: context.default_sku })}
-                </Badge>
-                <Badge color={context.ocean_policy.enabled ? 'orange' : 'grey'} size="2xsmall">
-                  {t('d4u.customOrders.oceanLimitLabel')}
-                  {context.ocean_policy.enabled ? (
-                    <span className="ml-0.5 tabular-nums">
-                      {formatMoney(
-                        context.ocean_policy.limit_cents,
-                        context.ocean_policy.currency_code
-                      )}
-                    </span>
-                  ) : (
-                    t('d4u.customOrders.oceanDisabled')
-                  )}
-                </Badge>
-                <Button
-                  type="button"
-                  size="small"
-                  variant="secondary"
-                  disabled={loadingContext}
-                  onClick={() => void loadContext()}
-                >
-                  <ArrowPath />
-                  {t('d4u.customOrders.syncConfig')}
-                </Button>
-              </>
-            )}
-          </div>
+          {context && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Badge color="green" size="2xsmall">
+                <ShieldCheck className="mr-1 h-3.5 w-3.5" />
+                {t('d4u.customOrders.defaultSkuBadge', { sku: context.default_sku })}
+              </Badge>
+              <Badge color={context.ocean_policy.enabled ? 'orange' : 'grey'} size="2xsmall">
+                {t('d4u.customOrders.oceanLimitLabel')}
+                {context.ocean_policy.enabled ? (
+                  <span className="ml-0.5 tabular-nums">
+                    {formatMoney(
+                      context.ocean_policy.limit_cents,
+                      context.ocean_policy.currency_code
+                    )}
+                  </span>
+                ) : (
+                  t('d4u.customOrders.oceanDisabled')
+                )}
+              </Badge>
+              <Button
+                type="button"
+                size="small"
+                variant="secondary"
+                disabled={loadingContext}
+                onClick={() => void loadContext()}
+              >
+                <ArrowPath />
+                {t('d4u.customOrders.syncConfig')}
+              </Button>
+            </div>
+          )}
         </div>
       </Container>
 

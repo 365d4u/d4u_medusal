@@ -9,7 +9,7 @@ import { limitNativePasswordByEmail, validateAccountAccess, rejectWordpressLogin
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
-import { authenticateStaffIam, guardPassword, legacyFeishu } from '../modules/staff-iam/http'
+import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessionDelete } from '../modules/staff-iam/http'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
@@ -68,6 +68,8 @@ export default defineMiddlewares({ routes: [
       next()
     },
   ] },
+  // Regex matcher runs before Medusa's core DELETE /auth/session session guard so cookie-only IAM sessions can log out cleanly.
+  { matcher: /^\/auth\/session\/?$/i, method: 'DELETE', middlewares: [logoutOnNativeSessionDelete] },
   { matcher: '/wp-json/cus365d/v1/*', bodyParser: {sizeLimit:'256kb'}, middlewares: [express.urlencoded({extended:false,limit:'256kb'})] },
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
   { matcher: '/store/review-media', bodyParser: false, middlewares: [express.raw({type:'application/octet-stream',limit:'10mb'})] },

@@ -34,9 +34,7 @@ import {
   PlusMini,
   Trash,
 } from '@medusajs/icons'
-import { StaffSessionBar } from '../components/staff-iam/StaffSessionBar'
 import { translateAdmin, useAdminI18n } from './admin-i18n'
-import { useStaffAccess } from './staff-boundary'
 
 export async function adminApi(section: string, body?: any) {
   const r = await fetch('/admin/store-management/' + section, {
@@ -105,8 +103,7 @@ interface LegacyFrameUploadContextValue {
 
 const LegacyFrameUploadContext = createContext<LegacyFrameUploadContextValue | null>(null)
 
-export function Frame({ title, subtitle, showLanguageSwitch = true, actions, bare = false, children }: any) {
-  const access = useStaffAccess()
+export function Frame({ title, subtitle, actions, bare = false, children }: any) {
   const uploadEntriesRef = useRef(new Set<LegacyUploadEntry>())
 
   const registerUpload = useCallback((entry: LegacyUploadEntry) => {
@@ -143,10 +140,9 @@ export function Frame({ title, subtitle, showLanguageSwitch = true, actions, bar
               </Text>
             )}
           </div>
-          {(actions || (showLanguageSwitch && access)) && (
+          {actions && (
             <div className="flex flex-wrap items-center justify-end gap-2">
               {actions}
-              {showLanguageSwitch && access && <StaffSessionBar />}
             </div>
           )}
         </div>

@@ -1,5 +1,4 @@
 import { StaffBoundary } from '../../lib/staff-boundary'
-import { StaffSessionBar } from '../../components/staff-iam/StaffSessionBar'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -290,21 +289,18 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
     <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 pb-10">
       {/* Page Header */}
       <Container className="p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
-                {productReviews ? t('d4u.reviews.productTitle') : t('d4u.reviews.storeTitle')}
-              </Heading>
-              <Badge color="grey" size="2xsmall" className="tabular-nums">
-                {totalCountLabel}
-              </Badge>
-            </div>
-            <Text size="small" className="mt-1 text-ui-fg-subtle">
-              {productReviews ? t('d4u.reviews.productHint') : t('d4u.reviews.storeHint')}
-            </Text>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Heading level="h1" className="text-xl font-semibold tracking-tight text-ui-fg-base">
+              {productReviews ? t('d4u.reviews.productTitle') : t('d4u.reviews.storeTitle')}
+            </Heading>
+            <Badge color="grey" size="2xsmall" className="tabular-nums">
+              {totalCountLabel}
+            </Badge>
           </div>
-          <StaffSessionBar />
+          <Text size="small" className="mt-1 text-ui-fg-subtle">
+            {productReviews ? t('d4u.reviews.productHint') : t('d4u.reviews.storeHint')}
+          </Text>
         </div>
       </Container>
 

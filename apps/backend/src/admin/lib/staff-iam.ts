@@ -396,18 +396,81 @@ export async function fetchStaffIamConfig(
   }
 }
 
+export interface StaffIamApplicationsResult {
+  ok: boolean
+  applications: StaffIamApplication[]
+  error?: string
+}
+
+export async function fetchStaffIamApplications(
+  fetchFn: typeof fetch = fetch,
+  locale?: string | null
+): Promise<StaffIamApplicationsResult> {
+  try {
+    const res = await fetchFn('/admin/staff-access/me?include_applications=true', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!res.ok) {
+      return {
+        ok: false,
+        applications: [],
+        error:
+          res.status === 503
+            ? translateAdmin('d4u.boundary.appsUnavailable503', undefined, locale)
+            : translateAdmin('d4u.boundary.appsLoadFailed', { status: res.status }, locale),
+      }
+    }
+    const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
+    return {
+      ok: true,
+      applications: filterSafeIamApplications(payload?.applications),
+    }
+  } catch {
+    return {
+      ok: false,
+      applications: [],
+      error: translateAdmin('d4u.boundary.appsNetworkError', undefined, locale),
+    }
+  }
+}
+
+export interface PerformStaffIamLogoutOptions {
+  signal?: AbortSignal
+  isCurrent?: () => boolean
+}
+
 export async function performStaffIamLogout(
   logoutPath: string = DEFAULT_IAM_LOGOUT_PATH,
   fetchFn: typeof fetch = fetch,
-  locale?: string | null
+  locale?: string | null,
+  options?: PerformStaffIamLogoutOptions
 ): Promise<StaffLogoutResult> {
   const safePath = sanitizeRelativeEndpointPath(logoutPath, DEFAULT_IAM_LOGOUT_PATH)
+  const isStale = () =>
+    Boolean(options?.signal?.aborted) || (options?.isCurrent ? !options.isCurrent() : false)
+  if (isStale()) {
+    return {
+      ok: false,
+      redirectUrl: DEFAULT_LOGIN_PATH,
+      endSessionUrl: null,
+    }
+  }
   try {
     const res = await fetchFn(safePath, {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
+      ...(options?.signal ? { signal: options.signal } : {}),
     })
+
+    if (isStale()) {
+      return {
+        ok: false,
+        redirectUrl: DEFAULT_LOGIN_PATH,
+        endSessionUrl: null,
+      }
+    }
 
     if (res.status === 404) {
       const session = await fetchFn('/auth/session', {
@@ -415,7 +478,15 @@ export async function performStaffIamLogout(
         credentials: 'include',
         cache: 'no-store',
         redirect: 'error',
+        ...(options?.signal ? { signal: options.signal } : {}),
       })
+      if (isStale()) {
+        return {
+          ok: false,
+          redirectUrl: DEFAULT_LOGIN_PATH,
+          endSessionUrl: null,
+        }
+      }
       const ok = session.ok || session.status === 401 || session.status === 404
       return {
         ok,

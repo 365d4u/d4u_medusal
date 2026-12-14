@@ -119,14 +119,17 @@
       "appsNetworkError": "网络异常，暂无法加载 365D 应用列表，请稍后重试。"
     },
     "session": {
-      "localSession": "本地后台会话",
+      "profileTitle": "365D 统一身份与工作台",
+      "profileDescription": "已关联的 365D IAM 身份信息，可按需快速切换至其他已授权的 365D 应用。",
+      "profileNameLabel": "飞书显示名称",
+      "profileEmailLabel": "关联邮箱",
       "switchApps": "切换 365D 应用",
       "workspaceApps": "365D 工作台应用",
       "loadingApps": "正在加载应用列表…",
       "retryLoad": "重试加载",
       "noOtherApps": "暂无可切换的其他 365D 应用。",
       "currentApp": "当前应用",
-      "signOut": "退出登录",
+      "signOut": "安全退出",
       "signingOut": "退出中…",
       "appsLoadFallback": "暂无法获取 365D 应用列表，请稍后重试。",
       "logoutFallback": "退出登录失败，请稍后重试。"

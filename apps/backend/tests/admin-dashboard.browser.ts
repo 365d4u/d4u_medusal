@@ -33,6 +33,16 @@ async function dashboard(t: TestContext, strictConsole = false) {
   const session = {
     signedIn: true, access: 200, grantEnabled: true, superAdmin: false, finance: false,
     pages: ['orders', 'custom-orders'],
+    authProvider: 'staff-iam' as string | null,
+    iamSubject: 'sub_internal_feishu_opaque_987654321',
+    iamDisplayName: 'Test Staff',
+    iamEmail: 'staff@admin.invalid' as string | null,
+    iamApplications: [
+      { id: 'medusa', name: '365d4u Store', nameZh: '电商后台', url: 'https://admin.365d4u.com/app', logoUrl: null, current: true },
+      { id: 'crm', name: '365D CRM', nameZh: '客户 CRM', url: 'https://crm.365d4u.com/', logoUrl: null, current: false },
+      { id: 'unsafe', name: 'Unsafe', url: 'http://unsafe.invalid/', logoUrl: null, current: false },
+    ],
+    appsStatus: 200,
     iamEnabled: true,
     legacyFeishuEnabled: false,
     passwordLoginEnabled: false,
@@ -117,10 +127,29 @@ async function dashboard(t: TestContext, strictConsole = false) {
           logout_path: '/auth/staff/iam/logout',
         })
       }
-      case '/admin/staff-access/me': return session.access === 200 ? reply({
-        grant: { enabled: session.grantEnabled, super_admin: session.superAdmin, pages: session.pages },
-        pages: STAFF_PAGES, auth_provider: 'staff-iam', iam_profile: { subject: 'sub', display_name: 'Test' },
-      }) : reply(session.access === 503 ? { code: 'IAM_UNAVAILABLE' } : {}, session.access)
+      case '/auth/session': {
+        if (route.request().method() === 'DELETE') {
+          session.signedIn = false
+          session.access = 401
+          return reply({ success: true })
+        }
+        return reply({ user: { actor_id: 'usr' } })
+      }
+      case '/admin/staff-access/me': {
+        const includeApps = url.searchParams.get('include_applications') === 'true'
+        if (includeApps && session.appsStatus !== 200) {
+          return reply(session.appsStatus === 503 ? { code: 'IAM_UNAVAILABLE' } : {}, session.appsStatus)
+        }
+        return session.access === 200 ? reply({
+          grant: { enabled: session.grantEnabled, super_admin: session.superAdmin, pages: session.pages },
+          pages: STAFF_PAGES,
+          auth_provider: session.authProvider,
+          iam_profile: session.authProvider === 'staff-iam'
+            ? { subject: session.iamSubject, display_name: session.iamDisplayName, email: session.iamEmail, avatar_url: null }
+            : null,
+          ...(includeApps ? { applications: session.iamApplications } : {}),
+        }) : reply(session.access === 503 ? { code: 'IAM_UNAVAILABLE' } : {}, session.access)
+      }
       case '/admin/staff-access': return reply({
         self: 'usr', users: [], identities: [], automatic: false, iam_enabled: true, iam_identities: [], pages: STAFF_PAGES,
       })
@@ -542,6 +571,8 @@ test('built custom workspaces, settings sidebar, redirects, and centralized lang
         : ['Staff Access', 'Store Settings', 'Email Log']
       ) assert.ok(!menu.includes(movedLabel), path + ' should not show ' + movedLabel + ' in main nav')
       await page.getByRole('link', { name: zh ? '设置' : 'Settings', exact: true }).waitFor()
+      assert.equal(await page.getByTestId('staff-session-bar').count(), 0, path + ' must not render StaffSessionBar')
+      assert.doesNotMatch(await page.locator('body').innerText(), new RegExp(session.iamSubject), path + ' must not expose raw subject')
       await checkLanguage(page, language, false)
       if (path === 'custom-orders') {
         await page.getByRole('tab', { name: zh ? '财务退款 & Outbox 监控' : 'Finance Refunds & Outbox' }).click()
@@ -575,6 +606,8 @@ test('built custom workspaces, settings sidebar, redirects, and centralized lang
           `${path} missing settings sidebar link ${expectedLabel} (${expectedPath})`
         )
       }
+      assert.equal(await page.getByTestId('staff-session-bar').count(), 0, path + ' must not render StaffSessionBar')
+      assert.doesNotMatch(await page.locator('body').innerText(), new RegExp(session.iamSubject), path + ' must not expose raw subject')
       await checkLanguage(page, language, false)
       if (path === 'settings/store-settings') {
         await page.getByRole('tab', { name: zh ? '网站内容' : 'Website Content' }).click()
@@ -846,4 +879,145 @@ test('built login recovers from hung config via timeout, keeps dark-mode form co
   await page.getByRole('button', { name: 'Sign in with Feishu' }).waitFor()
   assert.ok(session.iamConfigRequests >= 2)
   assert.equal(await page.locator('form').evaluate(el => getComputedStyle(el).display), 'none')
+})
+
+test('profile IAM workspace card loads apps on demand without raw subject, hides for local sessions, and native sidebar logout calls DELETE /auth/session', async t => {
+  const { page, visit, session, requests, apiCalls } = await dashboard(t, false)
+  session.superAdmin = true
+
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  const iamCard = page.getByTestId('profile-iam-apps-widget')
+  await iamCard.waitFor()
+  const zhText = await iamCard.innerText()
+  assert.match(zhText, /365D 统一身份与工作台/)
+  assert.match(zhText, /365D IAM/)
+  assert.match(zhText, /Test Staff/)
+  assert.match(zhText, /staff@admin\.invalid/)
+  assert.doesNotMatch(await page.locator('body').innerText(), new RegExp(session.iamSubject))
+  assert.equal(
+    requests.some(u => u.pathname === '/admin/staff-access/me' && u.searchParams.get('include_applications') === 'true'),
+    false
+  )
+
+  // On-demand app switcher filters non-HTTPS URLs and supports 503 retry
+  await iamCard.getByRole('button', { name: '切换 365D 应用' }).click()
+  const appList = page.getByTestId('staff-iam-applications-list')
+  await appList.waitFor()
+  assert.match(await appList.innerText(), /电商后台/)
+  assert.match(await appList.innerText(), /客户 CRM/)
+  assert.doesNotMatch(await appList.innerText(), /Unsafe/)
+  assert.ok(
+    requests.some(u => u.pathname === '/admin/staff-access/me' && u.searchParams.get('include_applications') === 'true')
+  )
+  session.appsStatus = 503
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await page.getByRole('button', { name: '重试加载' }).waitFor()
+  session.appsStatus = 200
+  await page.getByRole('button', { name: '重试加载' }).click()
+  await appList.waitFor()
+  await page.keyboard.press('Escape')
+
+  // Switch to English and verify clean translation
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
+  await iamCard.getByRole('heading', { name: '365D Unified Workspace', exact: true }).waitFor()
+  await checkLanguage(page, 'en', true)
+
+  // Non-IAM local sessions quietly hide the 365D IAM card
+  session.authProvider = 'emailpass'
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').waitFor()
+  assert.equal(await page.getByTestId('profile-iam-apps-widget').count(), 0)
+
+  // Native Medusa bottom-left user menu Logout triggers DELETE /auth/session and lands on /app/login
+  session.authProvider = 'staff-iam'
+  await visit('order-center')
+  await page.getByRole('heading', { name: 'Order Center', exact: true }).first().waitFor()
+  assert.equal(await page.getByTestId('staff-session-bar').count(), 0)
+  await page.getByRole('button', { name: /staff@admin\.invalid/ }).click()
+  await page.getByRole('menuitem', { name: 'Log out', exact: true }).click()
+  await page.waitForURL(origin + '/app/login')
+  assert.ok(apiCalls.some(c => c.method === 'DELETE' && c.path === '/auth/session' && c.status === 200))
+})
+
+test('profile IAM workspace card wraps long values on 390x844 mobile and aligns value column with native Profile card at 640px and 1280px', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.superAdmin = true
+  session.iamDisplayName = 'SuperLongSpacelessEmployeeDisplayNameWithoutAnyBreak0123456789'
+  session.iamEmail = 'employee.alias.team@department.example.invalid'
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await visit('settings/profile')
+  const iamCard = page.getByTestId('profile-iam-apps-widget')
+  await iamCard.waitFor()
+  await iamCard.getByTestId('profile-iam-email').waitFor()
+
+  const mobile = await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="profile-iam-apps-widget"]') as HTMLElement
+    const nameEl = card.querySelector('[data-testid="profile-iam-display-name"]') as HTMLElement
+    const emailEl = card.querySelector('[data-testid="profile-iam-email"]') as HTMLElement
+    const textRight = (el: HTMLElement) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return Math.max(...Array.from(range.getClientRects(), r => r.right), el.getBoundingClientRect().right)
+    }
+    const cardRect = card.getBoundingClientRect()
+    return {
+      viewportWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      cardRight: cardRect.right,
+      nameElRight: nameEl.getBoundingClientRect().right,
+      nameTextRight: textRight(nameEl),
+      emailElRight: emailEl.getBoundingClientRect().right,
+      emailTextRight: textRight(emailEl),
+    }
+  })
+
+  assert.ok(mobile.scrollWidth <= mobile.viewportWidth, `Horizontal overflow on 390px viewport: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.cardRight <= mobile.viewportWidth + 0.5, `Card overflows viewport: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.nameElRight <= mobile.cardRight + 0.5, `Display name box overflows card: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.nameTextRight <= mobile.cardRight + 0.5, `Display name glyphs overflow card: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.emailElRight <= mobile.cardRight + 0.5, `Email box overflows card: ${JSON.stringify(mobile)}`)
+  assert.ok(mobile.emailTextRight <= mobile.cardRight + 0.5, `Email glyphs overflow card: ${JSON.stringify(mobile)}`)
+
+  for (const viewport of [
+    { width: 640, height: 844 },
+    { width: 1280, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await page.waitForTimeout(50)
+    const desktop = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="profile-iam-apps-widget"]') as HTMLElement
+      const nameEl = card.querySelector('[data-testid="profile-iam-display-name"]') as HTMLElement
+      const emailEl = card.querySelector('[data-testid="profile-iam-email"]') as HTMLElement
+      // Find the native Profile card's Email value cell ("staff@admin.invalid") outside our widget
+      const nativeEmailEl = Array.from(document.querySelectorAll('main p, main span')).find(
+        el => !card.contains(el) && el.textContent?.trim() === 'staff@admin.invalid'
+      ) as HTMLElement | undefined
+      const cardRect = card.getBoundingClientRect()
+      return {
+        viewportWidth: window.innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        cardRight: cardRect.right,
+        nativeEmailLeft: nativeEmailEl ? nativeEmailEl.getBoundingClientRect().left : null,
+        nameLeft: nameEl.getBoundingClientRect().left,
+        emailLeft: emailEl.getBoundingClientRect().left,
+        nameRight: nameEl.getBoundingClientRect().right,
+        emailRight: emailEl.getBoundingClientRect().right,
+      }
+    })
+
+    assert.notEqual(desktop.nativeEmailLeft, null, `Could not locate native Profile email cell at ${viewport.width}px`)
+    assert.ok(
+      Math.abs(desktop.nameLeft - desktop.nativeEmailLeft!) <= 1,
+      `Name column x (${desktop.nameLeft}) drifts from native (${desktop.nativeEmailLeft}) at ${viewport.width}px`
+    )
+    assert.ok(
+      Math.abs(desktop.emailLeft - desktop.nativeEmailLeft!) <= 1,
+      `Email column x (${desktop.emailLeft}) drifts from native (${desktop.nativeEmailLeft}) at ${viewport.width}px`
+    )
+    assert.ok(desktop.nameRight <= desktop.cardRight + 0.5, `Name overflows card at ${viewport.width}px`)
+    assert.ok(desktop.emailRight <= desktop.cardRight + 0.5, `Email overflows card at ${viewport.width}px`)
+    assert.ok(desktop.scrollWidth <= desktop.viewportWidth, `Horizontal overflow at ${viewport.width}px`)
+  }
 })
