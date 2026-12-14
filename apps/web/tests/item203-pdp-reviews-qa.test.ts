@@ -61,28 +61,36 @@ function makeReview(
 }
 
 describe('Item 203: PII redaction, strict numeric ratings, email parity & error mapping', () => {
-  it('P1-1: redacts emails, IPv4, and IPv6 in public text and display names while preserving benign jewelry text', () => {
+  it('P1-1: redacts emails, IPv4 (including sentence-end punctuation), and IPv6 (including label prefixes) while preserving benign jewelry text', () => {
     assert.equal(
       redactPublicContactInfo(
-        'Reach me at public-body@example.org or 192.0.2.119 or 2001:db8::42 or ::1 or ::ffff:192.0.2.10'
+        'Reach me at public-body@example.org or 192.0.2.119. IP:2001:db8::11 From:2001:db8::55 ::1 ::ffff:192.0.2.10.'
       ),
-      'Reach me at [redacted] or [redacted] or [redacted] or [redacted] or [redacted]'
+      'Reach me at [redacted] or [redacted]. IP:[redacted] From:[redacted] [redacted] [redacted].'
+    )
+    assert.equal(
+      redactPublicContactInfo('From 192.0.2.177. IP:2001:db8::55'),
+      'From [redacted]. IP:[redacted]'
     )
     assert.equal(
       redactPublicContactInfo('Full IPv6 2001:0db8:85a3:0000:0000:8a2e:0370:7334 done'),
       'Full IPv6 [redacted] done'
     )
-    // Benign timestamps, dimensions, prices, and karat specs must remain intact
-    const benign = 'Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch pendant ($290.00)'
+    // Benign timestamps, dimensions, prices, karat specs, and 5-part version strings must remain intact
+    const benign = 'Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch pendant ($290.00), build 1.2.3.4.5'
     assert.equal(redactPublicContactInfo(benign), benign)
 
-    // Email or IP put directly in reviewer_name falls back to anonymous label
+    // Email or IP (with trailing period) put directly in reviewer_name falls back to anonymous label
     assert.equal(
       sanitizePublicDisplayName('buyer@example.org', 'Verified Client'),
       'Verified Client'
     )
     assert.equal(
-      sanitizePublicDisplayName('192.0.2.119', 'Client'),
+      sanitizePublicDisplayName('192.0.2.111.', 'Verified Client'),
+      'Verified Client'
+    )
+    assert.equal(
+      sanitizePublicDisplayName('192.0.2.118.', 'Client'),
       'Client'
     )
     assert.equal(
@@ -91,6 +99,18 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
     )
     assert.equal(
       hasEmbeddedContactInUrl('https://img.365d4u.com/uploads/user%40example.org.jpg'),
+      true
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/192.0.2.115/photo.jpg'),
+      true
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/2001:db8::71/poster.jpg'),
+      true
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/2001%3Adb8%3A%3A71/poster.jpg'),
       true
     )
     assert.equal(
@@ -388,6 +408,11 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
     }
 
     assert.equal(discussionSrc.includes('<form'), false)
+    assert.equal(
+      discussionSrc.includes('peekPendingPdpInteractionIntent'),
+      false,
+      'ProductDiscussionClient must not read pending intent during initial SSR/hydration render'
+    )
     assert.ok(discussionSrc.includes('subscribeSessionChanges'))
     assert.ok(deferredSrc.includes('initialStoreReviewsPreview='))
     assert.equal(deferredSrc.includes('initialStoreReviews='), false)
@@ -409,6 +434,8 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
 
   // Per-test configurable mock upstream state
   let reviewsDelayMs = 0
+  let holdReviewsBarrier: (() => void) | null = null
+  let reviewsGatePromise: Promise<void> | null = null
   let reviewsMode: 'default' | 'single_rated_plus_non_numeric' | 'all_mojibake' | 'error_503' = 'default'
   let discussionMode: 'default' | 'error_503' = 'default'
 
@@ -479,14 +506,21 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       if (n === 1) {
         return {
           id: 'rev_1',
-          reviewer_name: 'name-in-review@example.org',
+          reviewer_name: '192.0.2.111.',
           reviewer_email: 'secret-field@example.org',
           ip_address: '192.0.2.44',
           rating: 5,
-          title: 'Great chain',
-          content: 'Public text public-body@example.org IP 192.0.2.119 and 2001:db8::42',
+          title: 'IP:2001:db8::11',
+          content: 'Public text public-body@example.org or 192.0.2.119. Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch ($290.00)',
           review_date: '2026-09-23 10:00:00',
-          media: [],
+          media: [
+            { type: 'image', url: 'https://img.365d4u.com/192.0.2.115/photo.jpg' },
+            {
+              type: 'video',
+              url: 'https://img.365d4u.com/wp-content/uploads/safe-clip.mp4',
+              preview_url: 'https://img.365d4u.com/2001:db8::71/poster.jpg',
+            },
+          ],
         }
       }
       if (n === 35) {
@@ -531,8 +565,8 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
               id: `reply_p${pageNum}_a1`,
               product_id: PRODUCT_ID,
               parent_id: `thread_p${pageNum}_a`,
-              reviewer_name: '365D4U Studio',
-              content: 'Yes! Reply nested-reply@example.org available in 18-24 in.',
+              reviewer_name: '192.0.2.118.',
+              content: 'From 192.0.2.177. IP:2001:db8::55 Reply nested-reply@example.org available in 18-24 in.',
               review_date: '2026-09-21 10:00:00',
               media: [],
               children: [],
@@ -573,7 +607,9 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
             }
             res.end(JSON.stringify(buildStoreReviewsPayload()))
           }
-          if (reviewsDelayMs > 0) {
+          if (reviewsGatePromise) {
+            void reviewsGatePromise.then(respond)
+          } else if (reviewsDelayMs > 0) {
             setTimeout(respond, reviewsDelayMs)
           } else {
             respond()
@@ -675,24 +711,36 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
 
   beforeEach(async () => {
     reviewsDelayMs = 0
+    holdReviewsBarrier?.()
+    holdReviewsBarrier = null
+    reviewsGatePromise = null
     reviewsMode = 'default'
     discussionMode = 'default'
     await page?.close().catch(() => {})
     page = await browser!.newPage({ baseURL: origin, viewport: { width: 1440, height: 900 } })
     page.setDefaultTimeout(8000)
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    )
     await page.route('**/*', (route) => {
-      const url = new URL(route.request().url())
+      const req = route.request()
+      const url = new URL(req.url())
       if (url.origin !== origin) {
-        return route.abort()
+        if (req.resourceType() === 'image') {
+          return route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG })
+        }
+        return route.fulfill({ status: 204, body: '' })
       }
       return route.continue()
     })
   })
 
-  it('P1-1: SSR HTML and independent RSC payload contain zero plaintext emails/IPs and exclude unused 35th review row', async () => {
+  it('P1-1: SSR HTML, script-stripped HTML, Page 2, and independent RSC payloads contain zero plaintext emails/IPs (incl. punctuation, label prefixes & media URLs) and preserve benign copy', async () => {
     const htmlRes = await fetch(`${origin}/product/${PRODUCT_HANDLE}`)
     assert.equal(htmlRes.status, 200)
     const html = await htmlRes.text()
+    const strippedHtml = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
 
     const rscRes = await fetch(`${origin}/product/${PRODUCT_HANDLE}`, {
       headers: { RSC: '1' },
@@ -702,26 +750,49 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     assert.ok(rscContentType.includes('text/x-component'), `Expected RSC content-type, got ${rscContentType}`)
     const rscText = await rscRes.text()
 
+    const page2HtmlRes = await fetch(`${origin}/product/${PRODUCT_HANDLE}?discussion_page=2`)
+    assert.equal(page2HtmlRes.status, 200)
+    const page2Stripped = (await page2HtmlRes.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+
+    const page2RscRes = await fetch(`${origin}/product/${PRODUCT_HANDLE}?discussion_page=2`, {
+      headers: { RSC: '1' },
+    })
+    assert.equal(page2RscRes.status, 200)
+    const page2RscText = await page2RscRes.text()
+
     for (const [label, body] of [
       ['SSR HTML', html],
+      ['Script-stripped HTML', strippedHtml],
       ['RSC payload', rscText],
+      ['Page 2 script-stripped HTML', page2Stripped],
+      ['Page 2 RSC payload', page2RscText],
     ] as const) {
       for (const secret of [
-        'name-in-review@example.org',
+        '192.0.2.111',
         'secret-field@example.org',
         'public-body@example.org',
         '192.0.2.44',
         '192.0.2.119',
-        '2001:db8::42',
+        '2001:db8::11',
+        '192.0.2.115',
+        '2001:db8::71',
         'qa-name@example.org',
         'qa-secret@example.org',
         '198.51.100.9',
+        '192.0.2.118',
+        '192.0.2.177',
+        '2001:db8::55',
         'nested-reply@example.org',
         'row35-sentinel-token',
         'row35-leak@example.org',
       ]) {
         assert.equal(body.includes(secret), false, `${label} must NOT contain ${secret}`)
       }
+    }
+
+    // Benign time, karat, dimension, and price copy remain intact
+    for (const benignToken of ['10:30:00', '14K: 2.5g', '1.5-inch', '$290.00']) {
+      assert.ok(strippedHtml.includes(benignToken), `Expected benign token ${benignToken} to remain intact`)
     }
   })
 
@@ -930,31 +1001,119 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     assert.equal(await p.locator('#pdp-qa-email').inputValue(), '')
   })
 
-  it('P2-1: preserves anchor click intent during Suspense streaming and auto-scrolls on ?discussion_page=2', async () => {
+  it('P2-1 (R2 #3): skeleton-phase anchor click causes zero React #418 hydration errors, activates Q&A, and scrolls into view; ?discussion_page=2 also scrolls', async () => {
     const p = page!
-    reviewsDelayMs = 700
+    const pageErrors: string[] = []
+    const consoleErrors: string[] = []
+    p.on('pageerror', (err) => pageErrors.push(err.message))
+    p.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
 
-    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'domcontentloaded' })
-    // Click top Q&A anchor while ProductDiscussionSkeleton is still streaming
+    // Hold upstream store reviews response behind a manual barrier so the skeleton is guaranteed visible when clicking
+    reviewsGatePromise = new Promise<void>((resolve) => {
+      holdReviewsBarrier = resolve
+    })
+
+    const navPromise = p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'commit' })
+    const skeleton = p.locator('main [data-pdp-discussion-skeleton="true"]').first()
+    await skeleton.waitFor({ state: 'visible' })
+    assert.equal(
+      await p.locator('main [data-pdp-reviews-qa-section="true"]').count(),
+      0,
+      'Real section must not be mounted yet while testing skeleton-phase click'
+    )
+
     const qaAnchor = p.locator('main a[href="#questions-discussion"]').first()
     await qaAnchor.waitFor({ state: 'visible' })
     await qaAnchor.click()
 
-    // Wait for real ProductDiscussionClient to stream in and verify Q&A tab is active
+    // Release upstream response after early anchor click
+    holdReviewsBarrier?.()
+    holdReviewsBarrier = null
+    reviewsGatePromise = null
+    await navPromise
+
     const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
     await section.waitFor({ state: 'visible' })
-    assert.equal(
-      await section.locator('[data-pdp-tab="qa"]').getAttribute('aria-selected'),
-      'true',
-      'Clicking top Q&A anchor during Suspense streaming must activate Q&A tab once mounted'
+    await p.waitForFunction(
+      () =>
+        document
+          .querySelector('main [data-pdp-tab="qa"]')
+          ?.getAttribute('aria-selected') === 'true'
     )
+    await p.waitForFunction(() => window.scrollY > 50)
+
+    assert.deepEqual(pageErrors, [], `Expected zero pageerror / React #418, got: ${pageErrors.join('; ')}`)
+    assert.deepEqual(consoleErrors, [], `Expected zero console.error, got: ${consoleErrors.join('; ')}`)
 
     // Direct entry to ?discussion_page=2 selects Q&A and scrolls down to the section
-    reviewsDelayMs = 0
     await p.goto(`/product/${PRODUCT_HANDLE}?discussion_page=2`, { waitUntil: 'load' })
     await section.waitFor({ state: 'visible' })
     assert.equal(await section.locator('[data-pdp-tab="qa"]').getAttribute('aria-selected'), 'true')
     await p.waitForFunction(() => window.scrollY > 50)
+  })
+
+  it('P1-2 (R2 #2): browser back/forward pagination closes Write a Store Review modal and discards in-flight review submission', async () => {
+    const p = page!
+    const delayedReviewPost = { release: null as (() => void) | null }
+
+    await p.route('**/account/api/auth/session', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ authenticated: false, customer: null }),
+      })
+    )
+    await p.route('**/shop/api/reviews', async (route) => {
+      await new Promise<void>((resolve) => {
+        delayedReviewPost.release = resolve
+      })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, requires_approval: true }),
+      })
+    })
+
+    const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+    await section.locator('[data-pdp-tab="qa"]').click()
+
+    // Paginate from Page 1 -> Page 2 via Older link
+    await section.locator('a', { hasText: 'Older →' }).click()
+    await p.waitForURL((u) => u.searchParams.get('discussion_page') === '2')
+    await section.waitFor({ state: 'visible' })
+
+    // On Page 2, switch to Reviews, open Write a Review, fill draft & start in-flight POST
+    await section.locator('[data-pdp-tab="reviews"]').click()
+    await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.locator('#pdp-review-name').fill('Page Two Reviewer')
+    await p.locator('#pdp-review-email').fill('pagetwo@example.com')
+    await p.locator('#pdp-review-content').fill('Page two draft review text')
+    await p.locator('[data-pdp-write-review-modal="true"] button[type="submit"]').click()
+    await p.waitForTimeout(60)
+
+    // Navigate back to Page 1 while the Page 2 review POST is still in flight
+    await p.goBack()
+    await p.waitForURL((u) => !u.searchParams.get('discussion_page'))
+    await section.waitFor({ state: 'visible' })
+    await p.locator('[data-pdp-write-review-modal="true"]').waitFor({ state: 'hidden' })
+
+    // Modal must be closed on Page 1
+    assert.equal(await p.locator('[data-pdp-write-review-modal="true"]').isVisible(), false)
+
+    // Release stale Page 2 POST -> must NOT show stale success banner on Page 1
+    delayedReviewPost.release?.()
+    await p.waitForTimeout(150)
+    await section.locator('[data-pdp-tab="reviews"]').click()
+    assert.equal(await section.locator('[role="status"]').count(), 0)
+
+    // Reopening Write a Review on Page 1 must start with a clean empty form
+    await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    assert.equal(await p.locator('#pdp-review-content').inputValue(), '')
+    assert.equal(await p.locator('#pdp-review-name').inputValue(), '')
   })
 
   it('P2-2 + P2-3 + P2-4: cites rated sample denominator honestly, hides degraded tab counts, and distinguishes filtered preview from true zero', async () => {

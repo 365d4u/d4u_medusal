@@ -35,7 +35,6 @@ import {
   DEFAULT_PDP_CURATED_REVIEW_LIMIT,
   formatStoreReviewsTabCount,
   PDP_INTERACTION_TAB_EVENT,
-  peekPendingPdpInteractionIntent,
   resolveInitialPdpInteractionTab,
   resolveSessionPrefill,
   selectCuratedStoreReviews,
@@ -168,10 +167,10 @@ export function ProductDiscussionClient({
 }: ProductDiscussionClientProps) {
   const router = useRouter()
 
+  // Initial render MUST strictly match SSR props (never read window/pending intent during render)
   const [activeTab, setActiveTab] = useState<PdpInteractionTab>(() =>
     resolveInitialPdpInteractionTab({
       discussionPage: initialPage.currentPage,
-      pendingTab: peekPendingPdpInteractionIntent()?.tab ?? null,
     })
   )
   const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
@@ -211,7 +210,7 @@ export function ProductDiscussionClient({
   const prevDiscussionPageRef = useRef(initialPage.currentPage)
 
   const qaLifecycleKey = `${productId}:${initialPage.currentPage}:${replyTarget?.id ?? 'root'}:${qaModalSeq}`
-  const reviewLifecycleKey = `${productId}:${writeReviewSeq}`
+  const reviewLifecycleKey = `${productId}:${initialPage.currentPage}:${writeReviewSeq}`
   const activeQaLifecycleRef = useRef(qaLifecycleKey)
   const activeReviewLifecycleRef = useRef(reviewLifecycleKey)
   activeQaLifecycleRef.current = qaLifecycleKey
@@ -267,7 +266,7 @@ export function ProductDiscussionClient({
       })
   }, [])
 
-  // Reset modal/drafts cleanly when navigating across products or Q&A pages in the same instance
+  // Reset both Q&A and Store Review modals/drafts/in-flight requests when product or Q&A page changes
   useEffect(() => {
     const productChanged = prevProductIdRef.current !== productId
     const pageChanged = prevDiscussionPageRef.current !== initialPage.currentPage
@@ -279,13 +278,13 @@ export function ProductDiscussionClient({
     setQaModalOpen(false)
     setReplyTarget(null)
     setQaModalSeq((prev) => prev + 1)
+    setWriteReviewOpen(false)
+    setWriteReviewSeq((prev) => prev + 1)
+    setQaSuccessNotice(null)
+    setReviewSuccessNotice(null)
     setLightboxState(null)
 
     if (productChanged) {
-      setWriteReviewOpen(false)
-      setWriteReviewSeq((prev) => prev + 1)
-      setQaSuccessNotice(null)
-      setReviewSuccessNotice(null)
       setActiveTab(
         resolveInitialPdpInteractionTab({
           discussionPage: initialPage.currentPage,
@@ -334,6 +333,21 @@ export function ProductDiscussionClient({
         setActiveTab('qa')
         scrollSectionIntoView('qa')
       }
+      return discPage
+    }
+
+    const handlePopState = () => {
+      const discPage = syncFromLocation()
+      if (discPage !== prevDiscussionPageRef.current) {
+        setQaModalOpen(false)
+        setReplyTarget(null)
+        setQaModalSeq((prev) => prev + 1)
+        setWriteReviewOpen(false)
+        setWriteReviewSeq((prev) => prev + 1)
+        setQaSuccessNotice(null)
+        setReviewSuccessNotice(null)
+        setLightboxState(null)
+      }
     }
 
     const handleTabEvent = (event: Event) => {
@@ -350,11 +364,11 @@ export function ProductDiscussionClient({
     }
 
     window.addEventListener('hashchange', syncFromLocation)
-    window.addEventListener('popstate', syncFromLocation)
+    window.addEventListener('popstate', handlePopState)
     window.addEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
     return () => {
       window.removeEventListener('hashchange', syncFromLocation)
-      window.removeEventListener('popstate', syncFromLocation)
+      window.removeEventListener('popstate', handlePopState)
       window.removeEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
     }
   }, [scrollSectionIntoView])

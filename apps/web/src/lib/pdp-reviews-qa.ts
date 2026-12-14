@@ -37,16 +37,16 @@ const EMBEDDED_EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
 
 const EMBEDDED_IPV4_PATTERN =
-  /(^|[^\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|[^\d.])/g
+  /(^|[^\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|(?!\.\d)[^\d])/g
 
 const EMBEDDED_IPV6_FULL_PATTERN =
-  /(^|[^0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?=$|[^0-9A-Fa-f:])/g
+  /(^|[^0-9A-Fa-f:]:|[^0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?=$|[^0-9A-Fa-f:])/g
 
 const EMBEDDED_IPV6_COMPRESSED_PATTERN =
-  /(^|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*))(?=$|[^0-9A-Fa-f:])/g
+  /(^|[^0-9A-Fa-f:]:|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*))(?=$|[^0-9A-Fa-f:])/g
 
 const EMBEDDED_IPV6_MAPPED_IPV4_PATTERN =
-  /(^|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){1,5}:|::)[fF]{4}:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|[^\d.])/g
+  /(^|[^0-9A-Fa-f:]:|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){1,5}:|::)[fF]{4}:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|(?!\.\d)[^\d])/g
 
 const STRICT_NUMERIC_RATING_PATTERN = /^\d+(?:\.\d+)?$/
 
@@ -84,17 +84,19 @@ export function sanitizePublicDisplayName(
 }
 
 /**
- * Returns true if a URL string (including percent-decoded characters) appears to
- * embed an email address or IP literal.
+ * Returns true if a URL string (either raw or percent-decoded) appears to
+ * embed an email address, IPv4 literal, or IPv6 literal.
  */
 export function hasEmbeddedContactInUrl(url: string): boolean {
-  let candidate = url
+  if (!url) return false
+  if (redactPublicContactInfo(url) !== url) return true
+  let decoded = url
   try {
-    candidate = decodeURIComponent(url)
+    decoded = decodeURIComponent(url)
   } catch {
-    candidate = url
+    return false
   }
-  return new RegExp(EMBEDDED_EMAIL_PATTERN.source).test(candidate)
+  return decoded !== url && redactPublicContactInfo(decoded) !== decoded
 }
 
 /**
