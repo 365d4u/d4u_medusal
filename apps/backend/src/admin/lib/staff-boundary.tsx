@@ -46,8 +46,18 @@ export interface StaffAccessContextValue extends StaffAccessMeResponse {
 
 const Access = createContext<StaffAccessContextValue | null>(null)
 
+// Only share the last verified grant within this SPA session.
+let cachedStaffAccess: StaffAccessMeResponse | null = null
+let cacheGeneration = 0
+
+export function clearCachedStaffAccess() {
+  cachedStaffAccess = null
+  // A recheck started before logout must not repopulate the cache.
+  ++cacheGeneration
+}
+
 function allowed(data: StaffAccessMeResponse | null | undefined, path: string): boolean {
-  if (!data?.grant?.enabled) return false
+  if (data?.grant?.enabled !== true) return false
   if (data.grant.super_admin === true || path === '/staff-home') return true
   if (
     path === '/staff-access' ||
@@ -172,7 +182,11 @@ function UnavailableOverlay({ ariaLabel, children }: { ariaLabel: string; childr
 export function StaffBoundary({ children }: { children: ReactNode }) {
   const { t, locale } = useAdminI18n()
   const location = useLocation()
-  const [data, setData] = useState<StaffAccessMeResponse | null>(null)
+  const path = location.pathname.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '') || '/'
+  const isLanding = path === '/' || path === '/staff-home'
+  const [data, setData] = useState<StaffAccessMeResponse | null>(() =>
+    !isLanding && allowed(cachedStaffAccess, path) ? cachedStaffAccess : null
+  )
   const [errorState, setErrorState] = useState<BoundaryErrorState | null>(null)
   const [checking, setChecking] = useState(true)
   const [signingOut, setSigningOut] = useState(false)
@@ -184,6 +198,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
   const refreshAccess = useCallback(async () => {
     if (!activeRef.current) return
     const seq = ++reqSeqRef.current
+    const generation = cacheGeneration
     requestRef.current?.abort()
     const controller = new AbortController()
     requestRef.current = controller
@@ -205,6 +220,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
         const kind = classifyStaffAccessStatus(response.status, body?.code)
         // On 503 / IAM_UNAVAILABLE, preserve cookies and do NOT redirect to /login.
         if (kind !== 'unavailable') {
+          clearCachedStaffAccess()
           setData(null)
         }
         setErrorState({
@@ -216,6 +232,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
       }
       const payload = (await response.json()) as StaffAccessMeResponse
       if (!isCurrent()) return
+      if (generation === cacheGeneration) cachedStaffAccess = payload
       setData(payload)
       setErrorState(null)
       setLogoutError(null)
@@ -244,10 +261,13 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
   }, [location.pathname, refreshAccess])
 
   const signOut = useCallback(async (): Promise<StaffLogoutResult> => {
+    clearCachedStaffAccess()
     setSigningOut(true)
     setLogoutError(null)
     try {
       const result = await performStaffIamLogout(DEFAULT_IAM_LOGOUT_PATH)
+      // A focus event may have triggered another check during logout.
+      clearCachedStaffAccess()
       if (result.ok) {
         navigateTopWindow(result.redirectUrl)
       } else {
@@ -338,8 +358,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     </BoundaryStateCard>
   ) : null
 
-  const path = location.pathname.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '') || '/'
-  if (unavailable && (!allowed(data, path) || path === '/' || path === '/staff-home')) {
+  if (unavailable && (!allowed(data, path) || isLanding)) {
     return unavailable
   }
 
@@ -384,7 +403,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     )
   }
 
-  if (!data.grant?.enabled || !contextValue) {
+  if (data.grant?.enabled !== true || !contextValue) {
     return (
       <BoundaryStateCard
         testId="staff-boundary-disabled"
@@ -415,7 +434,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
   }
 
   const landing = defaultLanding(data, locale)
-  if (path === '/' || path === '/staff-home') {
+  if (isLanding) {
     if (allowed(data, landing.path)) return <Navigate to={landing.path} replace />
     return (
       <BoundaryStateCard
