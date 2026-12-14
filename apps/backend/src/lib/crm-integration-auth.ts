@@ -3,6 +3,8 @@ import { authenticate } from '@medusajs/framework/http'
 import type { Actor } from '../modules/customization/store'
 import { requireFeishuAccess } from './feishu-middleware'
 import { requireStaffAccess } from './staff-access'
+import { iamEnabled, passwordEnabled } from '../modules/staff-iam/config'
+import { staffIam } from '../modules/staff-iam/http'
 import { recordStaffInvoiceAction } from './invoice-staff-activity'
 
 type Staff = Extract<Actor, { type: 'staff' }>
@@ -49,7 +51,13 @@ export async function adminIntegrationAccess(req, res, next) {
   if (crmPrincipal(req)) return next()
   const path = req.originalUrl.split('?')[0]
   const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|staff-access)(?:\/|$)/i.test(path)
-  const grants = () => requireFeishuAccess(req, res, () =>
-    requireStaffAccess(req, res, () => recordStaffInvoiceAction(req, res, next).catch(next)).catch(next)).catch(next)
+  const grants = () => {
+    if (iamEnabled() && req.auth_context?.actor_type === 'user' &&
+      staffIam(req)?.context !== req.auth_context &&
+      !(passwordEnabled() && req.auth_context.auth_provider === 'emailpass'))
+      return res.status(401).json({ code: 'IAM_LOGIN_REQUIRED', message: 'Sign in with IAM' })
+    return requireFeishuAccess(req, res, () =>
+      requireStaffAccess(req, res, () => recordStaffInvoiceAction(req, res, next).catch(next)).catch(next)).catch(next)
+  }
   return projectAdmin ? humanAuth(req, res, error => error ? next(error) : grants()) : grants()
 }

@@ -9,6 +9,7 @@ import { limitNativePasswordByEmail, validateAccountAccess, rejectWordpressLogin
 import express from "express"
 import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
+import { authenticateStaffIam, guardPassword, legacyFeishu } from '../modules/staff-iam/http'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
@@ -73,7 +74,13 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
-  { matcher: '/admin/*', middlewares: [adminIntegrationAccess] },
+  { matcher: '/admin/*', middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: '/auth/user/emailpass', method: ['GET','POST'], middlewares: [guardPassword] },
+  { matcher: '/api/staff/feishu/*', middlewares: [legacyFeishu] },
+  { matcher: '/auth/user/feishu', middlewares: [legacyFeishu] },
+  { matcher: '/auth/invoice_staff/feishu', middlewares: [legacyFeishu] },
+  { matcher: '/api/internal/iam/session-revoked', method: 'POST', bodyParser: false,
+    middlewares: [express.raw({ type: 'application/json', limit: '8kb', inflate: false })] },
   { matcher: /^\/store\/order-center(?:\/.*)?$/i, middlewares: [
     privateAccountHeaders, privateStoreHeaders, authenticate('customer',['bearer']), validateAccountAccess(),
   ] },

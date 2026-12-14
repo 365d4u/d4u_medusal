@@ -1,3 +1,4 @@
+import { iamEnabled, passwordEnabled } from './src/modules/staff-iam/config'
 import { loadEnv, defineConfig } from '@medusajs/framework/utils'
 import { staffAdminPlugin } from './src/lib/staff-admin-vite'
 import { adminWorkspacePlugin } from './src/lib/admin-workspace-vite'
@@ -38,11 +39,12 @@ module.exports = defineConfig({
       authCors: process.env.AUTH_CORS!,
       jwtSecret: process.env.JWT_SECRET!,
       cookieSecret: process.env.COOKIE_SECRET!,
-      authMethodsPerActor: { user: ['emailpass','feishu'], customer: ['customer-emailpass','wordpress'], invoice_staff: ['feishu'] },
+      authMethodsPerActor: { user: [...(passwordEnabled() ? ['emailpass'] : []), ...(iamEnabled() ? [] : ['feishu'])], customer: ['customer-emailpass','wordpress'], invoice_staff: ['feishu'] },
     }
   },
   modules: [
     { resolve: '@medusajs/medusa/file', options: { providers: [mediaFileProvider()] } },
+    { resolve: "./src/modules/staff-iam" },
     { resolve: "./src/modules/legacy-content" },
     { resolve: "./src/modules/customization" },
     { resolve: "./src/modules/customer-account" },
@@ -51,7 +53,7 @@ module.exports = defineConfig({
       { resolve: "@medusajs/medusa/auth-emailpass", id: "emailpass" },
       { resolve: "./src/modules/customer-emailpass", id: "customer-emailpass" },
       { resolve: "./src/modules/wordpress-auth", id: "wordpress" },
-      ...(process.env.FEISHU_ENABLED === 'true' ? [{ resolve: './src/modules/feishu-auth', id: 'feishu' }] : []),
+      ...(!iamEnabled() && process.env.FEISHU_ENABLED === 'true' ? [{ resolve: './src/modules/feishu-auth', id: 'feishu' }] : []),
     ] } },
     { resolve: "@medusajs/medusa/payment", options: { providers } },
     ...(process.env.REDIS_URL ? [
