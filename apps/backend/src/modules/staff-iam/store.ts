@@ -9,17 +9,39 @@ import type { IamConfig } from './config'
 
 export const pool = () => database(process.env.DATABASE_URL!)
 
-export async function transaction<T>(work: (db: Connection) => Promise<T>) {
+type AfterCommit = (task: () => Promise<void>) => void
+
+export async function transaction<T>(work: (db: Connection, afterCommit: AfterCommit) => Promise<T>) {
   const db = await pool().connect()
+  const tasks: (() => Promise<void>)[] = []
+  let result: T
   try {
     await db.query('BEGIN')
-    const result = await work(db)
+    result = await work(db,task => tasks.push(task))
     await db.query('COMMIT')
-    return result
   } catch (error) {
     await db.query('ROLLBACK')
     throw error
   } finally { db.release() }
+  // The public User module uses its own connection. Release FOR UPDATE locks first.
+  for (const task of tasks) await task()
+  return result
+}
+
+export function safeAvatarUrl(value: unknown) {
+  if (typeof value !== 'string' || value.length > 2048 || /[\\\s\x00-\x1f\x7f]/.test(value) ||
+    !/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value)) return null
+  const url = URL.parse(value)
+  return url?.protocol === 'https:' && !url.username && !url.password ? value : null
+}
+
+function syncAvatar(afterCommit: AfterCommit, scope: MedusaContainer, id: string, image: unknown) {
+  const avatar_url = safeAvatarUrl(image)
+  if (!avatar_url) return
+  afterCommit(async () => {
+    try { await scope.resolve(Modules.USER).updateUsers({ id, avatar_url }) }
+    catch { /* Optional profile sync. The next login retries with the latest IAM image. */ }
+  })
 }
 
 function invalid(message: string): never {
@@ -44,7 +66,8 @@ export async function revoke(issuer: string, sid: string, source: 'logout'|'push
   })
 }
 
-async function assign(db: Connection, scope: MedusaContainer, binding: Row, body: Row, actor: string) {
+async function assign(db: Connection, scope: MedusaContainer, binding: Row, body: Row, actor: string,
+  afterCommit: AfterCommit) {
   if (body.user_id != null && typeof body.user_id !== 'string') invalid('Invalid user ID')
   let id = body.user_id || binding.user_id
   if ((binding.user_id === actor && id !== actor) ||
@@ -56,6 +79,7 @@ async function assign(db: Connection, scope: MedusaContainer, binding: Row, body
       ON r.key='staff:'||u.id AND r.deleted_at IS NULL WHERE u.id=$1 AND u.deleted_at IS NULL FOR UPDATE OF u`, [id])
     if (!rows.length) invalid('Administrator account not found')
     previous = rows[0].payload
+    syncAvatar(afterCommit,scope,id,binding.avatar_url)
   }
   const role = body.custom_order_role ?? previous?.custom_order_role ?? 'staff'
   if (!CUSTOM_ORDER_ROLES.includes(role)) invalid('Invalid custom order role')
@@ -63,6 +87,7 @@ async function assign(db: Connection, scope: MedusaContainer, binding: Row, body
     // Use the public User module under the binding lock. No password provider or email lookup.
     const user = await scope.resolve(Modules.USER).createUsers({
       email: 'iam-' + randomUUID() + '@staff.invalid', first_name: binding.display_name || 'IAM staff',
+      avatar_url: safeAvatarUrl(binding.avatar_url) ?? undefined,
     })
     id = user.id
   }
@@ -88,16 +113,17 @@ export async function assignIam(scope: MedusaContainer, body: Row, actor: string
   const byId = typeof body.iam_binding_id === 'string' && !!body.iam_binding_id
   if (body.identity || (byId ? body.iam_issuer != null || body.iam_subject != null :
     body.iam_issuer !== process.env.IAM_ISSUER || typeof body.iam_subject !== 'string')) invalid('Choose one IAM identity')
-  return transaction(async db => {
+  return transaction(async (db,afterCommit) => {
     const { rows: [binding] } = await db.query(`SELECT * FROM d4u_staff_iam_binding
       WHERE issuer=$1 AND ${byId ? 'id' : 'subject'}=$2 FOR UPDATE`,
       [process.env.IAM_ISSUER, byId ? body.iam_binding_id : body.iam_subject])
     if (!binding) invalid('Choose a verified IAM identity')
-    return assign(db,scope,binding,body,actor)
+    return assign(db,scope,binding,body,actor,afterCommit)
   })
 }
 
-export async function remember(db: Connection, scope: MedusaContainer, config: IamConfig, data: Identity) {
+export async function remember(db: Connection, scope: MedusaContainer, config: IamConfig, data: Identity,
+  afterCommit: AfterCommit) {
   const { user, subject, upstreamIdentity: upstream } = data
   const { rows: [binding] } = await db.query(`INSERT INTO d4u_staff_iam_binding
     (id,issuer,subject,display_name,email,avatar_url,upstream_provider,upstream_subject)
@@ -105,9 +131,10 @@ export async function remember(db: Connection, scope: MedusaContainer, config: I
     display_name=excluded.display_name,email=excluded.email,avatar_url=excluded.avatar_url,
     upstream_provider=excluded.upstream_provider,upstream_subject=excluded.upstream_subject,
     updated_at=now(),last_login_at=now() RETURNING *`, [randomUUID(),config.issuer,subject,
-    user.name,user.email,user.image,upstream?.provider ?? null,upstream?.subject ?? null])
-  if (!binding.user_id && config.bootstrap.includes(subject)) {
-    return (await assign(db,scope,binding,{ enabled: true, super_admin: true, pages: [] },'iam-bootstrap')).user_id
-  }
-  return binding.user_id
+    user.name,user.email,safeAvatarUrl(user.image),upstream?.provider ?? null,upstream?.subject ?? null])
+  let id = binding.user_id
+  if (!id && config.bootstrap.includes(subject))
+    id = (await assign(db,scope,binding,{ enabled: true, super_admin: true, pages: [] },'iam-bootstrap',afterCommit)).user_id
+  if (id) syncAvatar(afterCommit,scope,id,user.image)
+  return id
 }
