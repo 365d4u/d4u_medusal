@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
+import { DailyShipmentsToast } from '@/components/storefront/DailyShipmentsToast'
 import { isStandaloneAuthPath } from '@/lib/login-showcase'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
 
@@ -44,6 +45,7 @@ export function StorefrontChrome({
         navItems={navItems}
       />
       <div className="flex-1 flex flex-col">{children}</div>
+      <DailyShipmentsToast />
       <SiteFooter />
     </>
   )

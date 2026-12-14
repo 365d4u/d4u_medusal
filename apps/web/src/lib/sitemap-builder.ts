@@ -38,6 +38,11 @@ export async function buildStorefrontSitemap(
       changeFrequency: 'daily',
       priority: 0.8,
     },
+    {
+      url: `${siteUrl}/timeline`,
+      changeFrequency: 'daily',
+      priority: 0.8,
+    },
   ]
 
   for (const route of EDITORIAL_CANONICAL_ROUTES) {
