@@ -166,7 +166,8 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
     : !nativeClear || (custom && shipped) || !actor.hasAddress ? 'REVIEW_REQUIRED' : undefined)
   decide('fulfill', nativeShip ?? (actor.hasRemaining ? undefined : 'FULFILLMENT_REQUIRED'))
   decide('ship', custom ? !manage ? 'FORBIDDEN' : blocked ??
-    (order.payment_status !== 'settled' || order.amounts?.due_minor ? 'FINAL_PAYMENT_REQUIRED'
+    (!canCollect ? 'REVIEW_REQUIRED'
+      : order.payment_status !== 'settled' || order.amounts?.due_minor ? 'FINAL_PAYMENT_REQUIRED'
       : order.fulfillment_status !== 'ready_to_ship' || actor.productionApproved === false ? 'FULFILLMENT_REQUIRED'
       : !actor.addressVerified ? 'ADDRESS_UNVERIFIED' : undefined)
     : nativeShip ?? (actor.hasUnshipped ? undefined : 'FULFILLMENT_REQUIRED'))
@@ -249,7 +250,7 @@ export type OrderEventType = keyof typeof ORDER_EVENT_KEYS
 export type OrderEventCause =
   | { event_type: 'order.payment_recorded'; allocation_id: string; amount_minor: number }
   | { event_type: 'order.fully_paid'; settlement_sequence: number }
-  | { event_type: 'order.fulfillment_ready'; task_id: string }
+  | { event_type: 'order.fulfillment_ready'; task_id: string; reductions_only?: true }
   | { event_type: 'order.cancelled'; cancellation_id: string }
   | { event_type: 'order.refund_settled'; refund_id: string; amount_minor: number }
 
@@ -274,6 +275,15 @@ function invalidEvent(): never {
 function identifier(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256 &&
     value === value.trim() && !/[\x00-\x1f\x7f]/.test(value)
+}
+
+export const ORDER_CRM_FIELDS = ['crm_contact_id','crm_channel','crm_conversation_id','crm_agent_id'] as const
+
+/** Outbound routing is an opaque identifier, never a URL, free text or a payment credential. */
+export function isOrderCrmIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,199}$/.test(value) &&
+    !/(?:https?:|bearer|password|passwd|secret|credential|token|api[_.:-]?key|authorization|private[_.:-]?key)/i.test(value) &&
+    !/^(?:inv_|mo_|wc_order_|sk[_-]|eyJ[\w-]+\.|[a-f0-9]{64}$)/i.test(value)
 }
 
 // The reserved three-argument API and the wire names resolve to the same identity.
@@ -301,12 +311,11 @@ export function assertOrderCenterEvent(input: unknown): OrderCenterEvent {
     !identifier(event.order_no) || !identifier(event.version) || !identifier(event.occurred_at) ||
     !Number.isFinite(Date.parse(event.occurred_at)) || new Date(event.occurred_at).toISOString() !== event.occurred_at)
     invalidEvent()
-  const crm = ['crm_contact_id','crm_channel','crm_conversation_id','crm_agent_id']
   const key = ORDER_EVENT_KEYS[event.event_type]
-  const fields = ['environment','event_id','event_type','order_id','order_no','order_kind','version','occurred_at','amounts',key,...crm]
+  const fields = ['environment','event_id','event_type','order_id','order_no','order_kind','version','occurred_at','amounts',key,...ORDER_CRM_FIELDS]
   const raw = event as unknown as Record<string, string | number>
   if (event.event_id !== orderEventId(event.environment,event.order_id,event.event_type,raw[key]) ||
-    crm.some(k => k in raw && !identifier(raw[k]))) invalidEvent()
+    ORDER_CRM_FIELDS.some(k => k in raw && !isOrderCrmIdentifier(raw[k]))) invalidEvent()
   const a = event.amounts
   if (!a || typeof a.currency_code !== 'string' || !/^[a-z]{3}$/.test(a.currency_code)) invalidEvent()
   const expected = orderAmounts(a.total_minor,a.captured_minor,a.refunded_minor)
@@ -318,7 +327,13 @@ export function assertOrderCenterEvent(input: unknown): OrderCenterEvent {
   }
   if ((event.event_type === 'order.fully_paid' || event.event_type === 'order.fulfillment_ready') &&
     (a.due_minor || a.overpaid_minor || !a.total_minor)) invalidEvent()
-  if (event.event_type === 'order.fulfillment_ready' && (event.order_kind === 'invoice' || a.refunded_minor)) invalidEvent()
+  if (event.event_type === 'order.fulfillment_ready') {
+    if (event.order_kind === 'invoice') invalidEvent()
+    if (a.refunded_minor) {
+      if (event.order_kind !== 'custom' || event.reductions_only !== true) invalidEvent()
+      fields.push('reductions_only')
+    }
+  }
   if (Object.keys(event).some(k => !fields.includes(k))) invalidEvent()
   return event
 }

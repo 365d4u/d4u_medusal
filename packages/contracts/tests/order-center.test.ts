@@ -97,4 +97,16 @@ test('OrderCenterEvent verifies scoped identity, cause, integer ledger and the o
     assert.throws(() => assertOrderCenterEvent({...base,...cause,event_id,amount_minor:0}))
   }
   assert.equal(ids.size,4)
+  for (const field of ['crm_contact_id','crm_channel','crm_conversation_id','crm_agent_id']) {
+    for (const value of ['person@example.test','HTTP://local','https://local/pay/x','/payit/x','/pay/x',
+      'Bearer abc','access_token:abc','api-key.key','sk_live_x','inv_demo','abc\n','x'.repeat(201)])
+      assert.throws(() => assertOrderCenterEvent({...event,[field]:value}),{code:'INVALID_EVENT_PAYLOAD'})
+  }
+  const ready = {...base,event_type:'order.fulfillment_ready',task_id:'x',
+    event_id:orderEventId('test',base.order_id,'order.fulfillment_ready','x'),
+    amounts:{currency_code:'usd',...orderAmounts(215000,225000,10000)}}
+  assert.throws(() => assertOrderCenterEvent(ready))
+  assert.throws(() => assertOrderCenterEvent({...ready,order_kind:'standard',reductions_only:true}))
+  assert.ok(assertOrderCenterEvent({...ready,reductions_only:true}))
+  assert.throws(() => assertOrderCenterEvent({...event,reductions_only:true}))
 })

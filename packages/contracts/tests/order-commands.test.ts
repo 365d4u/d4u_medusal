@@ -67,6 +67,8 @@ test('custom review and shipment require management, refund and collection requi
   assert.deepEqual(denied.allowed_actions,[])
   assert.ok(Object.values(denied.blocked_actions).every(reason=>reason==='FORBIDDEN'))
   assert.equal(orderActions(order,{...actor,manage:true}).blocked_actions.refund,'REFUND_LIMIT')
+  assert.equal(orderActions(order,{...actor,manage:true}).blocked_actions.ship,'REVIEW_REQUIRED')
+  assert.ok(orderActions(order,{...actor,manage:true,reductionsOnly:true}).allowed_actions.includes('ship'))
   const raised={...order,payment_status:'partial' as const,amounts:orderAmounts(80000,100000,30000)}
   for (const reductionsOnly of [true,false]) {
     const staff={...actor,manage:true,reductionsOnly}
