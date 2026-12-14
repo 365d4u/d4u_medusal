@@ -1,4 +1,4 @@
-export const DEFAULT_STAFF_RETURN_TO = '/app/orders'
+export const DEFAULT_STAFF_RETURN_TO = '/app/order-center'
 export const DEFAULT_IAM_START_PATH = '/auth/staff/iam/start'
 export const DEFAULT_IAM_LOGOUT_PATH = '/auth/staff/iam/logout'
 export const DEFAULT_LOGIN_PATH = '/app/login'
@@ -174,7 +174,7 @@ function parseUrlSafe(value: string, base?: string): URL | null {
 /**
  * Strictly validates that `returnTo` is a safe relative path within `/app`
  * (excluding `/app/login` to prevent redirect loops). Any unsafe, external,
- * protocol-relative, backslash, traversal, or non-`/app` value falls back to `/app/orders`.
+ * protocol-relative, backslash, traversal, or non-`/app` value falls back to `/app/order-center`.
  */
 export function sanitizeStaffReturnTo(
   value: unknown,

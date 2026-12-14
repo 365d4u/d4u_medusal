@@ -211,11 +211,6 @@ function LegacyDetail({ data, onBack }: any) {
             )}
           </details>
         ))}
-        {data.invoice && (
-          <a className="action" href={'/invoices/new/#invoice/' + o.display_id}>
-            Full invoice history and notifications
-          </a>
-        )}
       </div>
       <a className="action" href={'/app/email-log'}>
         Email log
@@ -379,9 +374,6 @@ function LegacyOrderManagementView() {
             </select>
           </div>
           <div className="toolbar">
-            <a className="action" href="/app/billing">
-              Create invoice
-            </a>
             {selected.length > 0 && (
               <a
                 className="action"

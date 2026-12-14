@@ -1,3 +1,4 @@
+import { StaffBoundary } from '../../lib/staff-boundary'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -26,7 +27,11 @@ import { FinanceOutboxTab } from '../../components/custom-orders/FinanceOutboxTa
 
 type WorkbenchTab = 'cs_billing' | 'fulfillment' | 'finance'
 
-export default function CustomOrdersWorkbenchPage() {
+export default function CustomOrdersRoute() {
+  return <StaffBoundary><CustomOrdersWorkbenchPage /></StaffBoundary>
+}
+
+function CustomOrdersWorkbenchPage() {
   const [context, setContext] = useState<WorkbenchContext | null>(null)
   const [loadingContext, setLoadingContext] = useState(true)
   const [contextError, setContextError] = useState<string | null>(null)

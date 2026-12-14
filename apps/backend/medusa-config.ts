@@ -1,7 +1,5 @@
 import { iamEnabled, passwordEnabled } from './src/modules/staff-iam/config'
 import { loadEnv, defineConfig } from '@medusajs/framework/utils'
-import { staffAdminPlugin } from './src/lib/staff-admin-vite'
-import { adminWorkspacePlugin } from './src/lib/admin-workspace-vite'
 import { mediaFileProvider } from './src/lib/media-storage'
 import { registerWooLogRedaction } from './src/lib/woocommerce-logging'
 
@@ -29,7 +27,6 @@ providers.push({
 })
 
 module.exports = defineConfig({
-  admin: { vite: config=>({...config,plugins:[...(config.plugins||[]),staffAdminPlugin(),adminWorkspacePlugin()]}) },
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL,
     redisUrl: process.env.REDIS_URL,

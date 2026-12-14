@@ -1,0 +1,9 @@
+import { defineRouteConfig } from '@medusajs/admin-sdk'
+import { StaffBoundary } from '../../lib/staff-boundary'
+import UnifiedOrders from '../../lib/unified-orders'
+
+export default function OrderCenterPage() {
+  return <StaffBoundary><UnifiedOrders /></StaffBoundary>
+}
+
+export const config = defineRouteConfig({ label: 'Order Center' })

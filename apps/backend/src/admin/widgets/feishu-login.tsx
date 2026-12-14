@@ -1,3 +1,4 @@
+import { useLocation } from 'react-router-dom'
 import { defineWidgetConfig } from '@medusajs/admin-sdk'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Badge, Button, Text } from '@medusajs/ui'
@@ -27,15 +28,20 @@ const FeishuLogin = () => {
     }
   }, [attempt])
 
+  const { search, state } = useLocation()
   const { iamError, hasLegacySsoError, returnTo } = useMemo(() => {
-    const search = typeof window !== 'undefined' ? window.location.search : ''
     const params = new URLSearchParams(search)
+    // Medusa can redirect before StaffBoundary mounts. Its state.from omits the /app basename.
+    const from = state?.from
+    const previous = typeof from?.pathname === 'string' && from.pathname !== '/'
+      ? `/app${from.pathname}${from.search || ''}${from.hash || ''}`
+      : null
     return {
       iamError: resolveIamErrorMessage(params.get('iam_error')),
       hasLegacySsoError: params.has('sso_error'),
-      returnTo: sanitizeStaffReturnTo(params.get('returnTo')),
+      returnTo: sanitizeStaffReturnTo(params.get('returnTo') ?? previous),
     }
-  }, [])
+  }, [search, state])
 
   if (!iamConfig) {
     return (
