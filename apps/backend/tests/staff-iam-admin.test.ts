@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { chromium, type Browser, type Page, type Route } from 'playwright'
 import {
+  DEFAULT_IAM_CONFIG_TIMEOUT_MS,
   DEFAULT_LOGIN_PATH,
   DEFAULT_STAFF_RETURN_TO,
   buildIamStartUrl,
@@ -13,6 +14,7 @@ import {
   buildStaffAccessSubmitPayload,
   checkSelfLockoutGuard,
   classifyStaffAccessStatus,
+  fetchStaffIamConfig,
   filterSafeIamApplications,
   formatIamIdentityDisplay,
   mapStaffAccessErrorMessage,
@@ -451,6 +453,59 @@ test('staff-access helpers support null-email IAM staff, pending-first sorting, 
   assert.match(mapStaffAccessErrorMessage(503, { code: 'IAM_UNAVAILABLE' }), /503/)
 })
 
+test('fetchStaffIamConfig enforces bounded timeout, aborts hung requests, and discards late responses', async () => {
+  assert.equal(DEFAULT_IAM_CONFIG_TIMEOUT_MS, 8000)
+
+  // 1. Signal-aware hung fetch is aborted promptly at timeoutMs
+  let aborted = false
+  let receivedSignal: AbortSignal | undefined
+  const startedAt = Date.now()
+  const timedOut = await fetchStaffIamConfig(
+    (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        receivedSignal = init?.signal ?? undefined
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
+      }),
+    { timeoutMs: 40 }
+  )
+  assert.equal(timedOut, null)
+  assert.equal(aborted, true)
+  assert.equal(receivedSignal?.aborted, true)
+  assert.ok(Date.now() - startedAt < 1000)
+
+  // 2. Even if fetch ignores AbortSignal and resolves late, timeout still returns null and discards late payload
+  let lateResolved = false
+  const late = await fetchStaffIamConfig(
+    () =>
+      new Promise<Response>(resolve => {
+        setTimeout(() => {
+          lateResolved = true
+          resolve(mockJsonResponse(200, { enabled: true }))
+        }, 120)
+      }),
+    { timeoutMs: 30 }
+  )
+  assert.equal(late, null)
+  assert.equal(lateResolved, false)
+
+  // 3. External AbortSignal aborts immediately
+  const external = new AbortController()
+  external.abort()
+  let called = false
+  const preAborted = await fetchStaffIamConfig(
+    async () => {
+      called = true
+      return mockJsonResponse(200, { enabled: true })
+    },
+    { signal: external.signal, timeoutMs: 5000 }
+  )
+  assert.equal(preAborted, null)
+  assert.equal(called, false)
+})
+
 describe('staff IAM admin UI in offline Chromium', () => {
   let browser: Browser
   let bundle: string
@@ -679,7 +734,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     assert.equal(await page3.getByTestId('legacy-feishu-login-card').count(), 0)
     assert.deepEqual(m3.pageErrors, [])
 
-    // 4. IAM disabled + legacy_feishu_enabled=true preserves Feishu login link with logo
+    // 4. IAM disabled + legacy_feishu_enabled=true + password_login_enabled=true preserves Feishu login link and divider
     const page4 = await browser.newPage()
     t.after(() => page4.close())
     const m4 = await mountApp(page4, '/app/login')
@@ -692,11 +747,30 @@ describe('staff IAM admin UI in offline Chromium', () => {
     })
     await page4.getByTestId('legacy-feishu-login-card').waitFor()
     assert.equal(await page4.getByTestId('feishu-logo-svg').count(), 1)
+    assert.equal(await page4.getByTestId('d4u-emergency-password-divider').count(), 1)
+    assert.equal(await page4.locator('[data-d4u-login-shell="true"]').getAttribute('data-d4u-password-disabled'), null)
     assert.equal(
       await page4.getByRole('link', { name: '使用飞书登录' }).getAttribute('href'),
       '/api/staff/feishu/start?target=admin'
     )
     assert.deepEqual(m4.pageErrors, [])
+
+    // 5. IAM disabled + legacy_feishu_enabled=true + password_login_enabled=false omits orphaned emergency divider
+    const page5 = await browser.newPage()
+    t.after(() => page5.close())
+    const m5 = await mountApp(page5, '/app/login')
+    await m5.reply('/auth/staff/iam/config', {
+      enabled: false,
+      password_login_enabled: false,
+      legacy_feishu_enabled: true,
+      start_path: '/auth/staff/iam/start',
+      logout_path: '/auth/staff/iam/logout',
+    })
+    await page5.getByTestId('legacy-feishu-login-card').waitFor()
+    assert.equal(await page5.getByTestId('feishu-logo-svg').count(), 1)
+    assert.equal(await page5.getByTestId('d4u-emergency-password-divider').count(), 0)
+    assert.equal(await page5.locator('[data-d4u-login-shell="true"]').getAttribute('data-d4u-password-disabled'), 'true')
+    assert.deepEqual(m5.pageErrors, [])
   })
 
   test('StaffBoundary differentiates 401 redirect, 403 unassigned with logout, and 503 session-preserving retry', async t => {

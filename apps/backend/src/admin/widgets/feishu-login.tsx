@@ -1,7 +1,7 @@
 import '../lib/admin-ui.css'
 import { useLocation } from 'react-router-dom'
 import { defineWidgetConfig } from '@medusajs/admin-sdk'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Text } from '@medusajs/ui'
 import { ShieldCheck } from '@medusajs/icons'
 import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
@@ -109,18 +109,22 @@ const FeishuLogoIcon = () => (
 
 const FeishuLogin = () => {
   const { t, locale } = useAdminI18n('login.title')
-  // Undefined while loading, null on failure, including failed retries.
+  // Undefined while loading, null on failure/timeout, including failed retries.
   const [iamConfig, setIamConfig] = useState<StaffIamPublicConfig | null>()
   const [attempt, setAttempt] = useState(0)
   const [navigating, setNavigating] = useState(false)
+  const requestSeqRef = useRef(0)
 
   useEffect(() => {
-    let active = true
-    void fetchStaffIamConfig().then(cfg => {
-      if (active) setIamConfig(cfg)
+    const seq = ++requestSeqRef.current
+    const controller = new AbortController()
+    void fetchStaffIamConfig(fetch, { signal: controller.signal }).then(cfg => {
+      if (requestSeqRef.current === seq && !controller.signal.aborted) {
+        setIamConfig(cfg)
+      }
     })
     return () => {
-      active = false
+      controller.abort()
     }
   }, [attempt])
 
@@ -139,9 +143,12 @@ const FeishuLogin = () => {
     }
   }, [search, state, locale])
 
-  // Hide the native password form during initial loading and whenever IAM disables password login.
+  // Hide the native password form during bounded initial loading and whenever SSO disables password login.
   const passwordDisabled =
-    iamConfig === undefined || (iamConfig !== null && iamConfig.enabled && !iamConfig.password_login_enabled)
+    iamConfig === undefined ||
+    (iamConfig !== null &&
+      (iamConfig.enabled || iamConfig.legacy_feishu_enabled) &&
+      !iamConfig.password_login_enabled)
 
   const renderEmergencyDivider = () => (
     <div
@@ -318,7 +325,7 @@ const FeishuLogin = () => {
           <p className="mt-3 text-center text-[12px] leading-relaxed text-[#6E6A63]">
             {t('d4u.login.legacyFeishuHint')}
           </p>
-          {renderEmergencyDivider()}
+          {iamConfig.password_login_enabled && renderEmergencyDivider()}
         </div>
       )}
     </div>
