@@ -1,2 +1,6 @@
-import { wooHandler } from '../../../../../../lib/woocommerce-http'
-export const GET=wooHandler('detail')
+import { discardMobileDraft, readWooOrders, saveMobileDraft } from '../../../../../../lib/woo-mobile-order-routes'
+
+export const GET = readWooOrders('detail')
+export const POST = saveMobileDraft
+export const PUT = saveMobileDraft
+export const DELETE = discardMobileDraft
