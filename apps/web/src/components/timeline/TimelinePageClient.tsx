@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import * as Dialog from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, Play, Search, X } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
@@ -11,7 +12,7 @@ import {
   formatShipmentShortDate,
   groupShipmentsByDate,
   type DailyShipmentItem,
-} from '@/lib/daily-shipments'
+} from '@/lib/daily-shipments-shared'
 
 export interface TimelinePageClientProps {
   initialItems: DailyShipmentItem[]
@@ -21,6 +22,7 @@ export interface TimelinePageClientProps {
 interface LightboxState {
   item: DailyShipmentItem
   mediaIndex: number
+  trigger: HTMLButtonElement
 }
 
 export function TimelinePageClient({
@@ -35,14 +37,23 @@ export function TimelinePageClient({
     null
   )
   const [lightbox, setLightbox] = useState<LightboxState | null>(null)
+  const [pendingScrollAnchor, setPendingScrollAnchor] = useState<string | null>(null)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const pendingScrollAnchorRef = useRef<string | null>(null)
 
   // Switch to user's local timezone after hydration so SSR and client initial HTML match 100%
   useEffect(() => {
-    setNowMs(Date.now())
+    const syncTime = () => {
+      if (!document.hidden) setNowMs(Date.now())
+    }
+    syncTime()
     setUseLocalTimeZone(true)
+    const timer = window.setInterval(syncTime, 60_000)
+    document.addEventListener('visibilitychange', syncTime)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', syncTime)
+    }
   }, [])
 
   const timeZone = useLocalTimeZone ? undefined : 'UTC'
@@ -57,13 +68,6 @@ export function TimelinePageClient({
     [filteredItems, nowMs, timeZone]
   )
 
-  const scrollToAnchorElement = useCallback((anchorId: string) => {
-    const el = document.getElementById(anchorId)
-    if (!el) return false
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    return true
-  }, [])
-
   const focusHashTarget = useCallback(
     (rawHash: string) => {
       if (!rawHash || initialItems.length === 0) return
@@ -71,7 +75,7 @@ export function TimelinePageClient({
       if (!match) return
 
       setHighlightedAnchorId(match.anchorId)
-      pendingScrollAnchorRef.current = match.anchorId
+      setPendingScrollAnchor(match.anchorId)
 
       // Ensure the target card is not hidden behind active filter/search
       setFilter((prev) => (prev === 'video' && !match.hasVideo ? 'all' : prev))
@@ -81,44 +85,28 @@ export function TimelinePageClient({
           filterDailyShipments([match], { filter: 'all', query: prev }).length > 0
         return stillVisible ? prev : ''
       })
-
-      requestAnimationFrame(() => {
-        if (scrollToAnchorElement(match.anchorId)) {
-          pendingScrollAnchorRef.current = null
-        }
-      })
     },
-    [initialItems, scrollToAnchorElement]
+    [initialItems]
   )
 
   // Handle initial URL hash & hashchange navigation
   useEffect(() => {
-    if (typeof window === 'undefined') return
-    if (window.location.hash) {
-      focusHashTarget(window.location.hash)
-    }
-
-    const handleHashChange = () => {
-      if (window.location.hash) {
-        focusHashTarget(window.location.hash)
-      }
-    }
-
+    const handleHashChange = () => focusHashTarget(window.location.hash)
+    handleHashChange()
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
   }, [focusHashTarget])
 
   // Complete deferred scroll once filters clear and DOM updates
   useEffect(() => {
-    const targetAnchor = pendingScrollAnchorRef.current
-    if (!targetAnchor) return
+    if (!pendingScrollAnchor) return
     const raf = requestAnimationFrame(() => {
-      if (scrollToAnchorElement(targetAnchor)) {
-        pendingScrollAnchorRef.current = null
-      }
+      const selector = `[data-shipment-anchor="${CSS.escape(pendingScrollAnchor)}"]`
+      document.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setPendingScrollAnchor(null)
     })
     return () => cancelAnimationFrame(raf)
-  }, [groups, scrollToAnchorElement])
+  }, [groups, pendingScrollAnchor])
 
   const stopActiveVideo = useCallback(() => {
     const video = videoRef.current
@@ -139,56 +127,25 @@ export function TimelinePageClient({
   }, [stopActiveVideo])
 
   const openLightbox = useCallback(
-    (item: DailyShipmentItem, mediaIndex: number) => {
+    (item: DailyShipmentItem, mediaIndex: number, trigger: HTMLButtonElement) => {
       if (item.media.length === 0) return
       const clampedIndex = Math.max(
         0,
         Math.min(mediaIndex, item.media.length - 1)
       )
-      setLightbox({ item, mediaIndex: clampedIndex })
+      setLightbox({ item, mediaIndex: clampedIndex, trigger })
     },
     []
   )
 
-  const stepLightbox = useCallback(
-    (delta: -1 | 1) => {
-      stopActiveVideo()
-      setLightbox((prev) => {
-        if (!prev || prev.item.media.length <= 1) return prev
-        const len = prev.item.media.length
-        const nextIndex = (prev.mediaIndex + delta + len) % len
-        return { item: prev.item, mediaIndex: nextIndex }
-      })
-    },
-    [stopActiveVideo]
-  )
-
-  // Keyboard navigation + body scroll lock for Lightbox
-  useEffect(() => {
-    if (!lightbox) return
-
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        closeLightbox()
-      } else if (event.key === 'ArrowLeft') {
-        event.preventDefault()
-        stepLightbox(-1)
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault()
-        stepLightbox(1)
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [lightbox, closeLightbox, stepLightbox])
+  const stepLightbox = (delta: -1 | 1) => {
+    if (!lightbox || lightbox.item.media.length <= 1) return
+    const len = lightbox.item.media.length
+    const mediaIndex = (lightbox.mediaIndex + delta + len) % len
+    if (mediaIndex === lightbox.mediaIndex) return
+    stopActiveVideo()
+    setLightbox({ ...lightbox, mediaIndex })
+  }
 
   const videoOrderCount = useMemo(
     () => initialItems.filter((item) => item.hasVideo).length,
@@ -380,6 +337,7 @@ export function TimelinePageClient({
                         data-testid="timeline-entry"
                         data-order-id={item.id}
                         data-anchor-id={item.anchorId}
+                        data-shipment-anchor={item.anchorId}
                         data-has-video={item.hasVideo ? 'true' : 'false'}
                         data-highlighted={isHighlighted ? 'true' : 'false'}
                         className="relative mb-4 sm:mb-[18px] last:mb-0 scroll-mt-[120px] sm:scroll-mt-[150px]"
@@ -404,7 +362,7 @@ export function TimelinePageClient({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pb-2.5 border-b border-[#F2EFE9]">
                             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
-                              <h2 className="m-0 text-[13.5px] sm:text-[14.5px] font-bold text-[#0B0B0B] tabular-nums">
+                              <h2 className="m-0 min-w-0 [overflow-wrap:anywhere] text-[13.5px] sm:text-[14.5px] font-bold text-[#0B0B0B] tabular-nums">
                                 Order #{item.id}
                               </h2>
                               {item.customerMasked ? (
@@ -454,7 +412,7 @@ export function TimelinePageClient({
                                   aria-label={`Inspect ${
                                     mediaItem.type === 'video' ? 'video' : 'photo'
                                   } ${idx + 1} of ${item.media.length} for Order #${item.id}`}
-                                  onClick={() => openLightbox(item, idx)}
+                                  onClick={(event) => openLightbox(item, idx, event.currentTarget)}
                                   className={`group relative aspect-square w-full overflow-hidden rounded-[10px] border border-[#E5E2DC] transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] cursor-pointer p-0 ${
                                     mediaItem.type === 'video'
                                       ? 'bg-[#111111]'
@@ -517,103 +475,122 @@ export function TimelinePageClient({
 
       {/* Pure-Black Solid Lightbox (Strictly solid scrim, zero glassmorphism) */}
       {lightbox && activeMedia ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Order #${lightbox.item.id} media preview`}
-          data-testid="timeline-lightbox"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              closeLightbox()
-            }
-          }}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#0B0B0D]/90 p-3 sm:p-5 d4u-overlay-animate"
-        >
-          <div className="flex w-full max-w-[780px] flex-col overflow-hidden rounded-[14px] border border-[#2E2E33] bg-[#0B0B0D] text-white shadow-2xl">
-            {/* Lightbox Header */}
-            <div className="flex items-center justify-between gap-3 border-b border-[#27272A] px-4 py-3">
-              <div className="flex flex-wrap items-baseline gap-2 min-w-0">
-                <strong
-                  data-testid="timeline-lightbox-order"
-                  className="text-[13.5px] font-semibold text-white tabular-nums"
-                >
-                  Order #{lightbox.item.id}
-                </strong>
-                {lightbox.item.customerMasked ? (
-                  <span className="text-[12px] text-[#A1A1AA] truncate">
-                    {lightbox.item.customerMasked}
+        <Dialog.Root open onOpenChange={(open) => { if (!open) closeLightbox() }}>
+          <Dialog.Overlay>
+            <Dialog.Content
+              onCloseAutoFocus={(event) => {
+                event.preventDefault()
+                lightbox.trigger.focus({ preventScroll: true })
+              }}
+              onKeyDown={(event) => {
+                if (event.defaultPrevented || !hasMultipleSlides) return
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest('input, textarea, select, [contenteditable], video, audio')
+                ) return
+                event.preventDefault()
+                stepLightbox(event.key === 'ArrowLeft' ? -1 : 1)
+              }}
+              aria-modal="true"
+              aria-label={`Order #${lightbox.item.id} media preview`}
+              data-testid="timeline-lightbox"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  closeLightbox()
+                }
+              }}
+              className="fixed inset-0 z-[80] flex items-center justify-center bg-[#0B0B0D]/90 p-3 sm:p-5 d4u-overlay-animate"
+            >
+              <div className="flex w-full max-w-[780px] flex-col overflow-hidden rounded-[14px] border border-[#2E2E33] bg-[#0B0B0D] text-white shadow-2xl">
+                {/* Lightbox Header */}
+                <div className="flex items-center justify-between gap-3 border-b border-[#27272A] px-4 py-3">
+                  <div className="flex flex-wrap items-baseline gap-2 min-w-0">
+                    <Dialog.Title asChild>
+                      <strong
+                        data-testid="timeline-lightbox-order"
+                        className="min-w-0 [overflow-wrap:anywhere] text-[13.5px] font-semibold text-white tabular-nums"
+                      >
+                        Order #{lightbox.item.id}
+                      </strong>
+                    </Dialog.Title>
+                    {lightbox.item.customerMasked ? (
+                      <span className="text-[12px] text-[#A1A1AA] truncate">
+                        {lightbox.item.customerMasked}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={closeLightbox}
+                    aria-label="Close media preview"
+                    data-testid="timeline-lightbox-close"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#3F3F46] bg-[#18181B] text-white hover:bg-white hover:text-[#0B0B0D] transition-colors cursor-pointer"
+                  >
+                    <X className="h-4 w-4" strokeWidth={2} />
+                  </button>
+                </div>
+
+                {/* Pure Black Media Stage */}
+                <div className="flex min-h-[260px] sm:min-h-[400px] max-h-[72vh] items-center justify-center bg-[#000000] p-2 sm:p-4">
+                  {activeMedia.type === 'video' ? (
+                    <video
+                      key={activeMedia.url}
+                      ref={videoRef}
+                      src={activeMedia.url}
+                      controls
+                      autoPlay
+                      playsInline
+                      data-testid="timeline-lightbox-video"
+                      className="max-h-[68vh] max-w-full w-auto h-auto object-contain block"
+                    />
+                  ) : (
+                    <SafeMediaImage
+                      key={activeMedia.url}
+                      src={activeMedia.url}
+                      alt={`Order #${lightbox.item.id} preview ${lightbox.mediaIndex + 1}`}
+                      loading="eager"
+                      className="max-h-[68vh] max-w-full w-auto h-auto object-contain block"
+                    />
+                  )}
+                </div>
+
+                {/* Bottom Controls & Counter */}
+                <div className="flex items-center justify-between gap-3 border-t border-[#27272A] bg-[#141416] px-4 py-2.5">
+                  <button
+                    type="button"
+                    disabled={!hasMultipleSlides}
+                    onClick={() => stepLightbox(-1)}
+                    data-testid="timeline-lightbox-prev"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#3F3F46] bg-[#18181B] px-3 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-white hover:text-[#0B0B0D] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2.2} />
+                    <span>Prev</span>
+                  </button>
+
+                  <span
+                    data-testid="timeline-lightbox-counter"
+                    className="text-[12px] font-medium text-[#A1A1AA] tabular-nums"
+                  >
+                    {lightbox.mediaIndex + 1} / {lightbox.item.media.length}
                   </span>
-                ) : null}
+
+                  <button
+                    type="button"
+                    disabled={!hasMultipleSlides}
+                    onClick={() => stepLightbox(1)}
+                    data-testid="timeline-lightbox-next"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#3F3F46] bg-[#18181B] px-3 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-white hover:text-[#0B0B0D] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.2} />
+                  </button>
+                </div>
               </div>
-
-              <button
-                type="button"
-                onClick={closeLightbox}
-                aria-label="Close media preview"
-                data-testid="timeline-lightbox-close"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#3F3F46] bg-[#18181B] text-white hover:bg-white hover:text-[#0B0B0D] transition-colors cursor-pointer"
-              >
-                <X className="h-4 w-4" strokeWidth={2} />
-              </button>
-            </div>
-
-            {/* Pure Black Media Stage */}
-            <div className="flex min-h-[260px] sm:min-h-[400px] max-h-[72vh] items-center justify-center bg-[#000000] p-2 sm:p-4">
-              {activeMedia.type === 'video' ? (
-                <video
-                  key={activeMedia.url}
-                  ref={videoRef}
-                  src={activeMedia.url}
-                  controls
-                  autoPlay
-                  playsInline
-                  data-testid="timeline-lightbox-video"
-                  className="max-h-[68vh] max-w-full w-auto h-auto object-contain block"
-                />
-              ) : (
-                <SafeMediaImage
-                  key={activeMedia.url}
-                  src={activeMedia.url}
-                  alt={`Order #${lightbox.item.id} preview ${lightbox.mediaIndex + 1}`}
-                  loading="eager"
-                  className="max-h-[68vh] max-w-full w-auto h-auto object-contain block"
-                />
-              )}
-            </div>
-
-            {/* Bottom Controls & Counter */}
-            <div className="flex items-center justify-between gap-3 border-t border-[#27272A] bg-[#141416] px-4 py-2.5">
-              <button
-                type="button"
-                disabled={!hasMultipleSlides}
-                onClick={() => stepLightbox(-1)}
-                data-testid="timeline-lightbox-prev"
-                className="inline-flex items-center gap-1 rounded-full border border-[#3F3F46] bg-[#18181B] px-3 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-white hover:text-[#0B0B0D] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2.2} />
-                <span>Prev</span>
-              </button>
-
-              <span
-                data-testid="timeline-lightbox-counter"
-                className="text-[12px] font-medium text-[#A1A1AA] tabular-nums"
-              >
-                {lightbox.mediaIndex + 1} / {lightbox.item.media.length}
-              </span>
-
-              <button
-                type="button"
-                disabled={!hasMultipleSlides}
-                onClick={() => stepLightbox(1)}
-                data-testid="timeline-lightbox-next"
-                className="inline-flex items-center gap-1 rounded-full border border-[#3F3F46] bg-[#18181B] px-3 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-white hover:text-[#0B0B0D] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
-              >
-                <span>Next</span>
-                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.2} />
-              </button>
-            </div>
-          </div>
-        </div>
+            </Dialog.Content>
+          </Dialog.Overlay>
+        </Dialog.Root>
       ) : null}
     </main>
   )

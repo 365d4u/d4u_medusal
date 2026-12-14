@@ -7,21 +7,29 @@ import { Play, X } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
   DAILY_SHIPMENTS_API_PATH,
+  DAILY_SHIPMENTS_CACHE_TTL_MS,
+  DAILY_SHIPMENTS_NEGATIVE_CACHE_TTL_MS,
   DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS,
   DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS,
   formatShipmentRelativeTime,
+  getSafeBrowserStorage,
   isDailyShipmentsToastLiftedPath,
   isDailyShipmentsToastSilentPath,
   readDailyShipmentsCollapsed,
   writeDailyShipmentsCollapsed,
   type DailyShipmentItem,
-} from '@/lib/daily-shipments'
+} from '@/lib/daily-shipments-shared'
 
-let cachedClientShipments: DailyShipmentItem[] | null = null
-let inFlightClientRequest: Promise<DailyShipmentItem[]> | null = null
+interface ClientShipments {
+  items: DailyShipmentItem[]
+  expiresAt: number
+}
 
-async function loadClientDailyShipments(): Promise<DailyShipmentItem[]> {
-  if (cachedClientShipments !== null) {
+let cachedClientShipments: ClientShipments | null = null
+let inFlightClientRequest: Promise<ClientShipments> | null = null
+
+async function loadClientDailyShipments(): Promise<ClientShipments> {
+  if (cachedClientShipments && cachedClientShipments.expiresAt > Date.now()) {
     return cachedClientShipments
   }
   if (inFlightClientRequest) {
@@ -29,6 +37,7 @@ async function loadClientDailyShipments(): Promise<DailyShipmentItem[]> {
   }
 
   inFlightClientRequest = (async () => {
+    let items: DailyShipmentItem[] = []
     try {
       const response = await fetch(DAILY_SHIPMENTS_API_PATH, {
         method: 'GET',
@@ -37,19 +46,21 @@ async function loadClientDailyShipments(): Promise<DailyShipmentItem[]> {
           Accept: 'application/json',
         },
       })
-      if (!response.ok) return []
-      const data = (await response.json()) as { items?: unknown }
-      const list = Array.isArray(data?.items)
-        ? (data.items as DailyShipmentItem[])
-        : []
-      cachedClientShipments = list
-      return list
+      if (response.ok) {
+        const data = (await response.json()) as { items?: unknown }
+        if (Array.isArray(data?.items)) items = data.items
+      }
     } catch {
-      return []
-    } finally {
-      inFlightClientRequest = null
+      // Retry transient errors on the same short schedule as an empty result.
     }
-  })()
+    const ttl = items.length
+      ? DAILY_SHIPMENTS_CACHE_TTL_MS
+      : DAILY_SHIPMENTS_NEGATIVE_CACHE_TTL_MS
+    cachedClientShipments = { items, expiresAt: Date.now() + ttl }
+    return cachedClientShipments
+  })().finally(() => {
+    inFlightClientRequest = null
+  })
 
   return inFlightClientRequest
 }
@@ -67,13 +78,13 @@ export function DailyShipmentsToast() {
   const isSilent = isDailyShipmentsToastSilentPath(pathname)
   const isLifted = isDailyShipmentsToastLiftedPath(pathname)
 
-  const [items, setItems] = useState<DailyShipmentItem[]>(
-    () => cachedClientShipments ?? []
-  )
+  const [items, setItems] = useState<DailyShipmentItem[]>([])
   const [visible, setVisible] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [currentIndex, setCurrentIndex] = useState(0)
-  const [paused, setPaused] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
+  const [isFocused, setIsFocused] = useState(false)
+  const paused = isHovered || isFocused
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
 
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -82,21 +93,24 @@ export function DailyShipmentsToast() {
   useEffect(() => {
     if (isSilent) {
       setVisible(false)
+      setItems([])
       return
     }
 
     let cancelled = false
 
-    const initialCollapsed = readDailyShipmentsCollapsed(
-      typeof window !== 'undefined' ? window.localStorage : null
-    )
-    setCollapsed(initialCollapsed)
+    const storage = getSafeBrowserStorage()
+    if (storage) setCollapsed(readDailyShipmentsCollapsed(storage))
 
-    void loadClientDailyShipments().then((loaded) => {
+    let refreshTimer: number
+    const refresh = async () => {
+      const loaded = await loadClientDailyShipments()
       if (cancelled) return
-      setItems(loaded)
+      setItems(loaded.items)
       setNowMs(Date.now())
-    })
+      refreshTimer = window.setTimeout(refresh, Math.max(0, loaded.expiresAt - Date.now()))
+    }
+    void refresh()
 
     const entranceTimer = window.setTimeout(() => {
       if (!cancelled) {
@@ -108,12 +122,27 @@ export function DailyShipmentsToast() {
     return () => {
       cancelled = true
       window.clearTimeout(entranceTimer)
+      window.clearTimeout(refreshTimer)
     }
   }, [isSilent])
 
+  // Removing the card during navigation doesn't dispatch mouseleave or blur.
+  const cardVisible = !isSilent && visible && !collapsed && items.length > 0
+  useEffect(() => {
+    const syncInteraction = () => {
+      const card = cardVisible && !document.hidden ? containerRef.current : null
+      setIsHovered(Boolean(card?.matches(':hover')))
+      setIsFocused(Boolean(card?.contains(document.activeElement)))
+    }
+    syncInteraction()
+    if (!cardVisible) return
+    document.addEventListener('visibilitychange', syncInteraction)
+    return () => document.removeEventListener('visibilitychange', syncInteraction)
+  }, [cardVisible])
+
   // Gentle auto-rotation; pauses on hover/focus, while collapsed, or when tab is hidden
   useEffect(() => {
-    if (isSilent || !visible || collapsed || paused || items.length <= 1) {
+    if (!cardVisible || paused || items.length <= 1) {
       return
     }
 
@@ -126,7 +155,7 @@ export function DailyShipmentsToast() {
     return () => {
       window.clearInterval(interval)
     }
-  }, [isSilent, visible, collapsed, paused, items.length])
+  }, [cardVisible, paused, items.length])
 
   if (isSilent || !visible || items.length === 0) {
     return null
@@ -151,20 +180,13 @@ export function DailyShipmentsToast() {
 
   const handleMinimize = () => {
     setCollapsed(true)
-    setPaused(false)
-    writeDailyShipmentsCollapsed(
-      typeof window !== 'undefined' ? window.localStorage : null,
-      true
-    )
+    writeDailyShipmentsCollapsed(getSafeBrowserStorage(), true)
   }
 
   const handleExpand = () => {
     setCollapsed(false)
     setNowMs(Date.now())
-    writeDailyShipmentsCollapsed(
-      typeof window !== 'undefined' ? window.localStorage : null,
-      false
-    )
+    writeDailyShipmentsCollapsed(getSafeBrowserStorage(), false)
   }
 
   return (
@@ -195,9 +217,9 @@ export function DailyShipmentsToast() {
           data-order-id={current.id}
           data-anchor-id={current.anchorId}
           data-paused={paused ? 'true' : 'false'}
-          onMouseEnter={() => setPaused(true)}
-          onMouseLeave={() => setPaused(false)}
-          onFocusCapture={() => setPaused(true)}
+          onMouseEnter={() => setIsHovered(true)}
+          onMouseLeave={() => setIsHovered(false)}
+          onFocusCapture={() => setIsFocused(true)}
           onBlurCapture={(event) => {
             const nextFocused = event.relatedTarget as Node | null
             if (
@@ -205,7 +227,7 @@ export function DailyShipmentsToast() {
               !nextFocused ||
               !containerRef.current.contains(nextFocused)
             ) {
-              setPaused(false)
+              setIsFocused(false)
             }
           }}
           className="flex w-[264px] sm:w-[312px] max-w-[calc(100vw-24px)] items-center gap-2.5 rounded-[12px] border border-[#111111] bg-white p-[9px] sm:p-[10px] shadow-[0_6px_20px_rgba(0,0,0,0.08)] transition-transform duration-150 hover:-translate-y-0.5"
