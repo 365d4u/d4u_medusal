@@ -1,7 +1,9 @@
-"""Render test and production hosts. Direct execution installs only the test host."""
-import importlib,re,shlex,sys
-sys.path.insert(0,str(__import__('pathlib').Path(__file__).parent))
-deploy=importlib.import_module('deploy-test')
+"""Render production separately. Test changes require an existing live vhost."""
+import importlib
+import re
+import sys
+from pathlib import Path
+
 # Other scripts import this base template for production domains.
 conf='''limit_req_zone $binary_remote_addr zone=d4u_auth:10m rate=10r/m;
 limit_req_zone $binary_remote_addr zone=d4u_invoice:10m rate=60r/m;
@@ -150,8 +152,70 @@ server {
 }
 '''
 
-def render_test_config(port=None):
-    return _render(deploy.web_port(port), conf, False)
+WOO_START = '# D4U WOO COMPAT START'
+WOO_END = '# D4U WOO COMPAT END'
+ASSETS = (r'~ ^/assets/((fonts|layout|invoice-layout|invoice-payment)[.]css|'
+          r'(invoice-navigation|address-states|invoice-payment|address-select)[.]js|'
+          r'vendor/oceanpayment-(applepay-)?[a-f0-9]+[.]js|fonts/[^/]+[.]woff2|cards/[^/]+[.]png)$')
+
+
+def location(site, selector):
+    matches = re.findall(r'^    location ' + re.escape(selector) + r' \{\r?\n.*?^    \}\r?\n',
+                         site, re.M | re.S)
+    if len(matches) != 1:
+        raise ValueError('Missing or ambiguous vhost location')
+    return matches[0]
+
+
+def render_test_config(current):
+    """Only accept the reviewed test-site layout. Never rebuild it from production."""
+    if isinstance(current, bytes):
+        return render_test_config(current.decode()).encode()
+    if (current.count(WOO_START) != 1 or current.count(WOO_END) != 1
+            or current.count('    server_name testmedusa.365d4u.com;\n') != 2
+            or current.count('    location / { return 301 https://$host$request_uri; }') != 1
+            or current.count('    location ~ ^/(app|admin|store|hooks|webhooks)(/|$) {') != 1
+            or 'ssl_certificate_key ' not in current or '/.well-known/acme-challenge/' not in current):
+        raise ValueError('Unexpected test vhost')
+    woo = current[current.index(WOO_START):current.index(WOO_END) + len(WOO_END)]
+    ajax = location(current, '= /wp-admin/admin-ajax.php')
+    collection = location(current, '= /api/collection')
+    if ('location @woo_mobile_nonce' not in woo or 'error_page 418 = @woo_mobile_nonce;' not in ajax
+            or 'return 418;' not in ajax):
+        raise ValueError('Missing Woo Mobile nonce handler')
+
+    site = re.sub(r'^    location = /app/invoices/? \{ return 302 /invoices/new/\?feishu=1; \}\n',
+                  '', current, flags=re.M)
+    if 'location = /app/invoices' in site:
+        raise ValueError('Unrecognized invoice redirect')
+    # The IAM backend owns staff authentication. Retire the legacy staff bridge.
+    for selector in ('^~ /api/staff/feishu/',
+                     '~ ^/(api/account/(login|register)|api/staff/login|api/review-media|api/reviews)$'):
+        if '    location ' + selector + ' {' in site:
+            site = site.replace(location(site, selector), '')
+    root = location(site, '/')
+    backend = location(site, '~ ^/(app|admin|store|hooks|webhooks)(/|$)')
+    auth = location(site, '^~ /auth/')
+    legacy = location(site, '~ ^/(payit|checkout/order-pay|api/invoices)(/|$)')
+    if (not re.search(r'proxy_pass http://127\.0\.0\.1:(8100|3001);', root)
+            or any('proxy_pass http://127.0.0.1:9055;' not in b for b in (backend, auth))
+            or 'proxy_pass http://127.0.0.1:8100;' not in legacy):
+        raise ValueError('Unexpected upstream')
+    invoices = location(site, '^~ /store/invoices/')
+    for block in (root, backend, auth, legacy, invoices):
+        updated = block.replace(':8100;', ':3001;') if block == root else block
+        if 'proxy_set_header X-Forwarded-Host ' not in block:
+            updated = updated.replace('proxy_set_header Host $host;',
+                                      'proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Host $host;')
+        if block in (legacy, invoices) and private_logs not in block:
+            updated = updated.replace('{\n', '{\n' + private_logs, 1)
+        site = site.replace(block, updated)
+    # Remove only our own exact insertions before rendering again. Reject
+    # partially edited managed blocks instead of duplicating routes or maps.
+    result = _render(3001, site, False)
+    if any(result.count(part) != 1 for part in (woo, ajax, collection)):
+        raise ValueError('Protected Woo or collection location changed')
+    return result
 
 
 def render_production_config(host='www.365d4u.com'):
@@ -170,9 +234,7 @@ def render_production_config(host='www.365d4u.com'):
         if 'payit|checkout/order-pay|api/invoices' not in block:
             return ''
         routes = ('^~ /payit/', '^~ /checkout/order-pay/', '^~ /api/invoices/',
-                  r'~ ^/assets/((fonts|layout|invoice-layout|invoice-payment)[.]css|'
-                  r'(invoice-navigation|address-states|invoice-payment|address-select)[.]js|'
-                  r'vendor/oceanpayment-(applepay-)?[a-f0-9]+[.]js|fonts/[^/]+[.]woff2|cards/[^/]+[.]png)$')
+                  ASSETS)
         body = block.split('\n', 1)[1]
         assets = re.sub(r'^        limit_req[^\n]+\n', '', body, flags=re.M)
         return ''.join('    location ' + route + ' {\n' + private_logs +
@@ -192,17 +254,24 @@ private_logs = '        access_log off;\n        error_log /dev/null crit;\n'
 
 def _render(port, template, production):
     routes = ('^~ /_next/', '= /pay', '^~ /pay/', '^~ /account', '^~ /account/api/')
-    if production:
-        routes += ('^~ /checkout/callback',)
+    routes += ('^~ /checkout/callback',)
+    if not production:
+        routes = tuple('= /account' if r == '^~ /account' else r for r in routes)
+        routes += ('^~ /account/', ASSETS, '= /health', '^~ /auth/staff/iam/',
+                   '= /auth/session', '= /auth/session/', '= /auth/token/refresh', '= /auth/token/refresh/')
     blocks = []
     for route in routes:
-        # A card URL contains a bearer token.
-        access = '        access_log off;\n        error_log /dev/null crit;\n' if route == '^~ /pay/' else ''
-        if production and route in ('^~ /pay/', '^~ /checkout/callback'):
+        upstream = port
+        if '/auth/' in route:
+            upstream = 9055
+        if route in (ASSETS, '= /health'):
+            upstream = 8100
+        access = private_logs if '/auth/' in route or route == ASSETS else ''
+        if route in ('^~ /pay/', '^~ /checkout/callback'):
             access = private_logs + '        limit_req zone=d4u_invoice burst=30 nodelay;\n        limit_req_status 429;\n'
         body_limit = '        client_max_body_size 64k;\n' if route == '^~ /account/api/' else ''
         blocks.append(f'''    location {route} {{
-{access}{body_limit}        proxy_pass http://127.0.0.1:{port};
+{access}{body_limit}        proxy_pass http://127.0.0.1:{upstream};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Host $host;
@@ -285,23 +354,26 @@ map "$d4u_crm_key_nonempty:$request_method:$request_uri" $d4u_crm_outside_api {
     if production:
         private_redirect = private_redirect.replace('pay|store/payment-cards', 'pay|payit|store/payment-cards|store/invoices|api/invoices|checkout/order-pay|checkout/callback')
         private_redirect = private_redirect.replace(')/ {', ')(/|$) {')
+    else:
+        private_redirect = private_redirect.replace(
+            'pay|store/payment-cards',
+            'pay|payit|store/payment-cards|store/invoices|api/invoices|checkout/order-pay|checkout/callback|auth/staff/iam'
+        ).replace(')/ {', ')(/|$) {')
+        guard = guard.replace('418', '419')
+        retired += '    location = /ready { return 404; }\n    location ^~ /ready/ { return 404; }\n'
+        blocks.append('    location ^~ /api/staff/ { return 404; }\n')
+        if '$d4u_crm_outside_api' in template:
+            for part, count in ((namespace_guard, 1), (guard + retired, 2),
+                                (private_redirect, 1), (limited + ''.join(blocks), 1)):
+                if template.count(part) != count:
+                    raise ValueError('Unexpected managed test vhost directives')
+                template = template.replace(part, '')
+        if re.search(r'\b(?:error_page|return) 419\b', template):
+            raise ValueError('CRM status already in use')
     guarded = namespace_guard + template.replace(name, name + guard + retired)
     return guarded.replace(redirect, private_redirect + redirect, 1).replace(anchor, limited + ''.join(blocks) + anchor, 1)
 
-def validate_test_config(c, config):
-    # Check the candidate with the host's installed modules, certificates and
-    # upstream configuration before replacing the live vhost or application.
-    probe = 'include /etc/nginx/modules-enabled/*.conf;\nevents {}\nhttp {\n' + config + '\n}'
-    deploy.run(c, "p=$(mktemp) && trap 'rm -f \"$p\"' EXIT && printf %s " +
-               shlex.quote(probe) + ' > "$p" && nginx -t -c "$p"')
 
-if __name__=='__main__':
-    test_config=render_test_config()
-    c=deploy.connect()
-    try:
-        validate_test_config(c, test_config)
-        s=c.open_sftp()
-        with s.file('/etc/nginx/sites-available/testmedusa.365d4u.com.conf','w') as f:f.write(test_config)
-        s.close()
-        print(deploy.run(c,'nginx -t && systemctl reload nginx'))
-    finally:c.close()
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.exit(importlib.import_module('deploy-test').main(sys.argv[1:], nginx_only=True))
