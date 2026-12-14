@@ -32,6 +32,12 @@ async function dashboard(t: TestContext, strictConsole = false) {
   const session = {
     signedIn: true, access: 200, superAdmin: false, finance: false,
     pages: ['orders', 'custom-orders'],
+    iamEnabled: true,
+    legacyFeishuEnabled: false,
+    passwordLoginEnabled: false,
+    emailPassProvider: false,
+    iamConfigDelayHang: false,
+    iamConfigRequests: 0,
   }
   if (strictConsole) page.on('console', message => {
     if (message.type() === 'error') errors.push(new Error(message.text()))
@@ -56,7 +62,9 @@ async function dashboard(t: TestContext, strictConsole = false) {
     if (/^\/admin\/layouts\/[^/]+\/configuration$/.test(path)) return reply({ configuration: null })
     switch (path) {
       case '/cloud/auth': return reply({ enabled: false })
-      case '/auth/user/providers': return reply({ providers: [] })
+      case '/auth/user/providers': return reply({
+        providers: session.emailPassProvider ? [{ id: 'emailpass', flow: 'credentials' }] : [],
+      })
       case '/auth/mfa/factors': return reply({ mfa_factors: [] })
       case '/admin/layouts/configurations': return reply({ configurations: [], count: 0 })
       case '/admin/modules': return reply({ modules: [] })
@@ -76,7 +84,20 @@ async function dashboard(t: TestContext, strictConsole = false) {
       case '/admin/users/me': return session.signedIn
         ? reply({ user: { id: 'usr', email: 'staff@admin.invalid' } }) : reply({}, 401)
       case '/admin/stores': return reply({ stores: [{ id: 'store', name: 'Test', supported_currencies: [] }] })
-      case '/auth/staff/iam/config': return reply({ enabled: true, start_path: '/auth/staff/iam/start' })
+      case '/auth/staff/iam/config': {
+        session.iamConfigRequests += 1
+        if (session.iamConfigDelayHang) {
+          // Hold request open without fulfilling to verify client-side abort/timeout recovery.
+          return
+        }
+        return reply({
+          enabled: session.iamEnabled,
+          password_login_enabled: session.passwordLoginEnabled,
+          legacy_feishu_enabled: session.legacyFeishuEnabled,
+          start_path: '/auth/staff/iam/start',
+          logout_path: '/auth/staff/iam/logout',
+        })
+      }
       case '/admin/staff-access/me': return session.access === 200 ? reply({
         grant: { enabled: true, super_admin: session.superAdmin, pages: session.pages },
         pages: STAFF_PAGES, auth_provider: 'staff-iam', iam_profile: { subject: 'sub', display_name: 'Test' },
@@ -257,25 +278,91 @@ async function checkLanguage(page: DashboardPage, language: Locale) {
   assert.match(await page.title(), /365d4u Store$/)
 }
 
-test('built sign-in translates immediately and persists both language choices', async t => {
+test('built sign-in translates immediately, hides Medusa branding, toggles emergency password mode, and persists languages', async t => {
   const { page, visit, session } = await dashboard(t, true)
   session.signedIn = false
+  session.emailPassProvider = true
+  session.passwordLoginEnabled = false
   await visit('login')
-  async function check(language: Locale) {
-    const zh = language === 'zhCN'
-    const title = zh ? '欢迎使用 365d4u Store' : 'Welcome to 365d4u Store'
-    await page.getByText(title, { exact: true }).waitFor()
-    await page.getByRole('button', { name: zh ? '使用 365D IAM 登录' : 'Sign in with 365D IAM' }).waitFor()
-    await checkLanguage(page, language)
-    assert.equal(await page.title(), title)
+
+  async function inspectLoginLayout(expectPasswordVisible: boolean) {
+    return page.evaluate(expected => {
+      const shell = document.querySelector('[data-d4u-login-shell="true"]') as HTMLElement | null
+      const wrap = shell?.parentElement as HTMLElement | null
+      const card = wrap?.parentElement as HTMLElement | null
+      const avatarBox = card?.children[0] as HTMLElement | null
+      const nativeTitle = card?.children[1] as HTMLElement | null
+      const form = wrap?.querySelector('form') as HTMLElement | null
+      const forgot = card ? (Array.from(card.children).find(el => el.tagName === 'SPAN') as HTMLElement | undefined) : undefined
+      const hasBackdropBlur = Array.from(document.querySelectorAll('*')).some(el => {
+        const s = getComputedStyle(el)
+        return (s.backdropFilter && s.backdropFilter !== 'none') ||
+          ((s as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter &&
+            (s as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter !== 'none')
+      })
+      return {
+        expected,
+        avatarHidden: avatarBox ? getComputedStyle(avatarBox).display === 'none' : false,
+        nativeTitleHidden: nativeTitle ? getComputedStyle(nativeTitle).display === 'none' : false,
+        formVisible: form ? getComputedStyle(form).display !== 'none' : false,
+        forgotVisible: forgot ? getComputedStyle(forgot).display !== 'none' : false,
+        cardWidth: card ? Math.round(card.getBoundingClientRect().width) : 0,
+        hasBackdropBlur,
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      }
+    }, expectPasswordVisible)
   }
-  await check('en')
+
+  async function check(language: Locale, expectPasswordVisible: boolean) {
+    const zh = language === 'zhCN'
+    const docTitle = zh ? '欢迎使用 365d4u Store' : 'Welcome to 365d4u Store'
+    await page.getByRole('heading', { name: '365d4u Store', exact: true }).waitFor()
+    assert.equal(await page.getByTestId('d4u-brand-mark').isVisible(), true)
+    const feishuBtn = page.getByRole('button', { name: zh ? '使用飞书登录' : 'Sign in with Feishu' })
+    await feishuBtn.waitFor()
+    assert.equal(await feishuBtn.locator('[data-testid="feishu-logo-svg"]').isVisible(), true)
+    await checkLanguage(page, language)
+    assert.equal(await page.title(), docTitle)
+    const layout = await inspectLoginLayout(expectPasswordVisible)
+    assert.equal(layout.avatarHidden, true, 'Medusa AvatarBox must be hidden')
+    assert.equal(layout.nativeTitleHidden, true, 'Duplicate native login title must be hidden')
+    assert.equal(layout.formVisible, expectPasswordVisible, 'Native password form visibility mismatch')
+    assert.equal(layout.forgotVisible, expectPasswordVisible, 'Forgot password visibility mismatch')
+    assert.equal(layout.hasBackdropBlur, false, 'backdrop-blur is forbidden')
+    assert.equal(layout.overflowX, false, 'Login page must have zero horizontal overflow')
+    assert.ok(layout.cardWidth > 320 && layout.cardWidth <= 420, `Unexpected card width: ${layout.cardWidth}`)
+  }
+
+  // 1. Production mode (password_login_enabled: false): clean Feishu-only card in EN & ZH
+  await check('en', false)
   for (const language of ['zhCN', 'en'] as const) {
     await page.getByTestId('admin-lang-' + language).click()
-    await check(language)
+    await check(language, false)
     await page.reload()
-    await check(language)
+    await check(language, false)
   }
+
+  // 2. Break-glass / dev mode (password_login_enabled: true): emergency password form visible & interactive
+  session.passwordLoginEnabled = true
+  await visit('login')
+  await check('en', true)
+  await page.getByTestId('d4u-emergency-password-divider').getByText('Emergency Password Sign-In', { exact: true }).waitFor()
+  const emailInput = page.locator('form input[name="email"]')
+  const passwordInput = page.locator('form input[name="password"]')
+  await emailInput.fill('admin@365d4u.com')
+  await passwordInput.fill('secret-pass')
+  assert.equal(await emailInput.inputValue(), 'admin@365d4u.com')
+  assert.equal(await passwordInput.inputValue(), 'secret-pass')
+
+  await page.getByTestId('admin-lang-zhCN').click()
+  await check('zhCN', true)
+  await page.getByTestId('d4u-emergency-password-divider').getByText('管理员应急密码登录', { exact: true }).waitFor()
+
+  // 3. Mobile viewport (390x844): zero horizontal overflow
+  session.passwordLoginEnabled = false
+  await page.setViewportSize({ width: 390, height: 844 })
+  await visit('login')
+  await check('zhCN', false)
 })
 
 test('built custom workspaces and native navigation switch together without reloading', async t => {
@@ -363,6 +450,165 @@ test('legacy Chinese preferences are migrated before native language detection',
   const { page, visit } = await dashboard(t, true)
   await page.context().addCookies([{ name: 'lng', value: 'zh-CN', url: origin }])
   await visit('login')
-  await page.getByText('欢迎使用 365d4u Store', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '使用飞书登录' }).waitFor()
+  assert.equal(await page.title(), '欢迎使用 365d4u Store')
   await checkLanguage(page, 'zhCN')
+})
+
+function srgbContrast(fgRgb: string, bgRgb: string): number {
+  const parse = (rgb: string) => {
+    const m = rgb.match(/\d+(?:\.\d+)?/g)
+    assert.ok(m && m.length >= 3, `Invalid RGB color: ${rgb}`)
+    return m.slice(0, 3).map(v => {
+      const c = Number(v) / 255
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+  }
+  const lum = ([r, g, b]: number[]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const l1 = lum(parse(fgRgb))
+  const l2 = lum(parse(bgRgb))
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+test('built login recovers from hung config via timeout, keeps dark-mode form contrast, avoids long-password overlap, and hides orphaned dividers', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.signedIn = false
+  session.emailPassProvider = true
+  session.iamEnabled = true
+  session.passwordLoginEnabled = true
+
+  // 1. P2-1 & P2-2: Dark mode (html.dark) form contrast, long password right-padding, eye vertical centering & toggle (desktop + mobile)
+  await visit('login?iam_error=access_denied')
+  await page.locator('form input[name="password"]').waitFor()
+  await page.evaluate(() => {
+    document.documentElement.classList.add('dark')
+    document.documentElement.style.colorScheme = 'dark'
+  })
+
+  // IAM alert keeps its own dark surface and readable text (not overwritten to dark text)
+  const alertColors = await page.getByTestId('staff-iam-error-alert').evaluate(el => {
+    const cs = getComputedStyle(el)
+    return { color: cs.color, bg: cs.backgroundColor }
+  })
+  assert.ok(srgbContrast(alertColors.color, alertColors.bg) >= 4.5, `Alert contrast too low: ${JSON.stringify(alertColors)}`)
+
+  const emailInput = page.locator('form input[name="email"]')
+  const passwordInput = page.locator('form input[name="password"]')
+  const eyeBtn = page.locator('form input[name="password"] + div > button')
+
+  const darkInputStyles = await page.evaluate(() => {
+    const email = document.querySelector('form input[name="email"]') as HTMLInputElement
+    const pw = document.querySelector('form input[name="password"]') as HTMLInputElement
+    const eye = document.querySelector('form input[name="password"] + div > button') as HTMLButtonElement
+    return {
+      emailCaret: getComputedStyle(email).caretColor,
+      pwCaret: getComputedStyle(pw).caretColor,
+      emailPlaceholder: getComputedStyle(email, '::placeholder').color,
+      pwPlaceholder: getComputedStyle(pw, '::placeholder').color,
+      eyeDefault: getComputedStyle(eye).color,
+    }
+  })
+  const white = 'rgb(255, 255, 255)'
+  assert.equal(darkInputStyles.emailCaret, 'rgb(17, 17, 17)')
+  assert.equal(darkInputStyles.pwCaret, 'rgb(17, 17, 17)')
+  assert.ok(srgbContrast(darkInputStyles.emailPlaceholder, white) >= 4.5, `Email placeholder contrast too low: ${darkInputStyles.emailPlaceholder}`)
+  assert.ok(srgbContrast(darkInputStyles.pwPlaceholder, white) >= 4.5, `Password placeholder contrast too low: ${darkInputStyles.pwPlaceholder}`)
+  assert.ok(srgbContrast(darkInputStyles.eyeDefault, white) >= 7, `Eye default contrast too low: ${darkInputStyles.eyeDefault}`)
+
+  // Eye hover & keyboard focus-visible in dark mode
+  await eyeBtn.hover()
+  const eyeHoverColor = await eyeBtn.evaluate(el => getComputedStyle(el).color)
+  assert.ok(srgbContrast(eyeHoverColor, white) >= 7, `Eye hover contrast too low: ${eyeHoverColor}`)
+  await passwordInput.focus()
+  await page.keyboard.press('Tab')
+  const eyeFocusColor = await eyeBtn.evaluate(el => getComputedStyle(el).color)
+  assert.ok(srgbContrast(eyeFocusColor, white) >= 7, `Eye focus-visible contrast too low: ${eyeFocusColor}`)
+
+  // Invalid email field Hint contrast in dark mode
+  await emailInput.fill('not-an-email')
+  await page.locator('form button[type="submit"]').click()
+  const hint = page.locator('form span.text-ui-fg-error')
+  await hint.waitFor()
+  const hintColor = await hint.evaluate(el => getComputedStyle(el).color)
+  assert.ok(srgbContrast(hintColor, white) >= 4.5, `Validation hint contrast too low in dark mode: ${hintColor}`)
+
+  // Long password right padding + eye toggle + vertical centering across desktop & narrow mobile
+  const longPassword = 'P@ssw0rd_Long_Verification_1234567890_ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  await passwordInput.fill(longPassword)
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    const sequence = ['password', 'text', 'password'] as const
+    for (let i = 0; i < sequence.length; i++) {
+      const expectedType = sequence[i]
+      assert.equal(await passwordInput.getAttribute('type'), expectedType)
+      const geometry = await page.evaluate(() => {
+        const pw = document.querySelector('form input[name="password"]') as HTMLInputElement
+        const wrap = pw.nextElementSibling as HTMLElement
+        const btn = wrap.querySelector('button') as HTMLButtonElement
+        const pwRect = pw.getBoundingClientRect()
+        const wrapRect = wrap.getBoundingClientRect()
+        const btnRect = btn.getBoundingClientRect()
+        const pr = parseFloat(getComputedStyle(pw).paddingRight)
+        return {
+          paddingRight: pr,
+          textRightEdge: pwRect.right - pr,
+          wrapLeft: wrapRect.left,
+          pwCenterY: (pwRect.top + pwRect.bottom) / 2,
+          btnCenterY: (btnRect.top + btnRect.bottom) / 2,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        }
+      })
+      assert.ok(geometry.paddingRight >= 40, `paddingRight too small (${geometry.paddingRight}) at ${viewport.width}px / ${expectedType}`)
+      assert.ok(geometry.textRightEdge <= geometry.wrapLeft + 0.5, `Password text overlaps eye container: ${JSON.stringify(geometry)}`)
+      assert.ok(Math.abs(geometry.pwCenterY - geometry.btnCenterY) <= 1.5, `Eye button not vertically centered: ${JSON.stringify(geometry)}`)
+      assert.equal(geometry.overflowX, false)
+      if (i < sequence.length - 1) {
+        await eyeBtn.click()
+      }
+    }
+  }
+
+  // 2. P2-3: Legacy Feishu with password disabled leaves no orphaned emergency divider; missing form also hides divider
+  await page.setViewportSize({ width: 1440, height: 900 })
+  session.iamEnabled = false
+  session.legacyFeishuEnabled = true
+  session.passwordLoginEnabled = false
+  session.emailPassProvider = false
+  await visit('login')
+  await page.getByTestId('legacy-feishu-login-card').waitFor()
+  assert.equal(await page.getByTestId('d4u-emergency-password-divider').count(), 0)
+
+  session.iamEnabled = true
+  session.legacyFeishuEnabled = false
+  session.passwordLoginEnabled = true
+  session.emailPassProvider = false
+  await visit('login')
+  await page.getByTestId('staff-iam-login-card').waitFor()
+  assert.equal(
+    await page.getByTestId('d4u-emergency-password-divider').evaluate(el => getComputedStyle(el).display),
+    'none'
+  )
+
+  // 3. P1-1: Hung /auth/staff/iam/config times out automatically, restores ready password form + Retry, and Retry recovers
+  session.emailPassProvider = true
+  session.iamEnabled = true
+  session.passwordLoginEnabled = false
+  session.iamConfigDelayHang = true
+  session.iamConfigRequests = 0
+  await visit('login')
+  await page.getByRole('status').waitFor()
+  // During brief initial loading, native form exists in DOM and is temporarily hidden
+  assert.equal(await page.locator('form').evaluate(el => getComputedStyle(el).display), 'none')
+  // After 8s application timeout, Retry button & native password form + Reset link become visible automatically
+  const retryBtn = page.getByRole('button', { name: 'Retry' })
+  await retryBtn.waitFor({ timeout: 12000 })
+  assert.equal(await page.locator('form').evaluate(el => getComputedStyle(el).display), 'flex')
+  assert.equal(await page.getByRole('link', { name: 'Reset' }).isVisible(), true)
+
+  // Clicking Retry with healthy IAM config recovers Feishu SSO and hides password form again
+  session.iamConfigDelayHang = false
+  await retryBtn.click()
+  await page.getByRole('button', { name: 'Sign in with Feishu' }).waitFor()
+  assert.ok(session.iamConfigRequests >= 2)
+  assert.equal(await page.locator('form').evaluate(el => getComputedStyle(el).display), 'none')
 })

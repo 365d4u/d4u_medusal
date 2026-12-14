@@ -25,3 +25,222 @@
 .d4u-tab-panel[hidden],.d4u-admin [hidden]{display:none!important}.d4u-admin-heading{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:4px}.d4u-admin-heading>div>p,.d4u-admin-heading>p{margin-bottom:0;color:#646970}
 .d4u-admin [data-testid="admin-language-switch"] button{border:0;min-height:auto;padding:3px 8px;background:transparent;color:#50575e;font-size:12px}.d4u-admin [data-testid="admin-language-switch"] button[aria-pressed="true"]{background:#fff;color:#1d2327;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 @media(max-width:760px){.d4u-admin{padding:16px}.d4u-admin .form-row{grid-template-columns:1fr;gap:6px}.d4u-admin .form-row>span{padding:0}.d4u-admin .settings-split{grid-template-columns:1fr;gap:16px}.d4u-admin .settings-menu{flex-direction:row;overflow:auto;border-right:0;border-bottom:1px solid #dcdcde;padding:0 0 10px}.d4u-admin .settings-menu button{white-space:nowrap;flex-shrink:0}.d4u-tabs button{padding:9px 12px}.d4u-admin td,.d4u-admin th{padding:8px}}
+
+/* 365d4u Store branded /app/login shell (scoped strictly via :has, solid surfaces only) */
+div:has(> div > div > [data-d4u-login-shell="true"]) {
+  background-color: #F7F6F3;
+  padding: 24px 16px;
+  box-sizing: border-box;
+  overflow-x: clip;
+}
+div:has(> div > [data-d4u-login-shell="true"]) {
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  background-color: #FFFFFF;
+  border: 1px solid #E5E2DC;
+  border-radius: 16px;
+  padding: 32px;
+  box-shadow: 0 1px 2px rgba(11, 11, 11, 0.04), 0 16px 40px -20px rgba(11, 11, 11, 0.1);
+  box-sizing: border-box;
+}
+div:has(> div > [data-d4u-login-shell="true"]) > :nth-child(1),
+div:has(> div > [data-d4u-login-shell="true"]) > :nth-child(2) {
+  display: none;
+}
+div:has(> [data-d4u-login-shell="true"]) {
+  width: 100%;
+  gap: 0;
+}
+[data-d4u-login-shell="true"][data-d4u-password-disabled="true"] ~ * {
+  display: none;
+}
+div:has(> div > [data-d4u-login-shell="true"][data-d4u-password-disabled="true"]) > span {
+  display: none;
+}
+div:has(> [data-d4u-login-shell="true"]):not(:has(> form)) [data-testid="d4u-emergency-password-divider"] {
+  display: none;
+}
+div:has(> [data-d4u-login-shell="true"]) > form {
+  width: 100%;
+  gap: 14px;
+}
+div:has(> [data-d4u-login-shell="true"]) > form > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+div:has(> [data-d4u-login-shell="true"]) > form label:empty {
+  display: none;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input {
+  height: 42px;
+  border-radius: 10px;
+  background-color: #FFFFFF;
+  border: 1px solid #DDD9D1;
+  box-shadow: none;
+  color: #111111;
+  caret-color: #111111;
+  font-size: 13.5px;
+  padding-left: 12px;
+  padding-right: 12px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] {
+  padding-right: 42px;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] + div {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  height: auto;
+  width: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px solid #E5E2DC;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] + div > button {
+  color: #52525B;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] + div > button:hover,
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] + div > button:focus-visible,
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] + div > button:active {
+  color: #111111;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input[name="password"] + div > button:focus-visible {
+  outline: 2px solid #111111;
+  outline-offset: 2px;
+  box-shadow: none;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input::placeholder {
+  color: #6E6A63;
+  opacity: 1;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input:hover {
+  background-color: #FFFFFF;
+  border-color: #C9C4BA;
+}
+div:has(> [data-d4u-login-shell="true"]) > form input:focus {
+  background-color: #FFFFFF;
+  border-color: #111111;
+  box-shadow: 0 0 0 2px rgba(17, 17, 17, 0.08);
+  outline: none;
+}
+div:has(> [data-d4u-login-shell="true"]) > form span.text-ui-fg-error {
+  color: #BE123C;
+}
+div:has(> [data-d4u-login-shell="true"]) > form button[type="submit"] {
+  height: 42px;
+  border-radius: 10px;
+  background-color: #F7F6F3;
+  background-image: none;
+  color: #111111;
+  border: 1px solid #DDD9D1;
+  box-shadow: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+div:has(> [data-d4u-login-shell="true"]) > form button[type="submit"]::after {
+  display: none;
+}
+div:has(> [data-d4u-login-shell="true"]) > form button[type="submit"]:hover {
+  background-color: #EFEDE8;
+  border-color: #C9C4BA;
+}
+div:has(> [data-d4u-login-shell="true"]) > form button[type="submit"]:focus-visible {
+  outline: 2px solid #0B0B0B;
+  outline-offset: 2px;
+}
+div:has(> div > [data-d4u-login-shell="true"]) > span {
+  margin: 18px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #6E6A63;
+  text-align: center;
+}
+div:has(> div > [data-d4u-login-shell="true"]) > span a {
+  color: #111111;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: #C9C4BA;
+}
+div:has(> div > [data-d4u-login-shell="true"]) > span a:hover {
+  color: #0B0B0B;
+  text-decoration-color: #0B0B0B;
+}
+[data-d4u-login-shell="true"] [data-testid="admin-language-switch"] {
+  background-color: #F7F6F3;
+  border-color: #E5E2DC;
+  border-radius: 8px;
+  padding: 2px;
+}
+[data-d4u-login-shell="true"] [data-testid="admin-language-switch"] button {
+  border-radius: 6px;
+  color: #6E6A63;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 500;
+}
+[data-d4u-login-shell="true"] [data-testid="admin-language-switch"] button[aria-pressed="true"] {
+  background-color: #FFFFFF;
+  color: #0B0B0B;
+  box-shadow: 0 1px 2px rgba(11, 11, 11, 0.08);
+}
+.d4u-login-feishu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid #0B0B0B;
+  background-color: #0B0B0B;
+  color: #FFFFFF;
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
+}
+.d4u-login-feishu-btn:hover:not(:disabled) {
+  background-color: #1F1F1F;
+  box-shadow: 0 6px 16px -8px rgba(11, 11, 11, 0.45);
+}
+.d4u-login-feishu-btn:active:not(:disabled) {
+  background-color: #000000;
+  transform: translateY(0.5px);
+}
+.d4u-login-feishu-btn:focus-visible {
+  outline: 2px solid #0B0B0B;
+  outline-offset: 2px;
+}
+.d4u-login-feishu-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.d4u-login-feishu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background-color: #FFFFFF;
+  flex-shrink: 0;
+}
+@media(max-width:480px) {
+  div:has(> div > div > [data-d4u-login-shell="true"]) {
+    padding: 16px;
+  }
+  div:has(> div > [data-d4u-login-shell="true"]) {
+    padding: 24px 20px;
+    border-radius: 14px;
+  }
+}

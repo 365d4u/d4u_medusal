@@ -4,6 +4,7 @@ export const DEFAULT_STAFF_RETURN_TO = '/app/order-center'
 export const DEFAULT_IAM_START_PATH = '/auth/staff/iam/start'
 export const DEFAULT_IAM_LOGOUT_PATH = '/auth/staff/iam/logout'
 export const DEFAULT_LOGIN_PATH = '/app/login'
+export const DEFAULT_IAM_CONFIG_TIMEOUT_MS = 8000
 
 export const VALID_CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
 export type CustomOrderRole = (typeof VALID_CUSTOM_ORDER_ROLES)[number]
@@ -340,26 +341,58 @@ export function navigateTopWindow(url: string): void {
   window.location.assign(url)
 }
 
+export interface FetchStaffIamConfigOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
 export async function fetchStaffIamConfig(
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: FetchStaffIamConfigOptions
 ): Promise<StaffIamPublicConfig | null> {
+  const rawTimeout = options?.timeoutMs
+  const timeoutMs =
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? rawTimeout
+      : DEFAULT_IAM_CONFIG_TIMEOUT_MS
+  const externalSignal = options?.signal
+  if (externalSignal?.aborted) return null
+
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort()
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const abortedPromise = new Promise<null>(resolve => {
+    controller.signal.addEventListener('abort', () => resolve(null), { once: true })
+  })
+  timer = setTimeout(() => controller.abort(), timeoutMs)
+
   try {
-    const res = await fetchFn('/auth/staff/iam/config', {
-      credentials: 'include',
-      cache: 'no-store',
-    })
-    if (!res.ok) return null
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
-    if (!body || typeof body.enabled !== 'boolean') return null
-    return {
-      enabled: body.enabled === true,
-      password_login_enabled: body.password_login_enabled === true,
-      legacy_feishu_enabled: body.legacy_feishu_enabled === true,
-      start_path: sanitizeRelativeEndpointPath(body.start_path, DEFAULT_IAM_START_PATH),
-      logout_path: sanitizeRelativeEndpointPath(body.logout_path, DEFAULT_IAM_LOGOUT_PATH),
-    }
+    const requestPromise = (async (): Promise<StaffIamPublicConfig | null> => {
+      const res = await fetchFn('/auth/staff/iam/config', {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || !res.ok) return null
+      const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+      if (controller.signal.aborted || !body || typeof body.enabled !== 'boolean') return null
+      return {
+        enabled: body.enabled === true,
+        password_login_enabled: body.password_login_enabled === true,
+        legacy_feishu_enabled: body.legacy_feishu_enabled === true,
+        start_path: sanitizeRelativeEndpointPath(body.start_path, DEFAULT_IAM_START_PATH),
+        logout_path: sanitizeRelativeEndpointPath(body.logout_path, DEFAULT_IAM_LOGOUT_PATH),
+      }
+    })().catch(() => null)
+
+    return await Promise.race([requestPromise, abortedPromise])
   } catch {
     return null
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', onExternalAbort)
   }
 }
 
