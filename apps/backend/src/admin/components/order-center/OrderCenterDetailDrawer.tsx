@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
   Badge,
@@ -36,6 +36,8 @@ import {
   REFUND_STATUS_META,
   RISK_STATUS_META,
   STAFF_ACTION_ORDER,
+  MAX_ORDER_CENTS,
+  OrderCenterApiError,
   buildOrderCommandPayload,
   formatMinorAmount,
   formatMinorInputDefault,
@@ -44,7 +46,9 @@ import {
   getBlockReasonLabel,
   getEffectiveRefundCapMinor,
   getReviewReasonLabel,
-  isVersionConflictError,
+  isOrderAccessError,
+  prepareOrderAction,
+  type PreparedOrderAction,
   mapOrderCenterErrorMessage,
   orderCenterApi,
   sanitizeSingleLineText,
@@ -107,6 +111,7 @@ interface ActionFormState {
   amount_major: string
   reference: string
   allocation_id: string
+  refund_mode?: 'gateway' | 'offline'
   offline_reference: string
   // review_artifact
   artifact_id: string
@@ -131,7 +136,6 @@ function createInitialFormState(order: StaffOrderDetail): ActionFormState {
     ''
   const firstPendingArtifact =
     order.custom?.artifacts.find(a => a.review_status === 'pending_review')?.id ??
-    order.custom?.artifacts[0]?.id ??
     ''
   const defaultRefundCap = getEffectiveRefundCapMinor(order, firstRefundableAlloc)
 
@@ -178,11 +182,23 @@ function createInitialFormState(order: StaffOrderDetail): ActionFormState {
   }
 }
 
-export function OrderCenterDetailDrawer({
+export function OrderCenterDetailDrawer(props: OrderCenterDetailDrawerProps) {
+  // Only unresolved commands survive closing or switching orders. A grant change
+  // unmounts the workbench and drops this in-memory map, including any PII.
+  const [commands] = useState(() => new Map<string, PreparedOrderAction>())
+  if (!props.orderId) return null
+  return <OpenOrderDrawer key={props.orderId} {...props} orderId={props.orderId} commands={commands} />
+}
+
+function OpenOrderDrawer({
+  commands,
   orderId,
   onClose,
   onOrderMutated,
-}: OrderCenterDetailDrawerProps) {
+}: OrderCenterDetailDrawerProps & {
+  orderId: string
+  commands: Map<string, PreparedOrderAction>
+}) {
   const [detail, setDetail] = useState<StaffOrderDetail | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -193,51 +209,86 @@ export function OrderCenterDetailDrawer({
   const [versionConflict, setVersionConflict] = useState(false)
   const [lastExecution, setLastExecution] = useState<OrderActionExecutionResult | null>(null)
   const [showBlockedList, setShowBlockedList] = useState(true)
+  const [pending, setPending] = useState(() => commands.get(orderId))
+  const conflictVersionRef = useRef<string | null>(null)
+  const snapshotRef = useRef<StaffOrderDetail | null>(null)
+  const inFlightRef = useRef(false)
+  const currentIdRef = useRef<string | null>(null)
   const reqSeqRef = useRef(0)
 
-  const loadDetail = useCallback(
-    async (targetId: string, opts?: { preserveReceipt?: boolean }) => {
-      const seq = ++reqSeqRef.current
-      setLoading(true)
-      setLoadError(null)
-      if (!opts?.preserveReceipt) {
-        setLastExecution(null)
-      }
-      try {
-        const order = await orderCenterApi.getOrderDetail(targetId)
-        if (seq !== reqSeqRef.current) return
-        setDetail(order)
-        setVersionConflict(false)
-        setActionError(null)
-        setActiveAction(prev => (prev && order.allowed_actions.includes(prev) ? prev : null))
-      } catch (err) {
-        if (seq !== reqSeqRef.current) return
-        setLoadError(mapOrderCenterErrorMessage(err, '无法加载权威订单详情'))
-      } finally {
-        if (seq === reqSeqRef.current) {
-          setLoading(false)
-        }
-      }
-    },
-    []
-  )
+  const isCurrent = useCallback((seq: number) =>
+    currentIdRef.current === orderId && reqSeqRef.current === seq, [orderId])
 
-  useEffect(() => {
-    if (!orderId) {
-      setDetail(null)
-      setActiveAction(null)
-      setFormState(null)
-      setLoadError(null)
-      setActionError(null)
+  const invalidate = useCallback(() => {
+    currentIdRef.current = null
+    reqSeqRef.current++
+    snapshotRef.current = null
+    inFlightRef.current = false
+  }, [])
+
+  const clearForm = useCallback(() => {
+    setActiveAction(null)
+    setFormState(null)
+    setActionError(null)
+  }, [])
+
+  const denyAccess = useCallback((err: unknown) => {
+    snapshotRef.current = null
+    commands.delete(orderId)
+    setPending(undefined)
+    setDetail(null)
+    setLastExecution(null)
+    setLoadError(mapOrderCenterErrorMessage(err))
+    clearForm()
+    onOrderMutated()
+  }, [clearForm, commands, onOrderMutated, orderId])
+
+  const loadDetail = useCallback(async () => {
+    if (currentIdRef.current !== orderId || inFlightRef.current) return
+    const seq = ++reqSeqRef.current
+    inFlightRef.current = true
+    snapshotRef.current = null
+    setLoading(true)
+    setLoadError(null)
+    setDetail(null)
+    clearForm()
+    try {
+      const order = await orderCenterApi.getOrderDetail(orderId)
+      if (!isCurrent(seq)) return
+      if (order.version === conflictVersionRef.current) {
+        setLoadError('订单版本仍然过期，请稍后刷新并重新核对。')
+        return
+      }
+      conflictVersionRef.current = null
+      snapshotRef.current = order
+      setDetail(order)
       setVersionConflict(false)
-      setLastExecution(null)
-      return
+    } catch (err) {
+      if (!isCurrent(seq)) return
+      if (isOrderAccessError(err)) denyAccess(err)
+      else setLoadError(mapOrderCenterErrorMessage(err, '无法加载权威订单详情'))
+    } finally {
+      if (isCurrent(seq)) {
+        inFlightRef.current = false
+        setLoading(false)
+      }
     }
-    void loadDetail(orderId)
-  }, [orderId, loadDetail])
+  }, [clearForm, denyAccess, isCurrent, orderId])
+
+  useLayoutEffect(() => {
+    currentIdRef.current = orderId
+    void loadDetail()
+    return invalidate
+  }, [invalidate, loadDetail, orderId])
+
+  const actionsLocked = loading || submitting || !!loadError || !!pending || versionConflict
+  const canStart = (action: StaffOrderAction) =>
+    !actionsLocked && !inFlightRef.current && currentIdRef.current === orderId &&
+    detail?.order_id === orderId && detail === snapshotRef.current &&
+    !commands.has(orderId) && detail.allowed_actions.includes(action)
 
   const openActionPanel = (action: StaffOrderAction) => {
-    if (!detail || !detail.allowed_actions.includes(action)) return
+    if (!detail || !canStart(action)) return
     const nextState = createInitialFormState(detail)
     if (action === 'refund') {
       const cap = getEffectiveRefundCapMinor(detail, nextState.allocation_id)
@@ -254,7 +305,7 @@ export function OrderCenterDetailDrawer({
     setFormState(nextState)
     setActiveAction(action)
     setActionError(null)
-    setVersionConflict(false)
+    setLastExecution(null)
   }
 
   const allowedStaffActions = useMemo(() => {
@@ -342,6 +393,7 @@ export function OrderCenterDetailDrawer({
           allocation_id: sanitizeSingleLineText(form.allocation_id),
           amount_major: form.amount_major,
           reason: sanitizeSingleLineText(form.reason),
+          refund_mode: form.refund_mode,
           offline_reference: sanitizeSingleLineText(form.offline_reference),
         }
       case 'review_artifact':
@@ -381,50 +433,82 @@ export function OrderCenterDetailDrawer({
     }
   }
 
-  const handleActionSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!detail || !activeAction || !formState) return
-
+  const sendCommand = async (command: PreparedOrderAction) => {
+    if (currentIdRef.current !== orderId || command.orderId !== orderId || inFlightRef.current) return
+    const seq = ++reqSeqRef.current
+    inFlightRef.current = true
+    commands.set(orderId, command)
+    setSubmitting(true)
     setActionError(null)
-    setVersionConflict(false)
+    setLastExecution(null)
+    let refresh = false
+    try {
+      const execution = await command.execute()
+      if (!isCurrent(seq)) return
+      if (execution.receipt.status === 'applied') commands.delete(orderId)
+      setPending(commands.get(orderId))
+      setLastExecution(execution)
+      clearForm()
+      refresh = true
+      onOrderMutated()
+    } catch (err) {
+      if (!isCurrent(seq)) return
+      if (isOrderAccessError(err)) {
+        denyAccess(err)
+        return
+      }
+      if (!(err instanceof OrderCenterApiError) || err.isActionPending || err.status >= 500 || err.status === 408) {
+        // Missing or uncertain outcome. Never issue a fresh key for this operation.
+        clearForm()
+        setPending(command)
+        setActionError(err instanceof OrderCenterApiError && err.isActionPending
+          ? '原操作仍在处理中（409），操作结果待核对。'
+          : '操作结果待核对，请使用原幂等键核对，避免重复执行。')
+      } else {
+        commands.delete(orderId)
+        setPending(undefined)
+        if (err.isVersionConflict) {
+          snapshotRef.current = null
+          conflictVersionRef.current = command.version
+          setVersionConflict(true)
+        }
+        setActionError(mapOrderCenterErrorMessage(err, '执行订单动作失败'))
+      }
+    } finally {
+      if (isCurrent(seq)) {
+        inFlightRef.current = false
+        setSubmitting(false)
+        if (refresh) void loadDetail()
+      }
+    }
+  }
 
-    const draft = buildDraftFromForm(activeAction, formState)
-    const built = buildOrderCommandPayload(detail, draft)
+  const handleActionSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!detail || !activeAction || !formState || !canStart(activeAction)) return
+    const built = buildOrderCommandPayload(detail, buildDraftFromForm(activeAction, formState))
     if (!built.ok) {
       setActionError(built.error)
       return
     }
-
-    setSubmitting(true)
-    try {
-      const execution = await orderCenterApi.executeOrderAction(detail.order_id, built.payload)
-      setLastExecution(execution)
-      setActiveAction(null)
-      setFormState(null)
-      if (execution.httpStatus === 202 || execution.receipt.status === 'pending') {
-        toast.info(`动作已受理（处理中 202）：${ORDER_ACTION_META[activeAction].label}`)
-      } else {
-        toast.success(`动作执行成功：${ORDER_ACTION_META[activeAction].label}`)
-      }
-      onOrderMutated()
-      await loadDetail(detail.order_id, { preserveReceipt: true })
-    } catch (err) {
-      if (isVersionConflictError(err)) {
-        setVersionConflict(true)
-      }
-      setActionError(mapOrderCenterErrorMessage(err, '执行订单动作失败'))
-    } finally {
-      setSubmitting(false)
-    }
+    void sendCommand(prepareOrderAction(orderId, built.payload))
   }
 
+  const pendingArtifacts = detail?.custom?.artifacts.filter(a => a.review_status === 'pending_review') ?? []
+  const selectedAllocation = detail?.finance?.allocations.find(a => a.allocation_id === formState?.allocation_id)
+  const customRefund = detail?.order_kind === 'custom' && selectedAllocation?.basis === 'custom_tranche'
   const selectedRefundCap = useMemo(() => {
     if (!detail || !formState) return null
     return getEffectiveRefundCapMinor(detail, formState.allocation_id)
   }, [detail, formState])
 
   return (
-    <Drawer open={Boolean(orderId)} onOpenChange={open => !open && onClose()}>
+    <Drawer open onOpenChange={open => {
+      if (!open) {
+        invalidate()
+        onClose()
+      }
+    }}>
       <Drawer.Content className="max-w-3xl">
         <Drawer.Header>
           <div className="flex w-full items-start justify-between gap-3 pr-6">
@@ -471,8 +555,8 @@ export function OrderCenterDetailDrawer({
                   type="button"
                   size="small"
                   variant="secondary"
-                  disabled={loading}
-                  onClick={() => void loadDetail(orderId)}
+                  disabled={loading || submitting}
+                  onClick={() => void loadDetail()}
                 >
                   <ArrowPath />
                   刷新快照
@@ -483,6 +567,69 @@ export function OrderCenterDetailDrawer({
         </Drawer.Header>
 
         <Drawer.Body className="space-y-5 overflow-y-auto p-5">
+          {pending && (
+            <Alert variant="warning">
+              <div className="space-y-2 text-xs">
+                <div>原操作「{ORDER_ACTION_META[pending.action].label}」结果待核对。仅重送原请求，清除记录不会撤销操作。</div>
+                <div className="font-mono">idempotency_key: {pending.idempotencyKey}</div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="small"
+                    disabled={loading || submitting}
+                    onClick={() => {
+                      if (commands.get(orderId) === pending) void sendCommand(pending)
+                    }}
+                  >
+                    核对原操作（同幂等键重查）
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    disabled={loading || submitting}
+                    onClick={() => {
+                      if (inFlightRef.current || currentIdRef.current !== orderId || commands.get(orderId) !== pending) return
+                      commands.delete(orderId)
+                      setPending(undefined)
+                      setLastExecution(null)
+                      void loadDetail()
+                    }}
+                  >
+                    清除待核对记录
+                  </Button>
+                </div>
+              </div>
+            </Alert>
+          )}
+          {/* Execution Receipt Banner */}
+          {lastExecution && (
+            <Alert
+              variant={
+                lastExecution.httpStatus === 202 || lastExecution.receipt.status === 'pending'
+                  ? 'warning'
+                  : 'success'
+              }
+            >
+              <div className="space-y-1 text-xs">
+                <div className="font-semibold">
+                  {lastExecution.httpStatus === 202 || lastExecution.receipt.status === 'pending'
+                    ? `操作已受理等待最终确认（HTTP ${lastExecution.httpStatus} · status: pending）`
+                    : `操作已生效（HTTP ${lastExecution.httpStatus} · status: applied）`}
+                </div>
+                <div className="font-mono">
+                  action: {lastExecution.receipt.action} · action_id: {lastExecution.receipt.action_id}
+                  {lastExecution.receipt.resource_id
+                    ? ` · resource_id: ${lastExecution.receipt.resource_id}`
+                    : ''}
+                </div>
+                <div className="font-mono text-ui-fg-subtle">
+                  idempotency_key: {lastExecution.idempotencyKey}
+                </div>
+              </div>
+            </Alert>
+          )}
+          {actionError && !activeAction && <Alert variant="warning">{actionError}</Alert>}
           {loading && !detail ? (
             <div className="space-y-4">
               <Skeleton className="h-20 w-full" />
@@ -491,13 +638,16 @@ export function OrderCenterDetailDrawer({
             </div>
           ) : loadError && !detail ? (
             <div className="space-y-3">
-              <Alert variant="error">{loadError}</Alert>
+              <Alert variant="error">
+                {lastExecution && '动作已提交成功，但最新快照刷新失败，请手动刷新。'}
+                {loadError}
+              </Alert>
               {orderId && (
                 <Button
                   type="button"
                   size="small"
                   variant="secondary"
-                  onClick={() => void loadDetail(orderId)}
+                  onClick={() => void loadDetail()}
                 >
                   <ArrowPath />
                   重试加载
@@ -506,36 +656,6 @@ export function OrderCenterDetailDrawer({
             </div>
           ) : detail && formattedAmounts ? (
             <>
-              {loadError && <Alert variant="error">{loadError}</Alert>}
-
-              {/* Execution Receipt Banner */}
-              {lastExecution && (
-                <Alert
-                  variant={
-                    lastExecution.httpStatus === 202 || lastExecution.receipt.status === 'pending'
-                      ? 'warning'
-                      : 'success'
-                  }
-                >
-                  <div className="space-y-1 text-xs">
-                    <div className="font-semibold">
-                      {lastExecution.httpStatus === 202 || lastExecution.receipt.status === 'pending'
-                        ? `操作已受理等待最终确认（HTTP ${lastExecution.httpStatus} · status: pending）`
-                        : `操作已生效并自动刷新最新快照（HTTP ${lastExecution.httpStatus} · status: applied）`}
-                    </div>
-                    <div className="font-mono">
-                      action: {lastExecution.receipt.action} · action_id: {lastExecution.receipt.action_id}
-                      {lastExecution.receipt.resource_id
-                        ? ` · resource_id: ${lastExecution.receipt.resource_id}`
-                        : ''}
-                    </div>
-                    <div className="font-mono text-ui-fg-subtle">
-                      idempotency_key: {lastExecution.idempotencyKey}
-                    </div>
-                  </div>
-                </Alert>
-              )}
-
               {/* Primary Order Info & Aliases */}
               <section className="space-y-3 rounded-lg border border-ui-border-base p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -990,7 +1110,7 @@ export function OrderCenterDetailDrawer({
                       服务端驱动动作栏
                     </Heading>
                     <Text size="xsmall" className="text-ui-fg-subtle">
-                      所有可执行按钮与禁用原因均严格读取服务端 allowed_actions / blocked_actions，前端零硬编码业务规则。
+                      可执行动作及受阻原因来自当前订单快照。请在提交前核对订单号和金额。
                     </Text>
                   </div>
                   <Badge color={allowedStaffActions.length > 0 ? 'green' : 'grey'} size="2xsmall">
@@ -1020,6 +1140,7 @@ export function OrderCenterDetailDrawer({
                                 ? 'danger'
                                 : 'secondary'
                           }
+                          disabled={actionsLocked}
                           onClick={() => openActionPanel(action)}
                         >
                           {meta.label}
@@ -1030,7 +1151,7 @@ export function OrderCenterDetailDrawer({
                 )}
 
                 {/* Inline Active Action Form */}
-                {activeAction && formState && (
+                {activeAction && formState && detail.allowed_actions.includes(activeAction) && (
                   <form
                     onSubmit={handleActionSubmit}
                     className="space-y-4 rounded-lg border border-ui-border-interactive bg-ui-bg-subtle/30 p-4"
@@ -1048,11 +1169,8 @@ export function OrderCenterDetailDrawer({
                         type="button"
                         size="small"
                         variant="transparent"
-                        onClick={() => {
-                          setActiveAction(null)
-                          setActionError(null)
-                          setVersionConflict(false)
-                        }}
+                        disabled={submitting || versionConflict}
+                        onClick={clearForm}
                       >
                         收起
                       </Button>
@@ -1060,7 +1178,7 @@ export function OrderCenterDetailDrawer({
 
                     {activeAction === 'verify_address' && (
                       <Alert variant="info">
-                        将基于当前快照版本 <span className="font-mono">{detail.version.slice(0, 12)}</span> 对该单当前收货地址摘要记录员工审核通过。提交后会自动生成 UUID 幂等键并刷新最新快照。
+                        将基于当前快照版本 <span className="font-mono">{detail.version.slice(0, 12)}</span> 对该单当前收货地址摘要记录员工审核通过。提交前会生成 UUID 幂等键，提交后会请求最新快照。
                       </Alert>
                     )}
 
@@ -1172,6 +1290,9 @@ export function OrderCenterDetailDrawer({
 
                     {activeAction === 'propose_quote' && (
                       <div className="space-y-3">
+                        <Text size="xsmall" className="text-ui-fg-muted">
+                          商品价、运费及合计上限均为 {formatMinorAmount(MAX_ORDER_CENTS, detail.currency_code, detail.minor_digits)}。
+                        </Text>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
                             <Label htmlFor="oc-quote-prod">
@@ -1361,6 +1482,8 @@ export function OrderCenterDetailDrawer({
                                     ? {
                                         ...prev,
                                         allocation_id: value,
+                                        refund_mode: undefined,
+                                        offline_reference: '',
                                         amount_major:
                                           cap !== null && cap > 0 && detail.minor_digits !== null
                                             ? formatMinorInputDefault(cap, detail.minor_digits)
@@ -1390,21 +1513,37 @@ export function OrderCenterDetailDrawer({
                             </Select>
                           </div>
                         ) : (
-                          <div className="space-y-1">
-                            <Label htmlFor="oc-refund-alloc-manual">
-                              退款分摊/支付 ID (allocation_id) *
-                            </Label>
-                            <Input
-                              id="oc-refund-alloc-manual"
-                              value={formState.allocation_id}
-                              onChange={e =>
-                                setFormState(
-                                  prev => prev && { ...prev, allocation_id: e.target.value }
-                                )
-                              }
-                              required
-                            />
-                          </div>
+                          <Alert variant="warning">暂无可选的退款分摊，请刷新或核对财务权限。</Alert>
+                        )}
+
+                        {customRefund && (
+                          <fieldset className="space-y-2 text-sm">
+                            <legend>请核对原收款渠道并选择退款方式 *</legend>
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="radio"
+                                name="refund-mode"
+                                value="gateway"
+                                checked={formState.refund_mode === 'gateway'}
+                                onChange={() => setFormState(prev =>
+                                  prev && { ...prev, refund_mode: 'gateway', offline_reference: '' }
+                                )}
+                                required
+                              />
+                              通过原网关原路退款（仅适用于通过网关收款的分摊）
+                            </label>
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="radio"
+                                name="refund-mode"
+                                value="offline"
+                                checked={formState.refund_mode === 'offline'}
+                                onChange={() => setFormState(prev => prev && { ...prev, refund_mode: 'offline' })}
+                                required
+                              />
+                              已完成线下退款（补录凭据，仅适用于人工线下收款的分摊）
+                            </label>
+                          </fieldset>
                         )}
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1435,14 +1574,15 @@ export function OrderCenterDetailDrawer({
                             )}
                           </div>
 
-                          {detail.order_kind === 'custom' && (
+                          {customRefund && formState.refund_mode === 'offline' && (
                             <div className="space-y-1">
                               <Label htmlFor="oc-refund-offline">
-                                线下实退凭据 (offline_reference，线下原路退时填写)
+                                线下实退凭据 (offline_reference) *
                               </Label>
                               <Input
                                 id="oc-refund-offline"
-                                placeholder="线下渠道退款流水号（在线渠道留空）"
+                                placeholder="线下退款流水号"
+                                required
                                 value={formState.offline_reference}
                                 onChange={e =>
                                   setFormState(
@@ -1475,7 +1615,7 @@ export function OrderCenterDetailDrawer({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
                             <Label htmlFor="oc-artifact-id">待审交付物 *</Label>
-                            {detail.custom && detail.custom.artifacts.length > 0 ? (
+                            {pendingArtifacts.length > 0 ? (
                               <Select
                                 value={formState.artifact_id}
                                 onValueChange={value =>
@@ -1486,7 +1626,7 @@ export function OrderCenterDetailDrawer({
                                   <Select.Value placeholder="选择交付物" />
                                 </Select.Trigger>
                                 <Select.Content>
-                                  {detail.custom.artifacts.map(art => (
+                                  {pendingArtifacts.map(art => (
                                     <Select.Item key={art.id} value={art.id}>
                                       第 {art.stage} 阶 · {art.kind} · {art.review_status} ({art.id})
                                     </Select.Item>
@@ -1494,16 +1634,7 @@ export function OrderCenterDetailDrawer({
                                 </Select.Content>
                               </Select>
                             ) : (
-                              <Input
-                                id="oc-artifact-id"
-                                value={formState.artifact_id}
-                                onChange={e =>
-                                  setFormState(
-                                    prev => prev && { ...prev, artifact_id: e.target.value }
-                                  )
-                                }
-                                required
-                              />
+                              <Alert variant="warning">当前没有待审交付物，无法提交代审。</Alert>
                             )}
                           </div>
                           <div className="space-y-1">
@@ -1533,9 +1664,10 @@ export function OrderCenterDetailDrawer({
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor="oc-artifact-evidence">代审凭据 / 备注 (evidence，可选)</Label>
+                          <Label htmlFor="oc-artifact-evidence">代审凭据 (evidence) *</Label>
                           <Textarea
                             id="oc-artifact-evidence"
+                            required
                             rows={2}
                             placeholder="记录客户沟通确认截图/消息时间或修改意见"
                             value={formState.evidence}
@@ -1685,9 +1817,10 @@ export function OrderCenterDetailDrawer({
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1">
-                            <Label htmlFor="oc-ship-carrier">承运商 (carrier) *</Label>
+                            <Label htmlFor="oc-ship-carrier">承运商 (carrier){detail.order_kind === 'custom' && '，最多 80 字符'} *</Label>
                             <Input
                               id="oc-ship-carrier"
+                              maxLength={detail.order_kind === 'custom' ? 80 : undefined}
                               placeholder="例如：DHL / FedEx / UPS"
                               value={formState.carrier}
                               onChange={e =>
@@ -1697,9 +1830,10 @@ export function OrderCenterDetailDrawer({
                             />
                           </div>
                           <div className="space-y-1">
-                            <Label htmlFor="oc-ship-tracking">运单号 (tracking_number) *</Label>
+                            <Label htmlFor="oc-ship-tracking">运单号 (tracking_number){detail.order_kind === 'custom' && '，最多 120 字符'} *</Label>
                             <Input
                               id="oc-ship-tracking"
+                              maxLength={detail.order_kind === 'custom' ? 120 : undefined}
                               placeholder="请输入快递运单号"
                               value={formState.tracking_number}
                               onChange={e =>
@@ -1768,7 +1902,7 @@ export function OrderCenterDetailDrawer({
                               type="button"
                               size="small"
                               variant="secondary"
-                              onClick={() => void loadDetail(orderId)}
+                              onClick={() => void loadDetail()}
                             >
                               <ArrowPath />
                               立即刷新最新快照
@@ -1783,12 +1917,8 @@ export function OrderCenterDetailDrawer({
                         type="button"
                         size="small"
                         variant="secondary"
-                        disabled={submitting}
-                        onClick={() => {
-                          setActiveAction(null)
-                          setActionError(null)
-                          setVersionConflict(false)
-                        }}
+                        disabled={submitting || versionConflict}
+                        onClick={clearForm}
                       >
                         取消
                       </Button>
@@ -1796,7 +1926,9 @@ export function OrderCenterDetailDrawer({
                         type="submit"
                         size="small"
                         variant={ORDER_ACTION_META[activeAction].destructive ? 'danger' : 'primary'}
-                        disabled={submitting}
+                        disabled={actionsLocked ||
+                          (activeAction === 'review_artifact' && (!pendingArtifacts.length || !formState.evidence.trim())) ||
+                          (activeAction === 'refund' && (!selectedAllocation || (customRefund && !formState.refund_mode)))}
                         isLoading={submitting}
                       >
                         确认执行：{ORDER_ACTION_META[activeAction].label}

@@ -1,3 +1,5 @@
+import { MAX_ORDER_CENTS } from '../../shared/contracts/money'
+
 export const ORDER_FILTER_VALUES = {
   order_kind: ['standard', 'custom', 'invoice'],
   source: ['storefront', 'admin_workbench', 'crm_inbox', 'customization', 'manual_invoice'],
@@ -212,7 +214,7 @@ export type OrderCommandBody =
       action: 'review_artifact'
       artifact_id: string
       decision: 'approved' | 'revision_requested'
-      evidence?: string
+      evidence: string
     }
   | { action: 'cancel'; reason: string }
   | { action: 'set_address'; address: DeliveryAddress }
@@ -280,6 +282,8 @@ export type ValidationResult<T> =
   | { ok: false; error: string }
 
 export const MAX_REPLAY_WINDOW_MS = 86_400_000 // 24 hours exact backend ceiling
+export const MAX_ORDER_OFFSET = 2_147_483_647
+export { MAX_ORDER_CENTS }
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 const VERSION_HEX_RE = /^[a-f0-9]{64}$/
@@ -308,11 +312,18 @@ export function isVersionConflictError(err: unknown): err is OrderCenterApiError
   return err instanceof OrderCenterApiError && err.isVersionConflict
 }
 
+export function isOrderAccessError(err: unknown): boolean {
+  return err instanceof OrderCenterApiError && [401, 403, 404].includes(err.status)
+}
+
 export function mapOrderCenterErrorMessage(
   err: unknown,
   fallback = '订单中心请求失败，请稍后重试。'
 ): string {
   if (err instanceof OrderCenterApiError) {
+    if (err.status === 401) return '登录会话已失效，请重新登录后台。'
+    if (err.status === 403) return '当前账号缺少此订单域或操作的权限，无法执行。'
+    if (err.status === 404) return '未找到该订单，或当前账号无权查看该订单。'
     switch (err.code) {
       case 'ORDER_VERSION_CONFLICT':
         return '订单版本已过期（409 版本冲突），期间订单状态或金额已变更，请先刷新获取最新权威快照后再操作。'
@@ -324,12 +335,6 @@ export function mapOrderCenterErrorMessage(
         return '筛选条件或分页参数格式无效，请检查后重试。'
       case 'INVALID_ORDER_ACTION':
         return '提交的操作参数不符合契约校验，请检查必填字段、金额与时间窗范围。'
-      case 'ORDER_SIGN_IN_REQUIRED':
-        return '登录会话已失效，请重新登录后台。'
-      case 'ORDER_ACCESS_DENIED':
-        return '当前账号缺少此订单域或操作的权限，无法执行。'
-      case 'ORDER_NOT_FOUND':
-        return '未找到该订单，或当前账号无权查看该订单。'
       case 'ORDER_SOURCE_UNAVAILABLE':
         return '权威订单数据源暂不可用或需对账恢复（503），请稍后重试。'
       default:
@@ -359,6 +364,12 @@ export function generateOrderCenterIdempotencyKey(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+export function orderSearchError(q: string): string | null {
+  if (q.length > 128) return '精确搜索编号不能超过 128 个字符。'
+  if (CONTROL_CHAR_RE.test(q)) return '精确搜索编号不能包含制表符、换行或其他控制字符。'
+  return null
+}
+
 export function buildOrderCenterListQuery(params: OrderListQueryParams = {}): string {
   const qs = new URLSearchParams()
   const filterKeys: Array<keyof typeof ORDER_FILTER_VALUES> = [
@@ -379,8 +390,10 @@ export function buildOrderCenterListQuery(params: OrderListQueryParams = {}): st
       }
     }
   }
-  if (typeof params.q === 'string' && params.q.trim()) {
-    qs.set('q', params.q.trim().slice(0, 128))
+  if (typeof params.q === 'string') {
+    const error = orderSearchError(params.q)
+    if (error) throw new OrderCenterApiError(400, 'INVALID_ORDER_QUERY', error)
+    if (params.q.trim()) qs.set('q', params.q.trim())
   }
   if (typeof params.currency_code === 'string' && /^[a-z]{3}$/i.test(params.currency_code.trim())) {
     qs.set('currency_code', params.currency_code.trim().toLowerCase())
@@ -388,7 +401,10 @@ export function buildOrderCenterListQuery(params: OrderListQueryParams = {}): st
   if (typeof params.limit === 'number' && Number.isSafeInteger(params.limit) && params.limit >= 1) {
     qs.set('limit', String(Math.min(100, params.limit)))
   }
-  if (typeof params.offset === 'number' && Number.isSafeInteger(params.offset) && params.offset >= 0) {
+  if (params.offset !== undefined) {
+    if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset > MAX_ORDER_OFFSET) {
+      throw new OrderCenterApiError(400, 'INVALID_ORDER_QUERY', '分页偏移量必须是 0 至 2147483647 的整数。')
+    }
     qs.set('offset', String(params.offset))
   }
   return qs.toString()
@@ -448,18 +464,26 @@ export function formatMinorInputDefault(minor: number, minorDigits: number): str
   return `${major}.${frac}`
 }
 
-/**
- * Strictly parses a human-entered decimal currency string into a safe integer in minor units.
- * Avoids floating-point multiplication errors completely.
- */
+const CURRENCY_SYMBOLS: Record<string, string> = { '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY' }
+
+function currencyPrefix(value: string) {
+  const text = value.match(/^(?:[a-z]{3}|[$€£¥])/i)?.[0]
+  return text ? { text, code: CURRENCY_SYMBOLS[text] ?? text.toUpperCase() } : null
+}
+
+/** Parse exact minor units without floating-point multiplication or currency conversion. */
 export function parseMajorToMinor(
   raw: string,
   minorDigits: number,
+  currencyCode: string,
   options?: { allowZero?: boolean; maxMinor?: number }
 ): number | null {
   if (!Number.isSafeInteger(minorDigits) || minorDigits < 0 || minorDigits > 6) return null
-  if (typeof raw !== 'string') return null
-  const cleaned = raw.trim().replace(/^(?:[A-Z]{3}\s+|\$)/i, '').trim()
+  if (typeof raw !== 'string' || !/^[a-z]{3}$/i.test(currencyCode)) return null
+  const value = raw.trim()
+  const prefix = currencyPrefix(value)
+  if (prefix && prefix.code !== currencyCode.toUpperCase()) return null
+  const cleaned = prefix ? value.slice(prefix.text.length).trim() : value
   if (!cleaned || cleaned.startsWith('-')) return null
 
   const parts = cleaned.split('.')
@@ -594,6 +618,7 @@ export type OrderCommandDraft =
       allocation_id: string
       amount_major: string
       reason: string
+      refund_mode?: 'gateway' | 'offline'
       offline_reference?: string
     }
   | {
@@ -631,6 +656,17 @@ export function buildOrderCommandPayload(
   const version = order.version
   const currencyCode = order.currency_code.trim().toLowerCase()
   const minorDigits = order.minor_digits
+  const amountError = (raw: string, label: string, zeroAllowed = false) => {
+    const prefix = currencyPrefix(raw.trim())
+    const code = currencyCode.toUpperCase()
+    return prefix && prefix.code !== code
+      ? `${label}的前缀 ${prefix.text} 与订单币种 ${code} 不匹配，请核对后重填。`
+      : `${label}必须是${zeroAllowed ? '非负' : '大于 0 的'}有效 ${code} 金额，请检查格式和小数位数。`
+  }
+
+  if ((draft.action === 'record_payment' || draft.action === 'refund') && (!order.amounts || !order.finance)) {
+    return { ok: false, error: '缺少权威金额或财务快照，无法收款或退款，请刷新或核对权限。' }
+  }
 
   switch (draft.action) {
     case 'verify_address':
@@ -682,13 +718,16 @@ export function buildOrderCommandPayload(
       if (minorDigits === null || !Number.isSafeInteger(minorDigits)) {
         return { ok: false, error: '当前订单缺少币种精度信息，无法构造报价。' }
       }
-      const productMinor = parseMajorToMinor(draft.product_major, minorDigits, { allowZero: false })
+      const productMinor = parseMajorToMinor(draft.product_major, minorDigits, currencyCode)
       if (productMinor === null || productMinor < 1) {
-        return { ok: false, error: '商品金额必须为大于 0 的合法金额' }
+        return { ok: false, error: amountError(draft.product_major, '商品金额') }
       }
-      const shippingMinor = parseMajorToMinor(draft.shipping_major, minorDigits, { allowZero: true })
+      const shippingMinor = parseMajorToMinor(draft.shipping_major, minorDigits, currencyCode, { allowZero: true })
       if (shippingMinor === null || shippingMinor < 0) {
-        return { ok: false, error: '运费必须为大于或等于 0 的合法金额' }
+        return { ok: false, error: amountError(draft.shipping_major, '运费', true) }
+      }
+      if (productMinor > MAX_ORDER_CENTS || shippingMinor > MAX_ORDER_CENTS || productMinor + shippingMinor > MAX_ORDER_CENTS) {
+        return { ok: false, error: `商品金额、运费及两者合计均不能超过 ${formatMinorAmount(MAX_ORDER_CENTS, currencyCode, minorDigits)}。` }
       }
       const reason = validateContractString(draft.reason, '改价原因')
       if (!reason.ok) return reason
@@ -745,9 +784,9 @@ export function buildOrderCommandPayload(
       if (minorDigits === null || !Number.isSafeInteger(minorDigits) || !/^[a-z]{3}$/.test(currencyCode)) {
         return { ok: false, error: '当前订单币种或精度异常，无法登记人工收款。' }
       }
-      const amountMinor = parseMajorToMinor(draft.amount_major, minorDigits, { allowZero: false })
+      const amountMinor = parseMajorToMinor(draft.amount_major, minorDigits, currencyCode)
       if (amountMinor === null || amountMinor < 1) {
-        return { ok: false, error: '登记收款金额必须大于 0' }
+        return { ok: false, error: amountError(draft.amount_major, '收款金额') }
       }
       if (order.amounts && amountMinor > order.amounts.due_minor) {
         return {
@@ -778,34 +817,34 @@ export function buildOrderCommandPayload(
       }
       const allocationId = validateContractString(draft.allocation_id, '退款分摊/支付记录 (allocation_id)')
       if (!allocationId.ok) return allocationId
-      const amountMinor = parseMajorToMinor(draft.amount_major, minorDigits, { allowZero: false })
+      const amountMinor = parseMajorToMinor(draft.amount_major, minorDigits, currencyCode)
       if (amountMinor === null || amountMinor < 1) {
-        return { ok: false, error: '退款金额必须大于 0' }
+        return { ok: false, error: amountError(draft.amount_major, '退款金额') }
       }
-      if (order.finance) {
-        const alloc = order.finance.allocations.find(item => item.allocation_id === allocationId.value)
-        if (!alloc) {
-          return { ok: false, error: '所选分摊记录不在当前财务可退清单中，请刷新后重试。' }
-        }
-        const cap = getEffectiveRefundCapMinor(order, alloc.allocation_id)
-        if (cap !== null && amountMinor > cap) {
-          return {
-            ok: false,
-            error: `退款金额超过可退上限（当前上限 ${formatMinorAmount(cap, currencyCode, minorDigits)}）`,
-          }
+      const alloc = order.finance?.allocations.find(item => item.allocation_id === allocationId.value)
+      if (!alloc) {
+        return { ok: false, error: '所选分摊记录不在当前财务可退清单中，请刷新后重试。' }
+      }
+      const cap = getEffectiveRefundCapMinor(order, alloc.allocation_id)
+      if (cap === null || amountMinor > cap) {
+        return {
+          ok: false,
+          error: `退款金额超过可退上限（当前上限 ${formatMinorAmount(cap, currencyCode, minorDigits)}）`,
         }
       }
       const reason = validateContractString(draft.reason, '退款原因')
       if (!reason.ok) return reason
-      const offlineRaw = draft.offline_reference?.trim() ?? ''
-      if (offlineRaw && order.order_kind !== 'custom') {
-        return { ok: false, error: '原生标品/账单退款仅走支付工作流，不能填写线下退款凭据。' }
+      const custom = order.order_kind === 'custom' && alloc.basis === 'custom_tranche'
+      if (custom && draft.refund_mode !== 'gateway' && draft.refund_mode !== 'offline') {
+        return { ok: false, error: '请核对原收款渠道并选择退款方式。' }
       }
       let offlineRef: string | undefined
-      if (offlineRaw) {
-        const res = validateContractString(offlineRaw, '线下退款凭据 (offline_reference)')
+      if (custom && draft.refund_mode === 'offline') {
+        const res = validateContractString(draft.offline_reference ?? '', '线下退款凭据 (offline_reference)')
         if (!res.ok) return res
         offlineRef = res.value
+      } else if (draft.refund_mode === 'offline' || draft.offline_reference?.trim()) {
+        return { ok: false, error: '原生支付或网关退款不能填写线下退款凭据。' }
       }
       return {
         ok: true,
@@ -827,12 +866,11 @@ export function buildOrderCommandPayload(
       if (draft.decision !== 'approved' && draft.decision !== 'revision_requested') {
         return { ok: false, error: '请选择评审结论（通过或要求修改）' }
       }
-      let evidence: string | undefined
-      if (draft.evidence && draft.evidence.trim()) {
-        const res = validateContractString(draft.evidence, '评审说明/代审凭据')
-        if (!res.ok) return res
-        evidence = res.value
+      if (!order.custom?.artifacts.some(a => a.id === artifactId.value && a.review_status === 'pending_review')) {
+        return { ok: false, error: '所选交付物不在当前待审清单中，请刷新后重试。' }
       }
+      const evidence = validateContractString(draft.evidence ?? '', '代审凭据 (evidence)')
+      if (!evidence.ok) return evidence
       return {
         ok: true,
         payload: {
@@ -840,7 +878,7 @@ export function buildOrderCommandPayload(
           version,
           artifact_id: artifactId.value,
           decision: draft.decision,
-          ...(evidence ? { evidence } : {}),
+          evidence: evidence.value,
         },
       }
     }
@@ -894,9 +932,10 @@ export function buildOrderCommandPayload(
     }
 
     case 'ship': {
-      const carrier = validateContractString(draft.carrier, '承运商 (carrier)')
+      const custom = order.order_kind === 'custom'
+      const carrier = validateContractString(draft.carrier, '承运商 (carrier)', custom ? 80 : undefined)
       if (!carrier.ok) return carrier
-      const tracking = validateContractString(draft.tracking_number, '运单号 (tracking_number)')
+      const tracking = validateContractString(draft.tracking_number, '运单号 (tracking_number)', custom ? 120 : undefined)
       if (!tracking.ok) return tracking
       const rawFulfillmentId = draft.fulfillment_id?.trim() ?? ''
       if (order.order_kind === 'custom') {
@@ -970,8 +1009,9 @@ export function validateReplayRequest(
   if (draft.target !== 'webhook' && draft.target !== 'amqp') {
     return { ok: false, error: '目标通道仅支持 webhook 或 amqp' }
   }
-  const eventId = validateContractString(draft.event_id, '事件 ID (event_id)')
-  if (!eventId.ok) return eventId
+  if (typeof draft.event_id !== 'string' || !draft.event_id || /\s/.test(draft.event_id) || CONTROL_CHAR_RE.test(draft.event_id)) {
+    return { ok: false, error: '请填写单一事件 ID，不能包含空白或控制字符。' }
+  }
   const reason = validateContractString(draft.reason, '审计重放原因 (reason)', 500)
   if (!reason.ok) return reason
 
@@ -994,7 +1034,7 @@ export function validateReplayRequest(
     ok: true,
     payload: {
       environment: draft.environment,
-      event_id: eventId.value,
+      event_id: draft.event_id,
       target: draft.target,
       from: new Date(start).toISOString(),
       to: new Date(end).toISOString(),
@@ -1019,6 +1059,60 @@ async function parseErrorResponse(response: Response): Promise<OrderCenterApiErr
   }
   return new OrderCenterApiError(response.status, code, message)
 }
+
+// Serialize once. Reconciliation must never mix a new snapshot or draft into an old key.
+export function prepareOrderAction(orderId: string, input: OrderCommandInput) {
+  const safeId = validateOrderIdParam(orderId)
+  if (typeof input.version !== 'string' || !VERSION_HEX_RE.test(input.version)) {
+    throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', '缺少有效的订单快照版本 (version)')
+  }
+  const idempotencyKey =
+    typeof input.idempotency_key === 'string' && input.idempotency_key.trim()
+      ? input.idempotency_key.trim()
+      : generateOrderCenterIdempotencyKey()
+  if (!IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
+    throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', '幂等键 (idempotency_key) 格式非法')
+  }
+  const payload: OrderCommandPayload = {
+    ...input,
+    idempotency_key: idempotencyKey,
+  }
+  const body = JSON.stringify(payload)
+  async function execute(fetchFn: typeof fetch = globalThis.fetch): Promise<OrderActionExecutionResult> {
+    const response = await fetchFn(
+      `/admin/order-center/orders/${encodeURIComponent(safeId)}/actions`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body,
+      }
+    )
+    if (!response.ok) throw await parseErrorResponse(response)
+    const data = (await response.json()) as { receipt: OrderCommandReceipt }
+    const receipt = data?.receipt
+    if (
+      !receipt || typeof receipt.action_id !== 'string' || !receipt.action_id.trim() ||
+      receipt.order_id !== safeId || receipt.action !== payload.action || receipt.previous_version !== payload.version ||
+      !((response.status === 200 && receipt.status === 'applied') ||
+        (response.status === 202 && receipt.status === 'pending'))
+    ) {
+      throw new OrderCenterApiError(503, 'INVALID_ACTION_RECEIPT', '动作回执异常，请按原幂等键核对。')
+    }
+    return {
+      receipt: data.receipt,
+      httpStatus: response.status,
+      idempotencyKey,
+    }
+  }
+  return Object.freeze({ orderId: safeId, action: payload.action, version: payload.version, idempotencyKey, execute })
+}
+
+export type PreparedOrderAction = ReturnType<typeof prepareOrderAction>
 
 export const orderCenterApi = {
   async listOrders(
@@ -1050,7 +1144,7 @@ export const orderCenterApi = {
     })
     if (!response.ok) throw await parseErrorResponse(response)
     const data = (await response.json()) as { order: StaffOrderDetail }
-    if (!data || !data.order) {
+    if (data?.order?.order_id !== safeId) {
       throw new OrderCenterApiError(503, 'ORDER_SOURCE_UNAVAILABLE', '订单详情响应缺失')
     }
     return data.order
@@ -1061,44 +1155,7 @@ export const orderCenterApi = {
     input: OrderCommandInput,
     fetchFn: typeof fetch = globalThis.fetch
   ): Promise<OrderActionExecutionResult> {
-    const safeId = validateOrderIdParam(orderId)
-    if (typeof input.version !== 'string' || !VERSION_HEX_RE.test(input.version)) {
-      throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', '缺少有效的订单快照版本 (version)')
-    }
-    const idempotencyKey =
-      typeof input.idempotency_key === 'string' && input.idempotency_key.trim()
-        ? input.idempotency_key.trim()
-        : generateOrderCenterIdempotencyKey()
-    if (!IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
-      throw new OrderCenterApiError(400, 'INVALID_ORDER_ACTION', '幂等键 (idempotency_key) 格式非法')
-    }
-    const payload: OrderCommandPayload = {
-      ...input,
-      idempotency_key: idempotencyKey,
-    }
-    const response = await fetchFn(
-      `/admin/order-center/orders/${encodeURIComponent(safeId)}/actions`,
-      {
-        method: 'POST',
-        credentials: 'include',
-        cache: 'no-store',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      }
-    )
-    if (!response.ok) throw await parseErrorResponse(response)
-    const data = (await response.json()) as { receipt: OrderCommandReceipt }
-    if (!data || !data.receipt) {
-      throw new OrderCenterApiError(503, 'ORDER_SOURCE_UNAVAILABLE', '动作执行回执缺失')
-    }
-    return {
-      receipt: data.receipt,
-      httpStatus: response.status,
-      idempotencyKey,
-    }
+    return prepareOrderAction(orderId, input).execute(fetchFn)
   },
 
   async replayOrderEvent(
@@ -1120,7 +1177,12 @@ export const orderCenterApi = {
       body: JSON.stringify(validated.payload),
     })
     if (!response.ok) throw await parseErrorResponse(response)
-    return (await response.json()) as OrderEventReplayReceipt
+    const receipt = await response.json().catch(() => null) as OrderEventReplayReceipt | null
+    if (response.status !== 202 || typeof receipt?.replay_id !== 'string' || !receipt.replay_id.trim() ||
+        receipt.event_id !== validated.payload.event_id || receipt.target !== validated.payload.target) {
+      throw new OrderCenterApiError(response.status, 'INVALID_REPLAY_RECEIPT', '重放响应异常，结果待核对。')
+    }
+    return receipt
   },
 }
 

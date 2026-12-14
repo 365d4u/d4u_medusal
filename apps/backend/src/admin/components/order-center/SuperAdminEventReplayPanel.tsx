@@ -40,7 +40,11 @@ function buildWindowPreset(hours: number): { from: string; to: string } {
   }
 }
 
-export function SuperAdminEventReplayPanel() {
+export function SuperAdminEventReplayPanel({ isSuperAdmin }: { isSuperAdmin: boolean }) {
+  return isSuperAdmin === true ? <ReplayForm /> : null
+}
+
+function ReplayForm() {
   const initialWindow = useMemo(() => buildWindowPreset(6), [])
   const [environment, setEnvironment] = useState<OrderEventEnvironment>('production')
   const [target, setTarget] = useState<OrderEventTarget>('webhook')
@@ -90,7 +94,7 @@ export function SuperAdminEventReplayPanel() {
 
     const validation = validateReplayRequest({
       environment,
-      event_id: sanitizeSingleLineText(eventId),
+      event_id: eventId,
       target,
       from: fromValue,
       to: toValue,
@@ -192,6 +196,14 @@ export function SuperAdminEventReplayPanel() {
               id="oc-replay-event-id"
               placeholder="例如：order-v1:production:order_01...:fully_paid:1"
               value={eventId}
+              onPaste={e => {
+                const raw = e.clipboardData.getData('text')
+                if (/[\r\n]/.test(raw)) {
+                  e.preventDefault()
+                  setEventId('')
+                  setError('请粘贴单一事件 ID，不能包含换行。')
+                }
+              }}
               onChange={e => setEventId(e.target.value)}
               required
             />

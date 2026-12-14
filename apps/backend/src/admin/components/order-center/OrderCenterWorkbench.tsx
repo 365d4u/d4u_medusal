@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Alert,
@@ -23,6 +23,7 @@ import {
 } from '@medusajs/icons'
 import {
   FULFILLMENT_STATUS_META,
+  MAX_ORDER_OFFSET,
   ORDER_FILTER_VALUES,
   ORDER_KIND_META,
   ORDER_SOURCE_LABELS,
@@ -32,8 +33,10 @@ import {
   RISK_STATUS_META,
   formatOrderAmountsSummary,
   formatOrderDateTime,
+  isOrderAccessError,
   mapOrderCenterErrorMessage,
   orderCenterApi,
+  orderSearchError,
   type FulfillmentStatus,
   type OrderKind,
   type OrderListQueryParams,
@@ -60,7 +63,8 @@ const KIND_TABS: Array<{ value: '' | OrderKind; label: string }> = [
   { value: 'invoice', label: '人工账单 (Invoice)' },
 ]
 
-export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps) {
+export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
+  const isSuperAdmin = props.isSuperAdmin === true
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [orderKind, setOrderKind] = useState<'' | OrderKind>('')
@@ -75,14 +79,12 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
   const [appliedCurrency, setAppliedCurrency] = useState('')
   const [offset, setOffset] = useState(0)
 
-  const [page, setPage] = useState<OrderPage | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [inputError, setInputError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
   const [showReplayPanel, setShowReplayPanel] = useState(false)
 
   const selectedOrderId = searchParams.get('order_id')
-  const reqSeqRef = useRef(0)
+  const refreshList = useCallback(() => setRefreshTick(prev => prev + 1), [])
 
   const setSelectedOrderId = useCallback(
     (nextId: string | null) => {
@@ -99,35 +101,19 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
     [setSearchParams]
   )
 
-  const loadOrders = useCallback(async () => {
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError(null)
-    const params: OrderListQueryParams = {
-      order_kind: orderKind || undefined,
-      order_status: orderStatus || undefined,
-      payment_status: paymentStatus || undefined,
-      refund_status: refundStatus || undefined,
-      fulfillment_status: fulfillmentStatus || undefined,
-      risk_status: riskStatus || undefined,
-      currency_code: appliedCurrency || undefined,
-      q: appliedQ || undefined,
-      limit: PAGE_LIMIT,
-      offset,
-    }
-    try {
-      const data = await orderCenterApi.listOrders(params)
-      if (seq !== reqSeqRef.current) return
-      setPage(data)
-    } catch (err) {
-      if (seq !== reqSeqRef.current) return
-      setError(mapOrderCenterErrorMessage(err, '无法加载统一订单中心列表'))
-    } finally {
-      if (seq === reqSeqRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [
+  // Each query (including explicit retries) owns its result, totals and pagination.
+  const query = useMemo<OrderListQueryParams>(() => ({
+    order_kind: orderKind || undefined,
+    order_status: orderStatus || undefined,
+    payment_status: paymentStatus || undefined,
+    refund_status: refundStatus || undefined,
+    fulfillment_status: fulfillmentStatus || undefined,
+    risk_status: riskStatus || undefined,
+    currency_code: appliedCurrency || undefined,
+    q: appliedQ || undefined,
+    limit: PAGE_LIMIT,
+    offset,
+  }), [
     orderKind,
     orderStatus,
     paymentStatus,
@@ -140,19 +126,41 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
     refreshTick,
   ])
 
+  const [result, setResult] = useState<{
+    query: OrderListQueryParams
+    page: OrderPage | null
+    error?: unknown
+  } | null>(null)
   useEffect(() => {
-    void loadOrders()
-  }, [loadOrders])
+    let current = true
+    void orderCenterApi.listOrders(query).then(
+      page => { if (current) setResult({ query, page }) },
+      error => { if (current) setResult({ query, page: null, error }) }
+    )
+    return () => { current = false }
+  }, [query])
+
+  const loading = result?.query !== query
+  const page = !loading && !inputError ? result?.page ?? null : null
+  const error = inputError ?? (!loading && !page
+    ? mapOrderCenterErrorMessage(result?.error, '无法加载统一订单中心列表')
+    : null)
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault()
+    const invalidQuery = orderSearchError(qInput)
+    if (invalidQuery) {
+      setInputError(invalidQuery)
+      return
+    }
     const cleanQ = qInput.trim()
     const cleanCurrency = currencyInput.trim().toLowerCase()
     if (cleanCurrency && !/^[a-z]{3}$/.test(cleanCurrency)) {
-      setError('币种筛选须为 3 位 ISO 字母代码（如 usd、cad、eur），或留空。')
+      setInputError('币种筛选须为 3 位 ISO 字母代码（如 usd、cad、eur），或留空。')
       return
     }
-    setError(null)
+    setInputError(null)
+    refreshList()
     setAppliedQ(cleanQ)
     setAppliedCurrency(cleanCurrency)
     setOffset(0)
@@ -170,7 +178,7 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
     setAppliedQ('')
     setAppliedCurrency('')
     setOffset(0)
-    setError(null)
+    setInputError(null)
   }
 
   const hasActiveFilters = Boolean(
@@ -181,7 +189,8 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
       fulfillmentStatus ||
       riskStatus ||
       appliedCurrency ||
-      appliedQ
+      appliedQ ||
+      inputError
   )
 
   const handleToggleReviewOnly = () => {
@@ -190,8 +199,8 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
   }
 
   const totalCount = page?.count ?? 0
-  const rangeStart = totalCount === 0 ? 0 : offset + 1
-  const rangeEnd = Math.min(offset + PAGE_LIMIT, totalCount)
+  const rangeStart = page?.orders.length ? page.offset + 1 : 0
+  const rangeEnd = page?.orders.length ? Math.min(page.offset + page.orders.length, totalCount) : 0
 
   return (
     <div className="space-y-5">
@@ -235,7 +244,7 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
               size="small"
               variant="secondary"
               disabled={loading}
-              onClick={() => setRefreshTick(prev => prev + 1)}
+              onClick={refreshList}
             >
               <ArrowPath />
               刷新列表
@@ -245,7 +254,7 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
       </Container>
 
       {/* Super Admin Bounded Event Replay Panel (Strict Super Admin Only) */}
-      {isSuperAdmin && showReplayPanel && <SuperAdminEventReplayPanel />}
+      {isSuperAdmin && showReplayPanel && <SuperAdminEventReplayPanel isSuperAdmin={isSuperAdmin} />}
 
       {/* Authoritative Currency Totals & Unpriced Summary Bar */}
       <OrderCenterSummaryBar page={page} loading={loading} />
@@ -299,6 +308,15 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
               <Input
                 placeholder="精确搜索：原生订单 ID / 主单号 (#1001, INV-1002, CO-...) / 原生展示号 / 定制 ID / cd_no"
                 value={qInput}
+                onPaste={e => {
+                  // A single-line input silently strips newlines before onChange.
+                  const raw = e.clipboardData.getData('text')
+                  if (/[\r\n]/.test(raw)) {
+                    e.preventDefault()
+                    setQInput(raw)
+                    setInputError(orderSearchError(raw))
+                  }
+                }}
                 onChange={e => setQInput(e.target.value)}
                 aria-label="多编号别名检索"
               />
@@ -423,13 +441,13 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
 
         {error && <Alert variant="error">{error}</Alert>}
 
-        {appliedQ && page && page.orders.length > 1 && (
+        {page && query.q && page.count > 1 && (
           <Alert variant="info">
             <div className="flex items-center gap-1.5 text-xs">
               <Funnel className="h-4 w-4 shrink-0" />
-              别名检索「<span className="font-mono font-semibold">{appliedQ}</span>」命中{' '}
+              别名检索「<span className="font-mono font-semibold">{query.q}</span>」命中{' '}
               <span className="font-semibold">{page.count}</span>{' '}
-              笔授权候选订单，系统已全部列出且不做数字合并；请核对原生订单 ID 后点击对应行打开权威详情。
+              笔授权候选订单，本页显示 {page.orders.length} 笔。请核对原生订单 ID 后打开详情。
             </div>
           </Alert>
         )}
@@ -444,7 +462,7 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
-        ) : !page || page.orders.length === 0 ? (
+        ) : !page ? null : page.orders.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
             <Text size="small" weight="plus" className="text-ui-fg-base">
               未找到匹配的统一订单记录
@@ -573,18 +591,15 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
                         </div>
                       </Table.Cell>
 
-                      <Table.Cell
-                        className="py-3 text-right"
-                        onClick={e => {
-                          e.stopPropagation()
-                          setSelectedOrderId(order.order_id)
-                        }}
-                      >
+                      <Table.Cell className="py-3 text-right">
                         <Button
                           type="button"
                           size="small"
                           variant="secondary"
-                          onClick={() => setSelectedOrderId(order.order_id)}
+                          onClick={e => {
+                            e.stopPropagation()
+                            setSelectedOrderId(order.order_id)
+                          }}
                         >
                           详情 / 动作
                         </Button>
@@ -598,39 +613,43 @@ export function OrderCenterWorkbench({ isSuperAdmin }: OrderCenterWorkbenchProps
         )}
 
         {/* Pagination Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ui-border-base px-4 py-3 text-xs text-ui-fg-subtle">
-          <div className="tabular-nums">
-            显示第 {rangeStart} - {rangeEnd} 条，共 {totalCount} 条（每页 {PAGE_LIMIT} 条）
+        {page && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ui-border-base px-4 py-3 text-xs text-ui-fg-subtle">
+            <div className="tabular-nums">
+              显示第 {rangeStart} - {rangeEnd} 条，共 {totalCount} 条（每页 {page.limit} 条）
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="small"
+                variant="secondary"
+                disabled={page.offset === 0}
+                onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
+              >
+                上一页
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                variant="secondary"
+                disabled={page.offset + page.limit >= totalCount || page.offset + page.limit > MAX_ORDER_OFFSET}
+                onClick={() => setOffset(page.offset + page.limit)}
+              >
+                下一页
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="small"
-              variant="secondary"
-              disabled={offset === 0 || loading}
-              onClick={() => setOffset(prev => Math.max(0, prev - PAGE_LIMIT))}
-            >
-              上一页
-            </Button>
-            <Button
-              type="button"
-              size="small"
-              variant="secondary"
-              disabled={offset + PAGE_LIMIT >= totalCount || loading}
-              onClick={() => setOffset(prev => prev + PAGE_LIMIT)}
-            >
-              下一页
-            </Button>
-          </div>
-        </div>
+        )}
       </Container>
 
       {/* Authoritative Detail & Server-Driven Action Drawer */}
-      <OrderCenterDetailDrawer
-        orderId={selectedOrderId}
-        onClose={() => setSelectedOrderId(null)}
-        onOrderMutated={() => setRefreshTick(prev => prev + 1)}
-      />
+      {!isOrderAccessError(result?.error) && (
+        <OrderCenterDetailDrawer
+          orderId={selectedOrderId}
+          onClose={() => setSelectedOrderId(null)}
+          onOrderMutated={refreshList}
+        />
+      )}
     </div>
   )
 }

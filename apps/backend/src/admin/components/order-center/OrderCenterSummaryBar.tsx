@@ -104,7 +104,7 @@ function CurrencySummaryCard({ bucket }: { bucket: OrderTotalBucket }) {
 }
 
 export function OrderCenterSummaryBar({ page, loading }: OrderCenterSummaryBarProps) {
-  if (loading && !page) {
+  if (loading) {
     return (
       <Container className="p-4">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

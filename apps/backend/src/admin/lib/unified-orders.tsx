@@ -469,7 +469,11 @@ function LegacyOrderManagementView() {
 export default function Orders() {
   const [params, setParams] = useSearchParams()
   const access = useStaffAccess()
-  const isSuperAdmin = Boolean(access?.grant?.super_admin)
+  const isSuperAdmin = access?.grant?.super_admin === true
+  // A new grant replaces both the list and the drawer before the next paint.
+  const accessKey = JSON.stringify([
+    access?.grant, access?.user_id, access?.actor_id, access?.roles, access?.scopes, access?.permissions,
+  ])
   const activeView = resolveOrdersViewMode(params)
 
   const handleViewChange = (nextView: string) => {
@@ -496,7 +500,7 @@ export default function Orders() {
           </Tabs.List>
 
           <Tabs.Content value="center" className="pt-4">
-            <OrderCenterWorkbench isSuperAdmin={isSuperAdmin} />
+            <OrderCenterWorkbench key={accessKey} isSuperAdmin={isSuperAdmin} />
           </Tabs.Content>
 
           <Tabs.Content value="legacy" className="pt-4">
