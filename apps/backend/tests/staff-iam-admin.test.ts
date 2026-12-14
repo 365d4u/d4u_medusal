@@ -1640,4 +1640,114 @@ describe('staff IAM admin UI in offline Chromium', () => {
     assert.equal(m.seenRequests.filter(r => r.method === 'POST').length, 1)
     assert.deepEqual(m.pageErrors, [])
   })
+
+  test('profile IAM widget isolates stale sign-out 503/200 responses across identity switches and unmounts', async t => {
+    const accountA = mePayload
+    const accountB = {
+      ...mePayload,
+      iam_profile: { subject: 'sub_account_b', display_name: '账号乙', email: 'b@admin.invalid', avatar_url: null },
+    }
+    const waitFrames = (page: Page) =>
+      page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+
+    // 1. Switch A -> B while A's logout is in flight, then A fails with 503: B stays enabled and error-free
+    const page1 = await browser.newPage()
+    t.after(() => page1.close())
+    const m1 = await mountApp(page1, '/app/settings/profile')
+    await m1.reply(mePath, accountA)
+    const widget1 = page1.getByTestId('profile-iam-apps-widget')
+    await widget1.getByText('张超管').waitFor()
+    await widget1.getByRole('button', { name: '安全退出' }).click()
+    const logoutA503 = await m1.take('/auth/staff/iam/logout', 'POST')
+    await widget1.getByRole('button', { name: '退出中…' }).waitFor()
+    assert.equal(await widget1.getByRole('button', { name: '退出中…' }).isDisabled(), true)
+    await focus(page1)
+    await m1.reply(mePath, accountB)
+    await widget1.getByText('账号乙').waitFor()
+    const signOutBtnB = widget1.getByRole('button', { name: '安全退出' })
+    await signOutBtnB.waitFor()
+    assert.equal(await signOutBtnB.isDisabled(), false)
+    await logoutA503.fulfill({ status: 503, json: { code: 'IAM_UNAVAILABLE' } })
+    await waitFrames(page1)
+    assert.equal(await widget1.getByRole('alert').count(), 0)
+    assert.equal(await signOutBtnB.isDisabled(), false)
+    assert.equal(new URL(page1.url()).pathname, '/app/settings/profile')
+    assert.deepEqual(m1.pageErrors, [])
+
+    // 2. Switch A -> B while A's logout is in flight, then A succeeds with 200: B is NOT navigated to /app/login
+    const page2 = await browser.newPage()
+    t.after(() => page2.close())
+    const m2 = await mountApp(page2, '/app/settings/profile')
+    await m2.reply(mePath, accountA)
+    const widget2 = page2.getByTestId('profile-iam-apps-widget')
+    await widget2.getByText('张超管').waitFor()
+    await widget2.getByRole('button', { name: '安全退出' }).click()
+    const logoutA200 = await m2.take('/auth/staff/iam/logout', 'POST')
+    await focus(page2)
+    await m2.reply(mePath, accountB)
+    await widget2.getByText('账号乙').waitFor()
+    await logoutA200.fulfill({ status: 200, json: { ok: true, end_session_url: null } })
+    await waitFrames(page2)
+    assert.equal(new URL(page2.url()).pathname, '/app/settings/profile')
+    await widget2.getByText('账号乙').waitFor()
+    assert.deepEqual(m2.pageErrors, [])
+
+    // 3. Unmount widget by navigating away while A's logout is in flight, then A succeeds with 200: no late redirect
+    const page3 = await browser.newPage()
+    t.after(() => page3.close())
+    const m3 = await mountApp(page3, '/app/settings/profile')
+    await m3.reply(mePath, accountA)
+    const widget3 = page3.getByTestId('profile-iam-apps-widget')
+    await widget3.getByText('张超管').waitFor()
+    await widget3.getByRole('button', { name: '安全退出' }).click()
+    const logoutUnmount200 = await m3.take('/auth/staff/iam/logout', 'POST')
+    await navigate(page3, 'reviews')
+    await m3.reply(mePath, staff)
+    await m3.reply('/admin/store-management/reviews', { reviews: [], count: 0 })
+    assert.equal(await page3.getByTestId('profile-iam-apps-widget').count(), 0)
+    await logoutUnmount200.fulfill({ status: 200, json: { ok: true, end_session_url: null } })
+    await waitFrames(page3)
+    assert.equal(new URL(page3.url()).pathname, '/app/reviews')
+    assert.deepEqual(m3.pageErrors, [])
+  })
+
+  test('profile IAM widget coalesces rapid focus storms into single-flight plus at most one trailing refresh', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountApp(page, '/app/settings/profile')
+    await m.reply(mePath, mePayload)
+    const widget = page.getByTestId('profile-iam-apps-widget')
+    await widget.getByText('张超管').waitFor()
+
+    const countProfileRequests = () =>
+      m.seenRequests.filter(r => r.path === mePath && !r.search.includes('include_applications=true')).length
+    const before = countProfileRequests()
+
+    // Dispatch first focus to start the single in-flight request, then fire 9 more rapid focus events while in flight
+    await focus(page)
+    const firstInFlight = await m.take(mePath, 'GET')
+    await page.evaluate(async () => {
+      for (let i = 0; i < 9; i++) {
+        window.dispatchEvent(new Event('focus'))
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+    })
+    // No extra requests were fired while the first focus request was still in flight
+    assert.equal(countProfileRequests() - before, 1)
+
+    // Complete first request -> exactly one trailing refresh fires and renders the latest identity
+    await firstInFlight.fulfill({ json: mePayload })
+    const trailing = await m.take(mePath, 'GET')
+    await trailing.fulfill({
+      json: {
+        ...mePayload,
+        iam_profile: { subject: 'sub_latest_focus', display_name: '最新焦点账号', email: 'latest@admin.invalid', avatar_url: null },
+      },
+    })
+    await widget.getByText('最新焦点账号').waitFor()
+    await page.waitForTimeout(100)
+    assert.ok(countProfileRequests() - before <= 2, `Expected <= 2 focus requests, got ${countProfileRequests() - before}`)
+    assert.equal(countProfileRequests() - before, 2)
+    assert.deepEqual(m.pageErrors, [])
+  })
 })

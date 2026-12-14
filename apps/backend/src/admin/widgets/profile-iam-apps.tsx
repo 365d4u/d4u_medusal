@@ -31,65 +31,79 @@ const ProfileIamAppsWidget = () => {
   const [logoutError, setLogoutError] = useState<string | null>(null)
 
   const activeRef = useRef(false)
+  const identityGenRef = useRef(0)
   const profileSeqRef = useRef(0)
   const profileReqRef = useRef<AbortController | null>(null)
+  const pendingFocusRefreshRef = useRef(false)
   const subjectRef = useRef<string | null>(null)
   const appsSeqRef = useRef(0)
+  const signOutSeqRef = useRef(0)
+  const signingOutRef = useRef(false)
 
-  const resetAppsState = useCallback(() => {
+  const resetIdentityState = useCallback(() => {
+    ++identityGenRef.current
     ++appsSeqRef.current
+    ++signOutSeqRef.current
+    signingOutRef.current = false
     setAppsOpen(false)
     setAppsLoading(false)
     setAppsLoaded(false)
     setApps([])
     setAppsError(null)
+    setSigningOut(false)
     setLogoutError(null)
   }, [])
 
   const refreshProfile = useCallback(async () => {
     if (!activeRef.current) return
-    const seq = ++profileSeqRef.current
-    profileReqRef.current?.abort()
-    const controller = new AbortController()
-    profileReqRef.current = controller
-    const isCurrent = () => activeRef.current && seq === profileSeqRef.current
-    try {
-      const res = await fetch('/admin/staff-access/me', {
-        signal: controller.signal,
-        credentials: 'include',
-        cache: 'no-store',
-      })
-      if (!isCurrent()) return
-      if (!res.ok) {
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          subjectRef.current = null
-          setIamProfile(null)
-          resetAppsState()
-        }
-        return
-      }
-      const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
-      if (!isCurrent()) return
-      if (payload?.auth_provider === 'staff-iam' && payload.iam_profile) {
-        const nextSubject = payload.iam_profile.subject || ''
-        if (subjectRef.current !== null && subjectRef.current !== nextSubject) {
-          resetAppsState()
-        }
-        subjectRef.current = nextSubject
-        setIamProfile(payload.iam_profile)
-      } else {
-        subjectRef.current = null
-        setIamProfile(null)
-        resetAppsState()
-      }
-    } catch {
-      // Quietly keep current state on network/abort errors so native Profile stays undisturbed.
-    } finally {
-      if (isCurrent()) {
-        profileReqRef.current = null
-      }
+    if (profileReqRef.current) {
+      pendingFocusRefreshRef.current = true
+      return
     }
-  }, [resetAppsState])
+    do {
+      pendingFocusRefreshRef.current = false
+      const seq = ++profileSeqRef.current
+      const controller = new AbortController()
+      profileReqRef.current = controller
+      const isCurrent = () => activeRef.current && seq === profileSeqRef.current
+      try {
+        const res = await fetch('/admin/staff-access/me', {
+          signal: controller.signal,
+          credentials: 'include',
+          cache: 'no-store',
+        })
+        if (!isCurrent()) return
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
+            subjectRef.current = null
+            setIamProfile(null)
+            resetIdentityState()
+          }
+        } else {
+          const payload = (await res.json().catch(() => null)) as StaffAccessMeResponse | null
+          if (!isCurrent()) return
+          if (payload?.auth_provider === 'staff-iam' && payload.iam_profile) {
+            const nextSubject = payload.iam_profile.subject || ''
+            if (subjectRef.current !== null && subjectRef.current !== nextSubject) {
+              resetIdentityState()
+            }
+            subjectRef.current = nextSubject
+            setIamProfile(payload.iam_profile)
+          } else {
+            subjectRef.current = null
+            setIamProfile(null)
+            resetIdentityState()
+          }
+        }
+      } catch {
+        // Quietly keep current state on network/abort errors so native Profile stays undisturbed.
+      } finally {
+        if (profileReqRef.current === controller) {
+          profileReqRef.current = null
+        }
+      }
+    } while (activeRef.current && pendingFocusRefreshRef.current)
+  }, [resetIdentityState])
 
   useEffect(() => {
     activeRef.current = true
@@ -98,9 +112,14 @@ const ProfileIamAppsWidget = () => {
     window.addEventListener('focus', run)
     return () => {
       activeRef.current = false
+      pendingFocusRefreshRef.current = false
+      ++identityGenRef.current
       ++profileSeqRef.current
       ++appsSeqRef.current
+      ++signOutSeqRef.current
+      signingOutRef.current = false
       profileReqRef.current?.abort()
+      profileReqRef.current = null
       window.removeEventListener('focus', run)
     }
   }, [refreshProfile])
@@ -134,20 +153,27 @@ const ProfileIamAppsWidget = () => {
   }
 
   const handleSignOut = async () => {
-    if (signingOut) return
-    clearCachedStaffAccess()
+    if (!activeRef.current || !iamProfile || signingOutRef.current) return
+    const gen = identityGenRef.current
+    const seq = ++signOutSeqRef.current
+    const isCurrent = () =>
+      activeRef.current && gen === identityGenRef.current && seq === signOutSeqRef.current
+    signingOutRef.current = true
     setSigningOut(true)
     setLogoutError(null)
+    clearCachedStaffAccess()
     try {
       const result = await performStaffIamLogout(DEFAULT_IAM_LOGOUT_PATH, fetch, locale)
+      if (!isCurrent()) return
       clearCachedStaffAccess()
       if (result.ok) {
         navigateTopWindow(result.redirectUrl)
-      } else if (activeRef.current) {
+      } else {
         setLogoutError(result.error || t('d4u.session.logoutFallback'))
       }
     } finally {
-      if (activeRef.current) {
+      if (isCurrent()) {
+        signingOutRef.current = false
         setSigningOut(false)
       }
     }
@@ -290,20 +316,30 @@ const ProfileIamAppsWidget = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 items-center px-6 py-4">
+      <div className="grid grid-cols-1 gap-1 px-6 py-4 sm:grid-cols-2 sm:items-center sm:gap-4">
         <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle">
           {t('d4u.session.profileNameLabel')}
         </Text>
-        <Text size="small" leading="compact" className="text-ui-fg-base">
+        <Text
+          size="small"
+          leading="compact"
+          data-testid="profile-iam-display-name"
+          className="min-w-0 break-words text-ui-fg-base [overflow-wrap:anywhere]"
+        >
           {displayName}
         </Text>
       </div>
 
-      <div className="grid grid-cols-2 items-center px-6 py-4">
+      <div className="grid grid-cols-1 gap-1 px-6 py-4 sm:grid-cols-2 sm:items-center sm:gap-4">
         <Text size="small" leading="compact" weight="plus" className="text-ui-fg-subtle">
           {t('d4u.session.profileEmailLabel')}
         </Text>
-        <Text size="small" leading="compact" className="text-ui-fg-base">
+        <Text
+          size="small"
+          leading="compact"
+          data-testid="profile-iam-email"
+          className="min-w-0 break-words text-ui-fg-base [overflow-wrap:anywhere]"
+        >
           {emailLabel}
         </Text>
       </div>

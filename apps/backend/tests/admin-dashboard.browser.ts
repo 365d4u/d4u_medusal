@@ -939,3 +939,44 @@ test('profile IAM workspace card loads apps on demand without raw subject, hides
   await page.waitForURL(origin + '/app/login')
   assert.ok(apiCalls.some(c => c.method === 'DELETE' && c.path === '/auth/session' && c.status === 200))
 })
+
+test('profile IAM workspace card wraps long email and spaceless name inside card bounds on 390x844 mobile viewport', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.superAdmin = true
+  session.iamDisplayName = 'SuperLongSpacelessEmployeeDisplayNameWithoutAnyBreak0123456789'
+  session.iamEmail = 'employee.alias.team@department.example.invalid'
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await visit('settings/profile')
+  const iamCard = page.getByTestId('profile-iam-apps-widget')
+  await iamCard.waitFor()
+  await iamCard.getByTestId('profile-iam-email').waitFor()
+
+  const geometry = await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="profile-iam-apps-widget"]') as HTMLElement
+    const nameEl = card.querySelector('[data-testid="profile-iam-display-name"]') as HTMLElement
+    const emailEl = card.querySelector('[data-testid="profile-iam-email"]') as HTMLElement
+    const textRight = (el: HTMLElement) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return Math.max(...Array.from(range.getClientRects(), r => r.right), el.getBoundingClientRect().right)
+    }
+    const cardRect = card.getBoundingClientRect()
+    return {
+      viewportWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      cardRight: cardRect.right,
+      nameElRight: nameEl.getBoundingClientRect().right,
+      nameTextRight: textRight(nameEl),
+      emailElRight: emailEl.getBoundingClientRect().right,
+      emailTextRight: textRight(emailEl),
+    }
+  })
+
+  assert.ok(geometry.scrollWidth <= geometry.viewportWidth, `Horizontal overflow on 390px viewport: ${JSON.stringify(geometry)}`)
+  assert.ok(geometry.cardRight <= geometry.viewportWidth + 0.5, `Card overflows viewport: ${JSON.stringify(geometry)}`)
+  assert.ok(geometry.nameElRight <= geometry.cardRight + 0.5, `Display name box overflows card: ${JSON.stringify(geometry)}`)
+  assert.ok(geometry.nameTextRight <= geometry.cardRight + 0.5, `Display name glyphs overflow card: ${JSON.stringify(geometry)}`)
+  assert.ok(geometry.emailElRight <= geometry.cardRight + 0.5, `Email box overflows card: ${JSON.stringify(geometry)}`)
+  assert.ok(geometry.emailTextRight <= geometry.cardRight + 0.5, `Email glyphs overflow card: ${JSON.stringify(geometry)}`)
+})
