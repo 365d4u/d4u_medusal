@@ -798,6 +798,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await m403.reply('/admin/staff-access/me', { message: 'Forbidden' }, 403)
     const forbiddenCard = page403.getByTestId('staff-boundary-forbidden')
     await forbiddenCard.waitFor()
+    assert.equal(await page403.getByTestId('admin-language-switch').count(), 0)
     assert.match(await forbiddenCard.innerText(), /你的账号暂未分配后台权限/)
     assert.equal(await page403.getByRole('link', { name: '返回登录页' }).getAttribute('href'), '/app/login')
     await page403.getByRole('button', { name: '安全退出' }).click()
@@ -812,6 +813,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await m503.reply('/admin/staff-access/me', { code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' }, 503)
     const card503 = page503.getByTestId('staff-boundary-unavailable')
     await card503.waitFor()
+    assert.equal(await page503.getByTestId('admin-language-switch').count(), 0)
     assert.match(await card503.innerText(), /认证服务暂时不可用（503），当前登录状态已保留/)
     assert.equal(new URL(page503.url()).pathname, '/app/order-center')
     assert.equal(await page503.getByTestId('login-page').count(), 0)
@@ -851,6 +853,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
           pages: [{ id: 'staff-access', label: 'Staff access', paths: ['/settings/staff-access', '/staff-access'] }],
         })
         await page.getByTestId('staff-boundary-page-denied').waitFor()
+        assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
         assert.equal(new URL(page.url()).pathname, '/app/settings/staff-access')
         assert.ok(!app.seenRequests.some(request => request.path === '/admin/staff-access'))
       }
@@ -1319,6 +1322,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await m.reply(mePath, { code: 'IAM_UNAVAILABLE' }, 503)
     const overlay = page.getByTestId('staff-boundary-unavailable')
     await overlay.waitFor()
+    assert.equal(await page.getByTestId('admin-language-switch').count(), 0)
     assert.equal(await page.locator('dialog:modal').count(), 1)
     assert.equal(await m.editor.count(), 1)
     await page.keyboard.press('Escape')

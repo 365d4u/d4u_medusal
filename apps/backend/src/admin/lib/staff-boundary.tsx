@@ -12,7 +12,6 @@ import {
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { Alert, Badge, Button, Container, Heading, Text } from '@medusajs/ui'
 import { ArrowPath, ArrowRightOnRectangle, ExclamationCircleSolid, ShieldCheck } from '@medusajs/icons'
-import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
 import { translateAdmin, useAdminI18n } from './admin-i18n'
 import {
   DEFAULT_IAM_LOGOUT_PATH,
@@ -128,12 +127,9 @@ function BoundaryStateCard({
               {title}
             </Heading>
           </div>
-          <div className="flex items-center gap-2">
-            <Badge color={badgeColor} size="2xsmall">
-              {badge}
-            </Badge>
-            <AdminLanguageSwitch compact />
-          </div>
+          <Badge color={badgeColor} size="2xsmall">
+            {badge}
+          </Badge>
         </div>
 
         <Text size="small" className="text-ui-fg-subtle leading-relaxed">

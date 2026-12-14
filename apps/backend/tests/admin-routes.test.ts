@@ -34,6 +34,7 @@ test('Admin uses native Dashboard routes and widgets without Vite overrides', ()
   assert.ok(page('settings/email-log').includes('/app/order-center?id='))
   assert.doesNotMatch(source('src/admin/components/staff-iam/StaffSessionBar.tsx'), /AdminLanguageSwitch/)
   assert.doesNotMatch(source('src/admin/lib/management-ui.tsx'), /AdminLanguageSwitch/)
+  assert.doesNotMatch(source('src/admin/lib/staff-boundary.tsx'), /AdminLanguageSwitch/)
 })
 
 test('business routes guard child components, move config pages to settings, and give main entries dedicated icons', () => {
