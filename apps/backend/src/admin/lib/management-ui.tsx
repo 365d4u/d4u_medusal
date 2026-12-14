@@ -1,8 +1,10 @@
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -57,7 +59,7 @@ export function AdminStyles() {
 // Scoped semantic Medusa tokens for default non-bare Frame callers (e.g. legacy order view, reviews, email log)
 // that still render native HTML controls, tables, and helper layout classes.
 const LEGACY_FRAME_BODY_CLASS = clx(
-  'min-w-0 overflow-hidden p-5 text-ui-fg-base sm:p-6',
+  'min-w-0 overflow-x-clip p-5 text-ui-fg-base sm:p-6',
   '[&_[hidden]]:!hidden',
   '[&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-ui-fg-base',
   '[&_h3]:mb-2 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-ui-fg-base',
@@ -79,8 +81,9 @@ const LEGACY_FRAME_BODY_CLASS = clx(
   '[&_td]:border-b [&_td]:border-ui-border-base [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-top [&_td]:text-ui-fg-base',
   '[&_tbody_tr:hover]:bg-ui-bg-subtle-hover',
   '[&_td_button:not([data-d4u-native])]:mb-1 [&_td_button:not([data-d4u-native])]:mr-1.5',
-  '[&_button:not([role=tab]):not([data-d4u-native])]:inline-flex [&_button:not([role=tab]):not([data-d4u-native])]:min-h-[32px] [&_button:not([role=tab]):not([data-d4u-native])]:cursor-pointer [&_button:not([role=tab]):not([data-d4u-native])]:items-center [&_button:not([role=tab]):not([data-d4u-native])]:justify-center [&_button:not([role=tab]):not([data-d4u-native])]:gap-1.5 [&_button:not([role=tab]):not([data-d4u-native])]:rounded-md [&_button:not([role=tab]):not([data-d4u-native])]:border [&_button:not([role=tab]):not([data-d4u-native])]:border-ui-border-base [&_button:not([role=tab]):not([data-d4u-native])]:bg-ui-bg-base [&_button:not([role=tab]):not([data-d4u-native])]:px-3 [&_button:not([role=tab]):not([data-d4u-native])]:py-1.5 [&_button:not([role=tab]):not([data-d4u-native])]:text-xs [&_button:not([role=tab]):not([data-d4u-native])]:font-medium [&_button:not([role=tab]):not([data-d4u-native])]:text-ui-fg-base [&_button:not([role=tab]):not([data-d4u-native])]:transition-colors [&_button:not([role=tab]):not([data-d4u-native])]:hover:bg-ui-bg-base-hover [&_button:not([role=tab]):not([data-d4u-native])]:disabled:cursor-not-allowed [&_button:not([role=tab]):not([data-d4u-native])]:disabled:opacity-45',
-  '[&_button.primary:not([data-d4u-native])]:border-ui-border-strong [&_button.primary:not([data-d4u-native])]:bg-ui-button-inverted [&_button.primary:not([data-d4u-native])]:text-ui-fg-on-inverted [&_button.primary:not([data-d4u-native])]:hover:bg-ui-button-inverted-hover',
+  '[&_button:not([role=tab]):not([data-d4u-native])]:inline-flex [&_button:not([role=tab]):not([data-d4u-native])]:min-h-[32px] [&_button:not([role=tab]):not([data-d4u-native])]:cursor-pointer [&_button:not([role=tab]):not([data-d4u-native])]:items-center [&_button:not([role=tab]):not([data-d4u-native])]:justify-center [&_button:not([role=tab]):not([data-d4u-native])]:gap-1.5 [&_button:not([role=tab]):not([data-d4u-native])]:rounded-md [&_button:not([role=tab]):not([data-d4u-native])]:border [&_button:not([role=tab]):not([data-d4u-native])]:px-3 [&_button:not([role=tab]):not([data-d4u-native])]:py-1.5 [&_button:not([role=tab]):not([data-d4u-native])]:text-xs [&_button:not([role=tab]):not([data-d4u-native])]:font-medium [&_button:not([role=tab]):not([data-d4u-native])]:transition-colors [&_button:not([role=tab]):not([data-d4u-native])]:disabled:cursor-not-allowed [&_button:not([role=tab]):not([data-d4u-native])]:disabled:opacity-45',
+  '[&_button:not([role=tab]):not([data-d4u-native]):not(.primary)]:border-ui-border-base [&_button:not([role=tab]):not([data-d4u-native]):not(.primary)]:bg-ui-bg-base [&_button:not([role=tab]):not([data-d4u-native]):not(.primary)]:text-ui-fg-base [&_button:not([role=tab]):not([data-d4u-native]):not(.primary)]:hover:bg-ui-bg-base-hover',
+  '[&_button.primary:not([role=tab]):not([data-d4u-native])]:border-ui-button-inverted [&_button.primary:not([role=tab]):not([data-d4u-native])]:bg-ui-button-inverted [&_button.primary:not([role=tab]):not([data-d4u-native])]:text-ui-contrast-fg-primary [&_button.primary:not([role=tab]):not([data-d4u-native])]:shadow-buttons-inverted [&_button.primary:not([role=tab]):not([data-d4u-native])]:hover:bg-ui-button-inverted-hover',
   '[&_a.action:not([data-d4u-native])]:inline-flex [&_a.action:not([data-d4u-native])]:min-h-[32px] [&_a.action:not([data-d4u-native])]:items-center [&_a.action:not([data-d4u-native])]:justify-center [&_a.action:not([data-d4u-native])]:gap-1.5 [&_a.action:not([data-d4u-native])]:rounded-md [&_a.action:not([data-d4u-native])]:border [&_a.action:not([data-d4u-native])]:border-ui-border-base [&_a.action:not([data-d4u-native])]:bg-ui-bg-base [&_a.action:not([data-d4u-native])]:px-3 [&_a.action:not([data-d4u-native])]:py-1.5 [&_a.action:not([data-d4u-native])]:text-xs [&_a.action:not([data-d4u-native])]:font-medium [&_a.action:not([data-d4u-native])]:text-ui-fg-base [&_a.action:not([data-d4u-native])]:no-underline [&_a.action:not([data-d4u-native])]:transition-colors [&_a.action:not([data-d4u-native])]:hover:bg-ui-bg-base-hover',
   '[&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:min-h-[34px] [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:max-w-full [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:rounded-md [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:border [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:border-ui-border-base [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:bg-ui-bg-field [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:px-2.5 [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:py-1.5 [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:text-sm [&_input:not([type=checkbox]):not([type=radio]):not([type=file]):not([data-d4u-native])]:text-ui-fg-base',
   '[&_select:not([data-d4u-native])]:min-h-[34px] [&_select:not([data-d4u-native])]:max-w-full [&_select:not([data-d4u-native])]:rounded-md [&_select:not([data-d4u-native])]:border [&_select:not([data-d4u-native])]:border-ui-border-base [&_select:not([data-d4u-native])]:bg-ui-bg-field [&_select:not([data-d4u-native])]:px-2.5 [&_select:not([data-d4u-native])]:py-1.5 [&_select:not([data-d4u-native])]:text-sm [&_select:not([data-d4u-native])]:text-ui-fg-base',
@@ -92,8 +95,41 @@ const LEGACY_FRAME_BODY_CLASS = clx(
   '[&_video:not([data-d4u-native])]:max-h-[80px] [&_video:not([data-d4u-native])]:max-w-[100px] [&_video:not([data-d4u-native])]:rounded'
 )
 
+interface LegacyUploadEntry {
+  cancel: () => void
+  isInsideScope: (target: EventTarget | null) => boolean
+}
+
+interface LegacyFrameUploadContextValue {
+  registerUpload: (entry: LegacyUploadEntry) => () => void
+}
+
+const LegacyFrameUploadContext = createContext<LegacyFrameUploadContextValue | null>(null)
+
 export function Frame({ title, subtitle, showLanguageSwitch = true, actions, bare = false, children }: any) {
   const access = useStaffAccess()
+  const uploadEntriesRef = useRef(new Set<LegacyUploadEntry>())
+
+  const registerUpload = useCallback((entry: LegacyUploadEntry) => {
+    uploadEntriesRef.current.add(entry)
+    return () => {
+      uploadEntriesRef.current.delete(entry)
+    }
+  }, [])
+
+  const invalidateOutsideUploads = useCallback((target: EventTarget | null) => {
+    if (uploadEntriesRef.current.size === 0) return
+    if (!(target instanceof Element)) return
+    // Invalidate in-flight legacy editor uploads when user activates a control outside the upload's editor scope
+    // (e.g., clicking Edit/Reply on another review row, Add Review, switching tabs, or changing list filters).
+    if (!target.closest('button, a, [role="tab"], select, input')) return
+    for (const entry of uploadEntriesRef.current) {
+      if (!entry.isInsideScope(target)) {
+        entry.cancel()
+      }
+    }
+  }, [])
+
   return (
     <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-5 pb-10">
       <Container className="p-5">
@@ -116,7 +152,19 @@ export function Frame({ title, subtitle, showLanguageSwitch = true, actions, bar
           )}
         </div>
       </Container>
-      {bare ? children : <Container className={LEGACY_FRAME_BODY_CLASS}>{children}</Container>}
+      {bare ? (
+        children
+      ) : (
+        <LegacyFrameUploadContext.Provider value={{ registerUpload }}>
+          <Container
+            className={LEGACY_FRAME_BODY_CLASS}
+            onClickCapture={e => invalidateOutsideUploads(e.target)}
+            onChangeCapture={e => invalidateOutsideUploads(e.target)}
+          >
+            {children}
+          </Container>
+        </LegacyFrameUploadContext.Provider>
+      )}
     </div>
   )
 }
@@ -321,11 +369,24 @@ export function MediaUpload({
   onClear?: () => void
 }) {
   const { t } = useAdminI18n()
+  const legacyFrameUploads = useContext(LegacyFrameUploadContext)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const requestSeqRef = useRef(0)
   const mountedRef = useRef(true)
+  const lastValueRef = useRef(value)
+  const justEmittedValueRef = useRef<string | undefined>(undefined)
+
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+
+  const invalidateInFlight = useCallback(() => {
+    requestSeqRef.current += 1
+    setStatus('')
+    setError('')
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -335,8 +396,34 @@ export function MediaUpload({
     }
   }, [])
 
-  const [status, setStatus] = useState('')
-  const [error, setError] = useState('')
+  // Invalidate any in-flight upload if the controlled URL value is edited externally (e.g., manual URL input).
+  useEffect(() => {
+    if (value === undefined) return
+    if (value === lastValueRef.current) return
+    lastValueRef.current = value
+    if (justEmittedValueRef.current === value) {
+      justEmittedValueRef.current = undefined
+      return
+    }
+    invalidateInFlight()
+  }, [value, invalidateInFlight])
+
+  // Inside default non-bare Frame callers (e.g., legacy review editor), cancel in-flight uploads when
+  // the user interacts with a control outside this upload's enclosing editor card.
+  useEffect(() => {
+    if (!legacyFrameUploads || !status) return
+    return legacyFrameUploads.registerUpload({
+      cancel: invalidateInFlight,
+      isInsideScope: target => {
+        if (!(target instanceof Node)) return false
+        const root = rootRef.current
+        if (!root) return false
+        const scope = root.closest('.card, form, fieldset') || root
+        return scope.contains(target)
+      },
+    })
+  }, [legacyFrameUploads, status, invalidateInFlight])
+
   const mediaUrl = typeof value === 'string' ? value.trim() : ''
   const isVideoPreview = Boolean(mediaUrl && (video || /\.(mp4|m4v|mov|webm)(\?|$)/i.test(mediaUrl)))
   const buttonLabel = video ? t('d4u.management.uploadVideoAria') : t('d4u.management.uploadMediaAria')
@@ -344,7 +431,7 @@ export function MediaUpload({
   const isCurrentRequest = (seq: number) => mountedRef.current && seq === requestSeqRef.current
 
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={rootRef} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
         <input
           ref={inputRef}
@@ -374,6 +461,7 @@ export function MediaUpload({
                   },
                 })
                 if (!isCurrentRequest(seq)) return
+                justEmittedValueRef.current = result.url
                 onChangeRef.current(result.url, result.type)
                 return
               }
@@ -387,6 +475,7 @@ export function MediaUpload({
                 throw Error(result.message || t('d4u.management.uploadFailed'))
               }
               if (!isCurrentRequest(seq)) return
+              justEmittedValueRef.current = url
               onChangeRef.current(url, 'image')
             } catch (e: any) {
               if (isCurrentRequest(seq)) setError(e.message)
@@ -442,9 +531,8 @@ export function MediaUpload({
               variant="secondary"
               size="small"
               onClick={() => {
-                requestSeqRef.current += 1
-                setStatus('')
-                setError('')
+                invalidateInFlight()
+                justEmittedValueRef.current = ''
                 onClear()
               }}
             >
