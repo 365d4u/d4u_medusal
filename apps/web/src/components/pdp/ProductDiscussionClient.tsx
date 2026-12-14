@@ -31,22 +31,33 @@ import type {
 import { resolveReviewDisplayTitle } from '@/lib/customer-says'
 import {
   computeStoreReviewSummary,
+  consumePendingPdpInteractionIntent,
   DEFAULT_PDP_CURATED_REVIEW_LIMIT,
   formatStoreReviewsTabCount,
   PDP_INTERACTION_TAB_EVENT,
+  peekPendingPdpInteractionIntent,
   resolveInitialPdpInteractionTab,
   resolveSessionPrefill,
   selectCuratedStoreReviews,
   type PdpInteractionTab,
   type PdpReviewMediaFilter,
   type SessionPrefillResult,
+  type StoreReviewSummaryMetrics,
 } from '@/lib/pdp-reviews-qa'
+import { subscribeSessionChanges } from '@/lib/store-api'
+
+export interface StoreReviewsPreviewPayload {
+  summary: StoreReviewSummaryMetrics
+  allReviews: PublicStoreReview[]
+  mediaReviews: PublicStoreReview[]
+}
 
 export interface ProductDiscussionClientProps {
   productId: string
   productHandle: string
   initialPage: ProductDiscussionPage
   loadError?: boolean
+  initialStoreReviewsPreview?: StoreReviewsPreviewPayload
   initialStoreReviews?: PublicReviewsPage
   storeReviewsLoadError?: boolean
 }
@@ -56,6 +67,13 @@ const EMPTY_STORE_REVIEWS: PublicReviewsPage = {
   total: 0,
   currentPage: 1,
   maxPages: 0,
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
 function formatDateLabel(raw: string | null): string {
@@ -144,6 +162,7 @@ export function ProductDiscussionClient({
   productHandle,
   initialPage,
   loadError = false,
+  initialStoreReviewsPreview,
   initialStoreReviews = EMPTY_STORE_REVIEWS,
   storeReviewsLoadError = false,
 }: ProductDiscussionClientProps) {
@@ -152,17 +171,22 @@ export function ProductDiscussionClient({
   const [activeTab, setActiveTab] = useState<PdpInteractionTab>(() =>
     resolveInitialPdpInteractionTab({
       discussionPage: initialPage.currentPage,
+      pendingTab: peekPendingPdpInteractionIntent()?.tab ?? null,
     })
   )
   const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
 
-  // Modal states (NO permanently expanded forms on the page)
+  // Isolated modal lifecycle states (NO permanently expanded forms on the page)
   const [qaModalOpen, setQaModalOpen] = useState(false)
+  const [qaModalSeq, setQaModalSeq] = useState(0)
   const [replyTarget, setReplyTarget] = useState<{
     id: string
     name: string
   } | null>(null)
+
   const [writeReviewOpen, setWriteReviewOpen] = useState(false)
+  const [writeReviewSeq, setWriteReviewSeq] = useState(0)
+
   const [lightboxState, setLightboxState] =
     useState<SolidMediaLightboxState | null>(null)
 
@@ -172,93 +196,211 @@ export function ProductDiscussionClient({
     null
   )
 
-  // Lazy signed-in customer prefill (fetched ONLY on user modal open, never on page load)
+  // Lazy signed-in customer prefill (fetched ONLY on user modal open, invalidated on session change)
   const [sessionPrefill, setSessionPrefill] =
     useState<SessionPrefillResult | null>(null)
-  const sessionRequestedRef = useRef(false)
+  const [sessionEpoch, setSessionEpoch] = useState(0)
+  const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
+  const sessionGenerationRef = useRef(0)
 
+  const sectionRef = useRef<HTMLElement | null>(null)
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null)
   const qaTabRef = useRef<HTMLButtonElement | null>(null)
 
+  const prevProductIdRef = useRef(productId)
+  const prevDiscussionPageRef = useRef(initialPage.currentPage)
+
+  const qaLifecycleKey = `${productId}:${initialPage.currentPage}:${replyTarget?.id ?? 'root'}:${qaModalSeq}`
+  const reviewLifecycleKey = `${productId}:${writeReviewSeq}`
+  const activeQaLifecycleRef = useRef(qaLifecycleKey)
+  const activeReviewLifecycleRef = useRef(reviewLifecycleKey)
+  activeQaLifecycleRef.current = qaLifecycleKey
+  activeReviewLifecycleRef.current = reviewLifecycleKey
+
+  const scrollSectionIntoView = useCallback((focusTab?: PdpInteractionTab) => {
+    const section =
+      sectionRef.current ?? document.getElementById('questions-discussion')
+    if (section && typeof section.scrollIntoView === 'function') {
+      section.scrollIntoView({
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        block: 'start',
+      })
+    }
+    if (focusTab && typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        const targetBtn =
+          focusTab === 'qa' ? qaTabRef.current : reviewsTabRef.current
+        targetBtn?.focus({ preventScroll: true })
+      }, 220)
+    }
+  }, [])
+
+  // Subscribe to global account session changes (login / logout / switch)
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      sessionGenerationRef.current += 1
+      sessionFetchStateRef.current = 'idle'
+      setSessionPrefill(null)
+      setSessionEpoch((prev) => prev + 1)
+    })
+  }, [])
+
   const requestSessionPrefillLazily = useCallback(() => {
-    if (sessionRequestedRef.current) return
-    sessionRequestedRef.current = true
+    if (
+      sessionFetchStateRef.current === 'loaded' ||
+      sessionFetchStateRef.current === 'loading'
+    ) {
+      return
+    }
+    sessionFetchStateRef.current = 'loading'
+    const generation = sessionGenerationRef.current
     void fetchAccountSession()
       .then((session) => {
-        const prefill = resolveSessionPrefill(session)
-        if (prefill) {
-          setSessionPrefill(prefill)
-        }
+        if (sessionGenerationRef.current !== generation) return
+        sessionFetchStateRef.current = 'loaded'
+        setSessionPrefill(resolveSessionPrefill(session))
       })
       .catch(() => {
-        // Anonymous guest or transient network error — keep form usable without blocking
+        // Allow retry on the next modal open if the session check transiently failed
+        if (sessionGenerationRef.current !== generation) return
+        sessionFetchStateRef.current = 'idle'
       })
   }, [])
 
-  // Sync tab selection with URL hash (`#questions-discussion`) and top PDP anchors
+  // Reset modal/drafts cleanly when navigating across products or Q&A pages in the same instance
+  useEffect(() => {
+    const productChanged = prevProductIdRef.current !== productId
+    const pageChanged = prevDiscussionPageRef.current !== initialPage.currentPage
+    if (!productChanged && !pageChanged) return
+
+    prevProductIdRef.current = productId
+    prevDiscussionPageRef.current = initialPage.currentPage
+
+    setQaModalOpen(false)
+    setReplyTarget(null)
+    setQaModalSeq((prev) => prev + 1)
+    setLightboxState(null)
+
+    if (productChanged) {
+      setWriteReviewOpen(false)
+      setWriteReviewSeq((prev) => prev + 1)
+      setQaSuccessNotice(null)
+      setReviewSuccessNotice(null)
+      setActiveTab(
+        resolveInitialPdpInteractionTab({
+          discussionPage: initialPage.currentPage,
+          hash: typeof window !== 'undefined' ? window.location.hash : null,
+        })
+      )
+      if (initialPage.currentPage > 1) {
+        scrollSectionIntoView('qa')
+      }
+    } else if (pageChanged) {
+      setActiveTab('qa')
+      scrollSectionIntoView('qa')
+    }
+  }, [productId, initialPage.currentPage, scrollSectionIntoView])
+
+  const initialDiscussionPageRef = useRef(initialPage.currentPage)
+
+  // Honor pending streaming anchor intent, URL hash, pagination entry, popstate, and live top-anchor clicks
   useEffect(() => {
     if (typeof window === 'undefined') return
 
-    const syncFromHash = () => {
-      if (window.location.hash.toLowerCase() === '#questions-discussion') {
+    const pending = consumePendingPdpInteractionIntent()
+    if (pending) {
+      setActiveTab(pending.tab)
+      if (pending.shouldScroll) {
+        scrollSectionIntoView(pending.tab)
+      }
+    } else if (
+      window.location.hash.toLowerCase() === '#questions-discussion' ||
+      initialDiscussionPageRef.current > 1
+    ) {
+      setActiveTab('qa')
+      scrollSectionIntoView('qa')
+    }
+
+    const syncFromLocation = () => {
+      const hashMatch =
+        window.location.hash.toLowerCase() === '#questions-discussion'
+      const params = new URLSearchParams(window.location.search)
+      const discPageRaw = params.get('discussion_page')
+      const discPage =
+        discPageRaw && /^\d+$/.test(discPageRaw)
+          ? Number.parseInt(discPageRaw, 10)
+          : 1
+      if (hashMatch || discPage > 1) {
         setActiveTab('qa')
+        scrollSectionIntoView('qa')
       }
     }
-    syncFromHash()
 
     const handleTabEvent = (event: Event) => {
-      const custom = event as CustomEvent<{ tab?: PdpInteractionTab }>
+      const custom = event as CustomEvent<{
+        tab?: PdpInteractionTab
+        shouldScroll?: boolean
+      }>
       const requested = custom.detail?.tab
       if (requested === 'qa' || requested === 'reviews') {
+        consumePendingPdpInteractionIntent()
         setActiveTab(requested)
-        window.setTimeout(() => {
-          const targetBtn =
-            requested === 'qa' ? qaTabRef.current : reviewsTabRef.current
-          targetBtn?.focus({ preventScroll: true })
-        }, 220)
+        scrollSectionIntoView(requested)
       }
     }
 
-    window.addEventListener('hashchange', syncFromHash)
+    window.addEventListener('hashchange', syncFromLocation)
+    window.addEventListener('popstate', syncFromLocation)
     window.addEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
     return () => {
-      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('hashchange', syncFromLocation)
+      window.removeEventListener('popstate', syncFromLocation)
       window.removeEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
     }
-  }, [])
+  }, [scrollSectionIntoView])
 
-  const reviewSummary = useMemo(
-    () =>
-      computeStoreReviewSummary(
-        initialStoreReviews.reviews,
-        initialStoreReviews.total
-      ),
-    [initialStoreReviews.reviews, initialStoreReviews.total]
-  )
+  const reviewSummary = useMemo(() => {
+    if (initialStoreReviewsPreview) {
+      return initialStoreReviewsPreview.summary
+    }
+    return computeStoreReviewSummary(
+      initialStoreReviews.reviews,
+      initialStoreReviews.total
+    )
+  }, [
+    initialStoreReviewsPreview,
+    initialStoreReviews.reviews,
+    initialStoreReviews.total,
+  ])
 
-  const curatedReviews = useMemo(
-    () =>
-      selectCuratedStoreReviews(
-        initialStoreReviews.reviews,
-        mediaFilter,
-        DEFAULT_PDP_CURATED_REVIEW_LIMIT
-      ),
-    [initialStoreReviews.reviews, mediaFilter]
-  )
+  const curatedReviews = useMemo(() => {
+    if (initialStoreReviewsPreview) {
+      return mediaFilter === 'with_media'
+        ? initialStoreReviewsPreview.mediaReviews
+        : initialStoreReviewsPreview.allReviews
+    }
+    return selectCuratedStoreReviews(
+      initialStoreReviews.reviews,
+      mediaFilter,
+      DEFAULT_PDP_CURATED_REVIEW_LIMIT
+    )
+  }, [initialStoreReviewsPreview, initialStoreReviews.reviews, mediaFilter])
 
-  const reviewsTabCountLabel = formatStoreReviewsTabCount(
-    reviewSummary.totalCount
-  )
+  const reviewsTabCountLabel = !storeReviewsLoadError
+    ? formatStoreReviewsTabCount(reviewSummary.totalCount)
+    : null
 
   const openAskQuestionModal = (target: { id: string; name: string } | null) => {
     setReplyTarget(target)
     setQaSuccessNotice(null)
+    setQaModalSeq((prev) => prev + 1)
     setQaModalOpen(true)
     requestSessionPrefillLazily()
   }
 
   const openWriteReviewModal = () => {
     setReviewSuccessNotice(null)
+    setWriteReviewSeq((prev) => prev + 1)
     setWriteReviewOpen(true)
     requestSessionPrefillLazily()
   }
@@ -381,8 +523,34 @@ export function ProductDiscussionClient({
     )
   }
 
+  const summaryDenominatorText = useMemo(() => {
+    if (storeReviewsLoadError) {
+      return 'Store-wide review metrics are temporarily unavailable'
+    }
+    if (
+      reviewSummary.averageRating !== null &&
+      reviewSummary.ratedSampleCount > 0
+    ) {
+      const sampleLabel = `${reviewSummary.ratedSampleCount.toLocaleString('en-US')} recent rated ${reviewSummary.ratedSampleCount === 1 ? 'review' : 'reviews'}`
+      if (reviewSummary.totalCount > reviewSummary.ratedSampleCount) {
+        return `Based on ${sampleLabel} · ${reviewSummary.totalCount.toLocaleString('en-US')} total store reviews`
+      }
+      return `Based on ${sampleLabel}`
+    }
+    if (reviewSummary.totalCount > 0) {
+      return `${reviewSummary.totalCount.toLocaleString('en-US')} verified ${reviewSummary.totalCount === 1 ? 'store review' : 'store reviews'}`
+    }
+    return 'Authentic feedback from verified 365D4U collectors'
+  }, [
+    storeReviewsLoadError,
+    reviewSummary.averageRating,
+    reviewSummary.ratedSampleCount,
+    reviewSummary.totalCount,
+  ])
+
   return (
     <section
+      ref={sectionRef}
       id="questions-discussion"
       aria-labelledby="pdp-reviews-qa-heading"
       data-pdp-reviews-qa-section="true"
@@ -469,9 +637,11 @@ export function ProductDiscussionClient({
             }`}
           >
             <span>Questions &amp; Answers</span>
-            <span className="ml-1.5 text-[13px] font-medium text-[#737373] tabular-nums">
-              ({initialPage.total})
-            </span>
+            {!loadError ? (
+              <span className="ml-1.5 text-[13px] font-medium text-[#737373] tabular-nums">
+                ({initialPage.total})
+              </span>
+            ) : null}
             {activeTab === 'qa' ? (
               <span
                 aria-hidden="true"
@@ -497,7 +667,7 @@ export function ProductDiscussionClient({
             className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5"
           >
             <div className="flex flex-wrap items-center gap-4 sm:gap-5">
-              {reviewSummary.averageRating !== null ? (
+              {!storeReviewsLoadError && reviewSummary.averageRating !== null ? (
                 <div className="flex items-baseline gap-1.5">
                   <span
                     data-pdp-store-rating-avg="true"
@@ -512,7 +682,8 @@ export function ProductDiscussionClient({
               ) : null}
 
               <div className="space-y-1">
-                {reviewSummary.averageRating !== null ? (
+                {!storeReviewsLoadError &&
+                reviewSummary.averageRating !== null ? (
                   <ObsidianStars
                     rating={reviewSummary.starCount}
                     sizeClass="h-4 w-4"
@@ -521,10 +692,11 @@ export function ProductDiscussionClient({
                 <p className="m-0 text-[13.5px] font-semibold text-[#0B0B0B]">
                   Verified 365D4U Store Reviews
                 </p>
-                <p className="m-0 text-[12.5px] text-[#595959] tabular-nums">
-                  {reviewSummary.totalCount > 0
-                    ? `Authentic store-wide feedback across ${reviewSummary.totalCount.toLocaleString('en-US')} verified client ${reviewSummary.totalCount === 1 ? 'review' : 'reviews'}`
-                    : 'Authentic feedback from verified 365D4U collectors'}
+                <p
+                  data-pdp-store-rating-denominator="true"
+                  className="m-0 text-[12.5px] text-[#595959] tabular-nums"
+                >
+                  {summaryDenominatorText}
                 </p>
               </div>
             </div>
@@ -765,8 +937,40 @@ export function ProductDiscussionClient({
                 </Link>
               </div>
             </div>
+          ) : reviewSummary.totalCount > 0 ? (
+            <div
+              data-pdp-reviews-preview-unavailable="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3"
+            >
+              <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                Recent review previews are temporarily unavailable
+              </p>
+              <p className="m-0 text-[13.5px] text-[#595959] tabular-nums">
+                Browse all {reviewSummary.totalCount.toLocaleString('en-US')}{' '}
+                verified client {reviewSummary.totalCount === 1 ? 'review' : 'reviews'} in our full gallery.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
+                <Link
+                  href="/customer-says"
+                  prefetch={false}
+                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#262626]"
+                >
+                  View All Reviews
+                </Link>
+                <button
+                  type="button"
+                  onClick={openWriteReviewModal}
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer"
+                >
+                  Write a Review
+                </button>
+              </div>
+            </div>
           ) : (
-            <div className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3">
+            <div
+              data-pdp-reviews-true-empty="true"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-6 py-10 text-center space-y-3"
+            >
               <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
                 Be the first to share a 365D4U store review
               </p>
@@ -925,28 +1129,46 @@ export function ProductDiscussionClient({
         </div>
       )}
 
-      {/* Solid-Surface Modals & Pure Black Media Lightbox (ZERO backdrop-blur) */}
+      {/* Solid-Surface Modals & Pure Black Media Lightbox (zero blur) */}
       <AskQuestionModal
         open={qaModalOpen}
         onOpenChange={(open) => {
           setQaModalOpen(open)
-          if (!open) setReplyTarget(null)
+          if (!open) {
+            setReplyTarget(null)
+            setQaModalSeq((prev) => prev + 1)
+          }
         }}
+        lifecycleKey={qaLifecycleKey}
+        sessionEpoch={sessionEpoch}
         productId={productId}
         replyTarget={replyTarget}
         prefill={sessionPrefill}
-        onSubmitted={(notice) => {
-          setQaSuccessNotice(notice)
+        onSubmitted={(notice, submittedKey) => {
+          if (activeQaLifecycleRef.current !== submittedKey) return
+          setQaModalOpen(false)
           setReplyTarget(null)
+          setQaModalSeq((prev) => prev + 1)
+          setQaSuccessNotice(notice)
           router.refresh()
         }}
       />
 
       <WriteStoreReviewModal
         open={writeReviewOpen}
-        onOpenChange={setWriteReviewOpen}
+        onOpenChange={(open) => {
+          setWriteReviewOpen(open)
+          if (!open) {
+            setWriteReviewSeq((prev) => prev + 1)
+          }
+        }}
+        lifecycleKey={reviewLifecycleKey}
+        sessionEpoch={sessionEpoch}
         prefill={sessionPrefill}
-        onSubmitted={(notice) => {
+        onSubmitted={(notice, submittedKey) => {
+          if (activeReviewLifecycleRef.current !== submittedKey) return
+          setWriteReviewOpen(false)
+          setWriteReviewSeq((prev) => prev + 1)
           setReviewSuccessNotice(notice)
           router.refresh()
         }}

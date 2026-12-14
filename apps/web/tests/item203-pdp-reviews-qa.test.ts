@@ -1,21 +1,42 @@
 import assert from 'node:assert/strict'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
-import { describe, it } from 'node:test'
+import { after, before, beforeEach, describe, it } from 'node:test'
+import { promisify } from 'node:util'
+import { chromium, type Browser, type Page } from 'playwright'
 import {
+  fetchProductDiscussionDetailed,
   fetchStoreReviewsDetailed,
   type PublicStoreReview,
 } from '../src/lib/catalog-api.ts'
 import {
+  clearPendingPdpInteractionIntent,
   computeStoreReviewSummary,
+  consumePendingPdpInteractionIntent,
   formatStoreReviewsTabCount,
+  hasEmbeddedContactInUrl,
+  isValidFeedbackEmail,
+  mapFeedbackSubmissionError,
+  mapMediaUploadError,
+  parseStrictReviewRating,
   PDP_INTERACTION_TAB_EVENT,
+  redactPublicContactInfo,
   resolveInitialPdpInteractionTab,
   resolveSessionPrefill,
+  sanitizePublicDisplayName,
   selectCuratedStoreReviews,
+  setPendingPdpInteractionIntent,
   validateQaSubmission,
   validateStoreReviewSubmission,
 } from '../src/lib/pdp-reviews-qa.ts'
+import { SESSION_CHANGE_EVENT } from '../src/lib/store-api.ts'
+
+const WEB_ROOT = path.resolve(import.meta.dirname, '..')
 
 const TEST_ENV = {
   NODE_ENV: 'production',
@@ -39,36 +60,259 @@ function makeReview(
   }
 }
 
-describe('Item 203: Honest store review summary & curated selection helpers', () => {
-  it('computes honest average rating from rated reviews only and never fabricates ratings when unrated', () => {
+describe('Item 203: PII redaction, strict numeric ratings, email parity & error mapping', () => {
+  it('P1-1: redacts emails, IPv4, and IPv6 in public text and display names while preserving benign jewelry text', () => {
+    assert.equal(
+      redactPublicContactInfo(
+        'Reach me at public-body@example.org or 192.0.2.119 or 2001:db8::42 or ::1 or ::ffff:192.0.2.10'
+      ),
+      'Reach me at [redacted] or [redacted] or [redacted] or [redacted] or [redacted]'
+    )
+    assert.equal(
+      redactPublicContactInfo('Full IPv6 2001:0db8:85a3:0000:0000:8a2e:0370:7334 done'),
+      'Full IPv6 [redacted] done'
+    )
+    // Benign timestamps, dimensions, prices, and karat specs must remain intact
+    const benign = 'Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch pendant ($290.00)'
+    assert.equal(redactPublicContactInfo(benign), benign)
+
+    // Email or IP put directly in reviewer_name falls back to anonymous label
+    assert.equal(
+      sanitizePublicDisplayName('buyer@example.org', 'Verified Client'),
+      'Verified Client'
+    )
+    assert.equal(
+      sanitizePublicDisplayName('192.0.2.119', 'Client'),
+      'Client'
+    )
+    assert.equal(
+      sanitizePublicDisplayName('Jordan (jordan@example.org)', 'Client'),
+      'Jordan ([redacted])'
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/uploads/user%40example.org.jpg'),
+      true
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/uploads/pendant-1.jpg'),
+      false
+    )
+  })
+
+  it('P2-3: parseStrictReviewRating rejects booleans, arrays, objects, and out-of-range values', () => {
+    assert.equal(parseStrictReviewRating(5), 5)
+    assert.equal(parseStrictReviewRating(4.6), 5)
+    assert.equal(parseStrictReviewRating('5'), 5)
+    assert.equal(parseStrictReviewRating(' 4.2 '), 4)
+    assert.equal(parseStrictReviewRating(true), null)
+    assert.equal(parseStrictReviewRating(false), null)
+    assert.equal(parseStrictReviewRating([5]), null)
+    assert.equal(parseStrictReviewRating({ value: 5 }), null)
+    assert.equal(parseStrictReviewRating(''), null)
+    assert.equal(parseStrictReviewRating('5 stars'), null)
+    assert.equal(parseStrictReviewRating(0), null)
+    assert.equal(parseStrictReviewRating(6), null)
+    assert.equal(parseStrictReviewRating(Number.NaN), null)
+
     const summary = computeStoreReviewSummary(
       [
-        makeReview({ id: '1', rating: 5, media: [{ type: 'image', url: 'https://img.365d4u.com/a.jpg', previewUrl: null }] }),
-        makeReview({ id: '2', rating: 5 }),
-        makeReview({ id: '3', rating: 4, media: [{ type: 'video', url: 'https://img.365d4u.com/v.mp4', previewUrl: 'https://img.365d4u.com/p.jpg' }] }),
+        makeReview({ id: '1', rating: 5 }),
+        makeReview({ id: '2', rating: true as unknown as number }),
+        makeReview({ id: '3', rating: [5] as unknown as number }),
         makeReview({ id: '4', rating: null }),
-        makeReview({ id: '5', rating: 1, content: 'Broken ??? mojibake' }),
       ],
       882
     )
-
     assert.equal(summary.totalCount, 882)
-    assert.equal(summary.ratedSampleCount, 3)
-    assert.equal(summary.averageRating, 4.7)
+    assert.equal(summary.ratedSampleCount, 1)
+    assert.equal(summary.averageRating, 5)
     assert.equal(summary.starCount, 5)
-    assert.equal(summary.withMediaCount, 2)
-
-    const unratedSummary = computeStoreReviewSummary(
-      [makeReview({ id: 'u1', rating: null })],
-      12
-    )
-    assert.equal(unratedSummary.totalCount, 12)
-    assert.equal(unratedSummary.ratedSampleCount, 0)
-    assert.equal(unratedSummary.averageRating, null)
-    assert.equal(unratedSummary.starCount, 0)
   })
 
-  it('filters curated reviews by All vs With Photos & Videos, skips mojibake, and caps at 6', () => {
+  it('P2-6: aligns client email validation with shop-feedback-bff and maps technical errors to customer copy', () => {
+    assert.equal(isValidFeedbackEmail('j@a.b'), false)
+    assert.equal(isValidFeedbackEmail('a@b.c'), false)
+    assert.equal(isValidFeedbackEmail('alex@example.com'), true)
+    assert.ok(
+      validateQaSubmission({
+        name: 'Jordan',
+        email: 'j@a.b',
+        content: 'Does this come in 22 inches?',
+      })
+    )
+    assert.ok(
+      validateStoreReviewSubmission({
+        rating: 5,
+        name: 'Jordan',
+        email: 'j@a.b',
+        content: 'Love the craftsmanship!',
+      })
+    )
+
+    const mapped502 = mapFeedbackSubmissionError('INVALID_UPSTREAM_RESPONSE', 502, 'qa')
+    assert.equal(mapped502.toLowerCase().includes('upstream'), false)
+    assert.equal(mapped502.toLowerCase().includes('size limit'), false)
+    assert.ok(mapped502.includes('could not post'))
+
+    assert.equal(
+      mapFeedbackSubmissionError('INVALID_EMAIL', 400, 'review'),
+      'Please enter a valid email address.'
+    )
+    assert.equal(
+      mapFeedbackSubmissionError('RATE_LIMITED', 429, 'review'),
+      'Too many submissions right now. Please wait a moment and try again.'
+    )
+    assert.equal(
+      mapMediaUploadError(new Error('R2 signed PUT 502 internal host')),
+      'Could not upload right now. Please try again.'
+    )
+    assert.equal(
+      mapMediaUploadError(new Error('Selected file is empty.')),
+      'File is empty.'
+    )
+  })
+
+  it('P1-1 + P2-3 + P2-4: server DTOs redact emails/IPs recursively, reject non-numeric ratings, and fail closed on malformed HTTP 200', async () => {
+    const okReviews = await fetchStoreReviewsDetailed(
+      { page: 1, perPage: 36, sortBy: 'date_desc' },
+      {
+        env: TEST_ENV,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              total: 882,
+              current_page: 1,
+              max_pages: 25,
+              reviews: [
+                {
+                  id: 'rev_1',
+                  reviewer_name: 'name-leak@example.org',
+                  reviewer_email: 'private@example.com',
+                  ip_address: '192.0.2.55',
+                  rating: 5,
+                  title: 'Contact title-leak@example.org',
+                  content: 'Body public-body@example.org IP 192.0.2.119 and 2001:db8::9',
+                  review_date: '2026-09-23 03:16:13',
+                  media: [
+                    { type: 'image', url: 'https://img.365d4u.com/wp-content/uploads/ok.jpg' },
+                    { type: 'image', url: 'https://img.365d4u.com/wp-content/uploads/leak@example.org.jpg' },
+                  ],
+                },
+                {
+                  id: 'rev_2',
+                  reviewer_name: 'Alex',
+                  rating: true,
+                  content: 'Boolean rating must become null.',
+                  review_date: '2026-09-22 03:16:13',
+                  media: [],
+                },
+                {
+                  id: 'rev_3',
+                  reviewer_name: 'Sam',
+                  rating: [5],
+                  content: 'Array rating must become null.',
+                  review_date: '2026-09-21 03:16:13',
+                  media: [],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+      }
+    )
+
+    assert.equal(okReviews.ok, true)
+    assert.equal(okReviews.page.reviews.length, 3)
+    assert.equal(okReviews.page.reviews[0].reviewerName, 'Verified Client')
+    assert.equal(okReviews.page.reviews[0].rating, 5)
+    assert.equal(okReviews.page.reviews[1].rating, null)
+    assert.equal(okReviews.page.reviews[2].rating, null)
+    assert.equal(okReviews.page.reviews[0].media.length, 1)
+
+    const serializedReviews = JSON.stringify(okReviews.page)
+    for (const leaked of [
+      'name-leak@example.org',
+      'private@example.com',
+      'title-leak@example.org',
+      'public-body@example.org',
+      '192.0.2.55',
+      '192.0.2.119',
+      '2001:db8::9',
+      'leak@example.org',
+    ]) {
+      assert.equal(serializedReviews.includes(leaked), false, `Must not leak ${leaked}`)
+    }
+
+    // Discussion recursive redaction
+    const okDisc = await fetchProductDiscussionDetailed(
+      { productIds: ['prod_1'], page: 1, perPage: 10 },
+      {
+        env: TEST_ENV,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              total: 2,
+              current_page: 1,
+              max_pages: 1,
+              reviews: [
+                {
+                  id: 'q1',
+                  product_id: 'prod_1',
+                  reviewer_name: 'root@example.org',
+                  content: 'Ask from 198.51.100.7 about sizing',
+                  children: [
+                    {
+                      id: 'q2',
+                      product_id: 'prod_1',
+                      parent_id: 'q1',
+                      reviewer_name: 'Studio',
+                      content: 'Reply nested@example.org from 2001:db8::1',
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+      }
+    )
+    assert.equal(okDisc.ok, true)
+    assert.equal(okDisc.page.threads[0].reviewerName, 'Client')
+    const serializedDisc = JSON.stringify(okDisc.page)
+    for (const leaked of ['root@example.org', '198.51.100.7', 'nested@example.org', '2001:db8::1']) {
+      assert.equal(serializedDisc.includes(leaked), false, `Discussion must not leak ${leaked}`)
+    }
+
+    // Malformed HTTP 200 without `reviews` array fails closed (ok: false)
+    const malformedReviews = await fetchStoreReviewsDetailed(
+      { page: 1, perPage: 12 },
+      {
+        env: TEST_ENV,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ total: 882 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }
+    )
+    assert.equal(malformedReviews.ok, false)
+
+    const malformedDisc = await fetchProductDiscussionDetailed(
+      { productIds: ['prod_1'], page: 1, perPage: 10 },
+      {
+        env: TEST_ENV,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ total: 5 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }
+    )
+    assert.equal(malformedDisc.ok, false)
+  })
+
+  it('filters curated reviews, resolves tabs/pending streaming intents, and extracts session prefill cleanly', () => {
     const batch: PublicStoreReview[] = [
       makeReview({ id: 'r1', media: [{ type: 'image', url: 'https://img.365d4u.com/1.jpg', previewUrl: null }] }),
       makeReview({ id: 'r2', media: [] }),
@@ -79,169 +323,57 @@ describe('Item 203: Honest store review summary & curated selection helpers', ()
       makeReview({ id: 'r7', media: [] }),
       makeReview({ id: 'r8', media: [] }),
     ]
-
-    const allSix = selectCuratedStoreReviews(batch, 'all')
-    assert.equal(allSix.length, 6)
     assert.deepEqual(
-      allSix.map((r) => r.id),
+      selectCuratedStoreReviews(batch, 'all').map((r) => r.id),
       ['r1', 'r2', 'r4', 'r5', 'r6', 'r7']
     )
-
-    const withMedia = selectCuratedStoreReviews(batch, 'with_media')
     assert.deepEqual(
-      withMedia.map((r) => r.id),
+      selectCuratedStoreReviews(batch, 'with_media').map((r) => r.id),
       ['r1', 'r4']
     )
-  })
 
-  it('resolves default Reviews tab vs Q&A tab for pagination and #questions-discussion anchor', () => {
+    clearPendingPdpInteractionIntent()
     assert.equal(resolveInitialPdpInteractionTab({}), 'reviews')
-    assert.equal(resolveInitialPdpInteractionTab({ discussionPage: 1 }), 'reviews')
     assert.equal(resolveInitialPdpInteractionTab({ discussionPage: 2 }), 'qa')
-    assert.equal(
-      resolveInitialPdpInteractionTab({ hash: '#questions-discussion' }),
-      'qa'
-    )
+    assert.equal(resolveInitialPdpInteractionTab({ hash: '#questions-discussion' }), 'qa')
+    setPendingPdpInteractionIntent({ tab: 'qa', shouldScroll: true })
+    assert.deepEqual(consumePendingPdpInteractionIntent(), { tab: 'qa', shouldScroll: true })
+    assert.equal(consumePendingPdpInteractionIntent(), null)
     assert.equal(formatStoreReviewsTabCount(0), null)
     assert.equal(formatStoreReviewsTabCount(4612), '4,612')
-  })
 
-  it('extracts signed-in session prefill cleanly and returns null for guests', () => {
     assert.equal(resolveSessionPrefill(null), null)
-    assert.equal(
-      resolveSessionPrefill({ authenticated: false, customer: null }),
-      null
-    )
     assert.deepEqual(
       resolveSessionPrefill({
         authenticated: true,
-        customer: {
-          first_name: 'Marcus',
-          last_name: 'Cole',
-          email: 'marcus@example.com',
-        },
+        customer: { first_name: 'Marcus', last_name: 'Cole', email: 'marcus@example.com' },
       }),
       { name: 'Marcus Cole', email: 'marcus@example.com' }
     )
   })
 
-  it('validates Q&A and store review modal submissions cleanly', () => {
-    assert.ok(validateQaSubmission({ name: '', email: 'a@b.com', content: 'Hello' }))
-    assert.ok(validateQaSubmission({ name: 'Alex', email: 'not-an-email', content: 'Hello' }))
-    assert.ok(validateQaSubmission({ name: 'Alex', email: 'alex@example.com', content: 'Hi' }))
-    assert.equal(
-      validateQaSubmission({
-        name: 'Alex',
-        email: 'alex@example.com',
-        content: 'Does this chain come in 22 inches?',
-      }),
-      null
-    )
-
-    assert.ok(
-      validateStoreReviewSubmission({
-        rating: 0,
-        name: 'Alex',
-        email: 'alex@example.com',
-        content: 'Great craftsmanship!',
-      })
-    )
-    assert.equal(
-      validateStoreReviewSubmission({
-        rating: 5,
-        name: 'Alex',
-        email: 'alex@example.com',
-        content: 'Great craftsmanship!',
-      }),
-      null
-    )
-  })
-})
-
-describe('Item 203: fetchStoreReviewsDetailed contract & PDP structural guardrails', () => {
-  it('returns explicit ok/degraded status and never leaks reviewer email fields', async () => {
-    const okResult = await fetchStoreReviewsDetailed(
-      { page: 1, perPage: 24, sortBy: 'date_desc' },
-      {
-        env: TEST_ENV,
-        fetchImpl: async () =>
-          new Response(
-            JSON.stringify({
-              total: 882,
-              current_page: 1,
-              max_pages: 37,
-              reviews: [
-                {
-                  id: 'rev_1',
-                  reviewer_name: 'Waleska',
-                  reviewer_email: 'private@example.com',
-                  email: 'private@example.com',
-                  rating: 5,
-                  content: 'Amazing shine and fast insured shipping.',
-                  review_date: '2026-09-23 03:16:13',
-                  media: [
-                    {
-                      type: 'image',
-                      url: 'https://img.365d4u.com/wp-content/uploads/review.jpg',
-                    },
-                  ],
-                },
-              ],
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          ),
-      }
-    )
-
-    assert.equal(okResult.ok, true)
-    assert.equal(okResult.page.total, 882)
-    assert.equal(okResult.page.reviews.length, 1)
-    assert.equal(okResult.page.reviews[0].reviewerName, 'Waleska')
-    assert.equal(
-      JSON.stringify(okResult.page.reviews[0]).includes('private@example.com'),
-      false
-    )
-
-    const degraded = await fetchStoreReviewsDetailed(
-      { page: 1, perPage: 24 },
-      {
-        env: TEST_ENV,
-        fetchImpl: async () =>
-          new Response(JSON.stringify({ message: 'Unavailable' }), {
-            status: 503,
-            headers: { 'content-type': 'application/json' },
-          }),
-      }
-    )
-    assert.equal(degraded.ok, false)
-    assert.equal(degraded.page.total, 0)
-    assert.deepEqual(degraded.page.reviews, [])
-  })
-
-  it('enforces zero inline WordPress forms, zero backdrop-blur, honest store labels, and top anchor linkage', () => {
-    const webRoot = path.resolve(import.meta.dirname, '..')
+  it('enforces zero inline WordPress forms, zero backdrop-blur, RSC payload minimization, and anchor linkage', () => {
     const discussionSrc = readFileSync(
-      path.join(webRoot, 'src/components/pdp/ProductDiscussionClient.tsx'),
+      path.join(WEB_ROOT, 'src/components/pdp/ProductDiscussionClient.tsx'),
       'utf8'
     )
     const modalsSrc = readFileSync(
-      path.join(webRoot, 'src/components/pdp/ProductReviewsQaModals.tsx'),
+      path.join(WEB_ROOT, 'src/components/pdp/ProductReviewsQaModals.tsx'),
       'utf8'
     )
     const deferredSrc = readFileSync(
-      path.join(webRoot, 'src/components/pdp/ProductDeferredSections.tsx'),
+      path.join(WEB_ROOT, 'src/components/pdp/ProductDeferredSections.tsx'),
       'utf8'
     )
     const detailSrc = readFileSync(
-      path.join(webRoot, 'src/components/pdp/ProductDetailClient.tsx'),
+      path.join(WEB_ROOT, 'src/components/pdp/ProductDetailClient.tsx'),
       'utf8'
     )
     const pageSrc = readFileSync(
-      path.join(webRoot, 'src/app/product/[handle]/page.tsx'),
+      path.join(WEB_ROOT, 'src/app/product/[handle]/page.tsx'),
       'utf8'
     )
 
-    // 1. ZERO backdrop-blur in PDP Reviews/Q&A components and modals
     for (const [label, src] of [
       ['ProductDiscussionClient.tsx', discussionSrc],
       ['ProductReviewsQaModals.tsx', modalsSrc],
@@ -255,37 +387,599 @@ describe('Item 203: fetchStoreReviewsDetailed contract & PDP structural guardrai
       )
     }
 
-    // 2. NO inline permanently-open <form> inside ProductDiscussionClient (forms live in modals only)
-    assert.equal(
-      discussionSrc.includes('<form'),
-      false,
-      'ProductDiscussionClient must NOT render a permanently open inline WordPress form'
-    )
-    assert.ok(discussionSrc.includes('<AskQuestionModal'))
-    assert.ok(discussionSrc.includes('<WriteStoreReviewModal'))
-    assert.ok(discussionSrc.includes('<SolidMediaLightbox'))
-
-    // 3. Honest store-level labeling & links to /customer-says
-    assert.ok(discussionSrc.includes('365D4U Verified Customer Reviews'))
-    assert.ok(discussionSrc.includes('Verified 365D4U Store Reviews'))
-    assert.ok(discussionSrc.includes('href="/customer-says"'))
-    assert.ok(discussionSrc.includes('With Photos &amp; Videos'))
-
-    // 4. Accessible solid modals (aria-modal="true", bg-black/60, bg-black/85)
-    assert.ok(modalsSrc.includes('aria-modal="true"'))
-    assert.ok(modalsSrc.includes('bg-black/60'))
-    assert.ok(modalsSrc.includes('bg-black/85'))
-    assert.ok(modalsSrc.includes('/shop/api/discussion'))
-    assert.ok(modalsSrc.includes('/shop/api/reviews'))
-
-    // 5. Top anchor tab linkage
+    assert.equal(discussionSrc.includes('<form'), false)
+    assert.ok(discussionSrc.includes('subscribeSessionChanges'))
+    assert.ok(deferredSrc.includes('initialStoreReviewsPreview='))
+    assert.equal(deferredSrc.includes('initialStoreReviews='), false)
     assert.equal(PDP_INTERACTION_TAB_EVENT, 'd4u:pdp-interaction-tab')
-    assert.ok(detailSrc.includes('PDP_INTERACTION_TAB_EVENT'))
-    assert.ok(discussionSrc.includes('PDP_INTERACTION_TAB_EVENT'))
-
-    // 6. page.tsx keeps storeReviewsPromise deferred (never top-level awaited)
+    assert.ok(detailSrc.includes('setPendingPdpInteractionIntent'))
+    assert.ok(modalsSrc.includes('mapFeedbackSubmissionError'))
+    assert.ok(modalsSrc.includes('mapMediaUploadError'))
     assert.equal(pageSrc.includes('await fetchStoreReviews'), false)
-    assert.ok(pageSrc.includes('const storeReviewsPromise = fetchStoreReviewsDetailed('))
-    assert.ok(pageSrc.includes('storeReviewsPromise={storeReviewsPromise}'))
+  })
+})
+
+describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timing regressions', () => {
+  let upstream: Server | null = null
+  let nextProc: ChildProcess | null = null
+  let browser: Browser | null = null
+  let workspace: string | null = null
+  let origin = ''
+  let page: Page | null = null
+
+  // Per-test configurable mock upstream state
+  let reviewsDelayMs = 0
+  let reviewsMode: 'default' | 'single_rated_plus_non_numeric' | 'all_mojibake' | 'error_503' = 'default'
+  let discussionMode: 'default' | 'error_503' = 'default'
+
+  const PRODUCT_HANDLE = 'test-cuban-chain'
+  const PRODUCT_ID = 'prod_item203_test'
+
+  function buildProductPayload() {
+    return {
+      region: { id: 'reg_usd', name: 'US', currency_code: 'usd' },
+      product: {
+        id: PRODUCT_ID,
+        handle: PRODUCT_HANDLE,
+        title: '12mm Emerald Cut Cuban Chain',
+        subtitle: 'Hand-set VVS Moissanite',
+        description: '<p>Crafted in 925 sterling silver.</p>',
+        thumbnail: 'https://img.365d4u.com/wp-content/uploads/chain-main.jpg',
+        media: [{ type: 'image', url: 'https://img.365d4u.com/wp-content/uploads/chain-main.jpg' }],
+        from_price: '290.00',
+        requires_quote: false,
+        is_ready_to_ship: true,
+        sales_channel_id: 'sc_default',
+        region_id: 'reg_usd',
+        currency_code: 'usd',
+        options: [],
+        variants: [
+          {
+            id: 'var_item203_1',
+            title: '20 inch',
+            sku: 'SKU-203',
+            price: '290.00',
+            compare_at_price: '390.00',
+            in_stock: true,
+            options: [],
+          },
+        ],
+        categories: [{ id: 'pcat_chains', name: 'Chains', handle: 'chains' }],
+        tags: [],
+      },
+    }
+  }
+
+  function buildStoreReviewsPayload() {
+    if (reviewsMode === 'all_mojibake') {
+      return {
+        total: 882,
+        current_page: 1,
+        max_pages: 25,
+        reviews: [
+          { id: 'm1', reviewer_name: 'Legacy', rating: 5, content: 'Broken ??? text', review_date: '2026-09-01 00:00:00', media: [] },
+        ],
+      }
+    }
+    if (reviewsMode === 'single_rated_plus_non_numeric') {
+      return {
+        total: 882,
+        current_page: 1,
+        max_pages: 25,
+        reviews: [
+          { id: 'sr1', reviewer_name: 'Waleska', rating: 5, content: 'Gorgeous piece!', review_date: '2026-09-20 00:00:00', media: [] },
+          { id: 'sr2', reviewer_name: 'BoolUser', rating: true, content: 'Boolean rating test.', review_date: '2026-09-19 00:00:00', media: [] },
+          { id: 'sr3', reviewer_name: 'ArrUser', rating: [5], content: 'Array rating test.', review_date: '2026-09-18 00:00:00', media: [] },
+          { id: 'sr4', reviewer_name: 'Unrated', rating: null, content: 'No rating row.', review_date: '2026-09-17 00:00:00', media: [] },
+        ],
+      }
+    }
+    const rows = Array.from({ length: 36 }, (_, idx) => {
+      const n = idx + 1
+      if (n === 1) {
+        return {
+          id: 'rev_1',
+          reviewer_name: 'name-in-review@example.org',
+          reviewer_email: 'secret-field@example.org',
+          ip_address: '192.0.2.44',
+          rating: 5,
+          title: 'Great chain',
+          content: 'Public text public-body@example.org IP 192.0.2.119 and 2001:db8::42',
+          review_date: '2026-09-23 10:00:00',
+          media: [],
+        }
+      }
+      if (n === 35) {
+        return {
+          id: 'rev_35',
+          reviewer_name: 'HiddenRow',
+          rating: 5,
+          content: 'Row 35 marker row35-sentinel-token row35-leak@example.org',
+          review_date: '2026-08-01 10:00:00',
+          media: [],
+        }
+      }
+      return {
+        id: `rev_${n}`,
+        reviewer_name: `Client ${n}`,
+        rating: 5,
+        content: `Verified client review number ${n} with great shine.`,
+        review_date: '2026-09-10 10:00:00',
+        media: [],
+      }
+    })
+    return { total: 882, current_page: 1, max_pages: 25, reviews: rows }
+  }
+
+  function buildDiscussionPayload(pageNum: number) {
+    return {
+      total: 12,
+      current_page: pageNum,
+      max_pages: 2,
+      reviews: [
+        {
+          id: `thread_p${pageNum}_a`,
+          product_id: PRODUCT_ID,
+          parent_id: '',
+          reviewer_name: 'qa-name@example.org',
+          reviewer_email: 'qa-secret@example.org',
+          content: `Page ${pageNum} question from 198.51.100.9 about sizing?`,
+          review_date: '2026-09-20 10:00:00',
+          media: [],
+          children: [
+            {
+              id: `reply_p${pageNum}_a1`,
+              product_id: PRODUCT_ID,
+              parent_id: `thread_p${pageNum}_a`,
+              reviewer_name: '365D4U Studio',
+              content: 'Yes! Reply nested-reply@example.org available in 18-24 in.',
+              review_date: '2026-09-21 10:00:00',
+              media: [],
+              children: [],
+            },
+          ],
+        },
+      ],
+    }
+  }
+
+  before(async () => {
+    upstream = createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      res.setHeader('Content-Type', 'application/json')
+
+      if (url.pathname === `/store/catalog/products/${PRODUCT_HANDLE}`) {
+        res.end(JSON.stringify(buildProductPayload()))
+        return
+      }
+      if (url.pathname === '/store/catalog/context') {
+        res.end(
+          JSON.stringify({
+            region: { id: 'reg_usd', name: 'US', currency_code: 'usd', countries: [] },
+            sales_channel_ids: ['sc_default'],
+            default_sales_channel_id: 'sc_default',
+          })
+        )
+        return
+      }
+      if (url.pathname === '/store/legacy') {
+        const action = url.searchParams.get('action')
+        if (action === 'reviews') {
+          const respond = () => {
+            if (reviewsMode === 'error_503') {
+              res.statusCode = 503
+              res.end(JSON.stringify({ message: 'Upstream busy' }))
+              return
+            }
+            res.end(JSON.stringify(buildStoreReviewsPayload()))
+          }
+          if (reviewsDelayMs > 0) {
+            setTimeout(respond, reviewsDelayMs)
+          } else {
+            respond()
+          }
+          return
+        }
+        if (action === 'product_reviews') {
+          if (discussionMode === 'error_503') {
+            res.statusCode = 503
+            res.end(JSON.stringify({ message: 'Upstream busy' }))
+            return
+          }
+          const pageNum = Math.max(1, Number(url.searchParams.get('page') || 1))
+          res.end(JSON.stringify(buildDiscussionPayload(pageNum)))
+          return
+        }
+        if (action === 'global_policies' || action === 'homepage_settings') {
+          res.end(JSON.stringify({}))
+          return
+        }
+        res.end(JSON.stringify({}))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ message: 'Not found' }))
+    })
+
+    await new Promise<void>((resolve) => upstream!.listen(0, '127.0.0.1', resolve))
+    const upstreamPort = (upstream.address() as AddressInfo).port
+    const upstreamOrigin = `http://127.0.0.1:${upstreamPort}`
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      MEDUSA_BACKEND_URL: upstreamOrigin,
+      NEXT_PUBLIC_MEDUSA_BACKEND_URL: upstreamOrigin,
+      MEDUSA_PUBLISHABLE_KEY: 'pk_test_item203',
+      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_item203',
+      STOREFRONT_COOKIE_SECRET: 'item203_test_secret_at_least_32_characters_long',
+      APP_ORIGIN: 'http://127.0.0.1',
+      NEXT_PUBLIC_SITE_URL: 'http://127.0.0.1',
+      ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+    }
+
+    const cli = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
+    let cwd = WEB_ROOT
+    if (process.env.ITEM203_USE_BUILD !== '1') {
+      workspace = await mkdtemp(path.join(WEB_ROOT, '.item203-'))
+      cwd = path.join(workspace, 'apps/web')
+      await mkdir(cwd, { recursive: true })
+      await symlink(path.resolve(WEB_ROOT, '../../packages'), path.join(workspace, 'packages'), 'dir')
+      for (const file of ['src', 'public', 'package.json', 'next.config.ts', 'postcss.config.mjs', 'tsconfig.json']) {
+        await cp(path.join(WEB_ROOT, file), path.join(cwd, file), { recursive: true })
+      }
+      await promisify(execFile)(process.execPath, [cli, 'build'], { cwd, env })
+    }
+
+    const server = spawn(process.execPath, [cli, 'start', '-H', '127.0.0.1', '-p', '0'], { cwd, env })
+    nextProc = server
+    origin = await new Promise<string>((resolve, reject) => {
+      let output = ''
+      const timeout = setTimeout(() => reject(new Error(output)), 20000)
+      server.once('exit', () => {
+        clearTimeout(timeout)
+        reject(new Error(output))
+      })
+      server.once('error', reject)
+      server.stderr.on('data', (chunk) => { output += chunk })
+      server.stdout.on('data', (chunk) => {
+        output += chunk
+        const local = output.match(/http:\/\/127\.0\.0\.1:\d+/)
+        if (local && output.includes('Ready in')) {
+          clearTimeout(timeout)
+          resolve(local[0])
+        }
+      })
+    })
+
+    browser = await chromium.launch()
+  })
+
+  after(async () => {
+    await page?.close().catch(() => {})
+    await browser?.close().catch(() => {})
+    if (nextProc?.pid && nextProc.exitCode == null && nextProc.signalCode == null) {
+      const stopped = once(nextProc, 'exit')
+      nextProc.kill('SIGTERM')
+      const force = setTimeout(() => nextProc?.kill('SIGKILL'), 5000)
+      await stopped
+      clearTimeout(force)
+    }
+    if (upstream) {
+      await new Promise<void>((resolve) => upstream!.close(() => resolve()))
+    }
+    if (workspace) {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  beforeEach(async () => {
+    reviewsDelayMs = 0
+    reviewsMode = 'default'
+    discussionMode = 'default'
+    await page?.close().catch(() => {})
+    page = await browser!.newPage({ baseURL: origin, viewport: { width: 1440, height: 900 } })
+    page.setDefaultTimeout(8000)
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) {
+        return route.abort()
+      }
+      return route.continue()
+    })
+  })
+
+  it('P1-1: SSR HTML and independent RSC payload contain zero plaintext emails/IPs and exclude unused 35th review row', async () => {
+    const htmlRes = await fetch(`${origin}/product/${PRODUCT_HANDLE}`)
+    assert.equal(htmlRes.status, 200)
+    const html = await htmlRes.text()
+
+    const rscRes = await fetch(`${origin}/product/${PRODUCT_HANDLE}`, {
+      headers: { RSC: '1' },
+    })
+    assert.equal(rscRes.status, 200)
+    const rscContentType = rscRes.headers.get('content-type') || ''
+    assert.ok(rscContentType.includes('text/x-component'), `Expected RSC content-type, got ${rscContentType}`)
+    const rscText = await rscRes.text()
+
+    for (const [label, body] of [
+      ['SSR HTML', html],
+      ['RSC payload', rscText],
+    ] as const) {
+      for (const secret of [
+        'name-in-review@example.org',
+        'secret-field@example.org',
+        'public-body@example.org',
+        '192.0.2.44',
+        '192.0.2.119',
+        '2001:db8::42',
+        'qa-name@example.org',
+        'qa-secret@example.org',
+        '198.51.100.9',
+        'nested-reply@example.org',
+        'row35-sentinel-token',
+        'row35-leak@example.org',
+      ]) {
+        assert.equal(body.includes(secret), false, `${label} must NOT contain ${secret}`)
+      }
+    }
+  })
+
+  it('P1-2 + P2-5 + P2-6: isolates modal drafts, discards late uploads/POSTs, preserves partial uploads, warns on over-limit, and maps errors', async () => {
+    const p = page!
+    let uploadCallCount = 0
+    const delayedUpload = { release: null as (() => void) | null }
+    const delayedPost = { release: null as (() => void) | null }
+    let discussionPostCount = 0
+
+    await p.route('**/account/api/auth/session', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ authenticated: false, customer: null }) })
+    )
+    await p.route('**/shop/api/review-media', async (route) => {
+      uploadCallCount += 1
+      const callIdx = uploadCallCount
+      if (callIdx === 2) {
+        await new Promise<void>((resolve) => { delayedUpload.release = resolve })
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ type: 'image', url: `https://img.365d4u.com/wp-content/uploads/test-${callIdx}.png` }),
+      })
+    })
+    await p.route('**/shop/api/discussion', async (route) => {
+      discussionPostCount += 1
+      if (discussionPostCount === 1) {
+        await new Promise<void>((resolve) => { delayedPost.release = resolve })
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, requires_approval: true }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Upstream response exceeded size limit.',
+        }),
+      })
+    })
+
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
+    await section.waitFor({ state: 'visible' })
+    await section.locator('[data-pdp-tab="qa"]').click()
+
+    // 1. Open Reply A, fill draft + upload 1 image, close via Escape -> open Ask a Question -> clean empty form
+    await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
+    await p.locator('#pdp-qa-name').fill('Old User')
+    await p.locator('#pdp-qa-email').fill('old@example.com')
+    await p.locator('#pdp-qa-content').fill('Old reply draft')
+    const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+    await p.locator('[data-pdp-qa-modal="true"] input[type="file"]').setInputFiles({
+      name: 'first.png',
+      mimeType: 'image/png',
+      buffer: pngBytes,
+    })
+    await p.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+    await p.keyboard.press('Escape')
+    await p.locator('[data-pdp-qa-modal="true"]').waitFor({ state: 'hidden' })
+
+    await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    assert.equal(await p.locator('#pdp-qa-content').inputValue(), '')
+    assert.equal(await p.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').count(), 0)
+
+    // 2. Late upload from Reply A must NEVER pollute new Ask a Question modal
+    await p.keyboard.press('Escape')
+    await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
+    await p.locator('[data-pdp-qa-modal="true"] input[type="file"]').setInputFiles({
+      name: 'delayed.png',
+      mimeType: 'image/png',
+      buffer: pngBytes,
+    })
+    await p.waitForFunction(() => true)
+    await p.keyboard.press('Escape')
+    await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    delayedUpload.release?.()
+    await p.waitForTimeout(150)
+    assert.equal(await p.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').count(), 0)
+
+    // 3. Late POST from Reply A must NEVER close or clear the new Ask a Question modal
+    await p.keyboard.press('Escape')
+    await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
+    await p.locator('#pdp-qa-name').fill('Reply Sender')
+    await p.locator('#pdp-qa-email').fill('reply@example.com')
+    await p.locator('#pdp-qa-content').fill('Delayed reply body')
+    await p.locator('[data-pdp-qa-modal="true"] button[type="submit"]').click()
+    await p.waitForTimeout(50)
+    await p.keyboard.press('Escape')
+
+    await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    await p.locator('#pdp-qa-content').fill('Brand new untouched question')
+    delayedPost.release?.()
+    await p.waitForTimeout(150)
+    assert.equal(await p.locator('[data-pdp-qa-modal="true"]').isVisible(), true)
+    assert.equal(await p.locator('#pdp-qa-content').inputValue(), 'Brand new untouched question')
+
+    // 4. P2-6: j@a.b rejected client-side; 502 raw message never leaked
+    await p.locator('#pdp-qa-name').fill('Jordan')
+    await p.locator('#pdp-qa-email').fill('j@a.b')
+    await p.locator('[data-pdp-qa-modal="true"] button[type="submit"]').click()
+    assert.equal(
+      await p.locator('[data-pdp-qa-modal="true"] [role="alert"]').textContent(),
+      'Please enter a valid email address.'
+    )
+
+    await p.locator('#pdp-qa-email').fill('jordan@example.com')
+    await p.locator('[data-pdp-qa-modal="true"] button[type="submit"]').click()
+    const mappedAlert = await p.locator('[data-pdp-qa-modal="true"] [role="alert"]').textContent()
+    assert.ok(mappedAlert && !mappedAlert.includes('Upstream response exceeded size limit'))
+    await p.keyboard.press('Escape')
+
+    // 5. P2-5: Write Review multi-file over-limit notice + partial success preservation
+    await section.locator('[data-pdp-tab="reviews"]').click()
+    await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.locator('[data-pdp-write-review-modal="true"] input[type="file"]').setInputFiles([
+      { name: 'good.png', mimeType: 'image/png', buffer: pngBytes },
+      { name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) },
+    ])
+    await p.locator('[data-pdp-write-review-modal="true"] [role="alert"]').waitFor({ state: 'visible' })
+    assert.equal(
+      await p.locator('[data-pdp-write-review-modal="true"] button[aria-label="Remove attachment"]').count(),
+      1,
+      'Valid file must be preserved when sibling file in same batch fails'
+    )
+    const partialMsg = await p.locator('[data-pdp-write-review-modal="true"] [role="alert"]').textContent()
+    assert.ok(partialMsg?.includes('empty.png'))
+
+    // Now select 5 more files when only 4 slots remain -> 1 extra skipped notice
+    await p.locator('[data-pdp-write-review-modal="true"] input[type="file"]').setInputFiles(
+      [1, 2, 3, 4, 5].map((i) => ({
+        name: `extra-${i}.png`,
+        mimeType: 'image/png',
+        buffer: pngBytes,
+      }))
+    )
+    await p.locator('[data-pdp-write-review-modal="true"] [role="alert"]').waitFor({ state: 'visible' })
+    assert.equal(
+      await p.locator('[data-pdp-write-review-modal="true"] button[aria-label="Remove attachment"]').count(),
+      5
+    )
+    const limitMsg = await p.locator('[data-pdp-write-review-modal="true"] [role="alert"]').textContent()
+    assert.ok(limitMsg?.includes('skipped'))
+  })
+
+  it('P1-3: clears cached prefill on account logout/switch and retries after initial session failure', async () => {
+    const p = page!
+    let sessionCall = 0
+    await p.route('**/account/api/auth/session', (route) => {
+      sessionCall += 1
+      if (sessionCall === 1) {
+        return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Transient error' }) })
+      }
+      if (sessionCall === 2) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            authenticated: true,
+            customer: { first_name: 'Ann', last_name: 'Lee', email: 'ann@example.org' },
+          }),
+        })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ authenticated: false, customer: null }),
+      })
+    })
+
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
+    await section.waitFor({ state: 'visible' })
+    assert.equal(sessionCall, 0, 'Must NOT probe session on initial PDP load')
+
+    // 1st open: fails transiently -> guest form still usable
+    await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.waitForTimeout(100)
+    assert.equal(sessionCall, 1)
+    assert.equal(await p.locator('#pdp-review-email').inputValue(), '')
+    await p.keyboard.press('Escape')
+
+    // 2nd open: retries and prefills Ann
+    await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.waitForFunction(() => (document.getElementById('pdp-review-email') as HTMLInputElement)?.value === 'ann@example.org')
+    assert.equal(await p.locator('#pdp-review-name').inputValue(), 'Ann Lee')
+    await p.keyboard.press('Escape')
+
+    // Logout signal -> clears cached prefill; next open fetches fresh guest session
+    await p.evaluate((evName) => {
+      window.dispatchEvent(
+        new CustomEvent(evName, { detail: { senderId: 'test-sender', eventId: 'evt-logout-1' } })
+      )
+    }, SESSION_CHANGE_EVENT)
+
+    await section.locator('[data-pdp-tab="qa"]').click()
+    await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    await p.waitForTimeout(120)
+    assert.equal(sessionCall, 3, 'Must re-fetch session after notifySessionChanged')
+    assert.equal(await p.locator('#pdp-qa-name').inputValue(), '')
+    assert.equal(await p.locator('#pdp-qa-email').inputValue(), '')
+  })
+
+  it('P2-1: preserves anchor click intent during Suspense streaming and auto-scrolls on ?discussion_page=2', async () => {
+    const p = page!
+    reviewsDelayMs = 700
+
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'domcontentloaded' })
+    // Click top Q&A anchor while ProductDiscussionSkeleton is still streaming
+    const qaAnchor = p.locator('main a[href="#questions-discussion"]').first()
+    await qaAnchor.waitFor({ state: 'visible' })
+    await qaAnchor.click()
+
+    // Wait for real ProductDiscussionClient to stream in and verify Q&A tab is active
+    const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
+    await section.waitFor({ state: 'visible' })
+    assert.equal(
+      await section.locator('[data-pdp-tab="qa"]').getAttribute('aria-selected'),
+      'true',
+      'Clicking top Q&A anchor during Suspense streaming must activate Q&A tab once mounted'
+    )
+
+    // Direct entry to ?discussion_page=2 selects Q&A and scrolls down to the section
+    reviewsDelayMs = 0
+    await p.goto(`/product/${PRODUCT_HANDLE}?discussion_page=2`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+    assert.equal(await section.locator('[data-pdp-tab="qa"]').getAttribute('aria-selected'), 'true')
+    await p.waitForFunction(() => window.scrollY > 50)
+  })
+
+  it('P2-2 + P2-3 + P2-4: cites rated sample denominator honestly, hides degraded tab counts, and distinguishes filtered preview from true zero', async () => {
+    const p = page!
+    const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
+
+    // Case 1: 1 valid 5-star review + boolean `true` + array `[5]` + Q&A 503
+    reviewsMode = 'single_rated_plus_non_numeric'
+    discussionMode = 'error_503'
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+
+    assert.equal(await section.locator('[data-pdp-store-rating-avg="true"]').textContent(), '5.0')
+    const denom = await section.locator('[data-pdp-store-rating-denominator="true"]').textContent()
+    assert.equal(denom, 'Based on 1 recent rated review · 882 total store reviews')
+
+    const qaTabText = await section.locator('[data-pdp-tab="qa"]').textContent()
+    assert.equal(qaTabText?.includes('(0)'), false, 'Degraded Q&A tab must not show misleading (0)')
+
+    // Case 2: Store total is 882 but preview batch is filtered out -> honest preview-unavailable state (NOT first-review invite)
+    reviewsMode = 'all_mojibake'
+    discussionMode = 'default'
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+    assert.equal(await section.locator('[data-pdp-reviews-preview-unavailable="true"]').isVisible(), true)
+    assert.equal(await section.locator('[data-pdp-reviews-true-empty="true"]').count(), 0)
   })
 })

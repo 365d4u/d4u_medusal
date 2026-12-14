@@ -6,6 +6,11 @@ import type {
   ProductDiscussionFetchResult,
   StoreReviewsFetchResult,
 } from '@/lib/catalog-api'
+import {
+  computeStoreReviewSummary,
+  DEFAULT_PDP_CURATED_REVIEW_LIMIT,
+  selectCuratedStoreReviews,
+} from '@/lib/pdp-reviews-qa'
 
 const SKELETON_PULSE = 'animate-pulse motion-reduce:animate-none'
 
@@ -313,13 +318,42 @@ export async function ProductDiscussionSection({
         }),
   ])
 
+  const storeReviewsSummary = storeReviewsResult.ok
+    ? computeStoreReviewSummary(
+        storeReviewsResult.page.reviews,
+        storeReviewsResult.page.total
+      )
+    : undefined
+  const curatedAllReviews = storeReviewsResult.ok
+    ? selectCuratedStoreReviews(
+        storeReviewsResult.page.reviews,
+        'all',
+        DEFAULT_PDP_CURATED_REVIEW_LIMIT
+      )
+    : []
+  const curatedMediaReviews = storeReviewsResult.ok
+    ? selectCuratedStoreReviews(
+        storeReviewsResult.page.reviews,
+        'with_media',
+        DEFAULT_PDP_CURATED_REVIEW_LIMIT
+      )
+    : []
+
   return (
     <ProductDiscussionClient
       productId={productId}
       productHandle={productHandle}
       initialPage={discussionResult.page}
       loadError={!discussionResult.ok}
-      initialStoreReviews={storeReviewsResult.page}
+      initialStoreReviewsPreview={
+        storeReviewsSummary
+          ? {
+              summary: storeReviewsSummary,
+              allReviews: curatedAllReviews,
+              mediaReviews: curatedMediaReviews,
+            }
+          : undefined
+      }
       storeReviewsLoadError={!storeReviewsResult.ok}
     />
   )

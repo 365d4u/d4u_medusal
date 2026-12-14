@@ -37,6 +37,7 @@ import {
 } from '@/lib/account-api'
 import {
   PDP_INTERACTION_TAB_EVENT,
+  setPendingPdpInteractionIntent,
   type PdpInteractionTab,
 } from '@/lib/pdp-reviews-qa'
 import {
@@ -354,10 +355,11 @@ export function ProductDetailClient({
 
   const scrollToAtelierSection = useCallback(
     (targetTab: PdpInteractionTab = 'qa') => {
+      setPendingPdpInteractionIntent({ tab: targetTab, shouldScroll: true })
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent(PDP_INTERACTION_TAB_EVENT, {
-            detail: { tab: targetTab },
+            detail: { tab: targetTab, shouldScroll: true },
           })
         )
       }

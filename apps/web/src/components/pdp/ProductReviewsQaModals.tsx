@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -21,10 +22,15 @@ import {
 } from '@/components/reviews/MediaUploadHelper'
 import type { PublicMediaAttachment } from '@/lib/catalog-api'
 import {
+  mapFeedbackSubmissionError,
+  mapMediaUploadError,
   validateQaSubmission,
   validateStoreReviewSubmission,
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
+
+const MAX_QA_ATTACHMENTS = 20
+const MAX_REVIEW_ATTACHMENTS = 5
 
 export function ObsidianStars({
   rating,
@@ -57,18 +63,39 @@ export function ObsidianStars({
   )
 }
 
+function buildBatchUploadFeedback(
+  limitNotice: string | null,
+  failures: string[]
+): string | null {
+  const parts: string[] = []
+  if (limitNotice) parts.push(limitNotice)
+  if (failures.length > 0) {
+    const shown = failures.slice(0, 3).join(' ')
+    const extra =
+      failures.length > 3
+        ? ` (${failures.length - 3} more ${failures.length - 3 === 1 ? 'file' : 'files'} failed.)`
+        : ''
+    parts.push(`${shown}${extra}`)
+  }
+  return parts.length > 0 ? parts.join(' ') : null
+}
+
 export interface AskQuestionModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  lifecycleKey: string
+  sessionEpoch: number
   productId: string
   replyTarget: { id: string; name: string } | null
   prefill: SessionPrefillResult | null
-  onSubmitted: (notice: string) => void
+  onSubmitted: (notice: string, lifecycleKey: string) => void
 }
 
 export function AskQuestionModal({
   open,
   onOpenChange,
+  lifecycleKey,
+  sessionEpoch,
   productId,
   replyTarget,
   prefill,
@@ -82,43 +109,101 @@ export function AskQuestionModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const activeSeqRef = useRef(0)
+  const submitAbortRef = useRef<AbortController | null>(null)
+  const nameDirtyRef = useRef(false)
+  const emailDirtyRef = useRef(false)
+  const lastSessionEpochRef = useRef(sessionEpoch)
+
+  // Isolate every open / target / product / page lifecycle cleanly
   useEffect(() => {
-    if (!open) {
-      setError(null)
-      return
-    }
-    if (prefill) {
+    activeSeqRef.current += 1
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = null
+    nameDirtyRef.current = false
+    emailDirtyRef.current = false
+    setName('')
+    setEmail('')
+    setContent('')
+    setAttachments([])
+    setUploading(false)
+    setSubmitting(false)
+    setError(null)
+  }, [open, lifecycleKey])
+
+  // Clear auto-prefilled identity on logout/account switch while preserving manual edits
+  useEffect(() => {
+    if (lastSessionEpochRef.current === sessionEpoch) return
+    lastSessionEpochRef.current = sessionEpoch
+    if (!nameDirtyRef.current) setName('')
+    if (!emailDirtyRef.current) setEmail('')
+  }, [sessionEpoch])
+
+  // Apply signed-in prefill only into untouched, empty fields
+  useEffect(() => {
+    if (!open || !prefill) return
+    if (!nameDirtyRef.current && prefill.name) {
       setName((prev) => (prev.trim() ? prev : prefill.name))
+    }
+    if (!emailDirtyRef.current && prefill.email) {
       setEmail((prev) => (prev.trim() ? prev : prefill.email))
     }
-  }, [open, prefill])
+  }, [open, lifecycleKey, prefill])
+
+  // Abort any in-flight request on unmount
+  useEffect(() => {
+    return () => {
+      activeSeqRef.current += 1
+      submitAbortRef.current?.abort()
+    }
+  }, [])
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
     if (files.length === 0) return
 
-    const remaining = Math.max(0, 20 - attachments.length)
+    const remaining = Math.max(0, MAX_QA_ATTACHMENTS - attachments.length)
     if (remaining === 0) {
-      setError('You can attach up to 20 photos or videos per message.')
+      setError(
+        `You can attach up to ${MAX_QA_ATTACHMENTS} photos or videos per message.`
+      )
       return
     }
 
+    const skippedCount = Math.max(0, files.length - remaining)
+    const limitNotice =
+      skippedCount > 0
+        ? `Only ${remaining} more ${remaining === 1 ? 'file' : 'files'} could be added (maximum ${MAX_QA_ATTACHMENTS} per message); ${skippedCount} extra ${skippedCount === 1 ? 'file was' : 'files were'} skipped.`
+        : null
+
+    const requestSeq = activeSeqRef.current
     setError(null)
     setUploading(true)
+
+    const failures: string[] = []
     try {
-      const uploaded: UploadedReviewMedia[] = []
       for (const file of files.slice(0, remaining)) {
-        const res = await uploadReviewMediaFile(file)
-        uploaded.push(res)
+        if (activeSeqRef.current !== requestSeq) return
+        try {
+          const res = await uploadReviewMediaFile(file)
+          if (activeSeqRef.current !== requestSeq) return
+          setAttachments((prev) => [...prev, res])
+        } catch (err) {
+          if (activeSeqRef.current !== requestSeq) return
+          const label = file.name.trim() || 'Selected file'
+          failures.push(`${label}: ${mapMediaUploadError(err)}`)
+        }
       }
-      setAttachments((prev) => [...prev, ...uploaded])
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to upload attachment.'
-      )
+      if (activeSeqRef.current !== requestSeq) return
+      const feedback = buildBatchUploadFeedback(limitNotice, failures)
+      if (feedback) {
+        setError(feedback)
+      }
     } finally {
-      setUploading(false)
+      if (activeSeqRef.current === requestSeq) {
+        setUploading(false)
+      }
     }
   }
 
@@ -133,6 +218,14 @@ export function AskQuestionModal({
       return
     }
 
+    const requestSeq = activeSeqRef.current
+    const capturedLifecycleKey = lifecycleKey
+    const capturedProductId = productId
+    const capturedReplyTarget = replyTarget
+    const controller = new AbortController()
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = controller
+
     setSubmitting(true)
     try {
       const res = await fetch('/shop/api/discussion', {
@@ -141,42 +234,48 @@ export function AskQuestionModal({
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
+        signal: controller.signal,
         body: JSON.stringify({
-          product_id: productId,
+          product_id: capturedProductId,
           name: name.trim(),
           email: email.trim(),
           content: content.trim(),
-          ...(replyTarget ? { parent_id: replyTarget.id } : {}),
+          ...(capturedReplyTarget ? { parent_id: capturedReplyTarget.id } : {}),
           media: attachments,
         }),
       })
       const body = (await res.json().catch(() => null)) as {
         success?: boolean
-        message?: string
+        code?: string
         requires_approval?: boolean
       } | null
 
+      if (activeSeqRef.current !== requestSeq) return
+
       if (!res.ok || !body?.success) {
-        setError(body?.message || 'Unable to post your message right now.')
+        setError(mapFeedbackSubmissionError(body?.code, res.status, 'qa'))
         return
       }
 
       const notice = body.requires_approval
-        ? replyTarget
+        ? capturedReplyTarget
           ? 'Your reply has been submitted and is awaiting moderation.'
           : 'Your question has been submitted and is awaiting moderation.'
-        : replyTarget
+        : capturedReplyTarget
           ? 'Your reply has been posted.'
           : 'Your question has been posted.'
 
+      activeSeqRef.current += 1
       setContent('')
       setAttachments([])
-      onOpenChange(false)
-      onSubmitted(notice)
+      onSubmitted(notice, capturedLifecycleKey)
     } catch {
-      setError('Network error while posting. Please try again.')
+      if (activeSeqRef.current !== requestSeq) return
+      setError('We could not post your message right now. Please try again.')
     } finally {
-      setSubmitting(false)
+      if (activeSeqRef.current === requestSeq) {
+        setSubmitting(false)
+      }
     }
   }
 
@@ -239,7 +338,10 @@ export function AskQuestionModal({
                   required
                   maxLength={100}
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    nameDirtyRef.current = true
+                    setName(e.target.value)
+                  }}
                   placeholder="e.g. Jordan"
                   className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] placeholder:text-[#9A968E] focus:border-[#0B0B0B] focus:outline-none"
                 />
@@ -258,7 +360,10 @@ export function AskQuestionModal({
                   required
                   maxLength={254}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    emailDirtyRef.current = true
+                    setEmail(e.target.value)
+                  }}
                   placeholder="you@example.com"
                   className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] placeholder:text-[#9A968E] focus:border-[#0B0B0B] focus:outline-none"
                 />
@@ -293,18 +398,22 @@ export function AskQuestionModal({
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-2 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-2 text-[12.5px] font-medium text-[#111111] hover:border-[#0B0B0B] transition-colors cursor-pointer">
                   <Paperclip className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>{uploading ? 'Uploading...' : 'Attach Photo / MP4'}</span>
+                  <span>
+                    {uploading
+                      ? 'Uploading...'
+                      : `Attach Photo / MP4 (${attachments.length}/${MAX_QA_ATTACHMENTS})`}
+                  </span>
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp,image/gif,video/mp4"
                     multiple
-                    disabled={uploading}
+                    disabled={uploading || attachments.length >= MAX_QA_ATTACHMENTS}
                     onChange={handleFileChange}
                     className="sr-only"
                   />
                 </label>
                 <span className="text-[12px] text-[#737373]">
-                  JPG, PNG, WebP, GIF, or MP4 · max 10 MB each
+                  Up to {MAX_QA_ATTACHMENTS} files · JPG, PNG, WebP, GIF, or MP4 · max 10 MB each
                 </span>
               </div>
 
@@ -378,13 +487,17 @@ export function AskQuestionModal({
 export interface WriteStoreReviewModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  lifecycleKey: string
+  sessionEpoch: number
   prefill: SessionPrefillResult | null
-  onSubmitted: (notice: string) => void
+  onSubmitted: (notice: string, lifecycleKey: string) => void
 }
 
 export function WriteStoreReviewModal({
   open,
   onOpenChange,
+  lifecycleKey,
+  sessionEpoch,
   prefill,
   onSubmitted,
 }: WriteStoreReviewModalProps) {
@@ -397,43 +510,101 @@ export function WriteStoreReviewModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const activeSeqRef = useRef(0)
+  const submitAbortRef = useRef<AbortController | null>(null)
+  const nameDirtyRef = useRef(false)
+  const emailDirtyRef = useRef(false)
+  const lastSessionEpochRef = useRef(sessionEpoch)
+
+  // Isolate every modal open lifecycle cleanly
   useEffect(() => {
-    if (!open) {
-      setError(null)
-      return
-    }
-    if (prefill) {
+    activeSeqRef.current += 1
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = null
+    nameDirtyRef.current = false
+    emailDirtyRef.current = false
+    setRating(5)
+    setName('')
+    setEmail('')
+    setContent('')
+    setAttachments([])
+    setUploading(false)
+    setSubmitting(false)
+    setError(null)
+  }, [open, lifecycleKey])
+
+  // Clear auto-prefilled identity on logout/account switch while preserving manual edits
+  useEffect(() => {
+    if (lastSessionEpochRef.current === sessionEpoch) return
+    lastSessionEpochRef.current = sessionEpoch
+    if (!nameDirtyRef.current) setName('')
+    if (!emailDirtyRef.current) setEmail('')
+  }, [sessionEpoch])
+
+  // Apply signed-in prefill only into untouched, empty fields
+  useEffect(() => {
+    if (!open || !prefill) return
+    if (!nameDirtyRef.current && prefill.name) {
       setName((prev) => (prev.trim() ? prev : prefill.name))
+    }
+    if (!emailDirtyRef.current && prefill.email) {
       setEmail((prev) => (prev.trim() ? prev : prefill.email))
     }
-  }, [open, prefill])
+  }, [open, lifecycleKey, prefill])
+
+  useEffect(() => {
+    return () => {
+      activeSeqRef.current += 1
+      submitAbortRef.current?.abort()
+    }
+  }, [])
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
     if (files.length === 0) return
 
-    const remaining = Math.max(0, 5 - attachments.length)
+    const remaining = Math.max(0, MAX_REVIEW_ATTACHMENTS - attachments.length)
     if (remaining === 0) {
-      setError('You can attach up to 5 photos or videos per review.')
+      setError(
+        `You can attach up to ${MAX_REVIEW_ATTACHMENTS} photos or videos per review.`
+      )
       return
     }
 
+    const skippedCount = Math.max(0, files.length - remaining)
+    const limitNotice =
+      skippedCount > 0
+        ? `Only ${remaining} more ${remaining === 1 ? 'file' : 'files'} could be added (maximum ${MAX_REVIEW_ATTACHMENTS} per review); ${skippedCount} extra ${skippedCount === 1 ? 'file was' : 'files were'} skipped.`
+        : null
+
+    const requestSeq = activeSeqRef.current
     setError(null)
     setUploading(true)
+
+    const failures: string[] = []
     try {
-      const uploaded: UploadedReviewMedia[] = []
       for (const file of files.slice(0, remaining)) {
-        const res = await uploadReviewMediaFile(file)
-        uploaded.push(res)
+        if (activeSeqRef.current !== requestSeq) return
+        try {
+          const res = await uploadReviewMediaFile(file)
+          if (activeSeqRef.current !== requestSeq) return
+          setAttachments((prev) => [...prev, res])
+        } catch (err) {
+          if (activeSeqRef.current !== requestSeq) return
+          const label = file.name.trim() || 'Selected file'
+          failures.push(`${label}: ${mapMediaUploadError(err)}`)
+        }
       }
-      setAttachments((prev) => [...prev, ...uploaded])
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to upload attachment.'
-      )
+      if (activeSeqRef.current !== requestSeq) return
+      const feedback = buildBatchUploadFeedback(limitNotice, failures)
+      if (feedback) {
+        setError(feedback)
+      }
     } finally {
-      setUploading(false)
+      if (activeSeqRef.current === requestSeq) {
+        setUploading(false)
+      }
     }
   }
 
@@ -453,6 +624,12 @@ export function WriteStoreReviewModal({
       return
     }
 
+    const requestSeq = activeSeqRef.current
+    const capturedLifecycleKey = lifecycleKey
+    const controller = new AbortController()
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = controller
+
     setSubmitting(true)
     try {
       const res = await fetch('/shop/api/reviews', {
@@ -461,6 +638,7 @@ export function WriteStoreReviewModal({
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
+        signal: controller.signal,
         body: JSON.stringify({
           name: name.trim(),
           email: email.trim(),
@@ -471,12 +649,14 @@ export function WriteStoreReviewModal({
       })
       const body = (await res.json().catch(() => null)) as {
         success?: boolean
+        code?: string
         requires_approval?: boolean
-        message?: string
       } | null
 
+      if (activeSeqRef.current !== requestSeq) return
+
       if (!res.ok || !body?.success) {
-        setError(body?.message || 'Unable to submit your review right now.')
+        setError(mapFeedbackSubmissionError(body?.code, res.status, 'review'))
         return
       }
 
@@ -484,15 +664,18 @@ export function WriteStoreReviewModal({
         ? 'Thank you. Your 365D4U store review has been received and is pending moderation.'
         : 'Thank you. Your 365D4U store review has been published.'
 
+      activeSeqRef.current += 1
       setContent('')
       setRating(5)
       setAttachments([])
-      onOpenChange(false)
-      onSubmitted(notice)
+      onSubmitted(notice, capturedLifecycleKey)
     } catch {
-      setError('Network error while submitting your review. Please try again.')
+      if (activeSeqRef.current !== requestSeq) return
+      setError('We could not submit your review right now. Please try again.')
     } finally {
-      setSubmitting(false)
+      if (activeSeqRef.current === requestSeq) {
+        setSubmitting(false)
+      }
     }
   }
 
@@ -581,7 +764,10 @@ export function WriteStoreReviewModal({
                   required
                   maxLength={100}
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    nameDirtyRef.current = true
+                    setName(e.target.value)
+                  }}
                   placeholder="e.g. Marcus"
                   className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] placeholder:text-[#9A968E] focus:border-[#0B0B0B] focus:outline-none"
                 />
@@ -600,7 +786,10 @@ export function WriteStoreReviewModal({
                   required
                   maxLength={254}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    emailDirtyRef.current = true
+                    setEmail(e.target.value)
+                  }}
                   placeholder="you@example.com"
                   className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] placeholder:text-[#9A968E] focus:border-[#0B0B0B] focus:outline-none"
                 />
@@ -634,19 +823,19 @@ export function WriteStoreReviewModal({
                   <span>
                     {uploading
                       ? 'Uploading...'
-                      : `Add Photos / MP4 (${attachments.length}/5)`}
+                      : `Add Photos / MP4 (${attachments.length}/${MAX_REVIEW_ATTACHMENTS})`}
                   </span>
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp,image/gif,video/mp4"
                     multiple
-                    disabled={uploading || attachments.length >= 5}
+                    disabled={uploading || attachments.length >= MAX_REVIEW_ATTACHMENTS}
                     onChange={handleFileChange}
                     className="sr-only"
                   />
                 </label>
                 <span className="text-[12px] text-[#737373]">
-                  Up to 5 files · max 10 MB each
+                  Up to {MAX_REVIEW_ATTACHMENTS} files · max 10 MB each
                 </span>
               </div>
 

@@ -20,7 +20,102 @@ export interface SessionPrefillResult {
   email: string
 }
 
-const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+export interface PendingPdpInteractionIntent {
+  tab: PdpInteractionTab
+  shouldScroll: boolean
+}
+
+const PENDING_INTENT_WINDOW_KEY = '__d4uPendingPdpInteractionIntent'
+let fallbackPendingIntent: PendingPdpInteractionIntent | null = null
+
+/**
+ * Exact email validation contract matching `apps/web/src/lib/shop-feedback-bff.ts`.
+ */
+export const FEEDBACK_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
+const EMBEDDED_EMAIL_PATTERN =
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+
+const EMBEDDED_IPV4_PATTERN =
+  /(^|[^\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|[^\d.])/g
+
+const EMBEDDED_IPV6_FULL_PATTERN =
+  /(^|[^0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?=$|[^0-9A-Fa-f:])/g
+
+const EMBEDDED_IPV6_COMPRESSED_PATTERN =
+  /(^|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*))(?=$|[^0-9A-Fa-f:])/g
+
+const EMBEDDED_IPV6_MAPPED_IPV4_PATTERN =
+  /(^|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){1,5}:|::)[fF]{4}:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|[^\d.])/g
+
+const STRICT_NUMERIC_RATING_PATTERN = /^\d+(?:\.\d+)?$/
+
+/**
+ * Redacts embedded email addresses and IPv4/IPv6 addresses from public strings
+ * before they can enter serialized DTOs, SSR HTML, or RSC payloads.
+ */
+export function redactPublicContactInfo(text: string): string {
+  if (!text) return ''
+  return text
+    .replace(EMBEDDED_EMAIL_PATTERN, '[redacted]')
+    .replace(EMBEDDED_IPV6_MAPPED_IPV4_PATTERN, '$1[redacted]')
+    .replace(EMBEDDED_IPV6_FULL_PATTERN, '$1[redacted]')
+    .replace(EMBEDDED_IPV6_COMPRESSED_PATTERN, '$1[redacted]')
+    .replace(EMBEDDED_IPV4_PATTERN, '$1[redacted]')
+}
+
+/**
+ * Sanitizes a public author/reviewer display name. If the supplied name was
+ * actually an email or IP (leaving only `[redacted]` / punctuation), replaces it
+ * with an honest anonymous label.
+ */
+export function sanitizePublicDisplayName(
+  raw: string | null | undefined,
+  fallback: string
+): string {
+  if (!raw) return fallback
+  const redacted = redactPublicContactInfo(raw).trim()
+  if (!redacted) return fallback
+  const remainder = redacted
+    .replace(/\[redacted\]/gi, '')
+    .replace(/[\s()[\]{}<>:;,.-]/g, '')
+  if (!remainder) return fallback
+  return redacted
+}
+
+/**
+ * Returns true if a URL string (including percent-decoded characters) appears to
+ * embed an email address or IP literal.
+ */
+export function hasEmbeddedContactInUrl(url: string): boolean {
+  let candidate = url
+  try {
+    candidate = decodeURIComponent(url)
+  } catch {
+    candidate = url
+  }
+  return new RegExp(EMBEDDED_EMAIL_PATTERN.source).test(candidate)
+}
+
+/**
+ * Strictly parses a review rating from upstream payloads.
+ * Accepts ONLY finite numbers (1..5) or strict numeric strings (`/^\d+(?:\.\d+)?$/`).
+ * Rejects booleans (`true`), arrays (`[5]`), objects, empty strings, and out-of-range values.
+ */
+export function parseStrictReviewRating(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 1 || raw > 5) return null
+    return Math.round(raw)
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!STRICT_NUMERIC_RATING_PATTERN.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 5) return null
+    return Math.round(parsed)
+  }
+  return null
+}
 
 function isCleanReview(review: PublicStoreReview): boolean {
   const content = review.content.trim()
@@ -33,7 +128,8 @@ function isCleanReview(review: PublicStoreReview): boolean {
 /**
  * Computes honest store-wide review metrics strictly from real fetched reviews.
  * - Never fabricates an average rating when no rated reviews exist in the sample.
- * - Preserves the real `total` returned by `fetchStoreReviews` for store-level counts.
+ * - Rejects non-numeric ratings (`true`, `[5]`, etc.) via `parseStrictReviewRating`.
+ * - Preserves both `ratedSampleCount` and `totalCount` so the UI always cites its denominator.
  */
 export function computeStoreReviewSummary(
   reviews: PublicStoreReview[],
@@ -51,13 +147,9 @@ export function computeStoreReviewSummary(
     if (review.media.length > 0) {
       withMediaCount += 1
     }
-    if (
-      typeof review.rating === 'number' &&
-      Number.isFinite(review.rating) &&
-      review.rating >= 1 &&
-      review.rating <= 5
-    ) {
-      ratingSum += review.rating
+    const validRating = parseStrictReviewRating(review.rating)
+    if (validRating !== null) {
+      ratingSum += validRating
       ratedSampleCount += 1
     }
   }
@@ -95,14 +187,19 @@ export function selectCuratedStoreReviews(
 
 /**
  * Resolves the initial active tab on the PDP bottom interaction section:
- * - Defaults to `reviews` (`Customer Reviews`)
+ * - Honors a pending anchor intent recorded during Suspense streaming
  * - Automatically activates `qa` (`Questions & Answers`) when navigating via
- *   Q&A pagination (`discussion_page > 1`) or the `#questions-discussion` anchor.
+ *   Q&A pagination (`discussion_page > 1`) or the `#questions-discussion` anchor
+ * - Defaults to `reviews` (`Customer Reviews`)
  */
 export function resolveInitialPdpInteractionTab(options: {
   discussionPage?: number
   hash?: string | null
+  pendingTab?: PdpInteractionTab | null
 }): PdpInteractionTab {
+  if (options.pendingTab === 'qa' || options.pendingTab === 'reviews') {
+    return options.pendingTab
+  }
   if (
     typeof options.discussionPage === 'number' &&
     Number.isFinite(options.discussionPage) &&
@@ -114,6 +211,48 @@ export function resolveInitialPdpInteractionTab(options: {
     return 'qa'
   }
   return 'reviews'
+}
+
+export function setPendingPdpInteractionIntent(
+  intent: PendingPdpInteractionIntent
+): void {
+  fallbackPendingIntent = intent
+  if (typeof window !== 'undefined') {
+    ;(window as unknown as Record<string, unknown>)[PENDING_INTENT_WINDOW_KEY] =
+      intent
+  }
+}
+
+export function peekPendingPdpInteractionIntent(): PendingPdpInteractionIntent | null {
+  if (typeof window !== 'undefined') {
+    const val = (window as unknown as Record<string, unknown>)[
+      PENDING_INTENT_WINDOW_KEY
+    ]
+    if (
+      val &&
+      typeof val === 'object' &&
+      ((val as PendingPdpInteractionIntent).tab === 'qa' ||
+        (val as PendingPdpInteractionIntent).tab === 'reviews')
+    ) {
+      return val as PendingPdpInteractionIntent
+    }
+  }
+  return fallbackPendingIntent
+}
+
+export function consumePendingPdpInteractionIntent(): PendingPdpInteractionIntent | null {
+  const intent = peekPendingPdpInteractionIntent()
+  clearPendingPdpInteractionIntent()
+  return intent
+}
+
+export function clearPendingPdpInteractionIntent(): void {
+  fallbackPendingIntent = null
+  if (typeof window !== 'undefined') {
+    delete (window as unknown as Record<string, unknown>)[
+      PENDING_INTENT_WINDOW_KEY
+    ]
+  }
 }
 
 export function formatStoreReviewsTabCount(total: number): string | null {
@@ -144,19 +283,24 @@ export function resolveSessionPrefill(
   return { name, email }
 }
 
+export function isValidFeedbackEmail(raw: string): boolean {
+  const normalized = raw.trim().toLowerCase()
+  if (normalized.length < 5 || normalized.length > 254) return false
+  return FEEDBACK_EMAIL_PATTERN.test(normalized)
+}
+
 export function validateQaSubmission(input: {
   name: string
   email: string
   content: string
 }): string | null {
   const cleanName = input.name.trim()
-  const cleanEmail = input.email.trim()
   const cleanContent = input.content.trim()
 
   if (!cleanName || cleanName.length > 100) {
     return 'Please enter your name (up to 100 characters).'
   }
-  if (!cleanEmail || cleanEmail.length > 254 || !BASIC_EMAIL_PATTERN.test(cleanEmail)) {
+  if (!isValidFeedbackEmail(input.email)) {
     return 'Please enter a valid email address.'
   }
   if (cleanContent.length < 3 || cleanContent.length > 5000) {
@@ -179,4 +323,85 @@ export function validateStoreReviewSubmission(input: {
     email: input.email,
     content: input.content,
   })
+}
+
+/**
+ * Maps BFF error codes / HTTP statuses to concise, customer-facing North American English copy.
+ * Never echoes raw upstream or internal diagnostic strings to shoppers.
+ */
+export function mapFeedbackSubmissionError(
+  code?: string | null,
+  status?: number | null,
+  kind: 'qa' | 'review' = 'qa'
+): string {
+  const normalizedCode = typeof code === 'string' ? code.trim().toUpperCase() : ''
+
+  switch (normalizedCode) {
+    case 'INVALID_EMAIL':
+      return 'Please enter a valid email address.'
+    case 'INVALID_INPUT':
+      return kind === 'review'
+        ? 'Please review your name, rating, and comment, then try again.'
+        : 'Please check your name, email, and message, then try again.'
+    case 'INVALID_MEDIA':
+      return 'One or more attachments could not be accepted. Please remove them and try again.'
+    case 'RATE_LIMITED':
+      return 'Too many submissions right now. Please wait a moment and try again.'
+    case 'FORBIDDEN_ORIGIN':
+    case 'CSRF_FAILED':
+    case 'INVALID_CONTENT_TYPE':
+      return 'Your session could not be verified. Please refresh the page and try again.'
+    case 'PAYLOAD_TOO_LARGE':
+      return 'Your message or attachments are too large. Please shorten your note and try again.'
+    case 'UPSTREAM_TIMEOUT':
+      return 'The request timed out. Please try again in a moment.'
+    case 'INVALID_UPSTREAM_RESPONSE':
+    case 'UPSTREAM_ERROR':
+    case 'UPSTREAM_UNAVAILABLE':
+      return kind === 'review'
+        ? 'We could not submit your review right now. Please try again shortly.'
+        : 'We could not post your message right now. Please try again shortly.'
+    default:
+      break
+  }
+
+  if (status === 429) {
+    return 'Too many submissions right now. Please wait a moment and try again.'
+  }
+  if (status === 403) {
+    return 'Your session could not be verified. Please refresh the page and try again.'
+  }
+  if (status === 413) {
+    return 'Your message or attachments are too large. Please shorten your note and try again.'
+  }
+  if (status === 504) {
+    return 'The request timed out. Please try again in a moment.'
+  }
+  if (status === 400 || status === 422) {
+    return kind === 'review'
+      ? 'Please review your name, rating, and comment, then try again.'
+      : 'Please check your name, email, and message, then try again.'
+  }
+
+  return kind === 'review'
+    ? 'We could not submit your review right now. Please try again shortly.'
+    : 'We could not post your message right now. Please try again shortly.'
+}
+
+/**
+ * Maps client-side upload helper errors into safe customer-facing copy without
+ * exposing raw network, storage, or upstream diagnostic messages.
+ */
+export function mapMediaUploadError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : ''
+  if (/file is empty/i.test(msg)) {
+    return 'File is empty.'
+  }
+  if (/exceeds the 10 mb limit|exceeds.*10\s*mb|too large/i.test(msg)) {
+    return 'File exceeds the 10 MB size limit.'
+  }
+  if (/unsupported file format/i.test(msg)) {
+    return 'Unsupported format (use JPG, PNG, WebP, GIF, or MP4).'
+  }
+  return 'Could not upload right now. Please try again.'
 }
