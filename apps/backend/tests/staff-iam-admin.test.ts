@@ -51,6 +51,8 @@ function makeIamIdentity(overrides: Partial<StaffIamIdentityRecord> = {}): Staff
 }
 
 test('sanitizeStaffReturnTo & buildIamStartUrl strictly allowlist /app relative paths', () => {
+  assert.equal(DEFAULT_STAFF_RETURN_TO, '/app/order-center')
+  assert.equal(sanitizeStaffReturnTo('/app/custom-orders'), '/app/custom-orders')
   // Allowed /app relative paths
   assert.equal(sanitizeStaffReturnTo('/app'), '/app')
   assert.equal(sanitizeStaffReturnTo('/app?tab=1'), '/app?tab=1')
@@ -105,7 +107,7 @@ test('sanitizeStaffReturnTo & buildIamStartUrl strictly allowlist /app relative 
   )
   assert.equal(
     buildIamStartUrl('https://evil.com/start', '//evil.com'),
-    '/auth/staff/iam/start?returnTo=%2Fapp%2Forders'
+    '/auth/staff/iam/start?returnTo=%2Fapp%2Forder-center'
   )
   assert.equal(
     buildIamStartUrl('/auth/staff/iam/start', '/app/staff-access', { reauth: true }),
@@ -485,12 +487,11 @@ describe('staff IAM admin UI in offline Chromium', () => {
           }
 
           createRoot(document.getElementById('root')).render(
-            <BrowserRouter>
+            <BrowserRouter basename="/app">
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
-                <Route path="/app/login" element={<LoginPage />} />
                 <Route
-                  path="/app/orders"
+                  path="/order-center"
                   element={
                     <StaffBoundary>
                       <ProtectedOrdersStub />
@@ -498,12 +499,8 @@ describe('staff IAM admin UI in offline Chromium', () => {
                   }
                 />
                 <Route
-                  path="/app/staff-access"
-                  element={
-                    <StaffBoundary>
-                      <StaffAccessPage />
-                    </StaffBoundary>
-                  }
+                  path="/staff-access"
+                  element={<StaffAccessPage />}
                 />
               </Routes>
             </BrowserRouter>
@@ -625,7 +622,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     await iamBtn.waitFor()
     assert.equal(
       await iamBtn.getAttribute('data-iam-start-url'),
-      '/auth/staff/iam/start?returnTo=%2Fapp%2Forders'
+      '/auth/staff/iam/start?returnTo=%2Fapp%2Forder-center'
     )
     const alertText = await page1.getByRole('alert').innerText()
     assert.match(alertText, /员工权限管理（Staff Access）/)
@@ -695,22 +692,22 @@ describe('staff IAM admin UI in offline Chromium', () => {
   })
 
   test('StaffBoundary differentiates 401 redirect, 403 unassigned with logout, and 503 session-preserving retry', async t => {
-    // 1. 401 redirects to /login?returnTo=/app/orders?tab=1
+    // 1. 401 redirects to /login?returnTo=/app/order-center?tab=1
     const page401 = await browser.newPage()
     t.after(() => page401.close())
-    const m401 = await mountApp(page401, '/app/orders?tab=1')
+    const m401 = await mountApp(page401, '/app/order-center?tab=1')
     await m401.reply('/admin/staff-access/me', { message: 'Sign in with IAM' }, 401)
     await page401.getByTestId('login-page').waitFor()
     assert.equal(
       await page401.getByTestId('login-page').getAttribute('data-search'),
-      '?returnTo=%2Fapp%2Forders%3Ftab%3D1'
+      '?returnTo=%2Fapp%2Forder-center%3Ftab%3D1'
     )
     assert.deepEqual(m401.pageErrors, [])
 
     // 2. 403 shows unassigned permission view with safe logout button & login link
     const page403 = await browser.newPage()
     t.after(() => page403.close())
-    const m403 = await mountApp(page403, '/app/orders')
+    const m403 = await mountApp(page403, '/app/order-center')
     await m403.reply('/admin/staff-access/me', { message: 'Forbidden' }, 403)
     const forbiddenCard = page403.getByTestId('staff-boundary-forbidden')
     await forbiddenCard.waitFor()
@@ -724,12 +721,12 @@ describe('staff IAM admin UI in offline Chromium', () => {
     // 3. 503 IAM_UNAVAILABLE does NOT redirect to /login and recovers on one-click retry
     const page503 = await browser.newPage()
     t.after(() => page503.close())
-    const m503 = await mountApp(page503, '/app/orders?tab=2')
+    const m503 = await mountApp(page503, '/app/order-center?tab=2')
     await m503.reply('/admin/staff-access/me', { code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' }, 503)
     const card503 = page503.getByTestId('staff-boundary-unavailable')
     await card503.waitFor()
     assert.match(await card503.innerText(), /认证服务暂时不可用（503），当前登录状态已保留/)
-    assert.equal(new URL(page503.url()).pathname, '/app/orders')
+    assert.equal(new URL(page503.url()).pathname, '/app/order-center')
     assert.equal(await page503.getByTestId('login-page').count(), 0)
 
     await page503.getByRole('button', { name: '重新检测' }).click()
@@ -748,12 +745,26 @@ describe('staff IAM admin UI in offline Chromium', () => {
         email: null,
         avatar_url: null,
       },
-      pages: [{ id: 'orders', label: 'Orders', paths: ['/orders'] }],
+      pages: [{ id: 'orders', label: 'Orders', paths: ['/order-center', '/orders'] }],
     })
     const ordersStub = page503.getByTestId('orders-stub')
     await ordersStub.waitFor()
     assert.match(await ordersStub.innerText(), /Orders OK \(staff-iam \/ Alice\)/)
     assert.deepEqual(m503.pageErrors, [])
+  })
+
+  test('staff access requires a boolean super_admin even with an incorrect page mapping', async t => {
+    for (const super_admin of [false, 'false', 1]) {
+      const page = await browser.newPage()
+      t.after(() => page.close())
+      const app = await mountApp(page, '/app/staff-access')
+      await app.reply('/admin/staff-access/me', {
+        grant: { enabled: true, super_admin, pages: ['staff-access'] },
+        pages: [{ id: 'staff-access', label: 'Staff access', paths: ['/staff-access'] }],
+      })
+      await page.getByTestId('staff-boundary-page-denied').waitFor()
+      assert.ok(!app.seenRequests.some(request => request.path === '/admin/staff-access'))
+    }
   })
 
   function editorFixtures() {
@@ -774,8 +785,8 @@ describe('staff IAM admin UI in offline Chromium', () => {
         avatar_url: null,
       },
       pages: [
-        { id: 'orders', label: 'Orders', paths: ['/orders'] },
-        { id: 'invoices', label: 'Invoices', paths: ['/billing'] },
+        { id: 'orders', label: 'Orders', paths: ['/order-center', '/orders'] },
+        { id: 'invoices', label: 'Invoices', paths: ['/order-center'] },
         { id: 'custom-orders', label: 'Custom orders', paths: ['/custom-orders'] },
       ],
     }
@@ -1170,7 +1181,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
   test('a late error json body cannot replace the latest successful focus refresh', async t => {
     const page = await browser.newPage()
     t.after(() => page.close())
-    const m = await mountApp(page, '/app/orders')
+    const m = await mountApp(page, '/app/order-center')
     await m.reply(mePath, mePayload)
     const orders = page.getByTestId('orders-stub')
     await orders.waitFor()
@@ -1203,7 +1214,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
       })
       assert.equal(await orders.isVisible(), true)
       assert.equal(await page.getByTestId('staff-boundary-unavailable').count(), 0)
-      assert.equal(new URL(page.url()).pathname, '/app/orders')
+      assert.equal(new URL(page.url()).pathname, '/app/order-center')
     }
     assert.deepEqual(m.pageErrors, [])
   })

@@ -1,8 +1,13 @@
+import { StaffBoundary } from '../../lib/staff-boundary'
 import PaymentConnections from '../../lib/payment-connections'
 import {defineRouteConfig} from '@medusajs/admin-sdk'
 import {useEffect,useState} from 'react'
 import {adminApi,Fields,Frame,label,Tabs,TabPanel,FieldRow,SaveBar} from '../../lib/management-ui'
-export default function Settings(){
+export default function SettingsRoute() {
+  return <StaffBoundary><Settings /></StaffBoundary>
+}
+
+function Settings(){
  const [tab,setTab]=useState('payments'),[settings,setSettings]=useState<any>(),[records,setRecords]=useState<any[]>([]),[selected,setSelected]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[dirty,setDirty]=useState<string[]>([])
  const [loaded,setLoaded]=useState<string[]>([])
  async function load(section:string){try{const d=await adminApi(section);if(section==='payments')setSettings(d.settings);else {setRecords(d.records);setSelected(previous=>previous||d.records[0]?.key||'')}setLoaded(previous=>[...previous,section]);setError('')}catch(e:any){setError(e.message)}}

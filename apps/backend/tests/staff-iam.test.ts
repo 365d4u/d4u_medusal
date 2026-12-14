@@ -68,11 +68,12 @@ test('IAM key derivation trims the configured secret and falls back only outside
 })
 
 test('IAM return paths allow queries and fragments at the app root and stay inside /app', () => {
-  for (const path of ['/app','/app?tab=1','/app#orders','/app/products?page=2'])
+  for (const path of ['/app','/app?tab=1','/app#orders','/app/products?page=2',
+    '/app/orders','/app/order-center','/app/staff-access','/app/custom-orders'])
     assert.equal(safeReturn(path),path)
   for (const path of ['//evil.com','https://elsewhere','/app@evil.com','/app//evil','/app/../admin',
     '/app/%2e%2e/admin','/app/\\evil','/app/\r','/app/%0a','/app?x=//evil','/app?x=%5c','/app#%2f'])
-    assert.equal(safeReturn(path),'/app/orders')
+    assert.equal(safeReturn(path),'/app/order-center')
 })
 
 test('365D IAM with the real Medusa file router, isolated user module and PGlite',async t => {

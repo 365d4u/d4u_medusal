@@ -1,3 +1,5 @@
 import { Navigate } from 'react-router-dom'
-const Invoices=()=> <Navigate to="/billing" replace/>
-export default Invoices
+
+export default function Invoices() {
+  return <Navigate to="/order-center?order_kind=invoice" replace />
+}

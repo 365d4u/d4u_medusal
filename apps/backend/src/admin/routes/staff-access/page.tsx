@@ -1,3 +1,4 @@
+import { StaffBoundary } from '../../lib/staff-boundary'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
@@ -181,7 +182,11 @@ function renderGrantSummaryBadges(grant: StaffGrant | null | undefined) {
   )
 }
 
-export default function StaffAccessPage() {
+export default function StaffAccessRoute() {
+  return <StaffBoundary><StaffAccessPage /></StaffBoundary>
+}
+
+function StaffAccessPage() {
   const [data, setData] = useState<StaffAccessListResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null)

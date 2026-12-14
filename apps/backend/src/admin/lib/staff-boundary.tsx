@@ -46,7 +46,8 @@ const Access = createContext<StaffAccessContextValue | null>(null)
 
 function allowed(data: StaffAccessMeResponse | null | undefined, path: string): boolean {
   if (!data?.grant?.enabled) return false
-  if (data.grant.super_admin || path === '/staff-home') return true
+  if (data.grant.super_admin === true || path === '/staff-home') return true
+  if (path === '/staff-access' || path.startsWith('/staff-access/')) return false
   return (
     Array.isArray(data.pages) &&
     Array.isArray(data.grant.pages) &&
@@ -60,7 +61,7 @@ function allowed(data: StaffAccessMeResponse | null | undefined, path: string): 
 }
 
 function defaultLanding(data: StaffAccessMeResponse | null | undefined): { path: string; label: string } {
-  if (data?.grant?.super_admin) return { path: '/orders', label: 'Orders' }
+  if (data?.grant?.super_admin === true) return { path: '/order-center', label: 'Order Center' }
   const granted = Array.isArray(data?.grant?.pages) ? data.grant.pages : []
   const pages = Array.isArray(data?.pages) ? data.pages : []
   for (const page of pages) {
@@ -69,7 +70,7 @@ function defaultLanding(data: StaffAccessMeResponse | null | undefined): { path:
       if (firstPath) return { path: firstPath, label: page.label || page.id }
     }
   }
-  return { path: '/billing', label: 'Invoices' }
+  return { path: '/order-center', label: 'Order Center' }
 }
 
 interface BoundaryErrorState {
@@ -318,7 +319,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     </BoundaryStateCard>
   ) : null
 
-  const path = location.pathname.replace(/^\/app(?=\/|$)/, '') || '/'
+  const path = location.pathname.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '') || '/'
   if (unavailable && (!allowed(data, path) || path === '/' || path === '/staff-home')) {
     return unavailable
   }
@@ -458,22 +459,6 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
       {children}
       {unavailable && <UnavailableOverlay>{unavailable}</UnavailableOverlay>}
     </Access.Provider>
-  )
-}
-
-export function StaffNav({ component: Component, ...props }: any) {
-  const access = useContext(Access)
-  const hidden = (to: string) =>
-    ['/promotions', '/campaigns', '/price-lists', '/staff-home', '/order-management', '/legacy-orders'].some(
-      p => to === p || to?.startsWith(p + '/')
-    )
-  if (hidden(props.to)) return null
-  if (!allowed(access, props.to)) return null
-  return (
-    <Component
-      {...props}
-      items={props.items?.filter((item: any) => !hidden(item.to) && allowed(access, item.to))}
-    />
   )
 }
 

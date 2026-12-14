@@ -944,7 +944,7 @@ const initialPage: OrderPage = {
 function staff(super_admin: unknown = true, custom_order_role = 'finance') {
   return {
     grant: { enabled: true, super_admin, pages: ['orders', 'custom-orders'], custom_order_role },
-    pages: [{ id: 'orders', paths: ['/orders'] }],
+    pages: [{ id: 'orders', paths: ['/order-center', '/orders'] }],
   }
 }
 
@@ -965,10 +965,9 @@ describe('order center in offline Chromium', () => {
         contents: `
           import { createRoot } from 'react-dom/client'
           import { BrowserRouter } from 'react-router-dom'
-          import { StaffBoundary } from './staff-boundary'
-          import Orders from './unified-orders'
+          import OrderCenterPage from '../routes/order-center/page'
           createRoot(document.getElementById('root')).render(
-            <BrowserRouter><StaffBoundary><Orders /></StaffBoundary></BrowserRouter>
+            <BrowserRouter basename="/app"><OrderCenterPage /></BrowserRouter>
           )
         `,
       },
@@ -996,7 +995,7 @@ describe('order center in offline Chromium', () => {
     page.on('pageerror', e => errors.push(e))
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
-      if (url.pathname === '/app/orders') {
+      if (url.pathname === '/app/order-center') {
         return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' })
       }
       if (!url.pathname.startsWith('/admin/')) return route.abort()
@@ -1028,7 +1027,7 @@ describe('order center in offline Chromium', () => {
       await page.evaluate(() => window.dispatchEvent(new Event('focus')))
       await reply(accessUrl, data)
     }
-    await page.goto('https://admin.invalid/app/orders' + (selected ? '?order_id=' + selected : ''))
+    await page.goto('https://admin.invalid/app/order-center' + (selected ? '?order_id=' + selected : ''))
     await page.addScriptTag({ content: bundle, type: 'module' })
     await reply(accessUrl, staff())
     await reply(listUrl, initialPage)

@@ -67,7 +67,13 @@ export function OrderCenterWorkbench(props: OrderCenterWorkbenchProps) {
   const isSuperAdmin = props.isSuperAdmin === true
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const [orderKind, setOrderKind] = useState<'' | OrderKind>('')
+  const orderKind = KIND_TABS.find(tab => tab.value === searchParams.get('order_kind'))?.value ?? ''
+  const setOrderKind = (kind: '' | OrderKind) => {
+    const next = new URLSearchParams(searchParams)
+    if (kind) next.set('order_kind', kind)
+    else next.delete('order_kind')
+    setSearchParams(next, { replace: true })
+  }
   const [orderStatus, setOrderStatus] = useState<'' | OrderStatus>('')
   const [paymentStatus, setPaymentStatus] = useState<'' | PaymentStatus>('')
   const [refundStatus, setRefundStatus] = useState<'' | RefundStatus>('')
