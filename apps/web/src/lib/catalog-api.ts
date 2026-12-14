@@ -2397,19 +2397,23 @@ function projectPublicMediaList(rawMedia: unknown): PublicMediaAttachment[] {
   return media
 }
 
+export type StoreReviewsFetchResult =
+  | { ok: true; page: PublicReviewsPage }
+  | { ok: false; page: PublicReviewsPage; status: number; message?: string }
+
 /**
- * Fetches paginated store reviews for `/customer-says` (preserving all historical rows,
- * stripping all private email/IP fields, and validating media URLs).
+ * Fetches paginated store reviews with explicit ok/error status for deferred
+ * Suspense streaming and honest degraded rendering (strips all private email/IP fields).
  */
-export async function fetchStoreReviews(
+export async function fetchStoreReviewsDetailed(
   params: {
     page?: number
     perPage?: number
     ratingFilter?: number | null
     sortBy?: 'date_desc' | 'rating_desc' | 'rating_asc'
   } = {},
-  options: StorefrontFetchOptions = {}
-): Promise<PublicReviewsPage> {
+  options: StorefrontFetchOptions & { revalidate?: number; noStore?: boolean } = {}
+): Promise<StoreReviewsFetchResult> {
   const page = Math.max(1, Math.floor(params.page ?? 1))
   const perPage = Math.max(1, Math.min(50, Math.floor(params.perPage ?? 12)))
   const qs = new URLSearchParams({
@@ -2427,11 +2431,22 @@ export async function fetchStoreReviews(
     qs.set('rating_filter', String(params.ratingFilter))
   }
 
-  const raw = await fetchStoreJson(`/store/legacy?${qs.toString()}`, {
+  const res = await fetchStoreJsonDetailed(`/store/legacy?${qs.toString()}`, {
     ...options,
-    noStore: true,
+    ...(typeof options.revalidate === 'number'
+      ? { revalidate: options.revalidate }
+      : { noStore: options.noStore ?? true }),
   })
-  const rec = asRecord(raw)
+  if (!res.ok) {
+    return {
+      ok: false,
+      page: { reviews: [], total: 0, currentPage: page, maxPages: 0 },
+      status: res.status,
+      message: res.message,
+    }
+  }
+
+  const rec = asRecord(res.data)
   const list = Array.isArray(rec?.reviews) ? rec.reviews : []
 
   const reviews: PublicStoreReview[] = []
@@ -2463,11 +2478,34 @@ export async function fetchStoreReviews(
   }
 
   return {
-    reviews,
-    total: parseNonNegInt(rec?.total) ?? reviews.length,
-    currentPage: parseNonNegInt(rec?.current_page) ?? page,
-    maxPages: parseNonNegInt(rec?.max_pages) ?? (reviews.length > 0 ? 1 : 0),
+    ok: true,
+    page: {
+      reviews,
+      total: parseNonNegInt(rec?.total) ?? reviews.length,
+      currentPage: parseNonNegInt(rec?.current_page) ?? page,
+      maxPages: parseNonNegInt(rec?.max_pages) ?? (reviews.length > 0 ? 1 : 0),
+    },
   }
+}
+
+/**
+ * Fetches paginated store reviews for `/customer-says` (preserving all historical rows,
+ * stripping all private email/IP fields, and validating media URLs).
+ */
+export async function fetchStoreReviews(
+  params: {
+    page?: number
+    perPage?: number
+    ratingFilter?: number | null
+    sortBy?: 'date_desc' | 'rating_desc' | 'rating_asc'
+  } = {},
+  options: StorefrontFetchOptions = {}
+): Promise<PublicReviewsPage> {
+  const result = await fetchStoreReviewsDetailed(params, {
+    ...options,
+    noStore: true,
+  })
+  return result.page
 }
 
 function projectDiscussionNode(
