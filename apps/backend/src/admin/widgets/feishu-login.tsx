@@ -3,7 +3,6 @@ import { useLocation } from 'react-router-dom'
 import { defineWidgetConfig } from '@medusajs/admin-sdk'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Text } from '@medusajs/ui'
-import { ShieldCheck } from '@medusajs/icons'
 import { AdminLanguageSwitch } from '../components/AdminLanguageSwitch'
 import { useAdminI18n } from '../lib/admin-i18n'
 import { clearCachedStaffAccess } from '../lib/staff-boundary'
@@ -83,27 +82,17 @@ const FeishuLogoIcon = () => (
     aria-hidden="true"
     data-testid="feishu-logo-svg"
   >
-    <defs>
-      <linearGradient id="d4u-feishu-cyan" x1="4" y1="3.5" x2="17" y2="14" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#00E0C2" />
-        <stop offset="100%" stopColor="#00B8A9" />
-      </linearGradient>
-      <linearGradient id="d4u-feishu-blue" x1="3.5" y1="19.5" x2="21.2" y2="9.2" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#3370FF" />
-        <stop offset="100%" stopColor="#1456F0" />
-      </linearGradient>
-    </defs>
     <path
-      d="M4.2 4.3C4.2 3.75 4.78 3.4 5.28 3.63L15.45 8.32C16.52 8.81 17.08 10.01 16.77 11.15L15.92 14.3L10.22 11.75C6.88 10.26 4.2 7.58 4.2 4.3Z"
-      fill="url(#d4u-feishu-cyan)"
+      fill="#00D6B9"
+      d="M5.45 4.2h8.6c.42 0 .81.21 1.04.56 1.02 1.54 1.66 3.24 1.88 5.04l-4.55 2.75C10.72 9.48 8.38 6.66 5.45 4.2Z"
     />
     <path
-      d="M10.75 13.35L20.18 9.25C20.78 8.99 21.38 9.61 21.08 10.2C19.44 13.86 16.4 16.97 12.56 18.8C9.76 20.13 6.66 20.5 3.85 19.9C3.26 19.77 3.16 18.96 3.67 18.63L10.75 13.35Z"
-      fill="url(#d4u-feishu-blue)"
+      fill="#1456CC"
+      d="M9.9 14.25c1.75-1.18 3.22-2.66 4.65-4.08 1.98-1.97 4.7-2.25 7.45-.86-.65.62-1.22 1.48-1.75 2.66-.78 1.72-1.64 3.22-3.05 4.02-1.85 1.04-4.4.4-7.3-1.74Z"
     />
     <path
-      d="M10.75 13.35L15.92 14.3L12.42 16.74C11.12 17.64 9.42 17.64 8.18 16.82L10.75 13.35Z"
-      fill="#133C9A"
+      fill="#3370FF"
+      d="M2 8.58c3.42 3.32 7.36 6.08 11.78 7.12 1.94.46 3.74.18 5.42-1.48-2.2 3.48-5.76 5.58-9.88 5.58-2.75 0-5.22-.86-7.08-2.2-.15-.11-.24-.29-.24-.48V8.58Z"
     />
   </svg>
 )
@@ -173,16 +162,7 @@ const FeishuLogin = () => {
       data-d4u-password-disabled={passwordDisabled ? 'true' : undefined}
     >
       {/* Top utility micro-bar */}
-      <div className="mb-7 flex w-full items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <span
-            className="inline-block h-1.5 w-1.5 rotate-45 bg-[#0B0B0B]"
-            aria-hidden="true"
-          />
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6E6A63]">
-            {t('d4u.login.consoleBadge')}
-          </span>
-        </div>
+      <div className="mb-6 flex w-full items-center justify-end">
         <AdminLanguageSwitch compact />
       </div>
 
@@ -281,23 +261,6 @@ const FeishuLogin = () => {
                 {navigating ? t('d4u.login.redirectingToFeishu') : t('d4u.login.signInWithFeishu')}
               </span>
             </button>
-
-            <div
-              className={
-                !iamConfig.password_login_enabled
-                  ? 'mt-6 border-t border-[#ECE9E3] pt-4 text-center'
-                  : 'mt-3.5 text-center'
-              }
-              data-testid={!iamConfig.password_login_enabled ? 'staff-iam-password-disabled-notice' : undefined}
-            >
-              <p className="mx-auto max-w-[296px] text-[12px] leading-relaxed text-[#6E6A63]">
-                <ShieldCheck
-                  className="mr-1.5 inline-block h-3.5 w-3.5 align-[-2px] text-[#6E6A63]"
-                  aria-hidden="true"
-                />
-                {t('d4u.login.ssoSecurityNote')}
-              </p>
-            </div>
 
             {iamConfig.password_login_enabled && renderEmergencyDivider()}
           </div>
