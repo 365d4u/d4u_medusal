@@ -54,6 +54,7 @@ const SESSION_401_CODES: ReadonlySet<string> = new Set([
   'AUTH_REQUIRED',
   'SESSION_REVOKED',
   'TOKEN_EXPIRED',
+  'ORDER_SIGN_IN_REQUIRED',
 ])
 
 export const BFF_SECURITY_HEADERS: Readonly<Record<string, string>> = {
