@@ -74,6 +74,7 @@ export interface BillingAddressInput {
 
 export interface PublicCustomOrder {
   id: string
+  medusa_order_id?: string | null
   order_no: string
   bundle_group_no: string | null
   title: string

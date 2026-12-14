@@ -54,6 +54,7 @@ const SESSION_401_CODES: ReadonlySet<string> = new Set([
   'AUTH_REQUIRED',
   'SESSION_REVOKED',
   'TOKEN_EXPIRED',
+  'ORDER_SIGN_IN_REQUIRED',
 ])
 
 export const BFF_SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -882,10 +883,7 @@ function payloadTooLargeResponse(): Response {
  * oversized Content-Length headers upfront and cancelling the stream immediately
  * if accumulated chunks exceed MAX_BFF_JSON_BODY_BYTES.
  */
-export async function readAllowedJsonBody(
-  request: Request,
-  allowedKeys: readonly string[]
-): Promise<
+export async function readJsonObjectBody(request: Request): Promise<
   { ok: true; body: Record<string, unknown> } | { ok: false; response: Response }
 > {
   const rawContentLength = request.headers.get('content-length')?.trim()
@@ -971,8 +969,19 @@ export async function readAllowedJsonBody(
     }
   }
 
+  return { ok: true, body: parsed as Record<string, unknown> }
+}
+
+export async function readAllowedJsonBody(
+  request: Request,
+  allowedKeys: readonly string[]
+): Promise<
+  { ok: true; body: Record<string, unknown> } | { ok: false; response: Response }
+> {
+  const parsed = await readJsonObjectBody(request)
+  if (!parsed.ok) return parsed
   const allowedSet = new Set(allowedKeys)
-  const record = parsed as Record<string, unknown>
+  const record = parsed.body
   const filtered: Record<string, unknown> = {}
 
   for (const key of Object.keys(record)) {

@@ -19,6 +19,23 @@ import {
   reviewBffOrderArtifact,
 } from '@/lib/account-api'
 import {
+  createOrderActionIdempotencyKey,
+  executeOrderCenterAction,
+  formatFulfillmentStatusBadge,
+  formatMinorMoney,
+  formatOrderAmountField,
+  orderBalanceLabel,
+  orderBalanceState,
+  orderPaymentBadge,
+  formatRefundStatusBadge,
+  isOrderCenterConflictError,
+  normalizeOrderCenterEvidence,
+  ORDER_CENTER_EVIDENCE_MAX_LENGTH,
+  resolveCustomOrderCenterDetail,
+  UNDER_REVIEW_AMOUNT_LABEL,
+  type CustomOrderResolution,
+} from '@/lib/order-center-api'
+import {
   assertSessionStorageAvailable,
   buildSafeReturnPath,
   clearPaymentAttempt,
@@ -59,6 +76,15 @@ import { StageTimeline } from './StageTimeline'
 interface OrderDetailClientProps {
   orderId: string
 }
+
+type CustomOrderSnapshot = {
+  detail: CustomerOrderDetailResponse
+  resolution: Exclude<CustomOrderResolution, { kind: 'unavailable' }>
+}
+
+const ORDER_UNAVAILABLE = 'Order details are temporarily unavailable. Please retry to refresh your order.'
+const ORDER_UPDATING = 'Your order is being updated. Please refresh and try again.'
+const MAX_VERSION_RETRIES = 2
 
 type PresetChoice = 'next_milestone' | 'full_balance' | 'custom'
 
@@ -162,8 +188,16 @@ function OrderDetailContent({
   orderId: string
   ctx: AccountShellContext
 }) {
-  const { redirectToLogin, refreshSession } = ctx
-  const [detail, setDetail] = useState<CustomerOrderDetailResponse | null>(null)
+  const { customer, redirectToLogin, refreshSession } = ctx
+  const [snapshot, setSnapshot] = useState<CustomOrderSnapshot | null>(null)
+  const detail = snapshot?.detail
+  const orderCenterDetail =
+    snapshot?.resolution.kind === 'resolved' ? snapshot.resolution.order : null
+  const usesLegacyFlow =
+    snapshot?.resolution.kind === 'draft' || snapshot?.resolution.kind === 'unlinked'
+  const remainingCents = orderCenterDetail
+    ? orderCenterDetail.amounts?.due_minor ?? 0
+    : detail?.remaining_balance_cents ?? 0
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -175,7 +209,17 @@ function OrderDetailContent({
   const [oceanBlocked, setOceanBlocked] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [paymentError, setPaymentError] = useState<string | null>(null)
-  const [conflictNeedsRefresh, setConflictNeedsRefresh] = useState(false)
+  const [refreshedAfterConflict, setRefreshedAfterConflict] = useState(false)
+  const writeInFlight = useRef(false)
+  const linkedOrderRef = useRef(false)
+
+  // Unified Order Center quote confirmation state
+  const [confirmingQuote, setConfirmingQuote] = useState(false)
+  const [quoteEvidenceInput, setQuoteEvidenceInput] = useState('')
+  const [quoteFeedback, setQuoteFeedback] = useState<{
+    kind: 'success' | 'danger'
+    message: string
+  } | null>(null)
 
   // Shipping copy feedback & client deliverable self-review state
   const [copiedTracking, setCopiedTracking] = useState(false)
@@ -185,15 +229,18 @@ function OrderDetailContent({
   const [expandedApproveNoteId, setExpandedApproveNoteId] = useState<string | null>(null)
   const [reviewDraftNotes, setReviewDraftNotes] = useState<Record<string, string>>({})
   const [reviewFeedback, setReviewFeedback] = useState<
-    Record<string, { kind: 'success' | 'error'; message: string; needsRefresh?: boolean }>
+    Record<string, { kind: 'success' | 'error'; message: string }>
   >({})
 
   const mountedRef = useRef(true)
   const loadSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const reviewSeqRef = useRef(0)
+  const quoteSeqRef = useRef(0)
   const activeOrderIdRef = useRef(orderId)
+  const activeCustomerIdRef = useRef(customer.id)
   const detailVersionRef = useRef<{ id: string; version: number } | null>(null)
+  const actionIdempotencyKeysRef = useRef<Map<string, string>>(new Map())
 
   useEffect(() => {
     mountedRef.current = true
@@ -206,8 +253,33 @@ function OrderDetailContent({
     }
   }, [])
 
+  const getOrCreateActionKey = useCallback(
+    (
+      attemptSlot: string,
+      action: 'confirm_quote' | 'review_artifact',
+      targetId: string
+    ) => {
+      const existing = actionIdempotencyKeysRef.current.get(attemptSlot)
+      if (existing) return existing
+      const created = createOrderActionIdempotencyKey(action, targetId)
+      actionIdempotencyKeysRef.current.set(attemptSlot, created)
+      return created
+    },
+    []
+  )
+
+  const clearActionKey = useCallback((attemptSlot: string) => {
+    actionIdempotencyKeysRef.current.delete(attemptSlot)
+  }, [])
+
   const resetReviewUiState = useCallback(() => {
+    writeInFlight.current = false
     reviewSeqRef.current += 1
+    quoteSeqRef.current += 1
+    actionIdempotencyKeysRef.current.clear()
+    setConfirmingQuote(false)
+    setQuoteEvidenceInput('')
+    setQuoteFeedback(null)
     setReviewingArtifactId(null)
     setExpandedRevisionId(null)
     setExpandedApproveNoteId(null)
@@ -216,73 +288,106 @@ function OrderDetailContent({
     setCopiedTracking(false)
   }, [])
 
-  const loadDetail = useCallback(async () => {
-    const seq = ++loadSeqRef.current
-    const targetOrderId = orderId
-    activeOrderIdRef.current = targetOrderId
+  const loadDetail = useCallback(
+    async (options: { afterConflict?: boolean } = {}) => {
+      const seq = ++loadSeqRef.current
+      const requestCustomerId = activeCustomerIdRef.current
+      const isCurrent = () => mountedRef.current && loadSeqRef.current === seq &&
+        activeOrderIdRef.current === orderId && activeCustomerIdRef.current === requestCustomerId
 
-    setLoading(true)
-    setLoadError(null)
-    setPaymentError(null)
-    setConflictNeedsRefresh(false)
-    setOceanBlocked(false)
+      setLoading(true)
+      setLoadError(null)
+      setPaymentError(null)
+      setRefreshedAfterConflict(false)
+      setOceanBlocked(false)
 
-    try {
-      const res = await fetchBffCustomOrderDetail(targetOrderId)
-      if (
-        !mountedRef.current ||
-        loadSeqRef.current !== seq ||
-        activeOrderIdRef.current !== targetOrderId ||
-        !shouldApplyOrderSnapshot(detailVersionRef.current, res.order)
-      ) {
-        return
+      try {
+        for (let attempt = 0; attempt <= MAX_VERSION_RETRIES; attempt++) {
+          const res = await fetchBffCustomOrderDetail(orderId)
+          if (!isCurrent()) return
+          if (res.order.id !== orderId) {
+            setSnapshot(null)
+            setLoadError(ORDER_UNAVAILABLE)
+            return
+          }
+          const resolution = await resolveCustomOrderCenterDetail(res.order)
+          if (!isCurrent()) return
+          if (
+            resolution.kind === 'unavailable' ||
+            (linkedOrderRef.current && resolution.kind !== 'resolved')
+          ) {
+            // Do not downgrade to legacy actions on a later, incomplete retry.
+            if (resolution.kind === 'unavailable' && resolution.matched) linkedOrderRef.current = true
+            setSnapshot(null)
+            setLoadError(ORDER_UNAVAILABLE)
+            return
+          }
+
+          const center = resolution.kind === 'resolved' ? resolution.order : null
+          if (center) linkedOrderRef.current = true
+          // Compare the two workflow versions. The opaque action version is independent.
+          if (
+            !shouldApplyOrderSnapshot(detailVersionRef.current, res.order) ||
+            (center && center.custom.version !== res.order.version)
+          ) {
+            setSnapshot(null)
+            continue
+          }
+
+          if (center && (
+            center.currency_code.toLowerCase() !== res.order.currency_code.toLowerCase() ||
+            (center.minor_digits != null && center.minor_digits !== 2)
+          )) {
+            setSnapshot(null)
+            setLoadError(ORDER_UNAVAILABLE)
+            return
+          }
+
+          detailVersionRef.current = { id: res.order.id, version: res.order.version }
+          setSnapshot({ detail: res, resolution })
+          setRefreshedAfterConflict(Boolean(options.afterConflict))
+
+          const remaining = center ? center.amounts?.due_minor : res.remaining_balance_cents
+          const nextStage = res.stages.find((s) => s.shortfall_cents > 0)
+          if (remaining && nextStage && nextStage.shortfall_cents < remaining) {
+            setPreset('next_milestone')
+            setCustomAmountInput(formatCentsToInput(nextStage.shortfall_cents))
+          } else {
+            setPreset('full_balance')
+            setCustomAmountInput(remaining ? formatCentsToInput(remaining) : '')
+          }
+          return
+        }
+        setLoadError(ORDER_UPDATING)
+      } catch (err) {
+        if (!isCurrent()) return
+        setSnapshot(null)
+        if (err instanceof StoreApiError && err.status === 401) {
+          redirectToLogin('expired')
+          return
+        }
+        setLoadError(options.afterConflict ? ORDER_UNAVAILABLE : describeAccountError(err))
+      } finally {
+        if (isCurrent()) setLoading(false)
       }
-      detailVersionRef.current = {
-        id: res.order.id,
-        version: res.order.version,
-      }
-      setDetail(res)
-      const nextStage = res.stages.find((s) => s.shortfall_cents > 0)
-      if (nextStage && nextStage.shortfall_cents < res.remaining_balance_cents) {
-        setPreset('next_milestone')
-        setCustomAmountInput(formatCentsToInput(nextStage.shortfall_cents))
-      } else if (res.remaining_balance_cents > 0) {
-        setPreset('full_balance')
-        setCustomAmountInput(formatCentsToInput(res.remaining_balance_cents))
-      }
-    } catch (err) {
-      if (
-        !mountedRef.current ||
-        loadSeqRef.current !== seq ||
-        activeOrderIdRef.current !== targetOrderId
-      ) {
-        return
-      }
-      if (err instanceof StoreApiError && err.status === 401) {
-        redirectToLogin('expired')
-        return
-      }
-      setLoadError(describeAccountError(err))
-    } finally {
-      if (mountedRef.current && loadSeqRef.current === seq) {
-        setLoading(false)
-      }
-    }
-  }, [orderId, redirectToLogin])
+    },
+    [orderId, redirectToLogin]
+  )
 
   useEffect(() => {
+    activeCustomerIdRef.current = customer.id
     submitSeqRef.current += 1
     detailVersionRef.current = null
     resetReviewUiState()
     activeOrderIdRef.current = orderId
-    setDetail(null)
+    linkedOrderRef.current = false
+    setSnapshot(null)
     setLoadError(null)
     setPaymentError(null)
-    setConflictNeedsRefresh(false)
     setOceanBlocked(false)
     setSubmitting(false)
     void loadDetail()
-  }, [orderId, loadDetail, resetReviewUiState])
+  }, [customer.id, orderId, loadDetail, resetReviewUiState])
 
   const nextUnmetStage = useMemo(
     () => detail?.stages.find((s) => s.shortfall_cents > 0) ?? null,
@@ -294,16 +399,16 @@ function OrderDetailContent({
     if (preset === 'next_milestone' && nextUnmetStage) {
       return Math.min(
         nextUnmetStage.shortfall_cents,
-        detail.remaining_balance_cents
+        remainingCents
       )
     }
     if (preset === 'full_balance') {
-      return detail.remaining_balance_cents
+      return remainingCents
     }
     return parseMajorToCents(customAmountInput, {
-      maxCents: detail.remaining_balance_cents,
+      maxCents: remainingCents,
     })
-  }, [detail, preset, nextUnmetStage, customAmountInput])
+  }, [detail, remainingCents, preset, nextUnmetStage, customAmountInput])
 
   const customInputError = useMemo(() => {
     if (!detail || preset !== 'custom') return null
@@ -312,14 +417,14 @@ function OrderDetailContent({
     if (parsed === null) {
       return 'Enter a valid positive amount (e.g. 250.00 or 1,200.00).'
     }
-    if (parsed > detail.remaining_balance_cents) {
+    if (parsed > remainingCents) {
       return `Amount cannot exceed the remaining balance of ${formatMoney(
-        detail.remaining_balance_cents,
+        remainingCents,
         detail.order.currency_code
       )}.`
     }
     return null
-  }, [detail, preset, customAmountInput])
+  }, [detail, remainingCents, preset, customAmountInput])
 
   const artifactsByStage = useMemo(() => {
     const groups = new Map<number, CustomerOrderDetailResponse['artifacts']>()
@@ -346,16 +451,126 @@ function OrderDetailContent({
     }, 1800)
   }
 
+  const actionsBusy = loading || submitting || confirmingQuote || Boolean(reviewingArtifactId)
+
+  const handleConfirmQuote = async () => {
+    const pendingQuote = orderCenterDetail?.custom?.pending_quote
+    if (
+      !orderCenterDetail ||
+      !pendingQuote ||
+      !orderCenterDetail.allowed_actions.includes('confirm_quote') ||
+      actionsBusy ||
+      writeInFlight.current
+    ) {
+      return
+    }
+
+    const targetRouteOrderId = orderId
+    const requestCustomerId = activeCustomerIdRef.current
+    const medusaOrderId = orderCenterDetail.order_id
+    const version = orderCenterDetail.version
+    const normalizedEvidence = normalizeOrderCenterEvidence(quoteEvidenceInput)
+    const attemptSlot = `confirm_quote:${medusaOrderId}:${version}:${pendingQuote.revision}`
+    const idempotencyKey = getOrCreateActionKey(
+      attemptSlot,
+      'confirm_quote',
+      `rev${pendingQuote.revision}`
+    )
+
+    writeInFlight.current = true
+    setRefreshedAfterConflict(false)
+    const seq = ++quoteSeqRef.current
+    setConfirmingQuote(true)
+    setQuoteFeedback(null)
+
+    try {
+      await executeOrderCenterAction(medusaOrderId, {
+        action: 'confirm_quote',
+        version,
+        idempotency_key: idempotencyKey,
+        revision: pendingQuote.revision,
+        ...(normalizedEvidence ? { evidence: normalizedEvidence } : {}),
+      })
+
+      if (
+        !mountedRef.current ||
+        quoteSeqRef.current !== seq ||
+        activeOrderIdRef.current !== targetRouteOrderId ||
+        activeCustomerIdRef.current !== requestCustomerId
+      ) {
+        return
+      }
+
+      clearActionKey(attemptSlot)
+      setQuoteEvidenceInput('')
+      setQuoteFeedback({
+        kind: 'success',
+        message: 'Thank you. Your updated quote has been confirmed.',
+      })
+      void refreshSession()
+      await loadDetail()
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        quoteSeqRef.current !== seq ||
+        activeOrderIdRef.current !== targetRouteOrderId ||
+        activeCustomerIdRef.current !== requestCustomerId
+      ) {
+        return
+      }
+      if (err instanceof StoreApiError && err.status === 401) {
+        redirectToLogin('expired')
+        return
+      }
+      if (isOrderCenterConflictError(err)) {
+        clearActionKey(attemptSlot)
+        await loadDetail({ afterConflict: true })
+        return
+      }
+      setQuoteFeedback({
+        kind: 'danger',
+        message: describeAccountError(err),
+      })
+    } finally {
+      if (
+        mountedRef.current &&
+        quoteSeqRef.current === seq &&
+        activeCustomerIdRef.current === requestCustomerId
+      ) {
+        writeInFlight.current = false
+        setConfirmingQuote(false)
+      }
+    }
+  }
+
+  const canReviewArtifact = (id: string) => {
+    if (!orderCenterDetail) return usesLegacyFlow && detail?.order.status === 'active'
+    return orderCenterDetail.allowed_actions.includes('review_artifact') &&
+      orderCenterDetail.custom.artifacts?.some(item =>
+        item.id === id && item.review_status === 'pending_review'
+      )
+  }
+
   const handleSubmitArtifactReview = async (
     artifactId: string,
     decision: ArtifactReviewDecision
   ) => {
-    if (!detail || reviewingArtifactId) return
+    if (!detail || actionsBusy || writeInFlight.current) return
     const currentOrderId = detail.order.id
     const targetRouteOrderId = orderId
-    const rawNote = (reviewDraftNotes[artifactId] ?? '').trim()
+    const requestCustomerId = activeCustomerIdRef.current
+    if (!canReviewArtifact(artifactId)) return
 
-    if (decision === 'revision_requested' && !rawNote) {
+    const rawNote = (reviewDraftNotes[artifactId] ?? '').trim()
+    const maxNoteLength = orderCenterDetail ? ORDER_CENTER_EVIDENCE_MAX_LENGTH : 1000
+    const normalizedOrderCenterEvidence = orderCenterDetail
+      ? normalizeOrderCenterEvidence(rawNote)
+      : undefined
+
+    if (
+      decision === 'revision_requested' &&
+      (orderCenterDetail ? !normalizedOrderCenterEvidence : !rawNote)
+    ) {
       setReviewFeedback((prev) => ({
         ...prev,
         [artifactId]: {
@@ -365,20 +580,20 @@ function OrderDetailContent({
       }))
       return
     }
-    if (rawNote.length > 1000) {
+    if (rawNote.length > maxNoteLength) {
       setReviewFeedback((prev) => ({
         ...prev,
         [artifactId]: {
           kind: 'error',
-          message: 'Your review note must be 1,000 characters or fewer.',
+          message: `Your review note must be ${maxNoteLength.toLocaleString('en-US')} characters or fewer.`,
         },
       }))
       return
     }
 
+    writeInFlight.current = true
+    setRefreshedAfterConflict(false)
     const seq = ++reviewSeqRef.current
-    loadSeqRef.current += 1
-    setLoading(false)
     setReviewingArtifactId(artifactId)
     setReviewFeedback((prev) => {
       const next = { ...prev }
@@ -386,40 +601,46 @@ function OrderDetailContent({
       return next
     })
 
+    const attemptSlot = orderCenterDetail
+      ? `review_artifact:${orderCenterDetail.order_id}:${orderCenterDetail.version}:${artifactId}:${decision}`
+      : ''
+
     try {
-      const updated = await reviewBffOrderArtifact(
-        currentOrderId,
-        artifactId,
-        {
+      if (orderCenterDetail) {
+        const idempotencyKey = getOrCreateActionKey(
+          attemptSlot,
+          'review_artifact',
+          artifactId
+        )
+        await executeOrderCenterAction(orderCenterDetail.order_id, {
+          action: 'review_artifact',
+          version: orderCenterDetail.version,
+          idempotency_key: idempotencyKey,
+          artifact_id: artifactId,
+          decision,
+          ...(normalizedOrderCenterEvidence
+            ? { evidence: normalizedOrderCenterEvidence }
+            : {}),
+        })
+      } else if (usesLegacyFlow) {
+        await reviewBffOrderArtifact(currentOrderId, artifactId, {
           decision,
           ...(rawNote ? { review_note: rawNote } : {}),
-        }
-      )
+        })
+      } else {
+        return
+      }
 
       if (
         !mountedRef.current ||
         reviewSeqRef.current !== seq ||
-        activeOrderIdRef.current !== targetRouteOrderId
+        activeOrderIdRef.current !== targetRouteOrderId ||
+        activeCustomerIdRef.current !== requestCustomerId
       ) {
         return
       }
 
-      if (shouldApplyOrderSnapshot(detailVersionRef.current, updated.order)) {
-        loadSeqRef.current += 1
-        setLoading(false)
-        detailVersionRef.current = {
-          id: updated.order.id,
-          version: updated.order.version,
-        }
-        setDetail({
-          can_ship: updated.can_ship,
-          ship_blocked_reason: updated.ship_blocked_reason,
-          order: updated.order,
-          stages: updated.stages,
-          remaining_balance_cents: updated.remaining_balance_cents,
-          artifacts: updated.artifacts,
-        })
-      }
+      if (attemptSlot) clearActionKey(attemptSlot)
       setExpandedRevisionId((prev) => (prev === artifactId ? null : prev))
       setExpandedApproveNoteId((prev) => (prev === artifactId ? null : prev))
       setReviewDraftNotes((prev) => {
@@ -438,11 +659,13 @@ function OrderDetailContent({
         },
       }))
       void refreshSession()
+      await loadDetail()
     } catch (err) {
       if (
         !mountedRef.current ||
         reviewSeqRef.current !== seq ||
-        activeOrderIdRef.current !== targetRouteOrderId
+        activeOrderIdRef.current !== targetRouteOrderId ||
+        activeCustomerIdRef.current !== requestCustomerId
       ) {
         return
       }
@@ -450,38 +673,47 @@ function OrderDetailContent({
         redirectToLogin('expired')
         return
       }
+      if (isOrderCenterConflictError(err)) {
+        if (attemptSlot) clearActionKey(attemptSlot)
+        await loadDetail({ afterConflict: true })
+        return
+      }
       setReviewFeedback((prev) => ({
         ...prev,
         [artifactId]: {
           kind: 'error',
-          message: describeStoreError(err),
-          needsRefresh: err instanceof StoreApiError && err.status === 409,
+          message: describeAccountError(err),
         },
       }))
     } finally {
-      if (mountedRef.current && reviewSeqRef.current === seq) {
+      if (
+        mountedRef.current &&
+        reviewSeqRef.current === seq &&
+        activeCustomerIdRef.current === requestCustomerId
+      ) {
+        writeInFlight.current = false
         setReviewingArtifactId((prev) => (prev === artifactId ? null : prev))
       }
     }
   }
 
   const handlePayNow = async () => {
-    if (!detail || submitting) return
+    if (!detail || actionsBusy || writeInFlight.current || !canPay) return
     const currentDetail = detail
     const currentOrderId = currentDetail.order.id
+    const requestCustomerId = activeCustomerIdRef.current
     const currentProvider = provider
     const currentBilling = { ...billing }
     const snapshotAmountCents = selectedAmountCents
 
     setPaymentError(null)
-    setConflictNeedsRefresh(false)
     setBillingErrors({})
 
     if (!snapshotAmountCents || snapshotAmountCents <= 0) {
       setPaymentError('Please enter a valid payment amount.')
       return
     }
-    if (snapshotAmountCents > currentDetail.remaining_balance_cents) {
+    if (snapshotAmountCents > remainingCents) {
       setPaymentError('The payment amount exceeds your remaining order balance.')
       return
     }
@@ -503,7 +735,7 @@ function OrderDetailContent({
     }
 
     const paymentMode: PaymentMode =
-      snapshotAmountCents === currentDetail.remaining_balance_cents
+      snapshotAmountCents === remainingCents
         ? 'full'
         : 'partial'
 
@@ -537,6 +769,8 @@ function OrderDetailContent({
       return
     }
 
+    writeInFlight.current = true
+    setRefreshedAfterConflict(false)
     const seq = ++submitSeqRef.current
     setSubmitting(true)
 
@@ -557,7 +791,8 @@ function OrderDetailContent({
       if (
         !mountedRef.current ||
         submitSeqRef.current !== seq ||
-        activeOrderIdRef.current !== orderId
+        activeOrderIdRef.current !== orderId ||
+        activeCustomerIdRef.current !== requestCustomerId
       ) {
         return
       }
@@ -635,7 +870,8 @@ function OrderDetailContent({
       if (
         !mountedRef.current ||
         submitSeqRef.current !== seq ||
-        activeOrderIdRef.current !== orderId
+        activeOrderIdRef.current !== orderId ||
+        activeCustomerIdRef.current !== requestCustomerId
       ) {
         return
       }
@@ -650,32 +886,52 @@ function OrderDetailContent({
         }
         if (err.status === 409) {
           clearPaymentAttempt(`order:${currentOrderId}`, { returnRef })
-          setConflictNeedsRefresh(true)
+          await loadDetail({ afterConflict: true })
+          return
         }
       }
       setPaymentError(describeStoreError(err))
     } finally {
       if (mountedRef.current && submitSeqRef.current === seq) {
+        writeInFlight.current = false
         setSubmitting(false)
       }
     }
   }
 
   const order = detail?.order
-  const grandTotal = order
-    ? order.product_total_cents + order.shipping_fee_cents
+  const balanceState = orderCenterDetail ? orderBalanceState(orderCenterDetail) : null
+  const fundingPaused = balanceState === 'review' || balanceState === 'refunded'
+  const settled = orderCenterDetail
+    ? balanceState === 'settled'
+    : usesLegacyFlow && remainingCents === 0
+  const closedStatus =
+    orderCenterDetail?.order_status === 'cancelled' || orderCenterDetail?.order_status === 'completed'
+      ? orderCenterDetail.order_status
+      : order?.status
+  const closed =
+    closedStatus === 'cancelled' || closedStatus === 'completed' || closedStatus === 'shipped'
+  const canPay = !closed && (orderCenterDetail
+    ? balanceState === 'payable'
+    : usesLegacyFlow && remainingCents > 0)
+  const grandTotal = orderCenterDetail
+    ? orderCenterDetail.amounts?.total_minor
+    : order && order.product_total_cents + order.shipping_fee_cents
+  const netPaid = orderCenterDetail
+    ? orderCenterDetail.amounts?.net_minor
+    : order && Math.max(0, order.paid_total_cents - order.refunded_total_cents)
+  const progressPct = !fundingPaused && grandTotal && netPaid != null
+    ? Math.min(100, Math.round((netPaid / grandTotal) * 100))
     : 0
-  const netPaid = order
-    ? Math.max(0, order.paid_total_cents - order.refunded_total_cents)
-    : 0
-  const progressPct =
-    grandTotal > 0 ? Math.min(100, Math.round((netPaid / grandTotal) * 100)) : 0
-  const canPay =
-    Boolean(detail && order) &&
-    detail!.remaining_balance_cents > 0 &&
-    order!.status !== 'cancelled' &&
-    order!.status !== 'completed' &&
-    order!.status !== 'shipped'
+  const balanceText = orderCenterDetail
+    ? orderBalanceLabel(orderCenterDetail)
+    : formatMoney(remainingCents, order?.currency_code)
+  const pendingQuote = orderCenterDetail?.custom?.pending_quote ?? null
+  const canConfirmQuote = Boolean(
+    orderCenterDetail &&
+      pendingQuote &&
+      orderCenterDetail.allowed_actions.includes('confirm_quote')
+  )
   const showShippingCard = Boolean(
     order &&
       (order.status === 'shipped' ||
@@ -688,6 +944,18 @@ function OrderDetailContent({
     : null
   const heroStatus = order ? orderStatusBadge(order) : null
   const currencySymbol = getCurrencySymbol(order?.currency_code)
+  const ocPaymentBadge = orderCenterDetail
+    ? orderPaymentBadge(orderCenterDetail)
+    : null
+  const ocRefundBadge = orderCenterDetail
+    ? formatRefundStatusBadge(orderCenterDetail.refund_status)
+    : null
+  const ocFulfillmentBadge = orderCenterDetail
+    ? formatFulfillmentStatusBadge(orderCenterDetail.fulfillment_status)
+    : null
+  const reviewMaxNoteLength = orderCenterDetail
+    ? ORDER_CENTER_EVIDENCE_MAX_LENGTH
+    : 1000
 
   return (
     <>
@@ -701,12 +969,12 @@ function OrderDetailContent({
       ) : loadError || !detail || !order ? (
         <Card padding="lg" className="mx-auto max-w-xl text-center space-y-4">
           <h1 className="text-2xl font-bold text-[#0B0B0B]">
-            Unable to Load Custom Order
+            {loadError === ORDER_UNAVAILABLE ? 'Under review' : 'Unable to Load Custom Order'}
           </h1>
           <p className="text-sm text-[#595959]">
             {loadError || 'This custom order could not be found on your account.'}
           </p>
-          <div className="flex justify-center gap-3 pt-2">
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
             <Button variant="secondary" onClick={() => void loadDetail()}>
               Retry
             </Button>
@@ -727,15 +995,21 @@ function OrderDetailContent({
             <button
               type="button"
               onClick={() => void loadDetail()}
-              disabled={loading || submitting || Boolean(reviewingArtifactId)}
+              disabled={actionsBusy}
               className="text-xs font-medium text-[#0B0B0B] underline underline-offset-4 hover:opacity-75 disabled:opacity-45 cursor-pointer"
             >
               {loading ? 'Refreshing…' : 'Refresh Latest Progress'}
             </button>
           </div>
 
+          {refreshedAfterConflict ? (
+            <Alert variant="warning">
+              This order changed. We have refreshed the latest details. Please review them before trying again.
+            </Alert>
+          ) : null}
+
           {/* Hero Order Summary */}
-          <Card padding="lg" className="space-y-6">
+          <Card padding="lg" className="space-y-6 border-[#E5E2DC]">
             <div className="flex flex-col md:flex-row md:items-start justify-between gap-5">
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -752,6 +1026,19 @@ function OrderDetailContent({
                     Physical Fine Jewelry · Insured Delivery
                   </Badge>
                 </div>
+                {ocPaymentBadge && ocRefundBadge && ocFulfillmentBadge ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <Badge variant={ocPaymentBadge.variant}>
+                      Payment: {ocPaymentBadge.label}
+                    </Badge>
+                    <Badge variant={ocRefundBadge.variant}>
+                      Refund: {ocRefundBadge.label}
+                    </Badge>
+                    <Badge variant={ocFulfillmentBadge.variant}>
+                      Fulfillment: {ocFulfillmentBadge.label}
+                    </Badge>
+                  </div>
+                ) : null}
                 <h1 className="text-2xl sm:text-4xl font-bold text-[#0B0B0B]">
                   {order.title}
                 </h1>
@@ -760,38 +1047,51 @@ function OrderDetailContent({
                 </p>
               </div>
 
-              <div className="grid grid-cols-3 gap-4 sm:gap-6 rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 shrink-0">
+              <div className="grid grid-cols-3 gap-4 sm:gap-6 [overflow-wrap:anywhere] rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 shrink-0">
                 <div>
                   <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
                     Total Piece
                   </p>
-                  <p className="mt-1 text-base sm:text-lg font-bold text-[#0B0B0B]">
-                    <MoneyText
-                      cents={grandTotal}
-                      currencyCode={order.currency_code}
-                    />
+                  <p className="mt-1 text-base sm:text-lg font-bold text-[#0B0B0B] tabular-nums">
+                    {fundingPaused ? (
+                      <span className="text-sm font-semibold text-[#92400E]">
+                        {UNDER_REVIEW_AMOUNT_LABEL}
+                      </span>
+                    ) : orderCenterDetail ? (
+                      formatOrderAmountField(orderCenterDetail, 'total_minor')
+                    ) : (
+                      <MoneyText
+                        cents={grandTotal}
+                        currencyCode={order.currency_code}
+                      />
+                    )}
                   </p>
                 </div>
                 <div>
                   <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
                     Paid to Date
                   </p>
-                  <p className="mt-1 text-base sm:text-lg font-bold text-[#15803D]">
-                    <MoneyText
-                      cents={netPaid}
-                      currencyCode={order.currency_code}
-                    />
+                  <p className="mt-1 text-base sm:text-lg font-bold text-[#15803D] tabular-nums">
+                    {fundingPaused ? (
+                      <span className="text-sm font-semibold text-[#92400E]">
+                        {UNDER_REVIEW_AMOUNT_LABEL}
+                      </span>
+                    ) : orderCenterDetail ? (
+                      formatOrderAmountField(orderCenterDetail, 'net_minor')
+                    ) : (
+                      <MoneyText
+                        cents={netPaid}
+                        currencyCode={order.currency_code}
+                      />
+                    )}
                   </p>
                 </div>
                 <div>
                   <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
-                    Remaining
+                    Balance
                   </p>
-                  <p className="mt-1 text-base sm:text-lg font-bold text-[#0B0B0B]">
-                    <MoneyText
-                      cents={detail.remaining_balance_cents}
-                      currencyCode={order.currency_code}
-                    />
+                  <p className="mt-1 text-base sm:text-lg font-bold text-[#0B0B0B] tabular-nums">
+                    {balanceText}
                   </p>
                 </div>
               </div>
@@ -801,10 +1101,10 @@ function OrderDetailContent({
               <div className="flex items-center justify-between text-xs text-[#595959]">
                 <span>Overall Funding Progress</span>
                 <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                  {progressPct}% funded
+                  {fundingPaused ? balanceText : `${progressPct}% funded`}
                 </span>
               </div>
-              <div className="h-2.5 w-full rounded-full bg-[#F6F6F6] overflow-hidden">
+              <div className="h-2.5 w-full rounded-full bg-[#F7F6F3] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[#0B0B0B] transition-all"
                   style={{ width: `${progressPct}%` }}
@@ -812,6 +1112,139 @@ function OrderDetailContent({
               </div>
             </div>
           </Card>
+
+          {/* Pending Quote Confirmation Card (driven strictly by Order Center) */}
+          {(pendingQuote || quoteFeedback) ? (
+            <Card
+              padding="md"
+              data-testid="quote-confirmation-card"
+              className="space-y-4 border-[#C9A96E] bg-[#F7F6F3]"
+            >
+              {pendingQuote && orderCenterDetail?.custom ? (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#9A783A]">
+                        Updated Quote Proposal
+                      </p>
+                      <h2 className="text-xl font-bold text-[#0B0B0B]">
+                        Confirm Quote Revision #{pendingQuote.revision}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-[#595959]">
+                        Your jewelry advisor has prepared an updated quote for this bespoke piece. Please review the updated total and confirm to apply it.
+                      </p>
+                    </div>
+                    <Badge variant="warning">Revision #{pendingQuote.revision}</Badge>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div className="rounded-xl border border-[#E5E2DC] bg-white p-4 space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                        Current Confirmed Total
+                      </p>
+                      <p className="text-lg font-bold text-[#0B0B0B] tabular-nums">
+                        {formatMinorMoney(
+                          orderCenterDetail.custom.product_minor +
+                            orderCenterDetail.custom.shipping_minor,
+                          orderCenterDetail.currency_code,
+                          orderCenterDetail.minor_digits
+                        )}
+                      </p>
+                      <p className="text-xs text-[#595959] tabular-nums">
+                        Piece{' '}
+                        {formatMinorMoney(
+                          orderCenterDetail.custom.product_minor,
+                          orderCenterDetail.currency_code,
+                          orderCenterDetail.minor_digits
+                        )}{' '}
+                        + Delivery{' '}
+                        {orderCenterDetail.custom.shipping_minor === 0
+                          ? 'Complimentary'
+                          : formatMinorMoney(
+                              orderCenterDetail.custom.shipping_minor,
+                              orderCenterDetail.currency_code,
+                              orderCenterDetail.minor_digits
+                            )}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-[#0B0B0B] bg-white p-4 space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#9A783A]">
+                        Proposed Updated Total
+                      </p>
+                      <p className="text-lg font-bold text-[#0B0B0B] tabular-nums">
+                        {formatMinorMoney(
+                          pendingQuote.product_minor +
+                            pendingQuote.shipping_minor,
+                          orderCenterDetail.currency_code,
+                          orderCenterDetail.minor_digits
+                        )}
+                      </p>
+                      <p className="text-xs text-[#595959] tabular-nums">
+                        Piece{' '}
+                        {formatMinorMoney(
+                          pendingQuote.product_minor,
+                          orderCenterDetail.currency_code,
+                          orderCenterDetail.minor_digits
+                        )}{' '}
+                        + Delivery{' '}
+                        {pendingQuote.shipping_minor === 0
+                          ? 'Complimentary'
+                          : formatMinorMoney(
+                              pendingQuote.shipping_minor,
+                              orderCenterDetail.currency_code,
+                              orderCenterDetail.minor_digits
+                            )}
+                      </p>
+                    </div>
+                  </div>
+                </>
+              ) : null}
+
+              {quoteFeedback ? (
+                <Alert variant={quoteFeedback.kind}>
+                  {quoteFeedback.message}
+                </Alert>
+              ) : null}
+
+              {pendingQuote ? (
+                canConfirmQuote ? (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                      <input
+                        type="text"
+                        aria-label="Optional confirmation note"
+                        data-testid="quote-evidence-input"
+                        maxLength={ORDER_CENTER_EVIDENCE_MAX_LENGTH}
+                        disabled={actionsBusy}
+                        value={quoteEvidenceInput}
+                        onChange={(e) => setQuoteEvidenceInput(e.target.value)}
+                        placeholder="Optional confirmation note for your advisor…"
+                        className="flex-1 rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2 text-xs text-[#0B0B0B] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3]"
+                      />
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid="confirm-quote-btn"
+                        loading={confirmingQuote}
+                        disabled={actionsBusy}
+                        onClick={() => void handleConfirmQuote()}
+                        className="shrink-0"
+                      >
+                        {confirmingQuote
+                          ? 'Confirming Quote…'
+                          : 'Confirm Updated Quote'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#595959]">
+                    This quote update is currently being reviewed by our studio before confirmation.
+                  </p>
+                )
+              ) : null}
+            </Card>
+          ) : null}
 
           {/* Shipping & Tracking Card */}
           {showShippingCard ? (
@@ -928,6 +1361,7 @@ function OrderDetailContent({
                   currentStage={order.current_stage}
                   stageStarted={order.stage_started}
                   orderStatus={order.status}
+                  showFunding={!fundingPaused && !closed}
                 />
               </Card>
 
@@ -982,8 +1416,10 @@ function OrderDetailContent({
                                     ? 'Confirmed via concierge'
                                     : null
                               const canSelfReview =
-                                order.status === 'active' &&
-                                reviewStatus === 'pending_review'
+                                reviewStatus === 'pending_review' && canReviewArtifact(artifact.id)
+                              const reviewPausedByServer =
+                                orderCenterDetail && order.status === 'active' &&
+                                reviewStatus === 'pending_review' && !canSelfReview
                               const isSubmittingThis =
                                 reviewingArtifactId === artifact.id
                               const isRevisionExpanded =
@@ -1019,7 +1455,7 @@ function OrderDetailContent({
                                         </Badge>
                                       ) : (
                                         <Badge variant="warning">
-                                          Ready for Your Review
+                                          {reviewPausedByServer ? 'Review Paused' : 'Ready for Your Review'}
                                         </Badge>
                                       )}
                                     </div>
@@ -1101,51 +1537,38 @@ function OrderDetailContent({
                                   ) : null}
 
                                   {feedback ? (
-                                    <Alert
-                                      variant={
-                                        feedback.kind === 'success'
-                                          ? 'success'
-                                          : 'danger'
-                                      }
-                                      action={
-                                        feedback.needsRefresh ? (
-                                          <Button
-                                            variant="secondary"
-                                            size="sm"
-                                            loading={loading}
-                                            disabled={Boolean(reviewingArtifactId)}
-                                            onClick={() => void loadDetail()}
-                                          >
-                                            Refresh Order
-                                          </Button>
-                                        ) : undefined
-                                      }
-                                    >
+                                    <Alert variant={feedback.kind === 'success' ? 'success' : 'danger'}>
                                       {feedback.message}
                                     </Alert>
                                   ) : null}
 
-                                  {/* Customer Self-Review Actions (active order + pending_review only) */}
-                                  {canSelfReview ? (
-                                    <div className="rounded-xl border border-[#E5E5E5] bg-white p-4 space-y-3">
-                                      {isRevisionExpanded ? (
-                                        <div className="space-y-3">
-                                          <div className="flex items-center justify-between gap-2">
-                                            <label
-                                              htmlFor={`revision-note-${artifact.id}`}
-                                              className="text-xs font-semibold text-[#0B0B0B]"
-                                            >
-                                              Requested Revisions *
-                                            </label>
-                                            <span className="text-[11px] text-[#737373] tabular-nums">
-                                              {draftNote.length} / 1000
-                                            </span>
-                                          </div>
-                                          <textarea
-                                            id={`revision-note-${artifact.id}`}
-                                            rows={3}
-                                            maxLength={1000}
-                                            disabled={Boolean(reviewingArtifactId)}
+                                    {reviewPausedByServer ? (
+                                      <div className="rounded-xl border border-[#E5E2DC] bg-white px-4 py-3 text-xs text-[#595959]">
+                                        Design review is currently paused while your order is being updated.
+                                      </div>
+                                    ) : null}
+
+                                    {/* Customer Self-Review Actions (respects server allowed_actions) */}
+                                    {canSelfReview ? (
+                                      <div className="rounded-xl border border-[#E5E2DC] bg-white p-4 space-y-3">
+                                        {isRevisionExpanded ? (
+                                          <div className="space-y-3">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <label
+                                                htmlFor={`revision-note-${artifact.id}`}
+                                                className="text-xs font-semibold text-[#0B0B0B]"
+                                              >
+                                                Requested Revisions *
+                                              </label>
+                                              <span className="text-[11px] text-[#737373] tabular-nums">
+                                                {draftNote.length} / {reviewMaxNoteLength}
+                                              </span>
+                                            </div>
+                                            <textarea
+                                              id={`revision-note-${artifact.id}`}
+                                              rows={3}
+                                              maxLength={reviewMaxNoteLength}
+                                            disabled={actionsBusy}
                                             value={draftNote}
                                             onChange={(e) =>
                                               setReviewDraftNotes((prev) => ({
@@ -1160,7 +1583,7 @@ function OrderDetailContent({
                                             <Button
                                               variant="ghost"
                                               size="sm"
-                                              disabled={Boolean(reviewingArtifactId)}
+                                              disabled={actionsBusy}
                                               onClick={() => {
                                                 setExpandedRevisionId(null)
                                                 setReviewFeedback((prev) => {
@@ -1176,10 +1599,7 @@ function OrderDetailContent({
                                               variant="primary"
                                               size="sm"
                                               loading={isSubmittingThis}
-                                              disabled={
-                                                Boolean(reviewingArtifactId) &&
-                                                !isSubmittingThis
-                                              }
+                                              disabled={actionsBusy}
                                               onClick={() =>
                                                 void handleSubmitArtifactReview(
                                                   artifact.id,
@@ -1199,7 +1619,7 @@ function OrderDetailContent({
                                             </p>
                                             <button
                                               type="button"
-                                              disabled={Boolean(reviewingArtifactId)}
+                                              disabled={actionsBusy}
                                               onClick={() =>
                                                 setExpandedApproveNoteId((prev) =>
                                                   prev === artifact.id ? null : artifact.id
@@ -1213,11 +1633,11 @@ function OrderDetailContent({
                                             </button>
                                           </div>
 
-                                          {isApproveNoteExpanded ? (
-                                            <input
-                                              type="text"
-                                              maxLength={1000}
-                                              disabled={Boolean(reviewingArtifactId)}
+                                            {isApproveNoteExpanded ? (
+                                              <input
+                                                type="text"
+                                                maxLength={reviewMaxNoteLength}
+                                              disabled={actionsBusy}
                                               value={draftNote}
                                               onChange={(e) =>
                                                 setReviewDraftNotes((prev) => ({
@@ -1235,10 +1655,7 @@ function OrderDetailContent({
                                               variant="primary"
                                               size="sm"
                                               loading={isSubmittingThis}
-                                              disabled={
-                                                Boolean(reviewingArtifactId) &&
-                                                !isSubmittingThis
-                                              }
+                                              disabled={actionsBusy}
                                               onClick={() =>
                                                 void handleSubmitArtifactReview(
                                                   artifact.id,
@@ -1251,7 +1668,7 @@ function OrderDetailContent({
                                             <Button
                                               variant="secondary"
                                               size="sm"
-                                              disabled={Boolean(reviewingArtifactId)}
+                                              disabled={actionsBusy}
                                               onClick={() => {
                                                 setExpandedApproveNoteId(null)
                                                 setExpandedRevisionId(artifact.id)
@@ -1291,66 +1708,52 @@ function OrderDetailContent({
                   </h2>
                 </div>
 
-                <div className="rounded-xl border border-[#E5E5E5] divide-y divide-[#E5E5E5] text-sm overflow-hidden">
-                  <div className="px-4 py-3 flex justify-between gap-3">
-                    <span className="text-[#595959]">
-                      Handcrafted Fine Jewelry Piece
-                    </span>
-                    <span className="font-semibold text-[#0B0B0B]">
-                      <MoneyText
-                        cents={order.product_total_cents}
-                        currencyCode={order.currency_code}
-                      />
-                    </span>
-                  </div>
-                  <div className="px-4 py-3 flex justify-between gap-3">
-                    <span className="text-[#595959]">
-                      Insured Physical Delivery
-                    </span>
-                    <span className="font-semibold text-[#0B0B0B]">
-                      {order.shipping_fee_cents === 0 ? (
-                        'Complimentary'
-                      ) : (
-                        <MoneyText
-                          cents={order.shipping_fee_cents}
-                          currencyCode={order.currency_code}
-                        />
-                      )}
-                    </span>
-                  </div>
-                  <div className="px-4 py-3 flex justify-between gap-3">
-                    <span className="text-[#595959]">
-                      Confirmed Payments to Date
-                    </span>
-                    <span className="font-semibold text-[#15803D]">
-                      <MoneyText
-                        cents={order.paid_total_cents}
-                        currencyCode={order.currency_code}
-                      />
-                    </span>
-                  </div>
-                  {order.refunded_total_cents > 0 ? (
+                {fundingPaused ? (
+                  <p className="text-sm font-semibold text-[#92400E]">{balanceText}</p>
+                ) : (
+                  <div className="rounded-xl border border-[#E5E5E5] divide-y divide-[#E5E5E5] text-sm overflow-hidden">
                     <div className="px-4 py-3 flex justify-between gap-3">
-                      <span className="text-[#595959]">Refunded Adjustments</span>
-                      <span className="font-semibold text-[#B45309]">
-                        -
-                        <MoneyText
-                          cents={order.refunded_total_cents}
-                          currencyCode={order.currency_code}
-                        />
+                      <span className="text-[#595959]">Handcrafted Fine Jewelry Piece</span>
+                      <span className="font-semibold text-[#0B0B0B]">
+                        {orderCenterDetail
+                          ? formatMinorMoney(orderCenterDetail.custom.product_minor, orderCenterDetail.currency_code, orderCenterDetail.minor_digits)
+                          : formatMoney(order.product_total_cents, order.currency_code)}
                       </span>
                     </div>
-                  ) : null}
-                  <div className="px-4 py-3.5 bg-[#F6F6F6] flex justify-between gap-3 font-semibold">
-                    <span className="text-[#0B0B0B]">Remaining Balance</span>
-                    <span className="text-[#0B0B0B]">
-                      <MoneyText
-                        cents={detail.remaining_balance_cents}
-                        currencyCode={order.currency_code}
-                      />
-                    </span>
+                    <div className="px-4 py-3 flex justify-between gap-3">
+                      <span className="text-[#595959]">Insured Physical Delivery</span>
+                      <span className="font-semibold text-[#0B0B0B]">
+                        {(orderCenterDetail?.custom.shipping_minor ?? order.shipping_fee_cents) === 0
+                          ? 'Complimentary'
+                          : orderCenterDetail
+                            ? formatMinorMoney(orderCenterDetail.custom.shipping_minor, orderCenterDetail.currency_code, orderCenterDetail.minor_digits)
+                            : formatMoney(order.shipping_fee_cents, order.currency_code)}
+                      </span>
+                    </div>
+                    <div className="px-4 py-3 flex justify-between gap-3">
+                      <span className="text-[#595959]">Confirmed Payments to Date</span>
+                      <span className="font-semibold text-[#15803D]">
+                        {orderCenterDetail
+                          ? formatOrderAmountField(orderCenterDetail, 'captured_minor')
+                          : formatMoney(order.paid_total_cents, order.currency_code)}
+                      </span>
+                    </div>
+                    {(orderCenterDetail ? orderCenterDetail.amounts?.refunded_minor ?? 0 : order.refunded_total_cents) > 0 ? (
+                      <div className="px-4 py-3 flex justify-between gap-3">
+                        <span className="text-[#595959]">Refunded Adjustments</span>
+                        <span className="font-semibold text-[#B45309]">
+                          -{orderCenterDetail
+                            ? formatOrderAmountField(orderCenterDetail, 'refunded_minor')
+                            : formatMoney(order.refunded_total_cents, order.currency_code)}
+                        </span>
+                      </div>
+                    ) : null}
+                    <div className="px-4 py-3.5 bg-[#F7F6F3] flex justify-between gap-3 font-semibold">
+                      <span className="text-[#0B0B0B]">Balance</span>
+                      <span className="text-[#0B0B0B] tabular-nums">{balanceText}</span>
+                    </div>
                   </div>
-                </div>
+                )}
               </Card>
             </div>
 
@@ -1373,10 +1776,10 @@ function OrderDetailContent({
                   <div className="space-y-2.5">
                     {nextUnmetStage &&
                     nextUnmetStage.shortfall_cents <
-                      detail.remaining_balance_cents ? (
+                      remainingCents ? (
                       <button
                         type="button"
-                        disabled={submitting}
+                        disabled={actionsBusy}
                         onClick={() => {
                           setPreset('next_milestone')
                           setOceanBlocked(false)
@@ -1408,7 +1811,7 @@ function OrderDetailContent({
 
                     <button
                       type="button"
-                      disabled={submitting}
+                      disabled={actionsBusy}
                       onClick={() => {
                         setPreset('full_balance')
                         setOceanBlocked(false)
@@ -1426,7 +1829,7 @@ function OrderDetailContent({
                         </span>
                         <span className="text-sm font-bold text-[#0B0B0B]">
                           <MoneyText
-                            cents={detail.remaining_balance_cents}
+                            cents={remainingCents}
                             currencyCode={order.currency_code}
                           />
                         </span>
@@ -1438,7 +1841,7 @@ function OrderDetailContent({
 
                     <button
                       type="button"
-                      disabled={submitting}
+                      disabled={actionsBusy}
                       onClick={() => {
                         setPreset('custom')
                         setOceanBlocked(false)
@@ -1456,7 +1859,7 @@ function OrderDetailContent({
                       <p className="text-xs text-[#595959] mt-0.5">
                         Choose any amount up to{' '}
                         <MoneyText
-                          cents={detail.remaining_balance_cents}
+                          cents={remainingCents}
                           currencyCode={order.currency_code}
                         />
                       </p>
@@ -1478,7 +1881,7 @@ function OrderDetailContent({
                           }}
                           placeholder="500.00"
                           error={customInputError}
-                          disabled={submitting}
+                          disabled={actionsBusy}
                           className="tabular-nums"
                         />
                       </div>
@@ -1502,29 +1905,12 @@ function OrderDetailContent({
                         }
                       }}
                       billingErrors={billingErrors}
-                      disabled={submitting}
+                      disabled={actionsBusy}
                     />
                   </div>
 
                   {paymentError ? (
-                    <Alert
-                      variant={conflictNeedsRefresh ? 'warning' : 'danger'}
-                      action={
-                        conflictNeedsRefresh ? (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            loading={loading}
-                            disabled={submitting}
-                            onClick={() => void loadDetail()}
-                          >
-                            Refresh Latest Balance
-                          </Button>
-                        ) : undefined
-                      }
-                    >
-                      {paymentError}
-                    </Alert>
+                    <Alert variant="danger">{paymentError}</Alert>
                   ) : null}
 
                   <Button
@@ -1533,6 +1919,7 @@ function OrderDetailContent({
                     fullWidth
                     loading={submitting}
                     disabled={
+                      actionsBusy ||
                       !selectedAmountCents ||
                       selectedAmountCents <= 0 ||
                       Boolean(customInputError)
@@ -1549,40 +1936,60 @@ function OrderDetailContent({
                         : 'Enter Payment Amount'}
                   </Button>
                 </Card>
+              ) : balanceState === 'refunded' ? (
+                <Card padding="md" className="space-y-3">
+                  <Badge variant="neutral">Refunded</Badge>
+                  <h2 className="text-xl font-bold text-[#0B0B0B]">Payment Refunded</h2>
+                </Card>
+              ) : fundingPaused || (!closed && !settled) ? (
+                <Card
+                  padding="md"
+                  className="space-y-3 border-[#E5E2DC] bg-[#F7F6F3]"
+                >
+                  <Badge variant="warning">Payments Paused</Badge>
+                  <h2 className="text-xl font-bold text-[#0B0B0B]">
+                    Balance Under Review
+                  </h2>
+                  <p className="text-sm text-[#595959] leading-relaxed">
+                    {canConfirmQuote
+                      ? 'Please review the updated quote above.'
+                      : 'Online payments are temporarily paused while your order quote or balance is being verified by our studio.'}
+                  </p>
+                </Card>
               ) : (
                 <Card padding="md" className="space-y-3">
                   <Badge
                     variant={
-                      order.status === 'cancelled'
+                      closedStatus === 'cancelled'
                         ? 'neutral'
-                        : order.status === 'shipped'
+                        : closedStatus === 'shipped'
                           ? 'dark'
                           : 'success'
                     }
                   >
-                    {order.status === 'cancelled'
+                    {closedStatus === 'cancelled'
                       ? 'Order Closed'
-                      : order.status === 'shipped'
+                      : closedStatus === 'shipped'
                         ? 'Shipped · In Transit'
-                        : order.status === 'completed'
+                        : closedStatus === 'completed'
                           ? '✓ Delivered & Completed'
                           : '✓ Fully Funded'}
                   </Badge>
                   <h2 className="text-2xl font-bold text-[#0B0B0B]">
-                    {order.status === 'cancelled'
+                    {closedStatus === 'cancelled'
                       ? 'This Order Is Cancelled'
-                      : order.status === 'shipped'
+                      : closedStatus === 'shipped'
                         ? 'Your Piece Is on Its Way'
-                        : order.status === 'completed'
+                        : closedStatus === 'completed'
                           ? 'Delivered & Completed'
                           : 'Balance Paid in Full'}
                   </h2>
                   <p className="text-sm text-[#595959] leading-relaxed">
-                    {order.status === 'cancelled'
+                    {closedStatus === 'cancelled'
                       ? 'No further payments are needed for this order. Contact support@custom365d.com if you have any questions.'
-                      : order.status === 'shipped'
+                      : closedStatus === 'shipped'
                         ? 'Your bespoke jewelry piece has been dispatched via insured courier. Use the Shipping & Tracking card above to follow delivery.'
-                        : order.status === 'completed'
+                        : closedStatus === 'completed'
                           ? 'Thank you for commissioning with 365D4U. Your piece has been delivered and your order is complete.'
                           : 'Thank you. Your custom piece is fully funded and progressing through master bench production and insured delivery.'}
                   </p>

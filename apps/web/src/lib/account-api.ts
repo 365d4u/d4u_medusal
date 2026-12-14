@@ -498,6 +498,24 @@ export function describeAccountError(error: unknown): string {
           error.message ||
           'Please check the entered details and try again.'
         )
+      case 'ORDER_VERSION_CONFLICT':
+        return 'This order was updated while you were viewing it. We have refreshed the latest details—please review and try again.'
+      case 'ORDER_ACTION_CONFLICT':
+        return 'This action is no longer available because your order status changed. We have refreshed the latest details.'
+      case 'ORDER_ACTION_PENDING':
+        return 'A previous update is still processing. Please wait a moment and refresh.'
+      case 'ORDER_SIGN_IN_REQUIRED':
+        return 'Please sign in to continue.'
+      case 'ORDER_ACCESS_DENIED':
+        return 'This action is not available for your account.'
+      case 'ORDER_NOT_FOUND':
+        return 'We could not find this order on your account.'
+      case 'ORDER_SOURCE_UNAVAILABLE':
+        return 'Order details are temporarily unavailable. Please try again in a moment.'
+      case 'INVALID_ORDER_QUERY':
+        return 'Please check your search or filter selection and try again.'
+      case 'INVALID_ORDER_ACTION':
+        return 'Please check your submission details and try again.'
       default:
         return describeStoreError(error)
     }
