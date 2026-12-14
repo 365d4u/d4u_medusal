@@ -37,18 +37,104 @@ const EMBEDDED_EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
 
 const EMBEDDED_IPV4_PATTERN =
-  /(^|[^\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|(?!\.\d)[^\d])/g
+  /(?<![0-9])(?<![0-9]\.)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9])(?!\.[0-9])/g
 
-const EMBEDDED_IPV6_FULL_PATTERN =
-  /(^|[^0-9A-Fa-f:]:|[^0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?=$|[^0-9A-Fa-f:])/g
+const STRICT_IPV4_WHOLE_PATTERN =
+  /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/
 
-const EMBEDDED_IPV6_COMPRESSED_PATTERN =
-  /(^|[^0-9A-Fa-f:]:|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*))(?=$|[^0-9A-Fa-f:])/g
-
-const EMBEDDED_IPV6_MAPPED_IPV4_PATTERN =
-  /(^|[^0-9A-Fa-f:]:|[^0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){1,5}:|::)[fF]{4}:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?=$|(?!\.\d)[^\d])/g
+const IPV6_HEX_GROUP_PATTERN = /^[0-9A-Fa-f]{1,4}$/
+const IPV6_CANDIDATE_TOKEN_PATTERN = /[A-Za-z0-9_.-]*:[A-Za-z0-9_.:-]+/g
+const IPV6_LABEL_PREFIX_PATTERN = /^([A-Za-z_][A-Za-z0-9_-]*:)(.+)$/
+const IPV6_DOT_PREFIX_PATTERN = /^([A-Za-z0-9_-]+\.)(.+)$/
+const IPV6_FILE_EXT_SUFFIX_PATTERN = /^(.+?)(\.[A-Za-z]{2,5})$/
 
 const STRICT_NUMERIC_RATING_PATTERN = /^\d+(?:\.\d+)?$/
+
+/**
+ * Pure TypeScript strict RFC 4291 IPv6 validator (uncompressed 8-group,
+ * `::` compressed, and IPv4-mapped IPv6). Rejects bare `::` and timestamps like `10:30:00`.
+ */
+export function isStrictIpv6Address(raw: string): boolean {
+  if (!raw || !raw.includes(':')) return false
+  if (!/^[0-9A-Fa-f:.]+$/.test(raw)) return false
+
+  let working = raw
+  let ipv4Groups = 0
+  if (working.includes('.')) {
+    const lastColon = working.lastIndexOf(':')
+    if (lastColon < 0) return false
+    const tail = working.slice(lastColon + 1)
+    if (!STRICT_IPV4_WHOLE_PATTERN.test(tail)) return false
+    working =
+      lastColon > 0 && working[lastColon - 1] === ':'
+        ? working.slice(0, lastColon + 1)
+        : working.slice(0, lastColon)
+    ipv4Groups = 2
+  }
+
+  const doubleColonParts = working.split('::')
+  if (doubleColonParts.length > 2) return false
+
+  if (doubleColonParts.length === 1) {
+    const groups = working.split(':')
+    return (
+      groups.length === 8 - ipv4Groups &&
+      groups.every((group) => IPV6_HEX_GROUP_PATTERN.test(group))
+    )
+  }
+
+  const [leftRaw, rightRaw] = doubleColonParts
+  const leftGroups = leftRaw === '' ? [] : leftRaw.split(':')
+  const rightGroups = rightRaw === '' ? [] : rightRaw.split(':')
+  if (!leftGroups.every((group) => IPV6_HEX_GROUP_PATTERN.test(group))) return false
+  if (!rightGroups.every((group) => IPV6_HEX_GROUP_PATTERN.test(group))) return false
+  const totalGroups = leftGroups.length + rightGroups.length + ipv4Groups
+  return totalGroups >= 1 && totalGroups <= 7
+}
+
+function redactIpv6CandidateToken(token: string): string {
+  // Peel trailing sentence dots (e.g. `::ffff:192.0.2.10.`) or file extension (e.g. `2001:db8::71.jpg`)
+  let core = token
+  let suffix = ''
+
+  const trailingDotsMatch = core.match(/(\.+)$/)
+  if (trailingDotsMatch) {
+    suffix = trailingDotsMatch[1]
+    core = core.slice(0, -suffix.length)
+  } else {
+    const extMatch = core.match(IPV6_FILE_EXT_SUFFIX_PATTERN)
+    if (extMatch) {
+      const maybeCore = extMatch[1]
+      const maybeExt = extMatch[2]
+      const extLabelMatch = maybeCore.match(IPV6_LABEL_PREFIX_PATTERN)
+      const extDotMatch = maybeCore.match(IPV6_DOT_PREFIX_PATTERN)
+      if (
+        isStrictIpv6Address(maybeCore) ||
+        (extLabelMatch && isStrictIpv6Address(extLabelMatch[2])) ||
+        (extDotMatch && isStrictIpv6Address(extDotMatch[2]))
+      ) {
+        core = maybeCore
+        suffix = maybeExt
+      }
+    }
+  }
+
+  if (isStrictIpv6Address(core)) {
+    return `[redacted]${suffix}`
+  }
+
+  const labelMatch = core.match(IPV6_LABEL_PREFIX_PATTERN)
+  if (labelMatch && isStrictIpv6Address(labelMatch[2])) {
+    return `${labelMatch[1]}[redacted]${suffix}`
+  }
+
+  const dotMatch = core.match(IPV6_DOT_PREFIX_PATTERN)
+  if (dotMatch && isStrictIpv6Address(dotMatch[2])) {
+    return `${dotMatch[1]}[redacted]${suffix}`
+  }
+
+  return token
+}
 
 /**
  * Redacts embedded email addresses and IPv4/IPv6 addresses from public strings
@@ -58,10 +144,8 @@ export function redactPublicContactInfo(text: string): string {
   if (!text) return ''
   return text
     .replace(EMBEDDED_EMAIL_PATTERN, '[redacted]')
-    .replace(EMBEDDED_IPV6_MAPPED_IPV4_PATTERN, '$1[redacted]')
-    .replace(EMBEDDED_IPV6_FULL_PATTERN, '$1[redacted]')
-    .replace(EMBEDDED_IPV6_COMPRESSED_PATTERN, '$1[redacted]')
-    .replace(EMBEDDED_IPV4_PATTERN, '$1[redacted]')
+    .replace(IPV6_CANDIDATE_TOKEN_PATTERN, redactIpv6CandidateToken)
+    .replace(EMBEDDED_IPV4_PATTERN, '[redacted]')
 }
 
 /**

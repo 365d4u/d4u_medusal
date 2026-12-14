@@ -20,6 +20,7 @@ import {
   consumePendingPdpInteractionIntent,
   formatStoreReviewsTabCount,
   hasEmbeddedContactInUrl,
+  isStrictIpv6Address,
   isValidFeedbackEmail,
   mapFeedbackSubmissionError,
   mapMediaUploadError,
@@ -61,12 +62,24 @@ function makeReview(
 }
 
 describe('Item 203: PII redaction, strict numeric ratings, email parity & error mapping', () => {
-  it('P1-1: redacts emails, IPv4 (including sentence-end punctuation), and IPv6 (including label prefixes) while preserving benign jewelry text', () => {
+  it('P1-1: redacts emails, IPv4 (incl. sentence-end & dot-delimited filenames), and IPv6 (incl. hex-ending labels like IPv6:/Source:) while preserving benign copy', () => {
     assert.equal(
       redactPublicContactInfo(
         'Reach me at public-body@example.org or 192.0.2.119. IP:2001:db8::11 From:2001:db8::55 ::1 ::ffff:192.0.2.10.'
       ),
       'Reach me at [redacted] or [redacted]. IP:[redacted] From:[redacted] [redacted] [redacted].'
+    )
+    assert.equal(
+      redactPublicContactInfo('IPv6:2001:0db8:85a3:0000:0000:8a2e:0370:7334'),
+      'IPv6:[redacted]'
+    )
+    assert.equal(
+      redactPublicContactInfo('Source:2001:db8:0:0:0:0:0:1234'),
+      'Source:[redacted]'
+    )
+    assert.equal(
+      redactPublicContactInfo('IPv6:2001:db8::11'),
+      'IPv6:[redacted]'
     )
     assert.equal(
       redactPublicContactInfo('From 192.0.2.177. IP:2001:db8::55'),
@@ -76,6 +89,11 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
       redactPublicContactInfo('Full IPv6 2001:0db8:85a3:0000:0000:8a2e:0370:7334 done'),
       'Full IPv6 [redacted] done'
     )
+    assert.equal(isStrictIpv6Address('2001:0db8:85a3:0000:0000:8a2e:0370:7334'), true)
+    assert.equal(isStrictIpv6Address('2001:db8:0:0:0:0:0:1234'), true)
+    assert.equal(isStrictIpv6Address('10:30:00'), false)
+    assert.equal(isStrictIpv6Address('::'), false)
+
     // Benign timestamps, dimensions, prices, karat specs, and 5-part version strings must remain intact
     const benign = 'Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch pendant ($290.00), build 1.2.3.4.5'
     assert.equal(redactPublicContactInfo(benign), benign)
@@ -106,6 +124,18 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
       true
     )
     assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/receipt.192.0.2.50.jpg'),
+      true
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/receipt%2E192%2E0%2E2%2E51.jpg'),
+      true
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/clip.192.0.2.52.jpg'),
+      true
+    )
+    assert.equal(
       hasEmbeddedContactInUrl('https://img.365d4u.com/2001:db8::71/poster.jpg'),
       true
     )
@@ -115,6 +145,10 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
     )
     assert.equal(
       hasEmbeddedContactInUrl('https://img.365d4u.com/uploads/pendant-1.jpg'),
+      false
+    )
+    assert.equal(
+      hasEmbeddedContactInUrl('https://img.365d4u.com/uploads/release.1.2.3.4.5.jpg'),
       false
     )
   })
@@ -510,15 +544,23 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
           reviewer_email: 'secret-field@example.org',
           ip_address: '192.0.2.44',
           rating: 5,
-          title: 'IP:2001:db8::11',
-          content: 'Public text public-body@example.org or 192.0.2.119. Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch ($290.00)',
+          title: 'IP:2001:db8::11 IPv6:2001:db8::11',
+          content:
+            'Public text public-body@example.org or 192.0.2.119. IPv6:2001:0db8:85a3:0000:0000:8a2e:0370:7334 Delivered at 10:30:00 — 14K: 2.5g, 1.5-inch ($290.00), build 1.2.3.4.5',
           review_date: '2026-09-23 10:00:00',
           media: [
             { type: 'image', url: 'https://img.365d4u.com/192.0.2.115/photo.jpg' },
+            { type: 'image', url: 'https://img.365d4u.com/receipt.192.0.2.50.jpg' },
+            { type: 'image', url: 'https://img.365d4u.com/receipt%2E192%2E0%2E2%2E51.jpg' },
             {
               type: 'video',
               url: 'https://img.365d4u.com/wp-content/uploads/safe-clip.mp4',
               preview_url: 'https://img.365d4u.com/2001:db8::71/poster.jpg',
+            },
+            {
+              type: 'video',
+              url: 'https://img.365d4u.com/wp-content/uploads/safe-clip-2.mp4',
+              preview_url: 'https://img.365d4u.com/clip.192.0.2.52.jpg',
             },
           ],
         }
@@ -566,7 +608,8 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
               product_id: PRODUCT_ID,
               parent_id: `thread_p${pageNum}_a`,
               reviewer_name: '192.0.2.118.',
-              content: 'From 192.0.2.177. IP:2001:db8::55 Reply nested-reply@example.org available in 18-24 in.',
+              content:
+                'From 192.0.2.177. IP:2001:db8::55 Source:2001:db8:0:0:0:0:0:1234 Reply nested-reply@example.org available in 18-24 in.',
               review_date: '2026-09-21 10:00:00',
               media: [],
               children: [],
@@ -774,7 +817,12 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         '192.0.2.44',
         '192.0.2.119',
         '2001:db8::11',
+        '2001:0db8:85a3:0000:0000:8a2e:0370:7334',
         '192.0.2.115',
+        '192.0.2.50',
+        '192%2E0%2E2%2E51',
+        '192.0.2.51',
+        '192.0.2.52',
         '2001:db8::71',
         'qa-name@example.org',
         'qa-secret@example.org',
@@ -782,16 +830,18 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         '192.0.2.118',
         '192.0.2.177',
         '2001:db8::55',
+        '2001:db8:0:0:0:0:0:1234',
         'nested-reply@example.org',
         'row35-sentinel-token',
         'row35-leak@example.org',
+        'IPv[redacted]',
       ]) {
         assert.equal(body.includes(secret), false, `${label} must NOT contain ${secret}`)
       }
     }
 
-    // Benign time, karat, dimension, and price copy remain intact
-    for (const benignToken of ['10:30:00', '14K: 2.5g', '1.5-inch', '$290.00']) {
+    // Benign time, karat, dimension, price, and 5-part version copy remain intact
+    for (const benignToken of ['10:30:00', '14K: 2.5g', '1.5-inch', '$290.00', '1.2.3.4.5', 'IPv6:[redacted]']) {
       assert.ok(strippedHtml.includes(benignToken), `Expected benign token ${benignToken} to remain intact`)
     }
   })
