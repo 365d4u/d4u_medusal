@@ -4,7 +4,7 @@ import type { Connection, Row } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
 import { iamClient, type Identity } from './client'
 import type { IamConfig } from './config'
-import { eraseTokens, lockSession, pool, remember, transaction } from './store'
+import { eraseTokens, lockSession, pool, remember, safeAvatarUrl, transaction } from './store'
 
 export const randomToken = () => randomBytes(32).toString('base64url')
 
@@ -27,11 +27,11 @@ export function open(key: Buffer, aad: string, value: string) {
 export async function login(scope: MedusaContainer, config: IamConfig, data: Identity,
   tokens: { access_token: string, refresh_token?: string, expires_in: number }) {
   const { issuer, key } = config
-  return transaction(async db => {
+  return transaction(async (db,afterCommit) => {
     await lockSession(db, issuer, data.sessionId)
     if ((await db.query(`SELECT 1 FROM d4u_staff_iam_revoked_session
       WHERE issuer=$1 AND iam_session_id=$2`, [issuer,data.sessionId])).rows.length) return null
-    const userId = await remember(db,scope,config,data)
+    const userId = await remember(db,scope,config,data,afterCommit)
     if (!userId) return 'pending'
     const id = randomUUID(), sid = randomToken()
     await db.query(`INSERT INTO d4u_staff_iam_session(id,session_token_hash,issuer,subject,iam_session_id,
@@ -119,7 +119,8 @@ async function validateOnline(config: IamConfig, hash: string, apps: boolean) {
     context: { actor_id: binding.user_id, actor_type: 'user', auth_identity_id: 'iam:'+binding.id,
       auth_provider: 'staff-iam', app_metadata: { user_id: binding.user_id },
       user_metadata: { iam: { issuer: s.issuer, subject: s.subject, session_id: s.iam_session_id } } },
-    profile: { subject: data.subject, display_name: data.user.name, email: data.user.email, avatar_url: data.user.image },
+    profile: { subject: data.subject, display_name: data.user.name, email: data.user.email,
+      avatar_url: safeAvatarUrl(data.user.image) },
     applications: apps ? data.applications ?? [] : undefined,
   }
 }

@@ -21,12 +21,16 @@ import { iamConfig, iamIssues, passwordEnabled } from '../src/modules/staff-iam/
 import { createClient, IamUnavailableError } from '../src/modules/staff-iam/client'
 import { safeReturn } from '../src/modules/staff-iam/http'
 import { randomToken, seal, open, validateSession } from '../src/modules/staff-iam/sessions'
+import { safeAvatarUrl } from '../src/modules/staff-iam/store'
 import { fixture } from './customization-fixture'
 import { nativeReadFixture } from './order-center-fixture'
 
 const prefix = '/auth/staff/iam'
 const revokePath = '/api/internal/iam/session-revoked'
 const admin = '/admin/staff-access', me = admin+'/me'
+const avatar = 'https://images.test/feishu/avatar.jpg?size=120'
+const unsafeAvatars = ['javascript:alert(1)','http://images.test/avatar','https://user:pass@images.test/x',
+  'https://user@images.test','https://:pass@images.test','https://','https:/bad',avatar.padEnd(2049,'x')]
 const makeEnv = (origin: string, backend: string) => ({
   STAFF_IAM_ENABLED: 'true', IAM_ISSUER: origin+'/api/auth', IAM_ORIGIN: origin,
   IAM_CLIENT_ID: randomUUID(), IAM_CLIENT_SECRET: randomToken(), IAM_RESOURCE: backend+'/resource',
@@ -36,6 +40,11 @@ const makeEnv = (origin: string, backend: string) => ({
   STAFF_IAM_LOGOUT_REDIRECT_URI: backend+'/app/login', COOKIE_SECRET: randomToken(), JWT_SECRET: randomToken(),
   FEISHU_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'invoice', STAFF_PASSWORD_LOGIN_ENABLED: '',
   DATABASE_URL: 'postgres://local-staff-iam-fixture', NODE_ENV: 'test',
+})
+
+test('avatar URLs require credential-free HTTPS and at most 2048 characters', () => {
+  for (const value of [null,undefined,{},'',...unsafeAvatars]) assert.equal(safeAvatarUrl(value),null)
+  for (const value of [avatar,avatar.padEnd(2048,'x')]) assert.equal(safeAvatarUrl(value),value)
 })
 
 test('staff-only configuration and projection boundaries', () => {
@@ -125,6 +134,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   const sensitive = [env.IAM_CLIENT_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY,env.STAFF_IAM_REVOKE_SECRET]
   let subject = 'first', mode = '', discovery = '', machineError = 0, renewable = false
   let lifetime = 3600, localSessionExpiresAt: string | undefined
+  let image: string | null = null, avatarError = false
   let beforeValidate: (() => Promise<void>) | undefined
   let refreshError: number | 'offline' | 'timeout' | 'malformed' = 0
   let validations = 0, grants = 0, exchanges = 0, rotations = 0, appRequests = 0
@@ -172,7 +182,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       sensitive.push(b.code_verifier)
       users.set(access_token,{ subject,sessionId:randomUUID(),clientId:config.clientId,authorizationMode:'application',
         administrator:'super-admin',scopes:config.scopes.split(' '),expiresAt:new Date(Date.now()+lifetime*1000).toISOString(),
-        user:{ name:'Same name',email:null,image:null }, upstreamIdentity:{ provider:'feishu',subject:'open-'+subject } })
+        user:{ name:'Same name',email:null,image }, upstreamIdentity:{ provider:'feishu',subject:'open-'+subject } })
     }
     if (!renewable) return res.json(token)
     const refresh_token = randomToken()
@@ -210,30 +220,47 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   // PGlite has one connection. Queue transactions as PostgreSQL would for
   // competing requests locking the same session row.
   let available = Promise.resolve()
+  let checkedOut = false
+  const transactionQuery = t.mock.fn(query)
   t.mock.method(database(env.DATABASE_URL),'connect',async () => {
     const previous = available
     let release!: () => void
     available = new Promise<void>(done => { release = done })
     await previous
-    return { query,release }
+    checkedOut = true
+    return { query:transactionQuery,release() { checkedOut=false; release() } }
   })
   const scope = createMedusaContainer()
   const logs: string[] = []
   const log = (...args: unknown[]) => logs.push(String(args))
+  const avatars = new Map<string,string>()
+  const created = new Map<string,string | undefined>()
+  const updates: { id: string, avatar_url: string, checkedOut: boolean }[] = []
   const services = {
     configModule:configManager.loadConfig({ projectConfig:{ projectConfig:{ http:{
       jwtSecret:env.JWT_SECRET,cookieSecret:env.COOKIE_SECRET,adminCors:base,storeCors:base,authCors:base,
     } } },baseDir:process.cwd() }),
     logger:{ debug:log,warn:log,error:log,info:log },customizationRuntime:rt,
     auth:{ async listProviderIdentities(){return []},async authenticate(){return {success:false,error:'fixture'}} },
-    user:{ async createUsers({email,first_name}) {
-      const id = 'user_'+randomUUID()
-      await pg.query('INSERT INTO "user"(id,email,first_name) VALUES($1,$2,$3)',[id,email,first_name])
-      return { id }
-    } },
+    user:{
+      async createUsers({email,first_name,avatar_url}) {
+        const id = 'user_'+randomUUID()
+        await pg.query('INSERT INTO "user"(id,email,first_name) VALUES($1,$2,$3)',[id,email,first_name])
+        created.set(id,avatar_url)
+        if (avatar_url) avatars.set(id,avatar_url)
+        return { id }
+      },
+      async updateUsers({id,avatar_url}) {
+        updates.push({id,avatar_url,checkedOut})
+        if (avatarError) throw new Error('avatar unavailable')
+        avatars.set(id,avatar_url)
+        return { id,avatar_url }
+      },
+    },
     async remoteQuery(input) {
       if (input.entryPoint === 'orders') return { rows:[],metadata:{ count:0,skip:0,take:20 } }
-      return [{ id:input.__value.user.__args.id }]
+      const id = input.__value.user.__args.id
+      return [{ id,avatar_url:avatars.get(id) ?? null }]
     },
   }
   for (const [key,value] of Object.entries(services)) scope.register(key,asValue(value))
@@ -332,7 +359,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     mode=''
     assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_binding')).rows.length,0)
   })
+  image=avatar
   const root = await login('first')
+  image=null
   await t.test('bootstrap and cookie-only access through native Medusa authentication and StaffGrant',async () => {
     const start = validations
     const current = (await request(me,200,root)).data
@@ -346,7 +375,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(listing.automatic,false)
     assert.match(listing.users[0].email,/^iam-.*@staff.invalid$/)
     assert.equal(listing.iam_identities[0].user_id,adminId)
-    assert.equal((await request('/admin/users/me',200,root)).data.user.id,adminId)
+    assert.equal(created.get(adminId),avatar)
+    assert.deepEqual(updates,[{ id:adminId,avatar_url:avatar,checkedOut:false }])
+    assert.deepEqual((await request('/admin/users/me',200,root)).data.user,{ id:adminId,avatar_url:avatar })
     assert.equal((await request('/admin/orders',200,root)).data.count,0)
     await request('/admin/order-center/orders',200,root)
     assert.equal(validations-start,5)
@@ -403,6 +434,51 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     await pg.query('UPDATE "user" SET deleted_at=now() WHERE id=$1',['existing'])
     await request(me,401,rebound)
     assert((await pg.query("SELECT 1 FROM d4u_content_record WHERE key LIKE 'staff-audit:%'")).rows.length>=5)
+  })
+
+  await t.test('manual assignment syncs the verified avatar after commit and skips rolled-back assignments',async t => {
+    t.after(() => { image=null; avatarError=false })
+    subject='avatar-staff'
+    image=avatar
+    const flow = await begin()
+    assert.equal((await request(flow.path,302,flow.tx)).location,'/app/login?iam_error=access_pending')
+    const body = { ...allocation,iam_issuer:config.issuer,iam_subject:subject }
+    const saved = (await request(admin,200,root,body,same)).data
+    assert.equal(created.get(saved.user_id),avatar)
+    const id = 'avatar-existing'
+    await pg.query('INSERT INTO "user"(id) VALUES ($1)',[id])
+    const count = updates.length
+    await request(admin,400,root,{ ...body,user_id:id,custom_order_role:'invalid' },same)
+    assert.equal(updates.length,count)
+    await request(admin,200,root,{ ...body,user_id:id },same)
+    assert.deepEqual(updates.slice(count),[{ id,avatar_url:avatar,checkedOut:false }])
+    assert.equal(avatars.get(id),avatar)
+    avatarError=true
+    await request(admin,200,root,{ ...body,user_id:id },same)
+    assert.equal(updates.length,count+2)
+  })
+
+  await t.test('login repairs null avatars, retries failed sync, and never overwrites with unsafe URLs',async t => {
+    t.after(() => { image=null; avatarError=false })
+    avatars.delete(adminId)
+    image=avatar
+    await login('first')
+    assert.equal(avatars.get(adminId),avatar)
+    image='https://images.test/new-avatar.png'
+    avatarError=true
+    await login('first')
+    assert.equal(avatars.get(adminId),avatar)
+    avatarError=false
+    const jar = await login('first')
+    assert.deepEqual(updates.at(-1),{ id:adminId,avatar_url:image,checkedOut:false })
+    assert.equal((await request('/admin/users/me',200,jar)).data.user.avatar_url,image)
+    const last = image, count = updates.length
+    for (image of unsafeAvatars) {
+      const current = await login('first')
+      assert.equal((await request(me,200,current)).data.iam_profile.avatar_url,null)
+    }
+    assert.equal(updates.length,count)
+    assert.equal(avatars.get(adminId),last)
   })
 
   await t.test('application or legacy mode, no cached validation, dependency failures preserve cookies',async () => {
@@ -593,7 +669,12 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     t.after(() => { renewable=false })
     const { jar,read } = await unexpectedlyExpired()
     const before = await read(), start = rotations, count = validations
+    const offset = transactionQuery.mock.callCount()
     const { res } = await request(me,200,jar)
+    const statements = transactionQuery.mock.calls.slice(offset).map(call => String(call.arguments[0]))
+    assert.equal(statements[0],'BEGIN')
+    assert.match(statements[1],/FOR UPDATE$/)
+    assert.equal(statements.at(-1),'COMMIT')
     assert.equal(validations-count,2)
     assert.equal(rotations-start,1)
     checkAge(res,2592000)
@@ -627,6 +708,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     for (refreshError of [500,429,'offline'] as const) {
       const count = validations, start = rotations
       const { res,data } = await request(me,503,jar)
+      assert.equal(transactionQuery.mock.calls.at(-1)?.arguments[0],'ROLLBACK')
       assert.equal(data.code,'IAM_UNAVAILABLE')
       assert(!sidHeader(res))
       assert.equal(validations-count,1)
