@@ -41,6 +41,8 @@ export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
 }
 export interface Transaction extends Connection {
+  /** Schedule the authoritative projection after the whole batch has posted. */
+  observeOrder?: (id:string)=>void
   /** The production adapter verifies the native link and financial snapshot under the custom order lock. */
   checkOrder?: (order: CustomOrder, action: string, amount?: number, exceptIntent?: string) => Promise<void | CustomRefundAuthorization>
   promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
@@ -178,6 +180,7 @@ export async function update<T extends Row = Row>(db: Connection, table: Table, 
     !(await db.query('SELECT stage_started AND current_stage>=3 AS started FROM d4u_custom_order WHERE id=$1 FOR UPDATE',[id])).rows[0]?.started
   const result = (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
     updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
+  if (table==='order' && result?.medusa_order_id) (db as Transaction).observeOrder?.(result.medusa_order_id)
   if (enteringProduction && result?.medusa_order_id && result.stage_started && result.current_stage>=3 &&
       result.status==='active') {
     await db.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'production','unit',$2)

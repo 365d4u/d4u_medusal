@@ -2,6 +2,7 @@ import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/frame
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import type { OrderAccess } from '../adapters/order-center-query'
 import { ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery } from '../shared/contracts'
+import { replayOrderEvent } from '../modules/customization/order-delivery'
 import { readOrderCenter } from '../modules/customization/order-center'
 import { executeOrderCommand } from '../workflows/order-center'
 import { CustomizationError, type Actor } from '../modules/customization/store'
@@ -28,12 +29,17 @@ export async function orderAccess(req: Request, area: Area): Promise<OrderAccess
   return {customerId:null,kinds,finance:financeGrant(grant),manage:kinds.includes('custom'),nativeAdmin:grant.super_admin===true}
 }
 
-export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'action') {
+export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'action' | 'replay') {
   return async (req: Request, res: MedusaResponse) => {
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
     try {
       const access = await orderAccess(req, area)
+      if (mode==='replay') {
+        if (area!=='admin' || !access.nativeAdmin) throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
+        const replay=await replayOrderEvent(customizationRuntime(req.scope),req.auth_context.actor_id,req.body as Record<string,unknown>)
+        return res.status(202).json(replay)
+      }
       if (mode==='action') {
         if (Object.keys(req.query).length) throw new ContractValidationError('INVALID_ORDER_ACTION','Unexpected query')
         const grant=req.staff_grant
@@ -52,7 +58,7 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
       return res.status(200).json(result)
     } catch (error) {
       // Never fall back to a second ledger or reveal driver errors, policy data or customer IDs.
-      if (mode==='action' && (error instanceof ContractValidationError || error instanceof CustomizationError)
+      if ((mode==='action' || mode==='replay') && (error instanceof ContractValidationError || error instanceof CustomizationError)
           && !['INVALID_ORDER_QUERY','INVALID_ORDER_ACTION','ORDER_SIGN_IN_REQUIRED','ORDER_ACCESS_DENIED','ORDER_NOT_FOUND',
             'ORDER_ACTION_PENDING','ORDER_VERSION_CONFLICT'].includes(error.code) && error.httpStatus<500) {
         const status=error.httpStatus===403 ? 403 : error.httpStatus===404 ? 404 : 409

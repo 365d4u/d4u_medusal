@@ -5,6 +5,8 @@ import { Migration20261209082011 } from '../src/modules/customization/migrations
 import { Migration20261209093345 } from '../src/modules/customization/migrations/Migration20261209093345'
 import { Migration20261210091500 } from '../src/modules/customization/migrations/Migration20261210091500'
 import { Migration20261210153000 } from '../src/modules/customization/migrations/Migration20261210153000'
+import { Migration20261213030000 } from '../src/modules/customization/migrations/Migration20261213030000'
+import { Migration20261214030000 } from '../src/modules/customization/migrations/Migration20261214030000'
 import { customizationCatalog, verifyCheckoutCatalog } from './checkout-catalog'
 import { PGlite } from '@electric-sql/pglite'
 import { Client } from 'pg'
@@ -85,6 +87,12 @@ async function verifyMigrations(db: Connection) {
   assert.deepEqual(await checkoutData(), issued)
   assert.deepEqual((await db.query('SELECT id FROM d4u_custom_payment_intent WHERE return_token_hash=$1', [hash])).rows, [{ id: 'intent' }])
   assert.equal((await db.query("SELECT to_regclass('d4u_checkout_v6_rollback') AS archive")).rows[0].archive, null)
+  await apply(Migration20261213030000,'up')
+  await apply(Migration20261214030000,'up')
+  await db.query("INSERT INTO d4u_order_settlement VALUES ('test','order',2,false)")
+  await apply(Migration20261214030000,'down')
+  await apply(Migration20261214030000,'up')
+  assert.equal((await db.query('SELECT settlement_sequence FROM d4u_order_settlement')).rows[0].settlement_sequence,2)
   await verifyCheckoutCatalog(db)
 }
 

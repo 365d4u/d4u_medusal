@@ -1,3 +1,4 @@
+import { freezeCartContact } from '../modules/payment-shared/payment-contact'
 import { accountDatabase } from '../modules/customer-account/database'
 import { reserveSales } from '../modules/storefront-checkout/holds'
 import { catalogOffer, importedStockAvailable, standardVariant } from './storefront-pricing'
@@ -51,7 +52,7 @@ export async function standardCartItemsEligible(db: Connection, key: string, sou
 
 // Run at provider initiation too, so native Store API callers cannot bypass it.
 // Invoices have no cart and keep their existing, separately validated pricing.
-export async function assertCatalogSession(url:string,sessionId:string,storefront = false){
+export async function assertCatalogSession(url:string,sessionId:string,storefront = false,initiating = false){
  const db=database(url)
  const rows=await standardCartLines(db,sessionId,'session')
  if (!rows.every(eligible))
@@ -70,6 +71,7 @@ export async function assertCatalogSession(url:string,sessionId:string,storefron
    if(remaining!=null&&count>remaining)throw new MedusaError(MedusaError.Types.INVALID_DATA,'The requested quantity exceeds the remaining special offer. Please update your shopping bag.')
   }
  }
+ if (initiating && rows.length) await freezeCartContact(db,sessionId)
  if (!storefront && rows.length) {
   const cart = {id:rows[0].cart_id,currency_code:rows[0].currency_code,items:rows.map(r=>({...r,
     product:{metadata:r.product_metadata},variant:{metadata:r.variant_metadata,title:r.title}}))}

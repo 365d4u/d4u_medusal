@@ -37,7 +37,7 @@ export function customAmqpSender(env: NodeJS.ProcessEnv = process.env, open: Con
   if (!env.CUSTOM_ORDER_AMQP_URL) return null
   const endpoint = URL.canParse(env.CUSTOM_ORDER_AMQP_URL) ? new URL(env.CUSTOM_ORDER_AMQP_URL) : null
   if (endpoint?.protocol !== 'amqps:') throw new Error('CUSTOM_ORDER_AMQP_URL requires AMQPS')
-  return async (event: ReturnType<typeof amqpEvent>) => {
+  return async (event: ReturnType<typeof amqpEvent> | import('../shared/contracts').OrderCenterEvent) => {
     // Applies to TLS, channel creation, broker confirmation and socket cleanup.
     const signal = AbortSignal.timeout(20000)
     const options = { timeout: 8000, signal, rejectUnauthorized: true }

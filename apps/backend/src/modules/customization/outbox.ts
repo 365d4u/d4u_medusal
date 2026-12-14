@@ -1,3 +1,6 @@
+import { authoritativeOrder, internalAccess } from './order-authority'
+import { reviewNotification } from '../../lib/notification-scan'
+import { SmtpUnknown } from '../../lib/mail-outbox'
 import { createHmac, randomUUID } from 'node:crypto'
 import type { CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 import { customAmqpSender, amqpEvent } from '../../adapters/custom-outbox-amqp'
@@ -64,7 +67,10 @@ export const customOutbox: CustomDomainEventSink = {
 }
 
 export async function enqueueReceipt(db: Connection, event: CustomOutboxEvent, email: ReceiptEmail) {
-  if (!validInvoiceEmail(email.recipient)) return
+  if (!validInvoiceEmail(email.recipient)) {
+    await reviewNotification(db,'custom-email',event.idempotency_key,'1','INVALID_RECIPIENT')
+    return
+  }
   const id = 'custom_order_id' in event ? event.custom_order_id : event.aggregate_id
   await enqueue(db, 'customer_email', event, 'custom_order_id' in event ? 'custom_order' : event.aggregate_type, id, email)
 }
@@ -106,10 +112,11 @@ async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDelivery
     // A lease belongs to one delivery. Fence late completions after recovering an abandoned batch.
     await tx.query(`WITH stale AS (
       SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$1 AND status='processing' AND locked_at < now()-interval '2 minutes'
-        AND deleted_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED
+        AND deleted_at IS NULL ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
     ) UPDATE d4u_custom_outbox_event e SET
-      status=CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
-      last_error='DELIVERY_UNCONFIRMED',locked_at=NULL,lock_token=NULL,updated_at=now()
+      status=CASE WHEN delivery_channel='customer_email' THEN 'suppressed'
+        WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
+      last_error=CASE WHEN delivery_channel='customer_email' THEN 'SMTP_UNCONFIRMED' ELSE 'DELIVERY_UNCONFIRMED' END,locked_at=NULL,lock_token=NULL,updated_at=now()
       FROM stale WHERE e.id=stale.id`, [channel])
     const result = await tx.query<Delivery>(`WITH batch AS (
       SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$3 AND status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
@@ -120,18 +127,57 @@ async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDelivery
   })
   await Promise.all(events.map(async event => {
     let error: string | null
-    try { error = await deliver(event) } catch (cause) {
+    try {
+      if (channel!=='customer_email' && (!event.payload_json?.event_id || !event.payload_json?.event_type ||
+          event.payload_json?.idempotency_key!==event.event_key)) error='INVALID_OUTBOX_PAYLOAD'
+      else error=await deliver(event)
+    } catch (cause) {
       // Preserve known transport outcomes without storing provider messages or connection credentials.
       const safeCodes = ['AMQP_UNROUTABLE','SMTP_INVALID_RECIPIENT','SMTP_RECIPIENT_REJECTED']
-      error = cause instanceof Error && safeCodes.includes(cause.message) ? cause.message : 'DELIVERY_UNCONFIRMED'
+      error = cause instanceof SmtpUnknown ? 'SMTP_UNCONFIRMED'
+        : cause instanceof Error && safeCodes.includes(cause.message) ? cause.message : 'DELIVERY_UNCONFIRMED'
     }
     await rt.transaction(tx => tx.query(`UPDATE d4u_custom_outbox_event SET
-      status=CASE WHEN $3::text IS NULL THEN 'delivered' WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
+      status=CASE WHEN $3::text IS NULL THEN 'delivered'
+        WHEN $3='SMTP_UNCONFIRMED' OR starts_with($3,'SUPPRESS_') THEN 'suppressed'
+        WHEN $3 IN ('INVALID_OUTBOX_PAYLOAD','SMTP_INVALID_RECIPIENT') OR attempts >= max_attempts THEN 'dead_letter'
+        ELSE 'pending' END,
       delivered_at=CASE WHEN $3::text IS NULL THEN now() END, last_error=$3, locked_at=NULL, lock_token=NULL,
       next_retry_at=now()+$4::int * interval '1 second', updated_at=now()
       WHERE id=$1 AND status='processing' AND lock_token=$2`, [event.id, token, error, Math.min(3600, 10 * 2 ** Math.min(event.attempts - 1, 9))]))
   }))
   return events.length
+}
+
+// Check every selected unit against the captured tranche, native anchor and
+// current owner. A combined receipt is indivisible, never redirect part of it.
+async function verifyReceipt(db:Connection,event:Delivery) {
+  const email=event.payload_json
+  if (!Array.isArray(email?.items) || !email.items.length || !validInvoiceEmail(email.recipient??''))
+    return 'INVALID_OUTBOX_PAYLOAD'
+  const [kind,id]=event.event_key.split(':')
+  if (!id || !['captured','card-settled'].includes(kind)) return 'INVALID_OUTBOX_PAYLOAD'
+  const {rows}=await db.query(`SELECT c.id,c.order_no,c.medusa_order_id,c.customer_id,c.customer_email,
+    u.email AS current_email,o.email AS native_email,t.amount_cents,t.currency_code
+    FROM d4u_custom_payment_tranche t JOIN d4u_custom_order c ON c.id=t.custom_order_id AND c.deleted_at IS NULL
+    JOIN "order" o ON o.id=c.medusa_order_id AND o.deleted_at IS NULL
+    JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL
+    WHERE t.deleted_at IS NULL AND t.status='captured'
+      AND CASE WHEN $1='captured' THEN t.id=$2 AND t.payment_card_id IS NULL ELSE t.payment_card_id=$2 END`,[kind,id])
+  if (rows.length!==email.items.length || new Set(rows.map(r=>r.customer_id)).size!==1) return 'SUPPRESS_OWNER_CONFLICT'
+  for (const r of rows) {
+    const item=email.items.find((i:ReceiptEmail['items'][number])=>i?.order_id===r.id)
+    if (item?.order_no!==r.order_no || item.amount_cents!==Number(r.amount_cents) ||
+        r.currency_code!==email.currency_code) return 'INVALID_OUTBOX_PAYLOAD'
+    if ([r.current_email,r.customer_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
+      return 'SUPPRESS_RECIPIENT_CHANGED'
+    const row=await authoritativeOrder(db,r.medusa_order_id,internalAccess)
+    if (row.order_status==='cancelled' || ['cancelled','canceled'].includes(row.native_status)) return 'SUPPRESS_ORDER_CANCELLED'
+    if (row.refund_status==='full') return 'SUPPRESS_FULL_REFUND'
+    if (!row.valid_owner || row.custom_id!==r.id || !row.priced || row.refund_status!=='none' || row.order_status==='review')
+      return 'SUPPRESS_LEDGER_REVIEW'
+  }
+  return null
 }
 
 // Pre-upgrade email rows contain the original totals but no timestamp. Use their immutable payment key.
@@ -157,7 +203,12 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
     },
     customer_email: () => {
       const send = customEmailSender(env, options.createTransport)
-      return send && (async event => { await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event)))); return null })
+      return send && (async event => {
+        const reason=await verifyReceipt(rt.reader,event)
+        if (reason) return reason
+        await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event))))
+        return null
+      })
     },
   }
   // Even a configuration error is isolated to its channel. Surface it after all enabled channels finish.

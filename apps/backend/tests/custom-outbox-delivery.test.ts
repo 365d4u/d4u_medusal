@@ -4,8 +4,17 @@ import { EventEmitter } from 'node:events'
 import type { ChannelModel, Options, SocketOptions } from 'amqplib'
 import { customAmqpSender } from '../src/adapters/custom-outbox-amqp'
 import { dispatchPendingCustomOutboxEvents, retryOutboxEvent } from '../src/modules/customization/outbox'
+import { nativeReadFixture, linkPromotions } from './order-center-fixture'
 import { fixture, admin } from './customization-fixture'
 import type { Row } from '../src/modules/customization/store'
+
+async function receiptOwners(pg:Awaited<ReturnType<typeof fixture>>['pg']) {
+  await nativeReadFixture(pg)
+  await linkPromotions(pg)
+  await pg.exec(`CREATE TEMP TABLE customer(id text,email text,deleted_at timestamptz);
+    INSERT INTO customer(id,email) SELECT DISTINCT customer_id,customer_email FROM d4u_custom_order;
+    UPDATE "order" o SET email=c.customer_email FROM d4u_custom_order c WHERE c.medusa_order_id=o.id`)
+}
 
 const env = {
   CUSTOM_ORDER_AMQP_QUEUE: 'custom_order_events', CUSTOM_ORDER_AMQP_URL: 'amqps://mq.example.test/vhost',
@@ -50,6 +59,7 @@ test('Committed payment snapshots send escaped customer mail once and isolate fa
   await pay(order.id, 12345, 'receipt', { paid_at: '2026-10-01T01:00:00Z' })
   const rows = async (channel: string) => (await pg.query<Row>(`SELECT * FROM d4u_custom_outbox_event
     WHERE delivery_channel=$1 ORDER BY event_type,id`, [channel])).rows
+  await receiptOwners(pg)
   const messages: Row[] = []
   let smtpClosed = 0
   const createTransport = (opts: Row) => {
@@ -116,6 +126,7 @@ test('Card rollback creates no deliveries; a settled card produces one email wit
   failOn('')
   await settle(batch.access_token, 'batch', selected)
   await settle(batch.access_token, 'batch', selected)
+  await receiptOwners(pg)
   const emails = (await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows
   assert.equal(emails.length, 1)
   assert.equal(emails[0].aggregate_id, batch.id)
@@ -171,4 +182,65 @@ test('A returned mandatory message stays failed after a broker ack; a missing us
   const { rows } = await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='amqp'")
   assert.ok(rows.length > 0 && rows.every(row => row.status === 'pending' && row.last_error === 'AMQP_UNROUTABLE'))
   assert.equal(mq.closed(), rows.length)
+})
+
+test('combined payer never replaces the owner, and a single changed unit suppresses the entire receipt',async t=>{
+  const {pg,rt,draft,card,settle}=await fixture()
+  t.after(()=>pg.close())
+  const orders=await Promise.all([draft(),draft()])
+  const batch=await card(orders.map(o=>({custom_order_id:o.id,amount_cents:500})))
+  const body={email:'card-holder@example.test'}
+  await settle(batch.access_token,'payer',body)
+  await settle(batch.access_token,'payer',body)
+  await receiptOwners(pg)
+  const settings={...env,CUSTOM_ORDER_AMQP_QUEUE:''}
+  const sent:string[]=[]
+  const dispatch=()=>dispatchPendingCustomOutboxEvents(rt,{env:settings,createTransport:()=>({
+    async sendMail(m:Row){sent.push(m.to.address);return {accepted:[m.to.address]}},close(){},
+  })})
+  const mail=async()=>(await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows
+  const [receipt]=await mail()
+  assert.equal((await mail()).length,1)
+  assert.equal(receipt.payload_json.items.length,2)
+  await dispatch()
+  await dispatch()
+  assert.deepEqual(sent,[orders[0].customer_email])
+  for (const change of ['RECIPIENT_CHANGED','ORDER_CANCELLED','FULL_REFUND','SMTP_UNCONFIRMED']) {
+    await pg.query("UPDATE d4u_custom_outbox_event SET status='pending',next_retry_at=now() WHERE id=$1",[receipt.id])
+    await pg.query('UPDATE customer SET email=$1',[change==='RECIPIENT_CHANGED'?'new@example.test':orders[0].customer_email])
+    await pg.query(`UPDATE "order" SET status=$1 WHERE metadata->>'custom_order_id'=$2`,
+      [change==='ORDER_CANCELLED'?'canceled':'pending',orders[1].id])
+    if (change==='FULL_REFUND') {
+      await pg.query(`INSERT INTO d4u_custom_refund(id,refund_no,custom_order_id,tranche_id,idempotency_key,amount_cents,currency_code,
+        provider,provider_family,provider_refund_id,status,reason,actor_staff_id,completed_at,metadata_json,raw_amount_cents)
+        SELECT 'refund','ref',custom_order_id,id,'refund',amount_cents,currency_code,provider,'paypal','ref','succeeded',
+          'return','staff',now(),'{}','{}' FROM d4u_custom_payment_tranche WHERE custom_order_id=$1`,[orders[1].id])
+      await pg.query('UPDATE d4u_custom_order SET refunded_total_cents=500 WHERE id=$1',[orders[1].id])
+    }
+    if (change==='SMTP_UNCONFIRMED') await pg.query(`UPDATE d4u_custom_outbox_event
+      SET status='processing',locked_at=now()-interval '5 minutes' WHERE id=$1`,[receipt.id])
+    await dispatch()
+    const [result]=await mail()
+    assert.equal(result.status,'suppressed')
+    assert.equal(result.last_error,change==='SMTP_UNCONFIRMED'?change:'SUPPRESS_'+change)
+    await assert.rejects(retryOutboxEvent(rt,{actor:admin,id:receipt.id}))
+    assert.equal(sent.length,1)
+  }
+})
+
+test('100 malformed custom receipts go to dead letter before the valid owner receipt in six ticks',async t=>{
+  const {pg,rt,draft,pay}=await fixture()
+  t.after(()=>pg.close())
+  const owner=await draft()
+  await pay(owner.id,500,'receipt')
+  await receiptOwners(pg)
+  await pg.exec(`INSERT INTO d4u_custom_outbox_event
+    (id,event_key,aggregate_type,aggregate_id,event_type,payload_json,next_retry_at,delivery_channel,created_at)
+    SELECT 'bad_'||n,'bad_'||n,'custom_order','missing','custom_order.payment_recorded','{}',
+      now(),'customer_email',now()-interval '1 day' FROM generate_series(1,100) n`)
+  const sent:string[]=[]
+  for (let i=0;i<6;i++) await dispatchPendingCustomOutboxEvents(rt,{env:{...env,CUSTOM_ORDER_AMQP_QUEUE:''},
+    createTransport:()=>({async sendMail(m:Row){sent.push(m.to.address);return {accepted:[m.to.address]}},close(){}})})
+  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE status='dead_letter' AND last_error='INVALID_OUTBOX_PAYLOAD'")).rows.length,100)
+  assert.deepEqual(sent,[owner.customer_email])
 })

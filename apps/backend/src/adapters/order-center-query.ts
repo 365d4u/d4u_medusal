@@ -253,7 +253,7 @@ const page = `
 SELECT stats.*,page.* FROM stats LEFT JOIN page ON true ORDER BY created_at DESC,id`
 
 const detail = `
-SELECT f.*,
+SELECT f.*,f.native_total*f.scale AS native_minor,
   (SELECT json_agg(json_build_object('id',a.id,'stage',a.stage,'kind',a.kind,'review_status',a.review_status)
     ORDER BY a.created_at,a.id) FROM d4u_custom_artifact a WHERE a.custom_order_id=f.custom_id
     AND a.deleted_at IS NULL) AS artifacts,

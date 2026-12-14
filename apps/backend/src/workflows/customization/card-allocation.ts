@@ -82,7 +82,7 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
     'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code })
   await tx.eventSink.append(tx, [event])
   const labels = new Map(card.items_json.map(item => [item.custom_order_id, item.label]))
-  await enqueueReceipt(tx, event, { recipient: card.customer_email, paid_at: paidAt, currency_code: card.currency_code,
+  await enqueueReceipt(tx, event, { recipient: byId.get(plan.allocations[0].custom_order_id)!.customer_email, paid_at: paidAt, currency_code: card.currency_code,
     items: receipts.map((receipt, i) => {
       const label = labels.get(receipt.order.id)
       return receiptItem(receipt, plan.allocations[i].allocated_amount_cents, label === receipt.order.order_no ? undefined : label)

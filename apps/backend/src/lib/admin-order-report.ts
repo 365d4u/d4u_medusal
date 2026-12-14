@@ -1,3 +1,4 @@
+import { invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import {invoiceFields,invoiceLedger,summaryJoin} from '../adapters/order-center-invoices'
 import {nativeLedger} from '../adapters/order-center-ledgers'
 import {managementDb,bad,contentRecord} from './store-management'
@@ -83,7 +84,8 @@ export async function adminOrderDetail(scope:any,id:string){
  if(isCustomNativeOrder(raw.metadata)||(await managementDb().query(
   'SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 AND deleted_at IS NULL',[id])).rows.length)
   throw bad('Order not found.')
- const {payment_collections,payment_settings,...order}=raw
+ const {payment_collections,payment_settings,...order}=raw.metadata?.is_invoice
+   ? await invoiceReceiptView(managementDb(),raw) : raw
  if(order.metadata?.is_invoice)return {order,...await invoiceStaffDetail(scope,String(order.display_id)),legacy:false}
  const rows=await managementDb().query(`SELECT p.* FROM payment p JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id WHERE l.order_id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL`,[id])
  return {order,legacy:false,payments:rows.rows.map(p=>paymentDetails(p)),history:{events:[]}}

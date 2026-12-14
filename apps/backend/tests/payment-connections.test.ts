@@ -153,6 +153,7 @@ test('Paid notification Ocean receipt recovery verifies rotated encrypted creden
   t.mock.method(pool, 'query', query)
   t.mock.method(pool, 'connect', async () => ({ query, release() {} }))
   try {
+    await pg.exec('CREATE TABLE d4u_custom_order(medusa_order_id text)')
     // Rotate Ocean encrypted credentials in DB to values completely different from process.env.OCEAN_*
     const before = await paymentConnections(url)
     const rotated = await savePaymentConnections(

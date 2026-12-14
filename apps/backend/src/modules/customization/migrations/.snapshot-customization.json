@@ -1780,8 +1780,8 @@
         },
         {
           "name": "chk_custom_outbox_status",
-          "expression": "status IN ('pending','processing','delivered','dead_letter')",
-          "definition": "check ((status IN ('pending','processing','delivered','dead_letter')))"
+          "expression": "status IN ('pending','processing','delivered','dead_letter','suppressed')",
+          "definition": "check ((status IN ('pending','processing','delivered','dead_letter','suppressed')))"
         },
         {
           "name": "chk_custom_outbox_aggregate",

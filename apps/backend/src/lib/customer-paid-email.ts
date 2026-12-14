@@ -19,7 +19,7 @@ export function customerPaidRecipient(order:any) {
 export function customerPaidEmailEligible(order:any,payment:any,env:NodeJS.ProcessEnv=process.env) {
   const cutoff=customerEmailCutoff(env)
   return cutoff!==null && Date.parse(payment.captured_at)>=cutoff && CUSTOMER_EMAIL_PROVIDERS.includes(payment.provider_id)
-    && order.status!=='canceled' && Number(order.total)>0
+    && !['canceled','cancelled'].includes(order.status) && Number(order.total)>0
     && (order.payment_collections||[]).reduce((sum:number,c:any)=>sum+Number(c.captured_amount||0),0)>=Number(order.total)
 }
 

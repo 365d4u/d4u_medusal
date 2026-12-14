@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
@@ -24,6 +25,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     await pool.end()
   })
   t.mock.method(pool, 'query', db.query.bind(db))
+  for (const sql of eventSchemaV8.filter(s=>s.startsWith('CREATE'))) await db.exec(sql)
   await db.exec(`
     CREATE TABLE d4u_content_record(key text PRIMARY KEY, payload jsonb, deleted_at timestamptz, updated_at timestamptz);
     CREATE TABLE d4u_invoice_audit(invoice_number text, source text, operation text, actor text, after_value jsonb);
@@ -138,7 +140,9 @@ test('Medusa invoice routes resolve both link formats without consulting custome
       assert.equal(data.cancel_path,'/pay/' + token)
       assert.equal(data.back_path,'/pay/' + token)
     }
-    assert.ok(updates.every(row => row.id === record.order_id && !('customer_id' in row)))
+    assert.deepEqual(updates,[])
+    assert.deepEqual((await db.query('SELECT payment_version FROM d4u_payment_contact ORDER BY session_id')).rows,
+      [{payment_version:'1'},{payment_version:'2'}])
     assert.equal((await request(path + '/complete',200,{})).invoice.status,'unpaid')
     captured = record.amount
     assert.equal((await request(path + '/complete',200,{})).invoice.status,'paid')

@@ -1,3 +1,4 @@
+import { recordOrderEvents } from '../modules/customization/order-events'
 import { checkCustomOrder } from '../modules/customization/order-authority'
 import { Modules } from '@medusajs/framework/utils'
 import type { MedusaContainer, IOrderModuleService, ICustomerModuleService, IProductModuleService } from '@medusajs/framework/types'
@@ -219,9 +220,14 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
     intentGateway: gateway && 'createSession' in gateway ? gateway : createCustomPaymentGateway(),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,
     async transaction(run) {
-      return pgTransaction(pool, 'BEGIN', db => run({ query: db.query.bind(db), eventSink,
-        checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
-        promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, db) }))
+      return pgTransaction(pool, 'BEGIN', async db => {
+        const changed=new Set<string>()
+        const result=await run({ query: db.query.bind(db), eventSink, observeOrder:id=>changed.add(id),
+          checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
+          promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, db) })
+        for (const id of [...changed].sort()) await recordOrderEvents(db,id)
+        return result
+      })
     },
   }
 }

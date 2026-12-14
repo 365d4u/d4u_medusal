@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { PGlite } from "@electric-sql/pglite"
 import { Modules } from "@medusajs/framework/utils"
+import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShortKey, invoicePayPath, validInvoiceKey,
   invoicePaymentChoice, assertInvoiceChoice, currentInvoiceSession, validateInvoiceProvider, OCEAN_INVOICE_PROVIDERS,
   invoiceUnifiedToken, invoiceCompatKey, invoiceView } from '../src/lib/invoices'
@@ -99,6 +100,7 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
   process.env.OCEAN_ENABLED = 'true'
   process.env.OCEAN_LIMIT_ENABLED = 'false'
   const pg = new PGlite(), pool = database(url)
+  await pg.exec(eventSchemaV8[0])
   await pg.exec(`CREATE TABLE "order"(id text,metadata jsonb,deleted_at timestamptz);
     INSERT INTO "order" VALUES ('order_inv_sd_1','{}',NULL);
     CREATE TABLE d4u_custom_order(medusa_order_id text);

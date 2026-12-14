@@ -25,7 +25,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const id = String(input.data?.session_id || input.context?.idempotency_key || "")
     if (!id.startsWith("payses_")) throw new Error("A Medusa payment session is required")
     const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,id,input.data)
-    await assertCatalogSession(this.options.database_url,id,!!profile)
+    await assertCatalogSession(this.options.database_url,id,!!profile,true)
     await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
     const fields = oceanSessionFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),

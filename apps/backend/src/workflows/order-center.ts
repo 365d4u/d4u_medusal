@@ -131,8 +131,13 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const prior=(await tx.query(`SELECT * FROM d4u_order_action WHERE business_env=$1 AND actor_type=$2
       AND actor_id=$3 AND request_key=$4 FOR UPDATE`,owner)).rows[0]
     if (prior && prior.request_hash!==hash) conflict('Key already bound')
-    const lock=await tx.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
-    if (!lock.rows[0].acquired) conflict('Order is busy')
+    // A rejected refund can briefly own this reservation lock. Let shipment
+    // observe its committed outcome before re-reading all gates and the version.
+    if (cmd.action==='ship') await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['oc:'+id])
+    else {
+      const lock=await tx.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
+      if (!lock.rows[0].acquired) conflict('Order is busy')
+    }
     await tx.query('SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 ORDER BY id FOR UPDATE',[id])
     const row=await authoritativeOrder(tx,id,access)
     authorize(actor,access,row,cmd)
@@ -190,6 +195,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [...owner,key,id,hash,cmd.action,cmd.version,external?'running':'applied',receipt.resource_id??null,
         cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending',basis}:receipt])
+    if (cmd.action==='verify_address') tx.observeOrder?.(id)
     return {receipt,row,replay:false,external,basis}
   })
 }

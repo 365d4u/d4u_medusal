@@ -3,6 +3,7 @@ import {
   amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
   emailMoney, emailNote, paymentBadge, paymentConfirmed,
 } from '../lib/brand-email-layout'
+import { SmtpUnknown } from '../lib/mail-outbox'
 import { validInvoiceEmail } from '../lib/invoice-note'
 import { paidSmtpSettings } from '../lib/paid-smtp'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
@@ -89,6 +90,9 @@ export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTr
         to: { address: email.recipient }, messageId: '<' + id + '@' + new URL(origin).hostname + '>' })
       if (!result.accepted?.some((value: string) => value.toLowerCase() === email.recipient.toLowerCase()))
         throw new Error('SMTP_RECIPIENT_REJECTED')
+    } catch (error:any) {
+      if (error.message==='SMTP_RECIPIENT_REJECTED' || (error.responseCode>=400 && error.responseCode<600)) throw error
+      throw new SmtpUnknown('SMTP_UNCONFIRMED')
     } finally { transport.close() }
   }
 }

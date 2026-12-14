@@ -21,7 +21,7 @@ export default model.define('d4u_custom_outbox_event', {
   lock_token: model.text().nullable(),
 }).checks([
   { name: 'chk_custom_outbox_delivery_channel', expression: deliveryChannels },
-  { name: 'chk_custom_outbox_status', expression: "status IN ('pending','processing','delivered','dead_letter')" },
+  { name: 'chk_custom_outbox_status', expression: "status IN ('pending','processing','delivered','dead_letter','suppressed')" },
   { name: 'chk_custom_outbox_aggregate', expression: "aggregate_type IN ('custom_order','custom_payment_card','custom_payment_intent')" },
 ]).indexes([
   { name: 'idx_custom_outbox_event_key', on: ['delivery_channel','event_key'], unique: true, where: allPaymentRows },
