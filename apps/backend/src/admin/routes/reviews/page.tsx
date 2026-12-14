@@ -75,6 +75,79 @@ function StarRatingDisplay({ rating }: { rating: number }) {
   )
 }
 
+function DrawerMediaUploader({
+  sessionId,
+  activeSessionRef,
+  onUploadingChange,
+  onUploaded,
+}: {
+  sessionId: number
+  activeSessionRef: { current: number }
+  onUploadingChange: (uploading: boolean) => void
+  onUploaded: (sessionId: number, url: string, type: 'video' | 'image') => void
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const verifyTimerRef = useRef<number | null>(null)
+
+  const syncUploading = useCallback(() => {
+    if (activeSessionRef.current !== sessionId) return
+    const el = containerRef.current
+    if (!el) return
+    const input = el.querySelector<HTMLInputElement>('input[type="file"]')
+    const inFlight = Boolean(input?.disabled || el.querySelector('small[role="status"]'))
+    onUploadingChange(inFlight)
+  }, [activeSessionRef, sessionId, onUploadingChange])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    syncUploading()
+    const observer = new MutationObserver(syncUploading)
+    observer.observe(el, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['disabled'],
+    })
+    return () => {
+      observer.disconnect()
+      if (verifyTimerRef.current !== null) {
+        window.clearTimeout(verifyTimerRef.current)
+        verifyTimerRef.current = null
+      }
+      if (activeSessionRef.current === sessionId) {
+        onUploadingChange(false)
+      }
+    }
+  }, [syncUploading, activeSessionRef, sessionId, onUploadingChange])
+
+  return (
+    <div
+      ref={containerRef}
+      onChangeCapture={e => {
+        const target = e.target as HTMLInputElement | null
+        if (target?.type === 'file' && target.files && target.files.length > 0) {
+          if (activeSessionRef.current === sessionId) {
+            onUploadingChange(true)
+          }
+          queueMicrotask(syncUploading)
+          if (verifyTimerRef.current !== null) window.clearTimeout(verifyTimerRef.current)
+          verifyTimerRef.current = window.setTimeout(syncUploading, 0)
+        }
+      }}
+      className="rounded-md border border-dashed border-ui-border-strong bg-ui-bg-base p-3 [&_input[type=file]]:block [&_input[type=file]]:w-full [&_input[type=file]]:text-xs [&_input[type=file]]:text-ui-fg-subtle [&_input[type=file]]:file:mr-3 [&_input[type=file]]:file:cursor-pointer [&_input[type=file]]:file:rounded-md [&_input[type=file]]:file:border [&_input[type=file]]:file:border-ui-border-base [&_input[type=file]]:file:bg-ui-bg-subtle [&_input[type=file]]:file:px-3 [&_input[type=file]]:file:py-1.5 [&_input[type=file]]:file:text-xs [&_input[type=file]]:file:font-medium [&_input[type=file]]:file:text-ui-fg-base [&_p]:mt-2 [&_p]:text-xs [&_p]:text-ui-fg-error [&_small]:mt-2 [&_small]:block [&_small]:text-xs [&_small]:text-ui-fg-subtle"
+    >
+      <MediaUpload
+        onChange={(url, type) => {
+          if (activeSessionRef.current !== sessionId) return
+          onUploadingChange(false)
+          onUploaded(sessionId, url, type)
+        }}
+      />
+    </div>
+  )
+}
+
 export function ReviewManager({ productReviews = false }: { productReviews?: boolean }) {
   const { t, locale } = useAdminI18n(productReviews ? 'd4u.nav.productReviews' : 'd4u.nav.reviews')
   const endpoint = productReviews ? 'product-reviews' : 'reviews'
@@ -93,7 +166,6 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
   const [uploadingMedia, setUploadingMedia] = useState(false)
   const drawerSessionRef = useRef(0)
   const [drawerSession, setDrawerSession] = useState(0)
-  const uploadWrapperRef = useRef<HTMLDivElement | null>(null)
   const [busy, setBusy] = useState(false)
   const [options, setOptions] = useState<any>(null)
   const [loadingOptions, setLoadingOptions] = useState(false)
@@ -114,26 +186,15 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
     setEdit(null)
   }, [])
 
-  useEffect(() => {
-    const container = uploadWrapperRef.current
-    if (!container || !edit) return
-    const syncUploading = () => {
-      const inFlight = Boolean(
-        container.querySelector('small[role="status"]') ||
-          container.querySelector('input[type="file"]:disabled')
+  const handleUploadedMedia = useCallback(
+    (sessionId: number, url: string, type: 'video' | 'image') => {
+      if (drawerSessionRef.current !== sessionId) return
+      setEdit((prev: any) =>
+        prev ? { ...prev, media: [...(prev.media || []), { url, type }] } : prev
       )
-      setUploadingMedia(inFlight)
-    }
-    syncUploading()
-    const observer = new MutationObserver(syncUploading)
-    observer.observe(container, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['disabled'],
-    })
-    return () => observer.disconnect()
-  }, [drawerSession, Boolean(edit)])
+    },
+    []
+  )
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -784,12 +845,6 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
 
           {edit && (
             <Drawer.Body className="space-y-5 overflow-y-auto p-5">
-              {drawerError && (
-                <Alert variant="error" role="alert">
-                  <Text size="small">{drawerError}</Text>
-                </Alert>
-              )}
-
               {productReviews && edit.parent_id && (
                 <Alert variant="info">
                   <Text size="small">
@@ -950,49 +1005,41 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                   </div>
                 )}
 
-                <div
-                  ref={uploadWrapperRef}
-                  onChangeCapture={e => {
-                    const target = e.target as HTMLInputElement | null
-                    if (target?.type === 'file' && target.files && target.files.length > 0) {
-                      setUploadingMedia(true)
-                    }
-                  }}
-                  className="rounded-md border border-dashed border-ui-border-strong bg-ui-bg-base p-3 [&_input[type=file]]:block [&_input[type=file]]:w-full [&_input[type=file]]:text-xs [&_input[type=file]]:text-ui-fg-subtle [&_input[type=file]]:file:mr-3 [&_input[type=file]]:file:cursor-pointer [&_input[type=file]]:file:rounded-md [&_input[type=file]]:file:border [&_input[type=file]]:file:border-ui-border-base [&_input[type=file]]:file:bg-ui-bg-subtle [&_input[type=file]]:file:px-3 [&_input[type=file]]:file:py-1.5 [&_input[type=file]]:file:text-xs [&_input[type=file]]:file:font-medium [&_input[type=file]]:file:text-ui-fg-base [&_p]:mt-2 [&_p]:text-xs [&_p]:text-ui-fg-error [&_small]:mt-2 [&_small]:block [&_small]:text-xs [&_small]:text-ui-fg-subtle"
-                >
-                  <MediaUpload
-                    key={drawerSession}
-                    onChange={(url: string, type: string) => {
-                      const sessionId = drawerSession
-                      if (drawerSessionRef.current !== sessionId) return
-                      setUploadingMedia(false)
-                      setEdit((prev: any) =>
-                        prev ? { ...prev, media: [...(prev.media || []), { url, type }] } : prev
-                      )
-                    }}
-                  />
-                </div>
+                <DrawerMediaUploader
+                  key={drawerSession}
+                  sessionId={drawerSession}
+                  activeSessionRef={drawerSessionRef}
+                  onUploadingChange={setUploadingMedia}
+                  onUploaded={handleUploadedMedia}
+                />
               </div>
             </Drawer.Body>
           )}
 
-          <Drawer.Footer className="border-t border-ui-border-base bg-ui-bg-base">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={busy}
-              onClick={closeEditor}
-            >
-              {t('d4u.common.cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={busy || uploadingMedia || !edit}
-              onClick={() => edit && void save(edit, true)}
-            >
-              {busy ? t('d4u.common.saving') : t('d4u.reviews.saveReview')}
-            </Button>
+          <Drawer.Footer className="flex flex-col items-stretch gap-3 border-t border-ui-border-base bg-ui-bg-base">
+            {drawerError && (
+              <Alert variant="error" role="alert" className="w-full">
+                <Text size="small">{drawerError}</Text>
+              </Alert>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={closeEditor}
+              >
+                {t('d4u.common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={busy || uploadingMedia || !edit}
+                onClick={() => edit && void save(edit, true)}
+              >
+                {busy ? t('d4u.common.saving') : t('d4u.reviews.saveReview')}
+              </Button>
+            </div>
           </Drawer.Footer>
         </Drawer.Content>
       </Drawer>

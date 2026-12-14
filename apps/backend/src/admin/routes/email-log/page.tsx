@@ -1,7 +1,7 @@
 import { StaffBoundary } from '../../lib/staff-boundary'
 import { StaffSessionBar } from '../../components/staff-iam/StaffSessionBar'
 import { defineRouteConfig } from '@medusajs/admin-sdk'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Badge,
@@ -95,11 +95,16 @@ function EmailLog() {
   const [state, setState] = useState('')
   const [offset, setOffset] = useState(0)
   const [logError, setLogError] = useState('')
-  const [templateError, setTemplateError] = useState('')
+  const [templateLoadError, setTemplateLoadError] = useState('')
+  const [templateActionError, setTemplateActionError] = useState('')
   const [templateSyncError, setTemplateSyncError] = useState('')
   const [templateNotice, setTemplateNotice] = useState('')
   const [preview, setPreview] = useState<EmailPreviewState | null>(null)
   const [busy, setBusy] = useState(false)
+  const templateReqSeqRef = useRef(0)
+  const templateRevisionRef = useRef(0)
+  const templateDirtyRef = useRef(false)
+  const templatesLoadedRef = useRef(false)
 
   const loadLog = useCallback(async () => {
     setLoadingLog(true)
@@ -116,20 +121,38 @@ function EmailLog() {
     }
   }, [q, state, offset])
 
-  const loadTemplates = useCallback(async () => {
+  const loadTemplates = useCallback(async (mode: 'initial' | 'sync' = 'initial') => {
+    const reqSeq = ++templateReqSeqRef.current
     setLoadingTemplates(true)
     try {
       const d = await api('?templates=true')
+      if (reqSeq !== templateReqSeqRef.current) return null
+      const incomingRevision = Number(d?.revision || 0)
+      if (templatesLoadedRef.current && incomingRevision < templateRevisionRef.current) {
+        return null
+      }
+      if (templateDirtyRef.current) {
+        return null
+      }
+      templateRevisionRef.current = incomingRevision
+      templatesLoadedRef.current = true
       setTemplates(d)
       setSelected(previous => previous || d.templates?.[0]?.id || '')
-      setTemplateError('')
+      setTemplateLoadError('')
       setTemplateSyncError('')
       return d
     } catch (e: any) {
-      setTemplateError(e.message)
+      if (reqSeq !== templateReqSeqRef.current) return null
+      if (mode === 'sync' || templatesLoadedRef.current) {
+        setTemplateSyncError(e.message)
+      } else {
+        setTemplateLoadError(e.message)
+      }
       return null
     } finally {
-      setLoadingTemplates(false)
+      if (reqSeq === templateReqSeqRef.current) {
+        setLoadingTemplates(false)
+      }
     }
   }, [])
 
@@ -138,20 +161,27 @@ function EmailLog() {
   }, [loadLog])
 
   useEffect(() => {
-    void loadTemplates()
+    void loadTemplates('initial')
   }, [loadTemplates])
 
   const current = templates?.templates?.find((tpl: any) => tpl.id === selected)
 
   const update = (field: string, value: string) => {
-    setTemplates({
-      ...templates,
-      templates: templates.templates.map((tpl: any) =>
-        tpl.id === selected ? { ...tpl, [field]: value } : tpl
-      ),
-    })
+    if (busy || loadingTemplates) return
+    ++templateReqSeqRef.current
+    templateDirtyRef.current = true
+    setTemplates((prev: any) =>
+      prev
+        ? {
+            ...prev,
+            templates: prev.templates.map((tpl: any) =>
+              tpl.id === selected ? { ...tpl, [field]: value } : tpl
+            ),
+          }
+        : prev
+    )
     setDirty(true)
-    setTemplateError('')
+    setTemplateActionError('')
     setTemplateSyncError('')
     setTemplateNotice('')
   }
@@ -468,16 +498,16 @@ function EmailLog() {
 
         {/* Email Templates Tab */}
         <Tabs.Content value="templates" className="mt-4 space-y-4">
-          {templateError && (
+          {!templates && templateLoadError && (
             <Alert variant="error" role="alert">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <Text size="small">{templateError}</Text>
+                <Text size="small">{templateLoadError}</Text>
                 <Button
                   type="button"
                   variant="secondary"
                   size="small"
                   disabled={loadingTemplates || busy}
-                  onClick={() => void loadTemplates()}
+                  onClick={() => void loadTemplates('initial')}
                 >
                   <ArrowPath />
                   {t('d4u.common.retry')}
@@ -485,12 +515,17 @@ function EmailLog() {
               </div>
             </Alert>
           )}
-          {templateNotice && (
+          {templates && templateActionError && (
+            <Alert variant="error" role="alert">
+              <Text size="small">{templateActionError}</Text>
+            </Alert>
+          )}
+          {templates && templateNotice && (
             <Alert variant="success" role="status">
               <Text size="small">{templateNotice}</Text>
             </Alert>
           )}
-          {templateSyncError && (
+          {templates && templateSyncError && (
             <Alert variant="warning" role="alert">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <Text size="small">{templateSyncError}</Text>
@@ -499,7 +534,7 @@ function EmailLog() {
                   variant="secondary"
                   size="small"
                   disabled={loadingTemplates || busy}
-                  onClick={() => void loadTemplates()}
+                  onClick={() => void loadTemplates('sync')}
                 >
                   <ArrowPath />
                   {t('d4u.common.retry')}
@@ -513,23 +548,7 @@ function EmailLog() {
               <Skeleton className="h-8 w-64" />
               <Skeleton className="h-64 w-full" />
             </Container>
-          ) : !templates ? (
-            <Container className="flex flex-wrap items-center justify-between gap-3 p-6">
-              <Text size="small" className="text-ui-fg-subtle">
-                {templateError || t('d4u.common.requestFailed')}
-              </Text>
-              <Button
-                type="button"
-                variant="secondary"
-                size="small"
-                disabled={loadingTemplates}
-                onClick={() => void loadTemplates()}
-              >
-                <ArrowPath />
-                {t('d4u.common.retry')}
-              </Button>
-            </Container>
-          ) : (
+          ) : !templates ? null : (
             <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
               {/* Left Sidebar Navigation */}
               <Container className="p-3">
@@ -571,7 +590,7 @@ function EmailLog() {
               {/* Right Template Editor */}
               <Container className="p-0">
                 {current && (
-                  <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
+                  <fieldset disabled={busy || loadingTemplates} className="m-0 min-w-0 border-0 p-0">
                     {/* Template Header & Delivery Rules */}
                     <div className="rounded-t-lg border-b border-ui-border-base bg-ui-bg-subtle/40 p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -629,7 +648,7 @@ function EmailLog() {
                     </div>
 
                     {/* Sticky Bottom Action Bar */}
-                    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-b-lg border-t border-ui-border-base bg-ui-bg-base px-5 py-3.5">
+                    <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-b-lg border-t border-ui-border-base bg-ui-bg-base px-5 py-3.5">
                       <div className="flex items-center gap-2">
                         {dirty && (
                           <Badge color="orange" size="2xsmall">
@@ -643,9 +662,10 @@ function EmailLog() {
                           type="button"
                           variant="secondary"
                           size="small"
-                          disabled={busy}
+                          disabled={busy || loadingTemplates}
                           onClick={async () => {
-                            setTemplateError('')
+                            if (busy || loadingTemplates) return
+                            setTemplateActionError('')
                             try {
                               const sample = await api('', { preview: current })
                               setPreview({
@@ -654,7 +674,7 @@ function EmailLog() {
                                 type: current.id,
                               })
                             } catch (e: any) {
-                              setTemplateError(e.message)
+                              setTemplateActionError(e.message)
                             }
                           }}
                         >
@@ -666,18 +686,32 @@ function EmailLog() {
                           type="button"
                           variant="primary"
                           size="small"
-                          disabled={busy}
+                          disabled={busy || loadingTemplates}
                           onClick={async () => {
+                            if (busy || loadingTemplates) return
+                            ++templateReqSeqRef.current
                             setBusy(true)
-                            setTemplateError('')
+                            setTemplateActionError('')
                             setTemplateSyncError('')
                             setTemplateNotice('')
                             try {
-                              const saved = await api('', templates)
+                              const payload = {
+                                ...templates,
+                                revision: Math.max(
+                                  Number(templates?.revision || 0),
+                                  templateRevisionRef.current
+                                ),
+                              }
+                              const saved = await api('', payload)
                               const nextRevision =
                                 typeof saved?.revision === 'number'
                                   ? saved.revision
-                                  : Number(templates?.revision || 0) + 1
+                                  : payload.revision + 1
+                              templateRevisionRef.current = Math.max(
+                                templateRevisionRef.current,
+                                nextRevision
+                              )
+                              templateDirtyRef.current = false
                               setTemplates((prev: any) =>
                                 prev
                                   ? {
@@ -696,16 +730,9 @@ function EmailLog() {
                               )
                               setDirty(false)
                               setTemplateNotice(t('d4u.emailLog.templatesSaved'))
-                              try {
-                                const refreshed = await api('?templates=true')
-                                setTemplates(refreshed)
-                                setSelected(previous => previous || refreshed.templates?.[0]?.id || '')
-                                setTemplateSyncError('')
-                              } catch (syncErr: any) {
-                                setTemplateSyncError(syncErr.message)
-                              }
+                              await loadTemplates('sync')
                             } catch (e: any) {
-                              setTemplateError(e.message)
+                              setTemplateActionError(e.message)
                             } finally {
                               setBusy(false)
                             }
