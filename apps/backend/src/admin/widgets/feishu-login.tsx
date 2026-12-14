@@ -12,7 +12,9 @@ import {
 } from '../lib/staff-iam'
 
 const FeishuLogin = () => {
-  const [iamConfig, setIamConfig] = useState<StaffIamPublicConfig | null>(null)
+  // Undefined while loading, null on failure, including failed retries.
+  const [iamConfig, setIamConfig] = useState<StaffIamPublicConfig | null>()
+  const [attempt, setAttempt] = useState(0)
   const [navigating, setNavigating] = useState(false)
 
   useEffect(() => {
@@ -23,7 +25,7 @@ const FeishuLogin = () => {
     return () => {
       active = false
     }
-  }, [])
+  }, [attempt])
 
   const { iamError, hasLegacySsoError, returnTo } = useMemo(() => {
     const search = typeof window !== 'undefined' ? window.location.search : ''
@@ -36,18 +38,34 @@ const FeishuLogin = () => {
   }, [])
 
   if (!iamConfig) {
-    return iamError ? (
-      <div className="mb-4 w-full">
-        <Alert variant={iamError.variant} role="alert">
-          <div className="flex flex-col gap-1">
-            <Text size="small" weight="plus">
-              {iamError.title}
-            </Text>
+    return (
+      <div className="mb-4 flex w-full flex-col gap-2">
+        {iamError && (
+          <Alert variant={iamError.variant} role="alert">
+            <Text size="small" weight="plus">{iamError.title}</Text>
             <Text size="small">{iamError.message}</Text>
-          </div>
-        </Alert>
+          </Alert>
+        )}
+        {iamConfig === undefined ? (
+          <Text size="small" role="status">正在加载登录配置…</Text>
+        ) : (
+          <Alert variant="error" role="alert">
+            <Text size="small">无法加载 365D IAM 登录配置，请检查网络后重试。</Text>
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              onClick={() => {
+                setIamConfig(undefined)
+                setAttempt(n => n + 1)
+              }}
+            >
+              重试
+            </Button>
+          </Alert>
+        )}
       </div>
-    ) : null
+    )
   }
 
   if (iamConfig.enabled) {

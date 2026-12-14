@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Popover, Text } from '@medusajs/ui'
 import {
   ArrowPath,
@@ -20,6 +20,9 @@ export function StaffSessionBar() {
   const [appsLoaded, setAppsLoaded] = useState(false)
   const [apps, setApps] = useState<StaffIamApplication[]>([])
   const [appsError, setAppsError] = useState<string | null>(null)
+  // StaffBoundary remounts this bar (and its cache) on provider/subject changes.
+  const appsSeq = useRef(0)
+  useEffect(() => () => { ++appsSeq.current }, [])
   const [signingOut, setSigningOut] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
 
@@ -35,10 +38,12 @@ export function StaffSessionBar() {
 
   const fetchApps = useCallback(async () => {
     if (!access || !isIamSession) return
+    const seq = ++appsSeq.current
     setAppsLoading(true)
     setAppsError(null)
     try {
       const result = await access.loadApplications()
+      if (seq !== appsSeq.current) return
       if (result.ok) {
         setApps(result.applications)
         setAppsLoaded(true)
@@ -46,7 +51,7 @@ export function StaffSessionBar() {
         setAppsError(result.error || '暂无法获取 365D 应用列表，请稍后重试。')
       }
     } finally {
-      setAppsLoading(false)
+      if (seq === appsSeq.current) setAppsLoading(false)
     }
   }, [access, isIamSession])
 

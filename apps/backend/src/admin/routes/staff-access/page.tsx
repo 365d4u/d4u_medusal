@@ -55,12 +55,7 @@ const DEFAULT_FORM: EditorFormState = {
   user_id: '',
   iam_binding_id: '',
   legacy_identity: '',
-  enabled: true,
-  super_admin: false,
-  pages: [],
-  create_invoices: false,
-  manage_payment_limit: false,
-  custom_order_role: 'staff',
+  ...grantToFormFields(null),
 }
 
 function grantToFormFields(grant: StaffGrant | null | undefined) {
@@ -72,6 +67,36 @@ function grantToFormFields(grant: StaffGrant | null | undefined) {
     manage_payment_limit: grant?.manage_payment_limit === true,
     custom_order_role: (grant?.custom_order_role || 'staff') as CustomOrderRole,
   }
+}
+
+interface EditContext {
+  editVersion: number
+  targetKey: string
+}
+
+function targetKey(form: EditorFormState) {
+  return JSON.stringify([form.mode, form.iam_binding_id, form.user_id, form.legacy_identity])
+}
+
+function grantSnapshot(grant: StaffGrant | null | undefined) {
+  return grant && { ...grantToFormFields(grant), updated_at: grant.updated_at, updated_by: grant.updated_by }
+}
+
+// Compare server state only. Local field edits and changes to display names or last login
+// must not invalidate an otherwise unchanged draft.
+function targetSnapshot(data: StaffAccessListResponse, form: EditorFormState) {
+  const iam = data.iam_identities.find(item => item.id === form.iam_binding_id)
+  const user = data.users.find(item => item.id === form.user_id)
+  const legacy = data.identities.find(item => item.identity === form.legacy_identity)
+  if ((form.iam_binding_id && !iam) || (form.user_id && !user) || (form.legacy_identity && !legacy)) {
+    return null
+  }
+  return JSON.stringify([
+    data.self, data.iam_enabled, data.automatic,
+    iam && [iam.issuer, iam.subject, iam.user_id, grantSnapshot(iam.grant)],
+    grantSnapshot(user?.grant),
+    legacy?.binding,
+  ])
 }
 
 function CopySubjectButton({ value }: { value: string }) {
@@ -167,11 +192,41 @@ export default function StaffAccessPage() {
 
   const submittingRef = useRef(false)
   const loadSeqRef = useRef(0)
-  const initializedSelectionRef = useRef(false)
+  const loadingRef = useRef(false)
+  const editRef = useRef<EditContext>({ editVersion: 0, targetKey: '' })
+  const [snapshot, setSnapshot] = useState<string | null>(null)
+  const stale = !!data && (!snapshot || snapshot !== targetSnapshot(data, form))
   const editorRef = useRef<HTMLDivElement | null>(null)
 
-  const load = useCallback(async () => {
+  // Once invalidated, a later GET that happens to match the original values
+  // must not revive the draft. Only an explicit selection can start it again.
+  useEffect(() => {
+    if (stale && !submitting) setSnapshot(null)
+  }, [stale, submitting])
+
+  const openEditor = useCallback((
+    next: EditorFormState,
+    list: StaffAccessListResponse,
+    message: string | null = null
+  ) => {
+    editRef.current = { editVersion: editRef.current.editVersion + 1, targetKey: targetKey(next) }
+    setSnapshot(targetSnapshot(list, next))
+    setForm(next)
+    setStatusMessage(message)
+    setSubmitError(null)
+  }, [])
+
+  const isCurrentEdit = useCallback(
+    (edit: EditContext) =>
+      editRef.current.editVersion === edit.editVersion && editRef.current.targetKey === edit.targetKey,
+    []
+  )
+
+  const load = useCallback(async (savedEdit?: EditContext) => {
+    if (submittingRef.current && !savedEdit) return
     const seq = ++loadSeqRef.current
+    const current = () => seq === loadSeqRef.current && (!savedEdit || isCurrentEdit(savedEdit))
+    loadingRef.current = true
     setLoading(true)
     setLoadError(null)
     try {
@@ -182,7 +237,7 @@ export default function StaffAccessPage() {
       const body = (await response.json().catch(() => null)) as
         | (StaffAccessListResponse & { code?: string; message?: string })
         | null
-      if (seq !== loadSeqRef.current) return
+      if (!current()) return
       if (!response.ok || !body) {
         setLoadError({
           status: response.status,
@@ -196,42 +251,44 @@ export default function StaffAccessPage() {
       }
       setData(body)
 
-      if (!initializedSelectionRef.current) {
-        initializedSelectionRef.current = true
+      if (!editRef.current.targetKey) {
         const sortedIam = sortIamIdentities(body.iam_identities || [])
         const firstPending = sortedIam.find(item => !item.user_id)
         if ((body.iam_enabled || sortedIam.length > 0) && firstPending) {
-          setForm({
-            ...DEFAULT_FORM,
-            mode: 'iam_create',
-            iam_binding_id: firstPending.id,
-            enabled: true,
-          })
+          openEditor({ ...DEFAULT_FORM, mode: 'iam_create', iam_binding_id: firstPending.id }, body)
         } else if (body.users?.length > 0) {
           const initialUser = body.users.find(u => u.id !== body.self) || body.users[0]
-          setForm({
+          openEditor({
             ...DEFAULT_FORM,
-            mode: 'user_edit',
             user_id: initialUser.id,
             ...grantToFormFields(initialUser.grant),
-          })
+          }, body)
+        } else {
+          openEditor(DEFAULT_FORM, body)
         }
       }
+      return body
     } catch {
-      if (seq !== loadSeqRef.current) return
+      if (!current()) return
       setLoadError({
         status: 503,
         message: '365D IAM 或后台服务暂时不可用（503），当前登录状态已保留，请稍后重试。',
       })
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (current()) {
+        loadingRef.current = false
         setLoading(false)
       }
     }
-  }, [])
+  }, [openEditor, isCurrentEdit])
 
   useEffect(() => {
     void load()
+    return () => {
+      ++loadSeqRef.current
+      ++editRef.current.editVersion
+      editRef.current.targetKey = ''
+    }
   }, [load])
 
   const sortedIamIdentities = useMemo(
@@ -282,81 +339,72 @@ export default function StaffAccessPage() {
     [data?.self, form.mode, form.user_id, form.enabled, form.super_admin, selectedIamIdentity]
   )
 
-  const scrollToEditor = () => {
-    editorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  const selectTarget = (next: EditorFormState, scroll = true) => {
+    if (!data || submittingRef.current) return
+    openEditor(next, data)
+    if (scroll) editorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
   const selectIamCreate = (identity: StaffIamIdentityRecord) => {
-    setStatusMessage(null)
-    setSubmitError(null)
-    setForm({
-      ...DEFAULT_FORM,
-      mode: 'iam_create',
-      iam_binding_id: identity.id,
-      user_id: '',
-      ...grantToFormFields(identity.grant),
-    })
-    scrollToEditor()
+    if (identity.user_id) return
+    selectTarget({ ...DEFAULT_FORM, mode: 'iam_create', iam_binding_id: identity.id })
   }
 
   const selectIamBind = (identity: StaffIamIdentityRecord) => {
-    setStatusMessage(null)
-    setSubmitError(null)
     const boundUser = identity.user_id ? userById.get(identity.user_id) : undefined
-    const effectiveGrant = boundUser?.grant ?? identity.grant
-    setForm({
+    selectTarget({
       ...DEFAULT_FORM,
       mode: 'iam_bind',
       iam_binding_id: identity.id,
-      user_id: identity.user_id || '',
-      ...grantToFormFields(effectiveGrant),
+      user_id: boundUser?.id || '',
+      ...grantToFormFields(boundUser?.grant),
     })
-    scrollToEditor()
   }
 
   const selectMedusaUser = (userId: string) => {
-    setStatusMessage(null)
-    setSubmitError(null)
-    if (!userId && !data?.iam_enabled) {
-      setForm({
-        ...DEFAULT_FORM,
-        mode: 'legacy_feishu_create',
-      })
-      return
-    }
-    const user = userById.get(userId)
-    setForm({
+    selectTarget({
       ...DEFAULT_FORM,
-      mode: 'user_edit',
+      mode: !userId && !data?.iam_enabled ? 'legacy_feishu_create' : 'user_edit',
       user_id: userId,
-      iam_binding_id: '',
-      ...grantToFormFields(user?.grant),
+      ...grantToFormFields(userById.get(userId)?.grant),
     })
-    scrollToEditor()
+  }
+
+  const targetExists = form.iam_binding_id ? !!selectedIamIdentity : userById.has(form.user_id)
+  const reloadTarget = () => {
+    if (selectedIamIdentity) {
+      if (selectedIamIdentity.user_id) selectIamBind(selectedIamIdentity)
+      else selectIamCreate(selectedIamIdentity)
+    } else if (targetExists) {
+      selectMedusaUser(form.user_id)
+    }
   }
 
   const handleBindTargetUserChange = (nextUserId: string) => {
     const targetUser = userById.get(nextUserId)
+    selectTarget({ ...form, user_id: nextUserId, ...grantToFormFields(targetUser?.grant) }, false)
+  }
+
+  const updateFields = (fields: Partial<ReturnType<typeof grantToFormFields>>) => {
+    if (submittingRef.current || stale) return
+    setForm(prev => ({ ...prev, ...fields }))
+    setStatusMessage(null)
     setSubmitError(null)
-    setForm(prev => ({
-      ...prev,
-      user_id: nextUserId,
-      ...(targetUser?.grant ? grantToFormFields(targetUser.grant) : {}),
-    }))
   }
 
   const togglePage = (pageId: string, checked: boolean) => {
-    setForm(prev => ({
-      ...prev,
+    updateFields({
       pages: checked
-        ? [...new Set([...prev.pages, pageId])]
-        : prev.pages.filter(item => item !== pageId),
-    }))
+        ? [...new Set([...form.pages, pageId])]
+        : form.pages.filter(item => item !== pageId),
+    })
   }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!data || submittingRef.current) return
+    const edit = { ...editRef.current }
+    if (!data || stale || loading || loadingRef.current || submittingRef.current) return
+    if (edit.targetKey !== targetKey(form)) return
 
     setSubmitError(null)
     setStatusMessage(null)
@@ -401,29 +449,57 @@ export default function StaffAccessPage() {
         message?: string
       } | null
 
-      if (!response.ok || !body) {
+      if (!isCurrentEdit(edit)) return
+      if (!response.ok || !body?.user_id || !body.grant) {
         setSubmitError(mapStaffAccessErrorMessage(response.status, body, '保存权限失败，请重试。'))
         return
       }
 
-      const returnedUserId = typeof body.user_id === 'string' ? body.user_id : form.user_id
-      setForm(prev => ({
-        ...prev,
-        mode: prev.mode === 'iam_create' ? 'iam_bind' : prev.mode,
-        user_id: returnedUserId,
-        legacy_identity: '',
-        ...(body.grant ? grantToFormFields(body.grant) : {}),
-      }))
-      setStatusMessage(
-        form.mode === 'iam_create'
-          ? '已成功创建无密码 SSO 账号并分配权限，该员工重新登录 365D IAM 后即可进入后台。'
-          : form.mode === 'iam_bind'
-            ? '已保存 365D IAM 账号绑定与权限配置；若发生重绑，旧会话已自动失效。'
-            : '员工权限已保存并实时生效。'
-      )
-      await load()
+      const latest = await load(edit)
+      if (!isCurrentEdit(edit)) return
+      const iam = form.mode === 'iam_create' || form.mode === 'iam_bind'
+      const saved: EditorFormState = {
+        ...DEFAULT_FORM,
+        mode: iam ? 'iam_bind' : 'user_edit',
+        iam_binding_id: form.iam_binding_id,
+        user_id: body.user_id,
+        ...grantToFormFields(body.grant),
+      }
+      // The endpoint may reuse an existing binding even if the request omitted user_id.
+      const message = form.mode === 'iam_create'
+        ? `已为该员工分配 SSO 登录账号（${saved.user_id}）并保存权限。`
+        : iam
+          ? '已保存 365D IAM 账号绑定与权限配置。'
+          : '员工权限已保存并实时生效。'
+      if (!latest) {
+        // The previous list predates the successful POST. Require a fresh GET before editing.
+        setStatusMessage(message)
+        setData(null)
+        editRef.current.targetKey = ''
+        return
+      }
+
+      const identity = latest.iam_identities.find(item => item.id === form.iam_binding_id)
+      const user = latest.users.find(item => item.id === saved.user_id)
+      const matchesGrant = (grant?: StaffGrant | null) =>
+        JSON.stringify(grantSnapshot(grant)) === JSON.stringify(grantSnapshot(body.grant))
+      const sameBinding = identity?.user_id === saved.user_id &&
+        identity.subject === selectedIamIdentity?.subject &&
+        identity.issuer === selectedIamIdentity?.issuer &&
+        matchesGrant(identity.grant)
+      if (
+        latest.self !== data.self ||
+        (form.user_id && form.user_id !== saved.user_id) ||
+        !matchesGrant(user?.grant) ||
+        (iam && !sameBinding)
+      ) {
+        setSnapshot(null)
+        return
+      }
+      openEditor(saved, latest, message)
     } catch {
-      setSubmitError('认证服务或网络暂时不可用（503），权限未保存，当前登录状态已保留，请稍后重试。')
+      if (!isCurrentEdit(edit)) return
+      setSubmitError('认证服务或网络暂时不可用（503），无法确认保存结果，请刷新列表后重试。')
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -522,7 +598,7 @@ export default function StaffAccessPage() {
               type="button"
               variant="secondary"
               size="small"
-              disabled={loading}
+              disabled={loading || submitting}
               onClick={() => void load()}
             >
               <ArrowPath className="h-3.5 w-3.5" />
@@ -537,7 +613,7 @@ export default function StaffAccessPage() {
         <Alert variant={loadError.status === 503 ? 'warning' : 'error'} role="alert">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Text size="small">{loadError.message}</Text>
-            <Button type="button" variant="secondary" size="small" onClick={() => void load()}>
+            <Button type="button" variant="secondary" size="small" disabled={loading || submitting} onClick={() => void load()}>
               重新加载
             </Button>
           </div>
@@ -545,12 +621,12 @@ export default function StaffAccessPage() {
       )}
 
       {/* Save feedback */}
-      {statusMessage && (
+      {statusMessage && !stale && (
         <Alert variant="success" role="status" data-testid="staff-access-status">
           <Text size="small">{statusMessage}</Text>
         </Alert>
       )}
-      {submitError && (
+      {submitError && !stale && (
         <Alert variant="error" role="alert" data-testid="staff-access-error">
           <Text size="small">{submitError}</Text>
         </Alert>
@@ -717,6 +793,7 @@ export default function StaffAccessPage() {
                                   type="button"
                                   variant="primary"
                                   size="small"
+                                  disabled={submitting}
                                   onClick={() => selectIamCreate(identity)}
                                 >
                                   新建账号并授权
@@ -725,6 +802,7 @@ export default function StaffAccessPage() {
                                   type="button"
                                   variant="secondary"
                                   size="small"
+                                  disabled={submitting}
                                   onClick={() => selectIamBind(identity)}
                                 >
                                   绑定已有账号
@@ -735,6 +813,7 @@ export default function StaffAccessPage() {
                                 type="button"
                                 variant="secondary"
                                 size="small"
+                                disabled={submitting}
                                 onClick={() => selectIamBind(identity)}
                               >
                                 {isSelfRow ? '查看 / 调整权限' : '管理权限 / 改绑'}
@@ -753,7 +832,24 @@ export default function StaffAccessPage() {
       )}
 
       {/* Section 2: Allocation & Permission Editor */}
-      {data && (
+      {data && stale && (
+        <Container className="p-5" data-testid="staff-access-editor">
+          <Alert variant="warning" role="alert" data-testid="staff-access-stale">
+            <Text size="small">
+              {targetExists
+                ? '员工身份、绑定或权限已变更，当前草稿已过期。请载入最新状态后重新确认。'
+                : '所选员工已不在最新列表中，当前草稿已过期。请从列表重新选择员工。'}
+            </Text>
+            {targetExists && (
+              <Button type="button" size="small" disabled={submitting || loading} onClick={reloadTarget}>
+                载入最新状态
+              </Button>
+            )}
+          </Alert>
+          <Button type="button" disabled data-testid="staff-access-submit">草稿已过期</Button>
+        </Container>
+      )}
+      {data && !stale && (
         <div ref={editorRef}>
           <Container className="p-5" data-testid="staff-access-editor">
             <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -779,9 +875,8 @@ export default function StaffAccessPage() {
                       type="button"
                       variant={form.mode === 'iam_create' ? 'primary' : 'secondary'}
                       size="small"
-                      onClick={() =>
-                        setForm(prev => ({ ...prev, mode: 'iam_create', user_id: '' }))
-                      }
+                      disabled={submitting || form.mode === 'iam_create'}
+                      onClick={() => selectIamCreate(selectedIamIdentity)}
                     >
                       新建无密码 SSO 账号
                     </Button>
@@ -790,7 +885,8 @@ export default function StaffAccessPage() {
                     type="button"
                     variant={form.mode === 'iam_bind' ? 'primary' : 'secondary'}
                     size="small"
-                    onClick={() => setForm(prev => ({ ...prev, mode: 'iam_bind' }))}
+                    disabled={submitting || form.mode === 'iam_bind'}
+                    onClick={() => selectIamBind(selectedIamIdentity)}
                   >
                     绑定到既有 Medusa 账号
                   </Button>
@@ -798,6 +894,7 @@ export default function StaffAccessPage() {
                     type="button"
                     variant="transparent"
                     size="small"
+                    disabled={submitting}
                     onClick={() => {
                       const fallbackUser = data.users.find(u => u.id !== data.self) || data.users[0]
                       if (fallbackUser) selectMedusaUser(fallbackUser.id)
@@ -844,7 +941,7 @@ export default function StaffAccessPage() {
                           aria-label="目标 Medusa 员工账号"
                           className="border-ui-border-base bg-ui-bg-field text-ui-fg-base max-w-xl rounded-md border px-3 py-2 text-sm disabled:opacity-60"
                           value={form.user_id}
-                          disabled={lockSelfIamRebind}
+                          disabled={submitting || lockSelfIamRebind}
                           onChange={e => handleBindTargetUserChange(e.target.value)}
                         >
                           <option value="">请选择要绑定的既有 Medusa 员工账号…</option>
@@ -888,6 +985,7 @@ export default function StaffAccessPage() {
                       aria-label="Medusa 后台账号"
                       className="border-ui-border-base bg-ui-bg-field text-ui-fg-base rounded-md border px-3 py-2 text-sm"
                       value={form.mode === 'legacy_feishu_create' ? '' : form.user_id}
+                      disabled={submitting}
                       onChange={e => selectMedusaUser(e.target.value)}
                     >
                       {!data.iam_enabled && (
@@ -915,7 +1013,12 @@ export default function StaffAccessPage() {
                         aria-label="已验证的旧飞书身份"
                         className="border-ui-border-base bg-ui-bg-field text-ui-fg-base rounded-md border px-3 py-2 text-sm"
                         value={form.legacy_identity}
-                        onChange={e => setForm(prev => ({ ...prev, legacy_identity: e.target.value }))}
+                        disabled={submitting}
+                        onChange={e => selectTarget({
+                          ...form,
+                          ...(form.mode === 'legacy_feishu_create' ? grantToFormFields(null) : {}),
+                          legacy_identity: e.target.value,
+                        }, false)}
                       >
                         <option value="">保持现有绑定（Keep current binding）</option>
                         {data.identities.map(item => (
@@ -946,8 +1049,8 @@ export default function StaffAccessPage() {
                   <input
                     type="checkbox"
                     checked={form.enabled}
-                    disabled={lockSelfAccountToggles}
-                    onChange={e => setForm(prev => ({ ...prev, enabled: e.target.checked }))}
+                    disabled={submitting || lockSelfAccountToggles}
+                    onChange={e => updateFields({ enabled: e.target.checked })}
                   />
                   <span className="text-ui-fg-base font-medium">启用该账号后台访问（Account enabled）</span>
                 </label>
@@ -956,8 +1059,8 @@ export default function StaffAccessPage() {
                   <input
                     type="checkbox"
                     checked={form.super_admin}
-                    disabled={lockSelfAccountToggles}
-                    onChange={e => setForm(prev => ({ ...prev, super_admin: e.target.checked }))}
+                    disabled={submitting || lockSelfAccountToggles}
+                    onChange={e => updateFields({ super_admin: e.target.checked })}
                   />
                   <span className="text-ui-fg-base font-medium">
                     超级管理员（全部页面与员工权限管理）
@@ -977,9 +1080,8 @@ export default function StaffAccessPage() {
                         type="button"
                         variant="transparent"
                         size="small"
-                        onClick={() =>
-                          setForm(prev => ({ ...prev, pages: data.pages.map(p => p.id) }))
-                        }
+                        disabled={submitting}
+                        onClick={() => updateFields({ pages: data.pages.map(p => p.id) })}
                       >
                         全选
                       </Button>
@@ -987,7 +1089,8 @@ export default function StaffAccessPage() {
                         type="button"
                         variant="transparent"
                         size="small"
-                        onClick={() => setForm(prev => ({ ...prev, pages: [] }))}
+                        disabled={submitting}
+                        onClick={() => updateFields({ pages: [] })}
                       >
                         清空
                       </Button>
@@ -1003,7 +1106,7 @@ export default function StaffAccessPage() {
                       <input
                         type="checkbox"
                         checked={form.super_admin || form.pages.includes(page.id)}
-                        disabled={form.super_admin}
+                        disabled={submitting || form.super_admin}
                         onChange={e => togglePage(page.id, e.target.checked)}
                       />
                       <span className="text-ui-fg-base">{page.label}</span>
@@ -1024,10 +1127,9 @@ export default function StaffAccessPage() {
                 <label className="flex items-center gap-2 text-sm">
                   <input
                     type="checkbox"
+                    disabled={submitting}
                     checked={form.create_invoices}
-                    onChange={e =>
-                      setForm(prev => ({ ...prev, create_invoices: e.target.checked }))
-                    }
+                    onChange={e => updateFields({ create_invoices: e.target.checked })}
                   />
                   <span className="text-ui-fg-base">允许创建 / 编辑发票（Create invoices）</span>
                 </label>
@@ -1035,10 +1137,9 @@ export default function StaffAccessPage() {
                 <label className="flex items-center gap-2 text-sm">
                   <input
                     type="checkbox"
+                    disabled={submitting}
                     checked={form.manage_payment_limit}
-                    onChange={e =>
-                      setForm(prev => ({ ...prev, manage_payment_limit: e.target.checked }))
-                    }
+                    onChange={e => updateFields({ manage_payment_limit: e.target.checked })}
                   />
                   <span className="text-ui-fg-base">
                     允许调整 Oceanpayment 发票限额（同时授予定制单 Ocean 限额豁免）
@@ -1053,13 +1154,8 @@ export default function StaffAccessPage() {
                     aria-label="定制订单角色"
                     className="border-ui-border-base bg-ui-bg-field text-ui-fg-base max-w-xl rounded-md border px-3 py-2 text-sm disabled:opacity-60"
                     value={form.custom_order_role}
-                    disabled={form.super_admin}
-                    onChange={e =>
-                      setForm(prev => ({
-                        ...prev,
-                        custom_order_role: e.target.value as CustomOrderRole,
-                      }))
-                    }
+                    disabled={submitting || form.super_admin}
+                    onChange={e => updateFields({ custom_order_role: e.target.value as CustomOrderRole })}
                   >
                     {CUSTOM_ORDER_ROLE_OPTIONS.map(option => (
                       <option key={option.value} value={option.value}>
@@ -1078,7 +1174,7 @@ export default function StaffAccessPage() {
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={submitting || selfGuard.blocked}
+                  disabled={submitting || loading || selfGuard.blocked}
                   data-testid="staff-access-submit"
                 >
                   {submitting
@@ -1180,6 +1276,7 @@ export default function StaffAccessPage() {
                           type="button"
                           variant="secondary"
                           size="small"
+                          disabled={submitting}
                           onClick={() => selectMedusaUser(user.id)}
                         >
                           配置权限

@@ -53,6 +53,9 @@ function makeIamIdentity(overrides: Partial<StaffIamIdentityRecord> = {}): Staff
 test('sanitizeStaffReturnTo & buildIamStartUrl strictly allowlist /app relative paths', () => {
   // Allowed /app relative paths
   assert.equal(sanitizeStaffReturnTo('/app'), '/app')
+  assert.equal(sanitizeStaffReturnTo('/app?tab=1'), '/app?tab=1')
+  assert.equal(sanitizeStaffReturnTo('/app#orders'), '/app#orders')
+  assert.equal(buildLoginRedirectTarget('/', '?tab=1'), '/login?returnTo=%2Fapp%3Ftab%3D1')
   assert.equal(sanitizeStaffReturnTo('/app/orders'), '/app/orders')
   assert.equal(sanitizeStaffReturnTo('/app/orders?tab=1'), '/app/orders?tab=1')
   assert.equal(sanitizeStaffReturnTo('/app/staff-access?filter=pending'), '/app/staff-access?filter=pending')
@@ -75,6 +78,10 @@ test('sanitizeStaffReturnTo & buildIamStartUrl strictly allowlist /app relative 
     '/admin/orders',
     '/application/orders',
     '/app/../admin/orders',
+    '/app/products/../customers',
+    '/app/products/%2E./customers',
+    '/app/login#orders',
+    '/app/login/again',
     '/app//evil',
     '/app/orders%2f..%2fadmin',
     '/app/orders%5cevil',
@@ -266,6 +273,22 @@ test('performStaffIamLogout handles empty and non-empty end_session_url plus 403
   assert.equal(unavailable.ok, false)
   assert.equal(unavailable.status, 503)
   assert.match(unavailable.error || '', /503/)
+})
+
+test('legacy logout only reports success when DELETE confirms session termination', async () => {
+  for (const status of [200, 204, 401, 404, 403, 500, 503, 'offline'] as const) {
+    const calls: string[] = []
+    const result = await performStaffIamLogout(undefined, async (input, init) => {
+      calls.push(`${init?.method} ${input} ${init?.credentials}`)
+      if (calls.length === 1) return mockJsonResponse(404, {})
+      if (status === 'offline') throw new TypeError('offline')
+      return new Response(null, { status })
+    })
+    assert.deepEqual(calls, ['POST /auth/staff/iam/logout include', 'DELETE /auth/session include'])
+    assert.equal(result.ok, status !== 'offline' && [200, 204, 401, 404].includes(status))
+    if (result.ok) assert.equal(result.redirectUrl, DEFAULT_LOGIN_PATH)
+    else assert.match(result.error || '', /退出.*重试/)
+  }
 })
 
 test('staff-access helpers support null-email IAM staff, pending-first sorting, payloads, and self-lockout guard', () => {
@@ -733,11 +756,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     assert.deepEqual(m503.pageErrors, [])
   })
 
-  test('staff-access page supports null-email IAM staff, SSO create, existing user bind, self-lockout guard, and on-demand app switcher', async t => {
-    const page = await browser.newPage()
-    t.after(() => page.close())
-    const m = await mountApp(page, '/app/staff-access')
-
+  function editorFixtures() {
     const mePayload = {
       grant: {
         enabled: true,
@@ -837,6 +856,15 @@ describe('staff IAM admin UI in offline Chromium', () => {
         },
       ],
     }
+    return { initialList, mePayload }
+  }
+
+  const { initialList, mePayload } = editorFixtures()
+
+  test('staff-access page supports null-email IAM staff, SSO create, existing user bind, self-lockout guard, and on-demand app switcher', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountApp(page, '/app/staff-access')
 
     await m.reply('/admin/staff-access/me', mePayload)
     await m.reply('/admin/staff-access', initialList)
@@ -896,25 +924,24 @@ describe('staff IAM admin UI in offline Chromium', () => {
     assert.equal(createBody.enabled, true)
     assert.equal(createBody.super_admin, false)
 
-    await createReq.fulfill({
-      status: 200,
-      json: {
-        user_id: 'usr_new_sso',
-        grant: {
-          enabled: true,
-          super_admin: false,
-          pages: ['orders'],
-          custom_order_role: 'finance',
-          create_invoices: false,
-          manage_payment_limit: false,
-        },
-      },
-    })
-    await m.reply('/admin/staff-access', initialList)
-    await page.getByTestId('staff-access-status').waitFor()
+    const newAccount = {
+      id: 'usr_new_sso', first_name: '无邮箱员工', last_name: null, email: null,
+      grant: { ...initialList.users[1].grant!, custom_order_role: 'finance' as const },
+    }
+    await createReq.fulfill({ json: { user_id: newAccount.id, grant: newAccount.grant } })
+    const createdList = structuredClone(initialList)
+    createdList.users.push(newAccount)
+    const pending = createdList.iam_identities[1]
+    pending.user_id = newAccount.id
+    pending.grant = newAccount.grant
+    await m.reply('/admin/staff-access', createdList)
+    const status = page.getByTestId('staff-access-status')
+    assert.match(await status.innerText(), /usr_new_sso/)
+    assert.equal(await page.getByLabel('目标 Medusa 员工账号').inputValue(), newAccount.id)
 
     // 3. Bind IAM employee to existing Medusa user (sends iam_binding_id + user_id + shows rebind warning)
-    await rows.nth(0).getByRole('button', { name: '绑定已有账号' }).click()
+    const employeeRow = page.getByTestId('iam-identity-row-bind_pending_no_email')
+    await employeeRow.getByRole('button', { name: '管理权限 / 改绑' }).click()
     await page.getByTestId('staff-iam-rebind-notice').waitFor()
     assert.match(await page.getByTestId('staff-iam-rebind-notice').innerText(), /重绑将使该账号旧会话失效/)
     await page.getByLabel('目标 Medusa 员工账号').selectOption('usr_existing')
@@ -931,17 +958,21 @@ describe('staff IAM admin UI in offline Chromium', () => {
         grant: initialList.users[1].grant,
       },
     })
-    await m.reply('/admin/staff-access', initialList)
+    pending.user_id = 'usr_existing'
+    pending.grant = initialList.users[1].grant
+    await m.reply('/admin/staff-access', createdList)
+    assert.match(await status.innerText(), /已保存 365D IAM 账号绑定/)
+    assert.equal(await page.getByLabel('目标 Medusa 员工账号').inputValue(), 'usr_existing')
 
     // 4. Self-lockout guard disables target user rebind & enabled/super_admin toggles for current super admin
-    await rows.nth(1).getByRole('button', { name: '查看 / 调整权限' }).click()
+    await page.getByRole('button', { name: '查看 / 调整权限' }).click()
     await page.getByTestId('staff-access-self-guard').waitFor()
     assert.equal(await page.getByLabel('目标 Medusa 员工账号').isDisabled(), true)
     assert.equal(await page.getByLabel(/启用该账号后台访问/).isDisabled(), true)
     assert.equal(await page.getByLabel(/超级管理员（全部页面与员工权限管理）/).isDisabled(), true)
 
     // 5. Double-submit lock ensures rapid requestSubmit() fires only one POST, and 503 submit surfaces clear error
-    await rows.nth(0).getByRole('button', { name: '新建账号并授权' }).click()
+    await employeeRow.getByRole('button', { name: '管理权限 / 改绑' }).click()
     const submitBtn = page.getByTestId('staff-access-submit')
     const postsBefore = m.seenRequests.filter(r => r.path === '/admin/staff-access' && r.method === 'POST').length
     await submitBtn.evaluate((el: HTMLButtonElement) => {
@@ -975,6 +1006,348 @@ describe('staff IAM admin UI in offline Chromium', () => {
     const logoutAlert = page.getByTestId('staff-session-bar').getByRole('alert')
     await logoutAlert.waitFor()
     assert.match(await logoutAlert.innerText(), /403/)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  const mePath = '/admin/staff-access/me'
+  const listPath = '/admin/staff-access'
+  const focus = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+
+  async function mountEditor(page: Page) {
+    const list = structuredClone(initialList)
+    const first = list.iam_identities[1]
+    const second = makeIamIdentity({ id: 'second', subject: 'subject-second' })
+    list.iam_identities.push(second)
+    const account = list.users[1]
+    account.grant = {
+      enabled: false, super_admin: false, pages: ['orders'], custom_order_role: 'finance',
+      create_invoices: true, manage_payment_limit: true,
+    }
+    list.users.push({ ...account, id: 'unassigned', first_name: '未授权', grant: null })
+    const m = await mountApp(page, '/app/staff-access')
+    await m.reply(mePath, mePayload)
+    await m.reply(listPath, list)
+    const editor = page.getByTestId('staff-access-editor')
+    await editor.waitFor()
+    return {
+      ...m, list, first, second, account, editor,
+      submit: page.getByTestId('staff-access-submit'),
+      target: page.getByLabel('目标 Medusa 员工账号'),
+      role: page.getByLabel('定制订单角色'),
+      bind: page.getByTestId(`iam-identity-row-${first.id}`).getByRole('button', { name: '绑定已有账号' }),
+    }
+  }
+
+  test('changing to a null grant, empty target or create mode resets every permission', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const { bind, target, account, role, editor, pageErrors } = await mountEditor(page)
+    const values = () => editor.locator('input[type=checkbox]').evaluateAll(
+      inputs => inputs.map(input => (input as HTMLInputElement).checked)
+    )
+    const defaults = async () => {
+      assert.deepEqual(await values(), [true, false, false, false, false, false, false])
+      assert.equal(await role.inputValue(), 'staff')
+    }
+    await bind.click()
+    for (const destination of ['unassigned', '', 'create']) {
+      await target.selectOption(account.id)
+      assert.equal(await role.inputValue(), 'finance')
+      assert.deepEqual(await values(), [false, false, true, false, false, true, true])
+      await page.getByLabel(/超级管理员（全部页面/).check()
+      if (destination === 'create') {
+        await editor.getByRole('button', { name: '新建无密码 SSO 账号' }).click()
+        await defaults()
+        await editor.getByRole('button', { name: '绑定到既有 Medusa 账号' }).click()
+        assert.equal(await target.inputValue(), '')
+      } else {
+        await target.selectOption(destination)
+      }
+      await defaults()
+    }
+    assert.deepEqual(pageErrors, [])
+  })
+
+  test('both delayed POST outcomes lock selection and fields, including the follow-up GET', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    await m.bind.click()
+    await m.target.selectOption(m.account.id)
+    const other = page.getByTestId('iam-identity-row-second').getByRole('button', { name: '绑定已有账号' })
+    const assertLocked = async () => {
+      assert.equal(await other.isDisabled(), true)
+      assert.equal(await page.getByRole('button', { name: /刷新列表|刷新中/ }).isDisabled(), true)
+      assert.equal(await m.editor.locator('input:enabled,select:enabled,button:enabled').count(), 0)
+      assert.equal(await page.getByTestId('staff-medusa-users-section').locator('button:enabled').count(), 0)
+      await other.evaluate((el: HTMLButtonElement) => el.click())
+      await m.role.evaluate((el: HTMLSelectElement) => {
+        el.value = 'admin'
+        el.dispatchEvent(new Event('change', { bubbles: true }))
+        el.form!.requestSubmit()
+      })
+      assert.match(await m.editor.innerText(), /sub_no_email_01/)
+      assert.equal(await m.target.inputValue(), m.account.id)
+      assert.equal(await m.role.inputValue(), 'finance')
+    }
+    await m.submit.click()
+    const failed = await m.take(listPath, 'POST')
+    await assertLocked()
+    await failed.fulfill({ status: 503, json: {} })
+    await page.getByTestId('staff-access-error').waitFor()
+    assert.equal(await m.submit.isEnabled(), true)
+    assert.equal(await m.target.inputValue(), m.account.id)
+    await m.submit.click()
+    const saved = await m.take(listPath, 'POST')
+    await assertLocked()
+    m.first.user_id = m.account.id
+    m.first.grant = m.account.grant
+    await saved.fulfill({ json: { user_id: m.account.id, grant: m.account.grant } })
+    const refresh = await m.take(listPath, 'GET')
+    await assertLocked()
+    await refresh.fulfill({ json: m.list })
+    await page.getByTestId('staff-access-status').waitFor()
+    assert.equal(await m.target.inputValue(), m.account.id)
+    await other.click()
+    await m.target.selectOption('unassigned')
+    assert.equal(await m.role.inputValue(), 'staff')
+    assert.match(await m.editor.innerText(), /subject-second/)
+    assert.equal(await page.getByTestId('staff-access-status').count(), 0)
+    assert.equal(m.seenRequests.filter(r => r.method === 'POST').length, 2)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('refresh keeps unchanged drafts but invalidates changed bindings, grants and missing targets', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    const reload = async () => {
+      await page.getByRole('button', { name: '刷新列表' }).click()
+      await m.reply(listPath, m.list)
+      await page.getByRole('button', { name: '刷新列表' }).waitFor()
+    }
+    const assertStale = async () => {
+      await page.getByTestId('staff-access-stale').waitFor()
+      assert.equal(await m.submit.isDisabled(), true)
+      assert.equal(await m.editor.locator('form').count(), 0)
+      assert.doesNotMatch(await m.editor.innerText(), /创建无密码 SSO 账号并保存权限/)
+    }
+    await m.role.selectOption('supervisor')
+    m.first.last_login_at = null
+    await reload()
+    assert.equal(await m.role.inputValue(), 'supervisor')
+    m.first.user_id = m.account.id
+    m.first.grant = m.account.grant
+    await reload()
+    await assertStale()
+    m.first.user_id = null
+    m.first.grant = null
+    await reload()
+    await assertStale()
+    m.first.user_id = m.account.id
+    m.first.grant = m.account.grant
+    await reload()
+    await page.getByRole('button', { name: '载入最新状态' }).click()
+    assert.equal(await m.target.inputValue(), m.account.id)
+    assert.equal(await m.role.inputValue(), 'finance')
+    m.account.grant!.custom_order_role = 'admin'
+    await reload()
+    await assertStale()
+    await page.getByRole('button', { name: '载入最新状态' }).click()
+    assert.equal(await m.role.inputValue(), 'admin')
+    await m.target.selectOption('unassigned')
+    m.list.users.pop()
+    await reload()
+    await assertStale()
+    await page.getByRole('button', { name: '载入最新状态' }).click()
+    m.list.iam_identities = [m.second]
+    await reload()
+    await assertStale()
+    assert.equal(m.seenRequests.some(r => r.method === 'POST'), false)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('a late error json body cannot replace the latest successful focus refresh', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountApp(page, '/app/orders')
+    await m.reply(mePath, mePayload)
+    const orders = page.getByTestId('orders-stub')
+    await orders.waitFor()
+    for (const status of [401, 403, 503]) {
+      // Hold json() after reading the bytes, so aborting the older fetch cannot
+      // prevent its continuation from running after the next response commits.
+      await page.evaluate(() => {
+        const original = Response.prototype.json
+        Response.prototype.json = async function () {
+          Response.prototype.json = original
+          const body = await original.call(this)
+          await new Promise<void>(resolve => {
+            document.addEventListener('release-body', () => resolve(), { once: true })
+            document.title = 'waiting-for-body'
+          })
+          return body
+        }
+      })
+      await focus(page)
+      await m.reply(mePath, { message: 'older error' }, status)
+      await page.waitForFunction(() => document.title === 'waiting-for-body')
+      await focus(page)
+      const name = `latest-${status}`
+      await m.reply(mePath, { ...mePayload, iam_profile: { ...mePayload.iam_profile, display_name: name } })
+      await orders.filter({ hasText: name }).waitFor()
+      await page.evaluate(async () => {
+        document.title = ''
+        document.dispatchEvent(new Event('release-body'))
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      })
+      assert.equal(await orders.isVisible(), true)
+      assert.equal(await page.getByTestId('staff-boundary-unavailable').count(), 0)
+      assert.equal(new URL(page.url()).pathname, '/app/orders')
+    }
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('a warm 503 blocks the page and keeps the same employee draft through retry', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    await m.role.selectOption('finance')
+    await focus(page)
+    await m.reply(mePath, { code: 'IAM_UNAVAILABLE' }, 503)
+    const overlay = page.getByTestId('staff-boundary-unavailable')
+    await overlay.waitFor()
+    assert.equal(await page.locator('dialog:modal').count(), 1)
+    assert.equal(await m.editor.count(), 1)
+    await page.keyboard.press('Escape')
+    await m.submit.evaluate((el: HTMLButtonElement) => el.focus())
+    assert.equal(await page.evaluate(() => !!document.activeElement?.closest('dialog')), true)
+    await overlay.getByRole('button', { name: '重新检测' }).click()
+    await m.reply(mePath, mePayload)
+    await overlay.waitFor({ state: 'detached' })
+    assert.equal(await m.role.inputValue(), 'finance')
+    assert.equal(m.seenRequests.filter(r => r.path === listPath).length, 1)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('switching subject closes open apps, discards cached and pending results and reloads self', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    const switcher = page.getByRole('button', { name: '切换 365D 应用' })
+    const apps = page.getByTestId('staff-iam-applications-list')
+    const directory = (name: string) => [{ id: 'crm', name, url: 'https://crm.invalid/', current: false }]
+    await m.role.selectOption('finance')
+    await switcher.click()
+    await m.reply(mePath, { ...mePayload, applications: directory('Demo 1') })
+    await apps.filter({ hasText: 'Demo 1' }).waitFor()
+    await page.getByRole('button', { name: '刷新', exact: true }).click()
+    const pending = await m.take(mePath)
+    assert.match(pending.request().url(), /include_applications=true/)
+    await focus(page)
+    const next = { ...mePayload, iam_profile: { ...mePayload.iam_profile, subject: 'next', display_name: '新超管' } }
+    await m.reply(mePath, next)
+    await m.reply(listPath, { ...m.list, self: m.account.id })
+    await page.getByTestId('staff-session-bar').getByText('新超管').waitFor()
+    assert.equal(await page.getByText('365D 工作台应用').count(), 0)
+    assert.equal(await m.role.inputValue(), 'staff')
+    await switcher.click()
+    const req = await m.reply(mePath, { ...next, applications: directory('Demo 2') })
+    assert.match(req.url(), /include_applications=true/)
+    await apps.filter({ hasText: 'Demo 2' }).waitFor()
+    await pending.fulfill({ json: { ...mePayload, applications: directory('Old result') } })
+    await page.keyboard.press('Escape')
+    await switcher.click()
+    assert.equal(await apps.innerText(), 'Demo 2')
+    assert.equal(m.seenRequests.filter(r => r.search.includes('include_applications=true')).length, 3)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('login config errors are visible and retriable after both 503 and network failure', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountApp(page, '/app/login?returnTo=%2Fapp%3Ftab%3D1')
+    const path = '/auth/staff/iam/config'
+    const alert = page.getByRole('alert')
+    await page.getByText('正在加载登录配置…').waitFor()
+    await m.reply(path, {}, 503)
+    assert.match(await alert.innerText(), /无法加载/)
+    await alert.getByRole('button', { name: '重试' }).click()
+    await (await m.take(path, 'GET')).abort()
+    await alert.getByRole('button', { name: '重试' }).click()
+    await m.reply(path, { enabled: true })
+    const button = page.getByRole('button', { name: /使用 365D IAM 登录/ })
+    assert.equal(await button.getAttribute('data-iam-start-url'), '/auth/staff/iam/start?returnTo=%2Fapp%3Ftab%3D1')
+    assert.equal(await alert.count(), 0)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('local session logout stays on the page after failed DELETE and navigates only on confirmation', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountApp(page, '/app/staff-access')
+    await m.reply(mePath, { ...mePayload, auth_provider: 'emailpass', iam_profile: null })
+    await m.reply(listPath, { ...initialList, iam_enabled: false, iam_identities: [] })
+    const bar = page.getByTestId('staff-session-bar')
+    for (const status of [503, 403, 'offline', 401]) {
+      await bar.getByRole('button', { name: '退出登录' }).click()
+      await m.reply('/auth/staff/iam/logout', {}, 404, 'POST')
+      const session = await m.take('/auth/session', 'DELETE')
+      if (typeof status === 'string') await session.abort()
+      else await session.fulfill({ status, json: {} })
+      if (status === 401) {
+        await page.waitForURL('https://admin.invalid/app/login')
+      } else {
+        assert.match(await bar.getByRole('alert').innerText(), /退出.*重试/)
+        assert.equal(new URL(page.url()).pathname, '/app/staff-access')
+      }
+    }
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('a POST completed after switching login identity cannot refresh or rewrite the new editor', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    await m.bind.click()
+    await m.target.selectOption(m.account.id)
+    await m.submit.click()
+    const post = await m.take(listPath, 'POST')
+    await focus(page)
+    await m.reply(mePath, {
+      ...mePayload, iam_profile: { ...mePayload.iam_profile, subject: 'new', display_name: '新超管' },
+    })
+    await m.reply(listPath, { ...m.list, self: 'other' })
+    await page.getByTestId('iam-identity-row-second').getByRole('button', { name: '绑定已有账号' }).click()
+    await m.target.selectOption('unassigned')
+    await post.fulfill({ json: { user_id: m.account.id, grant: m.account.grant } })
+    await m.role.selectOption('supervisor')
+    assert.match(await m.editor.innerText(), /subject-second/)
+    assert.equal(await m.role.inputValue(), 'supervisor')
+    assert.equal(await m.target.inputValue(), 'unassigned')
+    assert.equal(await page.getByTestId('staff-access-status').count(), 0)
+    assert.equal(m.seenRequests.filter(r => r.path === listPath && r.method === 'GET').length, 2)
+    assert.deepEqual(m.pageErrors, [])
+  })
+
+  test('a failed GET after a successful save cannot leave the old creation form actionable', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const m = await mountEditor(page)
+    await m.submit.click()
+    await m.reply(listPath, { user_id: m.account.id, grant: m.account.grant }, 200, 'POST')
+    await m.reply(listPath, {}, 503, 'GET')
+    const message = await page.getByTestId('staff-access-status').innerText()
+    assert.match(message, /usr_existing/)
+    assert.doesNotMatch(message, /已.*创建/)
+    assert.equal(await m.editor.count(), 0)
+    m.first.user_id = m.account.id
+    m.first.grant = m.account.grant
+    await page.getByRole('button', { name: '重新加载' }).click()
+    await m.reply(listPath, m.list)
+    await m.editor.waitFor()
+    assert.match(await m.editor.innerText(), /subject-second/)
+    assert.equal(m.seenRequests.filter(r => r.method === 'POST').length, 1)
     assert.deepEqual(m.pageErrors, [])
   })
 })

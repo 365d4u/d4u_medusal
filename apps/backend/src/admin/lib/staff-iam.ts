@@ -181,13 +181,15 @@ export function sanitizeStaffReturnTo(
   fallback: string = DEFAULT_STAFF_RETURN_TO
 ): string {
   if (typeof value !== 'string') return fallback
-  if (!/^\/app(?:\/|$)/.test(value) || UNSAFE_RETURN_PATTERN.test(value)) {
+  if (!/^\/app(?:[/?#]|$)/.test(value) || UNSAFE_RETURN_PATTERN.test(value)) {
     return fallback
   }
+  // URL normalizes dot segments before we can check the original path.
+  if (/\/(?:\.|%2e){2}(?:[/?#]|$)/i.test(value.split(/[?#]/, 1)[0])) return fallback
   const parsed = parseUrlSafe(value, 'https://staff.invalid')
   if (!parsed || parsed.origin !== 'https://staff.invalid') return fallback
   if (!/^\/app(?:\/|$)/.test(parsed.pathname)) return fallback
-  if (/^\/app\/login(?:\/|$)/.test(parsed.pathname)) return fallback
+  if (/^\/app\/login(?:\/|$)/i.test(parsed.pathname)) return fallback
   return value
 }
 
@@ -368,7 +370,7 @@ export async function fetchStaffIamConfig(
     })
     if (!res.ok) return null
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
-    if (!body || typeof body !== 'object') return null
+    if (!body || typeof body.enabled !== 'boolean') return null
     return {
       enabled: body.enabled === true,
       password_login_enabled: body.password_login_enabled === true,
@@ -395,16 +397,19 @@ export async function performStaffIamLogout(
 
     if (res.status === 404) {
       // IAM disabled (e.g. legacy password/Feishu session): clear standard Medusa session.
-      await fetchFn('/auth/session', {
+      const session = await fetchFn('/auth/session', {
         method: 'DELETE',
         credentials: 'include',
         cache: 'no-store',
-      }).catch(() => undefined)
+        redirect: 'error',
+      })
+      const ok = session.ok || session.status === 401 || session.status === 404
       return {
-        ok: true,
+        ok,
         redirectUrl: DEFAULT_LOGIN_PATH,
         endSessionUrl: null,
-        status: 404,
+        status: session.status,
+        error: ok ? undefined : `退出登录失败（HTTP ${session.status}），请稍后重试。`,
       }
     }
 
@@ -597,6 +602,9 @@ export function buildStaffAccessSubmitPayload(
 
   if (input.mode === 'iam_create') {
     const bindingId = input.iamBindingId.trim()
+    if (input.selectedIamIdentity?.user_id) {
+      return { ok: false, error: '该身份已绑定账号，请载入最新状态后重新确认。' }
+    }
     if (!bindingId) {
       return { ok: false, error: '请先选择一位待分配的 365D IAM 员工身份。' }
     }

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -128,6 +129,27 @@ function BoundaryStateCard({
   )
 }
 
+// A modal dialog also makes content rendered through portals inert.
+function UnavailableOverlay({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-label="认证服务暂时不可用"
+      onCancel={event => event.preventDefault()}
+      className="bg-ui-bg-subtle"
+      style={{ margin: 0, padding: 0, border: 0, width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none' }}
+    >
+      {children}
+    </dialog>
+  )
+}
+
 export function StaffBoundary({ children }: { children: ReactNode }) {
   const location = useLocation()
   const [data, setData] = useState<StaffAccessMeResponse | null>(null)
@@ -136,21 +158,30 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
   const [signingOut, setSigningOut] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
   const reqSeqRef = useRef(0)
+  const activeRef = useRef(false)
+  const requestRef = useRef<AbortController | null>(null)
 
   const refreshAccess = useCallback(async () => {
+    if (!activeRef.current) return
     const seq = ++reqSeqRef.current
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    const isCurrent = () => activeRef.current && seq === reqSeqRef.current
     setChecking(true)
     try {
       const response = await fetch('/admin/staff-access/me', {
+        signal: controller.signal,
         credentials: 'include',
         cache: 'no-store',
       })
-      if (seq !== reqSeqRef.current) return
+      if (!isCurrent()) return
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as {
           code?: string
           message?: string
         } | null
+        if (!isCurrent()) return
         const kind = classifyStaffAccessStatus(response.status, body?.code)
         // On 503 / IAM_UNAVAILABLE, preserve cookies and do NOT redirect to /login.
         if (kind !== 'unavailable') {
@@ -164,29 +195,30 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
         return
       }
       const payload = (await response.json()) as StaffAccessMeResponse
-      if (seq !== reqSeqRef.current) return
+      if (!isCurrent()) return
       setData(payload)
       setErrorState(null)
       setLogoutError(null)
     } catch {
-      if (seq !== reqSeqRef.current) return
+      if (!isCurrent()) return
       setErrorState({ kind: 'unavailable', status: 503, code: 'IAM_UNAVAILABLE' })
     } finally {
-      if (seq === reqSeqRef.current) {
+      if (isCurrent()) {
+        requestRef.current = null
         setChecking(false)
       }
     }
   }, [])
 
   useEffect(() => {
-    let active = true
-    const run = () => {
-      if (active) void refreshAccess()
-    }
+    activeRef.current = true
+    const run = () => void refreshAccess()
     run()
     window.addEventListener('focus', run)
     return () => {
-      active = false
+      activeRef.current = false
+      ++reqSeqRef.current
+      requestRef.current?.abort()
       window.removeEventListener('focus', run)
     }
   }, [location.pathname, refreshAccess])
@@ -208,6 +240,7 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
   }, [])
 
   const authProvider = data?.auth_provider ?? null
+  const identityKey = `${authProvider}:${data?.iam_profile?.subject ?? ''}`
 
   const loadApplications = useCallback(async (): Promise<{
     ok: boolean
@@ -264,27 +297,30 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     return <Navigate to={loginTarget} replace />
   }
 
-  if (errorState?.kind === 'unavailable') {
-    return (
-      <BoundaryStateCard
-        testId="staff-boundary-unavailable"
-        badge={errorState.code ? `HTTP ${errorState.status} · ${errorState.code}` : `HTTP ${errorState.status}`}
-        badgeColor="orange"
-        title="认证服务暂时不可用（503）"
-        description="认证服务暂时不可用（503），当前登录状态已保留，请稍后重试。无需重新登录，服务恢复后点击下方按钮即可继续。"
+  const unavailable = errorState?.kind === 'unavailable' ? (
+    <BoundaryStateCard
+      testId="staff-boundary-unavailable"
+      badge={errorState.code ? `HTTP ${errorState.status} · ${errorState.code}` : `HTTP ${errorState.status}`}
+      badgeColor="orange"
+      title="认证服务暂时不可用（503）"
+      description="认证服务暂时不可用（503），当前登录状态已保留，请稍后重试。无需重新登录，服务恢复后点击下方按钮即可继续。"
+    >
+      <Button
+        type="button"
+        variant="primary"
+        size="small"
+        disabled={checking}
+        onClick={() => void refreshAccess()}
       >
-        <Button
-          type="button"
-          variant="primary"
-          size="small"
-          disabled={checking}
-          onClick={() => void refreshAccess()}
-        >
-          <ArrowPath className="h-4 w-4" />
-          {checking ? '检测中…' : '重新检测'}
-        </Button>
-      </BoundaryStateCard>
-    )
+        <ArrowPath className="h-4 w-4" />
+        {checking ? '检测中…' : '重新检测'}
+      </Button>
+    </BoundaryStateCard>
+  ) : null
+
+  const path = location.pathname.replace(/^\/app(?=\/|$)/, '') || '/'
+  if (unavailable && (!allowed(data, path) || path === '/' || path === '/staff-home')) {
+    return unavailable
   }
 
   if (errorState?.kind === 'forbidden') {
@@ -358,7 +394,6 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     )
   }
 
-  const path = location.pathname.replace(/^\/app(?=\/|$)/, '') || '/'
   const landing = defaultLanding(data)
   if (path === '/' || path === '/staff-home') {
     if (allowed(data, landing.path)) return <Navigate to={landing.path} replace />
@@ -417,7 +452,13 @@ export function StaffBoundary({ children }: { children: ReactNode }) {
     )
   }
 
-  return <Access.Provider value={contextValue}>{children}</Access.Provider>
+  // Keep drafts through a temporary outage, but never across login identities.
+  return (
+    <Access.Provider key={identityKey} value={contextValue}>
+      {children}
+      {unavailable && <UnavailableOverlay>{unavailable}</UnavailableOverlay>}
+    </Access.Provider>
+  )
 }
 
 export function StaffNav({ component: Component, ...props }: any) {
