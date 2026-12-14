@@ -618,15 +618,19 @@ describe('staff IAM admin UI in offline Chromium', () => {
       start_path: '/auth/staff/iam/start',
       logout_path: '/auth/staff/iam/logout',
     })
-    const iamBtn = page1.getByRole('button', { name: /使用 365D IAM 登录/ })
+    const iamBtn = page1.getByRole('button', { name: /使用飞书登录/ })
     await iamBtn.waitFor()
+    assert.equal(await page1.getByTestId('d4u-brand-mark').count(), 1)
+    assert.equal(await page1.getByTestId('feishu-logo-svg').count(), 1)
+    assert.equal(await page1.locator('[data-d4u-login-shell="true"]').getAttribute('data-d4u-password-disabled'), 'true')
     assert.equal(
       await iamBtn.getAttribute('data-iam-start-url'),
       '/auth/staff/iam/start?returnTo=%2Fapp%2Forder-center'
     )
     const alertText = await page1.getByRole('alert').innerText()
     assert.match(alertText, /员工权限管理（Staff Access）/)
-    assert.match(await page1.getByTestId('staff-iam-password-disabled-notice').innerText(), /账号密码登录已关闭/)
+    assert.match(await page1.getByTestId('staff-iam-password-disabled-notice').innerText(), /飞书 SSO/)
+    assert.equal(await page1.getByTestId('d4u-emergency-password-divider').count(), 0)
     assert.equal(await page1.getByTestId('legacy-feishu-login-card').count(), 0)
     assert.deepEqual(m1.pageErrors, [])
 
@@ -644,8 +648,10 @@ describe('staff IAM admin UI in offline Chromium', () => {
       start_path: '/auth/staff/iam/start',
       logout_path: '/auth/staff/iam/logout',
     })
-    const iamBtn2 = page2.getByRole('button', { name: /使用 365D IAM 登录/ })
+    const iamBtn2 = page2.getByRole('button', { name: /使用飞书登录/ })
     await iamBtn2.waitFor()
+    assert.equal(await page2.locator('[data-d4u-login-shell="true"]').getAttribute('data-d4u-password-disabled'), null)
+    assert.match(await page2.getByTestId('d4u-emergency-password-divider').innerText(), /管理员应急密码登录/)
     assert.equal(
       await iamBtn2.getAttribute('data-iam-start-url'),
       '/auth/staff/iam/start?returnTo=%2Fapp%2Forders%3Ftab%3D1'
@@ -656,7 +662,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
     assert.equal(await page2.getByTestId('staff-iam-password-disabled-notice').count(), 0)
     assert.deepEqual(m2.pageErrors, [])
 
-    // 3. IAM disabled + legacy_feishu_enabled=false shows NO legacy Feishu button
+    // 3. IAM disabled + legacy_feishu_enabled=false shows brand mark with NO legacy Feishu button
     const page3 = await browser.newPage()
     t.after(() => page3.close())
     const m3 = await mountApp(page3, '/app/login')
@@ -668,11 +674,12 @@ describe('staff IAM admin UI in offline Chromium', () => {
       logout_path: '/auth/staff/iam/logout',
     })
     await page3.waitForTimeout(100)
+    assert.equal(await page3.getByTestId('d4u-brand-mark').count(), 1)
     assert.equal(await page3.getByTestId('staff-iam-login-card').count(), 0)
     assert.equal(await page3.getByTestId('legacy-feishu-login-card').count(), 0)
     assert.deepEqual(m3.pageErrors, [])
 
-    // 4. IAM disabled + legacy_feishu_enabled=true preserves Feishu login link
+    // 4. IAM disabled + legacy_feishu_enabled=true preserves Feishu login link with logo
     const page4 = await browser.newPage()
     t.after(() => page4.close())
     const m4 = await mountApp(page4, '/app/login')
@@ -684,6 +691,7 @@ describe('staff IAM admin UI in offline Chromium', () => {
       logout_path: '/auth/staff/iam/logout',
     })
     await page4.getByTestId('legacy-feishu-login-card').waitFor()
+    assert.equal(await page4.getByTestId('feishu-logo-svg').count(), 1)
     assert.equal(
       await page4.getByRole('link', { name: '使用飞书登录' }).getAttribute('href'),
       '/api/staff/feishu/start?target=admin'
@@ -1281,13 +1289,15 @@ describe('staff IAM admin UI in offline Chromium', () => {
     const path = '/auth/staff/iam/config'
     const alert = page.getByRole('alert')
     await page.getByText('正在加载登录配置…').waitFor()
+    assert.equal(await page.getByTestId('d4u-brand-mark').count(), 1)
     await m.reply(path, {}, 503)
     assert.match(await alert.innerText(), /无法加载/)
+    assert.equal(await page.getByTestId('d4u-brand-mark').count(), 1)
     await alert.getByRole('button', { name: '重试' }).click()
     await (await m.take(path, 'GET')).abort()
     await alert.getByRole('button', { name: '重试' }).click()
     await m.reply(path, { enabled: true })
-    const button = page.getByRole('button', { name: /使用 365D IAM 登录/ })
+    const button = page.getByRole('button', { name: /使用飞书登录/ })
     assert.equal(await button.getAttribute('data-iam-start-url'), '/auth/staff/iam/start?returnTo=%2Fapp%3Ftab%3D1')
     assert.equal(await alert.count(), 0)
     assert.deepEqual(m.pageErrors, [])

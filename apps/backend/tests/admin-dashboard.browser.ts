@@ -32,6 +32,8 @@ async function dashboard(t: TestContext, strictConsole = false) {
   const session = {
     signedIn: true, access: 200, superAdmin: false, finance: false,
     pages: ['orders', 'custom-orders'],
+    passwordLoginEnabled: false,
+    emailPassProvider: false,
   }
   if (strictConsole) page.on('console', message => {
     if (message.type() === 'error') errors.push(new Error(message.text()))
@@ -56,7 +58,9 @@ async function dashboard(t: TestContext, strictConsole = false) {
     if (/^\/admin\/layouts\/[^/]+\/configuration$/.test(path)) return reply({ configuration: null })
     switch (path) {
       case '/cloud/auth': return reply({ enabled: false })
-      case '/auth/user/providers': return reply({ providers: [] })
+      case '/auth/user/providers': return reply({
+        providers: session.emailPassProvider ? [{ id: 'emailpass', flow: 'credentials' }] : [],
+      })
       case '/auth/mfa/factors': return reply({ mfa_factors: [] })
       case '/admin/layouts/configurations': return reply({ configurations: [], count: 0 })
       case '/admin/modules': return reply({ modules: [] })
@@ -76,7 +80,13 @@ async function dashboard(t: TestContext, strictConsole = false) {
       case '/admin/users/me': return session.signedIn
         ? reply({ user: { id: 'usr', email: 'staff@admin.invalid' } }) : reply({}, 401)
       case '/admin/stores': return reply({ stores: [{ id: 'store', name: 'Test', supported_currencies: [] }] })
-      case '/auth/staff/iam/config': return reply({ enabled: true, start_path: '/auth/staff/iam/start' })
+      case '/auth/staff/iam/config': return reply({
+        enabled: true,
+        password_login_enabled: session.passwordLoginEnabled,
+        legacy_feishu_enabled: false,
+        start_path: '/auth/staff/iam/start',
+        logout_path: '/auth/staff/iam/logout',
+      })
       case '/admin/staff-access/me': return session.access === 200 ? reply({
         grant: { enabled: true, super_admin: session.superAdmin, pages: session.pages },
         pages: STAFF_PAGES, auth_provider: 'staff-iam', iam_profile: { subject: 'sub', display_name: 'Test' },
@@ -257,25 +267,91 @@ async function checkLanguage(page: DashboardPage, language: Locale) {
   assert.match(await page.title(), /365d4u Store$/)
 }
 
-test('built sign-in translates immediately and persists both language choices', async t => {
+test('built sign-in translates immediately, hides Medusa branding, toggles emergency password mode, and persists languages', async t => {
   const { page, visit, session } = await dashboard(t, true)
   session.signedIn = false
+  session.emailPassProvider = true
+  session.passwordLoginEnabled = false
   await visit('login')
-  async function check(language: Locale) {
-    const zh = language === 'zhCN'
-    const title = zh ? '欢迎使用 365d4u Store' : 'Welcome to 365d4u Store'
-    await page.getByText(title, { exact: true }).waitFor()
-    await page.getByRole('button', { name: zh ? '使用 365D IAM 登录' : 'Sign in with 365D IAM' }).waitFor()
-    await checkLanguage(page, language)
-    assert.equal(await page.title(), title)
+
+  async function inspectLoginLayout(expectPasswordVisible: boolean) {
+    return page.evaluate(expected => {
+      const shell = document.querySelector('[data-d4u-login-shell="true"]') as HTMLElement | null
+      const wrap = shell?.parentElement as HTMLElement | null
+      const card = wrap?.parentElement as HTMLElement | null
+      const avatarBox = card?.children[0] as HTMLElement | null
+      const nativeTitle = card?.children[1] as HTMLElement | null
+      const form = wrap?.querySelector('form') as HTMLElement | null
+      const forgot = card ? (Array.from(card.children).find(el => el.tagName === 'SPAN') as HTMLElement | undefined) : undefined
+      const hasBackdropBlur = Array.from(document.querySelectorAll('*')).some(el => {
+        const s = getComputedStyle(el)
+        return (s.backdropFilter && s.backdropFilter !== 'none') ||
+          ((s as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter &&
+            (s as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter !== 'none')
+      })
+      return {
+        expected,
+        avatarHidden: avatarBox ? getComputedStyle(avatarBox).display === 'none' : false,
+        nativeTitleHidden: nativeTitle ? getComputedStyle(nativeTitle).display === 'none' : false,
+        formVisible: form ? getComputedStyle(form).display !== 'none' : false,
+        forgotVisible: forgot ? getComputedStyle(forgot).display !== 'none' : false,
+        cardWidth: card ? Math.round(card.getBoundingClientRect().width) : 0,
+        hasBackdropBlur,
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      }
+    }, expectPasswordVisible)
   }
-  await check('en')
+
+  async function check(language: Locale, expectPasswordVisible: boolean) {
+    const zh = language === 'zhCN'
+    const docTitle = zh ? '欢迎使用 365d4u Store' : 'Welcome to 365d4u Store'
+    await page.getByRole('heading', { name: '365d4u Store', exact: true }).waitFor()
+    assert.equal(await page.getByTestId('d4u-brand-mark').isVisible(), true)
+    const feishuBtn = page.getByRole('button', { name: zh ? '使用飞书登录' : 'Sign in with Feishu' })
+    await feishuBtn.waitFor()
+    assert.equal(await feishuBtn.locator('[data-testid="feishu-logo-svg"]').isVisible(), true)
+    await checkLanguage(page, language)
+    assert.equal(await page.title(), docTitle)
+    const layout = await inspectLoginLayout(expectPasswordVisible)
+    assert.equal(layout.avatarHidden, true, 'Medusa AvatarBox must be hidden')
+    assert.equal(layout.nativeTitleHidden, true, 'Duplicate native login title must be hidden')
+    assert.equal(layout.formVisible, expectPasswordVisible, 'Native password form visibility mismatch')
+    assert.equal(layout.forgotVisible, expectPasswordVisible, 'Forgot password visibility mismatch')
+    assert.equal(layout.hasBackdropBlur, false, 'backdrop-blur is forbidden')
+    assert.equal(layout.overflowX, false, 'Login page must have zero horizontal overflow')
+    assert.ok(layout.cardWidth > 320 && layout.cardWidth <= 420, `Unexpected card width: ${layout.cardWidth}`)
+  }
+
+  // 1. Production mode (password_login_enabled: false): clean Feishu-only card in EN & ZH
+  await check('en', false)
   for (const language of ['zhCN', 'en'] as const) {
     await page.getByTestId('admin-lang-' + language).click()
-    await check(language)
+    await check(language, false)
     await page.reload()
-    await check(language)
+    await check(language, false)
   }
+
+  // 2. Break-glass / dev mode (password_login_enabled: true): emergency password form visible & interactive
+  session.passwordLoginEnabled = true
+  await visit('login')
+  await check('en', true)
+  await page.getByTestId('d4u-emergency-password-divider').getByText('Emergency Password Sign-In', { exact: true }).waitFor()
+  const emailInput = page.locator('form input[name="email"]')
+  const passwordInput = page.locator('form input[name="password"]')
+  await emailInput.fill('admin@365d4u.com')
+  await passwordInput.fill('secret-pass')
+  assert.equal(await emailInput.inputValue(), 'admin@365d4u.com')
+  assert.equal(await passwordInput.inputValue(), 'secret-pass')
+
+  await page.getByTestId('admin-lang-zhCN').click()
+  await check('zhCN', true)
+  await page.getByTestId('d4u-emergency-password-divider').getByText('管理员应急密码登录', { exact: true }).waitFor()
+
+  // 3. Mobile viewport (390x844): zero horizontal overflow
+  session.passwordLoginEnabled = false
+  await page.setViewportSize({ width: 390, height: 844 })
+  await visit('login')
+  await check('zhCN', false)
 })
 
 test('built custom workspaces and native navigation switch together without reloading', async t => {
@@ -363,6 +439,7 @@ test('legacy Chinese preferences are migrated before native language detection',
   const { page, visit } = await dashboard(t, true)
   await page.context().addCookies([{ name: 'lng', value: 'zh-CN', url: origin }])
   await visit('login')
-  await page.getByText('欢迎使用 365d4u Store', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '使用飞书登录' }).waitFor()
+  assert.equal(await page.title(), '欢迎使用 365d4u Store')
   await checkLanguage(page, 'zhCN')
 })
