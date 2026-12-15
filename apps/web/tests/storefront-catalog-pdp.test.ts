@@ -852,7 +852,7 @@ describe('Step 2B-2b: Real Wishlist BFF, Share Collection, Next Path Security & 
       }
     )
     assert.equal(toggleRes.status, 200)
-    assert.deepEqual(await toggleRes.json(), { ids: ['prod_b'] })
+    assert.deepEqual(await toggleRes.json(), { ids: ['prod_b'], favorites_count: 0 })
 
     // POST share succeeds
     const shareRes = await handleWishlistPost(
