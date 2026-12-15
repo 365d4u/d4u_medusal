@@ -12,7 +12,7 @@ test('GIS uses an opaque challenge and an optional login OTP. Wishlist changes a
   assert.throws(() => accountInput.google({...body,nonce:'custom'}))
   const product_id = 'prod_123'
   assert.deepEqual(accountInput.wishlist({product_id}),{product_id})
-  for (const action of ['save','remove','toggle']) assert.deepEqual(accountInput.wishlist({product_id,action}),{product_id,action})
+  for (const action of ['save','add','remove','toggle']) assert.deepEqual(accountInput.wishlist({product_id,action}),{product_id,action})
   for (const input of [{action:'save'},{product_id,action:'share'},{product_id,action:'other'},{product_id:'/'}, {product_id:12}])
     assert.throws(() => accountInput.wishlist(input))
   assert.deepEqual(accountInput.wishlistShare({action:'share'}),{action:'share'})

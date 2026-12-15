@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { StorefrontInputError,parseActiveCartQuery,parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
+import { StorefrontInputError,parseActiveCartQuery,parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,parseWishlistResult,storefrontCartRevisionPayload } from '../src'
 
 test('active cart accepts only a single optional sales channel and never an owner or projection',()=>{
   assert.deepEqual(parseActiveCartQuery({}),{})
@@ -56,7 +56,21 @@ test('batch product IDs strictly validate, bound raw cardinality and return up t
 const legacyCard={id:'p',sales_channel_id:'sc_a',region_id:'reg_a',handle:'h',title:'Title',subtitle:null,thumbnail:null,hover_image:null,currency_code:'usd',
   from_price:'10.00',compare_at_price:null,has_price_range:false,is_ready_to_ship:true,requires_quote:false,
   in_stock:true,sale:null,rating_avg:null,review_count:0,category_handles:[],created_at:'2026-01-01T00:00:00Z'}
-const card={...legacyCard,custom_pricing:null,video_url:null,video_width:null,video_height:null}
+const card={...legacyCard,favorites_count:0,custom_pricing:null,video_url:null,video_width:null,video_height:null}
+
+test('favorites are non-negative integers, defaulting only missing catalog counts to zero',()=>{
+  const saved={ids:['prod_1'],saved:true}
+  assert.equal(parseCatalogProductCard(legacyCard).favorites_count,0)
+  assert.deepEqual(parseWishlistResult(saved),saved)
+  for (const favorites_count of [0,248,Number.MAX_SAFE_INTEGER]) {
+    assert.equal(parseCatalogProductCard({...card,favorites_count}).favorites_count,favorites_count)
+    assert.deepEqual(parseWishlistResult({...saved,favorites_count}),{...saved,favorites_count})
+  }
+  for (const favorites_count of [-1,1.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,'2',true,null,[]]) {
+    assert.throws(()=>parseCatalogProductCard({...card,favorites_count}),StorefrontInputError)
+    assert.throws(()=>parseWishlistResult({...saved,favorites_count}),StorefrontInputError)
+  }
+})
 
 test('quote cards default missing or null pricing to a public quote and normalize single estimates',()=>{
   const quote={...legacyCard,requires_quote:true,from_price:null}

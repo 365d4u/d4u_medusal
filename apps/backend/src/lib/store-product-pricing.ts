@@ -2,20 +2,25 @@ import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { listProductSpecsByProductIds } from '../modules/customization/product-specs'
 import type { CatalogProductCard } from '../shared/contracts'
 import type { Connection, Row } from '../modules/customization/store'
+import { favoriteCounts, legacyFavorites } from '../modules/legacy-content/product-favorites'
 import { managementDb } from './store-management'
 import { productQuoteContexts } from './storefront-categories'
 import { publicQuotePricing, quoteOnlyProduct } from './storefront-pricing'
 
-export async function storePricingById(db: Connection, ids: string[]) {
-  const [contexts,specs] = await Promise.all([productQuoteContexts(db,ids),listProductSpecsByProductIds(db,ids)])
+export async function storeProductDataById(db: Connection, ids: string[], variant = false) {
+  const [contexts,specs,counts] = await Promise.all([
+    productQuoteContexts(db,ids),listProductSpecsByProductIds(db,ids),variant ? undefined : favoriteCounts(db,ids),
+  ])
   return new Map(ids.map(id=>{
     const product_spec = specs.get(id)
     const requires_quote = quoteOnlyProduct({...contexts.get(id),product_spec})
-    return [id,{requires_quote, custom_pricing:requires_quote ? publicQuotePricing(product_spec) : null}]
+    const data: StoreProductData = {requires_quote,custom_pricing:requires_quote ? publicQuotePricing(product_spec) : null}
+    if (counts) data.favorites_count = counts.get(id) ?? legacyFavorites(contexts.get(id)?.legacy_favorites)
+    return [id,data]
   }))
 }
 
-type Pricing = Pick<CatalogProductCard,'requires_quote' | 'custom_pricing'>
+type StoreProductData = Pick<CatalogProductCard,'requires_quote' | 'custom_pricing'> & {favorites_count?:number}
 
 // Historical Woo prices also live in metadata, independently of native price sets.
 function withoutPrices(row: Row) {
@@ -23,16 +28,19 @@ function withoutPrices(row: Row) {
     !/price|pricing|^sale$|^seckill|^raw_amount$|^amount$/.test(key)))
 }
 
-export function projectStoreProduct(row: Row, pricing: Pricing): Row {
-  if (!pricing.requires_quote) return {...row,...pricing}
+export function projectStoreProduct(row: Row, data: StoreProductData): Row {
+  if (!data.requires_quote) return {...row,...data}
   const result = withoutPrices(row)
   if (row.metadata) {
     result.metadata = withoutPrices(row.metadata)
     delete result.metadata.legacy
   }
-  if (row.variants) result.variants = row.variants.map(v=>projectStoreProduct(v,pricing))
-  if (row.product) result.product = projectStoreProduct(row.product,pricing)
-  return {...result,...pricing,from_price:null,compare_at_price:null}
+  if (row.variants) {
+    const {requires_quote,custom_pricing} = data
+    result.variants = row.variants.map(v=>projectStoreProduct(v,{requires_quote,custom_pricing}))
+  }
+  if (row.product) result.product = projectStoreProduct(row.product,data)
+  return {...result,...data,from_price:null,compare_at_price:null}
 }
 
 // Keep Medusa's own filters, inventory, tax and visibility checks. Await the
@@ -59,8 +67,8 @@ export function pricedStoreRoute<Req extends MedusaRequest<any,any>, Res extends
     const one = variant ? 'variant' : 'product'
     const many = one+'s'
     const rows: Row[] = body[many] ?? [body[one]]
-    const pricing = await storePricingById(managementDb(),rows.map(row=>row[key]))
-    const projected = rows.map(row=>projectStoreProduct(row,pricing.get(row[key])!))
+    const data = await storeProductDataById(managementDb(),rows.map(row=>row[key]),variant)
+    const projected = rows.map(row=>projectStoreProduct(row,data.get(row[key])!))
     return res.json({...body,...(body[many] ? {[many]:projected} : {[one]:projected[0]})})
   }
 }
@@ -95,8 +103,8 @@ export function pricedStoreGroupRoute<Req extends MedusaRequest<any,any>, Res ex
       ids.add(product.id)
     }
     if (ids.size) {
-      const pricing = await storePricingById(managementDb(),[...ids])
-      for (const group of groups) group.products = group.products.map(p=>projectStoreProduct(p,pricing.get(p.id)!))
+      const data = await storeProductDataById(managementDb(),[...ids])
+      for (const group of groups) group.products = group.products.map(p=>projectStoreProduct(p,data.get(p.id)!))
     }
     return res.json(body)
   }

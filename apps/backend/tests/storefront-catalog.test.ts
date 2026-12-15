@@ -17,7 +17,7 @@ import { GET as category } from '../src/api/store/product-categories/[id]/route'
 import { GET as legacyRoute } from '../src/api/store/legacy/route'
 import { upsertProductSpec } from '../src/modules/customization/product-specs'
 import { storefrontPostgres } from './storefront-postgres'
-import { importedHighCustomSku } from './storefront-fixture'
+import { importedHighCustomSku, migrateFavorites } from './storefront-fixture'
 
 const variant = (id: string,price: number | null,original=price) => ({id,title:'Full',metadata:{},options:[],
   calculated_price:{calculated_amount:price,original_amount:original},manage_inventory:false})
@@ -99,6 +99,7 @@ async function catalogFixture(t, size: number, real = false) {
     if (sql.includes('AS variant_reserved')) reads.holds.push(...args[0])
     return pg.query(sql,args)
   })
+  await migrateFavorites(pg)
   await pg.exec(productSpecSchema.join(';'))
   await pg.exec(`CREATE TABLE region(id text,currency_code text,created_at timestamptz,deleted_at timestamptz,name text DEFAULT 'USD');
     CREATE TABLE region_country(iso_2 text,display_name text,region_id text,deleted_at timestamptz);
@@ -163,8 +164,42 @@ async function catalogFixture(t, size: number, real = false) {
   return {pg,reads,scope,get,detail,amounts,queries:query.mock}
 }
 
+test('favorites use one live batch for search, feeds and popularity with the same counts on detail',async t=>{
+  const {pg,get,detail,queries} = await catalogFixture(t,5)
+  await pg.exec(`UPDATE product SET metadata='{"legacy":{"total_sales":0,"favorites_count":900}}' WHERE id='p1';
+    UPDATE product SET metadata='{"legacy":{"total_sales":"0","favorites_count":"7.8"}}' WHERE id='p2';
+    UPDATE product SET metadata='{"legacy":{"total_sales":15}}' WHERE id='p3';
+    UPDATE product SET metadata='{"legacy":{"favorites_count":-4}}' WHERE id='p4';
+    UPDATE product SET metadata='{"legacy":{"favorites_count":89}}' WHERE id='p5';
+    INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count)
+      VALUES ('p1',2,8),('p3',0,50),('p5',0,0)`)
+  const expected = {p1:10,p2:7,p3:50,p4:0,p5:0}
+  const batch = async (input,ids:string[])=>{
+    const before = queries.callCount()
+    const page = await get(input)
+    const calls = queries.calls.slice(before).filter(c=>c.arguments[0].includes('d4u_product_favorite_stat'))
+    assert.equal(calls.length,1)
+    assert.match(calls[0].arguments[0],/product_id = ANY\(\$1::text\[\]\)/)
+    assert.deepEqual([...calls[0].arguments[1][0]].sort(),ids.sort())
+    assert.deepEqual(parseCatalogProductsResponse(page),page)
+    for (const card of page.products) assert.equal(card.favorites_count,expected[card.id])
+    return page.products.map(p=>p.id)
+  }
+  for (const input of [{q:'Product'},{feed:'fresh'},{sort:'price'},{sort:'rating'}])
+    await batch(input,Object.keys(expected))
+  await batch({limit:2},['p5','p4'])
+  assert.deepEqual(await batch({sort:'popularity',limit:3},Object.keys(expected)),['p3','p1','p2'])
+  for (const [id,count] of Object.entries(expected))
+    assert.equal((await detail(id)).data.product.favorites_count,count)
+  await pg.exec("UPDATE d4u_product_favorite_stat SET wishlist_count=23 WHERE product_id='p1'")
+  expected.p1=25
+  assert.deepEqual(await batch({sort:'popularity',limit:1},Object.keys(expected)),['p1'])
+  assert.equal((await detail('p1')).data.product.favorites_count,25)
+})
+
 test('Store groups batch expanded products and redact quoted rows without changing the native payload',async t=>{
   const {pg,queries} = await catalogFixture(t,3)
+  await pg.exec("INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count) VALUES ('p1',21,227)")
   await upsertProductSpec(pg,{product_id:'p1',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
   const native = (id:string)=>({
     id,metadata:{color:'gold',legacy:{price:100,variants:[{price:100}],nested:{amount:100}}},
@@ -198,13 +233,15 @@ test('Store groups batch expanded products and redact quoted rows without changi
     const rows = list ? res.body[key] : [res.body[key]]
     for (const row of rows) {
       const [quote,standard] = row.products
+      assert.equal(quote.favorites_count,248)
+      assert.equal(quote.variants[0].favorites_count,undefined)
       assert.equal(quote.requires_quote,true)
       assert.equal(quote.custom_pricing.deposit_cents,5000)
       assert.equal(quote.custom_pricing.updated_by,undefined)
       assert.deepEqual(quote.metadata,{color:'gold'})
       assert.deepEqual(quote.variants[0].metadata,{size:7})
       assert.doesNotMatch(JSON.stringify(quote),/100|prices|price_set|calculated_price|catalog_pricing|legacy/)
-      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null})
+      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null,favorites_count:0})
       if (row.category_children) assert.deepEqual(row.category_children[0].products,[quote])
     }
     assert.deepEqual(products,[native('p1'),native('p2')])
@@ -223,7 +260,7 @@ test('legacy price sorting keeps quote and invalid prices stable at the end in b
   const {pg} = await catalogFixture(t,9)
   await upsertProductSpec(pg,{product_id:'p2',pricing_mode:'custom_quote',updated_by:'staff'})
   const items = ['12.50',50,'invalid',0,null,7,'  ','Infinity',false].map((price,i)=>({
-    id:'p'+(i+1),variants:[],metadata:{legacy:{id:i+1,price}},
+    id:'p'+(i+1),variants:[],metadata:{total_sales:i===0 ? 7 : 0,legacy:{id:i+1,price}},
   }))
   const scope = {resolve:()=>({listProducts:async()=>items})}
   for (const [orderby,priced] of [['price',[4,6,1]],['price-desc',[1,6,4]]] as const) {
@@ -232,6 +269,15 @@ test('legacy price sorting keeps quote and invalid prices stable at the end in b
     assert.deepEqual(res.body.products.map(p=>p.id),[...priced,2,3,5,7,8,9])
     assert.equal(res.body.products[3].requires_quote,true)
     assert.equal(res.body.products[3].price,undefined)
+  }
+  // Cached imported products must still reflect clicks in the compatibility feeds.
+  for (const id of ['p2','p3']) {
+    await pg.query('INSERT INTO d4u_product_favorite_stat(product_id,wishlist_count) VALUES ($1,$2)',[id,id==='p2'?8:11])
+    const res:any = {json:payload=>{res.body=payload}}
+    await legacyRoute({scope,query:{action:'products',orderby:'popularity'}} as any,res)
+    assert.equal(res.body.products[0].medusa_id,id)
+    assert.equal(res.body.products[0].favorites_count,id==='p2'?8:11)
+    assert.equal(res.body.products[id==='p2'?1:2].medusa_id,'p1')
   }
 })
 
@@ -420,7 +466,9 @@ test('list and detail return the same trusted video and its complete dimensions'
   const res:any = {json(body){this.body=body}}
   await GET(req,res)
   // Region, product headers, custom pricing, hover images, reviews, variants and stock.
-  assert.ok(queries.callCount() <= 7,'listing media must fit in the existing catalog reads')
+  const favorites = queries.calls.filter(c=>c.arguments[0].includes('FROM d4u_product_favorite_stat'))
+  assert.equal(favorites.length,1)
+  assert.ok(queries.callCount()-favorites.length <= 7,'listing media must fit in the existing catalog reads')
   const cards = res.body.products
   assert.equal(cards.length,cases.length)
   for (const [index,{expected}] of cases.entries()) {
@@ -445,6 +493,7 @@ test('context, detail, alias and ID batch use the same active classification, st
     INSERT INTO product VALUES('prod_leaf','published',null,null,'Leaf','leaf',null,'<b>Ring</b>',now(),
       '{"legacy":{"original_url":"/product/old-leaf/","specifications":"<script>private()</script>14k <b>gold</b>","gallery_images":["https://img.365d4u.com/photo.jpg","https://img.365d4u.com/clip.mp4"],"video":"https://img.365d4u.com/clip.mp4"}}',
       'https://img.365d4u.com/photo.jpg');
+    INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count) VALUES('prod_leaf',21,227);
     INSERT INTO product_sales_channel VALUES('prod_leaf','sc_second',null);
     INSERT INTO product_category VALUES('hc',null,true,false,null,'high-custom','Custom',1),('chain','hc',true,false,null,'chain','Chain',1),('tennis','chain',true,false,null,'tennis','Tennis',1);
     INSERT INTO product_category_product VALUES('prod_leaf','tennis');
@@ -475,6 +524,7 @@ test('context, detail, alias and ID batch use the same active classification, st
     const card=(await call(GET,'',{ids:'prod_leaf'})).value.products[0]
     assert.deepEqual(region,ctx.region)
     for (const [field,value] of Object.entries(card)) assert.deepEqual(product[field],value,field)
+    assert.equal(card.favorites_count,248)
     assert.equal(card.sales_channel_id,'sc_second')
     assert.equal(card.region_id,'r')
     assert.equal(card.requires_quote,!ready)

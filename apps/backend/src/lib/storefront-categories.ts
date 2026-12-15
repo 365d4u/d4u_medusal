@@ -17,11 +17,14 @@ export async function checkoutPricing(db: Connection, ids: string[]) {
   return new Map(rows.map(r=>[r.id,{is_high_custom:r.is_high_custom,product_spec:r.pricing_mode && {pricing_mode:r.pricing_mode}}]))
 }
 
+type ProductQuoteContext = {id:string; metadata:unknown; is_high_custom:boolean; legacy_favorites:unknown}
+
 // Resolve ancestry even when Store callers omit categories/metadata from native fields.
 export async function productQuoteContexts(db: Connection, ids: string[]) {
-  if (!ids.length) return new Map<string, {metadata:unknown; is_high_custom:boolean}>()
-  const {rows} = await db.query<{id:string; metadata:unknown; is_high_custom:boolean}>(`WITH RECURSIVE ${highCustomTree}
-    SELECT p.id, jsonb_build_object('requires_quote',p.metadata->'requires_quote',
+  if (!ids.length) return new Map<string,ProductQuoteContext>()
+  const {rows} = await db.query<ProductQuoteContext>(`WITH RECURSIVE ${highCustomTree}
+    SELECT p.id,p.metadata#>'{legacy,favorites_count}' AS legacy_favorites,
+      jsonb_build_object('requires_quote',p.metadata->'requires_quote',
       'is_ready_to_ship',p.metadata->'is_ready_to_ship',
       'legacy',jsonb_build_object('category_slugs',p.metadata#>'{legacy,category_slugs}',
         'is_ready_to_ship',p.metadata#>'{legacy,is_ready_to_ship}')) AS metadata,

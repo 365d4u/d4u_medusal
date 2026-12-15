@@ -2,7 +2,8 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
-import {projectStoreProduct,storePricingById} from '../../../lib/store-product-pricing'
+import {popularity} from '../../../modules/legacy-content/product-favorites'
+import {projectStoreProduct,storeProductDataById} from '../../../lib/store-product-pricing'
 import {comparePrice,priceAmount} from '../../../lib/storefront-pricing'
 import {managementDb,publicProductReviews,publicReviews} from '../../../lib/store-management'
 import {catalogPresentation,freshDrops,homepageReviews} from '../../../lib/catalog-pricing'
@@ -51,11 +52,17 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const service = req.scope.resolve(Modules.PRODUCT)
   // The compatibility response always derives from native published Medusa products.
   if (!cachedCatalog || Date.now()-cachedAt > 30000) {
-    pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] }).then(products => products.filter(p => p.metadata?.legacy).map(p => ({ ...(p.metadata!.legacy as object), name:p.title, description:p.description, image:p.thumbnail, medusa_id: p.id, variants: p.variants.map(v => ({ id: v.id, legacy_id: v.metadata?.legacy_id, title: v.title, requires_quote: v.metadata?.requires_quote })) })))
+    pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] })
+      .then(products => products.filter(p => p.metadata?.legacy).map(p => {
+        const legacy = p.metadata!.legacy as Record<string,unknown>
+        return {...legacy,total_sales:legacy.total_sales ?? p.metadata!.total_sales,
+          name:p.title,description:p.description,image:p.thumbnail,medusa_id:p.id,
+          variants:p.variants.map(v=>({id:v.id,legacy_id:v.metadata?.legacy_id,title:v.title,requires_quote:v.metadata?.requires_quote}))}
+      }))
     try {cachedCatalog=await pendingCatalog;cachedAt=Date.now()} finally {pendingCatalog=undefined}
   }
-  const pricing = await storePricingById(managementDb(),cachedCatalog!.map(p=>p.medusa_id))
-  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(p),pricing.get(p.medusa_id)!))
+  const data = await storeProductDataById(managementDb(),cachedCatalog!.map(p=>p.medusa_id))
+  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(p),data.get(p.medusa_id)!))
   if(action==="wishlist")return res.json({products:catalog.filter(p=>String(req.query.ids||"").split(',').includes(p.medusa_id))})
   if (action === "resolve_handle") {
     const found=catalog.find(p=>p.original_url && decodeURIComponent(p.original_url)===`/product/${String(req.query.handle)}/`)
@@ -108,7 +115,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       return comparePrice(x,y,sort === 'price-desc') || (x === null ? 0 : b.id-a.id)
     })
   } else if (sort === 'popularity') {
-    catalog.sort((a,b) => Number(b.total_sales ?? b.favorites_count ?? 0) - Number(a.total_sales ?? a.favorites_count ?? 0) || b.id-a.id)
+    catalog.sort((a,b) => popularity(b.total_sales,b.favorites_count) - popularity(a.total_sales,a.favorites_count) || b.id-a.id)
   } else {
     catalog.sort((a,b) => sort === 'myshop_sort' || sort === 'menu_order' || ['products_by_tags','products_by_collection'].includes(action) ? b.sort-a.sort || b.id-a.id : String(b.created_at||'').localeCompare(String(a.created_at||''))||b.id-a.id)
   }

@@ -1,5 +1,6 @@
 import { normalizeCustomProductPricingInput, type StoreCustomProductPricing } from './custom-product-pricing'
 import { ContractValidationError } from './errors'
+import type { WishlistResult } from './account'
 
 export type CatalogSort = 'menu_order' | 'popularity' | 'rating' | 'date' | 'price' | 'price-desc'
 export interface CatalogProductsQuery {
@@ -39,6 +40,7 @@ export interface CatalogProductCard {
   sale: { active: boolean; label?: string; ends_at?: string; remaining?: number; is_live?: boolean } | null
   rating_avg: number | null
   review_count: number
+  favorites_count: number
   category_handles: string[]
   created_at: string
 }
@@ -283,9 +285,22 @@ function parseCardPricing(value: unknown, requiresQuote: boolean): StoreCustomPr
   }
 }
 
+function favoritesCount(value: unknown) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalid('favorites_count')
+  return value
+}
+
+export function parseWishlistResult(value: unknown): WishlistResult {
+  const r = record(value,['ids','saved','favorites_count'])
+  if (!Array.isArray(r.ids)) invalid('ids')
+  const result: WishlistResult = {ids:r.ids.map(id=>string(id,'ids',128)),saved:bool(r.saved,'saved')}
+  if (r.favorites_count !== undefined) result.favorites_count = favoritesCount(r.favorites_count)
+  return result
+}
+
 export function parseCatalogProductCard(value: unknown): CatalogProductCard {
   const r = record(value,['id','sales_channel_id','region_id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
-    'video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','custom_pricing','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
+    'video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','custom_pricing','in_stock','sale','rating_avg','review_count','favorites_count','category_handles','created_at'])
   const requires_quote = bool(r.requires_quote,'requires_quote')
   const custom_pricing = parseCardPricing(r.custom_pricing,requires_quote)
   const video_url = r.video_url == null ? null : storefrontHttpsUrl(r.video_url)?.href ?? invalid('video_url')
@@ -310,6 +325,7 @@ export function parseCatalogProductCard(value: unknown): CatalogProductCard {
     from_price:r.from_price===null?null:major(r.from_price,'from_price'),compare_at_price:r.compare_at_price===null?null:major(r.compare_at_price,'compare_at_price'),
     has_price_range:bool(r.has_price_range,'has_price_range'),is_ready_to_ship:bool(r.is_ready_to_ship,'is_ready_to_ship'),
     requires_quote,custom_pricing,in_stock:bool(r.in_stock,'in_stock'),sale,rating_avg:rating,
+    favorites_count:r.favorites_count === undefined ? 0 : favoritesCount(r.favorites_count),
     review_count:integer(r.review_count,'review_count',0,Number.MAX_SAFE_INTEGER),category_handles:handles.map(v=>responseText(v,'category_handles')),
     created_at:timestamp(r.created_at,'created_at')}
 }
