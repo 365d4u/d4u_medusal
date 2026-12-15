@@ -91,7 +91,7 @@ async function waitForNextOrigin(server: ChildProcess): Promise<string> {
   })
 }
 
-describe('Item 220: Top announcement bar real-browser rendering & interaction', () => {
+describe('Item 220/221: Top announcement bar real-browser rendering, sticky behavior & interaction', () => {
   let workspace: string | undefined
   let appCwd = WEB_ROOT
   let upstream: Server | undefined
@@ -254,21 +254,45 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
           )
 
           const layout = await page.evaluate(() => {
-            const header = document.querySelector('header')
-            assertHeader: {
-              if (!header) break assertHeader
-            }
-            const headerRect = header!.getBoundingClientRect()
-            const headerStyle = getComputedStyle(header!)
+            const header = document.querySelector('header')!
+            const mainNav = document.querySelector('[data-testid="header-main-nav"]')!
+            const headerRect = header.getBoundingClientRect()
+            const mainNavRect = mainNav.getBoundingClientRect()
+            const headerStyle = getComputedStyle(header)
             return {
               headerTop: Math.round(headerRect.top),
+              mainNavTop: Math.round(mainNavRect.top),
+              headerPosition: headerStyle.position,
               backdropFilter: headerStyle.backdropFilter,
               overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             }
           })
           assert.equal(layout.headerTop, 0)
+          assert.equal(layout.mainNavTop, 0)
+          assert.equal(layout.headerPosition, 'sticky')
           assert.equal(layout.backdropFilter, 'none')
           assert.ok(layout.overflow <= 0, `Expected 0 horizontal overflow, got ${layout.overflow}`)
+
+          // Scroll down with empty top_ads: white main nav stays pinned at top=0 with zero announcement DOM
+          const scrolledEmpty = await page.evaluate(() => {
+            const spacer = document.createElement('div')
+            spacer.style.height = '1400px'
+            document.body.appendChild(spacer)
+            window.scrollTo({ top: 450, behavior: 'instant' })
+            const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            const mainNavRect = document
+              .querySelector('[data-testid="header-main-nav"]')!
+              .getBoundingClientRect()
+            return {
+              scrollY: window.scrollY,
+              headerTop: Math.round(headerRect.top),
+              mainNavTop: Math.round(mainNavRect.top),
+            }
+          })
+          assert.ok(scrolledEmpty.scrollY >= 400)
+          assert.equal(scrolledEmpty.headerTop, 0, 'White header must stay sticky at top=0 when top_ads is empty')
+          assert.equal(scrolledEmpty.mainNavTop, 0, 'White main nav must stay pinned at top=0 when top_ads is empty')
+          assert.equal(await page.getByTestId('top-announcement-bar').count(), 0)
           assert.deepEqual(errors, [])
         } finally {
           await page.close()
@@ -277,7 +301,7 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
     })
   })
 
-  it('renders a single linked announcement statically outside sticky header, with arrow cue and mobile wrapping', async () => {
+  it('renders a single linked announcement statically inside sticky header, staying pinned on scroll with arrow cue and mobile wrapping', async () => {
     const longCopy =
       'Spring Atelier Event — Free Insured Express Worldwide Delivery Plus Complimentary Care Kit On Orders Over $299'
 
@@ -303,19 +327,23 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
           const desktopMetrics = await page.evaluate(() => {
             const barEl = document.querySelector('[data-testid="top-announcement-bar"]')!
             const headerEl = document.querySelector('header')!
+            const mainNavEl = document.querySelector('[data-testid="header-main-nav"]')!
             const linkEl = document.querySelector('[data-testid="top-announcement-link"]')!
             const barRect = barEl.getBoundingClientRect()
             const headerRect = headerEl.getBoundingClientRect()
+            const mainNavRect = mainNavEl.getBoundingClientRect()
             const barStyle = getComputedStyle(barEl)
             const headerStyle = getComputedStyle(headerEl)
             const linkStyle = getComputedStyle(linkEl)
             return {
               insideHeader: headerEl.contains(barEl),
+              headerPosition: headerStyle.position,
               barTop: Math.round(barRect.top),
               barBottom: Math.round(barRect.bottom),
               barHeight: Math.round(barRect.height),
               headerTop: Math.round(headerRect.top),
               headerHeight: Math.round(headerRect.height),
+              mainNavTop: Math.round(mainNavRect.top),
               barBg: barStyle.backgroundColor,
               barBackdrop: barStyle.backdropFilter,
               headerBackdrop: headerStyle.backdropFilter,
@@ -325,15 +353,17 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
             }
           })
 
-          assert.equal(desktopMetrics.insideHeader, false, 'Announcement bar must be outside <header>')
+          assert.equal(desktopMetrics.insideHeader, true, 'Announcement bar must be inside sticky <header>')
+          assert.equal(desktopMetrics.headerPosition, 'sticky')
           assert.equal(desktopMetrics.barTop, 0)
+          assert.equal(desktopMetrics.headerTop, 0)
           assert.ok(
             desktopMetrics.barHeight >= 36 && desktopMetrics.barHeight <= 44,
             `Expected compact desktop strip height ~36px, got ${desktopMetrics.barHeight}px`
           )
           assert.ok(
-            Math.abs(desktopMetrics.headerTop - desktopMetrics.barBottom) <= 1,
-            `Expected sticky header flush below announcement bar (headerTop=${desktopMetrics.headerTop}, barBottom=${desktopMetrics.barBottom})`
+            Math.abs(desktopMetrics.mainNavTop - desktopMetrics.barBottom) <= 1,
+            `Expected white main nav flush below announcement bar (mainNavTop=${desktopMetrics.mainNavTop}, barBottom=${desktopMetrics.barBottom})`
           )
           assert.equal(desktopMetrics.barBg, 'rgb(17, 17, 17)')
           assert.equal(desktopMetrics.barBackdrop, 'none')
@@ -342,64 +372,92 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
           assert.equal(desktopMetrics.hasSwapClass, false)
           assert.ok(desktopMetrics.overflow <= 0, `Desktop horizontal overflow: ${desktopMetrics.overflow}`)
 
-          // Verify Mega-Menu attaches flush below sticky header at top of page
+          // Verify Mega-Menu attaches flush below sticky header at top of page and stays within viewport
           const primaryCustomLink = page
             .getByLabel('Primary')
             .getByRole('link', { name: 'Custom', exact: true })
           await primaryCustomLink.hover()
           const megaMenu = page.getByTestId('desktop-mega-menu')
           await megaMenu.waitFor({ state: 'visible' })
-          const topMegaGap = await page.evaluate(async () => {
+          const topMegaMetrics = await page.evaluate(async () => {
             const megaEl = document.querySelector('[data-testid="desktop-mega-menu"]')!
             await Promise.all(megaEl.getAnimations().map((a) => a.finished.catch(() => {})))
             const headerRect = document.querySelector('header')!.getBoundingClientRect()
             const megaRect = megaEl.getBoundingClientRect()
-            return Math.abs(megaRect.top - headerRect.bottom)
+            return {
+              gap: Math.abs(megaRect.top - headerRect.bottom),
+              bottom: Math.round(megaRect.bottom),
+              viewportHeight: window.innerHeight,
+            }
           })
-          assert.ok(topMegaGap <= 2, `Mega-menu should sit flush against header (gap=${topMegaGap}px)`)
+          assert.ok(topMegaMetrics.gap <= 2, `Mega-menu should sit flush against header (gap=${topMegaMetrics.gap}px)`)
+          assert.ok(
+            topMegaMetrics.bottom <= topMegaMetrics.viewportHeight,
+            `Mega-menu bottom (${topMegaMetrics.bottom}px) must not clip past viewport (${topMegaMetrics.viewportHeight}px)`
+          )
 
-          // Scroll down: announcement bar scrolls out of view while sticky header remains pinned at top=0
+          // Scroll down 450px: announcement bar and white main nav both stay pinned together at top=0
           await page.evaluate(() => {
             const spacer = document.createElement('div')
-            spacer.style.height = '1200px'
+            spacer.style.height = '1400px'
             document.body.appendChild(spacer)
-            window.scrollTo({ top: 320, behavior: 'instant' })
+            window.scrollTo({ top: 450, behavior: 'instant' })
           })
           await page.waitForTimeout(50)
 
           const scrolledMetrics = await page.evaluate(() => {
             const barRect = document.querySelector('[data-testid="top-announcement-bar"]')!.getBoundingClientRect()
             const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            const mainNavRect = document
+              .querySelector('[data-testid="header-main-nav"]')!
+              .getBoundingClientRect()
             return {
               scrollY: window.scrollY,
+              barTop: Math.round(barRect.top),
               barBottom: Math.round(barRect.bottom),
               headerTop: Math.round(headerRect.top),
               headerHeight: Math.round(headerRect.height),
+              mainNavTop: Math.round(mainNavRect.top),
             }
           })
-          assert.ok(scrolledMetrics.scrollY >= 300)
-          assert.ok(scrolledMetrics.barBottom <= 0, `Announcement bar should scroll out of viewport, got bottom=${scrolledMetrics.barBottom}`)
-          assert.equal(scrolledMetrics.headerTop, 0, 'Sticky white nav must stay pinned at top=0')
+          assert.ok(scrolledMetrics.scrollY >= 400)
+          assert.equal(scrolledMetrics.barTop, 0, 'Announcement bar must stay sticky at top=0 when scrolling')
+          assert.equal(scrolledMetrics.headerTop, 0, 'Sticky header must stay pinned at top=0')
+          assert.ok(
+            Math.abs(scrolledMetrics.mainNavTop - scrolledMetrics.barBottom) <= 1,
+            `White main nav must remain flush below announcement bar after scroll (mainNavTop=${scrolledMetrics.mainNavTop}, barBottom=${scrolledMetrics.barBottom})`
+          )
           assert.equal(scrolledMetrics.headerHeight, desktopMetrics.headerHeight)
 
-          // Mega-Menu still aligns flush after scrolling past the announcement bar
+          // Mega-Menu still aligns flush below the sticky header after scrolling
           await primaryCustomLink.hover()
           await megaMenu.waitFor({ state: 'visible' })
-          const scrolledMegaGap = await page.evaluate(async () => {
+          const scrolledMegaMetrics = await page.evaluate(async () => {
             const megaEl = document.querySelector('[data-testid="desktop-mega-menu"]')!
             await Promise.all(megaEl.getAnimations().map((a) => a.finished.catch(() => {})))
             const headerRect = document.querySelector('header')!.getBoundingClientRect()
             const megaRect = megaEl.getBoundingClientRect()
-            return Math.abs(megaRect.top - headerRect.bottom)
+            return {
+              gap: Math.abs(megaRect.top - headerRect.bottom),
+              bottom: Math.round(megaRect.bottom),
+              viewportHeight: window.innerHeight,
+            }
           })
-          assert.ok(scrolledMegaGap <= 2, `Scrolled mega-menu gap should be <= 2px, got ${scrolledMegaGap}px`)
+          assert.ok(
+            scrolledMegaMetrics.gap <= 2,
+            `Scrolled mega-menu gap should be <= 2px, got ${scrolledMegaMetrics.gap}px`
+          )
+          assert.ok(
+            scrolledMegaMetrics.bottom <= scrolledMegaMetrics.viewportHeight,
+            `Scrolled mega-menu bottom (${scrolledMegaMetrics.bottom}px) must not clip past viewport (${scrolledMegaMetrics.viewportHeight}px)`
+          )
           assert.deepEqual(errors, [])
         } finally {
           await page.close()
         }
       }
 
-      // Mobile 390x844: wraps cleanly with zero truncation & zero horizontal overflow
+      // Mobile 390x844: wraps cleanly with zero truncation & stays sticky on scroll with zero horizontal overflow
       {
         const { page, errors } = await openPage(origin, { width: 390, height: 844 })
         try {
@@ -410,22 +468,27 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
           const mobileMetrics = await page.evaluate(() => {
             const textEl = document.querySelector('[data-testid="top-announcement-text"]')!
             const barEl = document.querySelector('[data-testid="top-announcement-bar"]')!
+            const headerEl = document.querySelector('header')!
             const textRect = textEl.getBoundingClientRect()
             const barRect = barEl.getBoundingClientRect()
             const textStyle = getComputedStyle(textEl)
             const lineHeight = Number.parseFloat(textStyle.lineHeight)
             return {
+              insideHeader: headerEl.contains(barEl),
               text: textEl.textContent?.trim() ?? '',
               textHeight: textRect.height,
               lineHeight,
               whiteSpace: textStyle.whiteSpace,
               textOverflow: textStyle.textOverflow,
               textClippedHorizontally: textEl.scrollWidth > textEl.clientWidth + 1,
+              barTop: Math.round(barRect.top),
               barHeight: Math.round(barRect.height),
               overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             }
           })
 
+          assert.equal(mobileMetrics.insideHeader, true)
+          assert.equal(mobileMetrics.barTop, 0)
           assert.equal(mobileMetrics.text, longCopy)
           assert.notEqual(mobileMetrics.whiteSpace, 'nowrap')
           assert.notEqual(mobileMetrics.textOverflow, 'ellipsis')
@@ -436,23 +499,32 @@ describe('Item 220: Top announcement bar real-browser rendering & interaction', 
           )
           assert.ok(mobileMetrics.overflow <= 0, `Mobile 390x844 overflow: ${mobileMetrics.overflow}`)
 
-          // Mobile scroll check: announcement bar scrolls out while white header sticks at top=0
+          // Mobile scroll check: announcement bar and white header remain sticky together at top=0
           const mobileScrolled = await page.evaluate(() => {
             const spacer = document.createElement('div')
-            spacer.style.height = '1200px'
+            spacer.style.height = '1400px'
             document.body.appendChild(spacer)
-            window.scrollTo({ top: 260, behavior: 'instant' })
+            window.scrollTo({ top: 450, behavior: 'instant' })
             const barRect = document.querySelector('[data-testid="top-announcement-bar"]')!.getBoundingClientRect()
             const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            const mainNavRect = document
+              .querySelector('[data-testid="header-main-nav"]')!
+              .getBoundingClientRect()
             return {
               scrollY: window.scrollY,
+              barTop: Math.round(barRect.top),
               barBottom: Math.round(barRect.bottom),
               headerTop: Math.round(headerRect.top),
+              mainNavTop: Math.round(mainNavRect.top),
             }
           })
-          assert.ok(mobileScrolled.scrollY >= 250)
-          assert.ok(mobileScrolled.barBottom <= 0)
-          assert.equal(mobileScrolled.headerTop, 0)
+          assert.ok(mobileScrolled.scrollY >= 400)
+          assert.equal(mobileScrolled.barTop, 0, 'Mobile announcement bar must stay sticky at top=0')
+          assert.equal(mobileScrolled.headerTop, 0, 'Mobile header must stay sticky at top=0')
+          assert.ok(
+            Math.abs(mobileScrolled.mainNavTop - mobileScrolled.barBottom) <= 1,
+            `Mobile main nav must remain flush below announcement bar after scroll (mainNavTop=${mobileScrolled.mainNavTop}, barBottom=${mobileScrolled.barBottom})`
+          )
           assert.deepEqual(errors, [])
         } finally {
           await page.close()

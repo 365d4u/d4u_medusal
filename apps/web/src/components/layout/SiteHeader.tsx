@@ -258,112 +258,6 @@ export function SiteHeader({
 
   return (
     <>
-      {/* Top Announcement Bar (Non-sticky: scrolls out naturally so sticky header stays crisp) */}
-      {activeAd ? (
-        <div
-          role="region"
-          aria-label="Announcement"
-          data-testid="top-announcement-bar"
-          data-announcement-count={adsList.length}
-          data-announcement-index={safeAdIndex}
-          data-announcement-paused={hasMultipleAds && isAdPaused ? 'true' : 'false'}
-          onMouseEnter={hasMultipleAds ? () => setIsAdHovered(true) : undefined}
-          onMouseLeave={hasMultipleAds ? () => setIsAdHovered(false) : undefined}
-          onFocus={hasMultipleAds ? () => setIsAdFocused(true) : undefined}
-          onBlur={
-            hasMultipleAds
-              ? (e) => {
-                  const nextFocused = e.relatedTarget as Node | null
-                  if (!e.currentTarget.contains(nextFocused)) {
-                    setIsAdFocused(false)
-                  }
-                }
-              : undefined
-          }
-          className="w-full shrink-0 bg-[#111111] text-white"
-        >
-          <div
-            className={`mx-auto flex max-w-[1340px] items-center justify-center min-h-[34px] md:min-h-[36px] py-1.5 ${
-              hasMultipleAds
-                ? 'px-2 sm:px-4 md:px-[20px] gap-1.5 sm:gap-3'
-                : 'px-4 md:px-[20px]'
-            }`}
-          >
-            {hasMultipleAds ? (
-              <button
-                type="button"
-                onClick={handlePrevAd}
-                aria-label="Previous announcement"
-                className="inline-flex h-6 w-6 md:h-7 md:w-7 shrink-0 items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:outline-1 focus-visible:outline-white/70 transition-colors cursor-pointer"
-              >
-                <ChevronLeft
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                />
-              </button>
-            ) : null}
-
-            <div
-              className="flex min-w-0 flex-1 items-center justify-center text-center"
-              aria-live={hasMultipleAds ? (isAdPaused ? 'polite' : 'off') : undefined}
-              aria-atomic={hasMultipleAds ? 'true' : undefined}
-            >
-              {activeAdHref ? (
-                <Link
-                  key={activeAdKey}
-                  href={activeAdHref}
-                  prefetch={false}
-                  onClick={closeMenuImmediately}
-                  data-testid="top-announcement-link"
-                  className={`${
-                    shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
-                  }group inline-flex max-w-full items-center justify-center gap-1.5 text-center text-[12.5px] leading-[1.4] tracking-[0.015em] md:text-[13px] md:leading-[1.35] md:tracking-[0.02em] font-normal text-white no-underline transition-colors hover:text-white focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-white/70`}
-                >
-                  <span
-                    data-testid="top-announcement-text"
-                    className="min-w-0 break-words text-balance group-hover:underline underline-offset-[3px] decoration-white/60"
-                  >
-                    {activeAd.text}
-                  </span>
-                  <ArrowRight
-                    aria-hidden="true"
-                    data-testid="top-announcement-arrow"
-                    className="h-3.5 w-3.5 shrink-0 text-white/75 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-white"
-                    strokeWidth={1.75}
-                  />
-                </Link>
-              ) : (
-                <span
-                  key={activeAdKey}
-                  data-testid="top-announcement-text"
-                  className={`${
-                    shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
-                  }block max-w-full break-words text-balance text-center text-[12.5px] leading-[1.4] tracking-[0.015em] md:text-[13px] md:leading-[1.35] md:tracking-[0.02em] font-normal text-white`}
-                >
-                  {activeAd.text}
-                </span>
-              )}
-            </div>
-
-            {hasMultipleAds ? (
-              <button
-                type="button"
-                onClick={handleNextAd}
-                aria-label="Next announcement"
-                className="inline-flex h-6 w-6 md:h-7 md:w-7 shrink-0 items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:outline-1 focus-visible:outline-white/70 transition-colors cursor-pointer"
-              >
-                <ChevronRight
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
       <header
         ref={headerRef}
         className="sticky top-0 z-40 shrink-0 bg-white border-b border-[#ece9e2]"
@@ -379,8 +273,114 @@ export function SiteHeader({
           }
         }}
       >
+        {/* Top Announcement Bar (Sticky with main nav whenever announcements exist; hidden when empty) */}
+        {activeAd ? (
+          <div
+            role="region"
+            aria-label="Announcement"
+            data-testid="top-announcement-bar"
+            data-announcement-count={adsList.length}
+            data-announcement-index={safeAdIndex}
+            data-announcement-paused={hasMultipleAds && isAdPaused ? 'true' : 'false'}
+            onMouseEnter={hasMultipleAds ? () => setIsAdHovered(true) : undefined}
+            onMouseLeave={hasMultipleAds ? () => setIsAdHovered(false) : undefined}
+            onFocus={hasMultipleAds ? () => setIsAdFocused(true) : undefined}
+            onBlur={
+              hasMultipleAds
+                ? (e) => {
+                    const nextFocused = e.relatedTarget as Node | null
+                    if (!e.currentTarget.contains(nextFocused)) {
+                      setIsAdFocused(false)
+                    }
+                  }
+                : undefined
+            }
+            className="w-full shrink-0 bg-[#111111] text-white"
+          >
+            <div
+              className={`mx-auto flex max-w-[1340px] items-center justify-center min-h-[34px] md:min-h-[36px] py-1.5 ${
+                hasMultipleAds
+                  ? 'px-2 sm:px-4 md:px-[20px] gap-1.5 sm:gap-3'
+                  : 'px-4 md:px-[20px]'
+              }`}
+            >
+              {hasMultipleAds ? (
+                <button
+                  type="button"
+                  onClick={handlePrevAd}
+                  aria-label="Previous announcement"
+                  className="inline-flex h-6 w-6 md:h-7 md:w-7 shrink-0 items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:outline-1 focus-visible:outline-white/70 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.75}
+                  />
+                </button>
+              ) : null}
+
+              <div
+                className="flex min-w-0 flex-1 items-center justify-center text-center"
+                aria-live={hasMultipleAds ? (isAdPaused ? 'polite' : 'off') : undefined}
+                aria-atomic={hasMultipleAds ? 'true' : undefined}
+              >
+                {activeAdHref ? (
+                  <Link
+                    key={activeAdKey}
+                    href={activeAdHref}
+                    prefetch={false}
+                    onClick={closeMenuImmediately}
+                    data-testid="top-announcement-link"
+                    className={`${
+                      shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
+                    }group inline-flex max-w-full items-center justify-center gap-1.5 text-center text-[12.5px] leading-[1.4] tracking-[0.015em] md:text-[13px] md:leading-[1.35] md:tracking-[0.02em] font-normal text-white no-underline transition-colors hover:text-white focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-white/70`}
+                  >
+                    <span
+                      data-testid="top-announcement-text"
+                      className="min-w-0 break-words text-balance group-hover:underline underline-offset-[3px] decoration-white/60"
+                    >
+                      {activeAd.text}
+                    </span>
+                    <ArrowRight
+                      aria-hidden="true"
+                      data-testid="top-announcement-arrow"
+                      className="h-3.5 w-3.5 shrink-0 text-white/75 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-white"
+                      strokeWidth={1.75}
+                    />
+                  </Link>
+                ) : (
+                  <span
+                    key={activeAdKey}
+                    data-testid="top-announcement-text"
+                    className={`${
+                      shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
+                    }block max-w-full break-words text-balance text-center text-[12.5px] leading-[1.4] tracking-[0.015em] md:text-[13px] md:leading-[1.35] md:tracking-[0.02em] font-normal text-white`}
+                  >
+                    {activeAd.text}
+                  </span>
+                )}
+              </div>
+
+              {hasMultipleAds ? (
+                <button
+                  type="button"
+                  onClick={handleNextAd}
+                  aria-label="Next announcement"
+                  className="inline-flex h-6 w-6 md:h-7 md:w-7 shrink-0 items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:outline-1 focus-visible:outline-white/70 transition-colors cursor-pointer"
+                >
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.75}
+                  />
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {/* Main Navigation Row (.header-inner > .navDiv) */}
-        <div className="w-full bg-white">
+        <div data-testid="header-main-nav" className="w-full bg-white">
           <div className="mx-auto max-w-[1340px] px-[20px] py-[10px] lg:py-[12px] xl:py-[20px] flex items-center justify-between flex-nowrap gap-2 lg:gap-4">
             {/* Compact/Mobile Left: Hamburger Menu Button (shown below 1024px / lg) */}
             <div className="flex w-1/3 items-center justify-start lg:hidden">

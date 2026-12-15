@@ -121,8 +121,10 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
     assert.equal(headerSource.includes('d4u_cust_at'), false)
   })
 
-  it('Item 220: enforces empty-hide announcement behavior, non-sticky placement, zero bounce, and zero backdrop-blur', async () => {
+  it('Item 220/221: enforces empty-hide announcement behavior, sticky-header placement, zero bounce, and zero backdrop-blur', async () => {
     assert.equal(ANNOUNCEMENT_ROTATE_INTERVAL_MS, 5000)
+    assert.match(MEGA_MENU_SCROLL_CLASSES, /max-h-\[calc\(100dvh-144px\)\]/)
+    assert.match(MEGA_MENU_SCROLL_CLASSES, /xl:max-h-\[calc\(100dvh-176px\)\]/)
 
     // Explicit empty announcements array must hide the bar (never inject stale fallback copy)
     assert.deepEqual(resolveHeaderAnnouncements([], { text: 'Ignored', href: '/shop' }), [])
@@ -192,10 +194,19 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
       'utf8'
     )
 
-    // Announcement region must sit outside and above sticky <header>
-    const announcementIdx = headerSource.indexOf('data-testid="top-announcement-bar"')
+    // Announcement region must sit inside sticky top-0 <header> above the white main nav row
     const stickyHeaderIdx = headerSource.indexOf('<header')
-    assert.ok(announcementIdx > 0 && stickyHeaderIdx > announcementIdx)
+    const announcementIdx = headerSource.indexOf('data-testid="top-announcement-bar"')
+    const mainNavIdx = headerSource.indexOf('data-testid="header-main-nav"')
+    const headerCloseIdx = headerSource.indexOf('</header>')
+    assert.ok(
+      stickyHeaderIdx > 0 &&
+        announcementIdx > stickyHeaderIdx &&
+        mainNavIdx > announcementIdx &&
+        headerCloseIdx > mainNavIdx,
+      'Announcement bar must sit inside <header> above the white main nav row'
+    )
+    assert.match(headerSource, /<header[\s\S]*?className="sticky top-0 z-40 shrink-0 bg-white border-b border-\[#ece9e2\]"/)
     assert.equal(headerSource.includes('DEFAULT_TOP_ANNOUNCEMENT'), false)
     assert.equal(headerSource.includes('d4u-header-ad-enter'), false)
     assert.equal(headerSource.includes('backdrop-blur'), false)
