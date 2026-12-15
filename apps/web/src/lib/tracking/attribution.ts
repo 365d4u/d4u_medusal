@@ -548,6 +548,14 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
 }
 
 export function generateAnonymousId(): string {
+  const id = generateTrackingUuid()
+  // A random UUID can accidentally match trackingId's payment-number check
+  // across hyphens. For generated IDs only, separate the groups with underscores
+  // so digit runs are at most 12 characters and all random bits are retained.
+  return parseAnonymousId(id) ?? id.replaceAll('-', '_')
+}
+
+function generateTrackingUuid(): string {
   const cryptoObj =
     typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
   if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {

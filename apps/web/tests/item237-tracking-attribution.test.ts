@@ -34,6 +34,7 @@ import {
   cookieEntryEncodedByteLength,
   ensureAnonymousId,
   getAttributionSnapshot,
+  getBindableAnonymousIdForAuth,
   markCustomerAttributionLoggedOut,
   resetAttributionSyncCacheForTests,
   syncAttributionToBackend,
@@ -53,6 +54,7 @@ import {
   readPublicTrackingEnv,
 } from '../src/lib/tracking/adapters.ts'
 import {
+  generateWebEventId,
   getRegisteredTrackingAdapters,
   registerTrackingAdapter,
   resetTrackingDispatcherForTests,
@@ -136,6 +138,20 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     resetDocumentNavigationStateForTests()
     resetTrackingDispatcherForTests()
     resetPendingSearchNavigationForTests()
+  })
+
+  it('keeps rotated anonymous IDs and web event IDs valid when a random UUID fails trackingId', (t) => {
+    const rejected = '537cba3c-8257-41f6-be43-36211896950f'
+    assert.throws(() => parseStoreTrackingAttribution({ anonymous_id: rejected }))
+    t.mock.method(globalThis.crypto, 'randomUUID', () => rejected)
+    const cookies = createMemoryCookieStore({ initial: { [AID_COOKIE_NAME]: 'expired_visitor' } })
+    const { snapshot } = captureAttribution({ pathname: '/shop', search: '?utm_source=new', cookies })
+    const id = parseStoreTrackingAttribution(snapshot).anonymous_id
+    assert.ok(id)
+    assert.notEqual(id, 'expired_visitor')
+    assert.equal(getBindableAnonymousIdForAuth(cookies), id)
+    const event_id = generateWebEventId()
+    assert.equal(parseStoreTrackingEvent({ event_id, event_name: 'view_item', source: 'web' }).event_id, event_id)
   })
 
   it('mints persistent _d4u_aid (400d) and _d4u_attr (90d) with SameSite=Lax and Secure on HTTPS', () => {
