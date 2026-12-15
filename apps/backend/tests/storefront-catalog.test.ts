@@ -1,14 +1,21 @@
+import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { catalogPage, storefrontCatalog } from '../src/lib/storefront-catalog'
 import { clearStorefrontContextCache } from '../src/lib/storefront-context-cache'
 import { database } from '../src/modules/payment-shared/security'
-import { parseCatalogProductsQuery } from '../src/shared/contracts'
+import { parseCatalogProductsQuery, parseCatalogProductsResponse } from '../src/shared/contracts'
 import { PGlite } from '@electric-sql/pglite'
 import { GET } from '../src/api/store/catalog/products/route'
 import { saleVersion } from '../src/lib/storefront-pricing'
 import { GET as contextRoute } from '../src/api/store/catalog/context/route'
 import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/route'
+import { GET as collections } from '../src/api/store/collections/route'
+import { GET as collection } from '../src/api/store/collections/[id]/route'
+import { GET as categories } from '../src/api/store/product-categories/route'
+import { GET as category } from '../src/api/store/product-categories/[id]/route'
+import { GET as legacyRoute } from '../src/api/store/legacy/route'
+import { upsertProductSpec } from '../src/modules/customization/product-specs'
 import { storefrontPostgres } from './storefront-postgres'
 import { importedHighCustomSku } from './storefront-fixture'
 
@@ -92,6 +99,7 @@ async function catalogFixture(t, size: number, real = false) {
     if (sql.includes('AS variant_reserved')) reads.holds.push(...args[0])
     return pg.query(sql,args)
   })
+  await pg.exec(productSpecSchema.join(';'))
   await pg.exec(`CREATE TABLE region(id text,currency_code text,created_at timestamptz,deleted_at timestamptz,name text DEFAULT 'USD');
     CREATE TABLE region_country(iso_2 text,display_name text,region_id text,deleted_at timestamptz);
     INSERT INTO region VALUES('r','usd',now(),null);
@@ -155,6 +163,78 @@ async function catalogFixture(t, size: number, real = false) {
   return {pg,reads,scope,get,detail,amounts,queries:query.mock}
 }
 
+test('Store groups batch expanded products and redact quoted rows without changing the native payload',async t=>{
+  const {pg,queries} = await catalogFixture(t,3)
+  await upsertProductSpec(pg,{product_id:'p1',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
+  const native = (id:string)=>({
+    id,metadata:{color:'gold',legacy:{price:100,variants:[{price:100}],nested:{amount:100}}},
+    variants:[{id:'v'+id,metadata:{catalog_pricing:{regular_price:100},size:7},
+      prices:[{amount:100}],calculated_price:{calculated_amount:100},price_set:{prices:[{amount:100}]}}],
+  })
+  const products = [native('p1'),native('p2')]
+  const group = {id:'g',products}
+  for (const [key,route,list] of [
+    ['collections',collections,true],['collection',collection,false],
+    ['product_categories',categories,true],['product_category',category,false],
+  ] as const) await t.test(key,async()=>{
+    const isCategory = key.startsWith('product_categor')
+    const fields = ['id','products.metadata','products.variants.prices','products.variants.metadata']
+    if (isCategory) fields.push('products','products.variants','category_children.products.title')
+    const data = [isCategory ? {...group,category_children:[{id:'child',products:[native('p1')]}]} : group]
+    if (list) data.push({...group,id:'second'})
+    const scope = {resolve:()=>({graph:async input=>{
+      assert.ok(input.context)
+      assert.equal(input.fields.filter(f=>f==='products.id').length,1)
+      if (isCategory) assert.ok(input.fields.includes('category_children.products.id'))
+      return {data,metadata:{count:data.length,skip:0,take:10}}
+    }})}
+    const res:any = {status:()=>res,json:payload=>{res.body=payload}}
+    const before = queries.callCount()
+    await route({scope,params:{id:'g'},filterableFields:{},queryConfig:{fields}} as any,res)
+    const batches = queries.calls.slice(before).filter(c=>c.arguments[0].includes('FROM d4u_custom_product_spec'))
+    assert.equal(batches.length,1)
+    assert.deepEqual(batches[0].arguments[1],[['p1','p2']])
+    if (list) assert.deepEqual([res.body.count,res.body.offset,res.body.limit],[2,0,10])
+    const rows = list ? res.body[key] : [res.body[key]]
+    for (const row of rows) {
+      const [quote,standard] = row.products
+      assert.equal(quote.requires_quote,true)
+      assert.equal(quote.custom_pricing.deposit_cents,5000)
+      assert.equal(quote.custom_pricing.updated_by,undefined)
+      assert.deepEqual(quote.metadata,{color:'gold'})
+      assert.deepEqual(quote.variants[0].metadata,{size:7})
+      assert.doesNotMatch(JSON.stringify(quote),/100|prices|price_set|calculated_price|catalog_pricing|legacy/)
+      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null})
+      if (row.category_children) assert.deepEqual(row.category_children[0].products,[quote])
+    }
+    assert.deepEqual(products,[native('p1'),native('p2')])
+  })
+  const before = queries.callCount()
+  const scope = {resolve:()=>({graph:async ({fields})=>{
+    assert.deepEqual(fields,['id'])
+    return {data:[{id:'g'}]}
+  }})}
+  await collection({scope,params:{id:'g'},queryConfig:{fields:['id']}} as any,
+    {status(){return this},json(body){assert.deepEqual(body,{collection:{id:'g'}})}} as any)
+  assert.equal(queries.callCount(),before)
+})
+
+test('legacy price sorting keeps quote and invalid prices stable at the end in both directions',async t=>{
+  const {pg} = await catalogFixture(t,9)
+  await upsertProductSpec(pg,{product_id:'p2',pricing_mode:'custom_quote',updated_by:'staff'})
+  const items = ['12.50',50,'invalid',0,null,7,'  ','Infinity',false].map((price,i)=>({
+    id:'p'+(i+1),variants:[],metadata:{legacy:{id:i+1,price}},
+  }))
+  const scope = {resolve:()=>({listProducts:async()=>items})}
+  for (const [orderby,priced] of [['price',[4,6,1]],['price-desc',[1,6,4]]] as const) {
+    const res:any = {json:payload=>{res.body=payload}}
+    await legacyRoute({scope,query:{action:'products',orderby}} as any,res)
+    assert.deepEqual(res.body.products.map(p=>p.id),[...priced,2,3,5,7,8,9])
+    assert.equal(res.body.products[3].requires_quote,true)
+    assert.equal(res.body.products[3].price,undefined)
+  }
+})
+
 test('detail derives the exact listing hover URL in its one product read and keeps price sets live',async t=>{
   const {pg,reads,get,detail,amounts} = await catalogFixture(t,4)
   await pg.exec(`UPDATE product_variant SET manage_inventory=false;
@@ -175,8 +255,8 @@ test('detail derives the exact listing hover URL in its one product read and kee
   for (const [index,expected] of ['first','no-cover',null,null].entries()) {
     const handle = 'p'+(index+1)
     const {data:{product},sql} = await detail(handle)
-    // Cold context adds two SQL reads to product, reviews and variants.
-    assert.equal(sql,index===0 ? 5 : 3)
+    // Cold context adds two SQL reads to product, custom pricing, reviews and variants.
+    assert.equal(sql,index===0 ? 6 : 4)
     assert.equal(product.hover_image,expected)
     for (const [field,value] of Object.entries(products.find(p=>p.handle===handle)!)) assert.deepEqual(product[field],value,field)
     if (index===0) assert.deepEqual(product.variants.map(v=>[v.id,v.price,v.compare_at_price]),
@@ -197,7 +277,7 @@ test('detail walks active ancestors including internal nodes and rechecks visibi
       ('cycle','cycle',true,false,null,'cycle');
     INSERT INTO product_category_product VALUES ('p1','leaf'),('p1','cycle')`)
   const quote = await detail()
-  assert.equal(quote.sql,5)
+  assert.equal(quote.sql,6)
   assert.deepEqual(quote.data.product.category_handles,['cycle','leaf'])
   assert.equal(quote.data.product.requires_quote,true)
   assert.deepEqual(quote.data.product.variants,[])
@@ -236,19 +316,19 @@ test('limited detail starts stock and sale holds during pricing and never pools 
   }})
   const channels = ['sc_second','sc_first']
   const first = await detail('p1',channels)
-  assert.equal(first.sql,7)
+  assert.equal(first.sql,8)
   assert.equal(first.data.product.in_stock,false)
   assert.equal(first.data.product.sales_channel_id,'sc_first')
   scope.resolve = ()=>pricing
   await pg.exec("UPDATE inventory_level SET stocked_quantity=2 WHERE location_id='L2'")
   const auto = await detail('p1',channels)
-  assert.equal(auto.sql,5)
+  assert.equal(auto.sql,6)
   assert.equal(auto.data.product.sales_channel_id,'sc_second')
   assert.equal(auto.data.product.sale.remaining,3)
   await pg.query(`INSERT INTO d4u_catalog_sale_hold VALUES ('a','p1','vp1','cart',$1,2,'held',now()+interval '1 hour',null)`,[saleVersion({},sale)])
   for (const [preferred,available] of [['sc_first',false],['sc_second',true]] as const) {
     const {data:{product},sql} = await detail('p1',[...channels].reverse(),{cart_sales_channel_id:preferred})
-    assert.equal(sql,5)
+    assert.equal(sql,6)
     assert.equal(product.sales_channel_id,preferred)
     assert.equal(product.in_stock,available)
     assert.equal(product.variants[0].in_stock,available)
@@ -339,8 +419,8 @@ test('list and detail return the same trusted video and its complete dimensions'
   const req:any = {scope,publishable_key_context:{sales_channel_ids:['A']},query:{}}
   const res:any = {json(body){this.body=body}}
   await GET(req,res)
-  // Region, product headers, hover images, reviews, variants and stock.
-  assert.ok(queries.callCount() <= 6,'listing media must fit in the existing catalog reads')
+  // Region, product headers, custom pricing, hover images, reviews, variants and stock.
+  assert.ok(queries.callCount() <= 7,'listing media must fit in the existing catalog reads')
   const cards = res.body.products
   assert.equal(cards.length,cases.length)
   for (const [index,{expected}] of cases.entries()) {
@@ -586,6 +666,12 @@ test('bespoke Default SKUs are quote-only, and semi-custom cards use genuine ful
     ['p2',null,null,true,false],['p1',null,null,true,false]])
   assert.deepEqual(reads.variants.sort(),['p3','p4','p5'])
   assert.deepEqual(reads.prices.sort(),['set-vp3','set-vp4','set-vp5'])
+  await pg.query("INSERT INTO d4u_custom_product_spec(id,product_id,pricing_mode) VALUES ('override','p2','standard')")
+  const cards = (await get({sort:'price'})).products
+  assert.equal(cards.find(p=>p.id==='p1')?.custom_pricing?.pricing_mode,'custom_quote')
+  assert.equal(cards.find(p=>p.id==='p1')?.custom_pricing?.deposit_cents,null)
+  assert.equal(cards.find(p=>p.id==='p2')?.from_price,'100.00')
+  assert.equal(cards.find(p=>p.id==='p2')?.requires_quote,false)
 })
 
 test('global price bounds preserve exact pages, nulls, ID ties and calculated price list results',async t=>{
@@ -612,4 +698,32 @@ test('global price bounds preserve exact pages, nulls, ID ties and calculated pr
       if (offset === 80) assert.deepEqual(reads.variants,[])
     }
   }
+})
+
+test('custom pricing is one batch per page and hides retail variants and editor identity',async t=>{
+  const {pg,get,detail,queries,reads}=await catalogFixture(t,4)
+  await pg.exec(`INSERT INTO d4u_custom_product_spec(id,product_id,pricing_mode,deposit_cents,updated_by,metadata) VALUES
+      ('1','p1','custom_quote',5000,'private-editor','{"internal":1}'),('2','p2','standard',null,'admin',null)`)
+  for (const query of [{},{sort:'price'},{q:'Product'},{feed:'fresh'}]) {
+    const before = queries.callCount()
+    const result = await get(query)
+    const batches = queries.calls.slice(before).filter(call=>String(call.arguments[0]).includes('FROM d4u_custom_product_spec\n'))
+    assert.equal(batches.length,1)
+    assert.deepEqual(parseCatalogProductsResponse(result),result)
+    const byId = Object.fromEntries(result.products.map(p=>[p.id,p]))
+    assert.deepEqual(reads.prices.sort(),['set-vp2','set-vp3','set-vp4'])
+    assert.equal(byId.p1.requires_quote,true)
+    assert.equal(byId.p1.from_price,null)
+    assert.equal(byId.p1.compare_at_price,null)
+    assert.equal(byId.p1.custom_pricing?.deposit_cents,5000)
+    assert.equal(byId.p2.requires_quote,false)
+    assert.equal(byId.p2.from_price,'25.00')
+    assert.equal(byId.p2.custom_pricing,null)
+    assert.equal(byId.p4.custom_pricing,null)
+    assert.doesNotMatch(JSON.stringify(result),/private-editor|updated_by|internal/)
+  }
+  const quote = (await detail('p1')).data.product
+  assert.equal(quote.custom_pricing.deposit_cents,5000)
+  assert.deepEqual(quote.variants,[])
+  assert.equal((await detail('p2')).data.product.variants[0].price,'25.00')
 })

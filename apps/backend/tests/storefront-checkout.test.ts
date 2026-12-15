@@ -61,7 +61,12 @@ test('standard checkout resolves active leaf ancestry and rejects deposits while
   const current=await native.cart(cart.id)
   const conflict={status:409,code:'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'}
   await assert.rejects(native.validate(current),conflict)
+  await pg.query("INSERT INTO d4u_custom_product_spec(id,product_id,pricing_mode) VALUES ('s','prod','standard')")
+  await native.validate(current)
   item.product.metadata.is_ready_to_ship=true
+  await pg.query("UPDATE d4u_custom_product_spec SET pricing_mode='custom_quote',self_serve_deposit_enabled=true")
+  await assert.rejects(native.validate(current),conflict)
+  await pg.query("UPDATE d4u_custom_product_spec SET deleted_at=now()")
   await native.validate(current)
   item.product.categories=[{handle:'semi-custom'}]
   await pg.exec("UPDATE product_category SET is_active=false WHERE id='chain'")

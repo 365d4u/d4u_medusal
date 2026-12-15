@@ -2,12 +2,18 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
-import {publicProductReviews,publicReviews} from '../../../lib/store-management'
+import {projectStoreProduct,storePricingById} from '../../../lib/store-product-pricing'
+import {comparePrice,priceAmount} from '../../../lib/storefront-pricing'
+import {managementDb,publicProductReviews,publicReviews} from '../../../lib/store-management'
 import {catalogPresentation,freshDrops,homepageReviews} from '../../../lib/catalog-pricing'
 
 let cachedCatalog: any[] | undefined
 let cachedAt = 0
 let pendingCatalog: Promise<any[]> | undefined
+
+function legacyPrice(value: unknown) {
+  return typeof value === 'number' || (typeof value === 'string' && value.trim()) ? priceAmount(value) : null
+}
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const action = String(req.query.action || "")
@@ -48,7 +54,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] }).then(products => products.filter(p => p.metadata?.legacy).map(p => ({ ...(p.metadata!.legacy as object), name:p.title, description:p.description, image:p.thumbnail, medusa_id: p.id, variants: p.variants.map(v => ({ id: v.id, legacy_id: v.metadata?.legacy_id, title: v.title, requires_quote: v.metadata?.requires_quote })) })))
     try {cachedCatalog=await pendingCatalog;cachedAt=Date.now()} finally {pendingCatalog=undefined}
   }
-  let catalog: any[] = cachedCatalog!.map(p=>catalogPresentation(p))
+  const pricing = await storePricingById(managementDb(),cachedCatalog!.map(p=>p.medusa_id))
+  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(p),pricing.get(p.medusa_id)!))
   if(action==="wishlist")return res.json({products:catalog.filter(p=>String(req.query.ids||"").split(',').includes(p.medusa_id))})
   if (action === "resolve_handle") {
     const found=catalog.find(p=>p.original_url && decodeURIComponent(p.original_url)===`/product/${String(req.query.handle)}/`)
@@ -96,8 +103,10 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     }
     catalog.sort((a,b) => average(b) - average(a) || b.id-a.id)
   } else if (sort === 'price' || sort === 'price-desc') {
-    const direction = sort === 'price' ? 1 : -1
-    catalog.sort((a,b) => direction * (Number(a.price) - Number(b.price)) || b.id-a.id)
+    catalog.sort((a,b) => {
+      const x = legacyPrice(a.price), y = legacyPrice(b.price)
+      return comparePrice(x,y,sort === 'price-desc') || (x === null ? 0 : b.id-a.id)
+    })
   } else if (sort === 'popularity') {
     catalog.sort((a,b) => Number(b.total_sales ?? b.favorites_count ?? 0) - Number(a.total_sales ?? a.favorites_count ?? 0) || b.id-a.id)
   } else {

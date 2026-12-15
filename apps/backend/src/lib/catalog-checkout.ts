@@ -11,7 +11,7 @@ import {activeSale,isDeposit,variantPrice} from './catalog-pricing'
 type StandardCartLine = {
  cart_id: string; product_id: string | null; variant_id: string | null; unit_price: string; quantity: number
  status: string | null; title: string | null; sku: string | null; product_metadata: Record<string,any> | null
- variant_metadata: Record<string,any> | null; allow_backorder: boolean; is_high_custom: boolean; in_cart_channel: boolean
+ pricing_mode: string | null; variant_metadata: Record<string,any> | null; allow_backorder: boolean; is_high_custom: boolean; in_cart_channel: boolean
  options: {value:string; option:{title:string}}[]
  currency_code?: string; managed_checkout?: boolean
 }
@@ -21,7 +21,7 @@ async function standardCartLines(db: Connection, key: string, source: 'cart' | '
  const session = source==='session' ? 'JOIN payment_session s ON s.payment_collection_id=cp.payment_collection_id AND s.deleted_at IS NULL' : ''
  const selector = {cart:'i.cart_id',collection:'cp.payment_collection_id',session:'s.id'}[source]
  const {rows} = await db.query<StandardCartLine>(`WITH RECURSIVE ${highCustomTree}
-   SELECT i.quantity,i.cart_id,i.product_id,i.unit_price,p.status,p.metadata AS product_metadata,
+   SELECT i.quantity,i.cart_id,i.product_id,i.unit_price,spec.pricing_mode,p.status,p.metadata AS product_metadata,
      v.id AS variant_id,v.metadata AS variant_metadata,v.title,v.sku,v.allow_backorder,
      (c.sales_channel_id IS NULL OR EXISTS(SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=p.id
        AND sc.sales_channel_id=c.sales_channel_id AND sc.deleted_at IS NULL)) AS in_cart_channel,
@@ -35,6 +35,7 @@ async function standardCartLines(db: Connection, key: string, source: 'cart' | '
    FROM cart_line_item i JOIN cart c ON c.id=i.cart_id AND c.deleted_at IS NULL
    ${link} ${session} LEFT JOIN product_variant v ON v.id=i.variant_id AND v.deleted_at IS NULL
    LEFT JOIN product p ON p.id=v.product_id AND p.id=i.product_id AND p.deleted_at IS NULL
+   LEFT JOIN d4u_custom_product_spec spec ON spec.product_id=p.id AND spec.deleted_at IS NULL
    WHERE ${selector}=$1 AND i.deleted_at IS NULL`,[key])
  return rows
 }
@@ -43,7 +44,7 @@ function eligible(row: StandardCartLine) {
  return row.status==='published' && row.in_cart_channel && !!row.variant_id &&
    importedStockAvailable(row.variant_metadata,row.allow_backorder) && standardVariant(
    {title:row.title,sku:row.sku,metadata:row.variant_metadata,options:row.options},
-   {metadata:row.product_metadata,is_high_custom:row.is_high_custom})
+   {metadata:row.product_metadata,is_high_custom:row.is_high_custom,product_spec:row.pricing_mode && {pricing_mode:row.pricing_mode}})
 }
 
 export async function standardCartItemsEligible(db: Connection, key: string, source: 'cart' | 'collection') {

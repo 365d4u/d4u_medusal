@@ -7,9 +7,26 @@ export const highCustomTree = `high_custom(id) AS (
     WHERE c.is_active AND c.deleted_at IS NULL
 )`
 
-export async function highCustomProducts(db: Connection, ids: string[]) {
+export async function checkoutPricing(db: Connection, ids: string[]) {
   const {rows} = await db.query(`WITH RECURSIVE ${highCustomTree}
-    SELECT DISTINCT pc.product_id FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
-    WHERE pc.product_id=ANY($1::text[])`,[ids])
-  return new Set<string>(rows.map(r=>r.product_id))
+    SELECT requested.id, spec.pricing_mode, EXISTS (
+      SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
+      WHERE pc.product_id=requested.id) AS is_high_custom
+    FROM unnest($1::text[]) requested(id)
+    LEFT JOIN d4u_custom_product_spec spec ON spec.product_id=requested.id AND spec.deleted_at IS NULL`,[[...new Set(ids)]])
+  return new Map(rows.map(r=>[r.id,{is_high_custom:r.is_high_custom,product_spec:r.pricing_mode && {pricing_mode:r.pricing_mode}}]))
+}
+
+// Resolve ancestry even when Store callers omit categories/metadata from native fields.
+export async function productQuoteContexts(db: Connection, ids: string[]) {
+  if (!ids.length) return new Map<string, {metadata:unknown; is_high_custom:boolean}>()
+  const {rows} = await db.query<{id:string; metadata:unknown; is_high_custom:boolean}>(`WITH RECURSIVE ${highCustomTree}
+    SELECT p.id, jsonb_build_object('requires_quote',p.metadata->'requires_quote',
+      'is_ready_to_ship',p.metadata->'is_ready_to_ship',
+      'legacy',jsonb_build_object('category_slugs',p.metadata#>'{legacy,category_slugs}',
+        'is_ready_to_ship',p.metadata#>'{legacy,is_ready_to_ship}')) AS metadata,
+      EXISTS (SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
+        WHERE pc.product_id=p.id) AS is_high_custom
+    FROM product p WHERE p.id=ANY($1::text[]) AND p.deleted_at IS NULL`, [[...new Set(ids)]])
+  return new Map(rows.map(row=>[row.id,row]))
 }

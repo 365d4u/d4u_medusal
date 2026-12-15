@@ -1,4 +1,7 @@
 import { MedusaService } from '@medusajs/framework/utils'
+import { database } from '../payment-shared/security'
+import { getProductSpecByProductId, listProductSpecsByProductIds, upsertProductSpec, type ProductSpecInput } from './product-specs'
+import CustomProductSpec from './models/custom-product-spec'
 import D4uCustomThresholdPolicy from './models/threshold-policy'
 import D4uCustomOrder from './models/order'
 import D4uCustomPaymentCard from './models/payment-card'
@@ -14,6 +17,7 @@ import D4uCustomOutboxEvent from './models/outbox-event'
 import D4uCrmContactLink from './models/crm-contact-link'
 
 export default class CustomizationService extends MedusaService({
+  CustomProductSpec,
   D4uCrmContactLink,
   D4uCustomPaymentIntent,
   D4uCustomRefund,
@@ -25,4 +29,16 @@ export default class CustomizationService extends MedusaService({
   D4uCustomArtifact,
   D4uCustomQuoteRevision,
   D4uCustomStageOverride,
-}) {}
+}) {
+  getProductSpecByProductId(productId: string) {
+    return getProductSpecByProductId(database(process.env.DATABASE_URL!), productId)
+  }
+
+  listProductSpecsByProductIds(productIds: string[]) {
+    return listProductSpecsByProductIds(database(process.env.DATABASE_URL!), productIds)
+  }
+
+  upsertProductSpec(input: ProductSpecInput) {
+    return upsertProductSpec(database(process.env.DATABASE_URL!), input)
+  }
+}

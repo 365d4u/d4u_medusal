@@ -64,7 +64,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: {
     jwtSecret: secret, cookieSecret: secret, adminCors: 'http://localhost', storeCors: 'http://localhost', authCors: 'http://localhost' } } }, baseDir: process.cwd() })
   const services: Row = { customizationRuntime: rt, configModule: config, logger: { debug() {}, info() {}, warn() {}, error() {} },
-    async remoteQuery() { return [{ id: 'test-cart', customer: { email: 'a@example.test' } }] },
+    async remoteQuery() { return [{ sales_channels:[{id:'sc_primary'}], id: 'test-cart', customer: { email: 'a@example.test' } }] },
     query: { async graph() { return { data: [{ token: 'pk_test', sales_channels_link: [{sales_channel_id:'sc_primary'}] }] } } } }
   const account = await accountFixture(pg,secret)
   for (const actor of ['cus_a','cus_b','cus_other']) {
@@ -198,6 +198,41 @@ test('Medusa file router serves all custom order endpoints with live staff grant
         assert.equal((await request(path,409,'cus_a',body)).code,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
     }
     await rejectNative()
+
+    const specs = admin + '/product-specs'
+    const path = specs + '/' + productId
+    await t.test('product pricing routes check staff grants, product existence and public display',async()=>{
+      await request(path,401)
+      await request(path,403,'viewer')
+      await request(specs+'/missing',404,'admin')
+      await request(specs+'/missing',404,'admin',{pricing_mode:'standard'},'PUT')
+      await request(specs,400,'employee')
+      await request(specs+'?product_ids='+Array(101).fill('p').join(','),400,'employee')
+      const legacy = await request(path,200,'employee')
+      assert.equal(legacy.source,'legacy_heuristic')
+      assert.equal(legacy.spec,null)
+      assert.equal(legacy.display.kind,'quote_only')
+      const body = {pricing_mode:'custom_quote',deposit_cents:5000,estimated_total_max_cents:120000,updated_by:'fake'}
+      await request(path,403,'employee',body,'PUT')
+      await request(path,400,'admin',{...body,deposit_cents:120001},'PUT')
+      const result = await request(path,200,'admin',body,'PUT')
+      assert.equal(result.spec.updated_by,'admin')
+      assert.equal(result.spec.estimated_total_min_cents,120000)
+      assert.equal(result.display.primary_label,'Est. $1,200')
+      assert.deepEqual((await request(specs+'?product_ids=prod,missing,prod',200,'employee')).specs,{prod:result.spec})
+      assert.equal((await request(path,200,'employee')).source,'spec')
+      const retail = await request(path,200,'admin',{pricing_mode:'standard'},'PUT')
+      assert.equal(retail.display,null)
+      assert.equal(retail.spec.deposit_cents,null)
+      assert.equal(await standardCartItemsEligible(pg,'test-cart','cart'),true)
+      await assertCatalogSession(url,'native-session')
+      await request(path,200,'admin',{pricing_mode:'custom_quote'},'PUT')
+      await rejectNative()
+      for (const [url,items] of [['/store/carts',{items:[{variant_id:variantId,quantity:1}]}],
+        ['/store/carts/test-cart/line-items',{variant_id:variantId,quantity:1}]] as const)
+        assert.equal((await request(url,409,'cus_a',items)).code,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
+      await pg.query('UPDATE d4u_custom_product_spec SET deleted_at=now()')
+    })
 
     // Graph supplies the Medusa cart/variant projections to the managed route.
     // The active category lookup and advisory lock still use the same SQL fixture.

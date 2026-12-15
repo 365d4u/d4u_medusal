@@ -10,7 +10,7 @@ import { oceanAllowed } from '../../lib/payment-policy'
 import { CheckoutError } from './database'
 import { checkStandardItem } from './holds'
 import { readStorefrontPayPalEvidence } from '../paypal/service'
-import { highCustomProducts } from '../../lib/storefront-categories'
+import { checkoutPricing } from '../../lib/storefront-categories'
 
 const fields = ['id','region_id','email','sales_channel_id','currency_code','customer_id','metadata','customer.has_account','customer.groups.id',
   'shipping_address.*','billing_address.*','total','completed_at','promotions.code','items.id','items.product_id','items.variant_id','items.quantity',
@@ -48,14 +48,14 @@ export function checkoutNative(scope: MedusaContainer) {
         throw new CheckoutError(409,'CART_INCOMPLETE')
       const ids = cart.items.map(i=>i.variant_id)
       const {variants,stock,managed} = await checkoutVariants(scope,cart,ids)
-      const bespoke = await highCustomProducts(managementDb(),cart.items.map(i=>i.product_id))
+      const pricing = await checkoutPricing(managementDb(),cart.items.map(i=>i.product_id))
       const quantity = new Map<string,number>()
       for (const item of cart.items) {
         const v = variants.get(item.variant_id)
         if (!v || v.product_id !== item.product_id || !v.product?.sales_channels?.some(c=>c?.id === cart.sales_channel_id))
           throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
         item.variant = v
-        if (item.product) item.product.is_high_custom = bespoke.has(item.product_id)
+        if (item.product) Object.assign(item.product,pricing.get(item.product_id))
         checkStandardItem(item,cart.currency_code)
         const n = (quantity.get(v.id) ?? 0)+Number(item.quantity)
         quantity.set(v.id,n)

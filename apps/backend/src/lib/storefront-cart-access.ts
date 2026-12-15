@@ -3,6 +3,8 @@ import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
 import { validateAccountAccess } from './account-http'
+import { highCustomTree } from './storefront-categories'
+import { standardVariant } from './storefront-pricing'
 import { standardCartItemsEligible } from './catalog-checkout'
 import type { Connection } from '../modules/customization/store'
 import { authenticate } from '@medusajs/framework/http'
@@ -42,12 +44,23 @@ export function cartOwnerConflict(cart: { customer_id?: string | null; customer?
   return !!cart.customer_id && cart.customer?.has_account === true && cart.customer_id !== actor
 }
 
-async function variantsOutsideChannel(db: Connection, ids: string[], channel: string) {
-  if (!ids.length) return false
-  const {rows} = await db.query(`SELECT 1 FROM product_variant v WHERE v.id=ANY($1::text[]) AND v.deleted_at IS NULL
-    AND NOT EXISTS(SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=v.product_id AND sc.sales_channel_id=$2 AND sc.deleted_at IS NULL)
-    LIMIT 1`,[ids,channel])
-  return rows.length > 0
+async function variantAccessError(db: Connection, ids: string[], channel?: string) {
+  if (!ids.length) return
+  const {rows} = await db.query(`WITH RECURSIVE ${highCustomTree}
+    SELECT v.title,v.metadata,v.sku,p.metadata AS product_metadata,spec.pricing_mode,
+      EXISTS (SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
+        WHERE pc.product_id=p.id) AS is_high_custom,
+      EXISTS (SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=p.id
+        AND sc.sales_channel_id=$2 AND sc.deleted_at IS NULL) AS in_channel,
+      ARRAY(SELECT jsonb_build_object('value',val.value,'option',jsonb_build_object('title',opt.title))
+        FROM product_variant_option vo JOIN product_option_value val ON val.id=vo.option_value_id AND val.deleted_at IS NULL
+        JOIN product_option opt ON opt.id=val.option_id AND opt.deleted_at IS NULL WHERE vo.variant_id=v.id) AS options
+    FROM product_variant v JOIN product p ON p.id=v.product_id AND p.deleted_at IS NULL
+    LEFT JOIN d4u_custom_product_spec spec ON spec.product_id=p.id AND spec.deleted_at IS NULL
+    WHERE v.id=ANY($1::text[]) AND v.deleted_at IS NULL`,[ids,channel ?? null])
+  if (channel && rows.some(r=>!r.in_channel)) return 'CART_SALES_CHANNEL_MISMATCH'
+  if (rows.some(r=>!standardVariant(r,{metadata:r.product_metadata,is_high_custom:r.is_high_custom,
+    product_spec:r.pricing_mode && {pricing_mode:r.pricing_mode}}))) return 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'
 }
 
 export async function verifyCartCreationChannel(req: MedusaRequest, res: MedusaResponse, next: ()=>void) {
@@ -55,8 +68,9 @@ export async function verifyCartCreationChannel(req: MedusaRequest, res: MedusaR
   const body = req.body as {sales_channel_id?:string; items?:{variant_id:string}[]}
   const channel = body?.sales_channel_id ?? (channels?.length===1 ? channels[0] : undefined)
   if (!channels?.length || (channel && !channels.includes(channel))) { res.status(403).json({code:'SALES_CHANNEL_REQUIRED'}); return }
-  if (channel && Array.isArray(body?.items) && await variantsOutsideChannel(database(process.env.DATABASE_URL!),body.items.map(i=>i.variant_id),channel)) {
-    res.status(409).json({code:'CART_SALES_CHANNEL_MISMATCH'}); return
+  if (Array.isArray(body?.items)) {
+    const code = await variantAccessError(database(process.env.DATABASE_URL!),body.items.map(i=>i?.variant_id),channel)
+    if (code) { res.status(409).json({code}); return }
   }
   next()
 }
@@ -83,9 +97,15 @@ export async function cartAccessError(req: MedusaRequest, id: string, db: Connec
   const body = req.body as {sales_channel_id?: string | null; variant_id?:string}
   if (body && Object.hasOwn(body,'sales_channel_id') && cart.sales_channel_id !== body.sales_channel_id)
     return [409,'CART_SALES_CHANNEL_MISMATCH'] as const
-  if (req.method === 'POST' && /\/line-items\/?$/i.test(req.originalUrl.split('?')[0]) &&
-      typeof body?.variant_id === 'string' && await variantsOutsideChannel(db,[body.variant_id],cart.sales_channel_id))
-    return [409,'CART_SALES_CHANNEL_MISMATCH'] as const
+  if (req.method === 'POST' && /\/line-items(?:\/[^/]+)?\/?$/i.test(req.originalUrl.split('?')[0])) {
+    const variantId = req.params.line_id && (body as {quantity?:number})?.quantity !== 0
+      ? (await db.query('SELECT variant_id FROM cart_line_item WHERE cart_id=$1 AND id=$2 AND deleted_at IS NULL',[id,req.params.line_id])).rows[0]?.variant_id
+      : body?.variant_id
+    if (typeof variantId === 'string') {
+      const code = await variantAccessError(db,[variantId],cart.sales_channel_id)
+      if (code) return [409,code] as const
+    }
+  }
 }
 
 export function requireCartAccess(source: 'path' | 'query' | 'body' | 'collection') {

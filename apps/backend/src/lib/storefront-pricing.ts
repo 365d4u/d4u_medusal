@@ -1,3 +1,4 @@
+import { normalizeCustomProductPricingInput, type CustomProductPricingSpec } from '../shared/contracts'
 import { isDeposit } from './catalog-pricing'
 import { sha256 } from '../modules/payment-shared/security'
 
@@ -7,14 +8,27 @@ export function priceAmount(value: unknown): number | null {
   return Number.isFinite(amount) && amount >= 0 ? amount : null
 }
 
-export function quoteOnlyProduct(product: any) {
+export function comparePrice(x: number | null, y: number | null, descending: boolean) {
+  if (x === null || y === null) return Number(x === null)-Number(y === null)
+  return descending ? y-x : x-y
+}
+
+export function legacyHighCustom(product: any) {
   const metadata = product.metadata
-  if (metadata?.requires_quote) return true
   const ready = metadata?.is_ready_to_ship ?? metadata?.legacy?.is_ready_to_ship
   const legacySlugs = metadata?.legacy?.category_slugs
   return ready !== true && (product.is_high_custom === true || product.category_handles?.includes('high-custom') === true ||
     product.categories?.some(c=>c.handle === 'high-custom' && c.is_active !== false && !c.deleted_at) === true ||
     (Array.isArray(legacySlugs) && legacySlugs.includes('high-custom')))
+}
+
+export function quoteOnlyProduct(product: any): boolean {
+  if (product.product_spec) return product.product_spec.pricing_mode === 'custom_quote'
+  return !!product.metadata?.requires_quote || legacyHighCustom(product)
+}
+
+export function publicQuotePricing(spec?: CustomProductPricingSpec | null) {
+  return normalizeCustomProductPricingInput(spec ?? {pricing_mode:'custom_quote'})
 }
 
 export function importedStockAvailable(metadata: Record<string,unknown> | null | undefined, allowBackorder: boolean) {
