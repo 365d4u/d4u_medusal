@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
+import { SITE_UI_ASSETS } from '@/lib/site-assets'
 
 interface FooterColumnConfig {
   id: 'service' | 'information' | 'category'
@@ -62,13 +63,13 @@ const SOCIAL_CHANNELS = [
 ] as const
 
 const PAYMENT_BADGE_IMAGES = [
-  { alt: 'PayPal', src: 'https://img.3654u.top/c365/2025/12/paypal-logoPNG.png' },
-  { alt: 'Apple Pay', src: 'https://img.3654u.top/c365/2025/12/pg-logoPNG.png' },
-  { alt: 'Visa', src: 'https://img.3654u.top/c365/2025/12/WISA-logoPNG.png' },
-  { alt: 'Debit Card', src: 'https://img.3654u.top/c365/2025/12/Debit-Card-logoPNG.png' },
-  { alt: 'Mastercard', src: 'https://img.3654u.top/c365/2025/12/logoPNG.png' },
-  { alt: 'SSL Secure', src: 'https://img.3654u.top/c365/2025/12/SSL-logoPNG.png' },
-  { alt: 'Secure Checkout', src: 'https://img.3654u.top/c365/2025/12/Secure-logoPNG.png' },
+  { alt: 'PayPal', src: SITE_UI_ASSETS.paymentBadges.paypal },
+  { alt: 'Apple Pay', src: SITE_UI_ASSETS.paymentBadges.applePay },
+  { alt: 'Visa', src: SITE_UI_ASSETS.paymentBadges.visa },
+  { alt: 'Debit Card', src: SITE_UI_ASSETS.paymentBadges.debitCard },
+  { alt: 'Mastercard', src: SITE_UI_ASSETS.paymentBadges.mastercard },
+  { alt: 'SSL Secure', src: SITE_UI_ASSETS.paymentBadges.sslSecure },
+  { alt: 'Secure Checkout', src: SITE_UI_ASSETS.paymentBadges.secureCheckout },
 ] as const
 
 export function SiteFooter() {

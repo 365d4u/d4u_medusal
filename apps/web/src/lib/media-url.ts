@@ -1,9 +1,7 @@
-export const ALLOWED_MEDIA_HOSTS: ReadonlySet<string> = new Set([
-  'img.3654u.top',
-  'img.365d4u.com',
-])
+import { ALLOWED_MEDIA_HOSTS, SITE_UI_ASSETS } from './site-assets.ts'
 
-export const PLACEHOLDER_JEWELRY_IMAGE = '/images/jewelry-placeholder.svg'
+export { ALLOWED_MEDIA_HOSTS }
+export const PLACEHOLDER_JEWELRY_IMAGE = SITE_UI_ASSETS.jewelryPlaceholder
 
 const VIDEO_EXT_PATTERN = /\.(mp4|mov|webm|m4v)$/i
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,120}$/i

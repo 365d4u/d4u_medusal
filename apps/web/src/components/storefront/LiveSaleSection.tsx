@@ -3,13 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import type { CatalogProductCard, HomepageLiveAd } from '@/lib/storefront-api'
+import { SITE_UI_ASSETS } from '@/lib/site-assets'
 import { SafeMediaImage } from './SafeMediaImage'
-
-const LIVE_BADGE_URL = 'https://img.3654u.top/c365/2025/11/live-icon-white.png'
-const LIVE_SALE_BANNER_PC =
-  'https://img.3654u.top/c365/2026/05/ChatGPT-Image-May-30-2026-05_35_18-PM-2.png'
-const LIVE_SALE_BANNER_MB =
-  'https://img.3654u.top/c365/2026/05/ChatGPT-Image-May-30-2026-05_35_18-PM-1.png'
 
 export interface LiveSaleSectionProps {
   liveAd: HomepageLiveAd | null
@@ -75,7 +70,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
           <div className="relative">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={LIVE_BADGE_URL}
+              src={SITE_UI_ASSETS.live.iconWhite}
               alt="LIVE"
               className="pointer-events-none absolute top-[8px] left-[15px] md:left-[24px] z-[3] w-[48px] md:w-[64px] h-auto object-contain"
             />
@@ -133,10 +128,10 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
               className="block no-underline"
             >
               <picture className="block w-full">
-                <source media="(max-width: 767px)" srcSet={LIVE_SALE_BANNER_MB} />
+                <source media="(max-width: 767px)" srcSet={SITE_UI_ASSETS.live.posterMobile} />
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={LIVE_SALE_BANNER_PC}
+                  src={SITE_UI_ASSETS.live.posterDesktop}
                   alt="Live Sale"
                   className="w-full h-auto block rounded-[8px] md:rounded-[12px]"
                 />

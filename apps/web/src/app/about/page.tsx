@@ -84,15 +84,13 @@ export default function AboutPage() {
         </div>
 
         {emblemUrl ? (
-          <div className="mx-auto w-full max-w-[260px] lg:max-w-none overflow-hidden rounded-2xl border border-[#E5E5E5] bg-white p-4">
-            <div className="aspect-square w-full overflow-hidden rounded-xl bg-[#F5F5F5]">
-              <SafeMediaImage
-                src={emblemUrl}
-                alt="365D4U Custom Fine Jewelry Brand Emblem"
-                className="h-full w-full object-cover block"
-                loading="eager"
-              />
-            </div>
+          <div className="mx-auto flex w-full max-w-[320px] items-center justify-center p-8 sm:p-10">
+            <SafeMediaImage
+              src={emblemUrl}
+              alt="365D4U Custom Fine Jewelry Brand Emblem"
+              className="block w-[170px] sm:w-[210px] max-w-full h-auto aspect-[512/467] object-contain"
+              loading="eager"
+            />
           </div>
         ) : null}
       </section>

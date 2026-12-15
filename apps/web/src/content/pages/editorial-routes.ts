@@ -1,3 +1,5 @@
+import { SITE_BRAND_ASSETS, SITE_UI_ASSETS } from '../../lib/site-assets.ts'
+
 export interface EditorialRouteSpec {
   path: `/${string}`
   category: 'service' | 'information' | 'blog' | 'compliance'
@@ -133,15 +135,15 @@ export const EDITORIAL_LEGACY_REDIRECTS: readonly LegacyRedirectSpec[] = [
  * brand craftsmanship, process, and blog cards.
  */
 export const VERIFIED_EDITORIAL_MEDIA = {
-  brandEmblem: 'https://img.3654u.top/c365/2025/09/20251022-101954-1.jpg',
-  settingLab: 'https://img.3654u.top/c365/2025/11/20251103-181718.png',
-  settingInvisible: 'https://img.3654u.top/c365/2025/11/20251103-181725.png',
-  settingWoven: 'https://img.3654u.top/c365/2025/11/20251103-181728.png',
-  settingHoneycomb: 'https://img.3654u.top/c365/2025/11/20251103-181730.png',
-  settingMosaic: 'https://img.3654u.top/c365/2025/11/20251103-181733.png',
-  settingChandelier: 'https://img.3654u.top/c365/2025/11/20251103-181736.png',
-  settingEnamel: 'https://img.3654u.top/c365/2025/11/20251103-181738.png',
-  settingGalaxy: 'https://img.3654u.top/c365/2025/11/20251103-181742.png',
+  brandEmblem: SITE_BRAND_ASSETS.logoDark,
+  settingLab: SITE_UI_ASSETS.settings['01'],
+  settingInvisible: SITE_UI_ASSETS.settings['02'],
+  settingWoven: SITE_UI_ASSETS.settings['03'],
+  settingHoneycomb: SITE_UI_ASSETS.settings['04'],
+  settingMosaic: SITE_UI_ASSETS.settings['05'],
+  settingChandelier: SITE_UI_ASSETS.settings['06'],
+  settingEnamel: SITE_UI_ASSETS.settings['07'],
+  settingGalaxy: SITE_UI_ASSETS.settings['08'],
   grillzFitMaterial: 'https://img.3654u.top/c365/2025/12/20260413-101129-scaled.jpg',
   grillzFitVideoStep3: 'https://img.3654u.top/c365/2026/04/output.mp4',
   grillzFitVideoStep4A: 'https://img.3654u.top/c365/2026/04/20260413-100116.mp4',

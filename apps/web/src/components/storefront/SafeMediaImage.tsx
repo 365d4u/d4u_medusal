@@ -15,7 +15,7 @@ export interface SafeMediaImageProps {
 }
 
 /**
- * Renders a validated CDN image with automatic graceful fallback to the local
+ * Renders a validated CDN image with automatic graceful fallback to the shared
  * 365D4U monochrome studio placeholder SVG so broken-image icons never appear.
  */
 export function SafeMediaImage({

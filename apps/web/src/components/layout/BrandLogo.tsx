@@ -1,8 +1,10 @@
+import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
+
 export type BrandLogoTone = 'dark' | 'light'
 
 export const BRAND_LOGO_ASSETS: Record<BrandLogoTone, string> = {
-  dark: '/brand/logo-365d4u-dark.png',
-  light: '/brand/logo-365d4u-light.png',
+  dark: SITE_BRAND_ASSETS.logoDark,
+  light: SITE_BRAND_ASSETS.logoLight,
 } as const
 
 export const BRAND_LOGO_INTRINSIC_SIZE = {

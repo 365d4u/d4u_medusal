@@ -662,8 +662,8 @@ describe('Item 158: Official HD 365D4U Transparent Brand Logo & Favicon', () => 
     )
 
     // Unified BrandLogo uses dedicated transparent PNGs without CSS invert/brightness hacks
-    assert.match(brandLogoSrc, /\/brand\/logo-365d4u-dark\.png/)
-    assert.match(brandLogoSrc, /\/brand\/logo-365d4u-light\.png/)
+    assert.match(brandLogoSrc, /dark: SITE_BRAND_ASSETS\.logoDark/)
+    assert.match(brandLogoSrc, /light: SITE_BRAND_ASSETS\.logoLight/)
     assert.match(brandLogoSrc, /object-contain/)
     assert.equal(brandLogoSrc.includes('brightness-0'), false)
     assert.equal(brandLogoSrc.includes('backdrop-blur'), false)
