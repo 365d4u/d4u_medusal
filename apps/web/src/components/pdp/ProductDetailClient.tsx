@@ -60,6 +60,12 @@ import {
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
 import { StoreApiError } from '@/lib/store-api'
+import { parseMajorToCents } from '@/lib/format'
+import {
+  trackAddToWishlist,
+  trackLead,
+  trackViewItem,
+} from '@/lib/tracking'
 import type {
   ProductDetailView,
   ProductMediaItem,
@@ -196,6 +202,49 @@ export function ProductDetailClient({
     return findMatchingVariant(product.variants, selection)
   }, [product.isCustomQuote, product.variants, selection])
 
+  const trackedViewProductIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (trackedViewProductIdRef.current === product.id) return
+    trackedViewProductIdRef.current = product.id
+
+    const initialVariant = product.isCustomQuote
+      ? null
+      : findMatchingVariant(product.variants, product.defaultSelection)
+    const variantPriceCents = initialVariant?.price
+      ? parseMajorToCents(initialVariant.price)
+      : product.minPrice
+        ? parseMajorToCents(product.minPrice)
+        : null
+    const customPriceCents = product.isCustomQuote
+      ? (product.customPricing?.estimated_total_min_cents ??
+          product.customPricing?.deposit_cents ??
+          null)
+      : null
+    const resolvedPriceCents =
+      product.isCustomQuote
+        ? customPriceCents
+        : variantPriceCents !== null && variantPriceCents >= 0
+          ? variantPriceCents
+          : null
+
+    trackViewItem?.({
+      productId: product.id,
+      handle: product.handle,
+      title: product.title,
+      isCustomQuote: product.isCustomQuote,
+      variantId: initialVariant?.id ?? null,
+      sku: initialVariant?.sku ?? null,
+      priceCents: resolvedPriceCents,
+      depositCents: product.customPricing?.deposit_cents ?? null,
+      estimatedPriceLabel: product.customPricing?.estimated_price_note ?? null,
+      currency:
+        product.customPricing?.currency_code ??
+        initialVariant?.currencyCode ??
+        product.currencyCode ??
+        'USD',
+    })
+  }, [product])
+
   // Sync variant-specific image when switching options
   useEffect(() => {
     if (!selectedVariant?.image) {
@@ -228,6 +277,32 @@ export function ProductDetailClient({
           setSavedInWishlist(res.saved)
           setPendingUrlFlag(false)
           setWishlistMessage('Saved to your 365D4U wishlist.')
+          if (res.saved) {
+            const parsedPrice = selectedVariant?.price
+              ? parseMajorToCents(selectedVariant.price)
+              : null
+            trackAddToWishlist?.({
+              productId: product.id,
+              handle: product.handle,
+              title: product.title,
+              variantId: selectedVariant?.id ?? null,
+              sku: selectedVariant?.sku ?? null,
+              priceCents:
+                product.isCustomQuote
+                  ? (product.customPricing?.estimated_total_min_cents ??
+                      product.customPricing?.deposit_cents ??
+                      null)
+                  : parsedPrice !== null && parsedPrice >= 0
+                    ? parsedPrice
+                    : null,
+              isCustomQuote: product.isCustomQuote,
+              currency:
+                selectedVariant?.currencyCode ??
+                product.customPricing?.currency_code ??
+                product.currencyCode ??
+                'USD',
+            })
+          }
           router.replace(`/product/${encodeURIComponent(product.handle)}`, {
             scroll: false,
           })
@@ -290,6 +365,32 @@ export function ProductDetailClient({
         return
       }
       setSavedInWishlist(outcome.saved)
+      if (outcome.saved) {
+        const parsedPrice = selectedVariant?.price
+          ? parseMajorToCents(selectedVariant.price)
+          : null
+        trackAddToWishlist?.({
+          productId: product.id,
+          handle: product.handle,
+          title: product.title,
+          variantId: selectedVariant?.id ?? null,
+          sku: selectedVariant?.sku ?? null,
+          priceCents:
+            product.isCustomQuote
+              ? (product.customPricing?.estimated_total_min_cents ??
+                  product.customPricing?.deposit_cents ??
+                  null)
+              : parsedPrice !== null && parsedPrice >= 0
+                ? parsedPrice
+                : null,
+          isCustomQuote: product.isCustomQuote,
+          currency:
+            selectedVariant?.currencyCode ??
+            product.customPricing?.currency_code ??
+            product.currencyCode ??
+            'USD',
+        })
+      }
       if (outcome.shouldStripPendingUrl) {
         setPendingUrlFlag(false)
         router.replace(`/product/${encodeURIComponent(product.handle)}`, {
@@ -1389,6 +1490,14 @@ export function ProductDetailClient({
             <div ref={primaryCtaRef} className="flex items-center gap-2.5">
               <Link
                 href="/contact"
+                onClick={() =>
+                  trackLead?.({
+                    leadType: 'custom_inquiry',
+                    channel: 'custom_quote_cta',
+                    productId: product.id,
+                    pageType: 'pdp_custom',
+                  })
+                }
                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
               >
                 <span>Request a Custom Quote</span>
@@ -1412,6 +1521,14 @@ export function ProductDetailClient({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <a
                   href="sms:+16173097363"
+                  onClick={() =>
+                    trackLead?.({
+                      leadType: 'custom_inquiry',
+                      channel: 'sms_whatsapp',
+                      productId: product.id,
+                      pageType: 'pdp_custom',
+                    })
+                  }
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
                 >
                   <MessageCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -1419,6 +1536,14 @@ export function ProductDetailClient({
                 </a>
                 <a
                   href="https://www.instagram.com/custom365d/"
+                  onClick={() =>
+                    trackLead?.({
+                      leadType: 'custom_inquiry',
+                      channel: 'instagram',
+                      productId: product.id,
+                      pageType: 'pdp_custom',
+                    })
+                  }
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
@@ -1427,6 +1552,14 @@ export function ProductDetailClient({
                 </a>
                 <a
                   href="mailto:support@custom365d.com"
+                  onClick={() =>
+                    trackLead?.({
+                      leadType: 'custom_inquiry',
+                      channel: 'email',
+                      productId: product.id,
+                      pageType: 'pdp_custom',
+                    })
+                  }
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
                 >
                   <Mail className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -1777,6 +1910,14 @@ export function ProductDetailClient({
         onAskAtelier={() => {
           scrollToAtelierSection()
         }}
+        onCustomQuoteClick={() =>
+          trackLead?.({
+            leadType: 'custom_inquiry',
+            channel: 'sticky_custom_quote_cta',
+            productId: product.id,
+            pageType: 'pdp_custom',
+          })
+        }
         savedInWishlist={savedInWishlist}
         wishlistBusy={wishlistBusy}
         onWishlistClick={() => void handleWishlistClick()}

@@ -43,6 +43,7 @@ import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
 import { PaymentMethodSelector } from './PaymentMethodSelector'
+import { trackPaymentCardViewed } from '@/lib/tracking'
 
 interface CardCheckoutClientProps {
   token: string
@@ -84,9 +85,29 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const loadSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const activeTokenRef = useRef(token)
+  const trackedCardNoRef = useRef<string | null>(null)
   const inMemoryAttemptsRef = useRef<Map<string, MemoryPaymentAttempt>>(
     new Map()
   )
+
+  useEffect(() => {
+    if (!card || !card.card_no) return
+    if (trackedCardNoRef.current === card.card_no) return
+    trackedCardNoRef.current = card.card_no
+
+    // Read-only telemetry: NEVER overwrite CRM source_locked attribution and NEVER send email/token.
+    trackPaymentCardViewed?.({
+      kind: 'custom',
+      cardRef: card.card_no,
+      amountCents: card.total_amount_cents,
+      currency: card.currency_code,
+      items: card.items.map((item) => ({
+        item_id: item.custom_order_id,
+        quantity: 1,
+        price_cents: item.amount_cents,
+      })),
+    })
+  }, [card])
 
   useEffect(() => {
     mountedRef.current = true

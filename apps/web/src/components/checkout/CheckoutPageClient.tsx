@@ -56,6 +56,7 @@ import {
 } from '@/lib/cart-api'
 import { COUNTRY_OPTIONS } from '@/lib/countries'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
+import { syncAttributionToBackend, trackBeginCheckout } from '@/lib/tracking'
 import {
   notifyCartSynced,
   StoreApiError,
@@ -226,6 +227,31 @@ export function CheckoutPageClient() {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  useEffect(() => {
+    if (!cart || !cart.id || cart.items.length === 0) return
+    if (beginCheckoutTrackedCartIdRef.current === cart.id) return
+    beginCheckoutTrackedCartIdRef.current = cart.id
+
+    void syncAttributionToBackend?.({ cartId: cart.id })
+
+    const items = cart.items.map((item) => {
+      const unitCents = parseMajorToCents(item.unit_price)
+      return {
+        item_id: item.variant_id || item.id,
+        quantity: Math.max(1, item.quantity),
+        ...(item.variant_sku ? { sku: item.variant_sku } : {}),
+        ...(unitCents !== null && unitCents >= 0 ? { price_cents: unitCents } : {}),
+      }
+    })
+    const totalCents = parseMajorToCents(cart.total)
+    trackBeginCheckout?.({
+      cartId: cart.id,
+      items,
+      totalCents: totalCents !== null && totalCents >= 0 ? totalCents : null,
+      currency: cart.currency_code,
+    })
+  }, [cart])
   const identityVersionRef = useRef(0)
   const [identityCycle, setIdentityCycle] = useState(0)
   const sessionChanged = useCallback(
@@ -238,6 +264,7 @@ export function CheckoutPageClient() {
   )
 
   const initializedFormCartIdRef = useRef<string | null>(null)
+  const beginCheckoutTrackedCartIdRef = useRef<string | null>(null)
   const autoBoundCartIdRef = useRef<string | null>(null)
   const autoBindInFlightCartIdRef = useRef<string | null>(null)
   const loadedShippingKeyRef = useRef<string | null>(null)

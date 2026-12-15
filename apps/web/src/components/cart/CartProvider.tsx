@@ -30,6 +30,8 @@ import {
   type StorefrontCartView,
 } from '@/lib/cart-api'
 import { StoreApiError, subscribeCartSync, subscribeSessionChanges } from '@/lib/store-api'
+import { parseMajorToCents } from '@/lib/format'
+import { syncAttributionToBackend, trackAddToCart } from '@/lib/tracking'
 import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
@@ -227,14 +229,42 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, [beginCartWrite, getSessionEpoch, handleCartError, refreshCart, setCartDirect])
 
-  const addItem = useCallback<CartContextValue['addItem']>((variantId, quantity, options) =>
-    mutate('add', () => addCartItem({
-      variant_id: variantId,
-      quantity,
-      attribution: readBrowserAttribution(),
-      sales_channel_id: options?.salesChannelId ?? undefined,
-      product_handle: options?.productHandle ?? undefined,
-    })), [mutate])
+  const addItem = useCallback<CartContextValue['addItem']>(
+    async (variantId, quantity, options) => {
+      const result = await mutate('add', () =>
+        addCartItem({
+          variant_id: variantId,
+          quantity,
+          attribution: readBrowserAttribution(),
+          sales_channel_id: options?.salesChannelId ?? undefined,
+          product_handle: options?.productHandle ?? undefined,
+        })
+      )
+      if (result.ok) {
+        const addedLine = result.cart.items.find(
+          (item) => item.variant_id === variantId
+        )
+        const parsedUnitPrice = addedLine?.unit_price
+          ? parseMajorToCents(addedLine.unit_price)
+          : null
+        void syncAttributionToBackend?.({ cartId: result.cart.id })
+        trackAddToCart?.({
+          cartId: result.cart.id,
+          productId: addedLine?.product_id ?? null,
+          variantId,
+          sku: addedLine?.variant_sku ?? null,
+          quantity,
+          unitPriceCents:
+            parsedUnitPrice !== null && parsedUnitPrice >= 0
+              ? parsedUnitPrice
+              : null,
+          currency: result.cart.currency_code,
+        })
+      }
+      return result
+    },
+    [mutate]
+  )
 
   const updateItemQuantity = useCallback<CartContextValue['updateItemQuantity']>((lineId, quantity) =>
     mutate('update', () => updateCartItemQuantity(lineId, quantity)), [mutate])

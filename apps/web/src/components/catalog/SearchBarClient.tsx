@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Search, X } from 'lucide-react'
+import { trackSearch } from '@/lib/tracking'
 
 export interface SearchBarClientProps {
   initialQuery: string
@@ -20,6 +21,7 @@ export function SearchBarClient({ initialQuery }: SearchBarClientProps) {
     e.preventDefault()
     const trimmed = query.trim()
     if (trimmed) {
+      trackSearch({ query: trimmed, pageType: 'search_bar' })
       router.push(`/search?q=${encodeURIComponent(trimmed)}`)
     } else {
       router.push('/search')

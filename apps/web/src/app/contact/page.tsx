@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
+import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import { CONTACT_CHANNELS } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
@@ -81,9 +82,12 @@ export default function ContactPage() {
       <section aria-label="Contact Channels">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
           {CONTACT_CHANNELS.map((channel) => (
-            <a
+            <TrackedLeadAnchor
               key={channel.id}
               href={channel.href}
+              leadType="contact_channel"
+              channel={channel.id}
+              pageType="contact"
               target={channel.external ? '_blank' : undefined}
               rel={channel.external ? 'noopener noreferrer' : undefined}
               className="group flex flex-col rounded-2xl border border-[#E5E5E5] bg-white p-6 no-underline hover:border-[#0B0B0B] hover:shadow-[0_6px_24px_rgba(0,0,0,0.05)] transition-all"
@@ -106,7 +110,7 @@ export default function ContactPage() {
               <p className="mt-2.5 mb-0 text-[14px] leading-[1.6] text-[#595959]">
                 {channel.helper}
               </p>
-            </a>
+            </TrackedLeadAnchor>
           ))}
         </div>
       </section>

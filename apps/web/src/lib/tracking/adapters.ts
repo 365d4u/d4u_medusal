@@ -1,0 +1,366 @@
+import {
+  sanitizeAttributionTouch,
+  sanitizeTrackingTextValue,
+  isValidAnonymousId,
+} from './attribution.ts'
+import {
+  ALLOWED_STORE_METADATA_KEYS,
+  RESERVED_SERVER_EVENT_ID_PREFIXES,
+  SERVER_TRACKING_EVENTS,
+  STORE_TRACKING_EVENTS,
+  type ClarityAdapterConfig,
+  type DispatchedWebEvent,
+  type Ga4AdapterConfig,
+  type MetaPixelAdapterConfig,
+  type PostHogAdapterConfig,
+  type StoreAttributionSnapshot,
+  type StoreEventMetadata,
+  type StoreTrackingEventName,
+  type StoreTrackingEventRequest,
+  type TrackingItem,
+  type WebTrackingAdapter,
+  type ZernioWebAdapterConfig,
+} from './types.ts'
+
+const SERVER_EVENT_SET = new Set<string>(SERVER_TRACKING_EVENTS)
+const STORE_EVENT_SET = new Set<string>(STORE_TRACKING_EVENTS)
+
+export const DEFAULT_FIRST_PARTY_FORWARD_EVENTS: ReadonlySet<StoreTrackingEventName> =
+  new Set<StoreTrackingEventName>([
+    'view_item',
+    'search',
+    'add_to_wishlist',
+    'lead',
+    'add_to_cart',
+    'begin_checkout',
+    'payment_card_viewed',
+  ])
+
+export function isServerAuthoritativeEventName(name: unknown): boolean {
+  return typeof name === 'string' && SERVER_EVENT_SET.has(name)
+}
+
+export function isStoreTrackingEventName(name: unknown): name is StoreTrackingEventName {
+  return typeof name === 'string' && STORE_EVENT_SET.has(name)
+}
+
+export function hasReservedServerEventIdPrefix(eventId: string): boolean {
+  const lower = eventId.toLowerCase()
+  return RESERVED_SERVER_EVENT_ID_PREFIXES.some((prefix) => lower.startsWith(prefix))
+}
+
+function readPublicEnvFlag(
+  env: Record<string, string | undefined> | undefined,
+  key: string
+): string | undefined {
+  if (env) return env[key]
+  if (typeof process !== 'undefined' && process.env) {
+    return process.env[key]
+  }
+  return undefined
+}
+
+export function buildStoreTrackingEventPayload(
+  event: DispatchedWebEvent
+): StoreTrackingEventRequest | null {
+  if (
+    !isStoreTrackingEventName(event.event_name) ||
+    isServerAuthoritativeEventName(event.event_name) ||
+    hasReservedServerEventIdPrefix(event.event_id)
+  ) {
+    return null
+  }
+
+  const cleanMetadata: StoreEventMetadata = {}
+  for (const key of ALLOWED_STORE_METADATA_KEYS) {
+    const raw = event.metadata[key]
+    if (raw == null) continue
+    const clean = sanitizeTrackingTextValue(raw, 128)
+    if (clean) {
+      cleanMetadata[key] = clean
+    }
+  }
+
+  const cleanItems: TrackingItem[] = []
+  for (const rawItem of event.items.slice(0, 100)) {
+    const itemId = sanitizeTrackingTextValue(rawItem.item_id, 200)
+    if (!itemId || !/^[\w.:-]+$/.test(itemId)) continue
+    const quantity = Number.isSafeInteger(rawItem.quantity)
+      ? Math.max(1, Math.min(100_000, rawItem.quantity))
+      : 1
+    const sku = rawItem.sku ? sanitizeTrackingTextValue(rawItem.sku, 128) : undefined
+    const priceCents =
+      typeof rawItem.price_cents === 'number' &&
+      Number.isSafeInteger(rawItem.price_cents) &&
+      rawItem.price_cents >= 0 &&
+      rawItem.price_cents <= 100_000_000
+        ? rawItem.price_cents
+        : undefined
+    cleanItems.push({
+      item_id: itemId,
+      quantity,
+      ...(sku ? { sku } : {}),
+      ...(priceCents !== undefined ? { price_cents: priceCents } : {}),
+    })
+  }
+
+  const cleanAttribution: StoreAttributionSnapshot = {}
+  if (isValidAnonymousId(event.attribution.anonymous_id)) {
+    cleanAttribution.anonymous_id = event.attribution.anonymous_id
+  }
+  const firstTouch = sanitizeAttributionTouch(event.attribution.first_touch)
+  if (Object.keys(firstTouch).length > 0) {
+    cleanAttribution.first_touch = firstTouch
+  }
+  const lastTouch = sanitizeAttributionTouch(event.attribution.last_touch)
+  if (Object.keys(lastTouch).length > 0) {
+    cleanAttribution.last_touch = lastTouch
+  }
+  if (
+    typeof event.attribution.zernio_visitor_id === 'string' &&
+    /^[\w.:-]{1,200}$/.test(event.attribution.zernio_visitor_id)
+  ) {
+    cleanAttribution.zernio_visitor_id = event.attribution.zernio_visitor_id
+  }
+
+  return {
+    event_id: event.event_id,
+    event_name: event.event_name,
+    source: 'web',
+    event_time: event.event_time,
+    ...(cleanItems.length > 0 ? { items: cleanItems } : {}),
+    ...(Object.keys(cleanAttribution).length > 0
+      ? { attribution: cleanAttribution }
+      : {}),
+    ...(Object.keys(cleanMetadata).length > 0 ? { metadata: cleanMetadata } : {}),
+  }
+}
+
+export interface FirstPartyStoreAdapterOptions {
+  enabled?: boolean
+  endpoint?: string
+  sendPageView?: boolean
+  pageViewThrottleMs?: number
+  forwardEvents?: ReadonlySet<StoreTrackingEventName>
+  fetchImpl?: typeof fetch
+  env?: Record<string, string | undefined>
+  nowMs?: () => number
+}
+
+/**
+ * Default first-party adapter forwarding high-value storefront events to
+ * Next.js BFF `POST /api/tracking/events` -> Medusa `POST /store/tracking/events`.
+ *
+ * - `page_view` is NOT forwarded to backend Outbox by default (attribution capture
+ *   is handled by `captureAttribution` / `syncAttributionToBackend` instead).
+ * - Always fire-and-forget (`keepalive: true`), silently catching network failures.
+ */
+export function createFirstPartyStoreAdapter(
+  options: FirstPartyStoreAdapterOptions = {}
+): WebTrackingAdapter {
+  let lastPageViewSentAt = 0
+
+  return {
+    name: 'first_party_store',
+    isEnabled() {
+      if (options.enabled !== undefined) return options.enabled
+      return true
+    },
+    async track(event: DispatchedWebEvent): Promise<void> {
+      const sendPageView =
+        options.sendPageView ??
+        readPublicEnvFlag(options.env, 'NEXT_PUBLIC_TRACKING_SEND_PAGE_VIEW') === 'true'
+
+      const allowedSet = options.forwardEvents ?? DEFAULT_FIRST_PARTY_FORWARD_EVENTS
+      if (event.event_name === 'page_view') {
+        if (!sendPageView) return
+        const now = (options.nowMs ?? Date.now)()
+        const throttleMs = options.pageViewThrottleMs ?? 15_000
+        if (now - lastPageViewSentAt < throttleMs) return
+        lastPageViewSentAt = now
+      } else if (!allowedSet.has(event.event_name)) {
+        return
+      }
+
+      const payload = buildStoreTrackingEventPayload(event)
+      if (!payload) return
+
+      const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null)
+      if (!fetchImpl) return
+
+      try {
+        const res = await fetchImpl(options.endpoint ?? '/api/tracking/events', {
+          method: 'POST',
+          credentials: 'same-origin',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payload),
+        })
+        await res.text().catch(() => {})
+      } catch {
+        // Never disrupt shopper UX when telemetry transport fails.
+      }
+    },
+  }
+}
+
+export interface DebugConsoleAdapterOptions {
+  enabled?: boolean
+  env?: Record<string, string | undefined>
+  logger?: Pick<Console, 'debug'>
+}
+
+/**
+ * Development / debug console adapter.
+ * Enabled ONLY when `NODE_ENV=development` or `NEXT_PUBLIC_TRACKING_DEBUG=true`.
+ */
+export function createDebugConsoleAdapter(
+  options: DebugConsoleAdapterOptions = {}
+): WebTrackingAdapter {
+  return {
+    name: 'debug_console',
+    isEnabled() {
+      if (options.enabled !== undefined) return options.enabled
+      const debugFlag = readPublicEnvFlag(options.env, 'NEXT_PUBLIC_TRACKING_DEBUG')
+      if (debugFlag === 'true') return true
+      if (debugFlag === 'false') return false
+      return readPublicEnvFlag(options.env, 'NODE_ENV') === 'development'
+    },
+    track(event: DispatchedWebEvent): void {
+      const targetLogger = options.logger ?? (typeof console !== 'undefined' ? console : null)
+      if (!targetLogger || typeof targetLogger.debug !== 'function') return
+      targetLogger.debug('[d4u:track]', event.event_name, {
+        event_id: event.event_id,
+        event_time: event.event_time,
+        metadata: event.metadata,
+        properties: event.properties,
+        items: event.items,
+        attribution: event.attribution,
+      })
+    },
+  }
+}
+
+/**
+ * Optional, decoupled Zernio Web adapter.
+ *
+ * Vendor-lock-in guardrails:
+ * - Strictly DISABLED by default (`NEXT_PUBLIC_ZERNIO_WEB_ENABLED=false`).
+ * - Zero external network requests when disabled.
+ * - Never depends on `@zernio/tracking`, never owns attribution cookies, and
+ *   never attaches automatic DOM form-capture listeners even when enabled.
+ */
+export function createZernioWebAdapter(
+  options: ZernioWebAdapterConfig & { env?: Record<string, string | undefined> } = {}
+): WebTrackingAdapter {
+  const resolveEnabled = () => {
+    const enabled =
+      options.enabled ??
+      readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_ENABLED') === 'true'
+    if (!enabled) return false
+    const endpoint = (
+      options.endpoint ??
+      readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT') ??
+      ''
+    ).trim()
+    return /^https:\/\/[^\s]+$/i.test(endpoint)
+  }
+
+  return {
+    name: 'zernio_web',
+    isEnabled: resolveEnabled,
+    async track(event: DispatchedWebEvent): Promise<void> {
+      if (!resolveEnabled()) return
+      const endpoint = (
+        options.endpoint ??
+        readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT') ??
+        ''
+      ).trim()
+      if (!/^https:\/\/[^\s]+$/i.test(endpoint)) return
+
+      const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null)
+      if (!fetchImpl) return
+
+      const publicKey = (
+        options.publicKey ??
+        readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_KEY') ??
+        ''
+      ).trim()
+
+      try {
+        await fetchImpl(endpoint, {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(publicKey ? { 'x-api-key': publicKey } : {}),
+          },
+          body: JSON.stringify({
+            event_id: event.event_id,
+            event_name: event.event_name,
+            event_time: event.event_time,
+            source: 'web',
+            items: event.items,
+            metadata: event.metadata,
+            attribution: event.attribution,
+          }),
+        })
+      } catch {
+        // Silent isolation.
+      }
+    },
+  }
+}
+
+// --- Reserved Pluggable Adapter Factories (Zero-Modification Extension Slots) ---
+// Future waves can plug GA4, Meta Pixel, Microsoft Clarity, or PostHog into the
+// unified `track()` dispatcher without touching any business page or component.
+
+export function createGa4Adapter(config: Ga4AdapterConfig = {}): WebTrackingAdapter {
+  return {
+    name: 'ga4',
+    isEnabled: () => Boolean(config.enabled && config.measurementId),
+    track(_event: DispatchedWebEvent): void {
+      // Reserved plugin slot for future GA4 client delivery.
+    },
+  }
+}
+
+export function createMetaPixelAdapter(
+  config: MetaPixelAdapterConfig = {}
+): WebTrackingAdapter {
+  return {
+    name: 'meta_pixel',
+    isEnabled: () => Boolean(config.enabled && config.pixelId),
+    track(_event: DispatchedWebEvent): void {
+      // Reserved plugin slot for future Meta Pixel client delivery.
+    },
+  }
+}
+
+export function createClarityAdapter(
+  config: ClarityAdapterConfig = {}
+): WebTrackingAdapter {
+  return {
+    name: 'clarity',
+    isEnabled: () => Boolean(config.enabled && config.projectId),
+    track(_event: DispatchedWebEvent): void {
+      // Reserved plugin slot for future Microsoft Clarity client delivery.
+    },
+  }
+}
+
+export function createPostHogAdapter(
+  config: PostHogAdapterConfig = {}
+): WebTrackingAdapter {
+  return {
+    name: 'posthog',
+    isEnabled: () => Boolean(config.enabled && config.apiKey),
+    track(_event: DispatchedWebEvent): void {
+      // Reserved plugin slot for future PostHog client delivery.
+    },
+  }
+}
