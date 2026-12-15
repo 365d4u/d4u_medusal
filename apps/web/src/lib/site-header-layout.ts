@@ -15,13 +15,19 @@ export const MEGA_MENU_MIN_COLUMN_WIDTH_PX = 160
 export const ANNOUNCEMENT_ROTATE_INTERVAL_MS = 5000
 
 /**
+ * CSS custom property on `document.documentElement` synced live to the rendered
+ * sticky `<header>` height (including the optional top announcement bar).
+ */
+export const HEADER_HEIGHT_CSS_VAR = '--d4u-header-height'
+
+/**
  * Viewport-height scroll safety classes for the desktop Mega-Menu panel.
- * Accounts for the sticky `<header>` height when the compact announcement strip
- * (~36px single-line, up to ~48px wrapped) is pinned together with the white nav
- * bar (89px at `lg`, 121px at `xl`), preventing bottom clipping on shorter viewports.
+ * Dynamically tracks `--d4u-header-height` (SSR fallback 158px) so the panel
+ * stays cleanly inside the viewport whether the announcement strip is visible
+ * or hidden and regardless of wrapping height.
  */
 export const MEGA_MENU_SCROLL_CLASSES =
-  'max-h-[calc(100dvh-144px)] xl:max-h-[calc(100dvh-176px)] overflow-y-auto overscroll-contain'
+  'max-h-[calc(100dvh-var(--d4u-header-height,158px)-12px)] overflow-y-auto overscroll-contain'
 
 /**
  * Normalizes `SiteHeader` announcement props without injecting stale hardcoded fallback copy.

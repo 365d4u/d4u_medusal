@@ -275,7 +275,7 @@ export function CartPageClient() {
           </div>
 
           {/* Right Column: Promo Code & Order Summary */}
-          <div className="lg:col-span-4 lg:sticky lg:top-[150px] space-y-4">
+          <div className="lg:col-span-4 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-4">
             <Card padding="md" className="space-y-5">
               <h2 className="m-0 text-lg font-semibold text-[#111111]">
                 Order Summary

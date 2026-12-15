@@ -1218,7 +1218,7 @@ export function ProductDetailClient({
       {/* Right Column (~42%): Proposal C Conversion Hierarchy */}
       <div
         id="pdp-buy-box"
-        className="lg:col-span-5 lg:sticky lg:top-[146px] scroll-mt-[146px] flex flex-col gap-5"
+        className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
       >
         {/* 1. Eyebrow & Honest Review / Q&A Anchor + Title + Price */}
         <div className="flex flex-col gap-2.5">

@@ -5,6 +5,7 @@ import { describe, it } from 'node:test'
 import {
   ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
+  HEADER_HEIGHT_CSS_VAR,
   MEGA_MENU_MIN_COLUMN_WIDTH_PX,
   MEGA_MENU_SCROLL_CLASSES,
   getMegaMenuColumnCountAtWidth,
@@ -121,10 +122,13 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
     assert.equal(headerSource.includes('d4u_cust_at'), false)
   })
 
-  it('Item 220/221: enforces empty-hide announcement behavior, sticky-header placement, zero bounce, and zero backdrop-blur', async () => {
+  it('Item 220/221/223: enforces empty-hide announcement behavior, sticky-header placement, dynamic --d4u-header-height sync, zero bounce, and zero backdrop-blur', async () => {
     assert.equal(ANNOUNCEMENT_ROTATE_INTERVAL_MS, 5000)
-    assert.match(MEGA_MENU_SCROLL_CLASSES, /max-h-\[calc\(100dvh-144px\)\]/)
-    assert.match(MEGA_MENU_SCROLL_CLASSES, /xl:max-h-\[calc\(100dvh-176px\)\]/)
+    assert.equal(HEADER_HEIGHT_CSS_VAR, '--d4u-header-height')
+    assert.match(
+      MEGA_MENU_SCROLL_CLASSES,
+      /max-h-\[calc\(100dvh-var\(--d4u-header-height,158px\)-12px\)\]/
+    )
 
     // Explicit empty announcements array must hide the bar (never inject stale fallback copy)
     assert.deepEqual(resolveHeaderAnnouncements([], { text: 'Ignored', href: '/shop' }), [])
@@ -207,11 +211,17 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
       'Announcement bar must sit inside <header> above the white main nav row'
     )
     assert.match(headerSource, /<header[\s\S]*?className="sticky top-0 z-40 shrink-0 bg-white border-b border-\[#ece9e2\]"/)
+    assert.ok(headerSource.includes('ResizeObserver'))
+    assert.ok(headerSource.includes('HEADER_HEIGHT_CSS_VAR'))
+    assert.ok(headerSource.includes('removeProperty(HEADER_HEIGHT_CSS_VAR)'))
     assert.equal(headerSource.includes('DEFAULT_TOP_ANNOUNCEMENT'), false)
     assert.equal(headerSource.includes('d4u-header-ad-enter'), false)
     assert.equal(headerSource.includes('backdrop-blur'), false)
 
-    // CSS replaces legacy bounce keyframes with reduced-motion-aware swap transition
+    // CSS defines responsive SSR fallback values for --d4u-header-height and replaces legacy bounce keyframes
+    assert.match(cssSource, /--d4u-header-height:\s*108px;/)
+    assert.match(cssSource, /@media\s*\(min-width:\s*1024px\)\s*\{[\s\S]*?--d4u-header-height:\s*126px;/)
+    assert.match(cssSource, /@media\s*\(min-width:\s*1280px\)\s*\{[\s\S]*?--d4u-header-height:\s*158px;/)
     assert.equal(cssSource.includes('d4u-header-ad-enter'), false)
     assert.ok(cssSource.includes('.d4u-announcement-swap'))
     assert.match(cssSource, /prefers-reduced-motion:\s*reduce/)

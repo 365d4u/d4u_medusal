@@ -91,7 +91,7 @@ export default function FaqsPage() {
                     <details
                       key={item.id}
                       id={item.id}
-                      className="group scroll-mt-[132px]"
+                      className="group scroll-mt-[calc(var(--d4u-header-height,158px)+20px)]"
                     >
                       <summary className="flex cursor-pointer items-center justify-between gap-4 px-5 py-4 sm:px-6 sm:py-5 text-left text-[16px] sm:text-[17px] font-semibold leading-[1.4] text-[#0B0B0B] hover:bg-[#FAFAFA] transition-colors list-none select-none">
                         <span>{item.question}</span>

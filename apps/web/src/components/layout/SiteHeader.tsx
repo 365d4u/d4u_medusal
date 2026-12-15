@@ -1,6 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
@@ -10,6 +17,7 @@ import { Drawer } from '@/components/ui/Drawer'
 import {
   ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
+  HEADER_HEIGHT_CSS_VAR,
   MEGA_MENU_SCROLL_CLASSES,
   getMegaMenuGridClass,
   getMegaMenuSubtitle,
@@ -22,6 +30,9 @@ import {
   type NavSubItem,
   type TopAnnouncement,
 } from '@/lib/storefront-api'
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 const QUICK_SEARCH_TERMS = [
   'Cuban Chain',
@@ -231,6 +242,42 @@ export function SiteHeader({
       : 0
   const activeAd = adsList[safeAdIndex] ?? null
   const activeAdHref = activeAd?.href ?? null
+
+  const syncHeaderHeight = useCallback(() => {
+    const el = headerRef.current
+    if (!el || typeof document === 'undefined') return
+    const nextHeight = Math.ceil(el.getBoundingClientRect().height)
+    if (nextHeight > 0) {
+      document.documentElement.style.setProperty(
+        HEADER_HEIGHT_CSS_VAR,
+        `${nextHeight}px`
+      )
+    }
+  }, [])
+
+  useIsomorphicLayoutEffect(() => {
+    const el = headerRef.current
+    if (!el || typeof document === 'undefined') return
+
+    syncHeaderHeight()
+
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncHeaderHeight)
+      observer.observe(el)
+    }
+    window.addEventListener('resize', syncHeaderHeight, { passive: true })
+
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', syncHeaderHeight)
+      document.documentElement.style.removeProperty(HEADER_HEIGHT_CSS_VAR)
+    }
+  }, [syncHeaderHeight])
+
+  useIsomorphicLayoutEffect(() => {
+    syncHeaderHeight()
+  }, [syncHeaderHeight, adsList.length, safeAdIndex])
   const shouldAnimateAdSwap = hasAdTransitioned && hasMultipleAds
   const activeAdKey = shouldAnimateAdSwap
     ? `${safeAdIndex}-${activeAd?.text ?? ''}`

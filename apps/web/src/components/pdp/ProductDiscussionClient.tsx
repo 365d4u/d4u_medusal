@@ -568,7 +568,7 @@ export function ProductDiscussionClient({
       id="questions-discussion"
       aria-labelledby="pdp-reviews-qa-heading"
       data-pdp-reviews-qa-section="true"
-      className="mt-16 border-t border-[#E5E2DC] pt-12 space-y-7 scroll-mt-24"
+      className="mt-16 border-t border-[#E5E2DC] pt-12 space-y-7 scroll-mt-[calc(var(--d4u-header-height,158px)+20px)]"
     >
       {/* Unified Luxury Dual-Tab Header */}
       <div className="space-y-4">

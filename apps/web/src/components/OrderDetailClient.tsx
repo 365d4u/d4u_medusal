@@ -1758,7 +1758,7 @@ function OrderDetailContent({
             </div>
 
             {/* Right Column: Flexible Payment Top-Up Panel */}
-            <aside className="lg:col-span-5 lg:sticky lg:top-28 space-y-5">
+            <aside className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
               {canPay ? (
                 <Card padding="md" className="space-y-6">
                   <div>

@@ -19,7 +19,7 @@ export function EditorialSection({
   return (
     <section
       id={id}
-      className="scroll-mt-[132px] border-b border-[#EFEFEF] pb-8 mb-8 last:border-b-0 last:pb-0 last:mb-0"
+      className="scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] border-b border-[#EFEFEF] pb-8 mb-8 last:border-b-0 last:pb-0 last:mb-0"
     >
       {eyebrow ? (
         <p className="m-0 mb-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
