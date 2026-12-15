@@ -1,12 +1,14 @@
+import { SITE_UI_ASSETS } from '@/lib/site-assets'
+
 const SETTING_BRAND_ICONS = [
-  { alt: 'Lab Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181718.png' },
-  { alt: 'Mosaic Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181725.png' },
-  { alt: 'Woven Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181728.png' },
-  { alt: 'Chandelier Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181730.png' },
-  { alt: 'Enamel Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181733.png' },
-  { alt: 'Galaxy Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181736.png' },
-  { alt: 'Honeycomb Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181738.png' },
-  { alt: 'Invisible Setting', src: 'https://img.3654u.top/c365/2025/11/20251103-181742.png' },
+  { alt: 'Lab Setting', src: SITE_UI_ASSETS.settings['01'] },
+  { alt: 'Mosaic Setting', src: SITE_UI_ASSETS.settings['02'] },
+  { alt: 'Woven Setting', src: SITE_UI_ASSETS.settings['03'] },
+  { alt: 'Chandelier Setting', src: SITE_UI_ASSETS.settings['04'] },
+  { alt: 'Enamel Setting', src: SITE_UI_ASSETS.settings['05'] },
+  { alt: 'Galaxy Setting', src: SITE_UI_ASSETS.settings['06'] },
+  { alt: 'Honeycomb Setting', src: SITE_UI_ASSETS.settings['07'] },
+  { alt: 'Invisible Setting', src: SITE_UI_ASSETS.settings['08'] },
 ] as const
 
 const REPEATED_SETS = [0, 1, 2, 3] as const
