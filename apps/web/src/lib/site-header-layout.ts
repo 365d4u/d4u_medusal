@@ -16,11 +16,12 @@ export const ANNOUNCEMENT_ROTATE_INTERVAL_MS = 5000
 
 /**
  * Viewport-height scroll safety classes for the desktop Mega-Menu panel.
- * Accounts for the sticky nav bar height (88px at `lg`, 120px at `xl`) plus
- * the non-sticky top announcement strip (~36px) when opened at `scrollY = 0`.
+ * Accounts for the sticky `<header>` height when the compact announcement strip
+ * (~36px single-line, up to ~48px wrapped) is pinned together with the white nav
+ * bar (89px at `lg`, 121px at `xl`), preventing bottom clipping on shorter viewports.
  */
 export const MEGA_MENU_SCROLL_CLASSES =
-  'max-h-[calc(100dvh-128px)] xl:max-h-[calc(100dvh-160px)] overflow-y-auto overscroll-contain'
+  'max-h-[calc(100dvh-144px)] xl:max-h-[calc(100dvh-176px)] overflow-y-auto overscroll-contain'
 
 /**
  * Normalizes `SiteHeader` announcement props without injecting stale hardcoded fallback copy.
