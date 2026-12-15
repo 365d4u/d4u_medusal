@@ -317,7 +317,7 @@ export function resolvePdpPriceState(input: {
   currencyCode: string
   quantity?: number
 }): PdpPriceDisplayState {
-  if (input.isCustomQuote) {
+  if (input.isCustomQuote || input.customPricing?.pricing_mode === 'custom_quote') {
     const customPricingDisplay = resolveCustomProductPricingDisplay(
       input.customPricing
     )

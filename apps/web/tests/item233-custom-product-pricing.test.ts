@@ -264,7 +264,7 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
     assert.equal(customCard.price, null)
     assert.deepEqual(customCard.customPricing, PRICING_RANGE_DEPOSIT)
 
-    // Standard product forces customPricing: null even if stale payload accidentally carried custom_pricing
+    // Standard product with custom_pricing: null or pricing_mode: 'standard' stays unaffected
     const standardCard = projectProductCard({
       id: 'prod_std_card',
       handle: 'cuban-chain',
@@ -274,7 +274,15 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
       currency_code: 'USD',
       has_price_range: true,
       requires_quote: false,
-      custom_pricing: PRICING_RANGE_DEPOSIT,
+      custom_pricing: {
+        pricing_mode: 'standard',
+        currency_code: 'usd',
+        deposit_cents: null,
+        estimated_total_min_cents: null,
+        estimated_total_max_cents: null,
+        estimated_price_note: null,
+        self_serve_deposit_enabled: false,
+      },
       is_ready_to_ship: true,
       in_stock: true,
     })
@@ -282,6 +290,137 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
     assert.equal(standardCard.requiresQuote, false)
     assert.equal(standardCard.price, '290.00')
     assert.equal(standardCard.customPricing, null)
+
+    // Fail-closed: contract-violating requires_quote: false + custom_pricing.pricing_mode === 'custom_quote' is rejected
+    assert.equal(
+      projectProductCard({
+        id: 'prod_conflict_card',
+        handle: 'conflict-card',
+        title: 'Conflicting Quote Card',
+        from_price: '100.00',
+        currency_code: 'USD',
+        requires_quote: false,
+        custom_pricing: PRICING_DEPOSIT_ONLY,
+        in_stock: true,
+      }),
+      null
+    )
+    assert.equal(
+      projectHydratedWishlistProduct({
+        id: 'prod_conflict_wish',
+        handle: 'conflict-wish',
+        title: 'Conflicting Wishlist Piece',
+        requires_quote: false,
+        custom_pricing: PRICING_DEPOSIT_ONLY,
+        variants: [
+          {
+            id: 'var_conflict',
+            title: 'Default',
+            calculated_price: { calculated_amount: 100, currency_code: 'usd' },
+          },
+        ],
+      }),
+      null
+    )
+    assert.equal(
+      projectCanonicalProductDetail(
+        {
+          id: 'prod_conflict_pdp',
+          sales_channel_id: 'sc_default',
+          region_id: 'reg_usd',
+          handle: 'conflict-pdp',
+          title: 'Conflicting Canonical PDP',
+          subtitle: null,
+          thumbnail: 'https://img.365d4u.com/conflict.jpg',
+          hover_image: null,
+          currency_code: 'usd',
+          from_price: '100.00',
+          compare_at_price: null,
+          has_price_range: false,
+          is_ready_to_ship: false,
+          requires_quote: false,
+          custom_pricing: PRICING_DEPOSIT_ONLY,
+          in_stock: true,
+          sale: null,
+          rating_avg: null,
+          review_count: 0,
+          category_handles: ['high-custom'],
+          created_at: '2026-01-01T00:00:00.000Z',
+          description: '',
+          specifications: '',
+          media: [{ type: 'image', url: 'https://img.365d4u.com/conflict.jpg' }],
+          options: [],
+          categories: [{ id: 'pcat_hc', handle: 'high-custom', name: 'High Custom' }],
+          tags: [],
+          variants: [
+            {
+              id: 'var_conflict_100',
+              title: 'Default',
+              sku: 'CONF-100',
+              options: [],
+              price: '100.00',
+              compare_at_price: null,
+              in_stock: true,
+              sale: null,
+            },
+          ],
+        },
+        { id: 'reg_usd', name: 'US', currency_code: 'usd' }
+      ),
+      null
+    )
+    assert.equal(
+      projectProductDetail(
+        {
+          id: 'prod_conflict_native',
+          handle: 'conflict-native',
+          title: 'Conflicting Native PDP',
+          requires_quote: false,
+          custom_pricing: PRICING_DEPOSIT_ONLY,
+        },
+        [
+          {
+            id: 'var_conflict_50',
+            title: 'Default',
+            calculated_price: { calculated_amount: 50, currency_code: 'usd' },
+          },
+        ]
+      ),
+      null
+    )
+
+    // Belt-and-suspenders: even an in-memory conflicting object never yields Add to Bag or Offer.price
+    const conflictPdpState = resolvePdpPriceState({
+      isCustomQuote: false,
+      customPricing: PRICING_DEPOSIT_ONLY,
+      selectedVariantPrice: '100.00',
+      minPrice: '100.00',
+      currencyCode: 'USD',
+    })
+    assert.equal(conflictPdpState.kind, 'custom_quote')
+    assert.equal(
+      resolveStickyBarAction({
+        priceState: conflictPdpState,
+        inStock: true,
+        isSubmitting: false,
+      }).kind,
+      'custom_quote'
+    )
+    assert.equal(
+      'offers' in
+        buildProductJsonLd({
+          title: 'Conflicting In-Memory Piece',
+          subtitle: null,
+          media: [],
+          isCustomQuote: false,
+          customPricing: PRICING_DEPOSIT_ONLY,
+          currencyCode: 'USD',
+          minPrice: '100.00',
+          maxPrice: '100.00',
+          variants: [{ inStock: true }],
+        }),
+      false
+    )
 
     // Unmigrated legacy quote card without custom_pricing degrades cleanly to null
     const legacyQuoteCard = projectProductCard({
@@ -646,7 +785,87 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     },
   ]
 
+  const LONG_UNBROKEN_NOTE = 'A'.repeat(240)
+
   function buildDetailResponse(handle: string) {
+    if (handle === 'custom-long-note-with-deposit') {
+      return {
+        region: { id: 'reg_usd', name: 'US', currency_code: 'usd' },
+        product: {
+          ...CATALOG_FIXTURES[0],
+          id: 'prod_item233_long_note_deposit',
+          handle,
+          title: 'Bespoke Diamond Medallion (240-Char Note + Deposit)',
+          custom_pricing: {
+            ...PRICING_RANGE_DEPOSIT,
+            estimated_price_note: LONG_UNBROKEN_NOTE,
+          },
+          description: '<p>Custom medallion.</p>',
+          specifications: '',
+          media: [{ type: 'image', url: CATALOG_FIXTURES[0].thumbnail }],
+          options: [],
+          categories: [{ id: 'pcat_hc', handle: 'high-custom', name: 'High Custom' }],
+          tags: [],
+          variants: [],
+        },
+      }
+    }
+    if (handle === 'custom-long-note-no-deposit') {
+      return {
+        region: { id: 'reg_usd', name: 'US', currency_code: 'usd' },
+        product: {
+          ...CATALOG_FIXTURES[2],
+          id: 'prod_item233_long_note_no_deposit',
+          handle,
+          title: 'Bespoke Crest Ring (240-Char Note, No Deposit)',
+          custom_pricing: {
+            ...PRICING_SINGLE_NO_DEPOSIT,
+            estimated_price_note: LONG_UNBROKEN_NOTE,
+          },
+          description: '<p>Custom signet ring.</p>',
+          specifications: '',
+          media: [{ type: 'image', url: CATALOG_FIXTURES[2].thumbnail }],
+          options: [],
+          categories: [{ id: 'pcat_hc', handle: 'high-custom', name: 'High Custom' }],
+          tags: [],
+          variants: [],
+        },
+      }
+    }
+    if (handle === 'conflicting-upstream-quote-piece') {
+      return {
+        region: { id: 'reg_usd', name: 'US', currency_code: 'usd' },
+        product: {
+          ...CATALOG_FIXTURES[3],
+          id: 'prod_item233_conflict',
+          handle,
+          title: 'Conflicting Upstream Custom Piece',
+          requires_quote: false,
+          from_price: '100.00',
+          in_stock: true,
+          custom_pricing: PRICING_DEPOSIT_ONLY,
+          description: '<p>Should fail closed.</p>',
+          specifications: '',
+          media: [{ type: 'image', url: CATALOG_FIXTURES[3].thumbnail }],
+          options: [{ id: 'opt_def', title: 'Size', values: ['Standard'] }],
+          categories: [{ id: 'pcat_hc', handle: 'high-custom', name: 'High Custom' }],
+          tags: [],
+          variants: [
+            {
+              id: 'var_conflict_100',
+              title: 'Standard',
+              sku: 'CONF-100',
+              options: [{ option_id: 'opt_def', value: 'Standard' }],
+              price: '100.00',
+              compare_at_price: null,
+              in_stock: true,
+              sale: null,
+            },
+          ],
+        },
+      }
+    }
+
     const card = CATALOG_FIXTURES.find((p) => p.handle === handle)
     if (!card) return null
     const isStd = !card.requires_quote
@@ -1021,13 +1240,53 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     assert.equal(await stdCard.locator('[data-custom-pricing-kind]').count(), 0)
     await assertLayoutHygiene(p, '/shop 1440x900')
 
-    // 2. /shop mobile (390x844)
-    await p.setViewportSize({ width: 390, height: 844 })
-    await p.goto('/shop', { waitUntil: 'networkidle' })
-    await p.locator('[data-waterfall-card="prod_item233_range_deposit"]').first().waitFor({ state: 'visible' })
-    await assertLayoutHygiene(p, '/shop 390x844')
+    // 2. /shop narrow mobile viewports (360x800 & 390x844): assert ZERO price truncation (`scrollWidth <= clientWidth`)
+    async function assertNoPriceTruncation(viewportLabel: string, cardSelector: string) {
+      const violations = await p.evaluate((selector) => {
+        const issues: string[] = []
+        const cards = document.querySelectorAll(selector)
+        for (const card of cards) {
+          const primary = card.querySelector<HTMLElement>('[data-card-price-primary="true"]')
+          const secondary = card.querySelector<HTMLElement>('[data-card-price-secondary="true"]')
+          if (primary && primary.scrollWidth > primary.clientWidth + 1) {
+            issues.push(
+              `primary truncated (${primary.textContent?.trim()}): scrollWidth=${primary.scrollWidth} > clientWidth=${primary.clientWidth}`
+            )
+          }
+          if (secondary && secondary.scrollWidth > secondary.clientWidth + 1) {
+            issues.push(
+              `secondary truncated (${secondary.textContent?.trim()}): scrollWidth=${secondary.scrollWidth} > clientWidth=${secondary.clientWidth}`
+            )
+          }
+          const waterfallFooter = card.closest<HTMLElement>('[data-waterfall-card] > div:last-child')
+          if (waterfallFooter && waterfallFooter.scrollHeight > waterfallFooter.clientHeight + 1) {
+            issues.push(
+              `waterfall footer vertically clipped (${primary?.textContent?.trim()} / ${secondary?.textContent?.trim()}): scrollHeight=${waterfallFooter.scrollHeight} > clientHeight=${waterfallFooter.clientHeight}`
+            )
+          }
+        }
+        return { count: cards.length, issues }
+      }, cardSelector)
+      assert.ok(violations.count > 0, `${viewportLabel}: expected matching custom cards`)
+      assert.deepEqual(
+        violations.issues,
+        [],
+        `${viewportLabel}: price text must not truncate on narrow viewports`
+      )
+    }
 
-    // 3. /share-collection (ProductCard grid)
+    for (const vp of [
+      { width: 360, height: 800, name: '/shop 360x800' },
+      { width: 390, height: 844, name: '/shop 390x844' },
+    ]) {
+      await p.setViewportSize({ width: vp.width, height: vp.height })
+      await p.goto('/shop', { waitUntil: 'networkidle' })
+      await p.locator('[data-waterfall-card="prod_item233_range_deposit"]').first().waitFor({ state: 'visible' })
+      await assertNoPriceTruncation(vp.name, '[data-waterfall-card] [data-custom-pricing-kind]')
+      await assertLayoutHygiene(p, vp.name)
+    }
+
+    // 3. /share-collection (ProductCard grid): verify 1440x900, 390x844, and 360x800 zero truncation
     await p.setViewportSize({ width: 1440, height: 900 })
     await p.goto('/share-collection?token=11111111-1111-4111-8111-111111111111', {
       waitUntil: 'networkidle',
@@ -1039,9 +1298,24 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     assert.ok(shareText.includes('Start with $100 deposit'))
     assert.ok(shareText.includes('Made to order · Request a quote'))
     assert.ok(shareText.includes('$290.00'))
+    await assertNoPriceTruncation('/share-collection 1440x900', 'main a [data-custom-pricing-kind]')
     await assertLayoutHygiene(p, '/share-collection 1440x900')
 
+    for (const vp of [
+      { width: 390, height: 844, name: '/share-collection 390x844' },
+      { width: 360, height: 800, name: '/share-collection 360x800' },
+    ]) {
+      await p.setViewportSize({ width: vp.width, height: vp.height })
+      await p.goto('/share-collection?token=11111111-1111-4111-8111-111111111111', {
+        waitUntil: 'networkidle',
+      })
+      await p.locator('[data-custom-pricing-kind="range"]').first().waitFor({ state: 'visible' })
+      await assertNoPriceTruncation(vp.name, 'main a [data-custom-pricing-kind]')
+      await assertLayoutHygiene(p, vp.name)
+    }
+
     // 4. /search & /product-category/high-custom (WaterfallProductCard)
+    await p.setViewportSize({ width: 1440, height: 900 })
     await p.goto('/search?q=custom', { waitUntil: 'networkidle' })
     await p.locator('[data-waterfall-card="prod_item233_range_deposit"]').first().waitFor({ state: 'visible' })
     await assertLayoutHygiene(p, '/search 1440x900')
@@ -1223,5 +1497,37 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       availability: 'https://schema.org/InStock',
     })
     await assertLayoutHygiene(p, 'PDP standard 1440x900')
+
+    // 7. Extreme 240-char unbroken estimated_price_note on 390x844 (both with-deposit and no-deposit branches)
+    await p.setViewportSize({ width: 390, height: 844 })
+    for (const handle of [
+      'custom-long-note-with-deposit',
+      'custom-long-note-no-deposit',
+    ]) {
+      await p.goto(`/product/${handle}`, { waitUntil: 'networkidle' })
+      const noteEl = p.locator('[data-testid="pdp-custom-price-note"]').first()
+      await noteEl.waitFor({ state: 'visible' })
+      assert.equal((await noteEl.textContent())?.trim(), LONG_UNBROKEN_NOTE)
+      const noteBox = await noteEl.evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }))
+      assert.ok(
+        noteBox.scrollWidth <= noteBox.clientWidth + 1,
+        `${handle}: 240-char unbroken note overflowed its box (${noteBox.scrollWidth} > ${noteBox.clientWidth})`
+      )
+      await assertLayoutHygiene(p, `PDP ${handle} 390x844`)
+    }
+
+    // 8. End-to-end fail-closed test: conflicting upstream requires_quote:false + custom_quote NEVER renders Add to Bag or Offer.price
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await p.goto('/product/conflicting-upstream-quote-piece', { waitUntil: 'networkidle' })
+    const mainText = (await p.locator('main').first().textContent()) ?? ''
+    assert.ok(
+      mainText.includes('Unable to Load Product Details Right Now'),
+      'Conflicting upstream payload must fail closed to unavailable detail screen'
+    )
+    assert.equal(await p.locator('main button', { hasText: /Add to Bag/i }).count(), 0)
+    assert.equal(await p.locator('script[type="application/ld+json"]').count(), 0)
   })
 })

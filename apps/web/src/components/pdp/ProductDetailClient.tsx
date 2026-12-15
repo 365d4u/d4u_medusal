@@ -1220,10 +1220,10 @@ export function ProductDetailClient({
       {/* Right Column (~42%): Proposal C Conversion Hierarchy */}
       <div
         id="pdp-buy-box"
-        className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
+        className="lg:col-span-5 min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
       >
         {/* 1. Eyebrow & Honest Review / Q&A Anchor + Title + Price */}
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2.5 min-w-0">
           <div className="flex items-center justify-between gap-3 min-h-[18px]">
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
               {eyebrowLabel}
@@ -1282,7 +1282,7 @@ export function ProductDetailClient({
           {/* 2. Price & Stock / SKU Row (Strict Business Pricing Invariants) */}
           {priceState.kind === 'custom_quote' ? (
             <div
-              className="flex flex-col gap-3 pt-0.5"
+              className="flex flex-col gap-3 pt-0.5 min-w-0"
               data-custom-pricing-kind={priceState.customPricingDisplay?.kind ?? 'quote_only'}
             >
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -1297,7 +1297,7 @@ export function ProductDetailClient({
               {priceState.customPricingDisplay?.deposit_label ? (
                 <div
                   data-testid="pdp-custom-deposit-card"
-                  className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-3 flex flex-col gap-1"
+                  className="min-w-0 rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-3 flex flex-col gap-1"
                 >
                   <p
                     data-testid="pdp-custom-deposit-label"
@@ -1316,7 +1316,7 @@ export function ProductDetailClient({
                   {priceState.estimatedPriceNote ? (
                     <p
                       data-testid="pdp-custom-price-note"
-                      className="m-0 mt-1 border-t border-[#E5E5E5] pt-2 text-[12px] leading-[1.5] text-[#595959]"
+                      className="m-0 mt-1 border-t border-[#E5E5E5] pt-2 text-[12px] leading-[1.5] text-[#595959] break-words [overflow-wrap:anywhere]"
                     >
                       {priceState.estimatedPriceNote}
                     </p>
@@ -1325,7 +1325,7 @@ export function ProductDetailClient({
               ) : priceState.estimatedPriceNote ? (
                 <p
                   data-testid="pdp-custom-price-note"
-                  className="m-0 text-[12.5px] leading-[1.5] text-[#595959]"
+                  className="m-0 text-[12.5px] leading-[1.5] text-[#595959] break-words [overflow-wrap:anywhere]"
                 >
                   {priceState.estimatedPriceNote}
                 </p>

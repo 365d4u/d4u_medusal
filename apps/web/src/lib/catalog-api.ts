@@ -4,6 +4,7 @@ import {
   UpstreamTimeoutError,
 } from './bounded-json.ts'
 import {
+  hasConflictingCustomQuotePricing,
   parseStoreCustomProductPricing,
   type StoreCustomProductPricing,
 } from './custom-product-pricing.ts'
@@ -1768,10 +1769,20 @@ export function projectProductDetail(
     })
   }
 
+  if (hasConflictingCustomQuotePricing(prod.requires_quote === true, prod.custom_pricing)) {
+    // Fail-closed: refuse contract-violating response where requires_quote: false
+    // conflicts with custom_pricing.pricing_mode === 'custom_quote' (never expose
+    // standard Add to Bag or Offer.price for a custom piece).
+    if (prod.requires_quote === false) {
+      return null
+    }
+  }
+
   const isCustomQuote =
     prod.requires_quote === true ||
     isHighCustomCategory ||
-    eligibleVariants.length === 0
+    eligibleVariants.length === 0 ||
+    hasConflictingCustomQuotePricing(false, prod.custom_pricing)
   const customPricing = isCustomQuote
     ? parseStoreCustomProductPricing(prod.custom_pricing)
     : null
@@ -1916,6 +1927,11 @@ export function projectCanonicalProductDetail(
   const fromPrice = parseCanonicalPrice(prod.from_price)
   if (prod.from_price !== null && fromPrice === null) return null
   if (typeof prod.requires_quote !== 'boolean') return null
+  // Contract parity (`packages/contracts/src/storefront.ts:280`): fail closed when
+  // `requires_quote: false` conflicts with `custom_pricing.pricing_mode === 'custom_quote'`.
+  if (hasConflictingCustomQuotePricing(prod.requires_quote, prod.custom_pricing)) {
+    return null
+  }
 
   const salesChannelId =
     typeof prod.sales_channel_id === 'string' ? prod.sales_channel_id.trim() : ''
@@ -2769,6 +2785,9 @@ export function projectHydratedWishlistProduct(
 
   const requiresQuote =
     typeof rec.requires_quote === 'boolean' ? rec.requires_quote : isHighCustom
+  if (hasConflictingCustomQuotePricing(requiresQuote, rec.custom_pricing)) {
+    return null
+  }
 
   return projectProductCard({
     id,

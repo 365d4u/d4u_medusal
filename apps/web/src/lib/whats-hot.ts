@@ -196,7 +196,7 @@ export function resolveWhatsHotPriceDisplay(
     | 'sale'
   >
 ): WhatsHotPriceDisplay {
-  if (product.requiresQuote) {
+  if (product.requiresQuote || product.customPricing?.pricing_mode === 'custom_quote') {
     const customDisplay = resolveCustomProductPricingDisplay(product.customPricing)
     if (customDisplay) {
       return {

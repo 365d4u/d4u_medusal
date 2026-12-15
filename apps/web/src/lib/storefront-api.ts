@@ -1,5 +1,6 @@
 import { readBoundedJson } from './bounded-json.ts'
 import {
+  hasConflictingCustomQuotePricing,
   parseStoreCustomProductPricing,
   type StoreCustomProductPricing,
 } from './custom-product-pricing.ts'
@@ -484,6 +485,11 @@ export function projectProductCard(
     typeof rec.requires_quote === 'boolean'
       ? rec.requires_quote
       : rawEffectivePrice === null
+  // Contract parity (`packages/contracts/src/storefront.ts:280`): fail closed if
+  // `requires_quote: false` conflicts with `custom_pricing.pricing_mode === 'custom_quote'`.
+  if (hasConflictingCustomQuotePricing(requiresQuote, rec.custom_pricing)) {
+    return null
+  }
   const customPricing = requiresQuote
     ? parseStoreCustomProductPricing(rec.custom_pricing)
     : null

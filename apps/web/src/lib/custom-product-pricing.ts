@@ -19,6 +19,22 @@ export type {
 }
 
 /**
+ * Detects whether a raw upstream `custom_pricing` object declares
+ * `pricing_mode === 'custom_quote'` (even if other fields are incomplete),
+ * allowing callers to fail closed on contract-violating payloads where
+ * `requires_quote === false` conflicts with `custom_pricing.pricing_mode === 'custom_quote'`.
+ */
+export function hasConflictingCustomQuotePricing(
+  requiresQuote: boolean,
+  rawCustomPricing: unknown
+): boolean {
+  if (requiresQuote || rawCustomPricing == null || typeof rawCustomPricing !== 'object' || Array.isArray(rawCustomPricing)) {
+    return false
+  }
+  return (rawCustomPricing as Record<string, unknown>).pricing_mode === 'custom_quote'
+}
+
+/**
  * Safely validates and projects Store API `custom_pricing` using the shared
  * `packages/contracts` contract. Returns `null` for standard items, missing
  * fields (unmigrated legacy responses), or malformed payloads so callers
