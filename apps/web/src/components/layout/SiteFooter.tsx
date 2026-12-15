@@ -46,7 +46,7 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
       { label: 'Shop', href: '/shop' },
       { label: 'Custom', href: '/full-custom' },
       { label: 'Signature Designs', href: '/semi-custom' },
-      { label: 'Payment Card', href: '/pay' },
+      { label: 'My Custom Orders', href: '/account/custom-orders' },
     ],
   },
 ]

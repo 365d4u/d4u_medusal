@@ -484,8 +484,8 @@ export function PaymentReturnClient() {
                 View Payment Card
               </ButtonLink>
             ) : (
-              <ButtonLink href="/pay" variant="secondary">
-                Open Another Payment Card
+              <ButtonLink href="/" variant="secondary" prefetch={false}>
+                Continue Shopping
               </ButtonLink>
             )}
           </div>
@@ -667,11 +667,12 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : (
               <ButtonLink
-                href="/pay"
+                href="/account/custom-orders"
+                prefetch={false}
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
-                Open Payment Card
+                My Custom Orders
               </ButtonLink>
             )}
           </div>
@@ -705,11 +706,12 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : (
               <ButtonLink
-                href="/pay"
+                href="/account/custom-orders"
+                prefetch={false}
                 variant="primary"
                 className="w-full sm:w-auto"
               >
-                Open Payment Card
+                My Custom Orders
               </ButtonLink>
             )}
             {queryRef &&
@@ -748,11 +750,12 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : (
               <ButtonLink
-                href="/pay"
+                href="/contact"
+                prefetch={false}
                 variant="primary"
                 className="w-full sm:w-auto"
               >
-                Open Payment Card
+                Contact Support
               </ButtonLink>
             )}
             <ButtonLink
@@ -902,11 +905,12 @@ export function PaymentReturnClient() {
               Sign In to My Custom Orders
             </ButtonLink>
             <ButtonLink
-              href="/pay"
+              href="/contact"
+              prefetch={false}
               variant="secondary"
               className="w-full sm:w-auto"
             >
-              Open a Payment Card Link
+              Contact Support
             </ButtonLink>
           </div>
         </Card>
@@ -954,11 +958,12 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : (
               <ButtonLink
-                href="/pay"
+                href="/account/custom-orders"
+                prefetch={false}
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
-                Open Payment Card
+                My Custom Orders
               </ButtonLink>
             )}
           </div>

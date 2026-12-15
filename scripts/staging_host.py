@@ -397,7 +397,7 @@ def probe(service, legacy=False):
     require(asset)
     path = asset[1].decode()
     fetch(3001, path, 'javascript' if '.js' in path else 'text/css')
-    for route in ('/pay', '/account/login'):
+    for route in ('/shop', '/account/login'):
         require(b'<html' in fetch(3001, route, 'text/html').lower())
     require(json.loads(fetch(3001, '/account/api/cart', 'application/json'))['cart'] is None)
 

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowRight, Check, CreditCard, MessageCircle } from 'lucide-react'
+import { ArrowRight, Check, MessageCircle, PackageCheck } from 'lucide-react'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { PROCESS_PAYMENT_PLANS } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
@@ -92,12 +92,12 @@ export default function ProcessDetailPage() {
               <span>Confirm Your Plan</span>
             </Link>
             <Link
-              href="/pay"
+              href="/account/custom-orders"
               prefetch={false}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#D4D4D4] bg-white px-4 py-2 text-[13.5px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B] transition-colors"
             >
-              <CreditCard aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Order Payment Portal</span>
+              <PackageCheck aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>View Custom Orders</span>
             </Link>
           </div>
         </div>

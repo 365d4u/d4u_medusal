@@ -237,11 +237,11 @@ export function EditorialPageShell({
                   <span>support@custom365d.com</span>
                 </a>
                 <Link
-                  href="/pay"
+                  href="/account/custom-orders"
                   prefetch={false}
                   className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E5E5] bg-[#F8F9FA] px-4 py-2.5 text-[13px] font-medium text-[#333333] no-underline hover:border-[#0B0B0B] hover:text-[#0B0B0B] transition-colors"
                 >
-                  <span>Order Payment Portal</span>
+                  <span>My Custom Orders</span>
                   <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
                 </Link>
               </div>
