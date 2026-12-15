@@ -159,21 +159,42 @@ export function trackingOption<T extends string>(input: unknown, options: readon
   if (typeof input !== 'string' || !options.includes(input as T)) invalid('option')
   return input as T
 }
-export function trackingText(value: unknown, limit = 200) {
+const secretPattern = /(?:sk|rk)_(?:live|test)_|(?:api[_-]?key|password|secret|token)\s*[:=]|\bbearer\s+[A-Za-z0-9._-]{16,}/i
+const controls = /[\x00-\x1f\x7f-\x9f]/
+function boundedText(value: unknown, limit: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > limit ||
-      /[\x00-\x1f\x7f-\x9f@]|(?:sk|rk)_(?:live|test)_|(?:api[_-]?key|bearer|password|secret|token)\s*[:= ]/i.test(value) ||
-      /(?:^|[^\d])(?:\d[ -]?){13,19}(?!\d)/.test(value) && looksLikeCard(value)) invalid('text')
+      controls.test(value) || value.includes('@') || secretPattern.test(value)) invalid('text')
   return value.trim()
 }
-// Keep numeric ad identifiers while rejecting likely PANs in user-controlled strings.
+
+// Only free text is screened for payment numbers. Ad IDs and cookie timestamps
+// often pass the checksum by coincidence.
 function looksLikeCard(value: string) {
-  return (value.match(/(?:\d[ -]?){13,19}/g) ?? []).some(match => {
-    const digits = match.replace(/\D/g,'').split('').reverse()
-    return digits.reduce((sum,n,i) => {
+  for (const [,match] of value.matchAll(/(?:^|\D)(\d(?:[ -]?\d){12,18})(?!\d)/g)) {
+    const digits = match.replace(/\D/g,'')
+    const prefix = Number(digits.slice(0,4))
+    const mastercard = /^5[1-5]/.test(digits) || (prefix >= 2221 && prefix <= 2720)
+    if (!mastercard && !/^(?:4|3[47]|6011|65|64[4-9]|62|35|30[0-5]|3[689])/.test(digits)) continue
+    const sum = digits.split('').reverse().reduce((sum,n,i) => {
       const digit = Number(n) * (i%2 ? 2 : 1)
       return sum + (digit > 9 ? digit - 9 : digit)
-    },0) % 10 === 0
-  })
+    },0)
+    if (sum % 10 === 0) return true
+  }
+  return false
+}
+export function trackingText(value: unknown, limit = 200) {
+  const text = boundedText(value,limit)
+  if (looksLikeCard(text)) invalid('text')
+  return text
+}
+const adIdentifiers = new Set<keyof AttributionTouch>([
+  'ad_id','adset_id','campaign_id','fbclid','gclid','gbraid','wbraid','ttclid','fbp','fbc','ttp',
+])
+export function trackingAdIdentifier(value: unknown, limit: number = TOUCH_LIMITS.ad_id) {
+  const id = boundedText(value,limit)
+  if (!/^[\w.:~+/=-]+$/.test(id)) invalid('ad identifier')
+  return id
 }
 export function trackingId(value: unknown) {
   const id = trackingText(value)
@@ -192,15 +213,23 @@ export function trackingIsoTime(time: string | number) {
   return new Date(typeof time === 'string' ? time : seconds*1000).toISOString()
 }
 
-function publicPage(value: string) {
+function publicPage(value: unknown, limit: number) {
+  if (typeof value !== 'string') invalid('page')
+  // Check controls before URL normalization can silently remove tabs/newlines.
+  const page = value.split(/[?#]/,1)[0]
+  if (controls.test(page) || page.includes('\\')) invalid('page')
   try {
-    const relative = /^\/(?!\/)/.test(value)
-    if (!relative && !/^https?:\/\//i.test(value)) invalid('page')
-    const url = new URL(value,'https://store.invalid')
+    const raw = page.trim()
+    const relative = /^\/(?!\/)/.test(raw)
+    if (!relative && !/^https?:\/\//i.test(raw)) invalid('page')
+    const url = new URL(raw,'https://store.invalid')
+    const clean = (relative ? '' : url.origin) + url.pathname
     const path = decodeURIComponent(url.pathname)
-    if (url.username || url.password || /[%?#\\\x00-\x1f@]/.test(path) ||
+    if (url.username || url.password || clean.length > limit || /[%?#\\]/.test(path) ||
+        controls.test(path) || secretPattern.test(path) || looksLikeCard(path) ||
+        path.split('/').some(part=>part.includes('@') && !/^@[A-Za-z0-9._-]+$/.test(part)) ||
         /\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i.test(path)) invalid('page')
-    return (relative ? '' : url.origin) + url.pathname
+    return clean
   } catch { return invalid('page') }
 }
 export function parseAttributionTouch(value: unknown): AttributionTouch {
@@ -208,9 +237,13 @@ export function parseAttributionTouch(value: unknown): AttributionTouch {
   const result: AttributionTouch = {}
   for (const key of Object.keys(TOUCH_LIMITS) as (keyof AttributionTouch)[]) {
     if (input[key] == null) continue
-    const text = trackingText(input[key],TOUCH_LIMITS[key])
-    result[key] = key === 'captured_at' ? trackingIsoTime(text) :
-      key === 'landing_page' || key === 'referrer' ? publicPage(text) : text
+    const limit = TOUCH_LIMITS[key]
+    if (key === 'landing_page' || key === 'referrer') result[key] = publicPage(input[key],limit)
+    else if (adIdentifiers.has(key)) result[key] = trackingAdIdentifier(input[key],limit)
+    else {
+      const text = trackingText(input[key],limit)
+      result[key] = key === 'captured_at' ? trackingIsoTime(text) : text
+    }
   }
   return result
 }
@@ -240,6 +273,16 @@ export function trackingInteger(value: unknown, min: number, max: number) {
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < min || n > max) invalid('integer')
   return n
 }
+function storeEventTime(value: unknown) {
+  const now = Date.now()
+  if (value == null) return new Date(now).toISOString()
+  if (typeof value !== 'number' && typeof value !== 'string') invalid('event_time')
+  const iso = trackingIsoTime(value)
+  // Compare Unix seconds at the precision supplied by the client.
+  const delta = Date.parse(iso) - (typeof value === 'number' ? Math.floor(now/1000)*1000 : now)
+  if (delta < -7*24*60*60*1000 || delta > 5*60*1000) invalid('event_time')
+  return iso
+}
 export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   const input = trackingObject(value,['event_id','event_name','source','event_time','attribution','metadata','items'])
   const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
@@ -249,7 +292,7 @@ export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   if (!Array.isArray(items) || items.length > 100) invalid('items')
   const metadata = trackingObject(input.metadata ?? {},['product_id','variant_id','payment_card_id','page_type','search_term'])
   return {event_id,event_name,source:trackingOption(input.source,['web','app'] as const),
-    event_time:trackingIsoTime((input.event_time ?? new Date().toISOString()) as string | number),
+    event_time:storeEventTime(input.event_time),
     order_type:null,payment_stage:null,currency:null,value_cents:null,
     attribution:parseAttributionSnapshot(input.attribution ?? {}),
     metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,trackingText(val,128)])),

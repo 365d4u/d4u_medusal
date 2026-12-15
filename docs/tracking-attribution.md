@@ -4,7 +4,7 @@ Web 和 App 共用 `packages/contracts/src/tracking.ts`。后端通过 `npm run 
 
 ## Store 接入
 
-沿用 Store publishable key。已登录用户提交自己的客户 ID 时须带客户凭证。请求体最大 32 KB。
+沿用 Store publishable key。已登录用户提交自己的客户 ID 时须带客户凭证。请求体最大 32 KB。两个写入接口按 IP 共用每分钟 60 次的限额，超限返回 429 和 `Retry-After` 秒数。反向代理部署应通过 `CUSTOMER_AUTH_TRUSTED_PROXIES` 指定可信代理 IP。限流复用账户模块的 Redis 连接，Redis 不可用时回退到独立的进程内计数。
 
 `POST /store/tracking/attribution` 接收扁平快照。以 `cart_id`、当前账户的 `customer_id` 或仅 `anonymous_id` 定位目标。购物车与客户目标不能同时指定。浏览器或 App 应生成不可预测的匿名 ID，并在同一会话复用。先以匿名 ID 采集，建立购物车后可带同一 ID 写入购物车。服务端校验销售渠道、购物车归属和完成状态。响应只含 `entity_type`、`entity_id` 和 `source_locked`。
 
@@ -20,9 +20,11 @@ Web 和 App 共用 `packages/contracts/src/tracking.ts`。后端通过 `npm run 
 }
 ```
 
-`d4u_attribution_record` 每个实体一行。首次触达与 CRM 联系人锁定后保持不变。普通会话与购物车允许推进末次触达，建议每次携带带时区的 ISO 时间。URL 去除查询串和片段，不接收私密支付路径。Store 不接受 CRM 联系人或订单目标。员工建草稿和支付卡可提供 `attribution` 及 `crm_contact_id`。支付卡按所含定制单保留独立来源，付款时用卡片内部 ID 关联，代付人不能改写原来源。
+`d4u_attribution_record` 每个实体一行。首次触达与 CRM 联系人锁定后保持不变。普通会话与购物车允许推进末次触达，建议每次携带带时区的 ISO 时间。新触达缺少 `fbp`、`fbc`、`fbclid`、`gclid` 或 `ttclid` 时，各标识列沿用已有值。URL 去除查询串和片段，可保留社媒 `/@handle`，拒绝带邮箱或私密支付路径的地址。
 
-`POST /store/tracking/events` 接受 `web` 和 `app`。使用同一事件 ID 重试。返回 202 和 `{ event_id, queued }`，重复事件及未配置入队的交互返回 `queued=false`。默认入队 `lead`、`add_to_cart`、`begin_checkout`、`payment_card_viewed`。可以用 `ANALYTICS_STORE_OUTBOX_EVENTS` 逗号列表调整，另支持 `page_view`、`view_item`、`search`、`add_to_wishlist`。客户端不能指定成交金额、服务端事件名或保留 ID 前缀。
+Store 不接受 CRM 联系人或订单目标。员工建草稿和支付卡可提供 `attribution` 及 `crm_contact_id`。未锁定且缺少触达记录的定制单，在建单、发卡或收款时可继承客户的首末触达，保留订单指定的 CRM 联系人。支付卡按所含定制单保留独立来源，付款时用卡片内部 ID 关联，代付人不能改写原来源。
+
+`POST /store/tracking/events` 接受 `web` 和 `app`。`event_time` 可传带时区的 ISO 时间或 Unix 秒，允许过去 7 天至未来 5 分钟，省略时使用服务端当前时间。使用同一事件 ID 重试。返回 202 和 `{ event_id, queued }`，重复事件及未配置入队的交互返回 `queued=false`。默认入队 `lead`、`add_to_cart`、`begin_checkout`、`payment_card_viewed`。可以用 `ANALYTICS_STORE_OUTBOX_EVENTS` 逗号列表调整，另支持 `page_view`、`view_item`、`search`、`add_to_wishlist`。客户端不能指定成交金额、服务端事件名或保留 ID 前缀。
 
 ```json
 {
@@ -50,13 +52,15 @@ Web 和 App 共用 `packages/contracts/src/tracking.ts`。后端通过 `npm run 
 
 ## 分发与验收
 
-每分钟的 `d4u-tracking-outbox` 任务默认处理 25 条到期记录。并发消费使用两分钟租约，完成时校验租约并原子保存状态和 `d4u_tracking_delivery_log`。按适配器及模式跳过已成功的目标。网络异常、429、5xx 和部分失败有界重试，默认最多重试 6 次。429 遵循 Retry-After。平台明确不支持的退款记录 `not_supported_by_platform`，Outbox 记为已处理，停止自动重试。
+每分钟的 `d4u-tracking-outbox` 任务默认处理 25 条到期记录，优先处理服务端权威事件。并发消费使用两分钟租约，完成时校验租约并原子保存状态和 `d4u_tracking_delivery_log`。仅 `sent` 和 `skipped_dry_run` 记录 `dispatched_at`。标品和账单缺少客户电话时，投递前从订单账单地址读取电话。
+
+按适配器及模式跳过已成功的目标。网络异常、429、5xx 和部分失败有界重试，默认最多重试 6 次。429 读取 `Retry-After`，每次退避最长 1 小时。平台明确不支持的退款记录 `not_supported_by_platform`，Outbox 记为已处理，停止自动重试。
 
 | 模式 | 行为 |
 | --- | --- |
 | dry_run | 默认值。即使未启用且无密钥也记录脱敏预览，零外网投递 |
 | test | 需要显式启用、API key、profile ID 和 test code。请求带 testCode |
-| production | 需要显式启用、API key、profile ID、生产 Node 环境及命中主机白名单的 HTTPS 商城源 |
+| production | 需要显式启用、API key、profile ID、`NODE_ENV=production` 及命中主机白名单的 HTTPS 商城源。若设置了 `BUSINESS_ENVIRONMENT`，其值必须为 `production` |
 
 配置项见 `apps/backend/.env.example`。关闭 `ANALYTICS_ZERNIO_ENABLED` 即可停止此适配器的外部投递。非 dry_run 模式下禁用全部适配器会留下待投递积压。切换模式时注意，待投递记录和手动重放均使用当时生效的配置。已完成 dry_run 的记录只会通过手动重放再次处理。
 

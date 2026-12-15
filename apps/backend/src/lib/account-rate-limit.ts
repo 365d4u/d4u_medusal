@@ -75,7 +75,10 @@ export function sharedAccountLimiter(counter?: Counter, local = accountLimiter()
 }
 
 const url = process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT ? undefined : process.env.REDIS_URL
-const limit = sharedAccountLimiter(url ? redisCounter(url) : undefined)
+const counter = url ? redisCounter(url) : undefined
+// Share the Redis connection, but isolate bounded fallback maps by traffic class.
+export function requestLimiter() { return sharedAccountLimiter(counter) }
+const limit = requestLimiter()
 
 function address(input: string) {
   const value = input.trim().toLowerCase()

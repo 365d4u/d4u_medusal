@@ -26,6 +26,18 @@ medusaIntegrationTestRunner({
         expect(response.data.code).toEqual('INVALID_TRACKING_INPUT')
       }
       expect((await api.post('/store/tracking/events',body,options)).data).toEqual({event_id:body.event_id,queued:true})
+      // Both endpoints share the same IP budget. Rejected events count too.
+      for (let used=SERVER_TRACKING_EVENTS.length+1;used<60;used++) {
+        expect((await api.post('/store/tracking/events',{...body,event_name:'page_view'},options)).status).toBe(202)
+      }
+      for (const endpoint of ['attribution','events']) {
+        const limited = await api.post('/store/tracking/'+endpoint,endpoint==='events' ? body : {anonymous_id:'blocked'},options)
+        expect(limited.status).toBe(429)
+        expect(limited.data.code).toBe('RATE_LIMITED')
+        expect(limited.data.retry_after_seconds).toBeGreaterThan(0)
+        expect(limited.headers['retry-after']).toBe(String(limited.data.retry_after_seconds))
+      }
+      expect((await db.query('SELECT id FROM d4u_attribution_record WHERE entity_id=$1',['blocked'])).rows).toHaveLength(0)
       for (const path of ['overview','events','attributions','events/example'])
         expect([401,403]).toContain((await api.get('/admin/tracking/'+path,options)).status)
       for (const path of ['dispatch','events/example/replay'])

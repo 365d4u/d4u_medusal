@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { TRACKING_MODES, trackingUnixSeconds, type StandardTrackingEvent, type StandardTrackingEventName,
   type TrackingMode } from '../../shared/contracts'
-import type { Delivery, Identity, TrackingDestinationAdapter } from './adapter'
+import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
 const names: Record<StandardTrackingEventName,string> = {
   page_view:'PageView',view_item:'ViewContent',search:'Search',add_to_wishlist:'AddToWishlist',
@@ -19,7 +19,8 @@ function prodAllowed(env: NodeJS.ProcessEnv) {
   try {
     const origin = new URL(env.ANALYTICS_STOREFRONT_ORIGIN ?? '')
     const hosts = (env.ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS ?? '365d4u.com,www.365d4u.com').split(',').map(h=>h.trim().toLowerCase())
-    return env.NODE_ENV === 'production' && origin.protocol === 'https:' && !origin.username && !origin.password &&
+    return env.NODE_ENV === 'production' && (env.BUSINESS_ENVIRONMENT ?? 'production') === 'production' &&
+      origin.protocol === 'https:' && !origin.username && !origin.password &&
       origin.pathname === '/' && !origin.search && !origin.hash && hosts.includes(origin.host)
   } catch { return false }
 }
@@ -45,7 +46,8 @@ export function zernioConfig(env: NodeJS.ProcessEnv = process.env) {
     if (!apiKey) errors.push('Missing ANALYTICS_ZERNIO_API_KEY')
     if (!profileId) errors.push('Missing ANALYTICS_ZERNIO_PROFILE_ID')
     if (mode === 'test' && !testCode) errors.push('Missing ANALYTICS_ZERNIO_TEST_CODE')
-    if (mode === 'production' && !prodAllowed(env)) errors.push('Production requires NODE_ENV=production and an allowed storefront origin')
+    if (mode === 'production' && !prodAllowed(env))
+      errors.push('Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin')
   }
   return {enabled,mode,apiKey,profileId,testCode,base,destinationIds,errors}
 }
@@ -71,7 +73,7 @@ function wireEvent(event: StandardTrackingEvent, identity: Identity) {
 function retryAfter(header: string | null) {
   if (!header) return
   const ms = /^\d+$/.test(header) ? Number(header)*1000 : Date.parse(header)-Date.now()
-  if (Number.isSafeInteger(ms) && ms > 0) return ms
+  if (ms > 0) return Math.min(ms,MAX_TRACKING_BACKOFF_MS)
 }
 
 export class ZernioTrackingAdapter implements TrackingDestinationAdapter {

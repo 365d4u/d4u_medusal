@@ -14,7 +14,12 @@ const clicks = ['fbclid','gclid','ttclid','fbp','fbc'] as const
 export function snapshot(record?: TrackingAttributionRecord): AttributionSnapshot {
   if (!record) return {}
   const {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch_json,last_touch_json} = record
-  return {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch:first_touch_json,last_touch:last_touch_json}
+  // Preserve intervening click IDs for inheritance and delivery without changing the raw touch.
+  const last = last_touch_json && {...last_touch_json}
+  if (last) for (const key of clicks) {
+    if (last[key] == null && record[key] != null && record[key] !== first_touch_json?.[key]) last[key] = record[key]
+  }
+  return {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch:first_touch_json,last_touch:last}
 }
 
 // The conflict row lock serializes concurrent arrivals. Keep the denormalized
@@ -38,7 +43,7 @@ const mergeSql = `INSERT INTO d4u_attribution_record AS a
     ${firstColumns.map(k=>k+'=CASE WHEN a.first_touch_json IS NULL THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
     ${lastColumns.map(k=>k+'=CASE WHEN '+advance+' THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
     ${clicks.map(k=>k+"=coalesce((CASE WHEN "+advance+" THEN EXCLUDED.last_touch_json ELSE a.last_touch_json END)->>'"+k+
-      "',coalesce(a.first_touch_json,EXCLUDED.first_touch_json)->>'"+k+"')").join(',\n    ')}
+      "',a."+k+",coalesce(a.first_touch_json,EXCLUDED.first_touch_json)->>'"+k+"')").join(',\n    ')}
   WHERE NOT (${immutable})
   RETURNING *`
 

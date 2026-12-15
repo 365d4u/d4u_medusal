@@ -1,5 +1,7 @@
 import type { StandardTrackingEvent, TrackingAdapterName, TrackingDeliveryStatus, TrackingMode } from '../../shared/contracts'
 
+export const MAX_TRACKING_BACKOFF_MS = 3_600_000
+
 export interface Identity {
   email?: string
   phone?: string

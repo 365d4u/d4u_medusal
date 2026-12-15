@@ -12,6 +12,7 @@ import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
 import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessionDelete } from '../modules/staff-iam/http'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
+import { limitTrackingIp } from '../lib/tracking/store-http'
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
   res.setHeader('Cache-Control','private, no-store, max-age=0')
@@ -34,7 +35,7 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
-  { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,validateCartBearer] },
+  { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,limitTrackingIp,validateCartBearer] },
   { matcher: '/store/carts', middlewares: [validateCartBearer] },
   { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },
   { matcher: '/store/carts', method:'POST', middlewares: [verifyCartCreationChannel] },

@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite'
 import { Migration20261215100000 } from '../migrations/Migration20261215100000'
-import { mergeAttribution, attribution } from '../service'
+import { mergeAttribution, attribution, snapshot } from '../service'
 
 test('tracking migration is reversible and merges touches without regressing source dimensions',async ()=>{
   const db = new PGlite()
@@ -22,5 +22,17 @@ test('tracking migration is reversible and merges touches without regressing sou
     expect(await attribution(db,'cart','cart_1')).toMatchObject({first_touch_json:first,last_touch_json:latest,
       first_utm_source:'social',last_utm_source:'search',last_utm_medium:'ppc',first_ad_id:'1',last_ad_id:'2',
       gclid:'click',source_locked:true,crm_contact_id:null})
+
+    const ids = {fbp:'browser',fbc:'campaign',fbclid:'meta',gclid:'google',ttclid:'tiktok'}
+    await mergeAttribution(db,target,{last_touch:{...ids,captured_at:'2026-01-04T00:00:00.000Z'}})
+    const direct = {utm_source:'direct',captured_at:'2026-01-05T00:00:00.000Z'}
+    await mergeAttribution(db,target,{last_touch:direct})
+    await mergeAttribution(db,target,{last_touch:first})
+    const saved = await attribution(db,'cart','cart_1')
+    expect(saved).toMatchObject({...ids,last_utm_source:'direct'})
+    expect(snapshot(saved).last_touch).toEqual({...direct,...ids})
+    expect(saved.last_touch_json).toEqual(direct)
+    const next = await mergeAttribution(db,target,{last_touch:{fbp:'new',captured_at:'2026-01-06T00:00:00.000Z'}})
+    expect(next).toMatchObject({...ids,fbp:'new'})
   } finally { await db.close() }
 },30000)
