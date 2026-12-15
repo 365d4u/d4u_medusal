@@ -21,10 +21,12 @@ import {
   TRACKING_MODE_COLOR,
   TRACKING_STATUSES,
   TRACKING_STATUS_COLOR,
+  evaluateTrackingChannelReadiness,
   formatSuccessRate,
   getTrackingAdapterLabel,
   getTrackingModeLabel,
   getTrackingStatusLabel,
+  localizeTrackingWarning,
 } from '../../lib/tracking-api'
 import type {
   AdminTrackingOverviewResponse,
@@ -32,11 +34,14 @@ import type {
   TrackingOutboxStatus,
 } from '../../../shared/contracts/tracking'
 
+export type TrackingOverviewState = 'loading' | 'ready' | 'refreshing' | 'stale_error' | 'error'
+
 interface TrackingOverviewSectionProps {
   overview: AdminTrackingOverviewResponse | null
-  loading: boolean
+  overviewState: TrackingOverviewState
   error: string | null
   isSuperAdmin: boolean
+  canWrite: boolean
   dispatching: boolean
   activeStatusFilter: '' | TrackingOutboxStatus
   onRefresh: () => void
@@ -55,9 +60,10 @@ const MODE_BANNER_CLASSES: Record<TrackingMode, string> = {
 
 export function TrackingOverviewSection({
   overview,
-  loading,
+  overviewState,
   error,
   isSuperAdmin,
+  canWrite,
   dispatching,
   activeStatusFilter,
   onRefresh,
@@ -66,8 +72,11 @@ export function TrackingOverviewSection({
 }: TrackingOverviewSectionProps) {
   const { t, locale } = useAdminI18n()
 
+  const loading = overviewState === 'loading' || overviewState === 'refreshing'
+  const isStale = overviewState === 'stale_error'
   const mode = overview?.mode ?? 'dry_run'
   const isEnabled = (overview?.enabled_adapters.length ?? 0) > 0
+  const readiness = overview ? evaluateTrackingChannelReadiness(overview) : null
   const totalCount = overview
     ? TRACKING_STATUSES.reduce((sum, status) => sum + (overview.counts[status] ?? 0), 0)
     : 0
@@ -95,11 +104,15 @@ export function TrackingOverviewSection({
               )}
               {overview && (
                 <Badge
-                  color={TRACKING_MODE_COLOR[overview.mode]}
+                  color={isStale ? 'orange' : TRACKING_MODE_COLOR[overview.mode]}
                   size="2xsmall"
                   data-testid="tracking-header-mode-badge"
                 >
-                  {getTrackingModeLabel(overview.mode, locale)}
+                  {isStale
+                    ? t('d4u.tracking.overview.staleModeBadge', {
+                        mode: getTrackingModeLabel(overview.mode, locale),
+                      })
+                    : getTrackingModeLabel(overview.mode, locale)}
                 </Badge>
               )}
             </div>
@@ -109,6 +122,11 @@ export function TrackingOverviewSection({
             {!isSuperAdmin && (
               <Text size="xsmall" className="text-ui-fg-muted" data-testid="tracking-readonly-notice">
                 {t('d4u.tracking.role.readOnlyHint')}
+              </Text>
+            )}
+            {isSuperAdmin && !canWrite && (
+              <Text size="xsmall" className="text-amber-700 dark:text-amber-300" data-testid="tracking-writes-paused-notice">
+                {t('d4u.tracking.overview.writesPausedHint')}
               </Text>
             )}
           </div>
@@ -131,7 +149,7 @@ export function TrackingOverviewSection({
                 type="button"
                 size="small"
                 variant="primary"
-                disabled={dispatching || loading}
+                disabled={dispatching || !canWrite}
                 isLoading={dispatching}
                 onClick={onDispatch}
                 data-testid="tracking-dispatch-btn"
@@ -147,7 +165,7 @@ export function TrackingOverviewSection({
       </Container>
 
       {/* Safety Posture Banner + KPI Cards */}
-      {loading && !overview ? (
+      {overviewState === 'loading' && !overview ? (
         <Container className="space-y-4 p-5">
           <Skeleton className="h-20 w-full" />
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
@@ -159,31 +177,66 @@ export function TrackingOverviewSection({
             <Skeleton className="h-20 w-full" />
           </div>
         </Container>
-      ) : error && !overview ? (
+      ) : overviewState === 'error' && !overview ? (
         <Container className="space-y-3 p-5">
           <Alert variant="error" data-testid="tracking-overview-error">
-            {error}
+            <div className="space-y-1 text-xs">
+              <div>{error || t('d4u.tracking.errors.loadOverview')}</div>
+              {isSuperAdmin && <div>{t('d4u.tracking.overview.writesPausedHint')}</div>}
+            </div>
           </Alert>
           <div>
-            <Button type="button" size="small" variant="secondary" onClick={onRefresh}>
+            <Button
+              type="button"
+              size="small"
+              variant="secondary"
+              onClick={onRefresh}
+              data-testid="tracking-overview-retry-btn"
+            >
               <ArrowPath />
               {t('d4u.common.retry')}
             </Button>
           </div>
         </Container>
-      ) : overview ? (
+      ) : overview && readiness ? (
         <Container className="space-y-4 p-5">
-          {error && <Alert variant="error">{error}</Alert>}
+          {isStale && (
+            <Alert variant="error" data-testid="tracking-overview-stale-alert">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-semibold">{t('d4u.tracking.overview.staleTitle')}</div>
+                  <div>{error || t('d4u.tracking.errors.loadOverview')}</div>
+                </div>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="secondary"
+                  onClick={onRefresh}
+                  data-testid="tracking-overview-retry-btn"
+                >
+                  <ArrowPath />
+                  {t('d4u.common.retry')}
+                </Button>
+              </div>
+            </Alert>
+          )}
 
           {/* Prominent Safety Posture Banner */}
           <div
             data-testid="tracking-mode-banner"
-            className={clx('rounded-lg border p-4 transition-colors', MODE_BANNER_CLASSES[mode])}
+            className={clx(
+              'rounded-lg border p-4 transition-colors',
+              isStale
+                ? 'border-ui-border-strong bg-ui-bg-subtle/60 text-ui-fg-subtle'
+                : !readiness.ready
+                  ? 'border-rose-500/40 bg-rose-50/70 text-rose-950 dark:border-rose-500/35 dark:bg-rose-950/30 dark:text-rose-100'
+                  : MODE_BANNER_CLASSES[mode]
+            )}
           >
             <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  {mode === 'production' ? (
+                  {mode === 'production' && readiness.ready && !isStale ? (
                     <CheckCircleSolid className="h-4 w-4 shrink-0" />
                   ) : (
                     <ShieldCheck className="h-4 w-4 shrink-0" />
@@ -194,9 +247,21 @@ export function TrackingOverviewSection({
                   <Badge color={TRACKING_MODE_COLOR[mode]} size="2xsmall">
                     {getTrackingModeLabel(mode, locale)}
                   </Badge>
+                  {isStale && (
+                    <Badge color="orange" size="2xsmall" data-testid="tracking-mode-stale-badge">
+                      {t('d4u.tracking.overview.staleBadge')}
+                    </Badge>
+                  )}
+                  {!readiness.ready && (
+                    <Badge color="red" size="2xsmall" data-testid="tracking-channel-not-ready-badge">
+                      {t('d4u.tracking.readiness.notReadyBadge')}
+                    </Badge>
+                  )}
                 </div>
                 <Text size="small" className="text-current/90 leading-relaxed">
-                  {t(`d4u.tracking.modes.${mode}.description`)}
+                  {readiness.ready
+                    ? t(`d4u.tracking.modes.${mode}.description`)
+                    : t(`d4u.tracking.readiness.${readiness.reason}`)}
                 </Text>
               </div>
 
@@ -207,6 +272,29 @@ export function TrackingOverviewSection({
                   <StatusBadge color={isEnabled ? 'green' : 'grey'}>
                     {isEnabled ? t('d4u.common.enabled') : t('d4u.common.disabled')}
                   </StatusBadge>
+                </div>
+
+                <div
+                  className="flex items-center gap-1.5 rounded-md border border-ui-border-base bg-ui-bg-base/90 px-2.5 py-1 text-xs text-ui-fg-base"
+                  data-testid="tracking-readiness-indicator"
+                >
+                  <span className="text-ui-fg-subtle">{t('d4u.tracking.overview.readinessLabel')}</span>
+                  <Badge
+                    color={
+                      !readiness.ready
+                        ? 'red'
+                        : mode === 'dry_run'
+                          ? 'orange'
+                          : 'green'
+                    }
+                    size="2xsmall"
+                  >
+                    {!readiness.ready
+                      ? t('d4u.tracking.readiness.blockedShort')
+                      : mode === 'dry_run'
+                        ? t('d4u.tracking.readiness.localOnlyShort')
+                        : t('d4u.tracking.readiness.readyShort')}
+                  </Badge>
                 </div>
 
                 <div
@@ -251,7 +339,7 @@ export function TrackingOverviewSection({
             </div>
           </div>
 
-          {/* Backend Security Warnings */}
+          {/* Backend Security Warnings (single Alert icon only, localized) */}
           {overview.warnings.length > 0 && (
             <Alert variant="warning" data-testid="tracking-warnings-alert">
               <div className="space-y-1">
@@ -260,7 +348,9 @@ export function TrackingOverviewSection({
                 </div>
                 <ul className="list-disc space-y-0.5 pl-4 text-xs">
                   {overview.warnings.map((warning, index) => (
-                    <li key={`${index}-${warning}`}>{warning}</li>
+                    <li key={`${index}-${warning}`}>
+                      {localizeTrackingWarning(warning, locale)}
+                    </li>
                   ))}
                 </ul>
               </div>

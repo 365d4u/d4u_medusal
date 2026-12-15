@@ -8,6 +8,7 @@ import {
   copyToClipboard,
   formatJsonPretty,
   formatTrackingDateTime,
+  getAttributionProtectionKind,
   getTrackingEntityLabel,
   touchEntries,
 } from '../../lib/tracking-api'
@@ -44,6 +45,8 @@ function TouchCard({
       setCopied(true)
       toast.success(t('d4u.common.copied'))
       setTimeout(() => setCopied(false), 1500)
+    } else {
+      toast.error(t('d4u.tracking.toasts.copyFailed'))
     }
   }
 
@@ -105,11 +108,14 @@ export function TrackingAttributionDrawer({
   const { t, locale } = useAdminI18n()
 
   const clickIds = record ? collectClickIds(record) : []
+  const protectionKind = record ? getAttributionProtectionKind(record) : 'unlocked'
 
   const copyField = async (value: string) => {
     const ok = await copyToClipboard(value)
     if (ok) {
       toast.success(t('d4u.common.copied'))
+    } else {
+      toast.error(t('d4u.tracking.toasts.copyFailed'))
     }
   }
 
@@ -133,11 +139,25 @@ export function TrackingAttributionDrawer({
                     <Badge color={TRACKING_ENTITY_COLOR[record.entity_type]} size="2xsmall">
                       {getTrackingEntityLabel(record.entity_type, locale)}
                     </Badge>
-                    <Badge color={record.source_locked ? 'purple' : 'grey'} size="2xsmall">
-                      {record.source_locked && <LockClosedSolid className="mr-1 h-3 w-3" />}
-                      {record.source_locked
-                        ? t('d4u.tracking.attributions.lockedBadge')
-                        : t('d4u.tracking.attributions.unlockedBadge')}
+                    <Badge
+                      color={
+                        protectionKind === 'crm_locked'
+                          ? 'purple'
+                          : protectionKind === 'first_touch_locked'
+                            ? 'blue'
+                            : 'grey'
+                      }
+                      size="2xsmall"
+                      data-testid="tracking-attr-drawer-lock-badge"
+                    >
+                      {protectionKind !== 'unlocked' && (
+                        <LockClosedSolid className="mr-1 h-3 w-3" />
+                      )}
+                      {protectionKind === 'crm_locked'
+                        ? t('d4u.tracking.attributions.crmLockedBadge')
+                        : protectionKind === 'first_touch_locked'
+                          ? t('d4u.tracking.attributions.firstTouchLockedBadge')
+                          : t('d4u.tracking.attributions.unlockedBadge')}
                     </Badge>
                   </>
                 )}
@@ -163,9 +183,16 @@ export function TrackingAttributionDrawer({
         <Drawer.Body className="space-y-5 overflow-y-auto p-5">
           {record && (
             <>
-              {record.source_locked && (
-                <Alert variant="info">
-                  <Text size="xsmall">{t('d4u.tracking.attributionDrawer.lockedNotice')}</Text>
+              {protectionKind === 'crm_locked' && (
+                <Alert variant="info" data-testid="tracking-attr-drawer-lock-notice">
+                  <Text size="xsmall">{t('d4u.tracking.attributionDrawer.crmLockedNotice')}</Text>
+                </Alert>
+              )}
+              {protectionKind === 'first_touch_locked' && (
+                <Alert variant="info" data-testid="tracking-attr-drawer-lock-notice">
+                  <Text size="xsmall">
+                    {t('d4u.tracking.attributionDrawer.firstTouchLockedNotice')}
+                  </Text>
                 </Alert>
               )}
 

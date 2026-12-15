@@ -14,7 +14,9 @@ import {
 } from '../src/admin/lib/admin-i18n'
 import { ORDER_FILTER_VALUES, STAFF_ACTION_ORDER } from '../src/admin/lib/order-center-api'
 import {
+  KNOWN_TRACKING_WARNING_KEYS,
   TRACKING_ADAPTERS,
+  TRACKING_BLOCKED_READINESS_REASONS,
   TRACKING_DELIVERY_STATUSES,
   TRACKING_ENTITIES,
   TRACKING_EVENTS,
@@ -159,6 +161,8 @@ test('all Admin literal and dynamic keys, route labels and supplied parameters r
     'd4u.tracking.entities.': TRACKING_ENTITIES,
     'd4u.tracking.adapters.': TRACKING_ADAPTERS,
     'd4u.tracking.sources.': TRACKING_EVENT_SOURCES,
+    'd4u.tracking.warnings.': KNOWN_TRACKING_WARNING_KEYS,
+    'd4u.tracking.readiness.': TRACKING_BLOCKED_READINESS_REASONS,
   }
   const seen = new Set(['d4u.brand.name'])
   const labels = new Set<string>()

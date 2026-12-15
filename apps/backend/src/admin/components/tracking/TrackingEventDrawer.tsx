@@ -49,13 +49,17 @@ import type {
   AdminTrackingEventResponse,
   TrackingDeliveryLog,
 } from '../../../shared/contracts/tracking'
+import type { ReplayableEventTarget } from './TrackingWorkbench'
 
 interface TrackingEventDrawerProps {
   eventId: string | null
   isSuperAdmin: boolean
+  canWrite: boolean
+  replayingIds: ReadonlySet<string>
   refreshTick: number
   onClose: () => void
-  onEventReplayed: () => void
+  onRequestReplay: (target: ReplayableEventTarget) => void
+  onAccessError: (err: unknown) => void
 }
 
 function JsonPreviewBlock({
@@ -80,6 +84,8 @@ function JsonPreviewBlock({
       setCopied(true)
       toast.success(t('d4u.common.copied'))
       setTimeout(() => setCopied(false), 1500)
+    } else {
+      toast.error(t('d4u.tracking.toasts.copyFailed'))
     }
   }
 
@@ -184,36 +190,44 @@ function DeliveryLogCard({ delivery }: { delivery: TrackingDeliveryLog }) {
 export function TrackingEventDrawer({
   eventId,
   isSuperAdmin,
+  canWrite,
+  replayingIds,
   refreshTick,
   onClose,
-  onEventReplayed,
+  onRequestReplay,
+  onAccessError,
 }: TrackingEventDrawerProps) {
   const { t, locale } = useAdminI18n()
   const [detail, setDetail] = useState<AdminTrackingEventResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [replaying, setReplaying] = useState(false)
   const [copiedId, setCopiedId] = useState(false)
   const reqSeqRef = useRef(0)
 
-  const loadDetail = useCallback(async (id: string) => {
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError(null)
-    try {
-      const response = await trackingApi.getEvent(id)
-      if (seq !== reqSeqRef.current) return
-      setDetail(response)
-    } catch (err) {
-      if (seq !== reqSeqRef.current) return
-      setDetail(null)
-      setError(mapTrackingErrorMessage(err, translateAdmin('d4u.tracking.errors.loadEventDetail'), locale))
-    } finally {
-      if (seq === reqSeqRef.current) {
-        setLoading(false)
+  const loadDetail = useCallback(
+    async (id: string) => {
+      const seq = ++reqSeqRef.current
+      setLoading(true)
+      setError(null)
+      try {
+        const response = await trackingApi.getEvent(id)
+        if (seq !== reqSeqRef.current) return
+        setDetail(response)
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return
+        onAccessError(err)
+        setDetail(null)
+        setError(
+          mapTrackingErrorMessage(err, translateAdmin('d4u.tracking.errors.loadEventDetail'), locale)
+        )
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false)
+        }
       }
-    }
-  }, [locale])
+    },
+    [locale, onAccessError]
+  )
 
   useEffect(() => {
     if (!eventId) {
@@ -223,6 +237,7 @@ export function TrackingEventDrawer({
       setLoading(false)
       return
     }
+    setDetail(prev => (prev?.event.id === eventId ? prev : null))
     void loadDetail(eventId)
   }, [eventId, refreshTick, loadDetail])
 
@@ -232,33 +247,41 @@ export function TrackingEventDrawer({
       setCopiedId(true)
       toast.success(t('d4u.tracking.toasts.copiedEventId', { id: value }))
       setTimeout(() => setCopiedId(false), 1500)
+    } else {
+      toast.error(t('d4u.tracking.toasts.copyFailed'))
     }
   }
 
-  const handleReplay = async () => {
-    if (!detail || !isSuperAdmin || !isEventReplayable(detail.event.status)) return
-    setReplaying(true)
-    try {
-      const result = await trackingApi.replayEvent(detail.event.id)
-      toast.success(t('d4u.tracking.toasts.replaySuccess', { id: result.event_id }))
-      onEventReplayed()
-      await loadDetail(detail.event.id)
-    } catch (err) {
-      toast.error(
-        mapTrackingErrorMessage(err, translateAdmin('d4u.tracking.errors.replayFailed'), locale)
-      )
-    } finally {
-      setReplaying(false)
-    }
-  }
-
-  const event = detail?.event ?? null
-  const deliveries = detail?.deliveries ?? []
+  const event = detail && detail.event.id === eventId ? detail.event : null
+  const deliveries = event ? detail!.deliveries : []
   const payload = event?.payload_json
-  const metadataEntries = payload?.metadata ? Object.entries(payload.metadata) : []
+  const identityEntries: Array<[string, string]> = []
+  if (payload?.attribution?.anonymous_id) {
+    identityEntries.push(['anonymous_id', payload.attribution.anonymous_id])
+  }
+  if (payload?.attribution?.crm_contact_id) {
+    identityEntries.push(['crm_contact_id', payload.attribution.crm_contact_id])
+  }
+  if (payload?.attribution?.zernio_visitor_id) {
+    identityEntries.push(['zernio_visitor_id', payload.attribution.zernio_visitor_id])
+  }
+  const metadataEntries = payload?.metadata
+    ? Object.entries(payload.metadata).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === 'string' && entry[1].trim().length > 0
+      )
+    : []
   const firstTouchEntries = touchEntries(payload?.attribution?.first_touch)
   const lastTouchEntries = touchEntries(payload?.attribution?.last_touch)
+  const hasStructuredContext =
+    identityEntries.length > 0 ||
+    metadataEntries.length > 0 ||
+    firstTouchEntries.length > 0 ||
+    lastTouchEntries.length > 0
+
   const replayable = event ? isEventReplayable(event.status) : false
+  const isReplayingThisEvent = Boolean(event && replayingIds.has(event.id))
+  const replayDisabled = !event || !canWrite || loading || isReplayingThisEvent
 
   return (
     <Drawer
@@ -294,7 +317,7 @@ export function TrackingEventDrawer({
 
               {event && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-ui-fg-subtle">
-                  <span className="font-mono break-all">{event.event_id}</span>
+                  <span className="break-all font-mono">{event.event_id}</span>
                   <Button
                     type="button"
                     size="small"
@@ -330,13 +353,20 @@ export function TrackingEventDrawer({
                   type="button"
                   size="small"
                   variant="primary"
-                  disabled={replaying}
-                  isLoading={replaying}
-                  onClick={() => void handleReplay()}
+                  disabled={replayDisabled}
+                  isLoading={isReplayingThisEvent}
+                  onClick={() => {
+                    if (replayDisabled) return
+                    onRequestReplay({
+                      id: event.id,
+                      event_id: event.event_id,
+                      status: event.status,
+                    })
+                  }}
                   data-testid="tracking-drawer-replay-btn"
                 >
                   <ArrowPath />
-                  {replaying
+                  {isReplayingThisEvent
                     ? t('d4u.tracking.actions.replaying')
                     : t('d4u.tracking.actions.safeReplay')}
                 </Button>
@@ -550,48 +580,70 @@ export function TrackingEventDrawer({
                 </section>
               )}
 
-              {/* Metadata & Attribution Snapshot */}
-              {(metadataEntries.length > 0 ||
-                payload.attribution?.anonymous_id ||
-                payload.attribution?.crm_contact_id ||
-                firstTouchEntries.length > 0 ||
-                lastTouchEntries.length > 0) && (
-                <section className="space-y-2">
+              {/* Structured Attribution & Metadata Context (P2-2: driven by visible groups) */}
+              {hasStructuredContext && (
+                <section className="space-y-3" data-testid="tracking-drawer-context-section">
                   <Text size="small" weight="plus" className="text-ui-fg-base">
                     {t('d4u.tracking.drawer.contextHeading')}
                   </Text>
-                  <div className="grid grid-cols-1 gap-2 rounded-lg border border-ui-border-base bg-ui-bg-subtle/30 p-3.5 text-xs sm:grid-cols-2">
-                    {payload.attribution?.anonymous_id && (
-                      <div>
-                        <span className="text-ui-fg-subtle">anonymous_id: </span>
-                        <span className="break-all font-mono text-ui-fg-base">
-                          {payload.attribution.anonymous_id}
-                        </span>
+
+                  {(identityEntries.length > 0 || metadataEntries.length > 0) && (
+                    <div
+                      className="grid grid-cols-1 gap-2 rounded-lg border border-ui-border-base bg-ui-bg-subtle/30 p-3.5 text-xs sm:grid-cols-2"
+                      data-testid="tracking-drawer-identity-metadata"
+                    >
+                      {identityEntries.map(([key, value]) => (
+                        <div key={`id-${key}`}>
+                          <span className="text-ui-fg-subtle">{key}: </span>
+                          <span className="break-all font-mono text-ui-fg-base">{value}</span>
+                        </div>
+                      ))}
+                      {metadataEntries.map(([key, value]) => (
+                        <div key={`meta-${key}`}>
+                          <span className="text-ui-fg-subtle">{key}: </span>
+                          <span className="break-all font-mono text-ui-fg-base">{value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {firstTouchEntries.length > 0 && (
+                    <div
+                      className="space-y-2 rounded-lg border border-ui-border-base bg-ui-bg-subtle/30 p-3.5 text-xs"
+                      data-testid="tracking-drawer-first-touch"
+                    >
+                      <Text size="xsmall" weight="plus" className="text-ui-fg-subtle">
+                        {t('d4u.tracking.drawer.firstTouchSubheading')}
+                      </Text>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {firstTouchEntries.map(([key, value]) => (
+                          <div key={`ft-${key}`}>
+                            <span className="text-ui-fg-subtle">{key}: </span>
+                            <span className="break-all font-mono text-ui-fg-base">{value}</span>
+                          </div>
+                        ))}
                       </div>
-                    )}
-                    {payload.attribution?.crm_contact_id && (
-                      <div>
-                        <span className="text-ui-fg-subtle">crm_contact_id: </span>
-                        <span className="break-all font-mono text-ui-fg-base">
-                          {payload.attribution.crm_contact_id}
-                        </span>
+                    </div>
+                  )}
+
+                  {lastTouchEntries.length > 0 && (
+                    <div
+                      className="space-y-2 rounded-lg border border-ui-border-base bg-ui-bg-subtle/30 p-3.5 text-xs"
+                      data-testid="tracking-drawer-last-touch"
+                    >
+                      <Text size="xsmall" weight="plus" className="text-ui-fg-subtle">
+                        {t('d4u.tracking.drawer.lastTouchSubheading')}
+                      </Text>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {lastTouchEntries.map(([key, value]) => (
+                          <div key={`lt-${key}`}>
+                            <span className="text-ui-fg-subtle">{key}: </span>
+                            <span className="break-all font-mono text-ui-fg-base">{value}</span>
+                          </div>
+                        ))}
                       </div>
-                    )}
-                    {payload.attribution?.zernio_visitor_id && (
-                      <div>
-                        <span className="text-ui-fg-subtle">zernio_visitor_id: </span>
-                        <span className="break-all font-mono text-ui-fg-base">
-                          {payload.attribution.zernio_visitor_id}
-                        </span>
-                      </div>
-                    )}
-                    {metadataEntries.map(([key, value]) => (
-                      <div key={key}>
-                        <span className="text-ui-fg-subtle">{key}: </span>
-                        <span className="break-all font-mono text-ui-fg-base">{value}</span>
-                      </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
                 </section>
               )}
 

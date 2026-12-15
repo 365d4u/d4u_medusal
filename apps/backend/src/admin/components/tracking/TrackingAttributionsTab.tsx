@@ -27,13 +27,18 @@ import {
   DEFAULT_TRACKING_PAGE_LIMIT,
   TRACKING_ENTITIES,
   TRACKING_ENTITY_COLOR,
+  clampTrackingOffset,
   collectClickIds,
   copyToClipboard,
+  extractTouchAdHierarchy,
   formatTrackingDateTime,
+  getAttributionProtectionKind,
   getTrackingEntityLabel,
+  getTrackingPaginationState,
   mapTrackingErrorMessage,
   trackingApi,
   validateTrackingTextFilter,
+  type TouchAdHierarchy,
 } from '../../lib/tracking-api'
 import type {
   TrackingAttributionRecord,
@@ -43,11 +48,46 @@ import type {
 interface TrackingAttributionsTabProps {
   refreshTick: number
   onInspectRecord: (record: TrackingAttributionRecord) => void
+  onAccessError: (err: unknown) => void
+}
+
+function TouchAdHierarchyLine({
+  prefix,
+  group,
+  testId,
+}: {
+  prefix: string
+  group: TouchAdHierarchy
+  testId?: string
+}) {
+  const { t } = useAdminI18n()
+  const segments: string[] = []
+  if (group.adId) {
+    segments.push(t('d4u.tracking.attributions.adSegment', { id: group.adId }))
+  }
+  if (group.adsetId) {
+    segments.push(t('d4u.tracking.attributions.adsetSegment', { id: group.adsetId }))
+  }
+  if (group.campaignId) {
+    segments.push(t('d4u.tracking.attributions.campaignSegment', { id: group.campaignId }))
+  }
+  const summary = segments.join(' · ')
+  return (
+    <div
+      className="max-w-[220px] truncate font-mono text-[11px] text-ui-fg-base"
+      title={`${prefix} ${summary}`}
+      data-testid={testId}
+    >
+      <span className="font-sans text-ui-fg-muted">{prefix} </span>
+      {summary}
+    </div>
+  )
 }
 
 export function TrackingAttributionsTab({
   refreshTick,
   onInspectRecord,
+  onAccessError,
 }: TrackingAttributionsTabProps) {
   const { t, locale } = useAdminI18n()
   const [entityTypeFilter, setEntityTypeFilter] = useState<'' | TrackingEntityType>('')
@@ -83,10 +123,23 @@ export function TrackingAttributionsTab({
         offset,
       })
       if (seq !== reqSeqRef.current) return
+      // P2-4: Auto-clamp offset if count shrank past current non-zero page
+      if (response.offset > 0 && response.offset >= response.count) {
+        const clamped = clampTrackingOffset(
+          response.offset,
+          response.count,
+          DEFAULT_TRACKING_PAGE_LIMIT
+        )
+        if (clamped !== offset) {
+          setOffset(clamped)
+          return
+        }
+      }
       setRecords(response.attributions)
       setCount(response.count)
     } catch (err) {
       if (seq !== reqSeqRef.current) return
+      onAccessError(err)
       setRecords([])
       setCount(0)
       setError(
@@ -97,7 +150,15 @@ export function TrackingAttributionsTab({
         setLoading(false)
       }
     }
-  }, [entityTypeFilter, appliedEntityId, appliedAdId, appliedUtmSource, offset, locale])
+  }, [
+    entityTypeFilter,
+    appliedEntityId,
+    appliedAdId,
+    appliedUtmSource,
+    offset,
+    locale,
+    onAccessError,
+  ])
 
   useEffect(() => {
     void loadAttributions()
@@ -145,16 +206,20 @@ export function TrackingAttributionsTab({
       setCopiedId(entityId)
       toast.success(t('d4u.common.copied'))
       setTimeout(() => setCopiedId(prev => (prev === entityId ? null : prev)), 1500)
+    } else {
+      toast.error(t('d4u.tracking.toasts.copyFailed'))
     }
   }
 
   const hasFilters = Boolean(
     entityTypeFilter || appliedEntityId || appliedAdId || appliedUtmSource
   )
-  const pageStart = count === 0 ? 0 : offset + 1
-  const pageEnd = Math.min(offset + records.length, count)
-  const hasPrev = offset > 0
-  const hasNext = offset + DEFAULT_TRACKING_PAGE_LIMIT < count
+  const pagination = getTrackingPaginationState(
+    offset,
+    records.length,
+    count,
+    DEFAULT_TRACKING_PAGE_LIMIT
+  )
 
   return (
     <div className="space-y-4">
@@ -298,7 +363,7 @@ export function TrackingAttributionsTab({
             <Skeleton className="h-10 w-full" />
           </div>
         ) : error ? (
-          <div className="space-y-3 p-4">
+          <div className="space-y-3 p-4" data-testid="tracking-attributions-error">
             <Alert variant="error">{error}</Alert>
             <Button
               type="button"
@@ -343,7 +408,8 @@ export function TrackingAttributionsTab({
                   const lastUtm = [row.last_utm_source, row.last_utm_medium, row.last_utm_campaign]
                     .filter(Boolean)
                     .join(' / ')
-                  const effectiveAdId = row.last_ad_id || row.first_ad_id
+                  const adHierarchy = extractTouchAdHierarchy(row)
+                  const protectionKind = getAttributionProtectionKind(row)
 
                   return (
                     <Table.Row
@@ -422,22 +488,27 @@ export function TrackingAttributionsTab({
                         </div>
                       </Table.Cell>
 
-                      <Table.Cell>
-                        <div className="space-y-0.5 font-mono text-[11px]">
-                          <div className="max-w-[160px] truncate text-ui-fg-base">
-                            {effectiveAdId ? `ad: ${effectiveAdId}` : '—'}
+                      <Table.Cell data-testid={`tracking-attr-hierarchy-${row.id}`}>
+                        {!adHierarchy.first && !adHierarchy.last ? (
+                          <span className="text-xs text-ui-fg-muted">—</span>
+                        ) : (
+                          <div className="space-y-0.5">
+                            {adHierarchy.first && (
+                              <TouchAdHierarchyLine
+                                prefix={t('d4u.tracking.attributions.firstTouchPrefix')}
+                                group={adHierarchy.first}
+                                testId={`tracking-attr-first-ad-${row.id}`}
+                              />
+                            )}
+                            {adHierarchy.last && (
+                              <TouchAdHierarchyLine
+                                prefix={t('d4u.tracking.attributions.lastTouchPrefix')}
+                                group={adHierarchy.last}
+                                testId={`tracking-attr-last-ad-${row.id}`}
+                              />
+                            )}
                           </div>
-                          {row.last_adset_id && (
-                            <div className="max-w-[160px] truncate text-ui-fg-muted">
-                              adset: {row.last_adset_id}
-                            </div>
-                          )}
-                          {row.last_campaign_id && (
-                            <div className="max-w-[160px] truncate text-ui-fg-muted">
-                              camp: {row.last_campaign_id}
-                            </div>
-                          )}
-                        </div>
+                        )}
                       </Table.Cell>
 
                       <Table.Cell>
@@ -471,14 +542,24 @@ export function TrackingAttributionsTab({
                       <Table.Cell>
                         <div className="space-y-1">
                           <Badge
-                            color={row.source_locked ? 'purple' : 'grey'}
+                            color={
+                              protectionKind === 'crm_locked'
+                                ? 'purple'
+                                : protectionKind === 'first_touch_locked'
+                                  ? 'blue'
+                                  : 'grey'
+                            }
                             size="2xsmall"
                             data-testid={`tracking-attr-lock-${row.id}`}
                           >
-                            {row.source_locked && <LockClosedSolid className="mr-1 h-3 w-3" />}
-                            {row.source_locked
-                              ? t('d4u.tracking.attributions.lockedBadge')
-                              : t('d4u.tracking.attributions.unlockedBadge')}
+                            {protectionKind !== 'unlocked' && (
+                              <LockClosedSolid className="mr-1 h-3 w-3" />
+                            )}
+                            {protectionKind === 'crm_locked'
+                              ? t('d4u.tracking.attributions.crmLockedBadge')
+                              : protectionKind === 'first_touch_locked'
+                                ? t('d4u.tracking.attributions.firstTouchLockedBadge')
+                                : t('d4u.tracking.attributions.unlockedBadge')}
                           </Badge>
                           {row.crm_contact_id && (
                             <div
@@ -520,16 +601,28 @@ export function TrackingAttributionsTab({
 
         {/* Pagination Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ui-border-base px-4 py-3 text-xs text-ui-fg-subtle">
-          <span className="tabular-nums">
-            {t('d4u.tracking.pagination.range', { start: pageStart, end: pageEnd, total: count })}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="tabular-nums" data-testid="tracking-attr-range">
+              {t('d4u.tracking.pagination.range', {
+                start: pagination.start,
+                end: pagination.end,
+                total: count,
+              })}
+            </span>
+            {pagination.hitOffsetCap && (
+              <span className="text-amber-700 dark:text-amber-300" data-testid="tracking-attr-offset-cap">
+                {t('d4u.tracking.pagination.offsetCapHint')}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <Button
               type="button"
               size="small"
               variant="secondary"
-              disabled={!hasPrev || loading}
-              onClick={() => setOffset(prev => Math.max(0, prev - DEFAULT_TRACKING_PAGE_LIMIT))}
+              disabled={!pagination.hasPrev || loading}
+              onClick={() => setOffset(pagination.prevOffset)}
+              data-testid="tracking-attr-prev-btn"
             >
               {t('d4u.common.previous')}
             </Button>
@@ -537,8 +630,9 @@ export function TrackingAttributionsTab({
               type="button"
               size="small"
               variant="secondary"
-              disabled={!hasNext || loading}
-              onClick={() => setOffset(prev => prev + DEFAULT_TRACKING_PAGE_LIMIT)}
+              disabled={!pagination.hasNext || loading}
+              onClick={() => setOffset(pagination.nextOffset)}
+              data-testid="tracking-attr-next-btn"
             >
               {t('d4u.common.next')}
             </Button>

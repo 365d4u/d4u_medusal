@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
   Badge,
@@ -32,12 +32,14 @@ import {
   TRACKING_SOURCE_COLOR,
   TRACKING_STATUSES,
   TRACKING_STATUS_COLOR,
+  clampTrackingOffset,
   copyToClipboard,
   formatTrackingAmount,
   formatTrackingDateTime,
   getTrackingEntityLabel,
   getTrackingEventNameLabel,
   getTrackingOrderTypeLabel,
+  getTrackingPaginationState,
   getTrackingPaymentStageLabel,
   getTrackingSourceLabel,
   getTrackingStatusLabel,
@@ -53,23 +55,30 @@ import type {
   TrackingOutboxEvent,
   TrackingOutboxStatus,
 } from '../../../shared/contracts/tracking'
+import type { ReplayableEventTarget } from './TrackingWorkbench'
 
 interface TrackingEventsTabProps {
   statusFilter: '' | TrackingOutboxStatus
   onStatusFilterChange: (next: '' | TrackingOutboxStatus) => void
   isSuperAdmin: boolean
+  canWrite: boolean
+  replayingIds: ReadonlySet<string>
   refreshTick: number
   onInspectEvent: (id: string) => void
-  onEventMutated: () => void
+  onRequestReplay: (target: ReplayableEventTarget) => void
+  onAccessError: (err: unknown) => void
 }
 
 export function TrackingEventsTab({
   statusFilter,
   onStatusFilterChange,
   isSuperAdmin,
+  canWrite,
+  replayingIds,
   refreshTick,
   onInspectEvent,
-  onEventMutated,
+  onRequestReplay,
+  onAccessError,
 }: TrackingEventsTabProps) {
   const { t, locale } = useAdminI18n()
   const [eventNameFilter, setEventNameFilter] = useState<'' | StandardTrackingEventName>('')
@@ -83,7 +92,7 @@ export function TrackingEventsTab({
   const [count, setCount] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [replayingId, setReplayingId] = useState<string | null>(null)
+  const [loadedQueryKey, setLoadedQueryKey] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const reqSeqRef = useRef(0)
@@ -91,6 +100,19 @@ export function TrackingEventsTab({
   useEffect(() => {
     setOffset(0)
   }, [statusFilter])
+
+  const currentQueryKey = useMemo(
+    () =>
+      JSON.stringify({
+        status: statusFilter,
+        eventName: eventNameFilter,
+        orderType: orderTypeFilter,
+        q: appliedQ,
+        offset,
+        refreshTick,
+      }),
+    [statusFilter, eventNameFilter, orderTypeFilter, appliedQ, offset, refreshTick]
+  )
 
   const loadEvents = useCallback(async () => {
     const seq = ++reqSeqRef.current
@@ -106,23 +128,47 @@ export function TrackingEventsTab({
         offset,
       })
       if (seq !== reqSeqRef.current) return
+      // P2-4: Auto-clamp offset if count shrank past current non-zero page
+      if (response.offset > 0 && response.offset >= response.count) {
+        const clamped = clampTrackingOffset(
+          response.offset,
+          response.count,
+          DEFAULT_TRACKING_PAGE_LIMIT
+        )
+        if (clamped !== offset) {
+          setOffset(clamped)
+          return
+        }
+      }
       setEvents(response.events)
       setCount(response.count)
+      setLoadedQueryKey(currentQueryKey)
     } catch (err) {
       if (seq !== reqSeqRef.current) return
+      onAccessError(err)
       setEvents([])
       setCount(0)
+      setLoadedQueryKey(null)
       setError(mapTrackingErrorMessage(err, translateAdmin('d4u.tracking.errors.loadEvents'), locale))
     } finally {
       if (seq === reqSeqRef.current) {
         setLoading(false)
       }
     }
-  }, [statusFilter, eventNameFilter, orderTypeFilter, appliedQ, offset, locale])
+  }, [
+    statusFilter,
+    eventNameFilter,
+    orderTypeFilter,
+    appliedQ,
+    offset,
+    locale,
+    currentQueryKey,
+    onAccessError,
+  ])
 
   useEffect(() => {
     void loadEvents()
-  }, [loadEvents, refreshTick])
+  }, [loadEvents])
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -154,30 +200,14 @@ export function TrackingEventsTab({
       setTimeout(() => {
         setCopiedId(prev => (prev === eventIdValue ? null : prev))
       }, 1500)
+    } else {
+      toast.error(t('d4u.tracking.toasts.copyFailed'))
     }
   }
 
-  const handleReplay = async (row: TrackingOutboxEvent) => {
-    if (!isSuperAdmin || !isEventReplayable(row.status)) return
-    setReplayingId(row.id)
-    try {
-      const res = await trackingApi.replayEvent(row.id)
-      toast.success(t('d4u.tracking.toasts.replaySuccess', { id: res.event_id }))
-      onEventMutated()
-    } catch (err) {
-      toast.error(
-        mapTrackingErrorMessage(err, translateAdmin('d4u.tracking.errors.replayFailed'), locale)
-      )
-    } finally {
-      setReplayingId(null)
-    }
-  }
-
+  const isListStale = loading || loadedQueryKey !== currentQueryKey
   const hasActiveFilters = Boolean(statusFilter || eventNameFilter || orderTypeFilter || appliedQ)
-  const pageStart = count === 0 ? 0 : offset + 1
-  const pageEnd = Math.min(offset + events.length, count)
-  const hasPrev = offset > 0
-  const hasNext = offset + DEFAULT_TRACKING_PAGE_LIMIT < count
+  const pagination = getTrackingPaginationState(offset, events.length, count, DEFAULT_TRACKING_PAGE_LIMIT)
 
   return (
     <div className="space-y-4">
@@ -284,7 +314,12 @@ export function TrackingEventsTab({
                     if (inputError) setInputError(null)
                   }}
                 />
-                <Button type="submit" size="small" variant="secondary" data-testid="tracking-events-search-btn">
+                <Button
+                  type="submit"
+                  size="small"
+                  variant="secondary"
+                  data-testid="tracking-events-search-btn"
+                >
                   <MagnifyingGlass />
                   {t('d4u.tracking.actions.search')}
                 </Button>
@@ -339,7 +374,7 @@ export function TrackingEventsTab({
             <Skeleton className="h-10 w-full" />
           </div>
         ) : error ? (
-          <div className="space-y-3 p-4">
+          <div className="space-y-3 p-4" data-testid="tracking-events-error">
             <Alert variant="error">{error}</Alert>
             <Button type="button" size="small" variant="secondary" onClick={() => void loadEvents()}>
               <ArrowPath />
@@ -378,7 +413,8 @@ export function TrackingEventsTab({
                 {events.map(row => {
                   const authoritative = isAuthoritativeEvent(row.event_name, row.source)
                   const replayable = isEventReplayable(row.status)
-                  const isRowReplaying = replayingId === row.id
+                  const isRowReplaying = replayingIds.has(row.id)
+                  const replayDisabled = !canWrite || isListStale || isRowReplaying
 
                   return (
                     <Table.Row
@@ -502,11 +538,16 @@ export function TrackingEventsTab({
                               type="button"
                               size="small"
                               variant="secondary"
-                              disabled={isRowReplaying}
+                              disabled={replayDisabled}
                               isLoading={isRowReplaying}
                               onClick={e => {
                                 e.stopPropagation()
-                                void handleReplay(row)
+                                if (replayDisabled) return
+                                onRequestReplay({
+                                  id: row.id,
+                                  event_id: row.event_id,
+                                  status: row.status,
+                                })
                               }}
                               data-testid={`tracking-event-replay-${row.id}`}
                             >
@@ -526,16 +567,28 @@ export function TrackingEventsTab({
 
         {/* Pagination Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ui-border-base px-4 py-3 text-xs text-ui-fg-subtle">
-          <span className="tabular-nums">
-            {t('d4u.tracking.pagination.range', { start: pageStart, end: pageEnd, total: count })}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="tabular-nums" data-testid="tracking-events-range">
+              {t('d4u.tracking.pagination.range', {
+                start: pagination.start,
+                end: pagination.end,
+                total: count,
+              })}
+            </span>
+            {pagination.hitOffsetCap && (
+              <span className="text-amber-700 dark:text-amber-300" data-testid="tracking-events-offset-cap">
+                {t('d4u.tracking.pagination.offsetCapHint')}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <Button
               type="button"
               size="small"
               variant="secondary"
-              disabled={!hasPrev || loading}
-              onClick={() => setOffset(prev => Math.max(0, prev - DEFAULT_TRACKING_PAGE_LIMIT))}
+              disabled={!pagination.hasPrev || loading}
+              onClick={() => setOffset(pagination.prevOffset)}
+              data-testid="tracking-events-prev-btn"
             >
               {t('d4u.common.previous')}
             </Button>
@@ -543,8 +596,9 @@ export function TrackingEventsTab({
               type="button"
               size="small"
               variant="secondary"
-              disabled={!hasNext || loading}
-              onClick={() => setOffset(prev => prev + DEFAULT_TRACKING_PAGE_LIMIT)}
+              disabled={!pagination.hasNext || loading}
+              onClick={() => setOffset(pagination.nextOffset)}
+              data-testid="tracking-events-next-btn"
             >
               {t('d4u.common.next')}
             </Button>

@@ -20,10 +20,12 @@ import {
   type StandardTrackingEventName,
   type TrackingAdapterName,
   type TrackingAttributionRecord,
+  type TrackingDeliveryLog,
   type TrackingDeliveryStatus,
   type TrackingEntityType,
   type TrackingMode,
   type TrackingOrderType,
+  type TrackingOutboxEvent,
   type TrackingOutboxStatus,
   type TrackingPaymentStage,
 } from '../../shared/contracts/tracking'
@@ -57,6 +59,7 @@ export type TrackingEventSource = (typeof TRACKING_EVENT_SOURCES)[number]
 
 export const DEFAULT_TRACKING_PAGE_LIMIT = 25
 export const DEFAULT_DISPATCH_LIMIT = 25
+export const MAX_TRACKING_OFFSET = 1_000_000
 
 export const TRACKING_MODE_COLOR: Record<TrackingMode, SemanticBadgeColor> = {
   dry_run: 'orange',
@@ -101,12 +104,84 @@ export const TRACKING_ENTITY_COLOR: Record<TrackingEntityType, SemanticBadgeColo
   session: 'grey',
 }
 
+export type AttributionProtectionKind = 'crm_locked' | 'first_touch_locked' | 'unlocked'
+
+export const TRACKING_BLOCKED_READINESS_REASONS = [
+  'no_adapters',
+  'missing_test_code',
+  'config_warnings',
+] as const
+
+export type TrackingBlockedReadinessReason = (typeof TRACKING_BLOCKED_READINESS_REASONS)[number]
+
+export type TrackingChannelReadiness =
+  | { ready: true; reason: 'dry_run_local' | 'test_ready' | 'production_ready' }
+  | { ready: false; reason: TrackingBlockedReadinessReason }
+
+export interface TouchAdHierarchy {
+  adId: string | null
+  adsetId: string | null
+  campaignId: string | null
+}
+
+export interface AttributionAdHierarchyGroups {
+  first: TouchAdHierarchy | null
+  last: TouchAdHierarchy | null
+}
+
+export interface TrackingPaginationState {
+  start: number
+  end: number
+  hasPrev: boolean
+  hasNext: boolean
+  nextOffset: number
+  prevOffset: number
+  hitOffsetCap: boolean
+}
+
 const SERVER_EVENT_SET = new Set<string>(SERVER_TRACKING_EVENTS)
 const REPLAYABLE_STATUSES = new Set<TrackingOutboxStatus>([
   'failed',
   'partial_failed',
   'skipped_dry_run',
 ])
+
+const MODE_SET = new Set<string>(TRACKING_MODES)
+const STATUS_SET = new Set<string>(TRACKING_STATUSES)
+const DELIVERY_STATUS_SET = new Set<string>(TRACKING_DELIVERY_STATUSES)
+const EVENT_NAME_SET = new Set<string>(TRACKING_EVENTS)
+const ENTITY_SET = new Set<string>(TRACKING_ENTITIES)
+const ORDER_TYPE_SET = new Set<string>(TRACKING_ORDER_TYPES)
+const PAYMENT_STAGE_SET = new Set<string>(TRACKING_PAYMENT_STAGES)
+const ADAPTER_SET = new Set<string>(TRACKING_ADAPTERS)
+const SOURCE_SET = new Set<string>(TRACKING_EVENT_SOURCES)
+
+export const KNOWN_TRACKING_WARNING_KEYS = [
+  'dryRunOnly',
+  'productionRealConversions',
+  'invalidDestinationIds',
+  'invalidApiBaseUrl',
+  'invalidMode',
+  'zernioEnabledRequired',
+  'missingApiKey',
+  'missingProfileId',
+  'missingTestCode',
+  'productionOriginRequired',
+] as const
+
+const KNOWN_WARNING_MAP: Record<string, (typeof KNOWN_TRACKING_WARNING_KEYS)[number]> = {
+  'Dry run only. No network delivery.': 'dryRunOnly',
+  'Production mode can send real conversions.': 'productionRealConversions',
+  'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS': 'invalidDestinationIds',
+  'Invalid ANALYTICS_ZERNIO_API_BASE_URL': 'invalidApiBaseUrl',
+  'Invalid ANALYTICS_ZERNIO_MODE': 'invalidMode',
+  'ANALYTICS_ZERNIO_ENABLED must be true': 'zernioEnabledRequired',
+  'Missing ANALYTICS_ZERNIO_API_KEY': 'missingApiKey',
+  'Missing ANALYTICS_ZERNIO_PROFILE_ID': 'missingProfileId',
+  'Missing ANALYTICS_ZERNIO_TEST_CODE': 'missingTestCode',
+  'Production requires NODE_ENV=production and an allowed storefront origin':
+    'productionOriginRequired',
+}
 
 export class TrackingApiError extends Error {
   status: number
@@ -118,6 +193,16 @@ export class TrackingApiError extends Error {
     this.status = status
     this.code = code
   }
+}
+
+export function isAuthOrAccessError(err: unknown): boolean {
+  return (
+    err instanceof TrackingApiError &&
+    (err.status === 401 ||
+      err.status === 403 ||
+      err.code === 'AUTH_REQUIRED' ||
+      err.code === 'FORBIDDEN')
+  )
 }
 
 export function canPerformTrackingWrite(grant: StaffGrant | null | undefined): boolean {
@@ -133,6 +218,142 @@ export function isAuthoritativeEvent(
   source: TrackingEventSource
 ): boolean {
   return source === 'server' || SERVER_EVENT_SET.has(eventName)
+}
+
+export function getAttributionProtectionKind(
+  record: Pick<TrackingAttributionRecord, 'source_locked' | 'crm_contact_id'>
+): AttributionProtectionKind {
+  if (typeof record.crm_contact_id === 'string' && record.crm_contact_id.trim().length > 0) {
+    return 'crm_locked'
+  }
+  if (record.source_locked === true) {
+    return 'first_touch_locked'
+  }
+  return 'unlocked'
+}
+
+export function evaluateTrackingChannelReadiness(
+  overview: AdminTrackingOverviewResponse
+): TrackingChannelReadiness {
+  if (overview.mode === 'dry_run') {
+    return { ready: true, reason: 'dry_run_local' }
+  }
+  if (overview.enabled_adapters.length === 0) {
+    return { ready: false, reason: 'no_adapters' }
+  }
+  if (overview.mode === 'test') {
+    if (!overview.test_code_configured) {
+      return { ready: false, reason: 'missing_test_code' }
+    }
+    if (overview.warnings.length > 0) {
+      return { ready: false, reason: 'config_warnings' }
+    }
+    return { ready: true, reason: 'test_ready' }
+  }
+  // production mode
+  const blockingWarnings = overview.warnings.filter(
+    w => w !== 'Production mode can send real conversions.'
+  )
+  if (blockingWarnings.length > 0) {
+    return { ready: false, reason: 'config_warnings' }
+  }
+  return { ready: true, reason: 'production_ready' }
+}
+
+function cleanOptionalString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function normalizeTouchAdHierarchy(
+  touch: AttributionTouch | null | undefined,
+  fallbackAdId?: string | null,
+  fallbackAdsetId?: string | null,
+  fallbackCampaignId?: string | null
+): TouchAdHierarchy | null {
+  const adId = cleanOptionalString(touch?.ad_id) ?? cleanOptionalString(fallbackAdId)
+  const adsetId = cleanOptionalString(touch?.adset_id) ?? cleanOptionalString(fallbackAdsetId)
+  const campaignId =
+    cleanOptionalString(touch?.campaign_id) ?? cleanOptionalString(fallbackCampaignId)
+  if (!adId && !adsetId && !campaignId) return null
+  return { adId, adsetId, campaignId }
+}
+
+export function extractTouchAdHierarchy(
+  record: Pick<
+    TrackingAttributionRecord,
+    | 'first_touch_json'
+    | 'last_touch_json'
+    | 'first_ad_id'
+    | 'last_ad_id'
+    | 'last_adset_id'
+    | 'last_campaign_id'
+  >
+): AttributionAdHierarchyGroups {
+  // Never stitch first-touch ad_id with last-touch adset_id / campaign_id.
+  const first = normalizeTouchAdHierarchy(record.first_touch_json, record.first_ad_id, null, null)
+  const last = normalizeTouchAdHierarchy(
+    record.last_touch_json,
+    record.last_ad_id,
+    record.last_adset_id,
+    record.last_campaign_id
+  )
+  return { first, last }
+}
+
+export function clampTrackingOffset(
+  offset: number,
+  count: number,
+  limit = DEFAULT_TRACKING_PAGE_LIMIT
+): number {
+  const safeLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : DEFAULT_TRACKING_PAGE_LIMIT
+  const safeOffset = Number.isSafeInteger(offset) && offset > 0 ? offset : 0
+  if (!Number.isSafeInteger(count) || count <= 0) return 0
+  const maxAllowedPageStart = Math.min(
+    Math.floor((count - 1) / safeLimit) * safeLimit,
+    MAX_TRACKING_OFFSET
+  )
+  if (safeOffset >= count) {
+    return maxAllowedPageStart
+  }
+  return Math.min(safeOffset, MAX_TRACKING_OFFSET)
+}
+
+export function getTrackingPaginationState(
+  offset: number,
+  rowCount: number,
+  totalCount: number,
+  limit = DEFAULT_TRACKING_PAGE_LIMIT
+): TrackingPaginationState {
+  const safeLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : DEFAULT_TRACKING_PAGE_LIMIT
+  const safeOffset = Number.isSafeInteger(offset) && offset > 0 ? offset : 0
+  const safeTotal = Number.isSafeInteger(totalCount) && totalCount > 0 ? totalCount : 0
+  const safeRows = Number.isSafeInteger(rowCount) && rowCount > 0 ? rowCount : 0
+
+  const start = safeTotal === 0 || safeRows === 0 ? 0 : safeOffset + 1
+  const end = safeTotal === 0 || safeRows === 0 ? 0 : Math.min(safeOffset + safeRows, safeTotal)
+  const nextOffset = safeOffset + safeLimit
+  const hasMoreRecords = nextOffset < safeTotal
+  const hasNext = hasMoreRecords && nextOffset <= MAX_TRACKING_OFFSET
+  const hitOffsetCap = hasMoreRecords && nextOffset > MAX_TRACKING_OFFSET
+
+  return {
+    start,
+    end,
+    hasPrev: safeOffset > 0,
+    hasNext,
+    nextOffset,
+    prevOffset: Math.max(0, safeOffset - safeLimit),
+    hitOffsetCap,
+  }
+}
+
+export function localizeTrackingWarning(warning: string, locale?: string | null): string {
+  const trimmed = warning.trim()
+  const knownKey = KNOWN_WARNING_MAP[trimmed]
+  if (knownKey) {
+    return translateAdmin(`d4u.tracking.warnings.${knownKey}`, undefined, locale)
+  }
+  return translateAdmin('d4u.tracking.warnings.unknownDiagnostic', { message: trimmed }, locale)
 }
 
 export function getTrackingModeLabel(mode: TrackingMode, locale?: string | null): string {
@@ -222,7 +443,7 @@ export function buildTrackingEventsQuery(params: AdminTrackingEventsQuery): stri
     search.set('limit', String(params.limit))
   }
   if (typeof params.offset === 'number' && Number.isSafeInteger(params.offset)) {
-    search.set('offset', String(params.offset))
+    search.set('offset', String(Math.min(Math.max(0, params.offset), MAX_TRACKING_OFFSET)))
   }
   return search.toString()
 }
@@ -240,7 +461,7 @@ export function buildTrackingAttributionsQuery(params: AdminTrackingAttributions
     search.set('limit', String(params.limit))
   }
   if (typeof params.offset === 'number' && Number.isSafeInteger(params.offset)) {
-    search.set('offset', String(params.offset))
+    search.set('offset', String(Math.min(Math.max(0, params.offset), MAX_TRACKING_OFFSET)))
   }
   return search.toString()
 }
@@ -329,7 +550,7 @@ export function collectClickIds(
 }
 
 export function touchEntries(touch: AttributionTouch | null | undefined): Array<[string, string]> {
-  if (!touch || typeof touch !== 'object') return []
+  if (!touch || typeof touch !== 'object' || Array.isArray(touch)) return []
   return Object.entries(touch).filter(
     (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0
   )
@@ -341,6 +562,9 @@ export function mapTrackingErrorMessage(
   locale?: string | null
 ): string {
   if (err instanceof TrackingApiError) {
+    if (err.code === 'INVALID_RESPONSE') {
+      return translateAdmin('d4u.tracking.errors.invalidResponse', undefined, locale)
+    }
     if (err.status === 401 || err.code === 'AUTH_REQUIRED') {
       return translateAdmin('d4u.tracking.errors.authRequired', undefined, locale)
     }
@@ -359,15 +583,297 @@ export function mapTrackingErrorMessage(
     if (err.status === 503) {
       return translateAdmin('d4u.tracking.errors.serviceUnavailable', undefined, locale)
     }
-    return err.message || fallback
+    if (err.message) {
+      return translateAdmin(
+        'd4u.tracking.errors.unknownWithDetail',
+        { fallback, detail: err.message },
+        locale
+      )
+    }
+    return fallback
+  }
+  if (err instanceof TypeError) {
+    return translateAdmin('d4u.tracking.errors.networkError', undefined, locale)
   }
   if (err instanceof Error && err.message) {
-    return err.message
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(err.message)) {
+      return translateAdmin('d4u.tracking.errors.networkError', undefined, locale)
+    }
+    return translateAdmin(
+      'd4u.tracking.errors.unknownWithDetail',
+      { fallback, detail: err.message },
+      locale
+    )
   }
   return fallback
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+// --- Runtime 2xx response structure validators (P2-8) ---
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value))
+}
+
+function invalidResponse(status: number, reason: string): never {
+  throw new TrackingApiError(`Invalid response payload: ${reason}`, status, 'INVALID_RESPONSE')
+}
+
+function validateOutboxEvent(raw: unknown, status: number): TrackingOutboxEvent {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'event')
+  if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.event_id)) {
+    invalidResponse(status, 'event identifiers')
+  }
+  if (typeof raw.event_name !== 'string' || !EVENT_NAME_SET.has(raw.event_name)) {
+    invalidResponse(status, 'event_name')
+  }
+  if (typeof raw.source !== 'string' || !SOURCE_SET.has(raw.source)) {
+    invalidResponse(status, 'source')
+  }
+  if (typeof raw.entity_type !== 'string' || !ENTITY_SET.has(raw.entity_type)) {
+    invalidResponse(status, 'entity_type')
+  }
+  if (!isNonEmptyString(raw.entity_id)) {
+    invalidResponse(status, 'entity_id')
+  }
+  if (typeof raw.status !== 'string' || !STATUS_SET.has(raw.status)) {
+    invalidResponse(status, 'status')
+  }
+  if (
+    raw.order_type !== null &&
+    (typeof raw.order_type !== 'string' || !ORDER_TYPE_SET.has(raw.order_type))
+  ) {
+    invalidResponse(status, 'order_type')
+  }
+  if (
+    raw.payment_stage !== null &&
+    (typeof raw.payment_stage !== 'string' || !PAYMENT_STAGE_SET.has(raw.payment_stage))
+  ) {
+    invalidResponse(status, 'payment_stage')
+  }
+  if (!isNullableString(raw.customer_id) || !isNullableString(raw.currency)) {
+    invalidResponse(status, 'customer_id/currency')
+  }
+  if (!isNullableNumber(raw.value_cents)) {
+    invalidResponse(status, 'value_cents')
+  }
+  if (!isNonNegativeInt(raw.retry_count) || !isNonNegativeInt(raw.max_retries)) {
+    invalidResponse(status, 'retry counters')
+  }
+  if (!isNullableString(raw.last_error) || !isNullableString(raw.next_retry_at) || !isNullableString(raw.dispatched_at)) {
+    invalidResponse(status, 'nullable fields')
+  }
+  if (typeof raw.created_at !== 'string' || typeof raw.updated_at !== 'string') {
+    invalidResponse(status, 'timestamps')
+  }
+  if (!isPlainRecord(raw.payload_json)) {
+    invalidResponse(status, 'payload_json')
+  }
+  const payload = raw.payload_json
+  if (!Array.isArray(payload.items)) {
+    invalidResponse(status, 'payload_json.items')
+  }
+  if (payload.metadata !== undefined && !isPlainRecord(payload.metadata)) {
+    invalidResponse(status, 'payload_json.metadata')
+  }
+  if (payload.attribution !== undefined && !isPlainRecord(payload.attribution)) {
+    invalidResponse(status, 'payload_json.attribution')
+  }
+  return raw as unknown as TrackingOutboxEvent
+}
+
+function validateDeliveryLog(raw: unknown, status: number): TrackingDeliveryLog {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'delivery log')
+  if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.event_id)) {
+    invalidResponse(status, 'delivery identifiers')
+  }
+  if (typeof raw.adapter !== 'string' || !ADAPTER_SET.has(raw.adapter)) {
+    invalidResponse(status, 'delivery adapter')
+  }
+  if (typeof raw.mode !== 'string' || !MODE_SET.has(raw.mode)) {
+    invalidResponse(status, 'delivery mode')
+  }
+  if (typeof raw.status !== 'string' || !DELIVERY_STATUS_SET.has(raw.status)) {
+    invalidResponse(status, 'delivery status')
+  }
+  if (!isNullableNumber(raw.http_status) || !isNullableString(raw.error_message)) {
+    invalidResponse(status, 'delivery http_status/error_message')
+  }
+  if (typeof raw.duration_ms !== 'number' || !Number.isFinite(raw.duration_ms)) {
+    invalidResponse(status, 'delivery duration_ms')
+  }
+  if (!isPlainRecord(raw.request_summary_json) || !isPlainRecord(raw.response_summary_json)) {
+    invalidResponse(status, 'delivery summaries')
+  }
+  if (typeof raw.created_at !== 'string') {
+    invalidResponse(status, 'delivery created_at')
+  }
+  return raw as unknown as TrackingDeliveryLog
+}
+
+function validateAttributionRecord(raw: unknown, status: number): TrackingAttributionRecord {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'attribution')
+  if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.entity_id)) {
+    invalidResponse(status, 'attribution identifiers')
+  }
+  if (typeof raw.entity_type !== 'string' || !ENTITY_SET.has(raw.entity_type)) {
+    invalidResponse(status, 'attribution entity_type')
+  }
+  if (typeof raw.source_locked !== 'boolean') {
+    invalidResponse(status, 'attribution source_locked')
+  }
+  if (
+    raw.first_touch_json !== null &&
+    raw.first_touch_json !== undefined &&
+    !isPlainRecord(raw.first_touch_json)
+  ) {
+    invalidResponse(status, 'first_touch_json')
+  }
+  if (
+    raw.last_touch_json !== null &&
+    raw.last_touch_json !== undefined &&
+    !isPlainRecord(raw.last_touch_json)
+  ) {
+    invalidResponse(status, 'last_touch_json')
+  }
+  if (typeof raw.created_at !== 'string' || typeof raw.updated_at !== 'string') {
+    invalidResponse(status, 'attribution timestamps')
+  }
+  return raw as unknown as TrackingAttributionRecord
+}
+
+export function validateOverviewResponse(
+  raw: unknown,
+  status = 200
+): AdminTrackingOverviewResponse {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'overview object')
+  if (typeof raw.mode !== 'string' || !MODE_SET.has(raw.mode)) {
+    invalidResponse(status, 'overview.mode')
+  }
+  if (
+    !Array.isArray(raw.enabled_adapters) ||
+    !raw.enabled_adapters.every(a => typeof a === 'string' && ADAPTER_SET.has(a))
+  ) {
+    invalidResponse(status, 'overview.enabled_adapters')
+  }
+  if (typeof raw.test_code_configured !== 'boolean') {
+    invalidResponse(status, 'overview.test_code_configured')
+  }
+  if (!isNullableNumber(raw.success_rate_24h)) {
+    invalidResponse(status, 'overview.success_rate_24h')
+  }
+  if (!isPlainRecord(raw.counts)) {
+    invalidResponse(status, 'overview.counts')
+  }
+  for (const key of TRACKING_STATUSES) {
+    if (!isNonNegativeInt(raw.counts[key])) {
+      invalidResponse(status, `overview.counts.${key}`)
+    }
+  }
+  if (!Array.isArray(raw.warnings) || !raw.warnings.every(w => typeof w === 'string')) {
+    invalidResponse(status, 'overview.warnings')
+  }
+  return raw as unknown as AdminTrackingOverviewResponse
+}
+
+export function validateEventsResponse(
+  raw: unknown,
+  status = 200
+): AdminTrackingEventsResponse {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'events response')
+  if (
+    !Array.isArray(raw.events) ||
+    !isNonNegativeInt(raw.count) ||
+    !isNonNegativeInt(raw.limit) ||
+    !isNonNegativeInt(raw.offset)
+  ) {
+    invalidResponse(status, 'events pagination')
+  }
+  const events = raw.events.map(item => validateOutboxEvent(item, status))
+  return {
+    events,
+    count: raw.count,
+    limit: raw.limit,
+    offset: raw.offset,
+  }
+}
+
+export function validateEventDetailResponse(
+  raw: unknown,
+  status = 200
+): AdminTrackingEventResponse {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'event detail response')
+  if (!Array.isArray(raw.deliveries)) {
+    invalidResponse(status, 'deliveries')
+  }
+  return {
+    event: validateOutboxEvent(raw.event, status),
+    deliveries: raw.deliveries.map(item => validateDeliveryLog(item, status)),
+  }
+}
+
+export function validateAttributionsResponse(
+  raw: unknown,
+  status = 200
+): AdminTrackingAttributionsResponse {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'attributions response')
+  if (
+    !Array.isArray(raw.attributions) ||
+    !isNonNegativeInt(raw.count) ||
+    !isNonNegativeInt(raw.limit) ||
+    !isNonNegativeInt(raw.offset)
+  ) {
+    invalidResponse(status, 'attributions pagination')
+  }
+  const attributions = raw.attributions.map(item => validateAttributionRecord(item, status))
+  return {
+    attributions,
+    count: raw.count,
+    limit: raw.limit,
+    offset: raw.offset,
+  }
+}
+
+export function validateDispatchResponse(
+  raw: unknown,
+  status = 200
+): AdminTrackingDispatchResponse {
+  if (!isPlainRecord(raw) || !isNonNegativeInt(raw.processed)) {
+    invalidResponse(status, 'dispatch response')
+  }
+  return { processed: raw.processed }
+}
+
+export function validateReplayResponse(
+  raw: unknown,
+  status = 200
+): AdminTrackingReplayResponse {
+  if (!isPlainRecord(raw) || !isNonNegativeInt(raw.processed) || !isNonEmptyString(raw.event_id)) {
+    invalidResponse(status, 'replay response')
+  }
+  return { processed: raw.processed, event_id: raw.event_id }
+}
+
+async function requestJson<T>(
+  path: string,
+  validate: (raw: unknown, status: number) => T,
+  init?: RequestInit
+): Promise<T> {
   const response = await fetch(path, {
     credentials: 'include',
     cache: 'no-store',
@@ -377,10 +883,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   })
-  const payload = (await response.json().catch(() => null)) as
-    | { code?: unknown; message?: unknown }
-    | null
+  let parsed: unknown = null
+  let parseFailed = false
+  try {
+    parsed = await response.json()
+  } catch {
+    parseFailed = true
+  }
   if (!response.ok) {
+    const payload = isPlainRecord(parsed) ? parsed : null
     const code = typeof payload?.code === 'string' ? payload.code : undefined
     const message =
       typeof payload?.message === 'string' && payload.message.trim()
@@ -388,33 +899,36 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
         : `HTTP ${response.status}`
     throw new TrackingApiError(message, response.status, code)
   }
-  return payload as T
+  if (parseFailed) {
+    invalidResponse(response.status, 'malformed JSON')
+  }
+  return validate(parsed, response.status)
 }
 
 export const trackingApi = {
   getOverview(): Promise<AdminTrackingOverviewResponse> {
-    return requestJson<AdminTrackingOverviewResponse>('/admin/tracking/overview')
+    return requestJson('/admin/tracking/overview', validateOverviewResponse)
   },
   listEvents(query: AdminTrackingEventsQuery = {}): Promise<AdminTrackingEventsResponse> {
     const qs = buildTrackingEventsQuery(query)
-    return requestJson<AdminTrackingEventsResponse>(
-      `/admin/tracking/events${qs ? `?${qs}` : ''}`
-    )
+    return requestJson(`/admin/tracking/events${qs ? `?${qs}` : ''}`, validateEventsResponse)
   },
   getEvent(id: string): Promise<AdminTrackingEventResponse> {
-    return requestJson<AdminTrackingEventResponse>(
-      `/admin/tracking/events/${encodeURIComponent(id)}`
+    return requestJson(
+      `/admin/tracking/events/${encodeURIComponent(id)}`,
+      validateEventDetailResponse
     )
   },
   dispatch(limit = DEFAULT_DISPATCH_LIMIT): Promise<AdminTrackingDispatchResponse> {
-    return requestJson<AdminTrackingDispatchResponse>('/admin/tracking/dispatch', {
+    return requestJson('/admin/tracking/dispatch', validateDispatchResponse, {
       method: 'POST',
       body: JSON.stringify({ limit }),
     })
   },
   replayEvent(id: string): Promise<AdminTrackingReplayResponse> {
-    return requestJson<AdminTrackingReplayResponse>(
+    return requestJson(
       `/admin/tracking/events/${encodeURIComponent(id)}/replay`,
+      validateReplayResponse,
       {
         method: 'POST',
         body: JSON.stringify({}),
@@ -425,8 +939,9 @@ export const trackingApi = {
     query: AdminTrackingAttributionsQuery = {}
   ): Promise<AdminTrackingAttributionsResponse> {
     const qs = buildTrackingAttributionsQuery(query)
-    return requestJson<AdminTrackingAttributionsResponse>(
-      `/admin/tracking/attributions${qs ? `?${qs}` : ''}`
+    return requestJson(
+      `/admin/tracking/attributions${qs ? `?${qs}` : ''}`,
+      validateAttributionsResponse
     )
   },
 }
@@ -438,21 +953,35 @@ export async function copyToClipboard(text: string): Promise<boolean> {
       return true
     }
   } catch {
-    // Fall through to legacy copy path.
+    // Fall through to temporary textarea copy path.
   }
+  if (typeof document === 'undefined' || !document.body) return false
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.readOnly = true
+  textarea.setAttribute('aria-hidden', 'true')
+  textarea.setAttribute('data-d4u-copy-fallback', 'true')
+  textarea.style.position = 'fixed'
+  textarea.style.left = '-9999px'
+  textarea.style.top = '0'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
   try {
-    if (typeof document === 'undefined') return false
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
     textarea.focus()
     textarea.select()
-    const ok = document.execCommand('copy')
-    document.body.removeChild(textarea)
-    return ok
+    return document.execCommand('copy') === true
   } catch {
     return false
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea)
+    }
+    try {
+      previousFocus?.focus?.()
+    } catch {
+      // Ignore focus restoration failures when previous element detached.
+    }
   }
 }

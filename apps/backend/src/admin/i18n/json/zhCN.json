@@ -2203,6 +2203,7 @@
       },
       "overview": {
         "switchLabel": "投递开关：",
+        "readinessLabel": "通道状态：",
         "testCodeLabel": "测试码（testCode）：",
         "testCodeConfigured": "已配置",
         "testCodeMissing": "未配置",
@@ -2214,7 +2215,41 @@
         "successRate24h": "24h 真实投递成功率",
         "noLiveAttempts": "24 小时内无真实投递尝试",
         "liveAttemptsOnly": "仅统计真实投递尝试",
-        "filteredTag": "已筛选"
+        "filteredTag": "已筛选",
+        "staleBadge": "状态已过期",
+        "staleModeBadge": "{{mode}}（状态已过期）",
+        "staleTitle": "概览刷新失败 — 当前展示的运行模式已过期",
+        "writesPausedHint": "在重新确认最新追踪态势前，已暂停「触发队列消费」与「安全重放」写操作。"
+      },
+      "readiness": {
+        "notReadyBadge": "当前未就绪 · 不会投递",
+        "readyShort": "已就绪",
+        "localOnlyShort": "仅本地空跑",
+        "blockedShort": "未就绪",
+        "no_adapters": "通道当前未就绪：未启用任何外部投递适配器，不会向广告平台发送转化，手动消费或重放也不会触发外网投递。",
+        "missing_test_code": "通道当前未就绪：测试模式（test）必须先配置 ANALYTICS_ZERNIO_TEST_CODE 后才可投递。",
+        "config_warnings": "通道当前未就绪：下方配置校验告警未清零前，外部投递不会执行。"
+      },
+      "warnings": {
+        "dryRunOnly": "仅本地空跑模式，不会发生任何外网投递。",
+        "productionRealConversions": "当前为生产模式，可向外部广告平台发送真实转化事件。",
+        "invalidDestinationIds": "配置异常：ANALYTICS_ZERNIO_DESTINATION_IDS 格式无效。",
+        "invalidApiBaseUrl": "配置异常：ANALYTICS_ZERNIO_API_BASE_URL 必须为合法 HTTPS 地址。",
+        "invalidMode": "配置异常：ANALYTICS_ZERNIO_MODE 取值无效（已回退为 dry_run）。",
+        "zernioEnabledRequired": "配置异常：非 dry_run 模式必须开启 ANALYTICS_ZERNIO_ENABLED=true。",
+        "missingApiKey": "配置异常：缺少 ANALYTICS_ZERNIO_API_KEY。",
+        "missingProfileId": "配置异常：缺少 ANALYTICS_ZERNIO_PROFILE_ID。",
+        "missingTestCode": "配置异常：test 模式缺少 ANALYTICS_ZERNIO_TEST_CODE。",
+        "productionOriginRequired": "配置异常：production 模式要求 NODE_ENV=production 且命中白名单 HTTPS 商城源。",
+        "unknownDiagnostic": "配置诊断：{{message}}"
+      },
+      "confirmProd": {
+        "dispatchTitle": "确认按生产模式触发队列消费",
+        "dispatchDesc": "当前运行模式为 PRODUCTION（生产态）。继续执行将按生产配置向已启用的外部广告平台发送真实转化事件，请确认是否继续？",
+        "replayTitle": "确认按生产模式重放事件",
+        "replayDesc": "当前运行模式为 PRODUCTION（生产态）。重放事件 {{id}} 将沿用原 event_id 向外部广告平台发送真实转化，请确认是否继续？",
+        "replayDryRunDesc": "当前运行模式为 PRODUCTION（生产态）。事件 {{id}} 历史状态为空跑跳过（skipped_dry_run），本次重放将按当前生产配置向外部广告平台发送真实转化，请确认是否继续？",
+        "confirmAction": "确认按生产模式执行"
       },
       "statuses": {
         "pending": "待投递",
@@ -2290,7 +2325,8 @@
       },
       "pagination": {
         "totalCount": "共 {{count}} 条",
-        "range": "显示第 {{start}}–{{end}} 条，共 {{total}} 条"
+        "range": "显示第 {{start}}–{{end}} 条，共 {{total}} 条",
+        "offsetCapHint": "已达到服务端最大翻页偏移上限（1,000,000），请缩小筛选范围查看更多记录。"
       },
       "events": {
         "tableTitle": "出站转化事件列表",
@@ -2339,6 +2375,8 @@
           "price": "单价"
         },
         "contextHeading": "归因与元数据上下文",
+        "firstTouchSubheading": "首次触达（first_touch）",
+        "lastTouchSubheading": "末次触达（last_touch）",
         "payloadJsonTitle": "标准事件载荷 JSON（payload_json）",
         "deliveriesHeading": "历次投递日志（{{count}}）",
         "scrubbedHint": "日志预览中用户隐私字段均已做 SHA-256 哈希或脱敏处理",
@@ -2352,13 +2390,17 @@
       "attributions": {
         "tableTitle": "第一方归因记录",
         "empty": "当前筛选条件下暂无第一方归因记录。",
-        "lockedBadge": "已锁定 · CRM/客服保护",
+        "crmLockedBadge": "已锁定 · CRM/客服关联保护",
+        "firstTouchLockedBadge": "来源已锁定（首触保留）",
         "unlockedBadge": "未锁定",
         "customerShort": "客户：{{id}}",
         "noCustomer": "游客 / 未绑定客户",
         "anonShort": "匿名：{{id}}",
         "firstTouchPrefix": "首触：",
         "lastTouchPrefix": "末触：",
+        "adSegment": "广告 {{id}}",
+        "adsetSegment": "广告组 {{id}}",
+        "campaignSegment": "系列 {{id}}",
         "filters": {
           "entityType": "实体类型",
           "entityId": "实体 ID",
@@ -2381,7 +2423,8 @@
       },
       "attributionDrawer": {
         "title": "第一方归因详情",
-        "lockedNotice": "该记录已开启来源锁定（CRM / 客服归因保护），后续他人代付或新访客触达均不会覆写原始来源。",
+        "crmLockedNotice": "该记录已关联 CRM / 客服联系人，原始归因来源受保护，后续他人代付或新访客触达不会覆写原始来源。",
+        "firstTouchLockedNotice": "来源已锁定（首触保留，末触可更新）：普通会话与购物车在保留首次触达的同时仍允许推进末次触达。",
         "identityHeading": "客户与身份关联",
         "fields": {
           "recordId": "归因记录主键",
@@ -2399,10 +2442,11 @@
         "rawJsonToggle": "原始 JSON"
       },
       "toasts": {
-        "dispatchSuccess": "已成功消费 {{count}} 条到期 Outbox 事件。",
-        "dispatchEmpty": "当前没有需要消费的到期 Outbox 事件。",
+        "dispatchSuccess": "本次已处理 {{count}} 条 Outbox 事件。",
+        "dispatchZero": "本次处理 0 条事件；如仍有待投递事件，请结合上方安全告警与适配器配置检查原因。",
         "replaySuccess": "已沿用原 event_id 安全重放事件 {{id}}。",
-        "copiedEventId": "已复制事件 ID：{{id}}"
+        "copiedEventId": "已复制事件 ID：{{id}}",
+        "copyFailed": "复制失败，请手动选中文本复制。"
       },
       "errors": {
         "authRequired": "登录会话已失效（HTTP 401），请重新登录。",
@@ -2411,6 +2455,9 @@
         "eventNotReplayable": "当前事件暂不可重放（HTTP 409：状态不符合条件、正在处理租约中，或处于 429 限流退避期）。",
         "invalidInput": "筛选或请求参数格式不合法（HTTP 400），请检查输入内容。",
         "serviceUnavailable": "追踪服务暂时不可用（HTTP 503），请稍后重试。",
+        "invalidResponse": "追踪接口返回了异常或残缺的数据结构，请稍后重试。",
+        "networkError": "网络请求失败，请检查网络连接后重试。",
+        "unknownWithDetail": "{{fallback}}（{{detail}}）",
         "loadOverview": "加载追踪概览态势失败。",
         "loadEvents": "加载出站转化事件列表失败。",
         "loadEventDetail": "加载追踪事件详情失败。",
