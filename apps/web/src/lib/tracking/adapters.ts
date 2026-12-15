@@ -4,6 +4,8 @@ import {
   sanitizeFreeTextValue,
   utf8ByteLength,
 } from './attribution.ts'
+import { CLARITY_CSP_ALLOWLIST, createClarityAdapter } from './clarity.ts'
+import { GA4_CSP_ALLOWLIST, createGa4Adapter } from './ga4.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
   RESERVED_SERVER_EVENT_ID_PREFIXES,
@@ -11,9 +13,7 @@ import {
   STORE_TRACKING_EVENTS,
   trackingId,
   trackingText,
-  type ClarityAdapterConfig,
   type DispatchedWebEvent,
-  type Ga4AdapterConfig,
   type MetaPixelAdapterConfig,
   type PostHogAdapterConfig,
   type StoreAttributionSnapshot,
@@ -49,6 +49,10 @@ export interface PublicTrackingEnvSnapshot {
   zernioEnabled: string | undefined
   zernioEndpoint: string | undefined
   zernioKey: string | undefined
+  ga4MeasurementId: string | undefined
+  ga4DebugMode: string | undefined
+  clarityProjectId: string | undefined
+  clarityAllowSensitiveRoutes: string | undefined
 }
 
 /**
@@ -66,6 +70,10 @@ export function readPublicTrackingEnv(
       zernioEnabled: env.NEXT_PUBLIC_ZERNIO_WEB_ENABLED,
       zernioEndpoint: env.NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT,
       zernioKey: env.NEXT_PUBLIC_ZERNIO_WEB_KEY,
+      ga4MeasurementId: env.NEXT_PUBLIC_GA4_MEASUREMENT_ID,
+      ga4DebugMode: env.NEXT_PUBLIC_GA4_DEBUG_MODE,
+      clarityProjectId: env.NEXT_PUBLIC_CLARITY_PROJECT_ID,
+      clarityAllowSensitiveRoutes: env.NEXT_PUBLIC_CLARITY_ALLOW_SENSITIVE_ROUTES,
     }
   }
   return {
@@ -86,6 +94,22 @@ export function readPublicTrackingEnv(
         : undefined,
     zernioKey:
       typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_ZERNIO_WEB_KEY : undefined,
+    ga4MeasurementId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
+        : undefined,
+    ga4DebugMode:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_GA4_DEBUG_MODE
+        : undefined,
+    clarityProjectId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID
+        : undefined,
+    clarityAllowSensitiveRoutes:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_CLARITY_ALLOW_SENSITIVE_ROUTES
+        : undefined,
   }
 }
 
@@ -447,19 +471,19 @@ export function createZernioWebAdapter(
   }
 }
 
-// --- Reserved Pluggable Adapter Factories (Zero-Modification Extension Slots) ---
-// Future waves can plug GA4, Meta Pixel, Microsoft Clarity, or PostHog into the
-// unified `track()` dispatcher without touching any business page or component.
+// --- Minimal CSP Allowlist for Direct GA4 + Clarity Integration ---
+export const ANALYTICS_CSP_ALLOWLIST = {
+  scriptSrc: [...GA4_CSP_ALLOWLIST.scriptSrc, ...CLARITY_CSP_ALLOWLIST.scriptSrc],
+  connectSrc: [...GA4_CSP_ALLOWLIST.connectSrc, ...CLARITY_CSP_ALLOWLIST.connectSrc],
+  imgSrc: [...GA4_CSP_ALLOWLIST.imgSrc, ...CLARITY_CSP_ALLOWLIST.imgSrc],
+} as const
 
-export function createGa4Adapter(config: Ga4AdapterConfig = {}): WebTrackingAdapter {
-  return {
-    name: 'ga4',
-    isEnabled: () => Boolean(config.enabled && config.measurementId),
-    track(_event: DispatchedWebEvent): void {
-      // Reserved plugin slot for future GA4 client delivery.
-    },
-  }
-}
+// --- Direct GA4 & Microsoft Clarity Adapters (Zero Zernio Dependency) ---
+export { createGa4Adapter, createClarityAdapter }
+
+// --- Reserved Pluggable Adapter Factories (Zero-Modification Extension Slots) ---
+// Future waves can plug Meta Pixel or PostHog into the unified `track()` dispatcher
+// without touching any business page or component.
 
 export function createMetaPixelAdapter(
   config: MetaPixelAdapterConfig = {}
@@ -469,18 +493,6 @@ export function createMetaPixelAdapter(
     isEnabled: () => Boolean(config.enabled && config.pixelId),
     track(_event: DispatchedWebEvent): void {
       // Reserved plugin slot for future Meta Pixel client delivery.
-    },
-  }
-}
-
-export function createClarityAdapter(
-  config: ClarityAdapterConfig = {}
-): WebTrackingAdapter {
-  return {
-    name: 'clarity',
-    isEnabled: () => Boolean(config.enabled && config.projectId),
-    track(_event: DispatchedWebEvent): void {
-      // Reserved plugin slot for future Microsoft Clarity client delivery.
     },
   }
 }

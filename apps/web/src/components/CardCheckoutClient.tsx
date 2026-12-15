@@ -487,7 +487,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   }
 
   return (
-    <PageContainer>
+    <PageContainer maskSensitiveContent>
       {loading ? (
         <Card padding="lg" className="text-center space-y-3">
           <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0B0B0B] animate-spin" />

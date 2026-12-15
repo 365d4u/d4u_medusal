@@ -486,7 +486,7 @@ export function InvoiceCheckoutClient({
   }, [submitting, activeOceanSession, selectedProvider, formattedTotal])
 
   return (
-    <PageContainer>
+    <PageContainer maskSensitiveContent>
       {verifyingReturn && !invoice ? (
         <Card
           padding="lg"

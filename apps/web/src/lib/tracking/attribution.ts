@@ -1270,6 +1270,29 @@ export function getAttributionSnapshot(
   return resolveActiveSessionSnapshot(anonymousId, persisted, parsedCookies)
 }
 
+/**
+ * Safely returns the current bindable `anonymous_id` for optional auth passthrough
+ * (OTP verification & Google sign-in) so first-time backend `complete_registration`
+ * can inherit pre-registration ad attribution without blocking or breaking auth.
+ *
+ * Returns `undefined` when:
+ * - No valid `anonymous_id` exists on the device yet (never mints one here).
+ * - The session is in post-logout account-switch isolation with no fresh campaign yet.
+ * - Cookie/sessionStorage access throws.
+ */
+export function getBindableAnonymousIdForAuth(
+  cookies?: CookieStoreAdapter
+): string | undefined {
+  try {
+    const snapshot = getAttributionSnapshot(cookies)
+    return isValidAnonymousId(snapshot.anonymous_id)
+      ? snapshot.anonymous_id
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function readSyncedFingerprint(targetKey: string): string | null {
   const inMem = syncedFingerprints.get(targetKey)
   if (inMem) return inMem

@@ -18,6 +18,8 @@ import {
 } from './store-api.ts'
 import {
   bindCustomerAttributionOnAuth,
+  getBindableAnonymousIdForAuth,
+  isValidAnonymousId,
   markCustomerAttributionLoggedOut,
 } from './tracking/attribution.ts'
 
@@ -670,6 +672,15 @@ function onAccountAuthSuccess(
   })
 }
 
+function resolveOptionalAuthAnonymousId(explicit?: string): string | undefined {
+  if (typeof explicit === 'string') {
+    const trimmed = explicit.trim()
+    if (isValidAnonymousId(trimmed)) return trimmed
+    return undefined
+  }
+  return getBindableAnonymousIdForAuth()
+}
+
 export async function verifyAccountOtp(
   payload: {
     email: string
@@ -677,16 +688,19 @@ export async function verifyAccountOtp(
     first_name?: string
     last_name?: string
     device_label?: string
+    anonymous_id?: string
   },
   fetchImpl?: typeof fetch
 ): Promise<AccountAuthSuccessResponse> {
   const deviceLabel = payload.device_label ?? getClientDeviceLabel()
+  const anonymousId = resolveOptionalAuthAnonymousId(payload.anonymous_id)
   const body: Record<string, unknown> = {
     email: normalizeAccountEmail(payload.email),
     code: normalizeOtpCode(payload.code),
     ...(payload.first_name?.trim() ? { first_name: payload.first_name.trim() } : {}),
     ...(payload.last_name?.trim() ? { last_name: payload.last_name.trim() } : {}),
     ...(deviceLabel ? { device_label: deviceLabel } : {}),
+    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
   }
   const result = await bffRequest<AccountAuthSuccessResponse>(
     '/account/api/auth/otp/verify',
@@ -754,17 +768,20 @@ export async function loginWithGoogleIdToken(
     challenge_token?: string
     code?: string
     device_label?: string
+    anonymous_id?: string
   },
   fetchImpl?: typeof fetch
 ): Promise<AccountAuthSuccessResponse> {
   const deviceLabel = payload.device_label ?? getClientDeviceLabel()
   const cleanCode = payload.code ? normalizeOtpCode(payload.code) : ''
   const cleanChallengeToken = payload.challenge_token?.trim() || ''
+  const anonymousId = resolveOptionalAuthAnonymousId(payload.anonymous_id)
   const body: Record<string, unknown> = {
     id_token: payload.id_token,
     ...(cleanChallengeToken ? { challenge_token: cleanChallengeToken } : {}),
     ...(cleanCode ? { code: cleanCode } : {}),
     ...(deviceLabel ? { device_label: deviceLabel } : {}),
+    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
   }
   const result = await bffRequest<AccountAuthSuccessResponse>(
     '/account/api/auth/google',

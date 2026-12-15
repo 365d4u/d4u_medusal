@@ -1,6 +1,8 @@
 import {
+  createClarityAdapter,
   createDebugConsoleAdapter,
   createFirstPartyStoreAdapter,
+  createGa4Adapter,
   createZernioWebAdapter,
   hasReservedServerEventIdPrefix,
   isPaymentCardIsolatedEvent,
@@ -54,6 +56,8 @@ function ensureDefaultAdaptersInitialized(): DispatcherState {
       createFirstPartyStoreAdapter(),
       createDebugConsoleAdapter(),
       createZernioWebAdapter(),
+      createGa4Adapter(),
+      createClarityAdapter(),
     ]
     state.initialized = true
   }

@@ -1047,7 +1047,7 @@ export function CheckoutPageClient() {
 
   if (cartLoading && !cart) {
     return (
-      <PageContainer width="default">
+      <PageContainer width="default" maskSensitiveContent>
         <div className="py-12 grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-7 space-y-4">
             <div className="h-44 rounded-2xl bg-[#f3f4f6] animate-pulse" />
@@ -1061,7 +1061,7 @@ export function CheckoutPageClient() {
 
   if (sessionRevokedBanner) {
     return (
-      <PageContainer width="narrow">
+      <PageContainer width="narrow" maskSensitiveContent>
         <Card padding="lg" className="my-10 space-y-5" data-testid="checkout-session-revoked">
           <Alert variant="warning" title="Session Expired — Please Sign In Again">
             Your 365D4U account session expired or was signed out. For your security,
@@ -1087,7 +1087,7 @@ export function CheckoutPageClient() {
 
   if (!cart || cart.items.length === 0) {
     return (
-      <PageContainer width="narrow">
+      <PageContainer width="narrow" maskSensitiveContent>
         <Card padding="lg" className="my-10 text-center space-y-5">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#f5f5f5] text-[#111111]">
             <ShoppingBag className="h-6 w-6" strokeWidth={1.6} />
@@ -1119,7 +1119,7 @@ export function CheckoutPageClient() {
     billing.country_code === 'US' || billing.country_code === 'CA'
 
   return (
-    <PageContainer width="default">
+    <PageContainer width="default" maskSensitiveContent>
       <div className="space-y-6">
         {/* Checkout Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#e5e5e5] pb-5">

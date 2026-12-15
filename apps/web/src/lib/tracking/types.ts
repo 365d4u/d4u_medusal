@@ -157,6 +157,8 @@ export interface WebTrackingAdapter {
 export interface Ga4AdapterConfig {
   enabled?: boolean
   measurementId?: string
+  debugMode?: boolean
+  env?: Record<string, string | undefined>
 }
 
 export interface MetaPixelAdapterConfig {
@@ -167,6 +169,8 @@ export interface MetaPixelAdapterConfig {
 export interface ClarityAdapterConfig {
   enabled?: boolean
   projectId?: string
+  allowSensitiveRoutes?: boolean
+  env?: Record<string, string | undefined>
 }
 
 export interface PostHogAdapterConfig {
