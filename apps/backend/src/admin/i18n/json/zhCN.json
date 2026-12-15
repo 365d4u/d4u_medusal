@@ -36,7 +36,8 @@
       "storeSettings": "店铺设置",
       "reviews": "店铺评价",
       "productReviews": "商品评价",
-      "emailLog": "邮件日志"
+      "emailLog": "邮件日志",
+      "tracking": "追踪与归因"
     },
     "common": {
       "refresh": "刷新",
@@ -2169,6 +2170,256 @@
         "engraving": "永恒 2026",
         "radiant": "2.0 克拉雷迪恩切割培育钻石",
         "sideStones": "隐藏式围镶碎钻"
+      }
+    },
+    "tracking": {
+      "title": "网站追踪与第一方归因监控台",
+      "subtitle": "查看受保护的出站转化事件投递态势、脱敏诊断日志与第一方归因记录。",
+      "role": {
+        "superAdmin": "超级管理员 · 可操作",
+        "readOnly": "只读权限",
+        "readOnlyHint": "当前为只读浏览模式；手动消费 Outbox 队列与安全重放事件仅开放给超级管理员。"
+      },
+      "tabs": {
+        "events": "出站转化事件",
+        "attributions": "第一方归因记录"
+      },
+      "modes": {
+        "dry_run": {
+          "badge": "DRY RUN 空跑",
+          "title": "本地空跑模式（零外网请求）",
+          "description": "本地空跑模式：零外网请求，不会向外部广告平台发送真实数据，仅生成脱敏校验日志并标记为 skipped_dry_run。"
+        },
+        "test": {
+          "badge": "TEST 测试态（testCode）",
+          "title": "测试投递模式（携带 testCode）",
+          "description": "事件将附带 testCode 发送至已配置的广告平台测试通道，与正式投放数据隔离，不污染线上报表。"
+        },
+        "production": {
+          "badge": "PRODUCTION 生产态",
+          "title": "生产模式（可向外部广告平台发送真实转化）",
+          "description": "当前已启用真实转化投递能力；执行手动消费或重放前，请仔细确认已启用适配器与安全告警提示。"
+        }
+      },
+      "overview": {
+        "switchLabel": "投递开关：",
+        "testCodeLabel": "测试码（testCode）：",
+        "testCodeConfigured": "已配置",
+        "testCodeMissing": "未配置",
+        "adaptersLabel": "已启用适配器：",
+        "noEnabledAdapters": "无已启用",
+        "warningsTitle": "安全与配置提醒",
+        "kpiHeading": "Outbox 队列状态统计（共 {{total}} 条）",
+        "kpiClickHint": "点击任意状态卡片可快捷筛选下方事件列表",
+        "successRate24h": "24h 真实投递成功率",
+        "noLiveAttempts": "24 小时内无真实投递尝试",
+        "liveAttemptsOnly": "仅统计真实投递尝试",
+        "filteredTag": "已筛选"
+      },
+      "statuses": {
+        "pending": "待投递",
+        "sent": "已送达",
+        "partial_failed": "部分失败",
+        "failed": "投递失败",
+        "skipped_dry_run": "空跑跳过"
+      },
+      "deliveryStatuses": {
+        "sent": "已送达",
+        "partial_failed": "部分失败",
+        "failed": "投递失败",
+        "skipped_dry_run": "空跑跳过",
+        "not_supported_by_platform": "平台不支持"
+      },
+      "eventNames": {
+        "page_view": "页面浏览",
+        "view_item": "商品浏览",
+        "search": "站内搜索",
+        "add_to_wishlist": "加入心愿单",
+        "lead": "留资线索",
+        "add_to_cart": "加入购物车",
+        "begin_checkout": "发起结账",
+        "payment_card_viewed": "查看支付卡",
+        "complete_registration": "完成注册",
+        "purchase": "购买成交",
+        "custom_payment_received": "定制实收分摊",
+        "order_refunded": "订单退款"
+      },
+      "orderTypes": {
+        "standard": "标品订单",
+        "custom": "定制订单",
+        "invoice": "账单发票"
+      },
+      "paymentStages": {
+        "standard_full": "标品全款",
+        "custom_deposit": "定制首付",
+        "custom_installment": "定制补款",
+        "custom_final": "定制尾款",
+        "invoice_full": "账单全款",
+        "refund": "退款"
+      },
+      "entities": {
+        "cart": "购物车",
+        "order": "标品订单",
+        "custom_order": "定制订单",
+        "invoice": "账单",
+        "customer": "客户",
+        "session": "访客会话"
+      },
+      "adapters": {
+        "zernio": "Zernio",
+        "meta_capi": "Meta CAPI",
+        "google_ads": "Google Ads",
+        "ga4_mp": "GA4 MP"
+      },
+      "sources": {
+        "server": "服务端 · 权威",
+        "web": "Web 端",
+        "app": "App 端"
+      },
+      "actions": {
+        "dispatch": "触发队列消费",
+        "dispatching": "正在消费队列…",
+        "search": "查询",
+        "reset": "重置",
+        "inspect": "详情",
+        "replayShort": "安全重放",
+        "safeReplay": "安全重放（同 event_id 防双报）",
+        "replaying": "重放中…",
+        "copyEventIdAria": "复制事件 ID",
+        "copyEntityIdAria": "复制实体 ID"
+      },
+      "pagination": {
+        "totalCount": "共 {{count}} 条",
+        "range": "显示第 {{start}}–{{end}} 条，共 {{total}} 条"
+      },
+      "events": {
+        "tableTitle": "出站转化事件列表",
+        "empty": "当前筛选条件下暂无出站转化事件。",
+        "filters": {
+          "status": "投递状态",
+          "eventName": "事件名称",
+          "orderType": "订单类型",
+          "searchLabel": "按 event_id / entity_id 检索",
+          "searchPlaceholder": "输入 event_id 或 entity_id 关键词…"
+        },
+        "columns": {
+          "event": "事件与来源",
+          "eventId": "事件 ID（event_id）",
+          "orderStage": "订单类型 / 阶段",
+          "amount": "金额",
+          "status": "状态",
+          "retries": "重试次数",
+          "createdAt": "创建时间",
+          "actions": "操作"
+        }
+      },
+      "drawer": {
+        "titleFallback": "出站转化事件详情",
+        "replaySafetyHint": "幂等重放将严格沿用原始 event_id，确保广告平台去重、防止转化双报。",
+        "lastErrorLabel": "最近一次投递异常",
+        "summaryHeading": "标准事件结构化摘要",
+        "fields": {
+          "eventName": "事件名称",
+          "amount": "转化金额",
+          "entity": "关联实体",
+          "orderStage": "订单类型 / 收款阶段",
+          "customerId": "客户 ID",
+          "outboxId": "Outbox 主键",
+          "retryProgress": "重试进度",
+          "eventTime": "事件发生时间",
+          "createdAt": "入队时间",
+          "dispatchedAt": "完成投递时间",
+          "nextRetryAt": "下次重试时间"
+        },
+        "itemsHeading": "商品明细（{{count}}）",
+        "itemCols": {
+          "itemId": "商品 / 规格 ID",
+          "sku": "SKU",
+          "quantity": "数量",
+          "price": "单价"
+        },
+        "contextHeading": "归因与元数据上下文",
+        "payloadJsonTitle": "标准事件载荷 JSON（payload_json）",
+        "deliveriesHeading": "历次投递日志（{{count}}）",
+        "scrubbedHint": "日志预览中用户隐私字段均已做 SHA-256 哈希或脱敏处理",
+        "noDeliveries": "该事件尚未产生任何投递日志。",
+        "httpStatusValue": "HTTP {{status}}",
+        "httpStatusNone": "无 HTTP 响应",
+        "deliveryErrorLabel": "投递错误 / 平台拒绝明细",
+        "requestSummaryJson": "脱敏请求摘要 JSON（request_summary_json）",
+        "responseSummaryJson": "脱敏响应摘要 JSON（response_summary_json）"
+      },
+      "attributions": {
+        "tableTitle": "第一方归因记录",
+        "empty": "当前筛选条件下暂无第一方归因记录。",
+        "lockedBadge": "已锁定 · CRM/客服保护",
+        "unlockedBadge": "未锁定",
+        "customerShort": "客户：{{id}}",
+        "noCustomer": "游客 / 未绑定客户",
+        "anonShort": "匿名：{{id}}",
+        "firstTouchPrefix": "首触：",
+        "lastTouchPrefix": "末触：",
+        "filters": {
+          "entityType": "实体类型",
+          "entityId": "实体 ID",
+          "entityIdPlaceholder": "精确匹配 entity_id…",
+          "adId": "广告 ID（ad_id）",
+          "adIdPlaceholder": "匹配首触或末触 ad_id…",
+          "utmSource": "UTM 来源",
+          "utmSourcePlaceholder": "匹配首触或末触 utm_source…"
+        },
+        "columns": {
+          "entity": "实体类型与 ID",
+          "identity": "客户 / 匿名 ID",
+          "utm": "首触与末触 UTM",
+          "adHierarchy": "广告层级",
+          "clickIds": "点击标识",
+          "crmLock": "CRM 与来源锁定",
+          "updatedAt": "更新时间",
+          "actions": "操作"
+        }
+      },
+      "attributionDrawer": {
+        "title": "第一方归因详情",
+        "lockedNotice": "该记录已开启来源锁定（CRM / 客服归因保护），后续他人代付或新访客触达均不会覆写原始来源。",
+        "identityHeading": "客户与身份关联",
+        "fields": {
+          "recordId": "归因记录主键",
+          "customerId": "客户 ID",
+          "anonymousId": "匿名 ID（anonymous_id）",
+          "crmContactId": "CRM 联系人 ID",
+          "zernioVisitorId": "Zernio 访客 ID",
+          "timestamps": "创建 / 更新时间"
+        },
+        "clickIdsHeading": "点击标识与第一方 Cookie",
+        "noClickIds": "暂无点击标识（fbclid / gclid / ttclid / fbp / fbc）。",
+        "firstTouchTitle": "首次触达（first_touch_json）",
+        "lastTouchTitle": "末次触达（last_touch_json）",
+        "emptyTouch": "暂无触达数据。",
+        "rawJsonToggle": "原始 JSON"
+      },
+      "toasts": {
+        "dispatchSuccess": "已成功消费 {{count}} 条到期 Outbox 事件。",
+        "dispatchEmpty": "当前没有需要消费的到期 Outbox 事件。",
+        "replaySuccess": "已沿用原 event_id 安全重放事件 {{id}}。",
+        "copiedEventId": "已复制事件 ID：{{id}}"
+      },
+      "errors": {
+        "authRequired": "登录会话已失效（HTTP 401），请重新登录。",
+        "forbidden": "无权限执行该操作（HTTP 403），请联系超级管理员。",
+        "eventNotFound": "未找到对应的追踪事件记录（HTTP 404）。",
+        "eventNotReplayable": "当前事件暂不可重放（HTTP 409：状态不符合条件、正在处理租约中，或处于 429 限流退避期）。",
+        "invalidInput": "筛选或请求参数格式不合法（HTTP 400），请检查输入内容。",
+        "serviceUnavailable": "追踪服务暂时不可用（HTTP 503），请稍后重试。",
+        "loadOverview": "加载追踪概览态势失败。",
+        "loadEvents": "加载出站转化事件列表失败。",
+        "loadEventDetail": "加载追踪事件详情失败。",
+        "loadAttributions": "加载第一方归因记录失败。",
+        "dispatchFailed": "手动触发队列消费失败。",
+        "replayFailed": "安全重放事件失败。",
+        "filterTooLong": "筛选输入长度不能超过 200 个字符。",
+        "filterInvalidChars": "筛选输入不能包含控制字符或邮箱 @ 符号。",
+        "filterInvalidId": "实体 ID 仅允许字母、数字、点号、冒号、连字符与下划线。"
       }
     }
   }
