@@ -146,8 +146,9 @@ test('Native admin gallery upload uses R2 signed path-style traffic and returns 
 
 test('Review route uploads to the active namespace and rejects cross-environment feedback', async () => {
   const { scope, requests, objects } = storage(production)
+  const auth_context = { actor_type: 'customer', actor_id: 'r2-customer' }
   const result = response()
-  await uploadReviewMedia({ scope, body: png } as any, result.res)
+  await uploadReviewMedia({ auth_context, scope, body: png } as any, result.res)
   assert.equal(result.status(), 200)
   const media = result.value()
   assert.match(media.url, /^https:\/\/img\.3654u\.top\/c365\/medusa\/review-/)
@@ -159,14 +160,14 @@ test('Review route uploads to the active namespace and rejects cross-environment
   assert.equal(digest(objects.get(requests[0].path)!.body), digest(png))
   const video = Buffer.from('000000146674797069736f6d0000020069736f6d', 'hex')
   const videoResult = response()
-  await uploadReviewMedia({ scope, body: video } as any, videoResult.res)
+  await uploadReviewMedia({ auth_context, scope, body: video } as any, videoResult.res)
   assert.equal(videoResult.status(), 200)
   assert.equal(videoResult.value().type, 'video')
   assert.equal(validReviewMedia(videoResult.value(), production), true)
   assert.equal(objects.get(requests[1].path)!.mime, 'video/mp4')
   assert.equal(digest(objects.get(requests[1].path)!.body), digest(video))
   const invalid = response()
-  await uploadReviewMedia({ scope, body: Buffer.from('<html>invalid content</html>') } as any, invalid.res)
+  await uploadReviewMedia({ auth_context, scope, body: Buffer.from('<html>invalid content</html>') } as any, invalid.res)
   assert.equal(invalid.status(), 400)
   assert.equal(requests.length, 2)
 })

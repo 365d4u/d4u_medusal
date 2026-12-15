@@ -187,7 +187,7 @@ export async function reviewBuckets(db: Pool, ids: string[]) {
   const { rows } = await db.query(`SELECT r->>'product_id' AS product_id,r->'rating' AS rating,count(*)::int AS n
     FROM d4u_content_record CROSS JOIN LATERAL jsonb_array_elements(nullif(payload->'reviews','null')) r
     WHERE key='product-reviews' AND deleted_at IS NULL AND r->>'product_id'=ANY($1::text[])
-    AND (r->'status' IS NULL OR r->'status' IN ('null','false','0','""','"approved"'))
+    AND r->>'status'='approved'
     AND (r->'parent_id' IS NULL OR r->'parent_id' IN ('null','false','0','""'))
     GROUP BY r->>'product_id',r->'rating'`,[ids])
   return rows

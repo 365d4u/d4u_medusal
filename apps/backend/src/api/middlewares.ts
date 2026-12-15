@@ -76,8 +76,17 @@ export default defineMiddlewares({ routes: [
   ...wooMobileMiddlewares,
   { matcher: '/wp-json/cus365d/v1/*', bodyParser: {sizeLimit:'256kb'}, middlewares: [express.urlencoded({extended:false,limit:'256kb'})] },
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
-  { matcher: '/store/review-media', bodyParser: false, middlewares: [express.raw({type:'application/octet-stream',limit:'10mb'})] },
-  { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
+  { matcher: '/store/feedback', method: 'POST', middlewares: [
+    // Only newsletter subscriptions may proceed without a customer in the handler.
+    authenticate('customer',['bearer','session'],{ allowUnauthenticated:true, requireMfa:true }), validateAccountAccess(),
+  ] },
+  { matcher: '/store/review-media', method: 'POST', bodyParser: false, middlewares: [
+    authenticate('customer',['bearer','session']), validateAccountAccess(),
+    express.raw({type:'application/octet-stream',limit:'10mb'}),
+  ] },
+  { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'}, middlewares: [
+    authenticate('customer',['bearer','session']), validateAccountAccess(),
+  ] },
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/*', middlewares: [authenticateStaffIam, adminIntegrationAccess] },

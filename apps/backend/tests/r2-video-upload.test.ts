@@ -5,7 +5,7 @@ import type { MedusaResponse } from '@medusajs/framework/http'
 import { handleR2VideoUpload } from '../src/lib/r2-video-upload'
 import { validReviewMedia } from '../src/lib/media-storage'
 
-const review = { kind: 'review' } as const
+const review = { kind: 'review', actorId: 'customer-one' } as const
 const admin = { kind: 'admin', actorId: 'admin-one' } as const
 
 async function call(body: unknown, owner: Parameters<typeof handleR2VideoUpload>[1] = review) {
@@ -36,6 +36,9 @@ test('publishes a size-bound browser R2 upload once and returns only the public 
   assert.equal(upload.searchParams.get('X-Amz-SignedHeaders'), 'content-length;content-type;host')
   assert.match(upload.pathname, /^\/synthetic-bucket\/test_c365\/medusa\/pending-video\/review-.*\.mp4$/)
   assert.equal((await call({ action: 'complete', receipt: prepared.data.receipt }, admin)).status, 400)
+  assert.equal((await call({ action: 'complete', receipt: prepared.data.receipt }, {
+    kind: 'review', actorId: 'customer-two',
+  })).status, 400)
   const adminUpload = await call({ action: 'prepare', bytes: 1000 }, admin)
   assert.equal((await call({ action: 'complete', receipt: adminUpload.data.receipt }, {
     kind: 'admin', actorId: 'admin-two',

@@ -41,7 +41,7 @@ test('six stable global sorts, stock, SKU search and native/legacy filters',()=>
   const p=product('a',20), q=product('b',10), z=product('z',10)
   p.metadata={legacy:{id:123,sort:5,total_sales:12,brand_slugs:['brand'],tag_slugs:['t']}}
   q.variants[0].sku='GLD-1'; q.tags=[{value:'native'}]; q.created_at='2026-02-01'
-  const all=[p,q,z], ratings=[{product_id:123,rating:5},{product_id:'a',rating:3},{product_id:'b',rating:2},{product_id:'b',rating:1,parent_id:1}]
+  const all=[p,q,z], ratings=[{product_id:123,rating:5},{product_id:'a',rating:3},{product_id:'b',rating:2},{product_id:'b',rating:1,parent_id:1}].map(r=>({...r,status:'approved'}))
   for (const [sort,ids] of Object.entries({price:'zba','price-desc':'azb',date:'bza',popularity:'azb',rating:'abz',menu_order:'azb'})) {
     const slices = [0,1,2].flatMap(offset=>page(all,{sort,limit:1,offset},ratings).products.map(c=>c.id))
     assert.equal(slices.join(''),ids)
@@ -71,7 +71,7 @@ test('native products ignore orphan reviews and sort finite ranks ahead of inval
   delete native.variants
   native.metadata = {menu_order:'broken',total_sales:'Infinity'}
   ranked.metadata = {legacy:{id:0,sort:3,total_sales:5}}
-  const reviews = [undefined,null,'','undefined','null',0].map(product_id=>({product_id,rating:5}))
+  const reviews = [undefined,null,'','undefined','null',0].map(product_id=>({product_id,rating:5,status:'approved'}))
   for (const sort of ['menu_order','popularity']) {
     const {products} = page([native,ranked],{sort},reviews)
     assert.deepEqual(products.map(p=>[p.id,p.review_count]),[['a-ranked',1],['z-new',0]])
@@ -590,8 +590,8 @@ test('header filters, SKU search, fresh cap and global header sorts hydrate only
     UPDATE product_variant SET sku='Gold_%42' WHERE product_id='p10';
     UPDATE product SET description='Has a literal _% too' WHERE id='p11';
     INSERT INTO d4u_content_record VALUES('r','product-reviews','{"reviews":[
-      {"product_id":123,"rating":"5"},{"product_id":"p3","rating":3},{"product_id":"p3","rating":1,"status":"pending"},
-      {"product_id":"p3","rating":1,"parent_id":"reply"},{"product_id":"p12","rating":5}]}',null)`)
+      {"product_id":123,"rating":"5","status":"approved"},{"product_id":"p3","rating":3,"status":"approved"},{"product_id":"p3","rating":1,"status":"pending"},
+      {"product_id":"p3","rating":1,"status":"approved","parent_id":"reply"},{"product_id":"p12","rating":5,"status":"approved"}]}',null)`)
   const ids = Array.from({length:45},(_,i)=>'p'+(i+1)).sort((a,b)=>b.localeCompare(a))
   const menu = ['p3',...ids.filter(id=>id!=='p3')]
   const byDate = ['p7','p6','p5','p4',...ids.filter(id=>!['p7','p6','p5','p4'].includes(id))]

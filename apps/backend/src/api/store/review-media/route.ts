@@ -1,9 +1,11 @@
-import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
+import { feedbackActor } from '../../../lib/feedback-access'
+import type {AuthenticatedMedusaRequest,MedusaResponse} from '@medusajs/framework/http'
 import {Modules} from '@medusajs/framework/utils'
 import {randomUUID} from 'node:crypto'
 import {reviewMediaType} from '../../../lib/cos-media'
 
-export async function POST(req:MedusaRequest,res:MedusaResponse){
+export async function POST(req:AuthenticatedMedusaRequest,res:MedusaResponse){
+ if (!await feedbackActor(req,res,'media')) return
  const data=req.body as Buffer,format=reviewMediaType(data)
  if(!format)return res.status(400).json({message:'Supported formats: JPG, PNG, WebP, GIF and MP4; maximum 10 MB per file.'})
  try{
