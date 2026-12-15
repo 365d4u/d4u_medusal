@@ -2127,7 +2127,9 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
   })
 
   it('R3 P1-2: strips attached extensions (202-555-0142x123) and multi-space NANP ((202)  555 0142) on FIRST write, read-back, AND both BFF outbound bodies', async () => {
-    const cookies = createMemoryCookieStore({ secure: true })
+    // UUIDs and ISO timestamps can legitimately contain "555". Check the exact free-text
+    // values at each boundary, including the first writes before any read-back scrubbing.
+    const anonymousId = 'abc555de-1234-4123-8123-123456789001'
     const rawInputs = [
       'ring 202-555-0142x123',
       'ring (202)  555 0142',
@@ -2137,7 +2139,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
     const baseNow = Date.now()
     for (let idx = 0; idx < rawInputs.length; idx++) {
       const sample = rawInputs[idx]
-      const cStore = createMemoryCookieStore({ secure: true })
+      const cStore = createMemoryCookieStore({ secure: true, initial: { [AID_COOKIE_NAME]: anonymousId } })
       captureAttribution({
         pathname: '/shop',
         search: `?utm_source=ig&utm_content=${encodeURIComponent(sample)}`,
@@ -2147,8 +2149,10 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       // 1. Assert FIRST WRITTEN raw cookie value (before any read-back!) is already scrubbed
       const firstWrittenCookie = cStore.writes.find((w) => w.startsWith(`${ATTR_COOKIE_NAME}=`)) ?? ''
       assert.ok(firstWrittenCookie, `expected _d4u_attr write for ${sample}`)
-      assert.equal(decodeURIComponent(firstWrittenCookie).includes('555'), false, `leaked in first cookie write: ${sample}`)
-      assert.equal(decodeURIComponent(firstWrittenCookie).includes('x123'), false, `leaked ext in first cookie write: ${sample}`)
+      const rawValue = firstWrittenCookie.slice(ATTR_COOKIE_NAME.length + 1).split(';', 1)[0]
+      const compact = JSON.parse(decodeURIComponent(rawValue))
+      assert.equal(compact.f.utm_content, 'ring', sample)
+      assert.equal((compact.s === 1 ? compact.f : compact.l).utm_content, 'ring', sample)
       assert.equal(getAttributionSnapshot(cStore).first_touch?.utm_content, 'ring')
 
       // 2. Assert FIRST WRITTEN legacy sessionStorage value is already scrubbed
@@ -2171,9 +2175,9 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         else delete (globalThis as Record<string, unknown>).window
       }
       assert.equal(storedWrites.length, 1)
-      assert.equal(storedWrites[0].includes('555'), false, `leaked in legacy first write: ${sample}`)
-      assert.equal(storedWrites[0].includes('x123'), false, `leaked ext in legacy first write: ${sample}`)
-      assert.equal(JSON.parse(storedWrites[0]).first_touch.utm_content, 'ring')
+      const legacy = JSON.parse(storedWrites[0])
+      assert.equal(legacy.first_touch.utm_content, 'ring', sample)
+      assert.equal(legacy.last_touch.utm_content, 'ring', sample)
 
       // 3. Assert search event AND both BFF outbound bodies strip all phone/extension tokens
       const searchEv = trackSearch(
@@ -2206,8 +2210,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         }
       )
       assert.equal(evRes.status, 202)
-      assert.equal(outboundEventBody.includes('555'), false)
-      assert.equal(outboundEventBody.includes('x123'), false)
+      assert.equal(JSON.parse(outboundEventBody).metadata.search_term, 'ring', sample)
 
       let outboundAttrBody = ''
       const snap = getAttributionSnapshot(cStore)
@@ -2226,10 +2229,11 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         }
       )
       assert.equal(attrRes.status, 200)
-      assert.equal(outboundAttrBody.includes('555'), false)
-      assert.equal(outboundAttrBody.includes('x123'), false)
+      const outbound = JSON.parse(outboundAttrBody)
+      assert.equal(outbound.anonymous_id, anonymousId)
+      assert.equal(outbound.first_touch.utm_content, 'ring', sample)
+      assert.equal(outbound.last_touch.utm_content, 'ring', sample)
     }
-    void cookies
   })
 
   it('R3 P2-3: preserves pre-trim canonical query signal in same document so trimmed 256-CJK utm_content + &sort=price does NOT re-trigger touch/sync', async () => {
