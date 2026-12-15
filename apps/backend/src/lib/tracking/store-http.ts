@@ -1,6 +1,20 @@
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
 import TrackingService, { attribution, snapshot, type TrackingTarget } from '../../modules/tracking/service'
+import { accountIp, requestLimiter } from '../account-rate-limit'
+import { AccountError } from '../../modules/customer-account/errors'
+
+const limit = requestLimiter()
+export async function limitTrackingIp(req: MedusaRequest,res: MedusaResponse,next: (error?: unknown)=>void) {
+  try { await limit([['tracking:'+accountIp(req),60]]) }
+  catch (error) {
+    if (!(error instanceof AccountError) || error.status!==429) return next(error)
+    res.setHeader('Retry-After',String(error.retryAfter))
+    res.status(429).json({code:error.code,retry_after_seconds:error.retryAfter})
+    return
+  }
+  next()
+}
 
 function store(run: (req: MedusaRequest,res: MedusaResponse,actor?: string)=>Promise<unknown>) {
   return async (req: MedusaRequest,res: MedusaResponse) => {

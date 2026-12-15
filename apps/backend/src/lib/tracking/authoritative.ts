@@ -10,17 +10,24 @@ type OrderReference = { id: string; customer_id: string; crm_contact_id?: string
 type CustomOrderReference = OrderReference & { order_no: string; sku: string; currency_code: string }
 export async function customSource(db: TrackingDatabase, order: OrderReference, raw?: unknown, cardContact?: string | null) {
   const target = {entity_type:'custom_order' as const,entity_id:order.id,customer_id:order.customer_id}
+  const existing = await attribution(db,'custom_order',order.id)
+  if (existing?.source_locked) return existing
   let source: AttributionSnapshot = {}
   // A malformed optional browser snapshot cannot discard a verified CRM source.
   try { source = parseAttributionSnapshot(raw ?? {},true) }
   catch { console.warn('Ignored invalid custom attribution snapshot') }
-  const contact = order.crm_contact_id ?? cardContact
+  const contact = existing?.crm_contact_id ?? order.crm_contact_id ?? cardContact
   if (contact) {
     try { source.crm_contact_id = trackingId(contact) }
     catch { console.warn('Ignored invalid attribution contact') }
   }
+  // Draft and receipt both pass here. Explicit order/card touches take precedence.
+  if (!existing?.first_touch_json && !existing?.last_touch_json && !source.first_touch && !source.last_touch) {
+    const customer = await attribution(db,'customer',order.customer_id)
+    if (customer) source = {...snapshot(customer),...source}
+  }
   if (Object.keys(source).length) return mergeAttribution(db,target,source,true)
-  return attribution(db,'custom_order',order.id)
+  return existing
 }
 
 type Receipt = {

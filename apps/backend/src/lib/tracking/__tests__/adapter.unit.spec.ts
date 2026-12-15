@@ -10,11 +10,11 @@ const event: StandardTrackingEvent = {
   attribution:{zernio_visitor_id:'v-id',first_touch:{fbclid:'fbclick',fbp:'browser'},last_touch:{gclid:'gclick',fbc:'click'}},
 }
 const identity = {email:' Buyer@Example.test ',phone:'+1 (212) 555-0111',externalId:'cus_123'}
-function setup(env: NodeJS.ProcessEnv, payload: unknown = {}, status=200) {
+function setup(env: NodeJS.ProcessEnv, payload: unknown = {}, status=200, retryAfter='120') {
   const calls: {url:string; init:RequestInit; body:any}[] = []
   const adapter = new ZernioTrackingAdapter(zernioConfig(env),async (url,init)=>{
     calls.push({url:String(url),init:init!,body:JSON.parse(String(init!.body))})
-    return Response.json(payload,{status,headers:{'Retry-After':'120'}})
+    return Response.json(payload,{status,headers:{'Retry-After':retryAfter}})
   })
   return {adapter,calls}
 }
@@ -50,7 +50,8 @@ test('test mode uses a scoped v2 batch and stable key, with no credentials in pr
 test('production requires an exact HTTPS storefront host, production process, credentials and explicit enablement',async ()=>{
   const env = {...testEnv,NODE_ENV:'production',ANALYTICS_ZERNIO_MODE:'production',
     ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com',ANALYTICS_ZERNIO_DESTINATION_IDS:'["a"]'}
-  for (const invalid of [{NODE_ENV:'test'},{ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com.evil.test'},
+  for (const invalid of [{BUSINESS_ENVIRONMENT:'test'},{BUSINESS_ENVIRONMENT:'staging'},{BUSINESS_ENVIRONMENT:''},
+    {NODE_ENV:'test'},{ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com.evil.test'},
     {ANALYTICS_STOREFRONT_ORIGIN:'https://testmedusa.365d4u.com'},{ANALYTICS_ZERNIO_ENABLED:'false'}]) {
     const blocked = setup({...env,...invalid})
     expect((await blocked.adapter.deliver(event)).status).toBe('failed')
@@ -60,6 +61,13 @@ test('production requires an exact HTTPS storefront host, production process, cr
   await adapter.deliver(event)
   expect(calls[0].body.testCode).toBeUndefined()
   expect(calls[0].body.destinationIds).toEqual(['a'])
+  expect((await setup({...env,BUSINESS_ENVIRONMENT:'production'}).adapter.deliver(event)).status).toBe('sent')
+})
+test('Retry-After seconds and HTTP dates cannot hold a tracking event for more than an hour',async ()=>{
+  for (const header of ['999999999999','9'.repeat(350),new Date(Date.now()+86400000).toUTCString()]) {
+    const {adapter} = setup(testEnv,{},429,header)
+    expect(await adapter.deliver(event)).toMatchObject({status:'failed',retry:true,retryAfterMs:3_600_000})
+  }
 })
 test('HTTP 200 partial errors, rate limit, and unsupported refund are distinct outcomes',async ()=>{
   for (const payload of [{destinations:[{eventsFailed:1,platform:'meta',failures:[{message:'invalid pixel private-key secret-code'}]}]},

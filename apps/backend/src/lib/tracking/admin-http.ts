@@ -1,6 +1,6 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { TRACKING_ENTITIES, TRACKING_EVENTS, TRACKING_ORDER_TYPES, TRACKING_STATUSES, TrackingInputError,
-  trackingId, trackingInteger, trackingObject, trackingOption, trackingText, type AdminTrackingOverviewResponse,
+  trackingAdIdentifier, trackingId, trackingInteger, trackingObject, trackingOption, trackingText, type AdminTrackingOverviewResponse,
   type TrackingAttributionRecord, type TrackingOutboxEvent, type TrackingDeliveryLog } from '../../shared/contracts'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../staff-access'
 import TrackingService, { publicEvent, type TrackingDatabase } from '../../modules/tracking/service'
@@ -62,7 +62,7 @@ function list(events: boolean) {
     if (input.q) add(trackingText(input.q),'(strpos(event_id,?)>0 OR strpos(entity_id,?)>0)')
     if (input.entity_type) add(trackingOption(input.entity_type,TRACKING_ENTITIES),'entity_type=?')
     if (input.entity_id) add(trackingId(input.entity_id),'entity_id=?')
-    if (input.ad_id) add(trackingText(input.ad_id),'(first_ad_id=? OR last_ad_id=?)')
+    if (input.ad_id) add(trackingAdIdentifier(input.ad_id),'(first_ad_id=? OR last_ad_id=?)')
     if (input.utm_source) add(trackingText(input.utm_source),'(first_utm_source=? OR last_utm_source=?)')
     const table = events ? 'd4u_tracking_outbox_event' : 'd4u_attribution_record'
     const from = ' FROM '+table+(clauses.length ? ' WHERE '+clauses.join(' AND ') : '')

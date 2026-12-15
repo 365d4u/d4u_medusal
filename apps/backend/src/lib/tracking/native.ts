@@ -48,7 +48,8 @@ export async function projectNativeOrder(db: TrackingDatabase, order: NativeOrde
   if (Object.keys(source).length) await mergeAttribution(db,target,source,true)
   for (const payment of order.payment_collections.flatMap(c=>c.payments ?? [])) {
     if (signal.paymentId && payment.id !== signal.paymentId) continue
-    if (!payment.captured_at || !payment.captures?.length || payment.currency_code !== order.currency_code) continue
+    if (!payment.captured_at || !payment.captures?.length || !payment.currency_code ||
+        payment.currency_code.toLowerCase() !== order.currency_code?.toLowerCase()) continue
     const actual = payment.captures.reduce((sum,capture)=>sum+minorUnits(capture.amount),0n)
     const items: TrackingItem[] = order.items.map(item=>{
       const line: TrackingItem = {item_id:item.variant_id || item.id,quantity:Number(item.quantity)}
