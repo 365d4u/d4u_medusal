@@ -73,8 +73,9 @@ export function processDocumentNavigation(
     }
     state.lastProcessedHref = hrefKey
 
-    // P2-7: Any navigation to an unrelated route invalidates stale pending search handoffs.
-    invalidatePendingSearchNavigation(pathname)
+    // P2-7: Any navigation to an unrelated route or bare /shop|/search without ?q=
+    // invalidates stale pending search handoffs.
+    invalidatePendingSearchNavigation(pathname, search)
 
     const captured = captureAttribution({
       pathname,

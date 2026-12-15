@@ -9,9 +9,21 @@ const SEARCH_RESULT_PATHS = ['/search', '/shop'] as const
 interface PendingSearchNavigation {
   normalizedLowerKey: string
   targetPaths: readonly string[]
+  navGen: number
 }
 
 const pendingSearchQueue: PendingSearchNavigation[] = []
+let searchNavGeneration = 0
+
+function hasNonEmptySearchQueryParam(search?: string): boolean {
+  if (!search) return false
+  try {
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+    return Boolean((params.get('q') ?? '').trim())
+  } catch {
+    return false
+  }
+}
 
 function resolveSearchDedupKey(raw: string): string {
   const clean = normalizeSearchQuery(raw).toLowerCase()
@@ -44,8 +56,8 @@ export function normalizeSearchQuery(raw: string): string {
 }
 
 /**
- * Registers a pending search submission bound to target search routes (`/search`, `/shop`).
- * Supports consecutive A -> B submissions without overwriting A or letting A wipe B (P2-7).
+ * Registers a pending search submission bound to target search routes (`/search`, `/shop`)
+ * and the current navigation generation. Supports consecutive A -> B submissions (P2-7).
  */
 export function markPendingSearchNavigation(
   rawQuery: string,
@@ -53,24 +65,35 @@ export function markPendingSearchNavigation(
 ): void {
   const key = resolveSearchDedupKey(rawQuery)
   if (!key) return
-  pendingSearchQueue.push({ normalizedLowerKey: key, targetPaths })
+  pendingSearchQueue.push({
+    normalizedLowerKey: key,
+    targetPaths,
+    navGen: searchNavGeneration,
+  })
   if (pendingSearchQueue.length > MAX_PENDING_SEARCH_QUEUE) {
     pendingSearchQueue.shift()
   }
 }
 
 /**
- * Invalidates all pending search handoffs when navigation lands on an unrelated route
- * (anything outside `/search` and `/shop`) or when a submission navigation is cancelled (P2-7).
+ * Invalidates pending search handoffs when navigation lands on an unrelated route OR
+ * navigates to bare `/shop` / `/search` without a `?q=` query parameter (P2-7).
  */
-export function invalidatePendingSearchNavigation(pathname?: string): void {
-  if (pathname === '/search' || pathname === '/shop') return
+export function invalidatePendingSearchNavigation(
+  pathname?: string,
+  search?: string
+): void {
+  searchNavGeneration += 1
+  const isSearchRoute = pathname === '/search' || pathname === '/shop'
+  if (isSearchRoute && hasNonEmptySearchQueryParam(search)) {
+    return
+  }
   pendingSearchQueue.length = 0
 }
 
 /**
- * Consumes ONLY the matching pending search submission for `rawQuery` (leaving any other
- * queued submissions intact) and returns `true` if already counted on form submit (P2-7).
+ * Consumes the matching pending search submission for `rawQuery` AND purges any older
+ * superseded/cancelled submissions queued before it, leaving later submissions intact (P2-7).
  */
 export function consumePendingSearchNavigation(
   rawQuery: string,
@@ -85,12 +108,13 @@ export function consumePendingSearchNavigation(
       (!currentPathname || entry.targetPaths.includes(currentPathname))
   )
   if (idx < 0) return false
-  pendingSearchQueue.splice(idx, 1)
+  pendingSearchQueue.splice(0, idx + 1)
   return true
 }
 
 export function resetPendingSearchNavigationForTests(): void {
   pendingSearchQueue.length = 0
+  searchNavGeneration = 0
 }
 
 export function inferStorefrontPageType(pathname: string): string {
@@ -239,6 +263,7 @@ export function trackSearch(
      * handoff so the results page does not double-count even on >5s slow loads.
      */
     fromFormSubmit?: boolean
+    targetPath?: '/search' | '/shop'
   },
   options?: TrackDispatchOptions
 ): DispatchedWebEvent | null {
@@ -249,7 +274,10 @@ export function trackSearch(
   const pageType = input.pageType ?? 'search'
 
   if (input.fromFormSubmit) {
-    markPendingSearchNavigation(rawTrimmed)
+    markPendingSearchNavigation(
+      rawTrimmed,
+      input.targetPath ? [input.targetPath] : SEARCH_RESULT_PATHS
+    )
   }
 
   return track(

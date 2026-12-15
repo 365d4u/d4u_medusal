@@ -307,7 +307,12 @@ export function SiteHeader({
     const trimmed = searchQuery.trim()
     setSearchOpen(false)
     if (trimmed) {
-      trackSearch({ query: trimmed, pageType: 'header_search', fromFormSubmit: true })
+      trackSearch({
+        query: trimmed,
+        pageType: 'header_search',
+        fromFormSubmit: true,
+        targetPath: '/search',
+      })
       router.push(`/search?q=${encodeURIComponent(trimmed)}`)
     } else {
       router.push('/shop')
@@ -999,6 +1004,7 @@ export function SiteHeader({
                     query: term,
                     pageType: 'header_quick_search',
                     fromFormSubmit: true,
+                    targetPath: '/search',
                   })
                   router.push(`/search?q=${encodeURIComponent(term)}`)
                 }}

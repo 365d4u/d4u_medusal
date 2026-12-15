@@ -2,7 +2,10 @@
  * Controlled marketing attribution (`d4u_attribution_v1`) and cart metadata safety guards.
  * Strictly mirrors `parseAttributionV1` in `packages/contracts/src/storefront.ts` byte-for-byte.
  */
-import { scrubFreeTextPrivacy } from './tracking/attribution.ts'
+import {
+  sanitizeAdIdentifierValue,
+  scrubFreeTextPrivacy,
+} from './tracking/attribution.ts'
 
 const FREE_TEXT_UTM_KEYS = new Set<string>([
   'utm_source',
@@ -10,8 +13,31 @@ const FREE_TEXT_UTM_KEYS = new Set<string>([
   'utm_campaign',
   'utm_term',
   'utm_content',
-  'utm_id',
 ])
+
+const STRUCTURED_ID_KEYS = new Set<string>([
+  'utm_id',
+  'fbclid',
+  'gclid',
+  'ttclid',
+])
+
+const INTERNATIONAL_CONTACT_ONLY_PATTERN = /^(?:\+|00)\d{7,15}$/
+
+function sanitizeLegacyMarketingField(key: string, raw: string): string {
+  if (FREE_TEXT_UTM_KEYS.has(key)) {
+    return scrubFreeTextPrivacy(raw).slice(0, 256).trim()
+  }
+  if (STRUCTURED_ID_KEYS.has(key)) {
+    const clean = sanitizeAdIdentifierValue(raw, 256)
+    if (!clean) return ''
+    if (key === 'utm_id' && INTERNATIONAL_CONTACT_ONLY_PATTERN.test(clean)) {
+      return ''
+    }
+    return clean
+  }
+  return raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 256)
+}
 
 export const ATTRIBUTION_TOUCH_KEYS = [
   'utm_source',
@@ -236,9 +262,7 @@ export function mergeArrivalAttribution(
   for (const key of MARKETING_PARAM_KEYS) {
     const raw = searchParams.get(key)
     if (typeof raw !== 'string') continue
-    const clean = FREE_TEXT_UTM_KEYS.has(key)
-      ? scrubFreeTextPrivacy(raw).slice(0, 256).trim()
-      : raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 256)
+    const clean = sanitizeLegacyMarketingField(key, raw)
     if (clean) {
       marketingValues[key] = clean
       hasMarketingParam = true
@@ -286,8 +310,8 @@ function scrubLegacyAttributionTouch(
   const out: AttributionTouch = {}
   for (const [k, v] of Object.entries(touch) as Array<[AttributionTouchKey, string | undefined]>) {
     if (typeof v !== 'string') continue
-    if (FREE_TEXT_UTM_KEYS.has(k)) {
-      const cleaned = scrubFreeTextPrivacy(v).slice(0, 256).trim()
+    if (FREE_TEXT_UTM_KEYS.has(k) || STRUCTURED_ID_KEYS.has(k)) {
+      const cleaned = sanitizeLegacyMarketingField(k, v)
       if (cleaned) out[k] = cleaned
     } else {
       out[k] = v

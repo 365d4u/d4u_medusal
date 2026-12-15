@@ -30,19 +30,34 @@ const PRIVATE_PAY_LINK_PATTERN =
   /(?:https?:\/\/[^\s]*|\/)(?:pay|payit|checkout\/order-pay|payment-cards|invoices|share-collection)(?:\/[^\s]*)?/gi
 
 // Phone number patterns for free-text PII scrubbing (NEVER applied to structured ad identifiers).
-// Evaluated AFTER normalizing Unicode dashes and spaces to ASCII '-' and ' '.
-const INTL_PHONE_PATTERN =
-  /(?<![A-Za-z0-9])(?:\+|00)\d{1,3}[\s.-]?(?:\(\d{1,4}\)|\d{1,4})(?:[\s.-]?\d{2,7}){1,4}(?![A-Za-z0-9])/g
-const NANP_PAREN_PHONE_PATTERN =
-  /(?<![A-Za-z0-9])(?:1[\s.-]?)?\(\d{3}\)[\s.-]?\d{3}[\s.-]?\d{4}(?![A-Za-z0-9])/g
-const NANP_SEP_PHONE_PATTERN =
-  /(?<![A-Za-z0-9])(?:1[\s.-]?)?[2-9]\d{2}[\s.-]\d{3}[\s.-]?\d{4}(?![A-Za-z0-9])/g
-const GROUPED_PHONE_PATTERN =
-  /(?<![A-Za-z0-9])\d{3,4}[\s.-]\d{3,4}[\s.-]\d{3,4}(?![A-Za-z0-9])/g
-const NANP_PLAIN_PHONE_PATTERN =
-  /(?<![A-Za-z0-9])(?:1)?[2-9]\d{2}[2-9]\d{6}(?![A-Za-z0-9])/g
-const GENERIC_PHONE_CANDIDATE_PATTERN =
-  /(?<![A-Za-z0-9])(?:\+|00)?(?:\(\d{2,4}\)|\d{2,4})(?:[\s.-]?\(?\d{2,7}\)?){1,4}(?![A-Za-z0-9])/g
+// Evaluated AFTER normalizing Unicode dashes/spaces AND collapsing consecutive whitespace,
+// and matching optional attached/separated extension suffixes (e.g. `x123`, `ext. 123`, `extension 45`).
+const PHONE_EXT_SUFFIX_SRC = '(?:\\s*(?:(?:ext\\.?|extension|x)\\s*\\d{1,6}))?'
+const PHONE_EXT_STRIP_RE = /\s*(?:ext\.?|extension|x)\s*\d{1,6}$/i
+const INTL_PHONE_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9])(?:\\+|00)\\d{1,3}[\\s.-]?(?:\\(\\d{1,4}\\)|\\d{1,4})(?:[\\s.-]?\\d{2,7}){1,4}${PHONE_EXT_SUFFIX_SRC}(?![A-Za-z0-9])`,
+  'gi'
+)
+const NANP_PAREN_PHONE_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9])(?:1[\\s.-]?)?\\(\\d{3}\\)[\\s.-]?\\d{3}[\\s.-]?\\d{4}${PHONE_EXT_SUFFIX_SRC}(?![A-Za-z0-9])`,
+  'gi'
+)
+const NANP_SEP_PHONE_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9])(?:1[\\s.-]?)?[2-9]\\d{2}[\\s.-]\\d{3}[\\s.-]?\\d{4}${PHONE_EXT_SUFFIX_SRC}(?![A-Za-z0-9])`,
+  'gi'
+)
+const GROUPED_PHONE_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9])\\d{3,4}[\\s.-]\\d{3,4}[\\s.-]\\d{3,4}${PHONE_EXT_SUFFIX_SRC}(?![A-Za-z0-9])`,
+  'gi'
+)
+const NANP_PLAIN_PHONE_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9])(?:1)?[2-9]\\d{2}[2-9]\\d{6}${PHONE_EXT_SUFFIX_SRC}(?![A-Za-z0-9])`,
+  'gi'
+)
+const GENERIC_PHONE_CANDIDATE_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9])(?:\\+|00)?(?:\\(\\d{2,4}\\)|\\d{2,4})(?:[\\s.-]?\\(?\\d{2,7}\\)?){1,4}${PHONE_EXT_SUFFIX_SRC}(?![A-Za-z0-9])`,
+  'gi'
+)
 
 const AD_IDENTIFIER_KEY_SET = new Set<string>(AD_IDENTIFIER_TOUCH_KEYS)
 
@@ -117,6 +132,7 @@ interface AdapterMemoryState {
   anonymousId: string | null
   attr: PersistedAttrPayload | null
   cookieBaseline: string | null
+  lastCanonicalQuerySignalKey: string | null
 }
 
 interface CustomerSessionIsolationState {
@@ -141,6 +157,7 @@ const defaultDocMemoryState: AdapterMemoryState = {
   anonymousId: null,
   attr: null,
   cookieBaseline: null,
+  lastCanonicalQuerySignalKey: null,
 }
 
 const customerSessionState: CustomerSessionIsolationState = {
@@ -150,11 +167,24 @@ const customerSessionState: CustomerSessionIsolationState = {
   postLogoutSnapshot: null,
 }
 
+const BROWSER_COOKIE_ADAPTER: CookieStoreAdapter = {
+  readCookieHeader: () => document.cookie || '',
+  writeCookie: (cookieString: string) => {
+    document.cookie = cookieString
+  },
+  isSecureContext: () => window.location.protocol === 'https:',
+}
+
 function getMemoryStateForAdapter(cookies?: CookieStoreAdapter): AdapterMemoryState {
-  if (!cookies) return defaultDocMemoryState
+  if (!cookies || cookies === BROWSER_COOKIE_ADAPTER) return defaultDocMemoryState
   let state = adapterMemoryMap.get(cookies)
   if (!state) {
-    state = { anonymousId: null, attr: null, cookieBaseline: null }
+    state = {
+      anonymousId: null,
+      attr: null,
+      cookieBaseline: null,
+      lastCanonicalQuerySignalKey: null,
+    }
     adapterMemoryMap.set(cookies, state)
   }
   return state
@@ -219,6 +249,10 @@ function sliceByCodePoints(value: string, maxChars: number): string {
   return chars.slice(0, maxChars).join('')
 }
 
+function countCorePhoneDigits(match: string): number {
+  return match.replace(PHONE_EXT_STRIP_RE, '').replace(/\D/g, '').length
+}
+
 function replacePhoneMatches(
   input: string,
   pattern: RegExp,
@@ -226,8 +260,8 @@ function replacePhoneMatches(
   maxDigits = 15
 ): string {
   return input.replace(pattern, (match) => {
-    const digits = match.replace(/\D/g, '')
-    if (digits.length >= minDigits && digits.length <= maxDigits) {
+    const digits = countCorePhoneDigits(match)
+    if (digits >= minDigits && digits <= maxDigits) {
       return ' '
     }
     return match
@@ -248,6 +282,7 @@ export function scrubFreeTextPrivacy(raw: string): string {
     .replace(CONTROL_CHAR_PATTERN, '')
     .replace(UNICODE_DASH_PATTERN, '-')
     .replace(UNICODE_SPACE_PATTERN, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
   if (!cleaned) return ''
 
@@ -258,10 +293,10 @@ export function scrubFreeTextPrivacy(raw: string): string {
   cleaned = replacePhoneMatches(cleaned, GROUPED_PHONE_PATTERN, 9, 15)
   cleaned = replacePhoneMatches(cleaned, NANP_PLAIN_PHONE_PATTERN, 10, 11)
   cleaned = cleaned.replace(GENERIC_PHONE_CANDIDATE_PATTERN, (match) => {
-    const digits = match.replace(/\D/g, '')
+    const digits = countCorePhoneDigits(match)
     const hasIntlPrefix = /^\s*(?:\+|00)/.test(match)
-    if (hasIntlPrefix && digits.length >= 7 && digits.length <= 15) return ' '
-    if (digits.length >= 10 && digits.length <= 15) return ' '
+    if (hasIntlPrefix && digits >= 7 && digits <= 15) return ' '
+    if (digits >= 10 && digits <= 15) return ' '
     return match
   })
 
@@ -513,29 +548,7 @@ function createBrowserCookieAdapter(): CookieStoreAdapter | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return null
   }
-  return {
-    readCookieHeader: () => {
-      try {
-        return document.cookie || ''
-      } catch {
-        return ''
-      }
-    },
-    writeCookie: (cookieString: string) => {
-      try {
-        document.cookie = cookieString
-      } catch {
-        // Ignore SecurityError / restricted cookie jars.
-      }
-    },
-    isSecureContext: () => {
-      try {
-        return window.location.protocol === 'https:'
-      } catch {
-        return true
-      }
-    },
-  }
+  return BROWSER_COOKIE_ADAPTER
 }
 
 function safeReadCookieHeader(adapter: CookieStoreAdapter): { ok: boolean; header: string } {
@@ -657,10 +670,10 @@ function trimTouchProgressively(
   if (fits(working)) return working
 
   const dropOrder: (keyof AttributionTouch)[] = [
+    'utm_content',
+    'utm_term',
     'referrer',
     'landing_page',
-    'utm_term',
-    'utm_content',
     'utm_campaign',
     'utm_medium',
     'ttp',
@@ -897,6 +910,12 @@ export function mergeFirstPartyAttribution(
     hasCampaignSignal: boolean
     isPrivateRoute: boolean
     isHistoryTraversal?: boolean
+    /**
+     * Pre-trim canonical query campaign signal recorded earlier in the same document
+     * (P2-3: prevents Cookie 2,400/3,200-byte trimming of long utm_content from making
+     * a subsequent `&sort=price` look like a brand-new campaign touch).
+     */
+    previousQuerySignalKey?: string | null
   }
 ): { next: PersistedAttrPayload; changed: boolean } {
   const safeFirst = sanitizeAttributionTouch(existing?.first_touch)
@@ -931,7 +950,13 @@ export function mergeFirstPartyAttribution(
     const incomingQueryKey = buildQueryCampaignSignalKey(incoming.touch)
     const lastQueryKey = buildQueryCampaignSignalKey(safeLast)
     const hasIncomingQueryParams = incomingQueryKey !== '[]'
-    const queryChanged = hasIncomingQueryParams && incomingQueryKey !== lastQueryKey
+    const matchesPreviousCanonical =
+      Boolean(incoming.previousQuerySignalKey) &&
+      incomingQueryKey === incoming.previousQuerySignalKey
+    const queryChanged =
+      hasIncomingQueryParams &&
+      incomingQueryKey !== lastQueryKey &&
+      !matchesPreviousCanonical
 
     const incomingRef = incoming.touch.referrer
     const referrerChanged = Boolean(incomingRef && incomingRef !== safeLast.referrer)
@@ -1043,7 +1068,9 @@ export function captureAttribution(
   const cookieRead = safeReadCookieHeader(adapter)
   const parsedCookies = cookieRead.ok ? parseDocumentCookies(cookieRead.header) : {}
 
-  let anonymousId = ensureAnonymousId(input?.cookies ?? adapter) ?? undefined
+  // P2-6: Pass original `input?.cookies` (never a fresh temporary adapter object) so default
+  // browser path consistently shares `defaultDocMemoryState` across calls.
+  let anonymousId = ensureAnonymousId(input?.cookies) ?? undefined
 
   const { payload: existingAttr, rawCookieValue: prevRawAttrCookie } =
     readActiveAttrPayload(cookieRead, parsedCookies, memState)
@@ -1063,15 +1090,23 @@ export function captureAttribution(
   const { next, changed } = mergeFirstPartyAttribution(existingAttr, {
     ...incoming,
     isHistoryTraversal: input?.isHistoryTraversal,
+    previousQuerySignalKey: memState.lastCanonicalQuerySignalKey,
   })
 
   let effectiveAttr = next
 
   if (changed) {
     hydrateCustomerIsolationFromSession()
-    // P1-2: If a previous customer logged out (isolating the old session) and a brand-new
-    // campaign signal C arrives, rotate to a fresh anonymous_id and record C as the
-    // customer-bindable snapshot so the next customer B binds cleanly to C (never A!).
+    // P2-3: Record pre-trim canonical query campaign signal in this document so Cookie
+    // budget trimming of long utm_content never causes `&sort=price` to look like a new touch.
+    const incomingQueryKey = buildQueryCampaignSignalKey(incoming.touch)
+    if (incomingQueryKey !== '[]') {
+      memState.lastCanonicalQuerySignalKey = incomingQueryKey
+    }
+
+    // P1-1 / P1-2: If a previous customer logged out (isolating the old session) and a brand-new
+    // campaign signal C arrives, rotate to a fresh anonymous_id and record C/C as the active
+    // bindable session snapshot for auto-session sync, customer B binding, cart sync & events.
     if (
       customerSessionState.isolatedFromPreviousCustomer &&
       incoming.hasCampaignSignal &&
@@ -1143,17 +1178,75 @@ export function captureAttribution(
     }
   }
 
-  const snapshot: StoreAttributionSnapshot = {
-    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
-    ...(effectiveAttr.first_touch ? { first_touch: effectiveAttr.first_touch } : {}),
-    ...(effectiveAttr.last_touch ? { last_touch: effectiveAttr.last_touch } : {}),
-  }
+  const snapshot = resolveActiveSessionSnapshot(anonymousId, effectiveAttr, parsedCookies)
 
   return {
     snapshot,
     changed,
     hasCampaignSignal: incoming.hasCampaignSignal,
     isPrivateRoute: false,
+  }
+}
+
+function enrichLastTouchWithClickCookies(
+  lastTouch: AttributionTouch | null | undefined,
+  parsedCookies: Record<string, string>
+): AttributionTouch | undefined {
+  if (!lastTouch) return undefined
+  const clickCookies = readBrowserClickCookies(parsedCookies)
+  if (
+    Object.keys(clickCookies).length > 0 &&
+    ((!lastTouch.fbp && clickCookies.fbp) ||
+      (!lastTouch.fbc && clickCookies.fbc) ||
+      (!lastTouch.ttp && clickCookies.ttp))
+  ) {
+    return {
+      ...lastTouch,
+      ...(clickCookies.fbp && !lastTouch.fbp ? { fbp: clickCookies.fbp } : {}),
+      ...(clickCookies.fbc && !lastTouch.fbc ? { fbc: clickCookies.fbc } : {}),
+      ...(clickCookies.ttp && !lastTouch.ttp ? { ttp: clickCookies.ttp } : {}),
+    }
+  }
+  return lastTouch
+}
+
+/**
+ * Resolves the active bindable session snapshot (P1-1):
+ * - While isolated after a previous customer's logout (with no fresh campaign C yet),
+ *   returns `{}` so session sync, cart sync, customer bind, and business events NEVER
+ *   carry the previous customer's consumed `anonymous_id` or `first_touch`/`last_touch`.
+ * - Once a fresh post-logout campaign C arrives, returns the rotated `postLogoutSnapshot`
+ *   (`freshAid` + `first_touch = C, last_touch = C`) across ALL callers while device
+ *   history cookie `_d4u_attr` continues preserving immutable device `first_touch`.
+ */
+function resolveActiveSessionSnapshot(
+  anonymousId: string | undefined,
+  persisted: PersistedAttrPayload,
+  parsedCookies: Record<string, string>
+): StoreAttributionSnapshot {
+  hydrateCustomerIsolationFromSession()
+  if (
+    customerSessionState.isolatedFromPreviousCustomer &&
+    !customerSessionState.postLogoutSnapshot
+  ) {
+    return {}
+  }
+
+  if (customerSessionState.postLogoutSnapshot) {
+    const postSnap = customerSessionState.postLogoutSnapshot
+    const lastTouch = enrichLastTouchWithClickCookies(postSnap.last_touch, parsedCookies)
+    return {
+      ...(postSnap.anonymous_id ? { anonymous_id: postSnap.anonymous_id } : {}),
+      ...(postSnap.first_touch ? { first_touch: postSnap.first_touch } : {}),
+      ...(lastTouch ? { last_touch: lastTouch } : {}),
+    }
+  }
+
+  const lastTouch = enrichLastTouchWithClickCookies(persisted.last_touch, parsedCookies)
+  return {
+    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
+    ...(persisted.first_touch ? { first_touch: persisted.first_touch } : {}),
+    ...(lastTouch ? { last_touch: lastTouch } : {}),
   }
 }
 
@@ -1174,29 +1267,7 @@ export function getAttributionSnapshot(
       : undefined
 
   const { payload: persisted } = readActiveAttrPayload(read, parsedCookies, memState)
-  const clickCookies = readBrowserClickCookies(parsedCookies)
-
-  let lastTouch = persisted.last_touch
-  if (
-    Object.keys(clickCookies).length > 0 &&
-    lastTouch &&
-    ((!lastTouch.fbp && clickCookies.fbp) ||
-      (!lastTouch.fbc && clickCookies.fbc) ||
-      (!lastTouch.ttp && clickCookies.ttp))
-  ) {
-    lastTouch = {
-      ...lastTouch,
-      ...(clickCookies.fbp && !lastTouch.fbp ? { fbp: clickCookies.fbp } : {}),
-      ...(clickCookies.fbc && !lastTouch.fbc ? { fbc: clickCookies.fbc } : {}),
-      ...(clickCookies.ttp && !lastTouch.ttp ? { ttp: clickCookies.ttp } : {}),
-    }
-  }
-
-  return {
-    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
-    ...(persisted.first_touch ? { first_touch: persisted.first_touch } : {}),
-    ...(lastTouch ? { last_touch: lastTouch } : {}),
-  }
+  return resolveActiveSessionSnapshot(anonymousId, persisted, parsedCookies)
 }
 
 function readSyncedFingerprint(targetKey: string): string | null {
@@ -1402,6 +1473,7 @@ export function resetAttributionSyncCacheForTests(): void {
   defaultDocMemoryState.anonymousId = null
   defaultDocMemoryState.attr = null
   defaultDocMemoryState.cookieBaseline = null
+  defaultDocMemoryState.lastCanonicalQuerySignalKey = null
   customerSessionState.activeCustomerId = null
   customerSessionState.consumedDeviceFingerprint = null
   customerSessionState.isolatedFromPreviousCustomer = false
@@ -1497,6 +1569,18 @@ export async function syncAttributionToBackend(
   try {
     const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null)
     if (!fetchImpl) return null
+
+    hydrateCustomerIsolationFromSession()
+    // P1-1: During post-logout account-switch isolation (before any fresh campaign C arrives),
+    // never sync the previous customer's consumed anonymous_id or A/A attribution to session,
+    // customer, or cart targets.
+    if (
+      !options.snapshot &&
+      customerSessionState.isolatedFromPreviousCustomer &&
+      !customerSessionState.postLogoutSnapshot
+    ) {
+      return null
+    }
 
     const baseSnapshot = options.snapshot ?? getAttributionSnapshot(options.cookies)
     const anonymousId =

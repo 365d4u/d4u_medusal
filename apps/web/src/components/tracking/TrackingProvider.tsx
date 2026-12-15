@@ -4,16 +4,39 @@ import { Suspense, useEffect, useRef } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { processDocumentNavigation } from '@/lib/tracking'
 
+function normalizeRouteKey(pathname: string, search: string): string {
+  const cleanPath = pathname || '/'
+  const cleanSearch = new URLSearchParams(
+    search.startsWith('?') ? search.slice(1) : search
+  ).toString()
+  return `${cleanPath}?${cleanSearch}`
+}
+
 function SearchParamsRouteObserver() {
   const pathname = usePathname() || '/'
   const searchParams = useSearchParams()
   const searchKey = searchParams?.toString() ?? ''
-  const pendingPopStateRef = useRef(false)
+  const pendingPopStateTargetRef = useRef<string | null>(null)
+  const lastCommittedRouteKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onPopState = () => {
-      pendingPopStateRef.current = true
+      try {
+        const targetKey = normalizeRouteKey(
+          window.location.pathname || '/',
+          window.location.search || ''
+        )
+        // P2-4: Ignore hash-only popstate changes where pathname and search did not change,
+        // so a subsequent normal campaign navigation is never misclassified as history traversal.
+        if (targetKey === lastCommittedRouteKeyRef.current) {
+          pendingPopStateTargetRef.current = null
+          return
+        }
+        pendingPopStateTargetRef.current = targetKey
+      } catch {
+        pendingPopStateTargetRef.current = null
+      }
     }
     window.addEventListener('popstate', onPopState)
     return () => {
@@ -23,12 +46,14 @@ function SearchParamsRouteObserver() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const isHistoryTraversal = pendingPopStateRef.current
-    pendingPopStateRef.current = false
-
     try {
       const currentPath = window.location.pathname || pathname || '/'
       const rawSearch = searchKey ? `?${searchKey}` : window.location.search || ''
+      const committedKey = normalizeRouteKey(currentPath, rawSearch)
+      const isHistoryTraversal = pendingPopStateTargetRef.current === committedKey
+      pendingPopStateTargetRef.current = null
+      lastCommittedRouteKeyRef.current = committedKey
+
       processDocumentNavigation?.({
         pathname: currentPath,
         search: rawSearch,

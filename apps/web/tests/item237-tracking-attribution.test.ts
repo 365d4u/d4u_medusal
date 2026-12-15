@@ -13,6 +13,7 @@ import {
   TOUCH_LIMITS,
 } from '../../../packages/contracts/src/tracking.ts'
 import {
+  captureBrowserAttribution,
   mergeArrivalAttribution,
   readBrowserAttribution,
 } from '../src/lib/attribution.ts'
@@ -1890,5 +1891,797 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
     })
     assert.deepEqual(err503Res.syncedCartIds, [])
     assert.deepEqual(err503Res.beginCheckoutCartIds, [])
+  })
+})
+
+describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
+  beforeEach(() => {
+    resetAttributionSyncCacheForTests()
+    resetTrackingDispatcherForTests()
+    resetPendingSearchNavigationForTests()
+    resetDocumentNavigationStateForTests()
+  })
+
+  it('R3 P1-1: isolates session, cart, customer & business events after logout, and syncs post-logout ad C as C/C under Store merge semantics regardless of arrival order', async () => {
+    type StoredRow = {
+      first_touch?: Record<string, unknown>
+      last_touch?: Record<string, unknown>
+    }
+    type MergeRecord = {
+      entityType: 'session' | 'customer' | 'cart'
+      entityId: string
+      anonymousId?: string
+      mergedFirstAd?: string
+      mergedLastAd?: string
+    }
+
+    // Mirrors apps/backend/src/lib/tracking/store-http.ts#storeAttribution merge semantics:
+    // non-session targets look up `session(anonymous_id)` and prioritize `session.first_touch_json ?? input.first_touch`.
+    function createStoreMergeHarness(options: { delaySessionSync?: boolean } = {}) {
+      const db = new Map<string, StoredRow>()
+      const mergeLog: MergeRecord[] = []
+      let releaseDelayedSession: (() => void) | null = null
+      const delayedSessionGate = new Promise<void>((r) => {
+        releaseDelayedSession = r
+      })
+      let delayedSessionUsed = false
+
+      const fetchImpl: typeof fetch = async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          cart_id?: string
+          customer_id?: string
+          anonymous_id?: string
+          first_touch?: Record<string, unknown>
+          last_touch?: Record<string, unknown>
+        }
+        const parsed = parseStoreTrackingAttribution(body)
+        const entityType: 'session' | 'customer' | 'cart' = parsed.cart_id
+          ? 'cart'
+          : parsed.customer_id
+            ? 'customer'
+            : 'session'
+        const entityId = (parsed.cart_id ?? parsed.customer_id ?? parsed.anonymous_id)!
+
+        if (entityType === 'session' && options.delaySessionSync && !delayedSessionUsed) {
+          delayedSessionUsed = true
+          await delayedSessionGate
+        }
+
+        const sessionRow =
+          entityType !== 'session' && parsed.anonymous_id
+            ? db.get(`session:${parsed.anonymous_id}`)
+            : undefined
+        const mergedFirst = (sessionRow?.first_touch ?? parsed.first_touch) as
+          | Record<string, unknown>
+          | undefined
+        const mergedLast = (parsed.last_touch ?? sessionRow?.last_touch) as
+          | Record<string, unknown>
+          | undefined
+
+        const existing = db.get(`${entityType}:${entityId}`)
+        db.set(`${entityType}:${entityId}`, {
+          first_touch: existing?.first_touch ?? mergedFirst,
+          last_touch: mergedLast ?? existing?.last_touch,
+        })
+        mergeLog.push({
+          entityType,
+          entityId,
+          anonymousId: parsed.anonymous_id ?? undefined,
+          mergedFirstAd: mergedFirst?.ad_id as string | undefined,
+          mergedLastAd: mergedLast?.ad_id as string | undefined,
+        })
+
+        return Response.json({
+          entity_type: entityType,
+          entity_id: entityId,
+          source_locked: false,
+        })
+      }
+
+      return { fetchImpl, mergeLog, releaseDelayedSession: () => releaseDelayedSession?.() }
+    }
+
+    // --- Case 1: A logs in -> A logs out -> NO new ad -> B login, B cart sync & events carry ZERO A ---
+    {
+      const cookies = createMemoryCookieStore({ secure: true })
+      const docState = createDocumentNavigationState()
+      const store = createStoreMergeHarness()
+
+      processDocumentNavigation(
+        {
+          pathname: '/shop',
+          search: '?utm_source=ig&ad_id=ad_A_iso',
+          origin: 'https://www.365d4u.com',
+          cookies,
+          fetchImpl: store.fetchImpl,
+        },
+        docState
+      )
+      await new Promise((r) => setTimeout(r, 10))
+      await bindCustomerAttributionOnAuth('cus_A', { fetchImpl: store.fetchImpl, cookies })
+      const countAfterA = store.mergeLog.length
+      assert.equal(countAfterA, 2) // session A/A + customer A/A
+
+      markCustomerAttributionLoggedOut()
+
+      // No new ad: customer B login, B cart sync, and business events MUST carry ZERO A attribution
+      assert.equal(await bindCustomerAttributionOnAuth('cus_B', { fetchImpl: store.fetchImpl, cookies }), null)
+      assert.equal(await syncAttributionToBackend({ cartId: 'cart_B_no_ad', fetchImpl: store.fetchImpl, cookies }), null)
+      assert.equal(store.mergeLog.length, countAfterA)
+      assert.deepEqual(getAttributionSnapshot(cookies), {})
+
+      const addEv = trackAddToCart(
+        { cartId: 'cart_B_no_ad', productId: 'p1', variantId: 'v1', quantity: 1, unitPriceCents: 10_000 },
+        { attributionSnapshot: getAttributionSnapshot(cookies) }
+      )
+      assert.deepEqual(addEv?.attribution, {})
+    }
+
+    // --- Case 2: A logs in -> A logs out -> Ad C auto-session sync completes FIRST -> B logs in -> B cart sync ---
+    // Every merge input for session, customer B, and cart B MUST be C/C with rotated anonymous_id!
+    {
+      resetAttributionSyncCacheForTests()
+      const cookies = createMemoryCookieStore({ secure: true })
+      const docState = createDocumentNavigationState()
+      const store = createStoreMergeHarness()
+
+      processDocumentNavigation(
+        {
+          pathname: '/shop',
+          search: '?utm_source=ig&ad_id=ad_A_first',
+          origin: 'https://www.365d4u.com',
+          cookies,
+          fetchImpl: store.fetchImpl,
+        },
+        docState
+      )
+      await new Promise((r) => setTimeout(r, 10))
+      await bindCustomerAttributionOnAuth('cus_A', { fetchImpl: store.fetchImpl, cookies })
+      const oldAid = store.mergeLog[0].anonymousId
+
+      markCustomerAttributionLoggedOut()
+
+      // New campaign C arrives via processDocumentNavigation -> auto-session sync runs FIRST
+      processDocumentNavigation(
+        {
+          pathname: '/shop',
+          search: '?utm_source=tiktok&ad_id=ad_C_fresh',
+          origin: 'https://www.365d4u.com',
+          cookies,
+          fetchImpl: store.fetchImpl,
+        },
+        docState
+      )
+      await new Promise((r) => setTimeout(r, 15))
+
+      // Login B + sync B's cart AFTER auto-session sync finished
+      await bindCustomerAttributionOnAuth('cus_B', { fetchImpl: store.fetchImpl, cookies })
+      await syncAttributionToBackend({ cartId: 'cart_B_fresh', fetchImpl: store.fetchImpl, cookies })
+
+      const postLogoutEntries = store.mergeLog.slice(2)
+      assert.equal(postLogoutEntries.length, 3)
+      const [sessC, custB, cartB] = postLogoutEntries
+      assert.equal(sessC.entityType, 'session')
+      assert.notEqual(sessC.anonymousId, oldAid)
+      assert.equal(sessC.mergedFirstAd, 'ad_C_fresh')
+      assert.equal(sessC.mergedLastAd, 'ad_C_fresh')
+
+      assert.equal(custB.entityType, 'customer')
+      assert.equal(custB.entityId, 'cus_B')
+      assert.equal(custB.anonymousId, sessC.anonymousId)
+      assert.equal(custB.mergedFirstAd, 'ad_C_fresh')
+      assert.equal(custB.mergedLastAd, 'ad_C_fresh')
+
+      assert.equal(cartB.entityType, 'cart')
+      assert.equal(cartB.entityId, 'cart_B_fresh')
+      assert.equal(cartB.anonymousId, sessC.anonymousId)
+      assert.equal(cartB.mergedFirstAd, 'ad_C_fresh')
+      assert.equal(cartB.mergedLastAd, 'ad_C_fresh')
+
+      // Device history cookie _d4u_attr STILL preserves immutable device first_touch = A
+      const rawCookieAttr = cookies.jar.get(ATTR_COOKIE_NAME) ?? ''
+      assert.ok(rawCookieAttr.includes('ad_A_first'))
+    }
+
+    // --- Case 3: Late-arriving auto-session sync (B logs in BEFORE C auto-session sync resolves) ---
+    {
+      resetAttributionSyncCacheForTests()
+      const cookies = createMemoryCookieStore({ secure: true })
+      const docState = createDocumentNavigationState()
+      const store = createStoreMergeHarness({ delaySessionSync: true })
+
+      // Seed A directly then log out
+      captureAttribution({
+        pathname: '/shop',
+        search: '?utm_source=ig&ad_id=ad_A_late',
+        origin: 'https://www.365d4u.com',
+        cookies,
+      })
+      await bindCustomerAttributionOnAuth('cus_A', { fetchImpl: store.fetchImpl, cookies })
+      markCustomerAttributionLoggedOut()
+
+      // Auto-session sync for C is delayed in flight
+      processDocumentNavigation(
+        {
+          pathname: '/shop',
+          search: '?utm_source=tiktok&ad_id=ad_C_late',
+          origin: 'https://www.365d4u.com',
+          cookies,
+          fetchImpl: store.fetchImpl,
+        },
+        docState
+      )
+      // B logs in & syncs cart BEFORE the delayed session sync resolves
+      await bindCustomerAttributionOnAuth('cus_B', { fetchImpl: store.fetchImpl, cookies })
+      await syncAttributionToBackend({ cartId: 'cart_B_late', fetchImpl: store.fetchImpl, cookies })
+      store.releaseDelayedSession()
+      await new Promise((r) => setTimeout(r, 15))
+
+      const cEntries = store.mergeLog.filter((m) => m.entityId !== 'cus_A')
+      assert.equal(cEntries.length, 3)
+      for (const entry of cEntries) {
+        assert.equal(entry.mergedFirstAd, 'ad_C_late')
+        assert.equal(entry.mergedLastAd, 'ad_C_late')
+      }
+    }
+  })
+
+  it('R3 P1-2: strips attached extensions (202-555-0142x123) and multi-space NANP ((202)  555 0142) on FIRST write, read-back, AND both BFF outbound bodies', async () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    const rawInputs = [
+      'ring 202-555-0142x123',
+      'ring (202)  555 0142',
+      'ring (202) 555-0142 ext. 1234',
+    ]
+
+    const baseNow = Date.now()
+    for (let idx = 0; idx < rawInputs.length; idx++) {
+      const sample = rawInputs[idx]
+      const cStore = createMemoryCookieStore({ secure: true })
+      captureAttribution({
+        pathname: '/shop',
+        search: `?utm_source=ig&utm_content=${encodeURIComponent(sample)}`,
+        origin: 'https://www.365d4u.com',
+        cookies: cStore,
+      })
+      // 1. Assert FIRST WRITTEN raw cookie value (before any read-back!) is already scrubbed
+      const firstWrittenCookie = cStore.writes.find((w) => w.startsWith(`${ATTR_COOKIE_NAME}=`)) ?? ''
+      assert.ok(firstWrittenCookie, `expected _d4u_attr write for ${sample}`)
+      assert.equal(decodeURIComponent(firstWrittenCookie).includes('555'), false, `leaked in first cookie write: ${sample}`)
+      assert.equal(decodeURIComponent(firstWrittenCookie).includes('x123'), false, `leaked ext in first cookie write: ${sample}`)
+      assert.equal(getAttributionSnapshot(cStore).first_touch?.utm_content, 'ring')
+
+      // 2. Assert FIRST WRITTEN legacy sessionStorage value is already scrubbed
+      const storedWrites: string[] = []
+      const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          sessionStorage: {
+            getItem: () => null,
+            setItem: (_k: string, v: string) => { storedWrites.push(v) },
+            removeItem: () => {},
+          },
+        },
+      })
+      try {
+        captureBrowserAttribution('/shop', `?utm_source=ig&utm_content=${encodeURIComponent(sample)}`)
+      } finally {
+        if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+        else delete (globalThis as Record<string, unknown>).window
+      }
+      assert.equal(storedWrites.length, 1)
+      assert.equal(storedWrites[0].includes('555'), false, `leaked in legacy first write: ${sample}`)
+      assert.equal(storedWrites[0].includes('x123'), false, `leaked ext in legacy first write: ${sample}`)
+      assert.equal(JSON.parse(storedWrites[0]).first_touch.utm_content, 'ring')
+
+      // 3. Assert search event AND both BFF outbound bodies strip all phone/extension tokens
+      const searchEv = trackSearch(
+        { query: sample, pageType: 'search_bar' },
+        { nowMs: () => baseNow + idx * 5_000 }
+      )
+      assert.ok(searchEv)
+      assert.equal(searchEv.metadata.search_term, 'ring')
+
+      const env = {
+        NODE_ENV: 'test',
+        MEDUSA_BACKEND_URL: 'http://medusa.local:9000',
+        MEDUSA_PUBLISHABLE_KEY: 'pk_test_p12',
+        APP_ORIGIN: 'https://www.365d4u.com',
+      }
+      let outboundEventBody = ''
+      const evWire = buildStoreTrackingEventPayload(searchEv)!
+      const evRes = await handleTrackingEventsPost(
+        new Request('https://www.365d4u.com/api/tracking/events', {
+          method: 'POST',
+          headers: { Origin: 'https://www.365d4u.com', 'Content-Type': 'application/json' },
+          body: JSON.stringify(evWire),
+        }),
+        {
+          env,
+          fetchImpl: async (_u, init) => {
+            outboundEventBody = String(init?.body ?? '')
+            return Response.json({ event_id: evWire.event_id, queued: false }, { status: 202 })
+          },
+        }
+      )
+      assert.equal(evRes.status, 202)
+      assert.equal(outboundEventBody.includes('555'), false)
+      assert.equal(outboundEventBody.includes('x123'), false)
+
+      let outboundAttrBody = ''
+      const snap = getAttributionSnapshot(cStore)
+      const attrRes = await handleTrackingAttributionPost(
+        new Request('https://www.365d4u.com/api/tracking/attribution', {
+          method: 'POST',
+          headers: { Origin: 'https://www.365d4u.com', 'Content-Type': 'application/json' },
+          body: JSON.stringify(snap),
+        }),
+        {
+          env,
+          fetchImpl: async (_u, init) => {
+            outboundAttrBody = String(init?.body ?? '')
+            return Response.json({ entity_type: 'session', entity_id: snap.anonymous_id, source_locked: false })
+          },
+        }
+      )
+      assert.equal(attrRes.status, 200)
+      assert.equal(outboundAttrBody.includes('555'), false)
+      assert.equal(outboundAttrBody.includes('x123'), false)
+    }
+    void cookies
+  })
+
+  it('R3 P2-3: preserves pre-trim canonical query signal in same document so trimmed 256-CJK utm_content + &sort=price does NOT re-trigger touch/sync', async () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    const docState = createDocumentNavigationState()
+    const syncCalls: Record<string, unknown>[] = []
+    const fetchImpl: typeof fetch = async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      syncCalls.push(body)
+      return Response.json({ entity_type: 'session', entity_id: body.anonymous_id, source_locked: false })
+    }
+
+    const longContent = '钻'.repeat(256)
+    const t1 = new Date(Date.now() - 10_000).toISOString()
+    processDocumentNavigation(
+      {
+        pathname: '/shop',
+        search: `?utm_source=ig&ad_id=ad_trim_A&utm_content=${encodeURIComponent(longContent)}`,
+        referrer: 'https://www.tiktok.com/@custom365d',
+        origin: 'https://www.365d4u.com',
+        nowIso: t1,
+        cookies,
+        fetchImpl,
+      },
+      docState
+    )
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(syncCalls.length, 1)
+    const snap1 = getAttributionSnapshot(cookies)
+    assert.equal(snap1.first_touch?.ad_id, 'ad_trim_A')
+    assert.equal(snap1.last_touch?.captured_at, t1)
+    assert.equal(snap1.last_touch?.referrer, 'https://www.tiktok.com/@custom365d')
+
+    // 1 second later: same ad params + `&sort=price` -> MUST NOT re-trigger sync or bump captured_at
+    const t2 = new Date(Date.now() - 9_000).toISOString()
+    processDocumentNavigation(
+      {
+        pathname: '/shop',
+        search: `?utm_source=ig&ad_id=ad_trim_A&utm_content=${encodeURIComponent(longContent)}&sort=price`,
+        referrer: 'https://www.tiktok.com/@custom365d',
+        origin: 'https://www.365d4u.com',
+        nowIso: t2,
+        cookies,
+        fetchImpl,
+      },
+      docState
+    )
+    await new Promise((r) => setTimeout(r, 10))
+    const snap2 = getAttributionSnapshot(cookies)
+    assert.equal(syncCalls.length, 1)
+    assert.equal(snap2.last_touch?.captured_at, t1)
+    assert.equal(snap2.last_touch?.referrer, 'https://www.tiktok.com/@custom365d')
+  })
+
+  it('R3 P2-4: TrackingProvider ignores hash-only popstate so subsequent normal campaign B is NOT marked as history traversal', async (t: TestContext) => {
+    const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    const loc = { pathname: '/shop', search: '?utm_source=ig&ad_id=ad_hash_A', hash: '', origin: 'https://www.365d4u.com', protocol: 'https:' }
+    const winTarget = Object.assign(new EventTarget(), { location: loc })
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: winTarget })
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { referrer: '', cookie: '' } })
+
+    const calls: Array<{ pathname: string; search: string; isHistoryTraversal?: boolean }> = []
+    let currentPathname = '/shop'
+    let currentSearch = 'utm_source=ig&ad_id=ad_hash_A'
+
+    try {
+      const source = readFileSync(join(WEB_ROOT, 'src/components/tracking/TrackingProvider.tsx'), 'utf8')
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+          jsxFactory: 'element',
+          jsxFragmentFactory: 'fragment',
+        },
+      })
+      let index = 0
+      const slots: any[] = []
+      const effects: (() => void)[] = []
+      const memo = (create: () => unknown, deps: unknown[]) => {
+        const i = index++
+        if (!slots[i] || deps.some((v, j) => slots[i].deps[j] !== v)) {
+          slots[i] = { deps, value: create() }
+        }
+        return slots[i].value
+      }
+      const hooks = {
+        Suspense: ({ children }: { children: unknown }) => children,
+        useRef: (current: unknown) => memo(() => ({ current }), []),
+        useEffect(run: () => void | (() => void), deps: unknown[]) {
+          const i = index
+          const old = slots[i]
+          memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
+        },
+      }
+      const exports: Record<string, Function> = {}
+      const element = (type: any, props: any, ...children: any[]) =>
+        typeof type === 'function' ? type({ ...(props ?? {}), children }) : { type, props, children }
+      new Function('require', 'exports', 'element', 'fragment', outputText)(
+        (key: string) => {
+          if (key === 'react') return hooks
+          if (key === 'next/navigation') {
+            return {
+              usePathname: () => currentPathname,
+              useSearchParams: () => new URLSearchParams(currentSearch),
+            }
+          }
+          if (key === '@/lib/tracking') {
+            return {
+              processDocumentNavigation: (input: { pathname: string; search: string; isHistoryTraversal?: boolean }) => {
+                calls.push({ pathname: input.pathname, search: input.search, isHistoryTraversal: input.isHistoryTraversal })
+              },
+            }
+          }
+          return {}
+        },
+        exports,
+        element,
+        'fragment'
+      )
+      const render = () => {
+        index = 0
+        exports.TrackingProvider({})
+        for (const run of effects.splice(0)) run()
+      }
+
+      // 1. Land on ad A
+      render()
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].isHistoryTraversal, false)
+
+      // 2. Jump to #reviews then Back (hash-only popstate: pathname + search unchanged)
+      loc.hash = '#reviews'
+      loc.hash = ''
+      winTarget.dispatchEvent(new Event('popstate'))
+
+      // 3. Normal navigation to ad B -> MUST have isHistoryTraversal === false!
+      currentSearch = 'utm_source=tiktok&ad_id=ad_hash_B'
+      loc.search = `?${currentSearch}`
+      render()
+      assert.equal(calls.length, 2)
+      assert.equal(calls[1].search, '?utm_source=tiktok&ad_id=ad_hash_B')
+      assert.equal(calls[1].isHistoryTraversal, false)
+
+      // 4. Genuine browser Back to ad A -> MUST have isHistoryTraversal === true!
+      currentSearch = 'utm_source=ig&ad_id=ad_hash_A'
+      loc.search = `?${currentSearch}`
+      winTarget.dispatchEvent(new Event('popstate'))
+      render()
+      assert.equal(calls.length, 3)
+      assert.equal(calls[2].isHistoryTraversal, true)
+
+      for (const slot of slots) slot?.cleanup?.()
+    } finally {
+      if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+      else delete (globalThis as Record<string, unknown>).window
+      if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc)
+      else delete (globalThis as Record<string, unknown>).document
+    }
+  })
+
+  it('R3 P2-5: legacy lib/attribution.ts preserves 12-digit utm_id=123456789012 via structured ID validation while rejecting contact info', () => {
+    const merged = mergeArrivalAttribution(
+      null,
+      '/shop',
+      new URLSearchParams('utm_source=ig&utm_id=123456789012&fbclid=123456789012')
+    )
+    assert.equal(merged?.first_touch?.utm_id, '123456789012')
+    assert.equal(merged?.first_touch?.fbclid, '123456789012')
+
+    // Rejects emails / parenthesized phones / international +phone in utm_id
+    for (const bad of ['user@example.com', '(202) 555-0142', '+12025550142']) {
+      const badMerged = mergeArrivalAttribution(
+        null,
+        '/shop',
+        new URLSearchParams(`utm_source=ig&utm_id=${encodeURIComponent(bad)}`)
+      )
+      assert.equal(badMerged?.first_touch?.utm_id, undefined, `should reject contact in utm_id: ${bad}`)
+    }
+
+    const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        sessionStorage: {
+          getItem: () =>
+            JSON.stringify({
+              first_touch: {
+                utm_source: 'ig',
+                utm_id: '123456789012',
+                fbclid: '123456789012',
+                landing_path: '/shop',
+                captured_at: new Date().toISOString(),
+              },
+            }),
+          setItem: () => {},
+          removeItem: () => {},
+        },
+      },
+    })
+    try {
+      const readBack = readBrowserAttribution()
+      assert.equal(readBack?.first_touch?.utm_id, '123456789012')
+      assert.equal(readBack?.first_touch?.fbclid, '123456789012')
+    } finally {
+      if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+      else delete (globalThis as Record<string, unknown>).window
+    }
+  })
+
+  it('R3 P2-6: default browser path (no custom cookies arg) reuses one stable anonymous_id across captures, events, and sync when document.cookie throws or silently drops writes', async () => {
+    for (const mode of ['throws', 'silent_drop'] as const) {
+      resetAttributionSyncCacheForTests()
+      const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          location: { protocol: 'https:', pathname: '/shop', search: '', origin: 'https://www.365d4u.com' },
+          sessionStorage: {
+            _m: new Map<string, string>(),
+            getItem(k: string) { return this._m.get(k) ?? null },
+            setItem(k: string, v: string) { this._m.set(k, v) },
+            removeItem(k: string) { this._m.delete(k) },
+          },
+        },
+      })
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value:
+          mode === 'throws'
+            ? {
+                get cookie() { throw new Error('SecurityError') },
+                set cookie(_v: string) { throw new Error('SecurityError') },
+              }
+            : {
+                get cookie() { return '' },
+                set cookie(_v: string) { /* silently drop */ },
+              },
+      })
+
+      try {
+        const c1 = captureAttribution({ pathname: '/shop', search: '?utm_source=ig&ad_id=ad_def_1' })
+        const c2 = captureAttribution({ pathname: '/product/cuban', search: '' })
+        const snap = getAttributionSnapshot()
+        const ev = trackAddToCart({
+          cartId: `cart_def_${mode}`,
+          productId: 'p1',
+          variantId: 'v1',
+          quantity: 1,
+          unitPriceCents: 12_000,
+        })
+        let syncedAid: string | undefined
+        await syncAttributionToBackend({
+          cartId: `cart_def_${mode}`,
+          fetchImpl: async (_u, init) => {
+            const body = JSON.parse(String(init?.body ?? '{}')) as { anonymous_id?: string; cart_id?: string }
+            syncedAid = body.anonymous_id
+            return Response.json({ entity_type: 'cart', entity_id: body.cart_id, source_locked: false })
+          },
+        })
+
+        assert.ok(c1.snapshot.anonymous_id, `expected anonymous_id in mode=${mode}`)
+        assert.equal(c2.snapshot.anonymous_id, c1.snapshot.anonymous_id)
+        assert.equal(snap.anonymous_id, c1.snapshot.anonymous_id)
+        assert.equal(snap.first_touch?.ad_id, 'ad_def_1')
+        assert.equal(ev?.attribution.anonymous_id, c1.snapshot.anonymous_id)
+        assert.equal(syncedAid, c1.snapshot.anonymous_id)
+      } finally {
+        if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+        else delete (globalThis as Record<string, unknown>).window
+        if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc)
+        else delete (globalThis as Record<string, unknown>).document
+      }
+    }
+  })
+
+  it('R3 P2-7: purges superseded older search submission when newer submission lands AND clears queue on bare /shop or /search without ?q=', () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    const docState = createDocumentNavigationState()
+
+    // 1. Submit ring, then submit chain -> chain lands & is consumed -> superseded ring is purged
+    trackSearch({ query: 'ring', pageType: 'header_search', fromFormSubmit: true, targetPath: '/search' })
+    trackSearch({ query: 'chain', pageType: 'header_search', fromFormSubmit: true, targetPath: '/search' })
+    assert.equal(consumePendingSearchNavigation('chain', '/search'), true)
+    // Later independent direct /search?q=ring MUST NOT be suppressed!
+    assert.equal(consumePendingSearchNavigation('ring', '/search'), false)
+
+    // 2. Submit watch -> navigate to bare /shop (NO ?q=) -> queue is cleared -> direct /search?q=watch is NOT suppressed
+    trackSearch({ query: 'watch', pageType: 'header_search', fromFormSubmit: true, targetPath: '/search' })
+    processDocumentNavigation({ pathname: '/shop', search: '', cookies }, docState)
+    assert.equal(consumePendingSearchNavigation('watch', '/search'), false)
+
+    // 3. Submit pendant -> navigate to /search?q=pendant (WITH ?q=) -> queue is preserved & consumed cleanly
+    trackSearch({ query: 'pendant', pageType: 'header_search', fromFormSubmit: true, targetPath: '/search' })
+    processDocumentNavigation({ pathname: '/search', search: '?q=pendant', cookies }, docState)
+    assert.equal(consumePendingSearchNavigation('pendant', '/search'), true)
+  })
+
+  it('R3 P2-8: confirmed guest with cached cart_local and mount refreshCart() 503 defers telemetry and emits ONCE for cart_guest_refreshed upon recovery', async (t: TestContext) => {
+    const addr = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', country_code: 'US', phone: '123' }
+    const makeBag = (id: string) =>
+      projectStorefrontCart({
+        id,
+        email: 'guest@example.test',
+        currency_code: 'usd',
+        total: 100,
+        shipping_address: addr,
+        items: [{ id: 'line', variant_id: 'variant_1', title: 'Ring', quantity: 1, unit_price: 100, total: 100 }],
+        shipping_methods: [{ id: 'method', shipping_option_id: 'ship', name: 'Post', amount: 0 }],
+      })
+    const cachedBag = makeBag('cart_local')
+    const refreshedBag = makeBag('cart_guest_refreshed')
+
+    function mountComponent(name: string, modules: Record<string, unknown>) {
+      const source = readFileSync(join(WEB_ROOT, 'src/components', name + '.tsx'), 'utf8')
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+          jsxFactory: 'element',
+          jsxFragmentFactory: 'fragment',
+        },
+      })
+      let index = 0
+      const slots: any[] = []
+      const effects: (() => void)[] = []
+      const memo = (create: () => unknown, deps: unknown[]) => {
+        const i = index++
+        if (!slots[i] || deps.some((v, j) => slots[i].deps[j] !== v)) {
+          slots[i] = { deps, value: create() }
+        }
+        return slots[i].value
+      }
+      const hooks = {
+        createContext: () => ({ Provider: 'Provider' }),
+        useState(initial: unknown) {
+          const i = index++
+          if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
+          return [slots[i], (next: any) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
+        },
+        useRef: (current: unknown) => memo(() => ({ current }), []),
+        useMemo: memo,
+        useCallback: (fn: unknown, deps: unknown[]) => memo(() => fn, deps),
+        useEffect(run: () => void | (() => void), deps: unknown[]) {
+          const i = index
+          const old = slots[i]
+          memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
+        },
+      }
+      t.after(() => { for (const slot of slots) slot?.cleanup?.() })
+      const imports: Record<string, unknown> = {
+        react: hooks,
+        '@/lib/store-api': storeApi,
+        '@/lib/format': formatUtil,
+        '@/lib/countries': { COUNTRY_OPTIONS: [] },
+        '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null },
+        ...modules,
+      }
+      const exports: Record<string, Function> = {}
+      const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
+      new Function('require', 'exports', 'element', 'fragment', outputText)(
+        (key: string) => imports[key] ?? {},
+        exports,
+        element,
+        'fragment'
+      )
+      return () => {
+        index = 0
+        const tree = exports[name.split('/').at(-1)!]({})
+        for (const run of effects.splice(0)) run()
+        return tree
+      }
+    }
+
+    const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const tab = Object.assign(new EventTarget(), {
+      location: { pathname: '/checkout' },
+      localStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
+    })
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: tab })
+    try {
+      let fetchCartAttempt = 0
+      const renderProvider = mountComponent('cart/CartProvider', {
+        'next/navigation': { usePathname: () => '/checkout' },
+        '@/lib/cart-api': {
+          ...cartApi,
+          fetchCart: async () => {
+            fetchCartAttempt += 1
+            if (fetchCartAttempt === 1) return { cart: cachedBag } // pre-loaded cache before entering checkout
+            if (fetchCartAttempt === 2) throw new storeApi.StoreApiError(503, 'UPSTREAM_UNAVAILABLE', '503')
+            return { cart: refreshedBag }
+          },
+        },
+      })
+      const ctx = () => renderProvider().props.value
+      // Pre-load cached cart_local
+      ctx()
+      await tick()
+      assert.equal(ctx().cart?.id, 'cart_local')
+
+      const syncedCartIds: string[] = []
+      const beginCheckoutCartIds: string[] = []
+      const renderCheckout = mountComponent('checkout/CheckoutPageClient', {
+        '@/components/cart/CartProvider': { useCart: ctx },
+        'next/navigation': { useRouter: () => ({ replace: () => {}, push: () => {} }), useSearchParams: () => new URLSearchParams() },
+        '@/lib/account-api': {
+          fetchAccountAddresses: async () => { throw new storeApi.StoreApiError(401, 'UNAUTHORIZED', 'guest') },
+          createAccountAddress: async () => ({ address: { id: 'new', ...addr } }),
+        },
+        '@/lib/cart-api': {
+          ...cartApi,
+          fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
+          fetchCheckoutShippingOptions: async () => ({ shipping_options: [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd' }] }),
+          bindCartToAccount: async () => ({ cart: cachedBag }),
+        },
+        '@/lib/tracking': {
+          syncAttributionToBackend: async (input: { cartId?: string }) => {
+            if (input.cartId) syncedCartIds.push(input.cartId)
+            return null
+          },
+          trackBeginCheckout: (input: { cartId?: string }) => {
+            if (input.cartId) beginCheckoutCartIds.push(input.cartId)
+            return null
+          },
+        },
+      })
+
+      // Mount /checkout -> refreshCart() hits 503 (attempt #2), cached cart_local stays visible,
+      // MUST NOT prematurely emit telemetry for stale cart_local!
+      for (let i = 0; i < 4; i++) {
+        renderCheckout()
+        await tick()
+      }
+      assert.equal(ctx().cart?.id, 'cart_local')
+      assert.deepEqual(syncedCartIds, [])
+      assert.deepEqual(beginCheckoutCartIds, [])
+
+      // Recovery: subsequent refreshCart() succeeds (attempt #3) with cart_guest_refreshed -> emits ONCE!
+      await ctx().refreshCart()
+      for (let i = 0; i < 3; i++) {
+        renderCheckout()
+        await tick()
+      }
+      assert.equal(ctx().cart?.id, 'cart_guest_refreshed')
+      assert.deepEqual(syncedCartIds, ['cart_guest_refreshed'])
+      assert.deepEqual(beginCheckoutCartIds, ['cart_guest_refreshed'])
+    } finally {
+      if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+      else delete (globalThis as Record<string, unknown>).window
+    }
   })
 })

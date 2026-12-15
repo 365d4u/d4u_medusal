@@ -165,6 +165,7 @@ export function CheckoutPageClient() {
   const searchParams = useSearchParams()
   const {
     cart,
+    cartConfirmedSeq = 0,
     loading: cartLoading,
     mutating: cartMutating,
     refreshCart,
@@ -222,13 +223,18 @@ export function CheckoutPageClient() {
     text: string
   } | null>(null)
 
-  const [initialCartHydrated, setInitialCartHydrated] = useState(false)
+  const [confirmedGuestCartKey, setConfirmedGuestCartKey] = useState<string | null>(null)
   const [accountIdentityState, setAccountIdentityState] = useState<
     'unknown' | 'guest' | 'signed_in'
   >('unknown')
   const [cartBindSuccessKey, setCartBindSuccessKey] = useState<string | null>(null)
   const identityVersionRef = useRef(0)
   const [identityCycle, setIdentityCycle] = useState(0)
+  const identityCycleRef = useRef(0)
+  identityCycleRef.current = identityCycle
+  const latestCartConfirmedSeqRef = useRef(cartConfirmedSeq)
+  latestCartConfirmedSeqRef.current = cartConfirmedSeq
+  const mountCartConfirmedSeqRef = useRef(cartConfirmedSeq)
   const beginCheckoutTrackedCycleRef = useRef<number | null>(null)
 
   const mountedRef = useRef(true)
@@ -265,22 +271,32 @@ export function CheckoutPageClient() {
     []
   )
 
-  // P2-8: Emit begin_checkout ONLY once the active cart is confirmed for either
-  // a verified guest or a verified signed-in customer whose account cart bind succeeded.
-  // Account 503, ownership conflicts, or transient bind failures defer telemetry cleanly
-  // without blocking the checkout UI or locking in a stale pre-merge cart.
+  // P2-8: Observe subsequent confirmed cart reads/updates (e.g., recovery after a 503
+  // mount refreshCart()) so guest telemetry fires once on the fresh server cart snapshot.
   useEffect(() => {
-    if (!initialCartHydrated) return
+    if (cartConfirmedSeq > mountCartConfirmedSeqRef.current && cart?.id) {
+      mountCartConfirmedSeqRef.current = cartConfirmedSeq
+      setConfirmedGuestCartKey(`${identityCycle}:${cart.id}`)
+    }
+  }, [cartConfirmedSeq, cart?.id, identityCycle])
+
+  // P2-8: Emit begin_checkout ONLY once the active cart is confirmed for either
+  // a verified guest (whose checkout cart read succeeded, never a stale pre-503 cache)
+  // or a verified signed-in customer whose account cart bind succeeded.
+  // Account 503, cart refresh 503, ownership conflicts, or transient bind failures defer
+  // telemetry cleanly without blocking the checkout UI or locking in a stale cart.
+  useEffect(() => {
     if (!cart || !cart.id || cart.items.length === 0) return
     const readyForTelemetry =
-      accountIdentityState === 'guest' ||
+      (accountIdentityState === 'guest' &&
+        confirmedGuestCartKey === `${identityCycle}:${cart.id}`) ||
       (accountIdentityState === 'signed_in' &&
         cartBindSuccessKey === `${identityCycle}:${cart.id}`)
     if (!readyForTelemetry) return
     emitBeginCheckoutOnce(cart, identityCycle)
   }, [
-    initialCartHydrated,
     accountIdentityState,
+    confirmedGuestCartKey,
     cartBindSuccessKey,
     identityCycle,
     cart,
@@ -328,7 +344,9 @@ export function CheckoutPageClient() {
     shippingLoadSeqRef.current += 1
     setSignedIn(false)
     setAccountIdentityState('unknown')
+    setConfirmedGuestCartKey(null)
     setCartBindSuccessKey(null)
+    mountCartConfirmedSeqRef.current = latestCartConfirmedSeqRef.current
     beginCheckoutTrackedCycleRef.current = null
     setSavedAddresses([])
     setSaveAddressToAccount(false)
@@ -429,13 +447,23 @@ export function CheckoutPageClient() {
   // authoritative notifyCartSynced() listener.
   useEffect(() => {
     let active = true
-    void Promise.resolve(refreshCart()).finally(() => {
-      if (active && mountedRef.current) {
-        setInitialCartHydrated(true)
+    const identityVersion = identityVersionRef.current
+    const epoch = getSessionEpoch()
+    void Promise.resolve(refreshCart()).then((freshCart) => {
+      if (
+        !active ||
+        !mountedRef.current ||
+        identityVersionRef.current !== identityVersion ||
+        getSessionEpoch() !== epoch
+      ) {
+        return
+      }
+      if (freshCart && freshCart.id) {
+        setConfirmedGuestCartKey(`${identityCycleRef.current}:${freshCart.id}`)
       }
     })
     return () => { active = false }
-  }, [refreshCart])
+  }, [refreshCart, getSessionEpoch])
 
   // Identity-scoped account address load (initial mount + every cross-tab session change),
   // strictly guarded by identity version & session epoch.

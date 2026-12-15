@@ -36,6 +36,7 @@ import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
   cart: StorefrontCartView | null
+  cartConfirmedSeq?: number
   itemCount: number
   loading: boolean
   mutating: boolean
@@ -75,6 +76,7 @@ const CartContext = createContext<CartContextValue | null>(null)
 export function CartProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const [cart, setCart] = useState<StorefrontCartView | null>(null)
+  const [cartConfirmedSeq, setCartConfirmedSeq] = useState(0)
   const [loading, setLoading] = useState(false)
   const [mutating, setMutating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -114,6 +116,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
     next => {
       beginCartWrite()
       setCart(next)
+      if (next) {
+        setCartConfirmedSeq(prev => prev + 1)
+      }
       setError(null)
       hydratedRef.current = true
     }
@@ -147,6 +152,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const res = await fetchCart()
       if (!current()) return null
       setCart(res.cart)
+      if (res.cart) {
+        setCartConfirmedSeq(prev => prev + 1)
+      }
       setError(null)
       return res.cart
     } catch (err) {
@@ -280,6 +288,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const value = useMemo<CartContextValue>(
     () => ({
       cart,
+      cartConfirmedSeq,
       itemCount,
       loading,
       mutating,
@@ -302,6 +311,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }),
     [
       cart,
+      cartConfirmedSeq,
       itemCount,
       loading,
       mutating,
