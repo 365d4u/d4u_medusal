@@ -312,6 +312,8 @@ export function AskQuestionModal({
     id: string
     name: string
   } | null>(null)
+  const [replyTargetClearedByAccountSwitch, setReplyTargetClearedByAccountSwitch] =
+    useState(false)
   const [draftRestored, setDraftRestored] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -325,13 +327,16 @@ export function AskQuestionModal({
   const nameDirtyRef = useRef(false)
   const lastSessionEpochRef = useRef(sessionEpoch)
   const lastAccountKeyRef = useRef<string | null>(accountKey)
+  const draftOwnerKeyRef = useRef<string | null>(null)
   const restoredDraftForOpenRef = useRef(false)
 
   if (accountKey) {
     lastAccountKeyRef.current = accountKey
   }
 
-  const effectiveReplyTarget = replyTarget ?? restoredReplyTarget
+  const effectiveReplyTarget = replyTargetClearedByAccountSwitch
+    ? null
+    : (replyTarget ?? restoredReplyTarget)
 
   const loginHref = useMemo(
     () => (open ? buildFeedbackLoginHref(loginFallbackPath) : `/account/login?next=${encodeURIComponent(loginFallbackPath)}`),
@@ -373,11 +378,13 @@ export function AskQuestionModal({
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
     nameDirtyRef.current = false
+    draftOwnerKeyRef.current = null
     restoredDraftForOpenRef.current = false
     setName('')
     setContent('')
     setAttachments([])
     setRestoredReplyTarget(null)
+    setReplyTargetClearedByAccountSwitch(false)
     setDraftRestored(false)
     setUploading(false)
     setSubmitting(false)
@@ -386,6 +393,16 @@ export function AskQuestionModal({
     setPendingReceipt(null)
   }, [open, lifecycleKey])
 
+  // Abort in-flight work if session logs out while modal remains open
+  useEffect(() => {
+    if (!open || authState !== 'unauthenticated') return
+    activeSeqRef.current += 1
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = null
+    setUploading(false)
+    setSubmitting(false)
+  }, [open, authState])
+
   // Clear auto-prefilled identity on logout/account switch while preserving manual edits
   useEffect(() => {
     if (lastSessionEpochRef.current === sessionEpoch) return
@@ -393,9 +410,42 @@ export function AskQuestionModal({
     if (!nameDirtyRef.current) setName('')
   }, [sessionEpoch])
 
-  // Restore same-account 401 draft from sessionStorage (and purge any different-account draft)
+  // Bind open modal draft strictly to the originating account; purge all in-memory & storage state on account switch
   useEffect(() => {
     if (!open || authState !== 'authenticated' || !accountKey) return
+
+    const previousOwner = draftOwnerKeyRef.current
+    if (previousOwner && previousOwner !== accountKey) {
+      activeSeqRef.current += 1
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+      draftOwnerKeyRef.current = accountKey
+      lastAccountKeyRef.current = accountKey
+      nameDirtyRef.current = false
+      restoredDraftForOpenRef.current = true
+
+      clearSavedFeedbackDraft('qa', productId)
+      setName(prefill?.name ?? '')
+      setContent('')
+      setAttachments([])
+      setRestoredReplyTarget(null)
+      setReplyTargetClearedByAccountSwitch(true)
+      setDraftRestored(false)
+      setUploading(false)
+      setSubmitting(false)
+      setError(null)
+      setSessionExpired(false)
+      setPendingReceipt(null)
+      return
+    }
+
+    if (previousOwner === accountKey) {
+      // Same account re-authenticated (e.g. in another tab after 401): keep draft and clear stale 401 alert
+      setSessionExpired(false)
+    } else {
+      draftOwnerKeyRef.current = accountKey
+    }
+
     if (restoredDraftForOpenRef.current) return
     restoredDraftForOpenRef.current = true
 
@@ -421,7 +471,7 @@ export function AskQuestionModal({
       setRestoredReplyTarget(saved.replyTarget)
     }
     setDraftRestored(true)
-  }, [open, lifecycleKey, authState, accountKey, productId, replyTarget])
+  }, [open, lifecycleKey, authState, accountKey, prefill, productId, replyTarget])
 
   // Apply signed-in prefill only into untouched, empty fields
   useEffect(() => {
@@ -885,6 +935,7 @@ export function WriteStoreReviewModal({
   const nameDirtyRef = useRef(false)
   const lastSessionEpochRef = useRef(sessionEpoch)
   const lastAccountKeyRef = useRef<string | null>(accountKey)
+  const draftOwnerKeyRef = useRef<string | null>(null)
   const restoredDraftForOpenRef = useRef(false)
 
   if (accountKey) {
@@ -927,6 +978,7 @@ export function WriteStoreReviewModal({
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
     nameDirtyRef.current = false
+    draftOwnerKeyRef.current = null
     restoredDraftForOpenRef.current = false
     setRating(5)
     setName('')
@@ -940,6 +992,16 @@ export function WriteStoreReviewModal({
     setPendingReceipt(null)
   }, [open, lifecycleKey])
 
+  // Abort in-flight work if session logs out while modal remains open
+  useEffect(() => {
+    if (!open || authState !== 'unauthenticated') return
+    activeSeqRef.current += 1
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = null
+    setUploading(false)
+    setSubmitting(false)
+  }, [open, authState])
+
   // Clear auto-prefilled identity on logout/account switch while preserving manual edits
   useEffect(() => {
     if (lastSessionEpochRef.current === sessionEpoch) return
@@ -947,9 +1009,41 @@ export function WriteStoreReviewModal({
     if (!nameDirtyRef.current) setName('')
   }, [sessionEpoch])
 
-  // Restore same-account 401 draft from sessionStorage (and purge any different-account draft)
+  // Bind open modal draft strictly to the originating account; purge all in-memory & storage state on account switch
   useEffect(() => {
     if (!open || authState !== 'authenticated' || !accountKey) return
+
+    const previousOwner = draftOwnerKeyRef.current
+    if (previousOwner && previousOwner !== accountKey) {
+      activeSeqRef.current += 1
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+      draftOwnerKeyRef.current = accountKey
+      lastAccountKeyRef.current = accountKey
+      nameDirtyRef.current = false
+      restoredDraftForOpenRef.current = true
+
+      clearSavedFeedbackDraft('review')
+      setRating(5)
+      setName(prefill?.name ?? '')
+      setContent('')
+      setAttachments([])
+      setDraftRestored(false)
+      setUploading(false)
+      setSubmitting(false)
+      setError(null)
+      setSessionExpired(false)
+      setPendingReceipt(null)
+      return
+    }
+
+    if (previousOwner === accountKey) {
+      // Same account re-authenticated (e.g. in another tab after 401): keep draft and clear stale 401 alert
+      setSessionExpired(false)
+    } else {
+      draftOwnerKeyRef.current = accountKey
+    }
+
     if (restoredDraftForOpenRef.current) return
     restoredDraftForOpenRef.current = true
 
@@ -973,7 +1067,7 @@ export function WriteStoreReviewModal({
       setAttachments(saved.attachments)
     }
     setDraftRestored(true)
-  }, [open, lifecycleKey, authState, accountKey])
+  }, [open, lifecycleKey, authState, accountKey, prefill])
 
   // Apply signed-in prefill only into untouched, empty fields
   useEffect(() => {

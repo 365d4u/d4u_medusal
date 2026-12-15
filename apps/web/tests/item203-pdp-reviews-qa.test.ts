@@ -1166,11 +1166,26 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
     await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
     await section.waitFor({ state: 'visible' })
-    await section.locator('[data-pdp-tab="qa"]').click()
+    const qaTab = section.locator('[data-pdp-tab="qa"]')
+    await qaTab.click()
+    await p.waitForFunction(
+      () =>
+        document
+          .querySelector('main [data-pdp-tab="qa"]')
+          ?.getAttribute('aria-selected') === 'true'
+    )
 
-    // Paginate from Page 1 -> Page 2 via Older link and wait for Page 2 RSC commit
-    await section.locator('a', { hasText: 'Older →' }).click()
-    await p.waitForURL((u) => u.searchParams.get('discussion_page') === '2')
+    // Center Older link away from top sticky header & bottom PDP sticky bar before clicking
+    const olderLink = section.locator('a', { hasText: 'Older →' })
+    await olderLink.waitFor({ state: 'visible' })
+    assert.ok(((await olderLink.getAttribute('href')) ?? '').includes('discussion_page=2'))
+    await olderLink.evaluate((el) =>
+      el.scrollIntoView({ block: 'center', behavior: 'instant' })
+    )
+    await Promise.all([
+      p.waitForURL((u) => u.searchParams.get('discussion_page') === '2'),
+      olderLink.click(),
+    ])
     await section.locator('text=Page 2 of 2').waitFor({ state: 'visible' })
 
     // On Page 2, switch to Reviews, open Write a Review, fill draft & start in-flight POST

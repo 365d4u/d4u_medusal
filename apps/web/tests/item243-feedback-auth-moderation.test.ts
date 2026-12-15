@@ -1473,7 +1473,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
     }
   })
 
-  it('P1-2: 3-tab cross-tab logout immediately flips open Store Review and PDP Reply modals to Sign-In Gate (never stuck on Verifying)', async () => {
+  it('P1-1 + P1-2: 3-tab cross-tab logout & account switch (and 401 -> cross-tab switch to B) completely resets open modal drafts, attachments, ratings, reply target, and 401 alerts', async () => {
     const context = await browser!.newContext({
       baseURL: origin,
       viewport: { width: 1440, height: 900 },
@@ -1487,7 +1487,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       tabPdp.setDefaultTimeout(10000)
       tabAccount.setDefaultTimeout(10000)
 
-      // Sign in once inside the shared browser context
+      // Sign in as Account A (Marcus Cole)
       await tabReviews.goto('/customer-says', { waitUntil: 'load' })
       await tabReviews.evaluate(async () => {
         await fetch('/account/api/auth/password/login', {
@@ -1498,17 +1498,35 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         })
       })
 
-      // Tab 1: Open Write a Review modal (authenticated form visible)
+      // Tab 1: Open Write a Review modal as A -> fill 4-star draft + 1 PNG attachment
       await tabReviews.locator('[data-customer-says-write-review-trigger="true"]').click()
       await tabReviews.locator('#pdp-review-content').waitFor({ state: 'visible' })
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Rate 4 out of 5 stars"]').click()
+      await tabReviews.locator('#pdp-review-name').fill('Marcus Custom')
+      await tabReviews.locator('#pdp-review-content').fill('Account A private store review draft')
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] input[type="file"]').setInputFiles({
+        name: 'account-a-review.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
 
-      // Tab 2: Open PDP Reply modal (authenticated form visible)
+      // Tab 2: Open PDP Reply modal (replying to Chris M.) as A -> fill draft + 1 PNG attachment
       await tabPdp.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
       const section = tabPdp.locator('main [data-pdp-reviews-qa-section="true"]')
       await section.waitFor({ state: 'visible' })
       await section.locator('[data-pdp-tab="qa"]').click()
       await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
       await tabPdp.locator('#pdp-qa-content').waitFor({ state: 'visible' })
+      assert.ok(((await tabPdp.locator('[data-pdp-qa-modal="true"] h2').textContent()) ?? '').includes('Reply to Chris M.'))
+      await tabPdp.locator('#pdp-qa-name').fill('Marcus Custom')
+      await tabPdp.locator('#pdp-qa-content').fill('Account A private reply draft to Chris')
+      await tabPdp.locator('[data-pdp-qa-modal="true"] input[type="file"]').setInputFiles({
+        name: 'account-a-reply.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await tabPdp.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
 
       // Tab 3: Open /account/profile and click real "Sign out of this device"
       await tabAccount.goto('/account/profile', { waitUntil: 'load' })
@@ -1527,6 +1545,111 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       await tabPdp.locator('[data-feedback-auth-gate="true"]').waitFor({ state: 'visible' })
       assert.equal(await tabPdp.locator('[data-feedback-auth-loading="true"]').count(), 0)
       assert.equal(await tabPdp.locator('#pdp-qa-content').count(), 0)
+
+      // Path A: Tab 3 signs in as Account B (Sora Kim) while Tab 1 & Tab 2 modals remain OPEN
+      await tabAccount.bringToFront()
+      await tabAccount.locator('#account-email').waitFor({ state: 'visible' })
+      await tabAccount.locator('#account-email').fill('other@example.com')
+      await tabAccount.locator('button', { hasText: 'Sign in with password' }).click()
+      await tabAccount.locator('input[type="password"]').waitFor({ state: 'visible' })
+      await tabAccount.locator('input[type="password"]').fill('Password123')
+      await tabAccount.locator('form button[type="submit"]').click()
+      await tabAccount.waitForURL(
+        (u) => u.pathname.startsWith('/account') && u.pathname !== '/account/login'
+      )
+
+      // Tab 1 (Store Review): MUST reset content, rating (5/5), attachments (0), and prefill Sora Kim
+      await tabReviews.bringToFront()
+      await tabReviews.locator('#pdp-review-content').waitFor({ state: 'visible' })
+      await tabReviews.waitForFunction(
+        () => (document.getElementById('pdp-review-name') as HTMLInputElement)?.value === 'Sora Kim'
+      )
+      assert.equal(await tabReviews.locator('#pdp-review-content').inputValue(), '')
+      assert.equal(
+        await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Remove attachment"]').count(),
+        0,
+        'Old Account A attachments must be purged when switching to Account B'
+      )
+      assert.equal(
+        await tabReviews
+          .locator('[data-pdp-write-review-modal="true"] button[aria-label="Rate 5 out of 5 stars"]')
+          .getAttribute('aria-pressed'),
+        'true',
+        'Store review rating must reset to default 5/5 for Account B'
+      )
+
+      // Tab 2 (PDP Reply -> switched to Account B): MUST reset content, attachments (0), replyTarget, and prefill Sora Kim
+      await tabPdp.bringToFront()
+      await tabPdp.locator('#pdp-qa-content').waitFor({ state: 'visible' })
+      await tabPdp.waitForFunction(
+        () => (document.getElementById('pdp-qa-name') as HTMLInputElement)?.value === 'Sora Kim'
+      )
+      assert.equal(await tabPdp.locator('#pdp-qa-content').inputValue(), '')
+      assert.equal(
+        await tabPdp.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').count(),
+        0,
+        'Old Account A Q&A attachments must be purged when switching to Account B'
+      )
+      assert.equal(
+        ((await tabPdp.locator('[data-pdp-qa-modal="true"] h2').textContent()) ?? '').trim(),
+        'Ask a Question',
+        'Old Account A reply target (Chris M.) must be cleared when switching to Account B'
+      )
+
+      // Path B: 401 in Tab 1 (as Account B) -> Tab 3 logs in as Account A -> Tab 1 clears B's draft, attachment, 4-star, 401 alert & sessionStorage
+      await tabReviews.bringToFront()
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Rate 4 out of 5 stars"]').click()
+      await tabReviews.locator('#pdp-review-content').fill('Account B draft before 401 switch')
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] input[type="file"]').setInputFiles({
+        name: 'account-b-401.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+
+      feedbackMode = 'expired_401'
+      await tabReviews.locator('[data-pdp-write-review-modal="true"] button[type="submit"]').click()
+      await tabReviews.locator('[data-feedback-reauth-alert="true"]').waitFor({ state: 'visible' })
+
+      // Tab 3 logs in as Account A (Marcus Cole) while Tab 1 remains open on the 401 state
+      feedbackMode = 'pending'
+      await tabAccount.bringToFront()
+      await tabAccount.goto('/account/login', { waitUntil: 'load' })
+      await tabAccount.locator('#account-email').waitFor({ state: 'visible' })
+      await tabAccount.locator('#account-email').fill('marcus@example.com')
+      await tabAccount.locator('button', { hasText: 'Sign in with password' }).click()
+      await tabAccount.locator('input[type="password"]').waitFor({ state: 'visible' })
+      await tabAccount.locator('input[type="password"]').fill('Password123')
+      await tabAccount.locator('form button[type="submit"]').click()
+      await tabAccount.waitForURL(
+        (u) => u.pathname.startsWith('/account') && u.pathname !== '/account/login'
+      )
+
+      // Tab 1 must immediately wipe Account B's draft, attachment, 4-star rating, 401 alert, and sessionStorage draft
+      await tabReviews.bringToFront()
+      await tabReviews.waitForFunction(
+        () => (document.getElementById('pdp-review-name') as HTMLInputElement)?.value === 'Marcus Cole'
+      )
+      assert.equal(await tabReviews.locator('#pdp-review-content').inputValue(), '')
+      assert.equal(
+        await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Remove attachment"]').count(),
+        0
+      )
+      assert.equal(
+        await tabReviews.locator('[data-feedback-reauth-alert="true"]').count(),
+        0,
+        'Stale 401 alert from previous account must clear on cross-tab switch'
+      )
+      assert.equal(
+        await tabReviews
+          .locator('[data-pdp-write-review-modal="true"] button[aria-label="Rate 5 out of 5 stars"]')
+          .getAttribute('aria-pressed'),
+        'true'
+      )
+      const remainingStoredDraft = await tabReviews.evaluate(() =>
+        window.sessionStorage.getItem('d4u:feedback-draft:v1:review')
+      )
+      assert.equal(remainingStoredDraft, null, 'Old account sessionStorage draft must be cleared on account switch')
     } finally {
       await context.close()
     }
