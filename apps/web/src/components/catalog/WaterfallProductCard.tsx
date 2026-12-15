@@ -9,6 +9,7 @@ import {
   type SyntheticEvent,
 } from 'react'
 import Link from 'next/link'
+import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import {
@@ -340,6 +341,9 @@ export function WaterfallProductCard({
   }, [product.id, hoverImageUrl, hasVideo, coordinator, onHoverStart])
 
   const isQuoteOnly = product.requiresQuote
+  const customPricingDisplay = isQuoteOnly
+    ? resolveCustomProductPricingDisplay(product.customPricing)
+    : null
   const formattedPrice =
     !isQuoteOnly && product.price !== null
       ? formatCatalogMoney(product.price, product.currencyCode)
@@ -518,11 +522,19 @@ export function WaterfallProductCard({
           metaHeightPx === undefined ? 'h-[74px] sm:h-[78px]' : ''
         }`}
       >
-        <h3 className="m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] line-clamp-2 transition-colors duration-200 group-hover:text-[#000000]">
+        <h3
+          className={`m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] ${
+            customPricingDisplay ? 'line-clamp-1' : 'line-clamp-2'
+          } transition-colors duration-200 group-hover:text-[#000000]`}
+        >
           {product.title}
         </h3>
 
-        <div className="flex items-baseline justify-between gap-2">
+        <div
+          className={`flex justify-between gap-2 ${
+            customPricingDisplay ? 'items-start' : 'items-baseline'
+          }`}
+        >
           {formattedPrice !== null ? (
             <div className="flex flex-wrap items-baseline gap-x-[6px] gap-y-0.5 text-[13px] sm:text-[13.5px] leading-[1.35] tabular-nums">
               <span
@@ -541,9 +553,29 @@ export function WaterfallProductCard({
               ) : null}
             </div>
           ) : isQuoteOnly ? (
-            <div className="text-[13px] leading-[1.35] font-medium text-[#666666] tracking-[0.01em]">
-              Custom Quote
-            </div>
+            customPricingDisplay ? (
+              <div
+                className="min-w-0 flex-1 tabular-nums"
+                data-custom-pricing-kind={customPricingDisplay.kind}
+              >
+                <div
+                  data-card-price-primary="true"
+                  className="truncate text-[13px] sm:text-[13.5px] leading-[1.3] font-semibold text-[#111111]"
+                >
+                  {customPricingDisplay.primary_label}
+                </div>
+                <div
+                  data-card-price-secondary="true"
+                  className="mt-[2px] truncate text-[11px] sm:text-[11.5px] leading-[1.3] font-normal text-[#595959]"
+                >
+                  {customPricingDisplay.card_secondary_label}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[13px] leading-[1.35] font-medium text-[#666666] tracking-[0.01em]">
+                Custom Quote
+              </div>
+            )
           ) : (
             <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
               Unavailable

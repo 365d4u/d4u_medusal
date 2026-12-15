@@ -1,3 +1,7 @@
+import {
+  resolveCustomProductPricingDisplay,
+  type CustomProductPricingDisplay,
+} from './custom-product-pricing.ts'
 import type { CatalogProductCard } from './storefront-api.ts'
 
 export interface WhatsHotTabItem {
@@ -21,7 +25,9 @@ export type WhatsHotPriceDisplay =
     }
   | {
       kind: 'custom_quote'
-      primaryText: 'Custom Quote'
+      primaryText: string
+      secondaryText?: string | null
+      customPricingKind?: CustomProductPricingDisplay['kind']
       compareAtText: null
       isSale: false
     }
@@ -181,6 +187,7 @@ export function resolveWhatsHotPriceDisplay(
   product: Pick<
     CatalogProductCard,
     | 'requiresQuote'
+    | 'customPricing'
     | 'price'
     | 'compareAtPrice'
     | 'currencyCode'
@@ -190,6 +197,17 @@ export function resolveWhatsHotPriceDisplay(
   >
 ): WhatsHotPriceDisplay {
   if (product.requiresQuote) {
+    const customDisplay = resolveCustomProductPricingDisplay(product.customPricing)
+    if (customDisplay) {
+      return {
+        kind: 'custom_quote',
+        primaryText: customDisplay.primary_label,
+        secondaryText: customDisplay.card_secondary_label,
+        customPricingKind: customDisplay.kind,
+        compareAtText: null,
+        isSale: false,
+      }
+    }
     return {
       kind: 'custom_quote',
       primaryText: 'Custom Quote',

@@ -1,4 +1,9 @@
 import type { ProductOptionGroup } from './catalog-api.ts'
+import {
+  resolveCustomProductPricingDisplay,
+  type CustomProductPricingDisplay,
+  type StoreCustomProductPricing,
+} from './custom-product-pricing.ts'
 import { formatMajorDecimalCurrency } from './format.ts'
 
 export type ColorSwatchKind =
@@ -250,12 +255,14 @@ export function shouldUseSegmentedOptionBar(group: {
 export type PdpPriceDisplayState =
   | {
       kind: 'custom_quote'
-      label: 'Custom Quote'
+      label: string
       subtitle: null
       unitFormatted: null
       totalFormatted: null
       compareAtFormatted: null
       discountPercent: null
+      customPricingDisplay: CustomProductPricingDisplay | null
+      estimatedPriceNote: string | null
     }
   | {
       kind: 'unavailable'
@@ -303,6 +310,7 @@ function multiplyDecimalByQuantity(decimalStr: string, quantity: number): string
  */
 export function resolvePdpPriceState(input: {
   isCustomQuote: boolean
+  customPricing?: StoreCustomProductPricing | null
   selectedVariantPrice: string | null | undefined
   selectedVariantCompareAtPrice?: string | null
   minPrice: string | null | undefined
@@ -310,14 +318,23 @@ export function resolvePdpPriceState(input: {
   quantity?: number
 }): PdpPriceDisplayState {
   if (input.isCustomQuote) {
+    const customPricingDisplay = resolveCustomProductPricingDisplay(
+      input.customPricing
+    )
+    const estimatedPriceNote =
+      customPricingDisplay && input.customPricing?.estimated_price_note
+        ? input.customPricing.estimated_price_note
+        : null
     return {
       kind: 'custom_quote',
-      label: 'Custom Quote',
+      label: customPricingDisplay ? customPricingDisplay.primary_label : 'Custom Quote',
       subtitle: null,
       unitFormatted: null,
       totalFormatted: null,
       compareAtFormatted: null,
       discountPercent: null,
+      customPricingDisplay,
+      estimatedPriceNote,
     }
   }
 

@@ -20,6 +20,7 @@ import {
   fetchStoreReviewsDetailed,
   serializeJsonLd,
 } from '@/lib/catalog-api'
+import { buildProductJsonLd } from '@/lib/custom-product-pricing'
 import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
 
 export const dynamic = 'force-dynamic'
@@ -181,37 +182,9 @@ export default async function ProductDetailPage({
   }))
 
   const primaryCategory = product.categories[0] ?? null
-  const primaryImage = product.media.find((m) => m.type === 'image')?.url
 
-  // Safe Product JSON-LD: strictly omit price on Custom Quote pieces
-  const productJsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'Product',
-    name: product.title,
-    ...(product.subtitle ? { description: product.subtitle } : {}),
-    ...(primaryImage ? { image: [primaryImage] } : {}),
-    brand: {
-      '@type': 'Brand',
-      name: '365D4U',
-    },
-    ...(!product.isCustomQuote && product.minPrice !== null
-      ? {
-          offers: {
-            '@type':
-              product.maxPrice && product.maxPrice !== product.minPrice
-                ? 'AggregateOffer'
-                : 'Offer',
-            priceCurrency: product.currencyCode,
-            ...(product.maxPrice && product.maxPrice !== product.minPrice
-              ? { lowPrice: product.minPrice, highPrice: product.maxPrice }
-              : { price: product.minPrice }),
-            availability: product.variants.some((v) => v.inStock)
-              ? 'https://schema.org/InStock'
-              : 'https://schema.org/OutOfStock',
-          },
-        }
-      : {}),
-  }
+  // Safe Product JSON-LD: strictly omit offers/price on Custom Quote pieces (never leak starter deposit)
+  const productJsonLd = buildProductJsonLd(product)
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">

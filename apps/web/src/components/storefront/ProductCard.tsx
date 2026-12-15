@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import Link from 'next/link'
+import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { SafeMediaImage } from './SafeMediaImage'
 import { CardNavigationFeedback } from './CardNavigationFeedback'
@@ -125,6 +126,9 @@ export function ProductCard({
   }, [product.id, hoverImageUrl, onHoverStart])
 
   const isQuoteOnly = product.requiresQuote
+  const customPricingDisplay = isQuoteOnly
+    ? resolveCustomProductPricingDisplay(product.customPricing)
+    : null
   const formattedPrice =
     !isQuoteOnly && product.price
       ? formatCatalogMoney(product.price, product.currencyCode)
@@ -214,7 +218,11 @@ export function ProductCard({
           {product.title}
         </h3>
 
-        <div className="flex items-baseline justify-between gap-2">
+        <div
+          className={`flex justify-between gap-2 ${
+            customPricingDisplay ? 'items-start' : 'items-baseline'
+          }`}
+        >
           {formattedPrice ? (
             <div className="flex items-baseline gap-[6px] text-[14px] leading-[1.4] tabular-nums">
               <span
@@ -233,9 +241,29 @@ export function ProductCard({
               ) : null}
             </div>
           ) : isQuoteOnly ? (
-            <div className="text-[13.5px] leading-[1.4] font-medium text-[#666666] tracking-[0.01em]">
-              Custom Quote
-            </div>
+            customPricingDisplay ? (
+              <div
+                className="min-w-0 flex-1 tabular-nums"
+                data-custom-pricing-kind={customPricingDisplay.kind}
+              >
+                <div
+                  data-card-price-primary="true"
+                  className="truncate text-[14px] leading-[1.35] font-semibold text-[#111111]"
+                >
+                  {customPricingDisplay.primary_label}
+                </div>
+                <div
+                  data-card-price-secondary="true"
+                  className="mt-[2px] truncate text-[12px] leading-[1.35] font-normal text-[#595959]"
+                >
+                  {customPricingDisplay.card_secondary_label}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[13.5px] leading-[1.4] font-medium text-[#666666] tracking-[0.01em]">
+                Custom Quote
+              </div>
+            )
           ) : (
             <div className="text-[13.5px] leading-[1.4] font-medium text-[#737373] tracking-[0.01em]">
               {product.inStock === false ? 'Out of Stock' : 'Unavailable'}
