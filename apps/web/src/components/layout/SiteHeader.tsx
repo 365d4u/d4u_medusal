@@ -23,6 +23,7 @@ import {
 import { useCart } from '@/components/cart/CartProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { Drawer } from '@/components/ui/Drawer'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import {
   navigateRespectingPrivacyBoundary,
   trackLead,
@@ -214,7 +215,8 @@ export function SiteHeader({
     if (activeMenuKey === null && !contactOpen) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
         closeMenuImmediately()
         setContactOpen(false)
       }
@@ -576,7 +578,7 @@ export function SiteHeader({
                   <div className="absolute right-0 top-full pt-[8px] z-50">
                     <div className="flex items-center gap-[8px] rounded-[8px] border border-[#e5e7eb] bg-white p-[10px] shadow-[0_10px_20px_rgba(0,0,0,0.15)]">
                       <a
-                        href="mailto:support@custom365d.com"
+                        href={SITE_CONTACT_CONFIG.email.href}
                         onClick={() =>
                           trackLead({
                             leadType: 'contact_channel',
@@ -606,7 +608,7 @@ export function SiteHeader({
                         </svg>
                       </a>
                       <a
-                        href="sms:+16173097363"
+                        href={SITE_CONTACT_CONFIG.imessageSms.href}
                         onClick={() =>
                           trackLead({
                             leadType: 'contact_channel',
@@ -614,7 +616,7 @@ export function SiteHeader({
                             pageType: 'header_contact',
                           })
                         }
-                        title="SMS"
+                        title={SITE_CONTACT_CONFIG.imessageSms.label}
                         aria-label="Send SMS"
                         className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
                       >
@@ -629,7 +631,7 @@ export function SiteHeader({
                         </svg>
                       </a>
                       <a
-                        href="tel:+16173097891"
+                        href={SITE_CONTACT_CONFIG.call.href}
                         onClick={() =>
                           trackLead({
                             leadType: 'contact_channel',
@@ -637,7 +639,7 @@ export function SiteHeader({
                             pageType: 'header_contact',
                           })
                         }
-                        title="Call us"
+                        title={SITE_CONTACT_CONFIG.call.label}
                         aria-label="Call support"
                         className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
                       >
@@ -848,7 +850,7 @@ export function SiteHeader({
           {/* Mobile Contact Bar (Mail, SMS, Phone) */}
           <div className="flex items-center gap-[8px] px-[20px] py-[8px]">
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               title="Mail"
               aria-label="Mail"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
@@ -871,8 +873,8 @@ export function SiteHeader({
               </svg>
             </a>
             <a
-              href="sms:+16173097363"
-              title="SMS"
+              href={SITE_CONTACT_CONFIG.imessageSms.href}
+              title={SITE_CONTACT_CONFIG.imessageSms.label}
               aria-label="SMS"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
             >
@@ -887,8 +889,8 @@ export function SiteHeader({
               </svg>
             </a>
             <a
-              href="tel:+16173097891"
-              title="Call us"
+              href={SITE_CONTACT_CONFIG.call.href}
+              title={SITE_CONTACT_CONFIG.call.label}
               aria-label="Call us"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
             >

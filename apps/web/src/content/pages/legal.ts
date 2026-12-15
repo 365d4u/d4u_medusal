@@ -1,3 +1,5 @@
+import { SITE_CONTACT_CONFIG } from './contact-config.ts'
+
 export interface LegalSectionItem {
   id: string
   tocLabel: string
@@ -155,7 +157,7 @@ export const TERMS_SECTIONS: readonly LegalSectionItem[] = [
       },
       {
         label: 'Help',
-        text: 'Reply HELP for help, email support@custom365d.com, or contact us on WhatsApp / SMS at +1 617-309-7363.',
+        text: `Reply HELP for help, email ${SITE_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${SITE_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${SITE_CONTACT_CONFIG.whatsapp.displayValue}.`,
       },
       {
         label: 'Fees',
@@ -306,8 +308,7 @@ export const SMS_CONSENT_DISCLOSURES = [
   },
   {
     label: 'Opt-Out & Help Commands',
-    detail:
-      'Reply STOP at any time to opt out of SMS messages. Reply HELP for assistance, email support@custom365d.com, or message us on WhatsApp / SMS at +1 617-309-7363.',
+    detail: `Reply STOP at any time to opt out of SMS messages. Reply HELP for assistance, email ${SITE_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${SITE_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${SITE_CONTACT_CONFIG.whatsapp.displayValue}.`,
   },
   {
     label: 'Strict No Third-Party Sharing Guarantee',

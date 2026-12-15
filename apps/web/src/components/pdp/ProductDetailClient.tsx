@@ -68,6 +68,7 @@ import {
   stepSlideIndex,
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   formatFavoritesAriaLabel,
@@ -1804,11 +1805,11 @@ export function ProductDetailClient({
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <a
-                  href="sms:+16173097363"
+                  href={SITE_CONTACT_CONFIG.imessageSms.href}
                   onClick={() =>
                     trackLead?.({
                       leadType: 'custom_inquiry',
-                      channel: 'sms_whatsapp',
+                      channel: 'sms',
                       productId: product.id,
                       pageType: 'pdp_custom',
                     })
@@ -1816,10 +1817,10 @@ export function ProductDetailClient({
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
                 >
                   <MessageCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                  <span>SMS / WhatsApp</span>
+                  <span>{SITE_CONTACT_CONFIG.imessageSms.label}</span>
                 </a>
                 <a
-                  href="https://www.instagram.com/custom365d/"
+                  href={SITE_CONTACT_CONFIG.instagram.href}
                   onClick={() =>
                     trackLead?.({
                       leadType: 'custom_inquiry',
@@ -1832,10 +1833,10 @@ export function ProductDetailClient({
                   rel="noopener noreferrer"
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
                 >
-                  <span>IG @custom365d</span>
+                  <span>IG {SITE_CONTACT_CONFIG.instagram.displayValue}</span>
                 </a>
                 <a
-                  href="mailto:support@custom365d.com"
+                  href={SITE_CONTACT_CONFIG.email.href}
                   onClick={() =>
                     trackLead?.({
                       leadType: 'custom_inquiry',

@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { ArrowRight, Mail, MessageCircle, Package } from 'lucide-react'
 import { EditorialCallout } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
-import { TRADE_IN_STEPS } from '@/content/pages/brand'
+import { SITE_CONTACT_CONFIG, TRADE_IN_STEPS } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
 export const metadata: Metadata = buildEditorialMetadata({
@@ -110,20 +110,33 @@ export default function TradeInProgramPage() {
               <ArrowRight aria-hidden="true" className="h-4 w-4" />
             </Link>
             <a
-              href="https://wa.me/16173097363"
+              href={SITE_CONTACT_CONFIG.imessageSms.href}
+              className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
+            >
+              <MessageCircle aria-hidden="true" className="h-4 w-4" />
+              <span>
+                {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
+                {SITE_CONTACT_CONFIG.imessageSms.displayValue}
+              </span>
+            </a>
+            <a
+              href={SITE_CONTACT_CONFIG.whatsapp.href}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
             >
               <MessageCircle aria-hidden="true" className="h-4 w-4" />
-              <span>WhatsApp +1 617-309-7363</span>
+              <span>
+                {SITE_CONTACT_CONFIG.whatsapp.label}{' '}
+                {SITE_CONTACT_CONFIG.whatsapp.displayValue}
+              </span>
             </a>
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
             >
               <Mail aria-hidden="true" className="h-4 w-4" />
-              <span>support@custom365d.com</span>
+              <span>{SITE_CONTACT_CONFIG.email.displayValue}</span>
             </a>
           </div>
         </div>

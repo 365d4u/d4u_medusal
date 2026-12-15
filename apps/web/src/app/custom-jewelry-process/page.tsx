@@ -7,6 +7,7 @@ import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
   CRAFTSMANSHIP_SETTING_SHOWCASE,
   CUSTOM_PROCESS_STEPS,
+  SITE_CONTACT_CONFIG,
 } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 import { toSafeImageUrl } from '@/lib/media-url'
@@ -148,21 +149,28 @@ export default function CustomJewelryProcessPage() {
             customer support.
           </p>
           <p className="m-0">
-            Reach us directly on WhatsApp / SMS at{' '}
+            Reach us directly via iMessage / SMS at{' '}
             <a
-              href="https://wa.me/16173097363"
+              href={SITE_CONTACT_CONFIG.imessageSms.href}
+              className="font-medium text-[#0B0B0B] underline underline-offset-4"
+            >
+              {SITE_CONTACT_CONFIG.imessageSms.displayValue}
+            </a>
+            , on WhatsApp at{' '}
+            <a
+              href={SITE_CONTACT_CONFIG.whatsapp.href}
               target="_blank"
               rel="noopener noreferrer"
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              +1 617-309-7363
-            </a>{' '}
-            or email{' '}
+              {SITE_CONTACT_CONFIG.whatsapp.displayValue}
+            </a>
+            , or email{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>
             .
           </p>
