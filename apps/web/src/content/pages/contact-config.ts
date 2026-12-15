@@ -105,6 +105,7 @@ export const FLOATING_CONTACT_SILENT_PREFIXES = [
   '/payit',
   '/account',
   '/cart',
+  '/_not-found',
 ] as const
 
 export const FLOATING_CONTACT_LISTING_PREFIXES = [
@@ -190,4 +191,28 @@ export function getFloatingContactLayoutMode(
   if (isFloatingContactProductPath(pathname)) return 'pdp'
   if (isFloatingContactListingPath(pathname)) return 'listing'
   return 'default'
+}
+
+/**
+ * Dual-source client route guard combining Next.js `usePathname()` and real
+ * `window.location.pathname`. Guarantees that static 404 fallback pages served
+ * on silent URLs (e.g. `/payit/legacy-token/?q=1`, `/pay/a/b/?test=1`,
+ * `/account/missing`) always resolve to `'hidden'`.
+ */
+export function resolveFloatingContactLayoutMode(
+  routerPathname: string | null | undefined,
+  browserPathname: string | null | undefined
+): FloatingContactLayoutMode {
+  const normalizedRouter = normalizeContactPathname(routerPathname)
+  const normalizedBrowser = normalizeContactPathname(browserPathname)
+
+  if (!normalizedRouter && !normalizedBrowser) return 'hidden'
+  if (normalizedRouter && !shouldShowFloatingContact(normalizedRouter)) {
+    return 'hidden'
+  }
+  if (normalizedBrowser && !shouldShowFloatingContact(normalizedBrowser)) {
+    return 'hidden'
+  }
+
+  return getFloatingContactLayoutMode(normalizedRouter || normalizedBrowser)
 }

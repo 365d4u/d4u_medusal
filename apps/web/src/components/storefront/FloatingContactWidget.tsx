@@ -16,7 +16,7 @@ import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import {
   FLOATING_CONTACT_CHANNELS,
   SITE_CONTACT_CONFIG,
-  getFloatingContactLayoutMode,
+  resolveFloatingContactLayoutMode,
   type ContactChannelDefinition,
   type FloatingContactLayoutMode,
 } from '@/content/pages/contact-config'
@@ -60,7 +60,24 @@ function getPositionClasses(
     // On mobile listing routes, lift strictly above the centered Filter & Sort pill (bottom 24px..70px)
     return 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6'
   }
-  return 'right-3 sm:right-6 bottom-[max(1.25rem,env(safe-area-inset-bottom))] sm:bottom-6'
+  // On mobile/narrow viewports (< 768px), lift above bottom-left DailyShipmentsToast (~66px + 12px bottom)
+  // so collapsed trigger (320px) and expanded panel (360px/390px) have zero coordinate overlap.
+  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
+}
+
+function getPanelMaxHeightClasses(
+  layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>
+): string {
+  if (layoutMode === 'pdp') {
+    // Reserves mobile bottom offset (78px) + trigger (44px) + gap (10px) + 12px top margin = 144px
+    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-144px)] md:max-h-[calc(100dvh-152px)]'
+  }
+  if (layoutMode === 'listing') {
+    // Reserves mobile bottom offset (82px) + trigger (44px) + gap (10px) + 12px top margin = 148px
+    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-148px)] md:max-h-[calc(100dvh-96px)]'
+  }
+  // Reserves mobile bottom offset (88px) + trigger (44px) + gap (10px) + 12px top margin = 154px
+  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-96px)]'
 }
 
 /**
@@ -75,8 +92,18 @@ function getPositionClasses(
  */
 export function FloatingContactWidget() {
   const pathname = usePathname()
-  const layoutMode = getFloatingContactLayoutMode(pathname)
+  const [mounted, setMounted] = useState(false)
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
+
+  const browserPathname =
+    mounted && typeof window !== 'undefined' ? window.location.pathname : null
+  const layoutMode: FloatingContactLayoutMode = mounted
+    ? resolveFloatingContactLayoutMode(pathname, browserPathname)
+    : 'hidden'
 
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -143,6 +170,7 @@ export function FloatingContactWidget() {
   }
 
   const positionClasses = getPositionClasses(layoutMode)
+  const panelMaxHeightClasses = getPanelMaxHeightClasses(layoutMode)
 
   return (
     <aside
@@ -162,10 +190,10 @@ export function FloatingContactWidget() {
           aria-modal="false"
           aria-labelledby={titleId}
           data-testid="floating-contact-panel"
-          className="w-[296px] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_20px_50px_rgba(11,11,11,0.16),0_4px_14px_rgba(11,11,11,0.06)]"
+          className={`flex flex-col ${panelMaxHeightClasses} w-[296px] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_20px_50px_rgba(11,11,11,0.16),0_4px_14px_rgba(11,11,11,0.06)]`}
         >
-          {/* Card Header */}
-          <div className="flex items-start justify-between gap-3 border-b border-[#EFECE6] bg-white px-4 py-3.5">
+          {/* Card Header (pinned visible even on short landscape viewports) */}
+          <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[#EFECE6] bg-white px-4 py-3.5">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span
@@ -195,70 +223,76 @@ export function FloatingContactWidget() {
             </button>
           </div>
 
-          {/* Direct Channels */}
-          <div className="flex flex-col gap-2 bg-white p-3">
-            {FLOATING_CONTACT_CHANNELS.map((channel) => (
-              <TrackedLeadAnchor
-                key={channel.id}
-                href={channel.href}
-                leadType="contact_channel"
-                channel={channel.id}
-                pageType="floating_contact_widget"
-                target={channel.external ? '_blank' : undefined}
-                rel={channel.external ? 'noopener noreferrer' : undefined}
-                data-testid={`floating-contact-channel-${channel.id}`}
-                className="group flex items-center gap-3 rounded-xl border border-[#ECE9E2] bg-white px-3 py-2.5 text-left no-underline transition-colors hover:border-[#0B0B0B] hover:bg-[#FAF9F6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B]"
-              >
-                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors group-hover:border-[#0B0B0B] group-hover:bg-[#0B0B0B] group-hover:text-white">
-                  <ChannelGlyph id={channel.id} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-semibold leading-tight text-[#0B0B0B]">
-                    {channel.label}
+          {/* Scrollable Body (Direct Channels + TCPA Opt-In Footer) */}
+          <div
+            data-testid="floating-contact-body"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          >
+            {/* Direct Channels */}
+            <div className="flex flex-col gap-2 bg-white p-3">
+              {FLOATING_CONTACT_CHANNELS.map((channel) => (
+                <TrackedLeadAnchor
+                  key={channel.id}
+                  href={channel.href}
+                  leadType="contact_channel"
+                  channel={channel.id}
+                  pageType="floating_contact_widget"
+                  target={channel.external ? '_blank' : undefined}
+                  rel={channel.external ? 'noopener noreferrer' : undefined}
+                  data-testid={`floating-contact-channel-${channel.id}`}
+                  className="group flex items-center gap-3 rounded-xl border border-[#ECE9E2] bg-white px-3 py-2.5 text-left no-underline transition-colors hover:border-[#0B0B0B] hover:bg-[#FAF9F6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B]"
+                >
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors group-hover:border-[#0B0B0B] group-hover:bg-[#0B0B0B] group-hover:text-white">
+                    <ChannelGlyph id={channel.id} />
                   </span>
-                  <span className="mt-0.5 block truncate text-[12px] font-medium leading-tight text-[#595959] tabular-nums">
-                    {channel.displayValue}
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold leading-tight text-[#0B0B0B]">
+                      {channel.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[12px] font-medium leading-tight text-[#595959] tabular-nums">
+                      {channel.displayValue}
+                    </span>
                   </span>
-                </span>
-                {channel.external ? (
-                  <ArrowUpRight
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-[#8A8A8A] transition-colors group-hover:text-[#0B0B0B]"
-                    strokeWidth={1.9}
-                  />
-                ) : (
-                  <ChevronRight
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-[#8A8A8A] transition-colors group-hover:text-[#0B0B0B]"
-                    strokeWidth={1.9}
-                  />
-                )}
-              </TrackedLeadAnchor>
-            ))}
-          </div>
+                  {channel.external ? (
+                    <ArrowUpRight
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 text-[#8A8A8A] transition-colors group-hover:text-[#0B0B0B]"
+                      strokeWidth={1.9}
+                    />
+                  ) : (
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 text-[#8A8A8A] transition-colors group-hover:text-[#0B0B0B]"
+                      strokeWidth={1.9}
+                    />
+                  )}
+                </TrackedLeadAnchor>
+              ))}
+            </div>
 
-          {/* TCPA Opt-In & Consent Footer */}
-          <div className="border-t border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3">
-            <Link
-              href={SITE_CONTACT_CONFIG.smsConsent.href}
-              prefetch={false}
-              onClick={() => setOpen(false)}
-              data-testid="floating-contact-sms-consent"
-              className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0B0B0B] underline underline-offset-4 decoration-[#B8B4AC] transition-colors hover:decoration-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] rounded-sm"
-            >
-              <span>{SITE_CONTACT_CONFIG.smsConsent.label}</span>
-              <ArrowRight
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
-                strokeWidth={2}
-              />
-            </Link>
-            <p
-              data-testid="floating-contact-tcpa-notice"
-              className="mt-1.5 mb-0 text-[11px] leading-[1.45] text-[#595959]"
-            >
-              {SITE_CONTACT_CONFIG.smsConsent.tcpaNotice}
-            </p>
+            {/* TCPA Opt-In & Consent Footer */}
+            <div className="border-t border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3">
+              <Link
+                href={SITE_CONTACT_CONFIG.smsConsent.href}
+                prefetch={false}
+                onClick={() => setOpen(false)}
+                data-testid="floating-contact-sms-consent"
+                className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0B0B0B] underline underline-offset-4 decoration-[#B8B4AC] transition-colors hover:decoration-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] rounded-sm"
+              >
+                <span>{SITE_CONTACT_CONFIG.smsConsent.label}</span>
+                <ArrowRight
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0"
+                  strokeWidth={2}
+                />
+              </Link>
+              <p
+                data-testid="floating-contact-tcpa-notice"
+                className="mt-1.5 mb-0 text-[11px] leading-[1.45] text-[#595959]"
+              >
+                {SITE_CONTACT_CONFIG.smsConsent.tcpaNotice}
+              </p>
+            </div>
           </div>
         </div>
       ) : null}

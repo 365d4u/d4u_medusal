@@ -210,7 +210,8 @@ export function SiteHeader({
     if (activeMenuKey === null && !contactOpen) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
         closeMenuImmediately()
         setContactOpen(false)
       }

@@ -16,6 +16,7 @@ import {
   getFloatingContactLayoutMode,
   isFloatingContactListingPath,
   isFloatingContactProductPath,
+  resolveFloatingContactLayoutMode,
   shouldShowFloatingContact,
 } from '../src/content/pages/brand.ts'
 import {
@@ -51,6 +52,20 @@ function collectSourceFiles(dir: string): string[] {
     if (stat.isDirectory()) {
       results.push(...collectSourceFiles(full))
     } else if (/\.(ts|tsx|js|jsx|mjs|css)$/.test(entry)) {
+      results.push(full)
+    }
+  }
+  return results
+}
+
+function collectFilesByBasename(dir: string, targetBasename: string): string[] {
+  const results: string[] = []
+  for (const entry of readdirSync(dir)) {
+    const full = path.join(dir, entry)
+    const stat = statSync(full)
+    if (stat.isDirectory()) {
+      results.push(...collectFilesByBasename(full, targetBasename))
+    } else if (entry === targetBasename) {
       results.push(full)
     }
   }
@@ -110,13 +125,17 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
       '/checkout/return?session=abc',
       '/pay',
       '/pay/tok_1',
+      '/pay/a/b/?test=1',
       '/pay/inv_abc.def',
       '/payit/legacy-token',
+      '/payit/legacy-token/?q=1',
       '/account',
       '/account/login',
       '/account/custom-orders',
+      '/account/missing',
       '/cart',
       '/cart?step=1',
+      '/_not-found',
       '',
     ]
     for (const route of silentRoutes) {
@@ -129,6 +148,15 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     }
     assert.equal(shouldShowFloatingContact(null), false)
     assert.equal(shouldShowFloatingContact(undefined), false)
+
+    // Dual-source resolver hides whenever either router or browser pathname is silent
+    assert.equal(resolveFloatingContactLayoutMode('/_not-found', '/payit/legacy-token/'), 'hidden')
+    assert.equal(resolveFloatingContactLayoutMode('/', '/pay/a/b/'), 'hidden')
+    assert.equal(resolveFloatingContactLayoutMode('/checkout', '/'), 'hidden')
+    assert.equal(resolveFloatingContactLayoutMode('/_not-found', '/account/missing'), 'hidden')
+    assert.equal(resolveFloatingContactLayoutMode('/shop', '/shop'), 'listing')
+    assert.equal(resolveFloatingContactLayoutMode('/product/test-chain', '/product/test-chain'), 'pdp')
+    assert.equal(resolveFloatingContactLayoutMode('/', '/'), 'default')
 
     const listingRoutes = [
       '/shop',
@@ -337,6 +365,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
   let browser: Browser
   let workspace: string | undefined
+  let serverCwd: string
   let nextProc: ChildProcess | undefined
   let origin: string
 
@@ -386,6 +415,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       }
       await promisify(execFile)(process.execPath, [cli, 'build'], { cwd, env })
     }
+    serverCwd = cwd
 
     nextProc = spawn(process.execPath, [cli, 'start', '-H', host, '-p', '0'], {
       cwd,
@@ -437,7 +467,11 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
   async function openPage(
     t: TestContext,
     viewport: { width: number; height: number },
-    options: { mobile?: boolean; useFakeClock?: boolean } = {}
+    options: {
+      mobile?: boolean
+      useFakeClock?: boolean
+      allowExpected404ConsoleError?: boolean
+    } = {}
   ): Promise<Page> {
     const mobile = options.mobile ?? viewport.width < 768
     const page = await browser.newPage({
@@ -451,7 +485,14 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
-        errors.push(`console.error: ${msg.text()}`)
+        const text = msg.text()
+        if (
+          options.allowExpected404ConsoleError &&
+          text.includes('status of 404')
+        ) {
+          return
+        }
+        errors.push(`console.error: ${text}`)
       }
     })
     t.after(async () => {
@@ -681,6 +722,233 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   })
 
+  it('P2-1: single Escape closes only the SiteHeader Contact menu when both header menu and floating panel are open', async (t) => {
+    const page = await openPage(
+      t,
+      { width: 1440, height: 900 },
+      { mobile: false }
+    )
+    await page.goto('/')
+
+    const trigger = page.getByTestId('floating-contact-trigger')
+    const panel = page.getByTestId('floating-contact-panel')
+    const headerContactBtn = page.locator(
+      'header button[aria-label="Contact 365D4U"]'
+    )
+    const headerSmsLink = page.locator('header a[href="sms:+12139299329"]')
+
+    // Scenario A: open floating card, hover header Contact popover, press Escape once
+    await trigger.click()
+    await panel.waitFor()
+    await headerContactBtn.hover()
+    await headerSmsLink.waitFor()
+    assert.equal(await headerContactBtn.getAttribute('aria-expanded'), 'true')
+
+    await page.keyboard.press('Escape')
+    assert.equal(await headerContactBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(await headerSmsLink.count(), 0)
+    assert.equal(
+      await panel.count(),
+      1,
+      'First Escape must close only header Contact menu and keep floating panel open'
+    )
+
+    // Second Escape closes the floating contact panel and restores focus to trigger
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-trigger'
+    )
+
+    // Scenario B: open floating card, open header Contact via keyboard Enter, press Escape once
+    await trigger.click()
+    await panel.waitFor()
+    await headerContactBtn.focus()
+    await page.keyboard.press('Enter')
+    await headerSmsLink.waitFor()
+    assert.equal(await headerContactBtn.getAttribute('aria-expanded'), 'true')
+
+    await page.keyboard.press('Escape')
+    assert.equal(await headerContactBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(
+      await panel.count(),
+      1,
+      'Keyboard Escape on header Contact menu must not close floating panel'
+    )
+    const activeTestId = await page.evaluate(
+      () => document.activeElement?.getAttribute('data-testid') ?? null
+    )
+    assert.notEqual(
+      activeTestId,
+      'floating-contact-trigger',
+      'Focus must not jump to bottom-right trigger when closing header Contact menu'
+    )
+  })
+
+  it('P2-2: lifts mobile default-mode widget cleanly above DailyShipmentsToast on 320x568, 360x640, and 390x844 with zero overlap', async (t) => {
+    for (const vp of [
+      { width: 320, height: 568 },
+      { width: 360, height: 640 },
+      { width: 390, height: 844 },
+    ]) {
+      const page = await openPage(t, vp, { mobile: true, useFakeClock: true })
+      const shipmentsResp = page.waitForResponse(
+        origin + DAILY_SHIPMENTS_API_PATH
+      )
+      await page.goto('/')
+      await shipmentsResp
+      await page.clock.fastForward(2600)
+
+      const toastCard = page.getByTestId('daily-shipments-toast-card')
+      const trigger = page.getByTestId('floating-contact-trigger')
+      await toastCard.waitFor()
+      await trigger.waitFor()
+
+      const toastBox = await toastCard.boundingBox()
+      const triggerBox = await trigger.boundingBox()
+      assert.ok(toastBox && triggerBox)
+      assert.equal(
+        boxesIntersect(triggerBox, toastBox),
+        false,
+        `Mobile ${vp.width}x${vp.height} collapsed trigger ${JSON.stringify(triggerBox)} overlapped toast ${JSON.stringify(toastBox)}`
+      )
+      assert.ok(
+        triggerBox.y + triggerBox.height <= toastBox.y,
+        `Mobile ${vp.width}x${vp.height} trigger bottom (${triggerBox.y + triggerBox.height}) must clear toast top (${toastBox.y})`
+      )
+
+      await trigger.click()
+      const panel = page.getByTestId('floating-contact-panel')
+      await panel.waitFor()
+      const panelBox = await panel.boundingBox()
+      assert.ok(panelBox)
+      assert.equal(
+        boxesIntersect(panelBox, toastBox),
+        false,
+        `Mobile ${vp.width}x${vp.height} expanded panel ${JSON.stringify(panelBox)} overlapped toast ${JSON.stringify(toastBox)}`
+      )
+      assert.ok(
+        panelBox.y >= 0,
+        `Mobile ${vp.width}x${vp.height} expanded panel top (${panelBox.y}) must remain inside viewport`
+      )
+      if (process.env.ITEM244_LOG_COORDS === '1') {
+        console.log(
+          `[ITEM244_COORDS] mobile ${vp.width}x${vp.height} /`,
+          JSON.stringify({ toastBox, triggerBox, panelBox })
+        )
+      }
+      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /`)
+    }
+  })
+
+  it('P1-1: keeps panel header close button and SMS channel inside viewport & scrollable on 640x360 landscape /shop', async (t) => {
+    const page = await openPage(t, { width: 640, height: 360 }, { mobile: true })
+    await page.goto('/shop')
+
+    const filterBtn = page.locator('[data-waterfall-floating-filter="true"]')
+    const trigger = page.getByTestId('floating-contact-trigger')
+    await filterBtn.waitFor()
+    await trigger.waitFor()
+
+    await trigger.click()
+    const panel = page.getByTestId('floating-contact-panel')
+    const closeBtn = page.getByTestId('floating-contact-close')
+    const smsLink = page.getByTestId('floating-contact-channel-sms')
+    const consentLink = page.getByTestId('floating-contact-sms-consent')
+    const scrollBody = page.getByTestId('floating-contact-body')
+    await panel.waitFor()
+
+    // Focus lands on visible close button inside viewport
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-close'
+    )
+
+    const panelBox = await panel.boundingBox()
+    const closeBox = await closeBtn.boundingBox()
+    const smsBox = await smsLink.boundingBox()
+    const filterBox = await filterBtn.boundingBox()
+    assert.ok(panelBox && closeBox && smsBox && filterBox)
+
+    assert.ok(panelBox.y >= 0, `Landscape panel top (${panelBox.y}) must be >= 0`)
+    assert.ok(
+      panelBox.y + panelBox.height <= 360,
+      `Landscape panel bottom (${panelBox.y + panelBox.height}) must be <= 360`
+    )
+    assert.ok(
+      closeBox.y >= 0 && closeBox.y + closeBox.height <= 360,
+      `Landscape close button ${JSON.stringify(closeBox)} must be fully within 640x360 viewport`
+    )
+    assert.ok(
+      smsBox.y >= 0 && smsBox.y + smsBox.height <= 360,
+      `Landscape SMS channel ${JSON.stringify(smsBox)} must be fully within 640x360 viewport`
+    )
+    assert.equal(
+      boxesIntersect(panelBox, filterBox),
+      false,
+      'Landscape /shop expanded panel must not overlap Filter & Sort pill'
+    )
+
+    // Verify center of Close and SMS are genuinely hittable by touch/pointer (not clipped offscreen)
+    const hitCheck = await page.evaluate(() => {
+      const closeEl = document.querySelector('[data-testid="floating-contact-close"]')
+      const smsEl = document.querySelector('[data-testid="floating-contact-channel-sms"]')
+      if (!closeEl || !smsEl) return null
+      const cr = closeEl.getBoundingClientRect()
+      const sr = smsEl.getBoundingClientRect()
+      const closeHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2)
+      const smsHit = document.elementFromPoint(sr.left + sr.width / 2, sr.top + sr.height / 2)
+      return {
+        closeHittable: Boolean(closeHit && closeEl.contains(closeHit)),
+        smsHittable: Boolean(smsHit && smsEl.contains(smsHit)),
+      }
+    })
+    assert.deepEqual(hitCheck, { closeHittable: true, smsHittable: true })
+
+    // Verify keyboard Tab moves focus from close button to SMS link inside viewport
+    await page.keyboard.press('Tab')
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-channel-sms'
+    )
+
+    // Verify internal vertical scrolling reaches Opt-In link cleanly while keeping close button pinned
+    const scrollMetrics = await scrollBody.evaluate((el) => {
+      const canScroll = el.scrollHeight > el.clientHeight
+      el.scrollTop = el.scrollHeight
+      return { canScroll, scrollTop: el.scrollTop }
+    })
+    assert.equal(scrollMetrics.canScroll, true)
+    assert.ok(scrollMetrics.scrollTop > 0)
+
+    const consentBox = await consentLink.boundingBox()
+    const pinnedCloseBox = await closeBtn.boundingBox()
+    assert.ok(consentBox && pinnedCloseBox)
+    assert.ok(
+      consentBox.y >= 0 && consentBox.y + consentBox.height <= 360,
+      `Scrolled Opt-In link ${JSON.stringify(consentBox)} must fit inside 640x360 viewport`
+    )
+    assert.ok(
+      pinnedCloseBox.y >= 0 && pinnedCloseBox.y + pinnedCloseBox.height <= 360,
+      'Header close button must remain pinned visible after scrolling panel body'
+    )
+
+    if (process.env.ITEM244_LOG_COORDS === '1') {
+      console.log(
+        '[ITEM244_COORDS] landscape 640x360 /shop',
+        JSON.stringify({ panelBox, closeBox, smsBox, consentBox, filterBox })
+      )
+    }
+    await assertZeroOverflow(page, 'landscape 640x360 /shop')
+  })
+
   it('maintains zero overlap with bottom-center Filter & Sort pill on mobile /shop at 360x800 and 390x844', async (t) => {
     for (const vp of [
       { width: 360, height: 800 },
@@ -785,20 +1053,81 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await assertZeroOverflow(page, 'mobile 390x844 /product/test-chain')
   })
 
-  it('strictly omits the floating contact widget on /checkout, /cart, /account/login, and /pay/test-token', async (t) => {
-    const silentRoutes = ['/checkout', '/cart', '/account/login', '/pay/test-token']
+  it('P1-2: strictly omits the floating contact widget on silent routes and static 404 fallback HTML/DOM', async (t) => {
+    // 1. Prerendered static _not-found.html artifact must never embed the floating contact trigger/widget
+    const staticNotFoundFiles = collectFilesByBasename(
+      path.join(serverCwd, '.next/server'),
+      '_not-found.html'
+    )
+    assert.ok(
+      staticNotFoundFiles.length >= 1,
+      'Expected prerendered _not-found.html artifact in .next/server'
+    )
+    for (const staticNotFoundPath of staticNotFoundFiles) {
+      const staticNotFoundHtml = readFileSync(staticNotFoundPath, 'utf8')
+      assert.equal(
+        staticNotFoundHtml.includes('floating-contact-widget'),
+        false,
+        `${staticNotFoundPath} must not contain floating-contact-widget`
+      )
+      assert.equal(
+        staticNotFoundHtml.includes('floating-contact-trigger'),
+        false,
+        `${staticNotFoundPath} must not contain floating-contact-trigger`
+      )
+    }
+
+    // 2. Initial HTTP HTML for silent 404 routes must contain zero floating contact markup
+    const silent404Routes = [
+      '/payit/legacy-token/?q=1',
+      '/payit/legacy-token?q=1',
+      '/pay/a/b/?test=1',
+      '/account/missing',
+    ]
+    for (const route of silent404Routes) {
+      const resp = await fetch(`${origin}${route}`, { redirect: 'follow' })
+      const html = await resp.text()
+      assert.equal(
+        html.includes('floating-contact-widget'),
+        false,
+        `Initial HTML for ${route} must not contain floating-contact-widget`
+      )
+      assert.equal(
+        html.includes('floating-contact-trigger'),
+        false,
+        `Initial HTML for ${route} must not contain floating-contact-trigger`
+      )
+    }
+
+    // 3. Hydrated real Chromium DOM on both active silent routes and silent 404 routes must render 0 widgets
+    const silentRoutes = [
+      '/checkout',
+      '/cart',
+      '/account/login',
+      '/pay/test-token',
+      ...silent404Routes,
+    ]
 
     for (const vp of [
       { width: 1440, height: 900 },
       { width: 390, height: 844 },
     ]) {
-      const page = await openPage(t, vp, { mobile: vp.width < 768 })
+      const page = await openPage(t, vp, {
+        mobile: vp.width < 768,
+        allowExpected404ConsoleError: true,
+      })
       for (const route of silentRoutes) {
-        await page.goto(route)
+        await page.goto(route, { waitUntil: 'load' })
+        await page.waitForTimeout(250)
         assert.equal(
           await page.getByTestId('floating-contact-widget').count(),
           0,
           `Floating contact widget must not render on ${route} at ${vp.width}x${vp.height}`
+        )
+        assert.equal(
+          await page.getByTestId('floating-contact-trigger').count(),
+          0,
+          `Floating contact trigger must not render on ${route} at ${vp.width}x${vp.height}`
         )
       }
     }
