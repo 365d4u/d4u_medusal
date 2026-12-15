@@ -219,7 +219,7 @@ export function CartDrawer() {
                   Your bag is empty.
                 </p>
                 <p className="text-xs text-[#666] leading-relaxed">
-                  Explore custom fine jewelry, signature designs, or open your payment card link.
+                  Explore our jewelry collections or check on your custom orders.
                 </p>
               </div>
               <div className="flex flex-col w-full max-w-[260px] gap-2.5 pt-2">
@@ -233,13 +233,14 @@ export function CartDrawer() {
                   Continue shopping
                 </ButtonLink>
                 <ButtonLink
-                  href="/pay"
+                  href="/account/custom-orders"
+                  prefetch={false}
                   variant="secondary"
                   size="md"
                   fullWidth
                   onClick={() => setDrawerOpen(false)}
                 >
-                  Open Payment Card
+                  View Custom Orders
                 </ButtonLink>
               </div>
             </div>

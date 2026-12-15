@@ -3,7 +3,6 @@ import Link from 'next/link'
 import {
   ArrowUpRight,
   Clock,
-  CreditCard,
   FileQuestion,
   Mail,
   MessageCircle,
@@ -56,19 +55,11 @@ const DIRECT_RESOURCES = [
     icon: FileQuestion,
   },
   {
-    title: 'Order Payment Portal',
-    description:
-      'Have an active custom payment card or milestone invoice? Complete your deposit or balance securely online.',
-    href: '/pay',
-    cta: 'Go to /pay',
-    icon: CreditCard,
-  },
-  {
     title: 'Track Custom Orders',
     description:
       'Sign in to review your custom order milestones, payment records, and invoice history.',
     href: '/account/custom-orders',
-    cta: 'Open Custom Orders',
+    cta: 'View Custom Orders',
     icon: PackageCheck,
   },
 ] as const
@@ -187,7 +178,7 @@ export default function ContactPage() {
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
           {DIRECT_RESOURCES.map((item) => {
             const Icon = item.icon
             return (

@@ -137,6 +137,26 @@ async function proxied(method: string, path: string) {
 }
 
 describe('Production Next behind the shop reverse proxy', () => {
+  it('temporarily redirects bare /pay to custom orders without forwarding query parameters', async () => {
+    for (const path of ['/pay', '/pay?ref=unused']) {
+      const res = await proxied('GET', path)
+      assert.equal(res.statusCode, 307)
+      assert.equal(res.headers.location, '/account/custom-orders')
+    }
+  })
+
+  it('keeps direct payment links and gateway returns separate from the bare /pay redirect', async () => {
+    for (const path of [link, '/pay/AbCdEfGhIjKlMnOpQrStUvWxYz012345', '/pay/return']) {
+      const res = await proxied('GET', path)
+      assert.equal(res.statusCode, 200, path)
+    }
+    for (const method of ['GET', 'POST']) {
+      const res = await proxied(method, '/pay/callback?target=card')
+      assert.equal(res.statusCode, 303)
+      assert.equal(res.headers.location, '/pay/return?target=card')
+    }
+  })
+
   it('redirects legacy shipping URLs directly to the canonical page before slash removal', async () => {
     for (const slug of ['/shipping-policy2', '/shipping-policy-page']) {
       for (const suffix of ['', '/', '/?ref=legacy']) {

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowRight, CheckCircle2, CreditCard, MessageCircle } from 'lucide-react'
+import { ArrowRight, CheckCircle2, MessageCircle, PackageCheck } from 'lucide-react'
 import { EditorialCallout } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
@@ -176,11 +176,11 @@ export default function CustomJewelryProcessPage() {
                 <span>Ready to begin your custom piece?</span>
               </div>
               <h2 className="mt-2 mb-2 text-[22px] sm:text-[26px] font-semibold tracking-[-0.02em] text-white">
-                Start with a free quote or pay your custom invoice
+                Get a free quote or track your custom order
               </h2>
               <p className="m-0 text-[14px] leading-[1.65] text-[#A3A9B7]">
                 Send your reference photo to our concierge team for a tailored estimate, or
-                head directly to our secure payment portal if you already have a payment card.
+                sign in to review your order progress and remaining balance.
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
@@ -193,12 +193,12 @@ export default function CustomJewelryProcessPage() {
                 <span>Start a Custom Quote</span>
               </Link>
               <Link
-                href="/pay"
+                href="/account/custom-orders"
                 prefetch={false}
                 className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
               >
-                <CreditCard aria-hidden="true" className="h-4 w-4" />
-                <span>Pay Custom Invoice</span>
+                <PackageCheck aria-hidden="true" className="h-4 w-4" />
+                <span>View Custom Orders</span>
               </Link>
             </div>
           </div>

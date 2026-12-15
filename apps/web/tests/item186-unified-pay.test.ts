@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -673,10 +673,14 @@ describe('Item 186 Wave 2b: proxy trust and customer messages', () => {
         assert.doesNotMatch(describeError(new Error(error.message)), /internal|publishable|api-key/i)
       }
     }
-    for (const file of ['src/app/pay/page.tsx', 'src/components/ConciergeCardLookup.tsx']) {
-      const source = readFileSync(path.join(WEB_ROOT, file), 'utf8')
-      assert.doesNotMatch(source, /access token|\/pay\/(?:<|&lt;)token/i)
-      assert.match(source, /payment code/i)
+  })
+
+  it('does not link to bare /pay in JSX or navigation data anywhere in src', () => {
+    const src = path.join(WEB_ROOT, 'src')
+    const barePayHref = /\bhref['"]?\s*[:=]\s*\{?\s*['"`]\/pay\/?['"`?#]/
+    for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.[cm]?[jt]sx?$/.test(file)) continue
+      assert.doesNotMatch(readFileSync(path.join(src, file), 'utf8'), barePayHref, file)
     }
   })
 })

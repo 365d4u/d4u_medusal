@@ -781,11 +781,12 @@ export function SiteHeader({
               My Account
             </Link>
             <Link
-              href="/pay"
+              href="/account/custom-orders"
+              prefetch={false}
               onClick={() => setMobileMenuOpen(false)}
               className="py-1.5 font-medium text-[#4d4d4d] hover:text-[#111]"
             >
-              Payment Card
+              My Custom Orders
             </Link>
           </div>
         </div>

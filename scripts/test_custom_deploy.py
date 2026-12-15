@@ -639,7 +639,7 @@ class Deployment(HostCase):
                                                      b'js', b'<html>', b'<html>', b'{"cart":null}']) as fetch:
             host.probe(host.WEB)
             self.assertEqual([c.args[1] for c in fetch.call_args_list],
-                             ['/', '/_next/static/chunk.js', '/pay', '/account/login', '/account/api/cart'])
+                             ['/', '/_next/static/chunk.js', '/shop', '/account/login', '/account/api/cart'])
         with patch.object(host, 'fetch', return_value=b'<html>old storefront'), self.assertRaises(ValueError):
             host.probe(host.WEB)
 
