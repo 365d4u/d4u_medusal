@@ -1356,6 +1356,288 @@ describe('/app/tracking Admin UI browser verification (P1 + P2 regressions)', ()
     assert.deepEqual(pageErrors, [])
   })
 
+  test('R4 P1: delayed stale dry_run verification arriving after production overview never auto-submits across Dispatch, Row Replay, and Drawer Replay', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+
+    const dryOverview: AdminTrackingOverviewResponse = {
+      mode: 'dry_run',
+      enabled_adapters: ['zernio'],
+      counts: { pending: 2, sent: 18, partial_failed: 1, failed: 3, skipped_dry_run: 5 },
+      test_code_configured: true,
+      success_rate_24h: 0.947,
+      warnings: ['Dry run only. No network delivery.'],
+    }
+    const prodOverview: AdminTrackingOverviewResponse = {
+      ...dryOverview,
+      mode: 'production',
+      warnings: ['Production mode can send real conversions.'],
+    }
+
+    const overviewQueue: Array<() => Promise<{ status: number; json: unknown }>> = []
+    let defaultOverviewResp: AdminTrackingOverviewResponse = dryOverview
+
+    const { requests, pageErrors } = await mountCustom(page, {
+      overviewHandler: async () => {
+        const next = overviewQueue.shift()
+        if (next) return next()
+        return { status: 200, json: defaultOverviewResp }
+      },
+    })
+
+    const dialog = page.getByTestId('tracking-prod-confirm-dialog')
+    await page.getByTestId('tracking-mode-banner').waitFor()
+    await page.getByTestId('tracking-event-row-evt_B').waitFor()
+
+    // 1) Dispatch: hold slow dry_run reply, Refresh brings production first, then release stale dry_run
+    const staleDispatchDry = deferred<{ status: number; json: unknown }>()
+    overviewQueue.push(() => staleDispatchDry.promise)
+    overviewQueue.push(async () => ({ status: 200, json: prodOverview }))
+
+    await page.getByTestId('tracking-dispatch-btn').click()
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-banner"]')?.textContent ?? '').includes('PRODUCTION')
+    )
+    staleDispatchDry.resolve({ status: 200, json: dryOverview })
+    await dialog.waitFor()
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/dispatch').length, 0)
+    await page.getByTestId('tracking-prod-cancel-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/dispatch').length, 0)
+
+    // Reset back to dry_run
+    defaultOverviewResp = dryOverview
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-banner"]')?.textContent ?? '').includes('DRY RUN')
+    )
+
+    // 2) Row Replay B (slow dry_run) + Row Replay A (fast production) -> A confirms, B queues behind A with 0 POSTs!
+    const staleRowBDry = deferred<{ status: number; json: unknown }>()
+    overviewQueue.push(() => staleRowBDry.promise)
+    overviewQueue.push(async () => ({ status: 200, json: prodOverview }))
+
+    await page.getByTestId('tracking-event-replay-evt_B').click()
+    await page.getByTestId('tracking-event-replay-evt_A').click()
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /std_pay_A/)
+
+    // Release delayed dry_run for B -> must NOT auto-POST B; must queue B behind A!
+    staleRowBDry.resolve({ status: 200, json: dryOverview })
+    await page.waitForTimeout(100)
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 0)
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_A/replay').length, 0)
+
+    // Cancel A -> B's production confirmation dialog appears automatically!
+    await page.getByTestId('tracking-prod-cancel-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-prod-confirm-dialog"]')?.textContent ?? '').includes('cst_pay_B')
+    )
+    assert.match(await dialog.innerText(), /skipped_dry_run/)
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 0)
+    await page.getByTestId('tracking-prod-cancel-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+
+    // Reset back to dry_run
+    defaultOverviewResp = dryOverview
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-banner"]')?.textContent ?? '').includes('DRY RUN')
+    )
+
+    // 3) Drawer Replay B (slow dry_run) -> close drawer -> Refresh brings production -> release stale dry_run -> confirm sends 1 POST
+    await page.getByTestId('tracking-event-inspect-evt_B').click()
+    const drawer = page.getByTestId('tracking-event-drawer')
+    await drawer.getByTestId('tracking-drawer-replay-btn').waitFor()
+
+    const staleDrawerBDry = deferred<{ status: number; json: unknown }>()
+    overviewQueue.push(() => staleDrawerBDry.promise)
+    overviewQueue.push(async () => ({ status: 200, json: prodOverview }))
+
+    await drawer.getByTestId('tracking-drawer-replay-btn').click()
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'detached' })
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-banner"]')?.textContent ?? '').includes('PRODUCTION')
+    )
+    staleDrawerBDry.resolve({ status: 200, json: dryOverview })
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /cst_pay_B/)
+    assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+
+    // Explicitly confirm B -> sends exactly 1 POST
+    defaultOverviewResp = prodOverview
+    await page.getByTestId('tracking-prod-confirm-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.body.innerText.includes('安全重放事件 cst_pay_B'))
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 1)
+    assert.deepEqual(pageErrors, [])
+  })
+
+  test('R4 P2: unmounting workbench via /me 403 aborts delayed overview verifications with 0 subsequent POSTs', async t => {
+    for (const action of ['dispatch', 'replay'] as const) {
+      const page = await browser.newPage()
+      t.after(() => page.close())
+
+      const dryOverview: AdminTrackingOverviewResponse = {
+        mode: 'dry_run',
+        enabled_adapters: ['zernio'],
+        counts: { pending: 2, sent: 18, partial_failed: 1, failed: 3, skipped_dry_run: 5 },
+        test_code_configured: true,
+        success_rate_24h: 0.947,
+        warnings: ['Dry run only. No network delivery.'],
+      }
+      let holdNextOverview = false
+      const delayedVerify = deferred<{ status: number; json: unknown }>()
+
+      const { requests, pageErrors, harness } = await mountCustom(page, {
+        overviewHandler: async () => {
+          if (holdNextOverview) {
+            holdNextOverview = false
+            return delayedVerify.promise
+          }
+          return { status: 200, json: dryOverview }
+        },
+      })
+
+      await page.getByTestId('tracking-mode-banner').waitFor()
+      await page.getByTestId('tracking-event-row-evt_B').waitFor()
+
+      holdNextOverview = true
+      if (action === 'dispatch') {
+        await page.getByTestId('tracking-dispatch-btn').click()
+      } else {
+        await page.getByTestId('tracking-event-replay-evt_B').click()
+      }
+
+      // Simulate StaffBoundary focus recheck returning 403 -> unmounts TrackingWorkbench
+      harness.staffMeStatus = 403
+      harness.staffMeBody = { code: 'FORBIDDEN' }
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await page.getByTestId('staff-boundary-forbidden').waitFor()
+      assert.equal(await page.getByTestId('tracking-workbench').count(), 0)
+
+      // Release delayed dry_run overview -> must send 0 write POSTs after unmount!
+      delayedVerify.resolve({ status: 200, json: dryOverview })
+      await page.waitForTimeout(150)
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/dispatch').length, 0)
+      assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+      assert.deepEqual(pageErrors, [])
+    }
+  })
+
+  test('R4 P2: overlapping production confirmations queue in FIFO order across both resolution orders without silent drops or target mix-ups', async t => {
+    const prodOverview: AdminTrackingOverviewResponse = {
+      mode: 'production',
+      enabled_adapters: ['zernio'],
+      counts: { pending: 2, sent: 18, partial_failed: 1, failed: 3, skipped_dry_run: 5 },
+      test_code_configured: true,
+      success_rate_24h: 0.947,
+      warnings: ['Production mode can send real conversions.'],
+    }
+
+    // Order 1: click B then click A; B resolves first while A is pending -> cancel B -> A appears -> confirm A
+    {
+      const page = await browser.newPage()
+      t.after(() => page.close())
+
+      const verifyB = deferred<{ status: number; json: unknown }>()
+      const verifyA = deferred<{ status: number; json: unknown }>()
+      let callIndex = 0
+
+      const { requests, pageErrors } = await mountCustom(page, {
+        overviewHandler: async () => {
+          callIndex += 1
+          if (callIndex === 2) return verifyB.promise
+          if (callIndex === 3) return verifyA.promise
+          return { status: 200, json: prodOverview }
+        },
+      })
+
+      const dialog = page.getByTestId('tracking-prod-confirm-dialog')
+      await page.getByTestId('tracking-mode-banner').waitFor()
+      await page.getByTestId('tracking-event-replay-evt_B').click()
+      await page.getByTestId('tracking-event-replay-evt_A').click()
+
+      // Release B FIRST while A is still pending -> B dialog appears immediately
+      verifyB.resolve({ status: 200, json: prodOverview })
+      await dialog.waitFor()
+      assert.match(await dialog.innerText(), /cst_pay_B/)
+
+      // Release A -> A queues behind B (does not drop, does not auto-POST)
+      verifyA.resolve({ status: 200, json: prodOverview })
+      await page.waitForTimeout(80)
+      assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+
+      // Cancel B -> A dialog appears automatically!
+      await page.getByTestId('tracking-prod-cancel-btn').click()
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="tracking-prod-confirm-dialog"]')?.textContent ?? '').includes('std_pay_A')
+      )
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 0)
+
+      // Confirm A -> sends exactly 1 POST for A and 0 for B
+      await page.getByTestId('tracking-prod-confirm-btn').click()
+      await dialog.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => document.body.innerText.includes('安全重放事件 std_pay_A'))
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_A/replay').length, 1)
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 0)
+      assert.deepEqual(pageErrors, [])
+    }
+
+    // Order 2: click B then click A; A resolves first -> B resolves second -> confirm A -> B appears -> cancel B
+    {
+      const page = await browser.newPage()
+      t.after(() => page.close())
+
+      const verifyB = deferred<{ status: number; json: unknown }>()
+      const verifyA = deferred<{ status: number; json: unknown }>()
+      let callIndex = 0
+
+      const { requests, pageErrors } = await mountCustom(page, {
+        overviewHandler: async () => {
+          callIndex += 1
+          if (callIndex === 2) return verifyB.promise
+          if (callIndex === 3) return verifyA.promise
+          return { status: 200, json: prodOverview }
+        },
+      })
+
+      const dialog = page.getByTestId('tracking-prod-confirm-dialog')
+      await page.getByTestId('tracking-mode-banner').waitFor()
+      await page.getByTestId('tracking-event-replay-evt_B').click()
+      await page.getByTestId('tracking-event-replay-evt_A').click()
+
+      // Release A FIRST -> A dialog appears
+      verifyA.resolve({ status: 200, json: prodOverview })
+      await dialog.waitFor()
+      assert.match(await dialog.innerText(), /std_pay_A/)
+
+      // Release B SECOND -> B queues behind A
+      verifyB.resolve({ status: 200, json: prodOverview })
+      await page.waitForTimeout(80)
+      assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+
+      // Confirm A -> A executes, AND B dialog immediately appears next (not lost during A's refresh)!
+      await page.getByTestId('tracking-prod-confirm-btn').click()
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="tracking-prod-confirm-dialog"]')?.textContent ?? '').includes('cst_pay_B')
+      )
+      await page.waitForFunction(() => document.body.innerText.includes('安全重放事件 std_pay_A'))
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_A/replay').length, 1)
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 0)
+
+      // Cancel B -> 0 POSTs for B
+      await page.getByTestId('tracking-prod-cancel-btn').click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 0)
+      assert.deepEqual(pageErrors, [])
+    }
+  })
+
   test('P2-2: event detail drawer renders context for touch-only, visitor-only, and hides empty section', async t => {
     const page = await browser.newPage()
     t.after(() => page.close())
