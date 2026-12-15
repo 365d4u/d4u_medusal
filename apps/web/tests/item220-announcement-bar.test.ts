@@ -1,0 +1,630 @@
+import assert from 'node:assert/strict'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import path from 'node:path'
+import { after, before, describe, it } from 'node:test'
+import { promisify } from 'node:util'
+import { chromium, type Browser, type Page } from 'playwright'
+import { DEFAULT_TOP_ANNOUNCEMENT } from '../src/lib/storefront-api.ts'
+
+const WEB_ROOT = path.resolve(import.meta.dirname, '..')
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64'
+)
+
+interface RawTopAd {
+  text: string
+  link_url?: string | null
+}
+
+const MOCK_NAV_TREE = [
+  {
+    slug: 'full-custom',
+    name: 'Full Custom',
+    url: '/full-custom',
+    children: [
+      {
+        name: 'Custom Pendants',
+        slug: 'custom-pendants',
+        children: [
+          { name: 'Photo Pendants', slug: 'photo-pendants' },
+          { name: 'Letter Pendants', slug: 'letter-pendants' },
+        ],
+      },
+      {
+        name: 'Custom Chains',
+        slug: 'custom-chains',
+        children: [{ name: 'Cuban Chains', slug: 'cuban-chains' }],
+      },
+    ],
+  },
+  {
+    slug: 'semi-custom',
+    name: 'Signature Designs',
+    url: '/semi-custom',
+    children: [],
+  },
+  {
+    slug: 'ready-to-ship',
+    name: 'Ready To Ship',
+    url: '/ready-to-ship',
+    children: [],
+  },
+]
+
+async function stopProcess(proc: ChildProcess | undefined): Promise<void> {
+  if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) return
+  const stopped = once(proc, 'exit')
+  proc.kill('SIGTERM')
+  const force = setTimeout(() => proc.kill('SIGKILL'), 5000)
+  await stopped
+  clearTimeout(force)
+}
+
+async function waitForNextOrigin(server: ChildProcess): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    let output = ''
+    const timeout = setTimeout(() => reject(new Error(`Next start timeout:\n${output}`)), 20000)
+    server.once('exit', () => {
+      clearTimeout(timeout)
+      reject(new Error(`Next exited early:\n${output}`))
+    })
+    server.once('error', (err) => {
+      clearTimeout(timeout)
+      reject(err)
+    })
+    server.stderr?.on('data', (chunk) => {
+      output += chunk.toString()
+    })
+    server.stdout?.on('data', (chunk) => {
+      output += chunk.toString()
+      const local = output.match(/http:\/\/127\.0\.0\.1:\d+/)
+      if (local && output.includes('Ready in')) {
+        clearTimeout(timeout)
+        resolve(local[0])
+      }
+    })
+  })
+}
+
+describe('Item 220: Top announcement bar real-browser rendering & interaction', () => {
+  let workspace: string | undefined
+  let appCwd = WEB_ROOT
+  let upstream: Server | undefined
+  let upstreamUrl = ''
+  let browser: Browser | undefined
+  let currentTopAds: RawTopAd[] = []
+  let activeNextProc: ChildProcess | undefined
+
+  const cli = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
+
+  before(async () => {
+    upstream = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      res.setHeader('Content-Type', 'application/json')
+
+      if (url.pathname === '/store/legacy') {
+        const action = url.searchParams.get('action')
+        if (action === 'top_ads') {
+          res.end(JSON.stringify({ data: { top_ads: currentTopAds } }))
+          return
+        }
+        if (action === 'category_tree_all') {
+          res.end(JSON.stringify(MOCK_NAV_TREE))
+          return
+        }
+        res.end(JSON.stringify({ data: {} }))
+        return
+      }
+
+      if (url.pathname.startsWith('/store/catalog/')) {
+        res.end(JSON.stringify({ products: [], count: 0, limit: 24, offset: 0, categories: [] }))
+        return
+      }
+
+      res.statusCode = 404
+      res.end(JSON.stringify({ message: 'Not found' }))
+    })
+
+    await new Promise<void>((resolve) => upstream!.listen(0, '127.0.0.1', () => resolve()))
+    const addr = upstream.address() as AddressInfo
+    upstreamUrl = `http://127.0.0.1:${addr.port}`
+
+    workspace = await mkdtemp(path.join(WEB_ROOT, '.item220-'))
+    appCwd = path.join(workspace, 'apps/web')
+    await mkdir(appCwd, { recursive: true })
+    await symlink(path.resolve(WEB_ROOT, '../../packages'), path.join(workspace, 'packages'), 'dir')
+    for (const file of [
+      'src',
+      'public',
+      'package.json',
+      'next.config.ts',
+      'postcss.config.mjs',
+      'tsconfig.json',
+    ]) {
+      await cp(path.join(WEB_ROOT, file), path.join(appCwd, file), { recursive: true })
+    }
+
+    const buildEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      NEXT_TELEMETRY_DISABLED: '1',
+      MEDUSA_BACKEND_URL: 'http://127.0.0.1:1',
+      NEXT_PUBLIC_MEDUSA_BACKEND_URL: 'http://127.0.0.1:1',
+      MEDUSA_PUBLISHABLE_KEY: '',
+      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: '',
+    }
+    await promisify(execFile)(process.execPath, [cli, 'build'], { cwd: appCwd, env: buildEnv })
+
+    browser = await chromium.launch()
+  })
+
+  after(async () => {
+    await stopProcess(activeNextProc)
+    activeNextProc = undefined
+    await browser?.close().catch(() => {})
+    if (upstream) {
+      await new Promise<void>((resolve) => upstream!.close(() => resolve()))
+    }
+    if (workspace) {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  async function withScenario(
+    topAds: RawTopAd[],
+    run: (origin: string) => Promise<void>
+  ): Promise<void> {
+    await stopProcess(activeNextProc)
+    activeNextProc = undefined
+    currentTopAds = topAds
+
+    // Clear Next.js fetch cache so each scenario fetches the active top_ads payload cleanly
+    await rm(path.join(appCwd, '.next/cache/fetch-cache'), { recursive: true, force: true })
+
+    const startEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      NEXT_TELEMETRY_DISABLED: '1',
+      MEDUSA_BACKEND_URL: upstreamUrl,
+      NEXT_PUBLIC_MEDUSA_BACKEND_URL: upstreamUrl,
+      MEDUSA_PUBLISHABLE_KEY: 'pk_test_item220',
+      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_item220',
+    }
+    const server = spawn(process.execPath, [cli, 'start', '-H', '127.0.0.1', '-p', '0'], {
+      cwd: appCwd,
+      env: startEnv,
+    })
+    activeNextProc = server
+    const origin = await waitForNextOrigin(server)
+    try {
+      await run(origin)
+    } finally {
+      await stopProcess(server)
+      if (activeNextProc === server) activeNextProc = undefined
+    }
+  }
+
+  async function openPage(
+    origin: string,
+    viewport: { width: number; height: number }
+  ): Promise<{ page: Page; errors: string[] }> {
+    const page = await browser!.newPage({ baseURL: origin, viewport })
+    page.setDefaultTimeout(8000)
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    await page.route('**/*', (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (url.origin !== origin) {
+        if (req.resourceType() === 'image') {
+          return route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG })
+        }
+        return route.fulfill({ status: 204, body: '' })
+      }
+      return route.continue()
+    })
+    return { page, errors }
+  }
+
+  it('hides the entire announcement bar when backend top_ads is empty (0 DOM nodes)', async () => {
+    await withScenario([], async (origin) => {
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+      ]) {
+        const { page, errors } = await openPage(origin, viewport)
+        try {
+          await page.goto('/search', { waitUntil: 'networkidle' })
+          assert.equal(await page.getByTestId('top-announcement-bar').count(), 0)
+          assert.equal(
+            await page.locator('[role="region"][aria-label="Announcement"]').count(),
+            0
+          )
+
+          const bodyText = await page.locator('body').innerText()
+          assert.equal(
+            bodyText.includes(DEFAULT_TOP_ANNOUNCEMENT),
+            false,
+            'Must never inject stale hardcoded fallback announcement copy when top_ads is empty'
+          )
+
+          const layout = await page.evaluate(() => {
+            const header = document.querySelector('header')
+            assertHeader: {
+              if (!header) break assertHeader
+            }
+            const headerRect = header!.getBoundingClientRect()
+            const headerStyle = getComputedStyle(header!)
+            return {
+              headerTop: Math.round(headerRect.top),
+              backdropFilter: headerStyle.backdropFilter,
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }
+          })
+          assert.equal(layout.headerTop, 0)
+          assert.equal(layout.backdropFilter, 'none')
+          assert.ok(layout.overflow <= 0, `Expected 0 horizontal overflow, got ${layout.overflow}`)
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+    })
+  })
+
+  it('renders a single linked announcement statically outside sticky header, with arrow cue and mobile wrapping', async () => {
+    const longCopy =
+      'Spring Atelier Event — Free Insured Express Worldwide Delivery Plus Complimentary Care Kit On Orders Over $299'
+
+    await withScenario([{ text: longCopy, link_url: '/shop?sale=flash' }], async (origin) => {
+      // Desktop 1440x900
+      {
+        const { page, errors } = await openPage(origin, { width: 1440, height: 900 })
+        try {
+          await page.goto('/search', { waitUntil: 'networkidle' })
+
+          const bar = page.getByTestId('top-announcement-bar')
+          const link = page.getByTestId('top-announcement-link')
+          const arrow = page.getByTestId('top-announcement-arrow')
+          await bar.waitFor({ state: 'visible' })
+          await link.waitFor({ state: 'visible' })
+          await arrow.waitFor({ state: 'visible' })
+
+          assert.equal(await link.getAttribute('href'), '/shop?sale=flash')
+          assert.equal((await page.getByTestId('top-announcement-text').innerText()).trim(), longCopy)
+          assert.equal(await page.getByRole('button', { name: 'Previous announcement' }).count(), 0)
+          assert.equal(await page.getByRole('button', { name: 'Next announcement' }).count(), 0)
+
+          const desktopMetrics = await page.evaluate(() => {
+            const barEl = document.querySelector('[data-testid="top-announcement-bar"]')!
+            const headerEl = document.querySelector('header')!
+            const linkEl = document.querySelector('[data-testid="top-announcement-link"]')!
+            const barRect = barEl.getBoundingClientRect()
+            const headerRect = headerEl.getBoundingClientRect()
+            const barStyle = getComputedStyle(barEl)
+            const headerStyle = getComputedStyle(headerEl)
+            const linkStyle = getComputedStyle(linkEl)
+            return {
+              insideHeader: headerEl.contains(barEl),
+              barTop: Math.round(barRect.top),
+              barBottom: Math.round(barRect.bottom),
+              barHeight: Math.round(barRect.height),
+              headerTop: Math.round(headerRect.top),
+              headerHeight: Math.round(headerRect.height),
+              barBg: barStyle.backgroundColor,
+              barBackdrop: barStyle.backdropFilter,
+              headerBackdrop: headerStyle.backdropFilter,
+              linkAnimation: linkStyle.animationName,
+              hasSwapClass: linkEl.classList.contains('d4u-announcement-swap'),
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }
+          })
+
+          assert.equal(desktopMetrics.insideHeader, false, 'Announcement bar must be outside <header>')
+          assert.equal(desktopMetrics.barTop, 0)
+          assert.ok(
+            desktopMetrics.barHeight >= 36 && desktopMetrics.barHeight <= 44,
+            `Expected compact desktop strip height ~36px, got ${desktopMetrics.barHeight}px`
+          )
+          assert.ok(
+            Math.abs(desktopMetrics.headerTop - desktopMetrics.barBottom) <= 1,
+            `Expected sticky header flush below announcement bar (headerTop=${desktopMetrics.headerTop}, barBottom=${desktopMetrics.barBottom})`
+          )
+          assert.equal(desktopMetrics.barBg, 'rgb(17, 17, 17)')
+          assert.equal(desktopMetrics.barBackdrop, 'none')
+          assert.equal(desktopMetrics.headerBackdrop, 'none')
+          assert.equal(desktopMetrics.linkAnimation, 'none', 'Single item must be 100% static with zero entrance animation')
+          assert.equal(desktopMetrics.hasSwapClass, false)
+          assert.ok(desktopMetrics.overflow <= 0, `Desktop horizontal overflow: ${desktopMetrics.overflow}`)
+
+          // Verify Mega-Menu attaches flush below sticky header at top of page
+          const primaryCustomLink = page
+            .getByLabel('Primary')
+            .getByRole('link', { name: 'Custom', exact: true })
+          await primaryCustomLink.hover()
+          const megaMenu = page.getByTestId('desktop-mega-menu')
+          await megaMenu.waitFor({ state: 'visible' })
+          const topMegaGap = await page.evaluate(async () => {
+            const megaEl = document.querySelector('[data-testid="desktop-mega-menu"]')!
+            await Promise.all(megaEl.getAnimations().map((a) => a.finished.catch(() => {})))
+            const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            const megaRect = megaEl.getBoundingClientRect()
+            return Math.abs(megaRect.top - headerRect.bottom)
+          })
+          assert.ok(topMegaGap <= 2, `Mega-menu should sit flush against header (gap=${topMegaGap}px)`)
+
+          // Scroll down: announcement bar scrolls out of view while sticky header remains pinned at top=0
+          await page.evaluate(() => {
+            const spacer = document.createElement('div')
+            spacer.style.height = '1200px'
+            document.body.appendChild(spacer)
+            window.scrollTo({ top: 320, behavior: 'instant' })
+          })
+          await page.waitForTimeout(50)
+
+          const scrolledMetrics = await page.evaluate(() => {
+            const barRect = document.querySelector('[data-testid="top-announcement-bar"]')!.getBoundingClientRect()
+            const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            return {
+              scrollY: window.scrollY,
+              barBottom: Math.round(barRect.bottom),
+              headerTop: Math.round(headerRect.top),
+              headerHeight: Math.round(headerRect.height),
+            }
+          })
+          assert.ok(scrolledMetrics.scrollY >= 300)
+          assert.ok(scrolledMetrics.barBottom <= 0, `Announcement bar should scroll out of viewport, got bottom=${scrolledMetrics.barBottom}`)
+          assert.equal(scrolledMetrics.headerTop, 0, 'Sticky white nav must stay pinned at top=0')
+          assert.equal(scrolledMetrics.headerHeight, desktopMetrics.headerHeight)
+
+          // Mega-Menu still aligns flush after scrolling past the announcement bar
+          await primaryCustomLink.hover()
+          await megaMenu.waitFor({ state: 'visible' })
+          const scrolledMegaGap = await page.evaluate(async () => {
+            const megaEl = document.querySelector('[data-testid="desktop-mega-menu"]')!
+            await Promise.all(megaEl.getAnimations().map((a) => a.finished.catch(() => {})))
+            const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            const megaRect = megaEl.getBoundingClientRect()
+            return Math.abs(megaRect.top - headerRect.bottom)
+          })
+          assert.ok(scrolledMegaGap <= 2, `Scrolled mega-menu gap should be <= 2px, got ${scrolledMegaGap}px`)
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+
+      // Mobile 390x844: wraps cleanly with zero truncation & zero horizontal overflow
+      {
+        const { page, errors } = await openPage(origin, { width: 390, height: 844 })
+        try {
+          await page.goto('/search', { waitUntil: 'networkidle' })
+          const bar = page.getByTestId('top-announcement-bar')
+          await bar.waitFor({ state: 'visible' })
+
+          const mobileMetrics = await page.evaluate(() => {
+            const textEl = document.querySelector('[data-testid="top-announcement-text"]')!
+            const barEl = document.querySelector('[data-testid="top-announcement-bar"]')!
+            const textRect = textEl.getBoundingClientRect()
+            const barRect = barEl.getBoundingClientRect()
+            const textStyle = getComputedStyle(textEl)
+            const lineHeight = Number.parseFloat(textStyle.lineHeight)
+            return {
+              text: textEl.textContent?.trim() ?? '',
+              textHeight: textRect.height,
+              lineHeight,
+              whiteSpace: textStyle.whiteSpace,
+              textOverflow: textStyle.textOverflow,
+              textClippedHorizontally: textEl.scrollWidth > textEl.clientWidth + 1,
+              barHeight: Math.round(barRect.height),
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }
+          })
+
+          assert.equal(mobileMetrics.text, longCopy)
+          assert.notEqual(mobileMetrics.whiteSpace, 'nowrap')
+          assert.notEqual(mobileMetrics.textOverflow, 'ellipsis')
+          assert.equal(mobileMetrics.textClippedHorizontally, false)
+          assert.ok(
+            mobileMetrics.textHeight > mobileMetrics.lineHeight * 1.4,
+            `Expected long mobile copy to wrap across multiple lines (height=${mobileMetrics.textHeight}, lineHeight=${mobileMetrics.lineHeight})`
+          )
+          assert.ok(mobileMetrics.overflow <= 0, `Mobile 390x844 overflow: ${mobileMetrics.overflow}`)
+
+          // Mobile scroll check: announcement bar scrolls out while white header sticks at top=0
+          const mobileScrolled = await page.evaluate(() => {
+            const spacer = document.createElement('div')
+            spacer.style.height = '1200px'
+            document.body.appendChild(spacer)
+            window.scrollTo({ top: 260, behavior: 'instant' })
+            const barRect = document.querySelector('[data-testid="top-announcement-bar"]')!.getBoundingClientRect()
+            const headerRect = document.querySelector('header')!.getBoundingClientRect()
+            return {
+              scrollY: window.scrollY,
+              barBottom: Math.round(barRect.bottom),
+              headerTop: Math.round(headerRect.top),
+            }
+          })
+          assert.ok(mobileScrolled.scrollY >= 250)
+          assert.ok(mobileScrolled.barBottom <= 0)
+          assert.equal(mobileScrolled.headerTop, 0)
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+    })
+  })
+
+  it('renders a single unlinked announcement as plain static text without link or arrow', async () => {
+    const plainCopy = 'Hand-Set VVS Moissanite & Solid 14K Gold — 1.5-Year Atelier Warranty'
+
+    await withScenario([{ text: plainCopy, link_url: '' }], async (origin) => {
+      const { page, errors } = await openPage(origin, { width: 1440, height: 900 })
+      try {
+        await page.goto('/search', { waitUntil: 'networkidle' })
+        await page.getByTestId('top-announcement-bar').waitFor({ state: 'visible' })
+
+        assert.equal(await page.getByTestId('top-announcement-link').count(), 0)
+        assert.equal(await page.getByTestId('top-announcement-arrow').count(), 0)
+        assert.equal(await page.getByRole('button', { name: 'Previous announcement' }).count(), 0)
+        assert.equal(await page.getByRole('button', { name: 'Next announcement' }).count(), 0)
+
+        const spanInfo = await page.evaluate(() => {
+          const el = document.querySelector('[data-testid="top-announcement-text"]')!
+          return {
+            tagName: el.tagName,
+            text: el.textContent?.trim() ?? '',
+            animationName: getComputedStyle(el).animationName,
+          }
+        })
+        assert.equal(spanInfo.tagName, 'SPAN')
+        assert.equal(spanInfo.text, plainCopy)
+        assert.equal(spanInfo.animationName, 'none')
+        assert.deepEqual(errors, [])
+      } finally {
+        await page.close()
+      }
+    })
+  })
+
+  it('supports prev/next switching, hover pause, focus pause, auto-rotation, and zero overflow for multiple announcements', async () => {
+    const ads: RawTopAd[] = [
+      { text: 'Drop 01: Signature Chains Starting From $2xx', link_url: '/semi-custom/' },
+      { text: 'Drop 02: Insured Worldwide Express Shipping Included', link_url: '' },
+      { text: 'Drop 03: Limited Flash Sale Live Now', link_url: '/shop?sale=flash' },
+    ]
+
+    await withScenario(ads, async (origin) => {
+      // Desktop interactive carousel verification
+      {
+        const { page, errors } = await openPage(origin, { width: 1440, height: 900 })
+        try {
+          await page.clock.install()
+          await page.goto('/search', { waitUntil: 'networkidle' })
+
+          const bar = page.getByTestId('top-announcement-bar')
+          const prevBtn = page.getByRole('button', { name: 'Previous announcement' })
+          const nextBtn = page.getByRole('button', { name: 'Next announcement' })
+
+          await bar.waitFor({ state: 'visible' })
+          await prevBtn.waitFor({ state: 'visible' })
+          await nextBtn.waitFor({ state: 'visible' })
+
+          // Initial paint: item 0, static (zero initial animation)
+          assert.equal(await bar.getAttribute('data-announcement-count'), '3')
+          assert.equal(await bar.getAttribute('data-announcement-index'), '0')
+          assert.equal(
+            (await page.getByTestId('top-announcement-text').innerText()).trim(),
+            ads[0].text
+          )
+          assert.equal(
+            await page.getByTestId('top-announcement-link').getAttribute('href'),
+            '/product-category/semi-custom'
+          )
+          const initialHasSwap = await page
+            .getByTestId('top-announcement-link')
+            .evaluate((el) => el.classList.contains('d4u-announcement-swap'))
+          assert.equal(initialHasSwap, false, 'Initial multi-item render must stay static before first transition')
+
+          // Hover pause: advancing clock 6s while hovered must NOT rotate
+          await bar.hover()
+          assert.equal(await bar.getAttribute('data-announcement-paused'), 'true')
+          await page.clock.runFor(6000)
+          assert.equal(await bar.getAttribute('data-announcement-index'), '0')
+
+          // Leave hover: advancing clock 5.2s auto-rotates to item 1 (unlinked) with swap class
+          await page.mouse.move(10, 400)
+          assert.equal(await bar.getAttribute('data-announcement-paused'), 'false')
+          await page.clock.runFor(5200)
+          assert.equal(await bar.getAttribute('data-announcement-index'), '1')
+          assert.equal(
+            (await page.getByTestId('top-announcement-text').innerText()).trim(),
+            ads[1].text
+          )
+          assert.equal(await page.getByTestId('top-announcement-link').count(), 0)
+          assert.equal(await page.getByTestId('top-announcement-arrow').count(), 0)
+          const swappedClass = await page
+            .getByTestId('top-announcement-text')
+            .evaluate((el) => el.classList.contains('d4u-announcement-swap'))
+          assert.equal(swappedClass, true, 'Transition should apply gentle swap animation class')
+
+          // Manual Next button -> item 2 (linked)
+          await nextBtn.click()
+          assert.equal(await bar.getAttribute('data-announcement-index'), '2')
+          assert.equal(
+            await page.getByTestId('top-announcement-link').getAttribute('href'),
+            '/shop?sale=flash'
+          )
+          assert.equal(await page.getByTestId('top-announcement-arrow').count(), 1)
+
+          // Focus pause: button is focused after click -> stays paused even after 6s
+          await page.mouse.move(10, 400)
+          assert.equal(await bar.getAttribute('data-announcement-paused'), 'true')
+          await page.clock.runFor(6000)
+          assert.equal(await bar.getAttribute('data-announcement-index'), '2')
+
+          // Manual Previous button -> back to item 1, and another Previous -> item 0
+          await prevBtn.click()
+          assert.equal(await bar.getAttribute('data-announcement-index'), '1')
+          await prevBtn.click()
+          assert.equal(await bar.getAttribute('data-announcement-index'), '0')
+
+          // Clicking Previous from item 0 wraps cleanly to item 2
+          await prevBtn.click()
+          assert.equal(await bar.getAttribute('data-announcement-index'), '2')
+
+          // Blur focus out of announcement bar -> auto-rotation resumes cleanly to item 0
+          await page.evaluate(() => {
+            ;(document.activeElement as HTMLElement | null)?.blur()
+          })
+          await page.mouse.move(10, 400)
+          assert.equal(await bar.getAttribute('data-announcement-paused'), 'false')
+          await page.clock.runFor(5200)
+          assert.equal(await bar.getAttribute('data-announcement-index'), '0')
+
+          // Reduced-motion check: transition animation is disabled under prefers-reduced-motion: reduce
+          await page.emulateMedia({ reducedMotion: 'reduce' })
+          await nextBtn.click()
+          assert.equal(await bar.getAttribute('data-announcement-index'), '1')
+          const reducedAnim = await page
+            .getByTestId('top-announcement-text')
+            .evaluate((el) => getComputedStyle(el).animationName)
+          assert.equal(
+            reducedAnim,
+            'none',
+            'Swap animation must disable under prefers-reduced-motion: reduce'
+          )
+
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+
+      // Mobile 390x844 with multiple announcements: zero horizontal overflow and interactive controls
+      {
+        const { page, errors } = await openPage(origin, { width: 390, height: 844 })
+        try {
+          await page.goto('/search', { waitUntil: 'networkidle' })
+          const bar = page.getByTestId('top-announcement-bar')
+          await bar.waitFor({ state: 'visible' })
+          await page.getByRole('button', { name: 'Next announcement' }).click()
+          assert.equal(await bar.getAttribute('data-announcement-index'), '1')
+          const overflow = await page.evaluate(
+            () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+          )
+          assert.ok(overflow <= 0, `Mobile multi-item horizontal overflow: ${overflow}`)
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+    })
+  })
+})

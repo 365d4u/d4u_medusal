@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import {
+  ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
   MEGA_MENU_MIN_COLUMN_WIDTH_PX,
   MEGA_MENU_SCROLL_CLASSES,
@@ -10,7 +11,12 @@ import {
   getMegaMenuGridClass,
   getMegaMenuSubtitle,
   isCompactMegaMenu,
+  resolveHeaderAnnouncements,
 } from '../src/lib/site-header-layout.ts'
+import {
+  fetchTopAnnouncements,
+  projectTopAnnouncements,
+} from '../src/lib/storefront-api.ts'
 
 describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => {
   it('activates desktop nav & Mega-Menu at 1024px (lg) and disables below lg', () => {
@@ -113,5 +119,90 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
     assert.equal(headerSource.includes('/account/api/auth/session'), false)
     assert.equal(headerSource.includes('fetchAccountSession'), false)
     assert.equal(headerSource.includes('d4u_cust_at'), false)
+  })
+
+  it('Item 220: enforces empty-hide announcement behavior, non-sticky placement, zero bounce, and zero backdrop-blur', async () => {
+    assert.equal(ANNOUNCEMENT_ROTATE_INTERVAL_MS, 5000)
+
+    // Explicit empty announcements array must hide the bar (never inject stale fallback copy)
+    assert.deepEqual(resolveHeaderAnnouncements([], { text: 'Ignored', href: '/shop' }), [])
+    assert.deepEqual(resolveHeaderAnnouncements(undefined, undefined), [])
+    assert.deepEqual(resolveHeaderAnnouncements([{ text: '   ', href: '/shop' }]), [])
+    assert.deepEqual(
+      resolveHeaderAnnouncements(undefined, { text: '  VIP Drop  ', href: '  /shop  ' }),
+      [{ text: 'VIP Drop', href: '/shop' }]
+    )
+    assert.deepEqual(
+      resolveHeaderAnnouncements([{ text: 'No Link', href: '   ' }]),
+      [{ text: 'No Link', href: null }]
+    )
+
+    // projectTopAnnouncements normalizes safe links and strips blank/unsafe links to null
+    assert.deepEqual(
+      projectTopAnnouncements({
+        data: {
+          top_ads: [
+            { text: 'Flash Drop', link_url: '/semi-custom/' },
+            { text: 'Plain Notice', link_url: '   ' },
+            { text: 'Unsafe Link', link_url: 'javascript:alert(1)' },
+          ],
+        },
+      }),
+      [
+        { text: 'Flash Drop', href: '/product-category/semi-custom' },
+        { text: 'Plain Notice', href: null },
+        { text: 'Unsafe Link', href: null },
+      ]
+    )
+
+    // fetchTopAnnouncements returns [] on empty backend list, network error, or missing key
+    assert.deepEqual(await fetchTopAnnouncements({ env: {} }), [])
+    assert.deepEqual(
+      await fetchTopAnnouncements({
+        env: {
+          MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
+          MEDUSA_PUBLISHABLE_KEY: 'pk_test_empty',
+        },
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ data: { top_ads: [] } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      }),
+      []
+    )
+    assert.deepEqual(
+      await fetchTopAnnouncements({
+        env: {
+          MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
+          MEDUSA_PUBLISHABLE_KEY: 'pk_test_err',
+        },
+        fetchImpl: async () => new Response('down', { status: 503 }),
+      }),
+      []
+    )
+
+    const webRoot = path.resolve(import.meta.dirname, '..')
+    const headerSource = readFileSync(
+      path.join(webRoot, 'src/components/layout/SiteHeader.tsx'),
+      'utf8'
+    )
+    const cssSource = readFileSync(
+      path.join(webRoot, 'src/app/globals.css'),
+      'utf8'
+    )
+
+    // Announcement region must sit outside and above sticky <header>
+    const announcementIdx = headerSource.indexOf('data-testid="top-announcement-bar"')
+    const stickyHeaderIdx = headerSource.indexOf('<header')
+    assert.ok(announcementIdx > 0 && stickyHeaderIdx > announcementIdx)
+    assert.equal(headerSource.includes('DEFAULT_TOP_ANNOUNCEMENT'), false)
+    assert.equal(headerSource.includes('d4u-header-ad-enter'), false)
+    assert.equal(headerSource.includes('backdrop-blur'), false)
+
+    // CSS replaces legacy bounce keyframes with reduced-motion-aware swap transition
+    assert.equal(cssSource.includes('d4u-header-ad-enter'), false)
+    assert.ok(cssSource.includes('.d4u-announcement-swap'))
+    assert.match(cssSource, /prefers-reduced-motion:\s*reduce/)
   })
 })

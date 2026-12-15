@@ -3,20 +3,21 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Search, X } from 'lucide-react'
+import { ArrowRight, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { Drawer } from '@/components/ui/Drawer'
 import {
+  ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
   MEGA_MENU_SCROLL_CLASSES,
   getMegaMenuGridClass,
   getMegaMenuSubtitle,
   isCompactMegaMenu,
+  resolveHeaderAnnouncements,
 } from '@/lib/site-header-layout'
 import {
   DEFAULT_NAV_MENU,
-  DEFAULT_TOP_ANNOUNCEMENT,
   type NavMenuItem,
   type NavSubItem,
   type TopAnnouncement,
@@ -107,14 +108,16 @@ export function SiteHeader({
   const [activeMenuKey, setActiveMenuKey] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [adIndex, setAdIndex] = useState(0)
+  const [hasAdTransitioned, setHasAdTransitioned] = useState(false)
+  const [isAdHovered, setIsAdHovered] = useState(false)
+  const [isAdFocused, setIsAdFocused] = useState(false)
 
   const headerRef = useRef<HTMLElement | null>(null)
   const closeMenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const adsList: TopAnnouncement[] =
-    announcements && announcements.length > 0
-      ? announcements
-      : [announcement ?? { text: DEFAULT_TOP_ANNOUNCEMENT, href: null }]
+  const adsList = resolveHeaderAnnouncements(announcements, announcement)
+  const hasMultipleAds = adsList.length > 1
+  const isAdPaused = isAdHovered || isAdFocused
 
   const menuItems = navItems && navItems.length > 0 ? navItems : DEFAULT_NAV_MENU
 
@@ -160,13 +163,26 @@ export function SiteHeader({
     }
   }, [cancelCloseMenu])
 
-  useEffect(() => {
+  const handlePrevAd = useCallback(() => {
     if (adsList.length <= 1) return
-    const timer = setInterval(() => {
-      setAdIndex((prev) => (prev + 1) % adsList.length)
-    }, 5000)
-    return () => clearInterval(timer)
+    setHasAdTransitioned(true)
+    setAdIndex((prev) => (prev - 1 + adsList.length) % adsList.length)
   }, [adsList.length])
+
+  const handleNextAd = useCallback(() => {
+    if (adsList.length <= 1) return
+    setHasAdTransitioned(true)
+    setAdIndex((prev) => (prev + 1) % adsList.length)
+  }, [adsList.length])
+
+  useEffect(() => {
+    if (adsList.length <= 1 || isAdPaused) return
+    const timer = setTimeout(() => {
+      setHasAdTransitioned(true)
+      setAdIndex((prev) => (prev + 1) % adsList.length)
+    }, ANNOUNCEMENT_ROTATE_INTERVAL_MS)
+    return () => clearTimeout(timer)
+  }, [adsList.length, isAdPaused, adIndex])
 
   useEffect(() => {
     if (activeMenuKey === null && !contactOpen) return
@@ -209,7 +225,16 @@ export function SiteHeader({
     return () => mql.removeEventListener('change', handleChange)
   }, [closeMenuImmediately])
 
-  const activeAd = adsList[adIndex % adsList.length] ?? adsList[0]
+  const safeAdIndex =
+    adsList.length > 0
+      ? ((adIndex % adsList.length) + adsList.length) % adsList.length
+      : 0
+  const activeAd = adsList[safeAdIndex] ?? null
+  const activeAdHref = activeAd?.href ?? null
+  const shouldAnimateAdSwap = hasAdTransitioned && hasMultipleAds
+  const activeAdKey = shouldAnimateAdSwap
+    ? `${safeAdIndex}-${activeAd?.text ?? ''}`
+    : 'announcement-initial'
   const activeMenuGridClass = activeMenu
     ? getMegaMenuGridClass(activeMenu.children.length)
     : ''
@@ -233,9 +258,115 @@ export function SiteHeader({
 
   return (
     <>
+      {/* Top Announcement Bar (Non-sticky: scrolls out naturally so sticky header stays crisp) */}
+      {activeAd ? (
+        <div
+          role="region"
+          aria-label="Announcement"
+          data-testid="top-announcement-bar"
+          data-announcement-count={adsList.length}
+          data-announcement-index={safeAdIndex}
+          data-announcement-paused={hasMultipleAds && isAdPaused ? 'true' : 'false'}
+          onMouseEnter={hasMultipleAds ? () => setIsAdHovered(true) : undefined}
+          onMouseLeave={hasMultipleAds ? () => setIsAdHovered(false) : undefined}
+          onFocus={hasMultipleAds ? () => setIsAdFocused(true) : undefined}
+          onBlur={
+            hasMultipleAds
+              ? (e) => {
+                  const nextFocused = e.relatedTarget as Node | null
+                  if (!e.currentTarget.contains(nextFocused)) {
+                    setIsAdFocused(false)
+                  }
+                }
+              : undefined
+          }
+          className="w-full shrink-0 bg-[#111111] text-white"
+        >
+          <div
+            className={`mx-auto flex max-w-[1340px] items-center justify-center min-h-[34px] md:min-h-[36px] py-1.5 ${
+              hasMultipleAds
+                ? 'px-2 sm:px-4 md:px-[20px] gap-1.5 sm:gap-3'
+                : 'px-4 md:px-[20px]'
+            }`}
+          >
+            {hasMultipleAds ? (
+              <button
+                type="button"
+                onClick={handlePrevAd}
+                aria-label="Previous announcement"
+                className="inline-flex h-6 w-6 md:h-7 md:w-7 shrink-0 items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:outline-1 focus-visible:outline-white/70 transition-colors cursor-pointer"
+              >
+                <ChevronLeft
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                />
+              </button>
+            ) : null}
+
+            <div
+              className="flex min-w-0 flex-1 items-center justify-center text-center"
+              aria-live={hasMultipleAds ? (isAdPaused ? 'polite' : 'off') : undefined}
+              aria-atomic={hasMultipleAds ? 'true' : undefined}
+            >
+              {activeAdHref ? (
+                <Link
+                  key={activeAdKey}
+                  href={activeAdHref}
+                  prefetch={false}
+                  onClick={closeMenuImmediately}
+                  data-testid="top-announcement-link"
+                  className={`${
+                    shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
+                  }group inline-flex max-w-full items-center justify-center gap-1.5 text-center text-[12.5px] leading-[1.4] tracking-[0.015em] md:text-[13px] md:leading-[1.35] md:tracking-[0.02em] font-normal text-white no-underline transition-colors hover:text-white focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-white/70`}
+                >
+                  <span
+                    data-testid="top-announcement-text"
+                    className="min-w-0 break-words text-balance group-hover:underline underline-offset-[3px] decoration-white/60"
+                  >
+                    {activeAd.text}
+                  </span>
+                  <ArrowRight
+                    aria-hidden="true"
+                    data-testid="top-announcement-arrow"
+                    className="h-3.5 w-3.5 shrink-0 text-white/75 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-white"
+                    strokeWidth={1.75}
+                  />
+                </Link>
+              ) : (
+                <span
+                  key={activeAdKey}
+                  data-testid="top-announcement-text"
+                  className={`${
+                    shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
+                  }block max-w-full break-words text-balance text-center text-[12.5px] leading-[1.4] tracking-[0.015em] md:text-[13px] md:leading-[1.35] md:tracking-[0.02em] font-normal text-white`}
+                >
+                  {activeAd.text}
+                </span>
+              )}
+            </div>
+
+            {hasMultipleAds ? (
+              <button
+                type="button"
+                onClick={handleNextAd}
+                aria-label="Next announcement"
+                className="inline-flex h-6 w-6 md:h-7 md:w-7 shrink-0 items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:outline-1 focus-visible:outline-white/70 transition-colors cursor-pointer"
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <header
         ref={headerRef}
-        className="sticky top-0 z-40 bg-white"
+        className="sticky top-0 z-40 shrink-0 bg-white border-b border-[#ece9e2]"
         onMouseLeave={scheduleCloseMenu}
         onBlur={(e) => {
           const nextFocused = e.relatedTarget as Node | null
@@ -248,29 +379,6 @@ export function SiteHeader({
           }
         }}
       >
-        {/* Top Announcement Bar (#header-ad) */}
-        <div className="bg-[#111111] text-white text-center px-[10px] md:px-0">
-          <div className="relative h-[50px] overflow-hidden flex items-center justify-center">
-            {activeAd.href ? (
-              <Link
-                key={`${adIndex}-${activeAd.text}`}
-                href={activeAd.href}
-                prefetch={false}
-                className="d4u-header-ad-enter block w-full truncate text-[14px] md:text-[16px] leading-[50px] font-light text-white no-underline hover:opacity-90 transition-opacity"
-              >
-                {activeAd.text}
-              </Link>
-            ) : (
-              <span
-                key={`${adIndex}-${activeAd.text}`}
-                className="d4u-header-ad-enter block w-full truncate text-[14px] md:text-[16px] leading-[50px] font-light text-white"
-              >
-                {activeAd.text}
-              </span>
-            )}
-          </div>
-        </div>
-
         {/* Main Navigation Row (.header-inner > .navDiv) */}
         <div className="w-full bg-white">
           <div className="mx-auto max-w-[1340px] px-[20px] py-[10px] lg:py-[12px] xl:py-[20px] flex items-center justify-between flex-nowrap gap-2 lg:gap-4">
@@ -561,7 +669,7 @@ export function SiteHeader({
             data-testid="desktop-mega-menu"
             data-menu-key={activeMenu.key}
             onMouseEnter={cancelCloseMenu}
-            className="hidden lg:block absolute inset-x-0 top-full z-50 border-t border-[#ece9e2] border-b border-b-[#e8e5de] bg-white shadow-[0_24px_48px_-14px_rgba(17,17,17,0.14)] d4u-megamenu-enter"
+            className="hidden lg:block absolute inset-x-0 top-full -mt-px z-50 border-t border-[#ece9e2] border-b border-b-[#e8e5de] bg-white shadow-[0_24px_48px_-14px_rgba(17,17,17,0.14)] d4u-megamenu-enter"
           >
             <div className={MEGA_MENU_SCROLL_CLASSES}>
               <div className="mx-auto max-w-[1340px] px-6 lg:px-8 py-6 xl:py-7">
