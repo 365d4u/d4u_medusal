@@ -12,7 +12,7 @@ import {
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
 export const metadata: Metadata = buildEditorialMetadata({
-  path: '/shipping-policy2',
+  path: '/shipping-policy',
   title: 'Shipping Policy',
   description:
     '365D4U custom production lead times, US and international FedEx/DHL/UPS shipping fees, transit times, customs clearance instructions, and duties policy.',

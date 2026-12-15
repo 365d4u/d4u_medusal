@@ -223,7 +223,7 @@ export default function ContactPage() {
             Custom Jewelry Process
           </Link>
           <Link
-            href="/shipping-policy2"
+            href="/shipping-policy"
             prefetch={false}
             className="text-[#333333] hover:text-[#0B0B0B] underline underline-offset-4"
           >

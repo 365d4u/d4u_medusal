@@ -137,6 +137,19 @@ async function proxied(method: string, path: string) {
 }
 
 describe('Production Next behind the shop reverse proxy', () => {
+  it('redirects legacy shipping URLs directly to the canonical page before slash removal', async () => {
+    for (const slug of ['/shipping-policy2', '/shipping-policy-page']) {
+      for (const suffix of ['', '/', '/?ref=legacy']) {
+        const res = await proxied('GET', slug + suffix)
+        assert.equal(res.statusCode, 308)
+        assert.equal(res.headers.location, '/shipping-policy' + suffix.replace(/^\//, ''))
+      }
+    }
+    const page = await fetch(origin + '/shipping-policy', { redirect: 'manual' })
+    assert.equal(page.status, 200)
+    assert.ok((await page.text()).includes('rel="canonical" href="https://www.365d4u.com/shipping-policy"'))
+  })
+
   for (const path of [
     '/shop/?q=a%20b&x=2&x=3', '/product/example/', '/vendor/oceanpayment-0e7a4e5cebd8.js/',
     '/account/profile/', '/account/login/', '/_next/static/test.js/', '/_next/image/', '/favicon.ico/',

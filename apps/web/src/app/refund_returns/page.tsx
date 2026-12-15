@@ -274,7 +274,7 @@ export default function RefundReturnsPage() {
         <p className="m-0 pt-2 text-[14px] text-[#595959]">
           Related policies:{' '}
           <Link
-            href="/shipping-policy2"
+            href="/shipping-policy"
             prefetch={false}
             className="text-[#0B0B0B] underline underline-offset-4"
           >

@@ -32,7 +32,7 @@ export const EDITORIAL_CANONICAL_ROUTES: readonly EditorialRouteSpec[] = [
     title: 'Frequently Asked Questions',
   },
   {
-    path: '/shipping-policy2',
+    path: '/shipping-policy',
     category: 'service',
     title: 'Shipping Policy',
   },
@@ -107,13 +107,18 @@ export const EDITORIAL_CANONICAL_ROUTES: readonly EditorialRouteSpec[] = [
 ] as const
 
 /**
- * Legacy WordPress duplicate slugs redirected permanently (HTTP 308) to their
+ * Legacy slugs redirected permanently (HTTP 308) to their
  * canonical Next.js routes.
  */
 export const EDITORIAL_LEGACY_REDIRECTS: readonly LegacyRedirectSpec[] = [
   {
+    source: '/shipping-policy2',
+    destination: '/shipping-policy',
+    permanent: true,
+  },
+  {
     source: '/shipping-policy-page',
-    destination: '/shipping-policy2',
+    destination: '/shipping-policy',
     permanent: true,
   },
   {

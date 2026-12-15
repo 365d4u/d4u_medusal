@@ -107,7 +107,7 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
       '/refund_returns',
       '/contact',
       '/faqs',
-      '/shipping-policy2',
+      '/shipping-policy',
       '/custom-jewelry-process',
       '/about',
       '/terms-conditions',
@@ -221,15 +221,34 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
     }
   })
 
-  it('builds canonical metadata with 365d4u.com alternates and OpenGraph fields', () => {
+  it('uses the canonical shipping policy in page metadata and service links', () => {
+    const page = fs.readFileSync(path.join(APP_DIR, 'shipping-policy/page.tsx'), 'utf8')
+    assert.match(page, /buildEditorialMetadata\(\{\s*path: ['"]\/shipping-policy['"]/)
+    for (const route of ['contact', 'refund_returns']) {
+      const source = fs.readFileSync(path.join(APP_DIR, route, 'page.tsx'), 'utf8')
+      assert.match(source, /href=["']\/shipping-policy["']/)
+    }
+
     const meta = buildEditorialMetadata({
-      path: '/shipping-policy2',
+      path: '/shipping-policy',
       title: 'Shipping Policy',
       description: 'Shipping rates and transit times.',
     })
     assert.equal(meta.title, 'Shipping Policy')
-    assert.equal(meta.alternates?.canonical, `${SITE_ORIGIN}/shipping-policy2`)
-    assert.equal(meta.openGraph?.url, `${SITE_ORIGIN}/shipping-policy2`)
+    assert.equal(meta.alternates?.canonical, `${SITE_ORIGIN}/shipping-policy`)
+    assert.equal(meta.openGraph?.url, `${SITE_ORIGIN}/shipping-policy`)
+  })
+
+  it('keeps both old shipping slugs as direct permanent redirects only', async () => {
+    const configured = await nextConfig.redirects!()
+    for (const source of ['/shipping-policy2', '/shipping-policy-page'] as const) {
+      assert.equal(fs.existsSync(path.join(APP_DIR, source)), false)
+      assert.equal(EDITORIAL_CANONICAL_ROUTES.some(route => route.path === source), false)
+      const expected = { source, destination: '/shipping-policy', permanent: true }
+      for (const rules of [EDITORIAL_LEGACY_REDIRECTS, configured]) {
+        assert.deepEqual(rules.filter(rule => rule.source === source), [expected])
+      }
+    }
   })
 })
 

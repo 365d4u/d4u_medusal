@@ -21,7 +21,7 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
       { label: 'Refund & Returns', href: '/refund_returns' },
       { label: 'Contact', href: '/contact' },
       { label: 'FAQs', href: '/faqs' },
-      { label: 'Shipping Policy', href: '/shipping-policy2' },
+      { label: 'Shipping Policy', href: '/shipping-policy' },
       { label: 'Custom Jewelry Process', href: '/custom-jewelry-process' },
     ],
   },

@@ -99,8 +99,13 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       {
+        source: '/shipping-policy2',
+        destination: '/shipping-policy',
+        permanent: true,
+      },
+      {
         source: '/shipping-policy-page',
-        destination: '/shipping-policy2',
+        destination: '/shipping-policy',
         permanent: true,
       },
       {
