@@ -3,13 +3,12 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import {
-  buildCraftsmanshipHighlights,
-  DEFAULT_ATELIER_CRAFTSMANSHIP_HIGHLIGHTS,
   isColorOptionGroup,
   resolveColorSwatch,
   resolvePdpPriceState,
   shouldUseSegmentedOptionBar,
 } from '../src/lib/pdp-option-swatches.ts'
+import { formatPdpQuestionAnchorLabel } from '../src/lib/pdp-reviews-qa.ts'
 
 describe('Item 139: PDP Proposal C metallic swatch & option classifiers', () => {
   it('resolveColorSwatch maps White Gold, 14K Gold, Rose Gold, Two-Tone split, Black, and returns null for unknown values', () => {
@@ -198,84 +197,68 @@ describe('Item 139: PDP Proposal C metallic swatch & option classifiers', () => 
   })
 })
 
-describe('Item 139: Truthful dynamic craftsmanship highlights', () => {
-  it('extracts real carat weight ONLY when explicitly present in that product specs/description', () => {
-    const withRealCarat = buildCraftsmanshipHighlights({
-      title: '1.5-inch Fully Iced 360° Cross Pendant',
-      specificationBlocks: [
-        {
-          type: 'kv',
-          rows: [
-            { label: 'Stone', value: 'VVS D-Clarity Moissanite' },
-            { label: 'Carat Weight', value: '20.15ct' },
-            { label: 'Metal', value: '925 Sterling Silver' },
-          ],
-        },
-      ],
-    })
-    assert.ok(withRealCarat.summary.includes('VVS D-Clarity Moissanite'))
-    assert.ok(withRealCarat.summary.includes('Passes Diamond Tester'))
-    assert.ok(withRealCarat.summary.includes('20.15ct Total'))
-
-    // Real Medusa option values like "Brassmoissanites" / "S925 Silver Moissanites" also classify cleanly
-    const withCompoundMoissanite = buildCraftsmanshipHighlights({
-      title: '1.5-inch Fully Iced 360° Cross Pendant',
-      optionGroups: [
-        {
-          id: 'opt_mat',
-          title: 'Material',
-          values: [
-            { value: 'brassmoissanites', label: 'Brassmoissanites' },
-            { value: 's925-silver-moissanites', label: 'S925 Silver Moissanites' },
-          ],
-        },
-      ],
-      specificationBlocks: [
-        { type: 'paragraph', text: 'Total stone weight: 20.15ct' },
-      ],
-    })
-    assert.ok(withCompoundMoissanite.summary.includes('Moissanite'))
-    assert.ok(withCompoundMoissanite.summary.includes('Passes Diamond Tester'))
-    assert.ok(withCompoundMoissanite.summary.includes('20.15ct Total'))
-
-    // Unrelated product without carat weight MUST NEVER contain hardcoded "20.15ct"
-    const unrelatedChain = buildCraftsmanshipHighlights({
-      title: '12mm Miami Cuban Link Chain',
-      descriptionBlocks: [
-        {
-          type: 'paragraph',
-          text: 'Hand-set VVS Moissanite Cuban chain crafted in 925 Sterling Silver.',
-        },
-      ],
-    })
-    assert.equal(unrelatedChain.summary.includes('20.15ct'), false)
-    assert.ok(unrelatedChain.summary.includes('VVS Moissanite'))
-    assert.ok(unrelatedChain.summary.includes('Passes Diamond Tester'))
-    assert.ok(unrelatedChain.summary.includes('925 Sterling Silver'))
+describe('Item 218: PDP above-the-fold copy cleanup & Q&A anchor formatting', () => {
+  it('formats top-right Q&A anchor counts as "{n} Questions", "1 Question", or "Ask a Question"', () => {
+    assert.equal(formatPdpQuestionAnchorLabel(36), '36 Questions')
+    assert.equal(formatPdpQuestionAnchorLabel(2), '2 Questions')
+    assert.equal(formatPdpQuestionAnchorLabel(1), '1 Question')
+    assert.equal(formatPdpQuestionAnchorLabel(0), 'Ask a Question')
+    assert.equal(formatPdpQuestionAnchorLabel(-5), 'Ask a Question')
+    assert.equal(formatPdpQuestionAnchorLabel(Number.NaN), 'Ask a Question')
   })
 
-  it('falls back cleanly to truthful brand atelier promise when specs are sparse and never falsely claims diamond tester on CZ', () => {
-    const sparse = buildCraftsmanshipHighlights({
-      title: 'Signature Minimalist Signet Ring',
-    })
-    assert.equal(
-      sparse.summary,
-      DEFAULT_ATELIER_CRAFTSMANSHIP_HIGHLIGHTS.join(' · ')
-    )
-    assert.equal(sparse.summary.includes('20.15ct'), false)
+  it('removes forbidden hardcoded copy, craftsmanship strip, and Ask Atelier across PDP modules', () => {
+    const webRoot = path.resolve(import.meta.dirname, '..')
+    const pdpFiles = [
+      'src/components/pdp/ProductDetailClient.tsx',
+      'src/components/pdp/ProductDeferredSections.tsx',
+      'src/components/pdp/ProductStickyActionBar.tsx',
+      'src/app/product/[handle]/page.tsx',
+      'src/lib/pdp-option-swatches.ts',
+      'src/lib/pdp-sticky-bar.ts',
+    ] as const
 
-    const czPiece = buildCraftsmanshipHighlights({
-      title: 'Classic Tennis Bracelet',
-      specificationBlocks: [
-        {
-          type: 'kv',
-          rows: [{ label: 'Stone', value: '5A Cubic Zirconia' }],
-        },
-      ],
-    })
-    assert.ok(czPiece.summary.includes('5A Cubic Zirconia'))
-    assert.equal(czPiece.summary.includes('Passes Diamond Tester'), false)
-    assert.equal(czPiece.summary.includes('20.15ct'), false)
+    const forbiddenPhrases = [
+      'Bespoke Atelier Commission',
+      'Hand-Set VVS Clarity',
+      'Passes Diamond Tester',
+      '365D4U Atelier Craft',
+      'Every bespoke commission is individually quoted',
+      'Ask Atelier',
+      'data-pdp-craftsmanship-strip',
+    ] as const
+
+    for (const relPath of pdpFiles) {
+      const src = readFileSync(path.join(webRoot, relPath), 'utf8')
+      for (const phrase of forbiddenPhrases) {
+        assert.equal(
+          src.includes(phrase),
+          false,
+          `${relPath} must NOT contain removed copy/marker "${phrase}"`
+        )
+      }
+    }
+
+    const detailSrc = readFileSync(
+      path.join(webRoot, 'src/components/pdp/ProductDetailClient.tsx'),
+      'utf8'
+    )
+    const deferredSrc = readFileSync(
+      path.join(webRoot, 'src/components/pdp/ProductDeferredSections.tsx'),
+      'utf8'
+    )
+    const pageSrc = readFileSync(
+      path.join(webRoot, 'src/app/product/[handle]/page.tsx'),
+      'utf8'
+    )
+
+    assert.ok(detailSrc.includes('formatPdpQuestionAnchorLabel(discussionCount)'))
+    assert.ok(deferredSrc.includes('formatPdpQuestionAnchorLabel(total)'))
+    assert.ok(pageSrc.includes('Ask a Question'))
+    assert.ok(detailSrc.includes('Need Custom Sizing? Ask a Question'))
+    assert.ok(detailSrc.includes('href="#questions-discussion"'))
+    assert.ok(deferredSrc.includes('href="#questions-discussion"'))
+    assert.ok(pageSrc.includes('href="#questions-discussion"'))
   })
 })
 
@@ -290,7 +273,7 @@ describe('Item 139: Pricing invariants & Proposal C structural guarantees', () =
     })
     assert.equal(quote.kind, 'custom_quote')
     assert.equal(quote.label, 'Custom Quote')
-    assert.equal(quote.subtitle, 'Bespoke Atelier Commission')
+    assert.equal(quote.subtitle, null)
     assert.equal(quote.unitFormatted, null)
 
     // Unavailable (requires_quote: false && from_price === null) -> NEVER Custom Quote
@@ -350,9 +333,8 @@ describe('Item 139: Pricing invariants & Proposal C structural guarantees', () =
       'data-pdp-left-rail="true"',
       'data-pdp-color-swatch="true"',
       'data-pdp-segmented-bar="true"',
-      'data-pdp-craftsmanship-strip="true"',
       'Hover to Zoom · Expand',
-      'Need Custom Sizing? Ask Atelier',
+      'Need Custom Sizing? Ask a Question',
       '1.5-Year Free Warranty',
       'Insured Global Shipping',
     ]

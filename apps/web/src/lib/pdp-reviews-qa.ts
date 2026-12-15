@@ -491,3 +491,20 @@ export function mapMediaUploadError(err: unknown): string {
   }
   return 'Could not upload right now. Please try again.'
 }
+
+/**
+ * Formats the PDP top-right Q&A anchor label from the real discussion total:
+ * - `0` (or non-positive / invalid) -> `'Ask a Question'`
+ * - `1` -> `'1 Question'`
+ * - `n >= 2` -> `'${n} Questions'`
+ */
+export function formatPdpQuestionAnchorLabel(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) {
+    return 'Ask a Question'
+  }
+  const normalized = Math.floor(count)
+  if (normalized <= 0) {
+    return 'Ask a Question'
+  }
+  return normalized === 1 ? '1 Question' : `${normalized} Questions`
+}

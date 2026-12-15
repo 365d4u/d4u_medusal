@@ -279,7 +279,7 @@ export default async function ProductDetailPage({
                   data-pdp-qa-anchor="fallback"
                   className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
                 >
-                  Ask Atelier
+                  Ask a Question
                 </a>
               }
             >

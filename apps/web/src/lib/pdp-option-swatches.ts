@@ -1,8 +1,4 @@
-import type {
-  ProductDetailView,
-  ProductOptionGroup,
-  StructuredContentBlock,
-} from './catalog-api.ts'
+import type { ProductOptionGroup } from './catalog-api.ts'
 import { formatMajorDecimalCurrency } from './format.ts'
 
 export type ColorSwatchKind =
@@ -251,162 +247,11 @@ export function shouldUseSegmentedOptionBar(group: {
   })
 }
 
-export const DEFAULT_ATELIER_CRAFTSMANSHIP_HIGHLIGHTS = [
-  'Hand-Set VVS Clarity',
-  'Passes Diamond Tester',
-  '365D4U Atelier Craft',
-] as const
-
-export interface CraftsmanshipHighlightsInput {
-  title: string
-  subtitle?: string | null
-  specificationBlocks?: ReadonlyArray<StructuredContentBlock>
-  descriptionBlocks?: ReadonlyArray<StructuredContentBlock>
-  shortDescriptionBlocks?: ReadonlyArray<StructuredContentBlock>
-  optionGroups?: ReadonlyArray<ProductOptionGroup>
-  tags?: ReadonlyArray<{ value: string }>
-  isCustomQuote?: boolean
-}
-
-function flattenStructuredBlocks(
-  blocks?: ReadonlyArray<StructuredContentBlock>
-): string[] {
-  if (!blocks || blocks.length === 0) return []
-  const out: string[] = []
-  for (const block of blocks) {
-    if (block.text) out.push(block.text)
-    if (Array.isArray(block.items)) {
-      for (const item of block.items) {
-        if (item) out.push(item)
-      }
-    }
-    if (Array.isArray(block.rows)) {
-      for (const row of block.rows) {
-        if (row.label || row.value) {
-          out.push(`${row.label}: ${row.value}`)
-        }
-      }
-    }
-  }
-  return out
-}
-
-function extractExplicitCaratWeight(text: string): string | null {
-  const match =
-    /\b(\d{1,3}(?:\.\d{1,2})?)\s*(?:ctw|ct\.?\b|carats?\b)(?:\s+total)?/i.exec(text)
-  if (!match) return null
-  const num = Number(match[1])
-  if (!Number.isFinite(num) || num <= 0 || num > 500) return null
-  return `${match[1]}ct Total`
-}
-
-/**
- * Extracts concise, truthful craftsmanship highlights dynamically from a product's
- * own specs/description/title/options. Never hardcodes carat weights onto unrelated pieces.
- */
-export function buildCraftsmanshipHighlights(
-  input: CraftsmanshipHighlightsInput
-): { items: string[]; summary: string } {
-  const specText = flattenStructuredBlocks(input.specificationBlocks).join(' · ')
-  const descText = [
-    ...flattenStructuredBlocks(input.shortDescriptionBlocks),
-    ...flattenStructuredBlocks(input.descriptionBlocks),
-  ].join(' · ')
-  const optionText = (input.optionGroups ?? [])
-    .flatMap((g) => [g.title, ...g.values.map((v) => v.label || v.value)])
-    .join(' · ')
-  const tagText = (input.tags ?? []).map((t) => t.value).join(' · ')
-
-  const primaryCorpus = [input.title, input.subtitle ?? '', specText, descText]
-    .filter(Boolean)
-    .join(' · ')
-  const fullCorpus = [primaryCorpus, optionText, tagText].filter(Boolean).join(' · ')
-
-  const hasMoissanite = /moissanites?\b/i.test(fullCorpus)
-  const hasLabDiamond =
-    /\blab[\s-]*(?:grown\s+)?diamonds?\b/i.test(fullCorpus)
-  const hasCz =
-    /\b(?:cubic\s+zirconia|5a\s+cz|aaa\s+cz|\bcz\b)\b/i.test(fullCorpus) &&
-    !hasMoissanite &&
-    !hasLabDiamond
-  const hasVvs = /\bvvs(?:1|2)?\b/i.test(fullCorpus)
-  const hasDColor = /\bd[\s-]*(?:color|clarity)\b/i.test(fullCorpus)
-  const mentionsDiamondTester =
-    /\bpass(?:es)?\s+(?:the\s+)?diamond\s+tester\b/i.test(fullCorpus)
-
-  const items: string[] = []
-
-  // 1. Stone / Clarity
-  if (hasMoissanite && hasLabDiamond) {
-    items.push('VVS Moissanite & Lab Diamonds')
-  } else if (hasMoissanite) {
-    if (hasVvs && hasDColor) {
-      items.push('VVS D-Clarity Moissanite')
-    } else if (hasVvs) {
-      items.push('VVS Moissanite')
-    } else {
-      items.push('VVS D-Color Moissanite')
-    }
-  } else if (hasLabDiamond) {
-    items.push(hasVvs ? 'VVS Lab-Grown Diamonds' : 'Lab-Grown Diamonds')
-  } else if (hasCz) {
-    items.push('5A Cubic Zirconia')
-  }
-
-  // 2. Diamond tester (only when explicitly mentioned or on genuine moissanite / lab diamond)
-  if (mentionsDiamondTester || hasMoissanite || hasLabDiamond) {
-    items.push('Passes Diamond Tester')
-  }
-
-  // 3. Explicit real carat weight from THIS product's own specs / description / title ONLY
-  const caratWeight = extractExplicitCaratWeight(primaryCorpus)
-  if (caratWeight) {
-    items.push(caratWeight)
-  }
-
-  // 4. Metal purity if room remains (up to 3 items)
-  if (items.length < 3) {
-    const hasSilver925 =
-      /\b(?:925\s*(?:sterling\s*)?silver|sterling\s+silver)\b/i.test(fullCorpus)
-    const hasSolidGold =
-      /\b(?:solid\s+(?:10k|14k|18k)\s*gold|(?:10k|14k|18k)\s+solid\s+gold|14k\s*\/\s*18k\s*(?:solid\s+)?gold)\b/i.test(
-        fullCorpus
-      )
-    if (hasSilver925 && hasSolidGold) {
-      items.push('925 Silver & Solid Gold')
-    } else if (hasSolidGold) {
-      items.push('Solid 14K / 18K Gold')
-    } else if (hasSilver925) {
-      items.push('925 Sterling Silver')
-    }
-  }
-
-  // Clean truthful fallback when a piece has sparse/generic metadata
-  if (items.length < 2) {
-    if (hasCz) {
-      const czItems = [
-        '5A Cubic Zirconia',
-        items.find((i) => i !== '5A Cubic Zirconia') ?? 'Hand-Set Micro Pavé',
-        '365D4U Atelier Craft',
-      ]
-      return { items: czItems, summary: czItems.join(' · ') }
-    }
-    const fallback = [...DEFAULT_ATELIER_CRAFTSMANSHIP_HIGHLIGHTS]
-    return { items: fallback, summary: fallback.join(' · ') }
-  }
-
-  const finalItems = items.slice(0, 3)
-  return {
-    items: finalItems,
-    summary: finalItems.join(' · '),
-  }
-}
-
 export type PdpPriceDisplayState =
   | {
       kind: 'custom_quote'
       label: 'Custom Quote'
-      subtitle: 'Bespoke Atelier Commission'
+      subtitle: null
       unitFormatted: null
       totalFormatted: null
       compareAtFormatted: null
@@ -452,7 +297,7 @@ function multiplyDecimalByQuantity(decimalStr: string, quantity: number): string
 
 /**
  * Pure pricing display state resolver enforcing strict invariants:
- * - `isCustomQuote === true` -> `"Custom Quote"` / `"Bespoke Atelier Commission"` (NEVER a price)
+ * - `isCustomQuote === true` -> `"Custom Quote"` with `subtitle: null` (NEVER a price)
  * - `isCustomQuote === false` and both `selectedVariantPrice` and `minPrice` are `null` -> `"Unavailable"` (NEVER `"Custom Quote"`)
  * - `'0'` / `'0.00'` is a valid `$0.00` price (`!== null` check, never falsy-dropped)
  */
@@ -468,7 +313,7 @@ export function resolvePdpPriceState(input: {
     return {
       kind: 'custom_quote',
       label: 'Custom Quote',
-      subtitle: 'Bespoke Atelier Commission',
+      subtitle: null,
       unitFormatted: null,
       totalFormatted: null,
       compareAtFormatted: null,
@@ -538,20 +383,4 @@ export function resolvePdpPriceState(input: {
     compareAtFormatted,
     discountPercent,
   }
-}
-
-export function extractProductCraftsmanshipHighlights(
-  product: Pick<
-    ProductDetailView,
-    | 'title'
-    | 'subtitle'
-    | 'specificationBlocks'
-    | 'descriptionBlocks'
-    | 'shortDescriptionBlocks'
-    | 'optionGroups'
-    | 'tags'
-    | 'isCustomQuote'
-  >
-): { items: string[]; summary: string } {
-  return buildCraftsmanshipHighlights(product)
 }

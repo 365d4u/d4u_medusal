@@ -285,7 +285,10 @@ describe('Item 162 P0: Streaming Suspense structure, loading.tsx Proposal C alig
     assert.equal(deferredSrc.includes('review_count'), false)
     assert.equal(deferredSrc.includes('reviewCount'), false)
     assert.ok(deferredSrc.includes('result.page.total'))
-    assert.ok(deferredSrc.includes("total > 0 ? `${total} Q&A · Ask Atelier` : 'Ask Atelier'"))
+    assert.ok(deferredSrc.includes('formatPdpQuestionAnchorLabel(total)'))
+    assert.ok(pageSrc.includes('Ask a Question'))
+    assert.equal(pageSrc.includes('Ask Atelier'), false)
+    assert.equal(deferredSrc.includes('Ask Atelier'), false)
     assert.ok(detailSrc.includes('discussionAnchorSlot'))
   })
 

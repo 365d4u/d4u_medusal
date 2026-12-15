@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation'
 import {
   ChevronLeft,
   ChevronRight,
-  Gem,
   Heart,
   Loader2,
   Mail,
@@ -36,12 +35,12 @@ import {
   savePendingWishlistIntent,
 } from '@/lib/account-api'
 import {
+  formatPdpQuestionAnchorLabel,
   PDP_INTERACTION_TAB_EVENT,
   setPendingPdpInteractionIntent,
   type PdpInteractionTab,
 } from '@/lib/pdp-reviews-qa'
 import {
-  extractProductCraftsmanshipHighlights,
   isColorOptionGroup,
   resolveColorSwatch,
   resolvePdpPriceState,
@@ -918,11 +917,6 @@ export function ProductDetailClient({
     ]
   )
 
-  const craftsmanship = useMemo(
-    () => extractProductCraftsmanshipHighlights(product),
-    [product]
-  )
-
   const selectedOptionLabels = useMemo<Record<string, string>>(() => {
     if (product.isCustomQuote) return {}
     if (product.optionGroups.length > 0) {
@@ -1226,7 +1220,7 @@ export function ProductDetailClient({
         id="pdp-buy-box"
         className="lg:col-span-5 lg:sticky lg:top-[146px] scroll-mt-[146px] flex flex-col gap-5"
       >
-        {/* 1. Eyebrow & Honest Review / Ask Atelier Anchor + Title + Price */}
+        {/* 1. Eyebrow & Honest Review / Q&A Anchor + Title + Price */}
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-3 min-h-[18px]">
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
@@ -1268,9 +1262,7 @@ export function ProductDetailClient({
                 onClick={handleScrollToAtelier}
                 className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
               >
-                {discussionCount > 0
-                  ? `${discussionCount} Q&A · Ask Atelier`
-                  : 'Ask Atelier'}
+                {formatPdpQuestionAnchorLabel(discussionCount)}
               </a>
             )}
           </div>
@@ -1293,9 +1285,6 @@ export function ProductDetailClient({
                 className="text-[24px] sm:text-[26px] font-semibold tracking-[-0.015em] text-[#111111]"
               >
                 {priceState.label}
-              </span>
-              <span className="text-[12.5px] font-medium text-[#666666]">
-                {priceState.subtitle}
               </span>
             </div>
           ) : priceState.kind === 'unavailable' ? (
@@ -1350,24 +1339,9 @@ export function ProductDetailClient({
           )}
         </div>
 
-        {/* 3. Warm-Stone Craftsmanship Strip (Dynamic & Truthful) */}
-        <div
-          data-pdp-craftsmanship-strip="true"
-          className="flex items-center gap-2.5 rounded-xl border border-[#ece9e2] bg-[#f7f6f3] px-3.5 py-2.5 text-[12.5px] leading-[1.45] text-[#2a2927]"
-        >
-          <Gem className="h-4 w-4 shrink-0 text-[#111111]" strokeWidth={1.7} />
-          <span className="font-medium">{craftsmanship.summary}</span>
-        </div>
-
-        {/* 4. Purchase / Custom Quote Controls */}
+        {/* 3. Purchase / Custom Quote Controls */}
         {product.isCustomQuote ? (
           <div className="flex flex-col gap-4">
-            <p className="m-0 text-[13.5px] text-[#595959] leading-[1.6]">
-              Every bespoke commission is individually quoted based on your letters
-              or logo, dimensions, metal purity (925 Sterling Silver or 14K/18K
-              Solid Gold), and VVS moissanite or lab diamond selection.
-            </p>
-
             <div ref={primaryCtaRef} className="flex items-center gap-2.5">
               <Link
                 href="/contact"
@@ -1658,7 +1632,7 @@ export function ProductDetailClient({
                 {wishlistButton}
               </div>
 
-              {/* Secondary Atelier Sizing Inquiry Link */}
+              {/* Secondary Custom Sizing Inquiry Link */}
               <div className="flex justify-center">
                 <a
                   href="#questions-discussion"
@@ -1666,7 +1640,7 @@ export function ProductDetailClient({
                   className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#595959] underline decoration-[#cfcbc3] underline-offset-4 hover:text-[#111111] hover:decoration-[#111111] transition-colors"
                 >
                   <Ruler className="h-3.5 w-3.5" strokeWidth={1.7} />
-                  <span>Need Custom Sizing? Ask Atelier</span>
+                  <span>Need Custom Sizing? Ask a Question</span>
                 </a>
               </div>
             </div>
