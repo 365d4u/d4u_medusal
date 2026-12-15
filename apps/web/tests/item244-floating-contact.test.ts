@@ -1169,4 +1169,107 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
     await assertZeroOverflow(page, 'desktop /contact')
   })
+
+  it('R3: re-renders widget immediately on client-side <Link> navigation from /cart and /checkout to / and /shop without page reload', async (t) => {
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      const page = await openPage(t, vp, { mobile: vp.width < 768 })
+
+      // 1. /cart -> / via header brand logo <Link>
+      await page.goto('/cart', { waitUntil: 'load' })
+      await page.waitForTimeout(200)
+      assert.equal(
+        await page.getByTestId('floating-contact-widget').count(),
+        0,
+        `Widget must be hidden on /cart at ${vp.width}x${vp.height}`
+      )
+      const cartOriginTime = await page.evaluate(() => performance.timeOrigin)
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === '/'),
+        page.locator('header a[href="/"]').first().click(),
+      ])
+      await page.getByTestId('floating-contact-trigger').waitFor()
+      assert.equal(
+        await page.evaluate(() => performance.timeOrigin),
+        cartOriginTime,
+        `Expected true client-side <Link> transition from /cart to / at ${vp.width}x${vp.height}`
+      )
+      assert.equal(
+        await page.getByTestId('floating-contact-widget').getAttribute('data-layout-mode'),
+        'default'
+      )
+
+      // 2. /cart -> /shop via empty-cart "Explore Collection" <Link>
+      await page.goto('/cart', { waitUntil: 'load' })
+      await page.waitForTimeout(200)
+      assert.equal(await page.getByTestId('floating-contact-widget').count(), 0)
+      const cartShopOriginTime = await page.evaluate(() => performance.timeOrigin)
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === '/shop'),
+        page.getByRole('link', { name: 'Explore Collection' }).click(),
+      ])
+      await page.getByTestId('floating-contact-trigger').waitFor()
+      assert.equal(
+        await page.evaluate(() => performance.timeOrigin),
+        cartShopOriginTime,
+        `Expected true client-side <Link> transition from /cart to /shop at ${vp.width}x${vp.height}`
+      )
+      assert.equal(
+        await page.getByTestId('floating-contact-widget').getAttribute('data-layout-mode'),
+        'listing'
+      )
+
+      // 3. /checkout -> /shop via empty-checkout "Browse Jewelry" <Link>
+      await page.goto('/checkout', { waitUntil: 'load' })
+      await page.waitForTimeout(200)
+      assert.equal(
+        await page.getByTestId('floating-contact-widget').count(),
+        0,
+        `Widget must be hidden on /checkout at ${vp.width}x${vp.height}`
+      )
+      const checkoutOriginTime = await page.evaluate(() => performance.timeOrigin)
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === '/shop'),
+        page.getByRole('link', { name: 'Browse Jewelry' }).click(),
+      ])
+      await page.getByTestId('floating-contact-trigger').waitFor()
+      assert.equal(
+        await page.evaluate(() => performance.timeOrigin),
+        checkoutOriginTime,
+        `Expected true client-side <Link> transition from /checkout to /shop at ${vp.width}x${vp.height}`
+      )
+      assert.equal(
+        await page.getByTestId('floating-contact-widget').getAttribute('data-layout-mode'),
+        'listing'
+      )
+
+      // 4. /cart -> /contact via footer <Link>, then /contact -> /account/custom-orders hides immediately
+      await page.goto('/cart', { waitUntil: 'load' })
+      await page.waitForTimeout(150)
+      const cartContactOriginTime = await page.evaluate(() => performance.timeOrigin)
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === '/contact'),
+        page.locator('footer a[href="/contact"]').first().click(),
+      ])
+      await page.getByTestId('floating-contact-trigger').waitFor()
+      assert.equal(
+        await page.evaluate(() => performance.timeOrigin),
+        cartContactOriginTime
+      )
+      await Promise.all([
+        page.waitForURL((url) => url.pathname.startsWith('/account')),
+        page.locator('main a[href="/account/custom-orders"]').first().click(),
+      ])
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="floating-contact-widget"]') === null
+      )
+      assert.equal(
+        await page.evaluate(() => performance.timeOrigin),
+        cartContactOriginTime
+      )
+    }
+  })
 })

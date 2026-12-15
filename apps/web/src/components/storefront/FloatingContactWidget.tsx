@@ -16,6 +16,8 @@ import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import {
   FLOATING_CONTACT_CHANNELS,
   SITE_CONTACT_CONFIG,
+  getFloatingContactLayoutMode,
+  normalizeContactPathname,
   resolveFloatingContactLayoutMode,
   type ContactChannelDefinition,
   type FloatingContactLayoutMode,
@@ -93,17 +95,35 @@ function getPanelMaxHeightClasses(
 export function FloatingContactWidget() {
   const pathname = usePathname()
   const [mounted, setMounted] = useState(false)
+  const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
 
+  // Keep client-mount flag and fallback browser pathname synced after commit
+  // (never read stale window.location.pathname synchronously during render).
   useEffect(() => {
     setMounted(true)
-  }, [])
+    const syncBrowserPath = () => {
+      if (typeof window !== 'undefined') {
+        setBrowserPathname(window.location.pathname)
+      }
+    }
+    syncBrowserPath()
+    window.addEventListener('popstate', syncBrowserPath)
+    return () => {
+      window.removeEventListener('popstate', syncBrowserPath)
+    }
+  }, [pathname])
 
-  const browserPathname =
-    mounted && typeof window !== 'undefined' ? window.location.pathname : null
-  const layoutMode: FloatingContactLayoutMode = mounted
-    ? resolveFloatingContactLayoutMode(pathname, browserPathname)
-    : 'hidden'
+  const normalizedRouterPathname = normalizeContactPathname(pathname)
+  const hasConcreteRouterPathname =
+    normalizedRouterPathname.length > 0 &&
+    normalizedRouterPathname !== '/_not-found'
+
+  const layoutMode: FloatingContactLayoutMode = !mounted
+    ? 'hidden'
+    : hasConcreteRouterPathname
+      ? getFloatingContactLayoutMode(normalizedRouterPathname)
+      : resolveFloatingContactLayoutMode(pathname, browserPathname)
 
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
