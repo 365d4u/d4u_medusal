@@ -1,7 +1,11 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { trackSearch } from '@/lib/tracking'
+import {
+  consumePendingSearchNavigation,
+  normalizeSearchQuery,
+  trackSearch,
+} from '@/lib/tracking'
 
 export interface CatalogSearchTrackerProps {
   query: string
@@ -12,15 +16,24 @@ export function CatalogSearchTracker({
   query,
   pageType,
 }: CatalogSearchTrackerProps) {
-  const lastTrackedRef = useRef<string | null>(null)
+  const lastTrackedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
-    const normalized = query.trim().replace(/\s+/g, ' ')
-    if (!normalized) return
-    const key = normalized.toLowerCase()
-    if (lastTrackedRef.current === key) return
-    lastTrackedRef.current = key
-    trackSearch({ query: normalized, pageType })
+    const rawTrimmed = (query || '').trim()
+    if (!rawTrimmed) return
+
+    const normalized = normalizeSearchQuery(rawTrimmed)
+    const dedupKey = (normalized || rawTrimmed.slice(0, 120)).toLowerCase()
+    if (lastTrackedKeyRef.current === dedupKey) return
+    lastTrackedKeyRef.current = dedupKey
+
+    // If this results view came from an already-tracked form submission (even on >5s slow SSR),
+    // consume the handoff token and do not double-count (P2-05).
+    if (consumePendingSearchNavigation(rawTrimmed)) {
+      return
+    }
+
+    trackSearch({ query: rawTrimmed, pageType })
   }, [query, pageType])
 
   return null

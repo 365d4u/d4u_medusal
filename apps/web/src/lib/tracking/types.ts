@@ -2,6 +2,15 @@ import {
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
   TOUCH_LIMITS,
+  TrackingInputError,
+  parseAttributionSnapshot,
+  parseAttributionTouch,
+  parseStoreTrackingAttribution,
+  parseStoreTrackingEvent,
+  trackingAdIdentifier,
+  trackingId,
+  trackingIsoTime,
+  trackingText,
   type AttributionSnapshot,
   type AttributionTouch,
   type StandardTrackingEventName,
@@ -17,6 +26,15 @@ export {
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
   TOUCH_LIMITS,
+  TrackingInputError,
+  parseAttributionSnapshot,
+  parseAttributionTouch,
+  parseStoreTrackingAttribution,
+  parseStoreTrackingEvent,
+  trackingAdIdentifier,
+  trackingId,
+  trackingIsoTime,
+  trackingText,
   type AttributionSnapshot,
   type AttributionTouch,
   type StandardTrackingEventName,
@@ -50,6 +68,22 @@ export const ALLOWED_STORE_METADATA_KEYS = [
 
 export type AllowedStoreMetadataKey = (typeof ALLOWED_STORE_METADATA_KEYS)[number]
 
+export const AD_IDENTIFIER_TOUCH_KEYS = [
+  'ad_id',
+  'adset_id',
+  'campaign_id',
+  'fbclid',
+  'gclid',
+  'gbraid',
+  'wbraid',
+  'ttclid',
+  'fbp',
+  'fbc',
+  'ttp',
+] as const
+
+export type AdIdentifierTouchKey = (typeof AD_IDENTIFIER_TOUCH_KEYS)[number]
+
 export type TrackingPropertyValue = string | number | boolean | null | undefined
 
 export interface TrackEventInput {
@@ -58,6 +92,13 @@ export interface TrackEventInput {
   event_time?: string
   items?: TrackingItem[]
   attribution?: StoreAttributionSnapshot
+  /**
+   * When true (enforced automatically for `payment_card_viewed` and `/pay/*` views),
+   * skips reading/merging the device's `_d4u_aid` / `_d4u_attr` cookies and delivers
+   * an explicitly empty attribution object `{}` to every adapter so third-party payers
+   * never contaminate payment card telemetry.
+   */
+  isolated_attribution?: boolean
   /**
    * Strict Wave 1 Store API metadata keys accepted by POST /store/tracking/events.
    */
@@ -75,8 +116,7 @@ export interface TrackEventInput {
   currency?: string
   value_cents?: number
   /**
-   * Optional short-window deduplication key to prevent accidental double fires
-   * (e.g., StrictMode double effects or form submit + results page mount).
+   * Optional short-window deduplication key to prevent accidental double fires.
    */
   dedup_key?: string
   dedup_window_ms?: number

@@ -1,13 +1,16 @@
 import {
-  sanitizeAttributionTouch,
-  sanitizeTrackingTextValue,
   isValidAnonymousId,
+  sanitizeAttributionTouch,
+  sanitizeFreeTextValue,
+  utf8ByteLength,
 } from './attribution.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
   RESERVED_SERVER_EVENT_ID_PREFIXES,
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
+  trackingId,
+  trackingText,
   type ClarityAdapterConfig,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
@@ -25,6 +28,9 @@ import {
 const SERVER_EVENT_SET = new Set<string>(SERVER_TRACKING_EVENTS)
 const STORE_EVENT_SET = new Set<string>(STORE_TRACKING_EVENTS)
 
+// Safely below the 32 KiB (32,768 B) BFF & Medusa body cap.
+export const MAX_STORE_EVENT_PAYLOAD_BYTES = 31_744
+
 export const DEFAULT_FIRST_PARTY_FORWARD_EVENTS: ReadonlySet<StoreTrackingEventName> =
   new Set<StoreTrackingEventName>([
     'view_item',
@@ -35,6 +41,53 @@ export const DEFAULT_FIRST_PARTY_FORWARD_EVENTS: ReadonlySet<StoreTrackingEventN
     'begin_checkout',
     'payment_card_viewed',
   ])
+
+export interface PublicTrackingEnvSnapshot {
+  nodeEnv: string | undefined
+  trackingDebug: string | undefined
+  sendPageView: string | undefined
+  zernioEnabled: string | undefined
+  zernioEndpoint: string | undefined
+  zernioKey: string | undefined
+}
+
+/**
+ * Uses static `process.env.NEXT_PUBLIC_*` property accesses so Next.js 15
+ * reliably inlines public toggles into client bundles at build time (P2-02).
+ */
+export function readPublicTrackingEnv(
+  env?: Record<string, string | undefined>
+): PublicTrackingEnvSnapshot {
+  if (env) {
+    return {
+      nodeEnv: env.NODE_ENV,
+      trackingDebug: env.NEXT_PUBLIC_TRACKING_DEBUG,
+      sendPageView: env.NEXT_PUBLIC_TRACKING_SEND_PAGE_VIEW,
+      zernioEnabled: env.NEXT_PUBLIC_ZERNIO_WEB_ENABLED,
+      zernioEndpoint: env.NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT,
+      zernioKey: env.NEXT_PUBLIC_ZERNIO_WEB_KEY,
+    }
+  }
+  return {
+    nodeEnv: typeof process !== 'undefined' ? process.env.NODE_ENV : undefined,
+    trackingDebug:
+      typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_TRACKING_DEBUG : undefined,
+    sendPageView:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_TRACKING_SEND_PAGE_VIEW
+        : undefined,
+    zernioEnabled:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_ZERNIO_WEB_ENABLED
+        : undefined,
+    zernioEndpoint:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT
+        : undefined,
+    zernioKey:
+      typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_ZERNIO_WEB_KEY : undefined,
+  }
+}
 
 export function isServerAuthoritativeEventName(name: unknown): boolean {
   return typeof name === 'string' && SERVER_EVENT_SET.has(name)
@@ -49,15 +102,93 @@ export function hasReservedServerEventIdPrefix(eventId: string): boolean {
   return RESERVED_SERVER_EVENT_ID_PREFIXES.some((prefix) => lower.startsWith(prefix))
 }
 
-function readPublicEnvFlag(
-  env: Record<string, string | undefined> | undefined,
-  key: string
+export function isPaymentCardIsolatedEvent(
+  eventName: string,
+  metadata?: StoreEventMetadata
+): boolean {
+  if (eventName === 'payment_card_viewed') return true
+  const pageType = metadata?.page_type
+  return typeof pageType === 'string' && pageType.startsWith('payment_card')
+}
+
+function sanitizeMetadataFieldForStore(
+  key: (typeof ALLOWED_STORE_METADATA_KEYS)[number],
+  raw: unknown
 ): string | undefined {
-  if (env) return env[key]
-  if (typeof process !== 'undefined' && process.env) {
-    return process.env[key]
+  if (typeof raw !== 'string') return undefined
+  if (key === 'search_term') {
+    return sanitizeFreeTextValue(raw, 128)
   }
-  return undefined
+  const trimmed = raw.trim().slice(0, 128)
+  if (!trimmed) return undefined
+  try {
+    return trackingText(trimmed, 128)
+  } catch {
+    return undefined
+  }
+}
+
+function enforceEventPayloadByteBudget(
+  payload: StoreTrackingEventRequest
+): StoreTrackingEventRequest {
+  const fits = (candidate: StoreTrackingEventRequest) =>
+    utf8ByteLength(JSON.stringify(candidate)) <= MAX_STORE_EVENT_PAYLOAD_BYTES
+
+  if (fits(payload)) return payload
+
+  const working: StoreTrackingEventRequest = {
+    ...payload,
+    ...(payload.items ? { items: payload.items.map((item) => ({ ...item })) } : {}),
+    ...(payload.attribution
+      ? {
+          attribution: {
+            ...payload.attribution,
+            ...(payload.attribution.first_touch
+              ? { first_touch: { ...payload.attribution.first_touch } }
+              : {}),
+            ...(payload.attribution.last_touch
+              ? { last_touch: { ...payload.attribution.last_touch } }
+              : {}),
+          },
+        }
+      : {}),
+  }
+
+  // Step 1: Strip optional `sku` strings from items (preserves all item IDs, quantities & prices).
+  if (working.items) {
+    for (const item of working.items) {
+      if (item.sku !== undefined) {
+        delete item.sku
+      }
+    }
+    if (fits(working)) return working
+  }
+
+  // Step 2: Trim optional long URLs from attribution touches.
+  if (working.attribution) {
+    for (const touchKey of ['last_touch', 'first_touch'] as const) {
+      const touch = working.attribution[touchKey]
+      if (!touch) continue
+      for (const field of ['referrer', 'landing_page', 'utm_term', 'utm_content'] as const) {
+        if (touch[field] !== undefined) {
+          delete touch[field]
+          if (fits(working)) return working
+        }
+      }
+    }
+  }
+
+  // Step 3: Trim items tail so the single checkout/event still fits within 32 KiB without splitting.
+  if (working.items && working.items.length > 0) {
+    while (working.items.length > 0 && !fits(working)) {
+      working.items.pop()
+    }
+    if (working.items.length === 0) {
+      delete working.items
+    }
+  }
+
+  return working
 }
 
 export function buildStoreTrackingEventPayload(
@@ -75,7 +206,7 @@ export function buildStoreTrackingEventPayload(
   for (const key of ALLOWED_STORE_METADATA_KEYS) {
     const raw = event.metadata[key]
     if (raw == null) continue
-    const clean = sanitizeTrackingTextValue(raw, 128)
+    const clean = sanitizeMetadataFieldForStore(key, raw)
     if (clean) {
       cleanMetadata[key] = clean
     }
@@ -83,12 +214,23 @@ export function buildStoreTrackingEventPayload(
 
   const cleanItems: TrackingItem[] = []
   for (const rawItem of event.items.slice(0, 100)) {
-    const itemId = sanitizeTrackingTextValue(rawItem.item_id, 200)
-    if (!itemId || !/^[\w.:-]+$/.test(itemId)) continue
+    let itemId: string
+    try {
+      itemId = trackingId(rawItem.item_id)
+    } catch {
+      continue
+    }
     const quantity = Number.isSafeInteger(rawItem.quantity)
       ? Math.max(1, Math.min(100_000, rawItem.quantity))
       : 1
-    const sku = rawItem.sku ? sanitizeTrackingTextValue(rawItem.sku, 128) : undefined
+    let sku: string | undefined
+    if (typeof rawItem.sku === 'string' && rawItem.sku.trim()) {
+      try {
+        sku = trackingText(rawItem.sku.trim().slice(0, 128), 128)
+      } catch {
+        sku = undefined
+      }
+    }
     const priceCents =
       typeof rawItem.price_cents === 'number' &&
       Number.isSafeInteger(rawItem.price_cents) &&
@@ -104,61 +246,66 @@ export function buildStoreTrackingEventPayload(
     })
   }
 
+  const isolatedPaymentCard = isPaymentCardIsolatedEvent(event.event_name, cleanMetadata)
   const cleanAttribution: StoreAttributionSnapshot = {}
-  if (isValidAnonymousId(event.attribution.anonymous_id)) {
-    cleanAttribution.anonymous_id = event.attribution.anonymous_id
-  }
-  const firstTouch = sanitizeAttributionTouch(event.attribution.first_touch)
-  if (Object.keys(firstTouch).length > 0) {
-    cleanAttribution.first_touch = firstTouch
-  }
-  const lastTouch = sanitizeAttributionTouch(event.attribution.last_touch)
-  if (Object.keys(lastTouch).length > 0) {
-    cleanAttribution.last_touch = lastTouch
-  }
-  if (
-    typeof event.attribution.zernio_visitor_id === 'string' &&
-    /^[\w.:-]{1,200}$/.test(event.attribution.zernio_visitor_id)
-  ) {
-    cleanAttribution.zernio_visitor_id = event.attribution.zernio_visitor_id
+  if (!isolatedPaymentCard) {
+    if (isValidAnonymousId(event.attribution.anonymous_id)) {
+      cleanAttribution.anonymous_id = event.attribution.anonymous_id
+    }
+    const firstTouch = sanitizeAttributionTouch(event.attribution.first_touch)
+    if (Object.keys(firstTouch).length > 0) {
+      cleanAttribution.first_touch = firstTouch
+    }
+    const lastTouch = sanitizeAttributionTouch(event.attribution.last_touch)
+    if (Object.keys(lastTouch).length > 0) {
+      cleanAttribution.last_touch = lastTouch
+    }
+    if (typeof event.attribution.zernio_visitor_id === 'string') {
+      try {
+        cleanAttribution.zernio_visitor_id = trackingId(event.attribution.zernio_visitor_id)
+      } catch {
+        // Omit invalid visitor id.
+      }
+    }
   }
 
-  return {
+  const payload: StoreTrackingEventRequest = {
     event_id: event.event_id,
     event_name: event.event_name,
     source: 'web',
     event_time: event.event_time,
     ...(cleanItems.length > 0 ? { items: cleanItems } : {}),
-    ...(Object.keys(cleanAttribution).length > 0
+    ...(!isolatedPaymentCard && Object.keys(cleanAttribution).length > 0
       ? { attribution: cleanAttribution }
       : {}),
     ...(Object.keys(cleanMetadata).length > 0 ? { metadata: cleanMetadata } : {}),
   }
+
+  return enforceEventPayloadByteBudget(payload)
 }
 
 export interface FirstPartyStoreAdapterOptions {
   enabled?: boolean
   endpoint?: string
   sendPageView?: boolean
-  pageViewThrottleMs?: number
   forwardEvents?: ReadonlySet<StoreTrackingEventName>
   fetchImpl?: typeof fetch
   env?: Record<string, string | undefined>
-  nowMs?: () => number
 }
 
 /**
  * Default first-party adapter forwarding high-value storefront events to
  * Next.js BFF `POST /api/tracking/events` -> Medusa `POST /store/tracking/events`.
  *
- * - `page_view` is NOT forwarded to backend Outbox by default (attribution capture
- *   is handled by `captureAttribution` / `syncAttributionToBackend` instead).
+ * - `page_view` is NOT forwarded to backend Outbox by default; when explicitly
+ *   enabled (`NEXT_PUBLIC_TRACKING_SEND_PAGE_VIEW=true`), distinct page navigations
+ *   are forwarded cleanly without cross-page 15s throttling (P2-02).
  * - Always fire-and-forget (`keepalive: true`), silently catching network failures.
  */
 export function createFirstPartyStoreAdapter(
   options: FirstPartyStoreAdapterOptions = {}
 ): WebTrackingAdapter {
-  let lastPageViewSentAt = 0
+  let lastForwardedPageViewKey: string | null = null
 
   return {
     name: 'first_party_store',
@@ -167,17 +314,21 @@ export function createFirstPartyStoreAdapter(
       return true
     },
     async track(event: DispatchedWebEvent): Promise<void> {
+      const envSnapshot = readPublicTrackingEnv(options.env)
       const sendPageView =
-        options.sendPageView ??
-        readPublicEnvFlag(options.env, 'NEXT_PUBLIC_TRACKING_SEND_PAGE_VIEW') === 'true'
+        options.sendPageView ?? envSnapshot.sendPageView === 'true'
 
       const allowedSet = options.forwardEvents ?? DEFAULT_FIRST_PARTY_FORWARD_EVENTS
       if (event.event_name === 'page_view') {
         if (!sendPageView) return
-        const now = (options.nowMs ?? Date.now)()
-        const throttleMs = options.pageViewThrottleMs ?? 15_000
-        if (now - lastPageViewSentAt < throttleMs) return
-        lastPageViewSentAt = now
+        const pageKey = String(
+          event.properties.path ??
+            event.properties.path_group ??
+            event.metadata.page_type ??
+            event.event_id
+        )
+        if (lastForwardedPageViewKey === pageKey) return
+        lastForwardedPageViewKey = pageKey
       } else if (!allowedSet.has(event.event_name)) {
         return
       }
@@ -224,10 +375,10 @@ export function createDebugConsoleAdapter(
     name: 'debug_console',
     isEnabled() {
       if (options.enabled !== undefined) return options.enabled
-      const debugFlag = readPublicEnvFlag(options.env, 'NEXT_PUBLIC_TRACKING_DEBUG')
-      if (debugFlag === 'true') return true
-      if (debugFlag === 'false') return false
-      return readPublicEnvFlag(options.env, 'NODE_ENV') === 'development'
+      const envSnapshot = readPublicTrackingEnv(options.env)
+      if (envSnapshot.trackingDebug === 'true') return true
+      if (envSnapshot.trackingDebug === 'false') return false
+      return envSnapshot.nodeEnv === 'development'
     },
     track(event: DispatchedWebEvent): void {
       const targetLogger = options.logger ?? (typeof console !== 'undefined' ? console : null)
@@ -256,47 +407,35 @@ export function createDebugConsoleAdapter(
 export function createZernioWebAdapter(
   options: ZernioWebAdapterConfig & { env?: Record<string, string | undefined> } = {}
 ): WebTrackingAdapter {
-  const resolveEnabled = () => {
-    const enabled =
-      options.enabled ??
-      readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_ENABLED') === 'true'
-    if (!enabled) return false
-    const endpoint = (
-      options.endpoint ??
-      readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT') ??
-      ''
-    ).trim()
-    return /^https:\/\/[^\s]+$/i.test(endpoint)
+  const resolveConfig = () => {
+    const envSnapshot = readPublicTrackingEnv(options.env)
+    const enabled = options.enabled ?? envSnapshot.zernioEnabled === 'true'
+    const endpoint = (options.endpoint ?? envSnapshot.zernioEndpoint ?? '').trim()
+    const publicKey = (options.publicKey ?? envSnapshot.zernioKey ?? '').trim()
+    return {
+      enabled: enabled && /^https:\/\/[^\s]+$/i.test(endpoint),
+      endpoint,
+      publicKey,
+    }
   }
 
   return {
     name: 'zernio_web',
-    isEnabled: resolveEnabled,
+    isEnabled: () => resolveConfig().enabled,
     async track(event: DispatchedWebEvent): Promise<void> {
-      if (!resolveEnabled()) return
-      const endpoint = (
-        options.endpoint ??
-        readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT') ??
-        ''
-      ).trim()
-      if (!/^https:\/\/[^\s]+$/i.test(endpoint)) return
+      const cfg = resolveConfig()
+      if (!cfg.enabled) return
 
       const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null)
       if (!fetchImpl) return
 
-      const publicKey = (
-        options.publicKey ??
-        readPublicEnvFlag(options.env, 'NEXT_PUBLIC_ZERNIO_WEB_KEY') ??
-        ''
-      ).trim()
-
       try {
-        await fetchImpl(endpoint, {
+        const res = await fetchImpl(cfg.endpoint, {
           method: 'POST',
           keepalive: true,
           headers: {
             'Content-Type': 'application/json',
-            ...(publicKey ? { 'x-api-key': publicKey } : {}),
+            ...(cfg.publicKey ? { 'x-api-key': cfg.publicKey } : {}),
           },
           body: JSON.stringify({
             event_id: event.event_id,
@@ -308,6 +447,7 @@ export function createZernioWebAdapter(
             attribution: event.attribution,
           }),
         })
+        await res.text().catch(() => {})
       } catch {
         // Silent isolation.
       }

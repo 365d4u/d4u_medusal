@@ -1,5 +1,11 @@
 import {
+  AD_IDENTIFIER_TOUCH_KEYS,
   TOUCH_LIMITS,
+  parseAttributionTouch,
+  trackingAdIdentifier,
+  trackingId,
+  trackingIsoTime,
+  trackingText,
   type AttributionTouch,
   type StoreAttributionSnapshot,
   type StoreTrackingAttributionRequest,
@@ -12,14 +18,25 @@ export const ATTR_COOKIE_NAME = '_d4u_attr'
 export const AID_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60 // 400 days
 export const ATTR_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days
 
-const MAX_ATTR_COOKIE_ENCODED_BYTES = 3200
+export const MAX_ATTR_COOKIE_ENCODED_BYTES = 3200
 const SAFE_ANONYMOUS_ID_PATTERN = /^[\w.:-]{8,128}$/
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f-\x9f]/g
-const SECRET_OR_EMAIL_PATTERN =
-  /@|(?:sk|rk)_(?:live|test)_|(?:api[_-]?key|bearer|password|secret|token)\s*[:= ]/i
-const CARD_DIGIT_CANDIDATE_PATTERN = /(?:^|[^\d])(?:\d[ -]?){13,19}(?!\d)/
 const PRIVATE_PAGE_PATTERN =
   /\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+const PRIVATE_PAY_LINK_PATTERN =
+  /(?:https?:\/\/[^\s]*|\/)(?:pay|payit|checkout\/order-pay|payment-cards|invoices|share-collection)(?:\/[^\s]*)?/gi
+
+// Phone number patterns for free-text PII scrubbing (NEVER applied to ad identifiers).
+const INTL_PHONE_PATTERN =
+  /(?<![A-Za-z0-9])(?:\+|00)\d{1,3}[\s.-]?(?:\(\d{1,4}\)|\d{1,4})(?:[\s.-]?\d{2,5}){1,4}(?![A-Za-z0-9])/g
+const NANP_FORMATTED_PHONE_PATTERN =
+  /(?<![A-Za-z0-9])(?:1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]\d{4}(?![A-Za-z0-9])/g
+const GROUPED_PHONE_PATTERN =
+  /(?<![A-Za-z0-9])\d{3,4}[\s.-]\d{3,4}[\s.-]\d{3,4}(?![A-Za-z0-9])/g
+const NANP_PLAIN_PHONE_PATTERN =
+  /(?<![A-Za-z0-9])(?:1)?[2-9]\d{2}[2-9]\d{6}(?![A-Za-z0-9])/g
+
+const AD_IDENTIFIER_KEY_SET = new Set<string>(AD_IDENTIFIER_TOUCH_KEYS)
 
 export const ATTRIBUTION_QUERY_PARAMS = [
   'utm_source',
@@ -38,6 +55,11 @@ export const ATTRIBUTION_QUERY_PARAMS = [
 ] as const
 
 export type AttributionQueryParamKey = (typeof ATTRIBUTION_QUERY_PARAMS)[number]
+
+const CAMPAIGN_SIGNAL_KEYS = [
+  ...ATTRIBUTION_QUERY_PARAMS,
+  'referrer',
+] as const
 
 const BROWSER_CLICK_COOKIES = [
   { cookie: '_fbp', field: 'fbp' },
@@ -58,6 +80,11 @@ export interface AttributionCaptureInput {
   origin?: string
   nowIso?: string
   cookies?: CookieStoreAdapter
+  /**
+   * When true (e.g., browser Back/Forward `popstate` traversal), never overwrite
+   * `last_touch` with an older history entry's campaign query parameters.
+   */
+  isHistoryTraversal?: boolean
 }
 
 export interface AttributionCaptureResult {
@@ -78,43 +105,119 @@ export interface SyncAttributionOptions {
   authenticatedEndpoint?: string
 }
 
-interface PersistedAttrPayload {
+export interface PersistedAttrPayload {
   first_touch?: AttributionTouch
   last_touch?: AttributionTouch
 }
 
 const SYNC_CACHE_SESSION_KEY = 'd4u_tracking_sync_v1'
 const syncedFingerprints = new Map<string, string>()
+const inFlightSyncs = new Map<string, Promise<StoreTrackingAttributionResponse | null>>()
+const syncSeqByTarget = new Map<string, number>()
 
-function looksLikeCardNumber(value: string): boolean {
-  return (value.match(/(?:\d[ -]?){13,19}/g) ?? []).some((match) => {
-    const digits = match.replace(/\D/g, '').split('').reverse()
-    const checksum = digits.reduce((sum, ch, index) => {
-      const digit = Number(ch) * (index % 2 ? 2 : 1)
-      return sum + (digit > 9 ? digit - 9 : digit)
-    }, 0)
-    return checksum % 10 === 0
+// Per-document in-memory fallback used ONLY when cookies throw or silently fail to persist.
+const memoryFallbackState: {
+  anonymousId: string | null
+  attr: PersistedAttrPayload | null
+} = {
+  anonymousId: null,
+  attr: null,
+}
+
+const textEncoder = new TextEncoder()
+
+export function utf8ByteLength(value: string): number {
+  return textEncoder.encode(value).byteLength
+}
+
+export function cookieEntryEncodedByteLength(name: string, value: string): number {
+  return utf8ByteLength(`${name}=${encodeURIComponent(value)}`)
+}
+
+function sliceByCodePoints(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value
+  const chars = Array.from(value)
+  return chars.slice(0, maxChars).join('')
+}
+
+function replacePhoneMatches(input: string, pattern: RegExp): string {
+  return input.replace(pattern, (match) => {
+    const digits = match.replace(/\D/g, '')
+    if (digits.length >= 7 && digits.length <= 15) {
+      return ' '
+    }
+    return match
   })
 }
 
 /**
- * Mirrors Wave 1 `trackingText` safety checks while trimming and truncating
- * overlong query/cookie values so noisy campaign parameters never trigger 400s.
+ * Scrubs free-text fields (`search_term`, `utm_*`, client string properties) of
+ * phone numbers and private payment URLs before truncation, persistence, or dispatch.
+ * NEVER applied to structured ad identifier fields (`ad_id`, `fbclid`, `fbp`, etc.).
+ */
+export function scrubFreeTextPrivacy(raw: string): string {
+  let cleaned = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
+  if (!cleaned) return ''
+
+  cleaned = cleaned.replace(PRIVATE_PAY_LINK_PATTERN, ' ')
+  cleaned = replacePhoneMatches(cleaned, INTL_PHONE_PATTERN)
+  cleaned = replacePhoneMatches(cleaned, NANP_FORMATTED_PHONE_PATTERN)
+  cleaned = replacePhoneMatches(cleaned, GROUPED_PHONE_PATTERN)
+  cleaned = replacePhoneMatches(cleaned, NANP_PLAIN_PHONE_PATTERN)
+
+  return cleaned.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Sanitizes a free-text field using privacy scrubbing (phone numbers, private links)
+ * and Wave 1 R2's shared `trackingText` validator.
+ */
+export function sanitizeFreeTextValue(
+  raw: unknown,
+  limit: number
+): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const scrubbed = scrubFreeTextPrivacy(raw)
+  if (!scrubbed) return undefined
+  const truncated = sliceByCodePoints(scrubbed, limit).trim()
+  if (!truncated) return undefined
+  try {
+    return trackingText(truncated, limit)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Sanitizes structured ad/click identifier fields using Wave 1 R2's shared
+ * `trackingAdIdentifier` validator (exempt from Luhn and phone scrubbing so
+ * 18-digit Meta `ad_id`s and real `_fbp`/`_fbc` cookies are never dropped).
+ */
+export function sanitizeAdIdentifierValue(
+  raw: unknown,
+  limit: number
+): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const cleaned = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
+  if (!cleaned) return undefined
+  const truncated = cleaned.slice(0, limit).trim()
+  if (!truncated) return undefined
+  try {
+    return trackingAdIdentifier(truncated, limit)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * General text sanitizer delegating to Wave 1 R2's `trackingText` (used for
+ * non-ad-ID fields such as metadata strings and SKUs).
  */
 export function sanitizeTrackingTextValue(
   raw: unknown,
   limit: number
 ): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const stripped = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
-  if (!stripped) return undefined
-  const truncated = stripped.slice(0, limit).trim()
-  if (!truncated) return undefined
-  if (SECRET_OR_EMAIL_PATTERN.test(truncated)) return undefined
-  if (CARD_DIGIT_CANDIDATE_PATTERN.test(truncated) && looksLikeCardNumber(truncated)) {
-    return undefined
-  }
-  return truncated
+  return sanitizeFreeTextValue(raw, limit)
 }
 
 export function isPrivateTrackingPage(rawPathOrUrl: string): boolean {
@@ -133,42 +236,63 @@ export function isPrivateTrackingPage(rawPathOrUrl: string): boolean {
   }
 }
 
+function validateUrlWithSharedContract(
+  key: 'landing_page' | 'referrer',
+  candidate: string
+): string | undefined {
+  try {
+    const parsed = parseAttributionTouch({ [key]: candidate })
+    const val = parsed[key]
+    return typeof val === 'string' && val ? val : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * Normalizes a public storefront landing path or external referrer URL.
- * Mirrors Wave 1 `packages/contracts/src/tracking.ts#publicPage`:
- * - Strips query string & hash fragment
- * - Rejects private routes (`/pay`, `/payit`, `/account`, `/checkout`, etc.)
- * - Rejects credentials, `@`, control characters, backslashes, or residual `%`
+ * Normalizes a public storefront `landing_page` or external `referrer` URL using
+ * Wave 1 R2's shared `parseAttributionTouch` contract:
+ * - Strips `?query` and `#hash` before validation
+ * - Preserves TikTok/YouTube `/@handle` paths and numeric product slugs
+ * - Rejects private routes, credentials, secrets, and card-number paths
+ * - For external referrers whose path fails validation, degrades cleanly to `${origin}/`
+ * - Returns `undefined` when invalid so an optional URL never poisons the entire payload
  */
 export function sanitizePublicPageUrl(
   raw: unknown,
   options: { allowOrigin: boolean; currentOrigin?: string }
 ): string | undefined {
   if (typeof raw !== 'string') return undefined
-  const cleaned = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
-  if (!cleaned) return undefined
+  const stripped = raw.split(/[?#]/, 1)[0]?.replace(CONTROL_CHAR_PATTERN, '').trim() ?? ''
+  if (!stripped) return undefined
 
-  const isRelative = /^\/(?!\/)/.test(cleaned)
-  if (!options.allowOrigin && !isRelative) {
-    // Allow extracting pathname from same-origin absolute URL for landing_page
-    if (!/^https?:\/\//i.test(cleaned)) return undefined
-  } else if (options.allowOrigin && !/^https?:\/\//i.test(cleaned)) {
-    return undefined
+  const isRelative = /^\/(?!\/)/.test(stripped)
+  if (!options.allowOrigin) {
+    if (isRelative) {
+      return validateUrlWithSharedContract('landing_page', stripped)
+    }
+    if (!/^https?:\/\//i.test(stripped)) return undefined
+    try {
+      const parsed = new URL(stripped)
+      return validateUrlWithSharedContract('landing_page', parsed.pathname)
+    } catch {
+      return undefined
+    }
   }
+
+  if (!/^https?:\/\//i.test(stripped)) return undefined
 
   let parsed: URL
   try {
-    parsed = isRelative ? new URL(cleaned, 'https://store.invalid') : new URL(cleaned)
+    parsed = new URL(stripped)
   } catch {
     return undefined
   }
 
   if (parsed.username || parsed.password) return undefined
-  if (options.allowOrigin && parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return undefined
-  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
 
-  if (options.allowOrigin && options.currentOrigin) {
+  if (options.currentOrigin) {
     try {
       const current = new URL(options.currentOrigin)
       if (current.origin.toLowerCase() === parsed.origin.toLowerCase()) {
@@ -179,38 +303,21 @@ export function sanitizePublicPageUrl(
     }
   }
 
-  let decodedPath: string
-  try {
-    decodedPath = decodeURIComponent(parsed.pathname)
-  } catch {
-    return options.allowOrigin ? `${parsed.origin}/` : undefined
-  }
+  const fullCandidate = `${parsed.origin}${parsed.pathname}`
+  const directValid = validateUrlWithSharedContract('referrer', fullCandidate)
+  if (directValid) return directValid
 
-  if (/[%?#\\\x00-\x1f@]/.test(decodedPath) || PRIVATE_PAGE_PATTERN.test(decodedPath)) {
-    // Preserve external referrer origin (e.g. tiktok.com/@handle, youtube.com/@channel)
-    // while keeping full Wave 1 `publicPage` & `trackingText` compliance.
-    if (options.allowOrigin && !SECRET_OR_EMAIL_PATTERN.test(parsed.origin)) {
-      const originOnly = `${parsed.origin}/`
-      return originOnly.length <= TOUCH_LIMITS.referrer ? originOnly : undefined
-    }
-    return undefined
-  }
-
-  const normalized = (options.allowOrigin ? parsed.origin : '') + parsed.pathname
-  if (!normalized || normalized.length > TOUCH_LIMITS.landing_page) {
-    return undefined
-  }
-  if (SECRET_OR_EMAIL_PATTERN.test(normalized)) return undefined
-  return normalized
+  // Degrade to origin-only if path had disallowed segments while preserving external source domain.
+  return validateUrlWithSharedContract('referrer', `${parsed.origin}/`)
 }
 
 export function sanitizeIsoTimestamp(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
-  const cleaned = raw.trim()
-  if (!/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(cleaned)) return undefined
-  const parsedMs = Date.parse(cleaned)
-  if (!Number.isFinite(parsedMs) || parsedMs < 0) return undefined
-  return new Date(parsedMs).toISOString()
+  try {
+    return trackingIsoTime(raw.trim())
+  } catch {
+    return undefined
+  }
 }
 
 export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
@@ -236,7 +343,12 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
       if (ref) out.referrer = ref
       continue
     }
-    const clean = sanitizeTrackingTextValue(val, TOUCH_LIMITS[key])
+    if (AD_IDENTIFIER_KEY_SET.has(key)) {
+      const id = sanitizeAdIdentifierValue(val, TOUCH_LIMITS[key])
+      if (id) out[key] = id
+      continue
+    }
+    const clean = sanitizeFreeTextValue(val, TOUCH_LIMITS[key])
     if (clean) {
       out[key] = clean
     }
@@ -259,17 +371,20 @@ export function generateAnonymousId(): string {
     const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
   }
-  // Last-resort fallback for exotic test environments without Web Crypto.
   const rand = () => Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0')
   return `${rand()}-${rand().slice(0, 4)}-4${rand().slice(1, 4)}-a${rand().slice(1, 4)}-${rand()}${rand().slice(0, 4)}`
 }
 
 export function isValidAnonymousId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    SAFE_ANONYMOUS_ID_PATTERN.test(value) &&
-    !SECRET_OR_EMAIL_PATTERN.test(value)
-  )
+  if (typeof value !== 'string' || !SAFE_ANONYMOUS_ID_PATTERN.test(value)) {
+    return false
+  }
+  try {
+    trackingId(value)
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function parseDocumentCookies(cookieHeader: string): Record<string, string> {
@@ -313,11 +428,53 @@ function createBrowserCookieAdapter(): CookieStoreAdapter | null {
     return null
   }
   return {
-    readCookieHeader: () => document.cookie || '',
-    writeCookie: (cookieString: string) => {
-      document.cookie = cookieString
+    readCookieHeader: () => {
+      try {
+        return document.cookie || ''
+      } catch {
+        return ''
+      }
     },
-    isSecureContext: () => window.location.protocol === 'https:',
+    writeCookie: (cookieString: string) => {
+      try {
+        document.cookie = cookieString
+      } catch {
+        // Ignore SecurityError / restricted cookie jars.
+      }
+    },
+    isSecureContext: () => {
+      try {
+        return window.location.protocol === 'https:'
+      } catch {
+        return true
+      }
+    },
+  }
+}
+
+function safeReadCookieHeader(adapter: CookieStoreAdapter): { ok: boolean; header: string } {
+  try {
+    const header = adapter.readCookieHeader()
+    return { ok: true, header: typeof header === 'string' ? header : '' }
+  } catch {
+    return { ok: false, header: '' }
+  }
+}
+
+function safeWriteCookie(adapter: CookieStoreAdapter, cookieString: string): boolean {
+  try {
+    adapter.writeCookie(cookieString)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function safeIsSecureContext(adapter: CookieStoreAdapter): boolean {
+  try {
+    return Boolean(adapter.isSecureContext())
+  } catch {
+    return true
   }
 }
 
@@ -328,12 +485,32 @@ function readBrowserClickCookies(
   for (const { cookie, field } of BROWSER_CLICK_COOKIES) {
     const raw = cookiesMap[cookie]
     if (!raw) continue
-    const clean = sanitizeTrackingTextValue(raw, TOUCH_LIMITS[field])
+    const clean = sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[field])
     if (clean) {
       result[field] = clean
     }
   }
   return result
+}
+
+function touchesEqual(a: AttributionTouch | undefined, b: AttributionTouch | undefined): boolean {
+  if (!a || !b) return a === b
+  const aKeys = Object.keys(a) as (keyof AttributionTouch)[]
+  const bKeys = Object.keys(b) as (keyof AttributionTouch)[]
+  if (aKeys.length !== bKeys.length) return false
+  return aKeys.every((k) => a[k] === b[k])
+}
+
+export function buildCampaignSignalKey(touch: AttributionTouch | undefined): string {
+  if (!touch) return ''
+  const entries: Array<[string, string]> = []
+  for (const key of CAMPAIGN_SIGNAL_KEYS) {
+    const val = touch[key]
+    if (typeof val === 'string' && val) {
+      entries.push([key, val])
+    }
+  }
+  return JSON.stringify(entries)
 }
 
 function parsePersistedAttrCookie(raw: string | undefined): PersistedAttrPayload {
@@ -342,8 +519,18 @@ function parsePersistedAttrCookie(raw: string | undefined): PersistedAttrPayload
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     const record = parsed as Record<string, unknown>
-    const firstTouch = sanitizeAttributionTouch(record.first_touch)
-    const lastTouch = sanitizeAttributionTouch(record.last_touch)
+
+    // Support compact dedup encoding `{ f, l?, s?: 1 }` and legacy `{ first_touch, last_touch }`.
+    const rawFirst = record.f !== undefined ? record.f : record.first_touch
+    const rawLast =
+      record.s === 1
+        ? rawFirst
+        : record.l !== undefined
+          ? record.l
+          : record.last_touch
+
+    const firstTouch = sanitizeAttributionTouch(rawFirst)
+    const lastTouch = sanitizeAttributionTouch(rawLast)
     return {
       ...(Object.keys(firstTouch).length > 0 ? { first_touch: firstTouch } : {}),
       ...(Object.keys(lastTouch).length > 0 ? { last_touch: lastTouch } : {}),
@@ -353,32 +540,169 @@ function parsePersistedAttrCookie(raw: string | undefined): PersistedAttrPayload
   }
 }
 
-function encodeAttrCookiePayload(payload: PersistedAttrPayload): string {
-  const attempt = (candidate: PersistedAttrPayload) => JSON.stringify(candidate)
-  let raw = attempt(payload)
-  if (encodeURIComponent(raw).length <= MAX_ATTR_COOKIE_ENCODED_BYTES) {
-    return raw
-  }
+function serializeCompactAttrPayload(payload: PersistedAttrPayload): string {
+  const f = payload.first_touch && Object.keys(payload.first_touch).length > 0
+    ? payload.first_touch
+    : undefined
+  const l = payload.last_touch && Object.keys(payload.last_touch).length > 0
+    ? payload.last_touch
+    : undefined
 
-  // Progressively trim long URL fields while keeping ad/click/UTM identifiers intact.
-  const trimmed: PersistedAttrPayload = {
-    ...(payload.first_touch ? { first_touch: { ...payload.first_touch } } : {}),
-    ...(payload.last_touch ? { last_touch: { ...payload.last_touch } } : {}),
+  if (f && (!l || touchesEqual(f, l))) {
+    return JSON.stringify({ f, s: 1 })
   }
-  for (const field of ['referrer', 'landing_page', 'utm_term', 'utm_content'] as const) {
-    if (trimmed.first_touch) delete trimmed.first_touch[field]
-    if (trimmed.last_touch) delete trimmed.last_touch[field]
-    raw = attempt(trimmed)
-    if (encodeURIComponent(raw).length <= MAX_ATTR_COOKIE_ENCODED_BYTES) {
-      return raw
+  return JSON.stringify({
+    ...(f ? { f } : {}),
+    ...(l ? { l } : {}),
+  })
+}
+
+function trimTouchProgressively(
+  touch: AttributionTouch,
+  fits: (candidate: AttributionTouch) => boolean
+): AttributionTouch {
+  const working: AttributionTouch = { ...touch }
+  if (fits(working)) return working
+
+  // Step 1: Drop optional non-core fields in ascending priority order.
+  const dropOrder: (keyof AttributionTouch)[] = [
+    'referrer',
+    'landing_page',
+    'utm_term',
+    'utm_content',
+    'utm_campaign',
+    'utm_medium',
+    'ttp',
+    'wbraid',
+    'gbraid',
+    'fbc',
+    'fbp',
+  ]
+  for (const field of dropOrder) {
+    if (working[field] !== undefined) {
+      // Before completely dropping utm_campaign, try truncating it cleanly first.
+      if (field === 'utm_campaign' && typeof working.utm_campaign === 'string') {
+        for (const maxLen of [128, 64, 32]) {
+          working.utm_campaign = sliceByCodePoints(working.utm_campaign, maxLen).trim()
+          if (fits(working)) return working
+        }
+      }
+      delete working[field]
+      if (fits(working)) return working
     }
   }
 
-  // Last resort: keep first_touch immutable + compact last_touch identifiers.
-  return attempt({
-    ...(trimmed.first_touch ? { first_touch: trimmed.first_touch } : {}),
-    ...(trimmed.last_touch ? { last_touch: trimmed.last_touch } : {}),
+  // Step 2: Truncate remaining long click IDs while keeping utm_source and ad_id/adset_id/campaign_id.
+  for (const maxLen of [256, 128, 64]) {
+    for (const clickField of ['fbclid', 'gclid', 'ttclid'] as const) {
+      if (typeof working[clickField] === 'string' && working[clickField]!.length > maxLen) {
+        working[clickField] = working[clickField]!.slice(0, maxLen)
+        if (fits(working)) return working
+      }
+    }
+  }
+
+  // Step 3: Drop secondary click IDs if still oversized, preserving core ad/source identity.
+  for (const field of ['ttclid', 'gclid', 'fbclid', 'campaign_id', 'adset_id'] as const) {
+    if (working[field] !== undefined) {
+      delete working[field]
+      if (fits(working)) return working
+    }
+  }
+
+  if (typeof working.utm_source === 'string' && working.utm_source.length > 64) {
+    working.utm_source = sliceByCodePoints(working.utm_source, 64).trim()
+  }
+
+  return working
+}
+
+/**
+ * Encodes an attribution payload within the strict `MAX_ATTR_COOKIE_ENCODED_BYTES` (3,200)
+ * URI-encoded UTF-8 byte budget while NEVER mutating an existing persisted `first_touch`.
+ */
+export function fitAttributionPayloadToCookieBudget(
+  payload: PersistedAttrPayload,
+  options: { preserveExistingFirstTouch: boolean }
+): {
+  encoded: string | null
+  persistedPayload: PersistedAttrPayload
+  exceededBudget: boolean
+} {
+  const initialEncoded = serializeCompactAttrPayload(payload)
+  if (cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, initialEncoded) <= MAX_ATTR_COOKIE_ENCODED_BYTES) {
+    return {
+      encoded: initialEncoded,
+      persistedPayload: payload,
+      exceededBudget: false,
+    }
+  }
+
+  // Case 1: Existing `first_touch` MUST remain untouched — trim ONLY `last_touch`.
+  if (options.preserveExistingFirstTouch && payload.first_touch) {
+    const immutableFirst = payload.first_touch
+    if (payload.last_touch) {
+      const trimmedLast = trimTouchProgressively(payload.last_touch, (candidateLast) => {
+        const candidatePayload: PersistedAttrPayload = {
+          first_touch: immutableFirst,
+          last_touch: candidateLast,
+        }
+        const serialized = serializeCompactAttrPayload(candidatePayload)
+        return cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, serialized) <= MAX_ATTR_COOKIE_ENCODED_BYTES
+      })
+      const candidatePayload: PersistedAttrPayload = {
+        first_touch: immutableFirst,
+        last_touch: trimmedLast,
+      }
+      const serialized = serializeCompactAttrPayload(candidatePayload)
+      if (cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, serialized) <= MAX_ATTR_COOKIE_ENCODED_BYTES) {
+        return {
+          encoded: serialized,
+          persistedPayload: candidatePayload,
+          exceededBudget: false,
+        }
+      }
+    }
+
+    // Cannot fit even trimmed `last_touch` alongside existing `first_touch`: refuse to overwrite cookie.
+    return {
+      encoded: null,
+      persistedPayload: payload,
+      exceededBudget: true,
+    }
+  }
+
+  // Case 2: Brand-new initial touch (`first_touch === last_touch`) — trim compact `{ f, s: 1 }`.
+  const baseTouch = payload.first_touch ?? payload.last_touch
+  if (!baseTouch) {
+    return { encoded: null, persistedPayload: {}, exceededBudget: true }
+  }
+
+  const trimmedFirst = trimTouchProgressively(baseTouch, (candidateFirst) => {
+    const serialized = serializeCompactAttrPayload({
+      first_touch: candidateFirst,
+      last_touch: candidateFirst,
+    })
+    return cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, serialized) <= MAX_ATTR_COOKIE_ENCODED_BYTES
   })
+  const compactPayload: PersistedAttrPayload = {
+    first_touch: trimmedFirst,
+    last_touch: trimmedFirst,
+  }
+  const serialized = serializeCompactAttrPayload(compactPayload)
+  if (cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, serialized) <= MAX_ATTR_COOKIE_ENCODED_BYTES) {
+    return {
+      encoded: serialized,
+      persistedPayload: compactPayload,
+      exceededBudget: false,
+    }
+  }
+
+  return {
+    encoded: null,
+    persistedPayload: compactPayload,
+    exceededBudget: true,
+  }
 }
 
 export function extractIncomingTouch(input: {
@@ -408,7 +732,9 @@ export function extractIncomingTouch(input: {
   for (const key of ATTRIBUTION_QUERY_PARAMS) {
     const raw = params.get(key)
     if (raw == null) continue
-    const clean = sanitizeTrackingTextValue(raw, TOUCH_LIMITS[key])
+    const clean = AD_IDENTIFIER_KEY_SET.has(key)
+      ? sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[key])
+      : sanitizeFreeTextValue(raw, TOUCH_LIMITS[key])
     if (clean) {
       touch[key] = clean
       hasCampaignSignal = true
@@ -444,11 +770,12 @@ export function extractIncomingTouch(input: {
 
 /**
  * Pure first-touch + last-touch attribution merge rule:
- * - Private routes never mutate `first_touch` or `last_touch`.
+ * - Private routes and browser Back/Forward traversals NEVER mutate `first_touch` or `last_touch`.
  * - First visit with no `first_touch` sets both `first_touch` and `last_touch`.
- * - Subsequent visits with any new attribution signal (UTM / Click ID / ad_id / external referrer)
- *   roll-update `last_touch` ONLY and NEVER overwrite `first_touch`.
- * - Subsequent visits without new signals preserve existing `first_touch` and `last_touch`.
+ * - Subsequent visits with a genuinely new campaign/referrer signal roll-update `last_touch` ONLY
+ *   and NEVER overwrite `first_touch`.
+ * - Subsequent visits with the exact same campaign signal or no campaign signal keep `first_touch`,
+ *   `last_touch`, and `captured_at` untouched.
  */
 export function mergeFirstPartyAttribution(
   existing: PersistedAttrPayload | null | undefined,
@@ -456,6 +783,7 @@ export function mergeFirstPartyAttribution(
     touch: AttributionTouch
     hasCampaignSignal: boolean
     isPrivateRoute: boolean
+    isHistoryTraversal?: boolean
   }
 ): { next: PersistedAttrPayload; changed: boolean } {
   const safeFirst = sanitizeAttributionTouch(existing?.first_touch)
@@ -468,7 +796,11 @@ export function mergeFirstPartyAttribution(
     ...(hasExistingLast ? { last_touch: safeLast } : {}),
   }
 
-  if (incoming.isPrivateRoute || Object.keys(incoming.touch).length === 0) {
+  if (
+    incoming.isPrivateRoute ||
+    incoming.isHistoryTraversal ||
+    Object.keys(incoming.touch).length === 0
+  ) {
     return { next: base, changed: false }
   }
 
@@ -483,6 +815,11 @@ export function mergeFirstPartyAttribution(
   }
 
   if (incoming.hasCampaignSignal) {
+    const prevSignal = buildCampaignSignalKey(safeLast)
+    const nextSignal = buildCampaignSignalKey(incoming.touch)
+    if (prevSignal && prevSignal === nextSignal) {
+      return { next: base, changed: false }
+    }
     return {
       next: {
         first_touch: safeFirst,
@@ -499,29 +836,47 @@ export function ensureAnonymousId(cookies?: CookieStoreAdapter): string | null {
   const adapter = cookies ?? createBrowserCookieAdapter()
   if (!adapter) return null
 
-  const parsedCookies = parseDocumentCookies(adapter.readCookieHeader())
+  const read = safeReadCookieHeader(adapter)
+  const parsedCookies = read.ok ? parseDocumentCookies(read.header) : {}
   const existing = parsedCookies[AID_COOKIE_NAME]
   if (isValidAnonymousId(existing)) {
+    memoryFallbackState.anonymousId = existing
     return existing
   }
 
-  const fresh = generateAnonymousId()
-  try {
-    adapter.writeCookie(
-      serializeFirstPartyCookie(AID_COOKIE_NAME, fresh, {
-        maxAgeSeconds: AID_COOKIE_MAX_AGE_SECONDS,
-        secure: adapter.isSecureContext(),
-      })
-    )
-  } catch {
-    // Ignore cookie write restrictions in constrained webviews.
+  if (!cookies && memoryFallbackState.anonymousId && isValidAnonymousId(memoryFallbackState.anonymousId)) {
+    return memoryFallbackState.anonymousId
   }
+
+  const fresh = generateAnonymousId()
+  memoryFallbackState.anonymousId = fresh
+  safeWriteCookie(
+    adapter,
+    serializeFirstPartyCookie(AID_COOKIE_NAME, fresh, {
+      maxAgeSeconds: AID_COOKIE_MAX_AGE_SECONDS,
+      secure: safeIsSecureContext(adapter),
+    })
+  )
   return fresh
 }
 
 export function captureAttribution(
   input?: Partial<AttributionCaptureInput>
 ): AttributionCaptureResult {
+  const pathname =
+    input?.pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/')
+
+  // Short-circuit private routes BEFORE touching document.cookie so restricted
+  // or private payment contexts never touch cookies or throw.
+  if (isPrivateTrackingPage(pathname)) {
+    return {
+      snapshot: {},
+      changed: false,
+      hasCampaignSignal: false,
+      isPrivateRoute: true,
+    }
+  }
+
   const adapter = input?.cookies ?? createBrowserCookieAdapter()
   if (!adapter) {
     return {
@@ -532,42 +887,29 @@ export function captureAttribution(
     }
   }
 
-  const pathname =
-    input?.pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/')
   const search =
     input?.search ?? (typeof window !== 'undefined' ? window.location.search : '')
-  const referrer =
-    input?.referrer ?? (typeof document !== 'undefined' ? document.referrer : '')
+  const referrer = input?.referrer ?? ''
   const origin =
     input?.origin ?? (typeof window !== 'undefined' ? window.location.origin : '')
 
-  const parsedCookies = parseDocumentCookies(adapter.readCookieHeader())
-  const isPrivateRoute = isPrivateTrackingPage(pathname)
+  const cookieRead = safeReadCookieHeader(adapter)
+  const parsedCookies = cookieRead.ok ? parseDocumentCookies(cookieRead.header) : {}
 
-  // Always preserve existing _d4u_aid; on private routes do NOT overwrite _d4u_attr
-  // (especially /pay/[token] where backend CRM attribution may be source_locked).
-  let anonymousId: string | undefined = isValidAnonymousId(parsedCookies[AID_COOKIE_NAME])
-    ? parsedCookies[AID_COOKIE_NAME]
-    : undefined
+  const anonymousId = ensureAnonymousId(adapter) ?? undefined
 
-  if (!anonymousId && !isPrivateRoute) {
-    anonymousId = ensureAnonymousId(adapter) ?? undefined
-  }
-
-  const existingAttr = parsePersistedAttrCookie(parsedCookies[ATTR_COOKIE_NAME])
-
-  if (isPrivateRoute) {
-    return {
-      snapshot: {
-        ...(anonymousId ? { anonymous_id: anonymousId } : {}),
-        ...(existingAttr.first_touch ? { first_touch: existingAttr.first_touch } : {}),
-        ...(existingAttr.last_touch ? { last_touch: existingAttr.last_touch } : {}),
-      },
-      changed: false,
-      hasCampaignSignal: false,
-      isPrivateRoute: true,
-    }
-  }
+  const cookieAttr = cookieRead.ok
+    ? parsePersistedAttrCookie(parsedCookies[ATTR_COOKIE_NAME])
+    : {}
+  const hasCookieAttr = Boolean(cookieAttr.first_touch || cookieAttr.last_touch)
+  const existingAttr: PersistedAttrPayload = hasCookieAttr
+    ? cookieAttr
+    : !input?.cookies && memoryFallbackState.attr
+      ? memoryFallbackState.attr
+      : {}
+  const hasExistingFirst = Boolean(
+    existingAttr.first_touch && Object.keys(existingAttr.first_touch).length > 0
+  )
 
   const incoming = extractIncomingTouch({
     pathname,
@@ -578,26 +920,50 @@ export function captureAttribution(
     nowIso: input?.nowIso,
   })
 
-  const { next, changed } = mergeFirstPartyAttribution(existingAttr, incoming)
+  const { next, changed } = mergeFirstPartyAttribution(existingAttr, {
+    ...incoming,
+    isHistoryTraversal: input?.isHistoryTraversal,
+  })
+
+  let effectiveAttr = next
 
   if (changed) {
-    try {
-      const encodedPayload = encodeAttrCookiePayload(next)
-      adapter.writeCookie(
-        serializeFirstPartyCookie(ATTR_COOKIE_NAME, encodedPayload, {
+    const fitted = fitAttributionPayloadToCookieBudget(next, {
+      preserveExistingFirstTouch: hasExistingFirst,
+    })
+    effectiveAttr = fitted.persistedPayload
+
+    let persistedInCookie = false
+    if (fitted.encoded !== null && !fitted.exceededBudget) {
+      const wrote = safeWriteCookie(
+        adapter,
+        serializeFirstPartyCookie(ATTR_COOKIE_NAME, fitted.encoded, {
           maxAgeSeconds: ATTR_COOKIE_MAX_AGE_SECONDS,
-          secure: adapter.isSecureContext(),
+          secure: safeIsSecureContext(adapter),
         })
       )
-    } catch {
-      // Ignore cookie write failures silently.
+      if (wrote) {
+        // Verify write was not silently dropped by a restricted cookie jar.
+        const verifyRead = safeReadCookieHeader(adapter)
+        if (verifyRead.ok) {
+          const verifiedCookies = parseDocumentCookies(verifyRead.header)
+          if (verifiedCookies[ATTR_COOKIE_NAME]) {
+            persistedInCookie = true
+          }
+        }
+      }
+    }
+
+    // Store bounded in-memory fallback when cookie write was skipped, failed, or silently dropped.
+    if (!persistedInCookie || !input?.cookies) {
+      memoryFallbackState.attr = effectiveAttr
     }
   }
 
   const snapshot: StoreAttributionSnapshot = {
     ...(anonymousId ? { anonymous_id: anonymousId } : {}),
-    ...(next.first_touch ? { first_touch: next.first_touch } : {}),
-    ...(next.last_touch ? { last_touch: next.last_touch } : {}),
+    ...(effectiveAttr.first_touch ? { first_touch: effectiveAttr.first_touch } : {}),
+    ...(effectiveAttr.last_touch ? { last_touch: effectiveAttr.last_touch } : {}),
   }
 
   return {
@@ -614,20 +980,34 @@ export function getAttributionSnapshot(
   const adapter = cookies ?? createBrowserCookieAdapter()
   if (!adapter) return {}
 
-  const parsedCookies = parseDocumentCookies(adapter.readCookieHeader())
+  const read = safeReadCookieHeader(adapter)
+  const parsedCookies = read.ok ? parseDocumentCookies(read.header) : {}
+
   const anonymousId = isValidAnonymousId(parsedCookies[AID_COOKIE_NAME])
     ? parsedCookies[AID_COOKIE_NAME]
-    : undefined
-  const persisted = parsePersistedAttrCookie(parsedCookies[ATTR_COOKIE_NAME])
+    : !cookies && isValidAnonymousId(memoryFallbackState.anonymousId)
+      ? memoryFallbackState.anonymousId
+      : undefined
+
+  const cookiePersisted = read.ok
+    ? parsePersistedAttrCookie(parsedCookies[ATTR_COOKIE_NAME])
+    : {}
+  const hasCookieAttr = Boolean(cookiePersisted.first_touch || cookiePersisted.last_touch)
+  const persisted: PersistedAttrPayload = hasCookieAttr
+    ? cookiePersisted
+    : !cookies && memoryFallbackState.attr
+      ? memoryFallbackState.attr
+      : {}
+
   const clickCookies = readBrowserClickCookies(parsedCookies)
 
   let lastTouch = persisted.last_touch
   if (
     Object.keys(clickCookies).length > 0 &&
     lastTouch &&
-    (!lastTouch.fbp && clickCookies.fbp ||
-      !lastTouch.fbc && clickCookies.fbc ||
-      !lastTouch.ttp && clickCookies.ttp)
+    ((!lastTouch.fbp && clickCookies.fbp) ||
+      (!lastTouch.fbc && clickCookies.fbc) ||
+      (!lastTouch.ttp && clickCookies.ttp))
   ) {
     lastTouch = {
       ...lastTouch,
@@ -666,7 +1046,6 @@ function writeSyncedFingerprint(targetKey: string, fingerprint: string): void {
     const parsed: Record<string, string> =
       raw && raw.startsWith('{') ? (JSON.parse(raw) as Record<string, string>) : {}
     parsed[targetKey] = fingerprint
-    // Keep sessionStorage tiny (max 20 entries).
     const keys = Object.keys(parsed)
     if (keys.length > 20) {
       for (const oldKey of keys.slice(0, keys.length - 20)) {
@@ -679,8 +1058,54 @@ function writeSyncedFingerprint(targetKey: string, fingerprint: string): void {
   }
 }
 
+/**
+ * Clears cached customer-scoped attribution sync state so logging out or switching
+ * accounts never reuses a previous customer's sync cache.
+ */
+export function clearCustomerAttributionSyncCache(): void {
+  for (const key of [...syncedFingerprints.keys()]) {
+    if (key.startsWith('customer:')) {
+      syncedFingerprints.delete(key)
+    }
+  }
+  for (const key of [...inFlightSyncs.keys()]) {
+    if (key.startsWith('customer:')) {
+      inFlightSyncs.delete(key)
+    }
+  }
+  for (const key of [...syncSeqByTarget.keys()]) {
+    if (key.startsWith('customer:')) {
+      syncSeqByTarget.delete(key)
+    }
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(SYNC_CACHE_SESSION_KEY)
+      if (raw && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw) as Record<string, string>
+        let mutated = false
+        for (const key of Object.keys(parsed)) {
+          if (key.startsWith('customer:')) {
+            delete parsed[key]
+            mutated = true
+          }
+        }
+        if (mutated) {
+          window.sessionStorage.setItem(SYNC_CACHE_SESSION_KEY, JSON.stringify(parsed))
+        }
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
 export function resetAttributionSyncCacheForTests(): void {
   syncedFingerprints.clear()
+  inFlightSyncs.clear()
+  syncSeqByTarget.clear()
+  memoryFallbackState.anonymousId = null
+  memoryFallbackState.attr = null
   if (typeof window !== 'undefined') {
     try {
       window.sessionStorage.removeItem(SYNC_CACHE_SESSION_KEY)
@@ -694,7 +1119,12 @@ function buildSyncRequestPayload(
   snapshot: StoreAttributionSnapshot,
   cartId?: string | null,
   customerId?: string | null
-): { targetKey: string; payload: StoreTrackingAttributionRequest } | null {
+): {
+  targetKey: string
+  expectedEntityType: 'cart' | 'customer' | 'session'
+  expectedEntityId: string
+  payload: StoreTrackingAttributionRequest
+} | null {
   const cleanCartId =
     typeof cartId === 'string' && cartId.trim() ? cartId.trim() : undefined
   const cleanCustomerId =
@@ -720,13 +1150,15 @@ function buildSyncRequestPayload(
     ...(Object.keys(lastTouch).length > 0 ? { last_touch: lastTouch } : {}),
   }
 
-  const targetKey = cleanCartId
-    ? `cart:${cleanCartId}`
+  const expectedEntityType: 'cart' | 'customer' | 'session' = cleanCartId
+    ? 'cart'
     : cleanCustomerId
-      ? `customer:${cleanCustomerId}`
-      : `session:${cleanAnonId}`
+      ? 'customer'
+      : 'session'
+  const expectedEntityId = (cleanCartId ?? cleanCustomerId ?? cleanAnonId)!
+  const targetKey = `${expectedEntityType}:${expectedEntityId}`
 
-  return { targetKey, payload }
+  return { targetKey, expectedEntityType, expectedEntityId, payload }
 }
 
 async function postAttributionOnce(
@@ -760,14 +1192,15 @@ async function postAttributionOnce(
 
 /**
  * Asynchronously syncs the current first-party attribution snapshot to
- * Next.js BFF `/api/tracking/attribution` -> Medusa `POST /store/tracking/attribution`.
+ * Next.js BFF `/api/tracking/attribution` (or `/account/api/tracking/attribution`
+ * for customer-targeted bindings) -> Medusa `POST /store/tracking/attribution`.
  *
- * - Deduplicates identical `(target, snapshot)` pairs within the browser session
- *   so repeated navigations never spam the backend.
+ * Guarantees:
+ * - Coalesces concurrent in-flight identical `(target, snapshot)` Promises (P2-03).
+ * - Deduplicates identical completed `(target, snapshot)` pairs per session,
+ *   ONLY after verifying `entity_type`, `entity_id`, and boolean `source_locked`
+ *   match the requested target and no newer sync superseded it (P2-03).
  * - Fire-and-forget safe: swallows all errors and never throws or blocks UX.
- * - Falls back once to `/account/api/tracking/attribution` if a logged-in customer's
- *   account-scoped cart/customer target returns 401 on `/api/tracking/attribution`
- *   (because HttpOnly customer auth cookies are scoped to `Path=/account`).
  */
 export async function syncAttributionToBackend(
   options: SyncAttributionOptions = {}
@@ -795,36 +1228,72 @@ export async function syncAttributionToBackend(
       return null
     }
 
-    const primaryUrl = options.endpoint ?? '/api/tracking/attribution'
+    const inFlightKey = `${built.targetKey}\0${fingerprint}`
+    const existingInFlight = inFlightSyncs.get(inFlightKey)
+    if (existingInFlight) {
+      return existingInFlight
+    }
+
+    const seq = (syncSeqByTarget.get(built.targetKey) ?? 0) + 1
+    syncSeqByTarget.set(built.targetKey, seq)
+
+    // Customer targets always require HttpOnly `Path=/account` auth cookies; route directly.
+    const defaultPrimaryUrl = built.payload.customer_id
+      ? '/account/api/tracking/attribution'
+      : '/api/tracking/attribution'
+    const primaryUrl = options.endpoint ?? defaultPrimaryUrl
     const authUrl = options.authenticatedEndpoint ?? '/account/api/tracking/attribution'
 
-    let result = await postAttributionOnce(primaryUrl, built.payload, fetchImpl)
+    let run: Promise<StoreTrackingAttributionResponse | null> | null = null
+    run = (async (): Promise<StoreTrackingAttributionResponse | null> => {
+      try {
+        let result = await postAttributionOnce(primaryUrl, built.payload, fetchImpl)
 
-    if (
-      !result.ok &&
-      result.status === 401 &&
-      authUrl !== primaryUrl &&
-      (built.payload.cart_id || built.payload.customer_id) &&
-      (result.body.code === 'CART_OWNERSHIP_CONFLICT' ||
-        result.body.code === 'CUSTOMER_MISMATCH')
-    ) {
-      result = await postAttributionOnce(authUrl, built.payload, fetchImpl)
-    }
+        if (
+          !result.ok &&
+          result.status === 401 &&
+          authUrl !== primaryUrl &&
+          (built.payload.cart_id || built.payload.customer_id) &&
+          (result.body.code === 'CART_OWNERSHIP_CONFLICT' ||
+            result.body.code === 'CUSTOMER_MISMATCH')
+        ) {
+          result = await postAttributionOnce(authUrl, built.payload, fetchImpl)
+        }
 
-    if (!result.ok) {
-      return null
-    }
+        if (!result.ok) {
+          return null
+        }
 
-    writeSyncedFingerprint(built.targetKey, fingerprint)
+        // Strict response contract validation before caching success fingerprint.
+        if (
+          result.body.entity_type !== built.expectedEntityType ||
+          result.body.entity_id !== built.expectedEntityId ||
+          typeof result.body.source_locked !== 'boolean'
+        ) {
+          return null
+        }
 
-    if (
-      typeof result.body.entity_type === 'string' &&
-      typeof result.body.entity_id === 'string' &&
-      typeof result.body.source_locked === 'boolean'
-    ) {
-      return result.body as unknown as StoreTrackingAttributionResponse
-    }
-    return null
+        // Only update cached fingerprint if no newer sync for this target superseded us.
+        if (syncSeqByTarget.get(built.targetKey) === seq) {
+          writeSyncedFingerprint(built.targetKey, fingerprint)
+        }
+
+        return {
+          entity_type: built.expectedEntityType,
+          entity_id: built.expectedEntityId,
+          source_locked: result.body.source_locked,
+        }
+      } catch {
+        return null
+      } finally {
+        if (run && inFlightSyncs.get(inFlightKey) === run) {
+          inFlightSyncs.delete(inFlightKey)
+        }
+      }
+    })()
+
+    inFlightSyncs.set(inFlightKey, run)
+    return run
   } catch {
     return null
   }

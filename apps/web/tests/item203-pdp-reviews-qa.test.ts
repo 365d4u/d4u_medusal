@@ -686,6 +686,11 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         res.end(JSON.stringify({}))
         return
       }
+      if (url.pathname === '/store/tracking/events' && req.method === 'POST') {
+        res.statusCode = 202
+        res.end(JSON.stringify({ event_id: 'mock_evt', queued: false }))
+        return
+      }
       res.statusCode = 404
       res.end(JSON.stringify({ message: 'Not found' }))
     })

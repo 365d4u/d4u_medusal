@@ -96,9 +96,16 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     trackedCardNoRef.current = card.card_no
 
     // Read-only telemetry: NEVER overwrite CRM source_locked attribution and NEVER send email/token.
+    // P2-01: Prefer stable non-secret card.id when exposed by backend DTO, falling back to public card_no.
+    const stableCardRef =
+      typeof (card as PublicPaymentCard & { id?: unknown }).id === 'string' &&
+      (card as PublicPaymentCard & { id?: string }).id?.trim()
+        ? (card as PublicPaymentCard & { id?: string }).id!.trim()
+        : card.card_no
     trackPaymentCardViewed?.({
       kind: 'custom',
-      cardRef: card.card_no,
+      cardRef: stableCardRef,
+      cardNo: card.card_no,
       amountCents: card.total_amount_cents,
       currency: card.currency_code,
       items: card.items.map((item) => ({

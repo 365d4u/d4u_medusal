@@ -1,5 +1,69 @@
+import { sanitizeFreeTextValue } from './attribution.ts'
 import { track, type TrackDispatchOptions } from './dispatcher.ts'
 import type { DispatchedWebEvent, TrackingItem } from './types.ts'
+
+export const MAX_SEARCH_QUERY_CHARS = 120
+
+interface PendingSearchNavigation {
+  normalizedLowerKey: string
+}
+
+let pendingSearchNav: PendingSearchNavigation | null = null
+
+/**
+ * Shared search query normalization (P1-07 + P2-05):
+ * - Collapses whitespace and trims
+ * - Scrubs phone numbers and private payment links
+ * - Applies the exact 120-character cap used by `<input maxLength={120}>` and catalog-api
+ *   so header submit, SearchBarClient, and results pages always produce identical keys.
+ */
+export function normalizeSearchQuery(raw: string): string {
+  const collapsed = (raw || '').trim().replace(/\s+/g, ' ')
+  if (!collapsed) return ''
+  const capped = Array.from(collapsed).slice(0, MAX_SEARCH_QUERY_CHARS).join('').trim()
+  return sanitizeFreeTextValue(capped, MAX_SEARCH_QUERY_CHARS) ?? ''
+}
+
+/**
+ * Marks an interactive search form submission so the subsequent `/search?q=...` or
+ * `/shop?q=...` mount consumes the handoff token instead of double-counting (even if
+ * SSR takes >5 seconds).
+ */
+export function markPendingSearchNavigation(rawQuery: string): void {
+  const key = normalizeSearchQuery(rawQuery).toLowerCase()
+  const fallbackKey = Array.from((rawQuery || '').trim().replace(/\s+/g, ' '))
+    .slice(0, MAX_SEARCH_QUERY_CHARS)
+    .join('')
+    .trim()
+    .toLowerCase()
+  const finalKey = key || fallbackKey
+  pendingSearchNav = finalKey ? { normalizedLowerKey: finalKey } : null
+}
+
+/**
+ * Consumes a pending search submission handoff if it matches `rawQuery`.
+ * Returns `true` if this results view was already counted on form submission.
+ */
+export function consumePendingSearchNavigation(rawQuery: string): boolean {
+  if (!pendingSearchNav) return false
+  const key = normalizeSearchQuery(rawQuery).toLowerCase()
+  const fallbackKey = Array.from((rawQuery || '').trim().replace(/\s+/g, ' '))
+    .slice(0, MAX_SEARCH_QUERY_CHARS)
+    .join('')
+    .trim()
+    .toLowerCase()
+  const candidate = key || fallbackKey
+  if (candidate && pendingSearchNav.normalizedLowerKey === candidate) {
+    pendingSearchNav = null
+    return true
+  }
+  pendingSearchNav = null
+  return false
+}
+
+export function resetPendingSearchNavigationForTests(): void {
+  pendingSearchNav = null
+}
 
 export function inferStorefrontPageType(pathname: string): string {
   const clean = (pathname || '/').split(/[?#]/, 1)[0] || '/'
@@ -12,7 +76,9 @@ export function inferStorefrontPageType(pathname: string): string {
   if (clean === '/search') return 'search'
   if (clean === '/cart') return 'cart'
   if (clean.startsWith('/checkout')) return 'checkout'
-  if (clean.startsWith('/pay')) return 'payment_card'
+  if (clean === '/pay' || clean.startsWith('/pay/') || clean.startsWith('/payit/')) {
+    return 'payment_card'
+  }
   if (clean === '/contact') return 'contact'
   if (clean.startsWith('/account')) return 'account'
   return 'content'
@@ -22,21 +88,33 @@ export function trackPageView(
   input: {
     pathname: string
     pageType?: string
+    navigationId?: string
   },
   options?: TrackDispatchOptions
 ): DispatchedWebEvent | null {
   const pageType = input.pageType ?? inferStorefrontPageType(input.pathname)
   const cleanPath = (input.pathname || '/').split(/[?#]/, 1)[0] || '/'
+  const isPayRoute =
+    cleanPath === '/pay' ||
+    cleanPath.startsWith('/pay/') ||
+    cleanPath.startsWith('/payit/') ||
+    pageType.startsWith('payment_card')
+
+  // Never put raw secret /pay/[token] into properties or dedup keys; enforce isolated attribution.
+  const safePathKey = isPayRoute ? '/pay/[token]' : cleanPath
+
   return track(
     {
       event_name: 'page_view',
+      isolated_attribution: isPayRoute,
       metadata: { page_type: pageType },
       properties: {
         page_type: pageType,
-        // Avoid exposing private payment tokens in client properties.
-        ...(cleanPath.startsWith('/pay/') ? { path_group: '/pay/[token]' } : { path: cleanPath }),
+        ...(isPayRoute ? { path_group: '/pay/[token]' } : { path: cleanPath }),
       },
-      dedup_key: `page_view:${cleanPath}`,
+      dedup_key: input.navigationId
+        ? `page_view:${input.navigationId}`
+        : `page_view:${safePathKey}`,
       dedup_window_ms: 1_500,
     },
     options
@@ -51,7 +129,12 @@ export function trackViewItem(
     isCustomQuote: boolean
     variantId?: string | null
     sku?: string | null
+    /**
+     * Retail unit price (standard items, including valid 0 cents) or estimated total min
+     * (custom items). NEVER pass a starter deposit as `priceCents` when no estimate exists (P2-07).
+     */
     priceCents?: number | null
+    estimatedMaxCents?: number | null
     estimatedPriceLabel?: string | null
     depositCents?: number | null
     currency?: string | null
@@ -64,6 +147,12 @@ export function trackViewItem(
     Number.isSafeInteger(input.priceCents) &&
     input.priceCents >= 0
       ? input.priceCents
+      : undefined
+  const safeEstimatedMaxCents =
+    typeof input.estimatedMaxCents === 'number' &&
+    Number.isSafeInteger(input.estimatedMaxCents) &&
+    input.estimatedMaxCents >= 0
+      ? input.estimatedMaxCents
       : undefined
   const safeDepositCents =
     typeof input.depositCents === 'number' &&
@@ -93,6 +182,12 @@ export function trackViewItem(
         handle: input.handle,
         title: input.title,
         is_custom: input.isCustomQuote,
+        ...(input.isCustomQuote && safePriceCents !== undefined
+          ? { estimated_min_cents: safePriceCents }
+          : {}),
+        ...(safeEstimatedMaxCents !== undefined
+          ? { estimated_max_cents: safeEstimatedMaxCents }
+          : {}),
         ...(input.estimatedPriceLabel
           ? { estimated_price_label: input.estimatedPriceLabel }
           : {}),
@@ -111,26 +206,38 @@ export function trackSearch(
   input: {
     query: string
     pageType?: string
+    /**
+     * When true (form submission / quick search click), marks a pending navigation
+     * handoff so the results page does not double-count even on >5s slow loads.
+     */
+    fromFormSubmit?: boolean
   },
   options?: TrackDispatchOptions
 ): DispatchedWebEvent | null {
-  const normalized = input.query.trim().replace(/\s+/g, ' ')
-  if (!normalized) return null
+  const rawTrimmed = (input.query || '').trim()
+  if (!rawTrimmed) return null
+
+  const cleanTerm = normalizeSearchQuery(rawTrimmed)
   const pageType = input.pageType ?? 'search'
+
+  if (input.fromFormSubmit) {
+    markPendingSearchNavigation(rawTrimmed)
+  }
+
   return track(
     {
       event_name: 'search',
       metadata: {
-        search_term: normalized,
         page_type: pageType,
+        ...(cleanTerm ? { search_term: cleanTerm } : {}),
       },
       properties: {
-        search_term: normalized,
         page_type: pageType,
+        ...(cleanTerm ? { search_term: cleanTerm } : { search_term_redacted: true }),
       },
-      // Deduplicate form submit immediately followed by /search?q=... or /shop?q=... mount.
-      dedup_key: `search:${normalized.toLowerCase()}`,
-      dedup_window_ms: 5_000,
+      // Short StrictMode guard only; cross-nav dedup is handled by the explicit handoff token.
+      dedup_key: `search:${pageType}:${cleanTerm ? cleanTerm.toLowerCase() : '_redacted'}`,
+      dedup_window_ms: 500,
     },
     options
   )
@@ -143,7 +250,12 @@ export function trackAddToWishlist(
     title?: string | null
     variantId?: string | null
     sku?: string | null
+    /**
+     * Retail unit price or custom estimated min price. NEVER pass a starter deposit
+     * as `priceCents` when no estimate exists (P2-07).
+     */
     priceCents?: number | null
+    depositCents?: number | null
     isCustomQuote?: boolean
     currency?: string | null
   },
@@ -154,6 +266,12 @@ export function trackAddToWishlist(
     Number.isSafeInteger(input.priceCents) &&
     input.priceCents >= 0
       ? input.priceCents
+      : undefined
+  const safeDepositCents =
+    typeof input.depositCents === 'number' &&
+    Number.isSafeInteger(input.depositCents) &&
+    input.depositCents >= 0
+      ? input.depositCents
       : undefined
   return track(
     {
@@ -176,6 +294,7 @@ export function trackAddToWishlist(
         ...(input.handle ? { handle: input.handle } : {}),
         ...(input.title ? { title: input.title } : {}),
         ...(input.isCustomQuote !== undefined ? { is_custom: input.isCustomQuote } : {}),
+        ...(safeDepositCents !== undefined ? { deposit_cents: safeDepositCents } : {}),
       },
       currency: input.currency ?? 'USD',
       ...(safePriceCents !== undefined ? { value_cents: safePriceCents } : {}),
@@ -311,10 +430,14 @@ export function trackPaymentCardViewed(
   input: {
     kind: 'custom' | 'invoice'
     /**
-     * Safe non-secret reference (e.g. `card_no` like `PC-2026-001` or `invoice.id`).
+     * Stable non-secret reference:
+     * - Custom payment cards: prefers `card.id` when exposed by backend DTO, otherwise
+     *   falls back to non-secret public `card_no` (e.g. `PC-2026-001`).
+     * - Invoices: native Medusa `invoice.id` (order ID).
      * NEVER pass raw secret URL token or plaintext customer email.
      */
     cardRef: string
+    cardNo?: string | null
     amountCents?: number | null
     currency?: string | null
     items?: TrackingItem[]
@@ -333,6 +456,8 @@ export function trackPaymentCardViewed(
   return track(
     {
       event_name: 'payment_card_viewed',
+      // P1-03: strictly isolate from payer device cookies/attribution across all adapters.
+      isolated_attribution: true,
       items: input.items ?? [],
       metadata: {
         payment_card_id: input.cardRef,
@@ -341,6 +466,7 @@ export function trackPaymentCardViewed(
       properties: {
         card_kind: input.kind,
         payment_card_id: input.cardRef,
+        ...(input.cardNo ? { card_no: input.cardNo } : {}),
         ...(safeAmount !== undefined ? { amount_cents: safeAmount } : {}),
       },
       currency: input.currency ?? 'USD',

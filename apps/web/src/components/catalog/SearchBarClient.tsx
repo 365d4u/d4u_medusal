@@ -21,7 +21,7 @@ export function SearchBarClient({ initialQuery }: SearchBarClientProps) {
     e.preventDefault()
     const trimmed = query.trim()
     if (trimmed) {
-      trackSearch({ query: trimmed, pageType: 'search_bar' })
+      trackSearch({ query: trimmed, pageType: 'search_bar', fromFormSubmit: true })
       router.push(`/search?q=${encodeURIComponent(trimmed)}`)
     } else {
       router.push('/search')

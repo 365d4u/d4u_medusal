@@ -20,7 +20,10 @@ import {
   validateMutationRequest,
   type BffRuntimeOptions,
 } from '../bff-auth.ts'
-import { hasReservedServerEventIdPrefix } from './adapters.ts'
+import {
+  hasReservedServerEventIdPrefix,
+  isPaymentCardIsolatedEvent,
+} from './adapters.ts'
 import type { StoreTrackingEventName } from './types.ts'
 
 const SERVER_ONLY_EVENTS = new Set<string>(SERVER_TRACKING_EVENTS)
@@ -97,10 +100,25 @@ function buildPublicForwardedHeaders(
   return headers
 }
 
+type UpstreamSuccessValidator = (body: Record<string, unknown>) => boolean
+
+function isValidAttributionUpstreamBody(body: Record<string, unknown>): boolean {
+  return (
+    typeof body.entity_type === 'string' &&
+    typeof body.entity_id === 'string' &&
+    typeof body.source_locked === 'boolean'
+  )
+}
+
+function isValidEventUpstreamBody(body: Record<string, unknown>): boolean {
+  return typeof body.event_id === 'string' && typeof body.queued === 'boolean'
+}
+
 async function forwardPublicTrackingPost(
   request: Request,
   upstreamPath: string,
   payload: Record<string, unknown>,
+  validateSuccessBody: UpstreamSuccessValidator,
   options: BffRuntimeOptions = {}
 ): Promise<Response> {
   const env = options.env ?? process.env
@@ -135,7 +153,7 @@ async function forwardPublicTrackingPost(
       isTimedOut: () => timedOut,
     })
 
-    let parsedBody: Record<string, unknown> = {}
+    let parsedBody: Record<string, unknown> | null = null
     if (rawText) {
       try {
         const parsed = JSON.parse(rawText)
@@ -143,12 +161,30 @@ async function forwardPublicTrackingPost(
           parsedBody = parsed as Record<string, unknown>
         }
       } catch {
-        parsedBody = {}
+        parsedBody = null
       }
     }
 
     const retryAfter = response.headers.get('retry-after')
-    return jsonBffResponse(parsedBody, {
+
+    // Validate 2xx upstream JSON contract rather than silently passing malformed/empty bodies (P2-04).
+    if (response.ok) {
+      if (!parsedBody || !validateSuccessBody(parsedBody)) {
+        return jsonBffResponse(
+          {
+            code: 'INVALID_UPSTREAM_RESPONSE',
+            message: 'Tracking upstream returned an invalid response payload.',
+          },
+          { status: 502 }
+        )
+      }
+      return jsonBffResponse(parsedBody, {
+        status: response.status,
+        extraHeaders: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+      })
+    }
+
+    return jsonBffResponse(parsedBody ?? { code: `HTTP_${response.status}` }, {
       status: response.status,
       extraHeaders: retryAfter ? { 'Retry-After': retryAfter } : undefined,
     })
@@ -178,30 +214,48 @@ async function forwardTrackingPostWithOptionalAuth(
   request: Request,
   upstreamPath: string,
   payload: Record<string, unknown>,
-  options: BffRuntimeOptions = {}
+  validateSuccessBody: UpstreamSuccessValidator,
+  options: BffRuntimeOptions & { forceAnonymous?: boolean } = {}
 ): Promise<Response> {
-  const authCookies = readAuthCookies(request)
-  if (authCookies.accessToken || authCookies.refreshToken) {
-    const result = await executeAuthenticatedMedusa(request, {
-      method: 'POST',
-      upstreamPath,
-      body: payload,
-      maxResponseBytes: options.maxResponseBytes ?? MAX_TRACKING_UPSTREAM_RESPONSE_BYTES,
-      ...options,
-    })
-    return jsonBffResponse(result.body, {
-      status: result.status,
-      setCookies: result.setCookies,
-      extraHeaders: result.retryAfter ? { 'Retry-After': result.retryAfter } : undefined,
-    })
+  if (!options.forceAnonymous) {
+    const authCookies = readAuthCookies(request)
+    if (authCookies.accessToken || authCookies.refreshToken) {
+      const result = await executeAuthenticatedMedusa(request, {
+        method: 'POST',
+        upstreamPath,
+        body: payload,
+        maxResponseBytes: options.maxResponseBytes ?? MAX_TRACKING_UPSTREAM_RESPONSE_BYTES,
+        ...options,
+      })
+      if (result.status >= 200 && result.status < 300 && !validateSuccessBody(result.body)) {
+        return jsonBffResponse(
+          {
+            code: 'INVALID_UPSTREAM_RESPONSE',
+            message: 'Tracking upstream returned an invalid response payload.',
+          },
+          { status: 502, setCookies: result.setCookies }
+        )
+      }
+      return jsonBffResponse(result.body, {
+        status: result.status,
+        setCookies: result.setCookies,
+        extraHeaders: result.retryAfter ? { 'Retry-After': result.retryAfter } : undefined,
+      })
+    }
   }
-  return forwardPublicTrackingPost(request, upstreamPath, payload, options)
+  return forwardPublicTrackingPost(
+    request,
+    upstreamPath,
+    payload,
+    validateSuccessBody,
+    options
+  )
 }
 
 /**
- * Same-origin BFF handler for `POST /api/tracking/attribution` (and `/account/api/tracking/attribution`).
+ * Same-origin BFF handler for `POST /api/tracking/attribution` and `POST /account/api/tracking/attribution`.
  * - Enforces same-origin CSRF check + `application/json` Content-Type + 32 KiB body cap.
- * - Strictly validates payload against Wave 1 `parseStoreTrackingAttribution`.
+ * - Strictly validates payload against Wave 1 R2 `parseStoreTrackingAttribution`.
  * - Forwards customer login session (when auth cookies are present) + publishable key + client context
  *   to Medusa `POST /store/tracking/attribution`.
  */
@@ -235,17 +289,19 @@ export async function handleTrackingAttributionPost(
     request,
     '/store/tracking/attribution',
     validated,
+    isValidAttributionUpstreamBody,
     options
   )
 }
 
 /**
- * Same-origin BFF handler for `POST /api/tracking/events` (and `/account/api/tracking/events`).
+ * Same-origin BFF handler for `POST /api/tracking/events`.
  * - Enforces same-origin CSRF check + `application/json` Content-Type + 32 KiB body cap.
  * - Explicitly blocks the 4 server-authoritative events (`purchase`, `custom_payment_received`,
- *   `order_refunded`, `complete_registration`) and reserved server event_id prefixes at the BFF layer.
- * - Strictly validates payload against Wave 1 `parseStoreTrackingEvent` and forwards ONLY the
- *   allowlisted Store wire fields to Medusa `POST /store/tracking/events`.
+ *   `order_refunded`, `complete_registration`) and reserved server event_id prefixes.
+ * - Strictly isolates `payment_card_viewed` and `/pay/*` page views (P1-03): strips any
+ *   device attribution and forces the anonymous public path (never attaches customer auth).
+ * - Preserves distinguishable upstream status codes, `Retry-After`, and validates 2xx JSON (P2-04).
  */
 export async function handleTrackingEventsPost(
   request: Request,
@@ -281,19 +337,23 @@ export async function handleTrackingEventsPost(
   }
 
   let wirePayload: StoreTrackingEventRequest
+  let forceAnonymous = false
   try {
     const parsed = parseStoreTrackingEvent(rawBody)
+    const cleanMetadata = parsed.metadata as StoreTrackingEventRequest['metadata']
+    forceAnonymous = isPaymentCardIsolatedEvent(parsed.event_name, cleanMetadata)
+
     wirePayload = {
       event_id: parsed.event_id,
       event_name: parsed.event_name as StoreTrackingEventName,
       source: parsed.source as 'web' | 'app',
       event_time: parsed.event_time,
       ...(parsed.items.length > 0 ? { items: parsed.items } : {}),
-      ...(Object.keys(parsed.attribution).length > 0
+      ...(!forceAnonymous && Object.keys(parsed.attribution).length > 0
         ? { attribution: parsed.attribution }
         : {}),
       ...(Object.keys(parsed.metadata).length > 0
-        ? { metadata: parsed.metadata as StoreTrackingEventRequest['metadata'] }
+        ? { metadata: cleanMetadata }
         : {}),
     }
   } catch (err) {
@@ -309,23 +369,11 @@ export async function handleTrackingEventsPost(
     )
   }
 
-  const response = await forwardTrackingPostWithOptionalAuth(
+  return forwardTrackingPostWithOptionalAuth(
     request,
     '/store/tracking/events',
     wirePayload as unknown as Record<string, unknown>,
-    options
+    isValidEventUpstreamBody,
+    { ...options, forceAnonymous }
   )
-
-  // Non-blocking telemetry degradation: if Medusa's tracking endpoint is not mounted (404)
-  // or temporarily unavailable (5xx), return 202 `{ event_id, queued: false }` so background
-  // web telemetry never pollutes browser consoles or disrupts shopper UX.
-  // Validation/security/rate-limit errors (400/401/403/413/429) still surface faithfully.
-  if (response.status === 404 || response.status >= 500) {
-    return jsonBffResponse(
-      { event_id: wirePayload.event_id, queued: false },
-      { status: 202 }
-    )
-  }
-
-  return response
 }

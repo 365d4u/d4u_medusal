@@ -3,16 +3,18 @@ import {
   createFirstPartyStoreAdapter,
   createZernioWebAdapter,
   hasReservedServerEventIdPrefix,
+  isPaymentCardIsolatedEvent,
   isServerAuthoritativeEventName,
   isStoreTrackingEventName,
 } from './adapters.ts'
 import {
   generateAnonymousId,
   getAttributionSnapshot,
-  sanitizeTrackingTextValue,
+  sanitizeFreeTextValue,
 } from './attribution.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
+  trackingText,
   type DispatchedWebEvent,
   type StoreAttributionSnapshot,
   type StoreEventMetadata,
@@ -129,7 +131,7 @@ function sanitizeProperties(
     } else if (typeof value === 'number' && Number.isFinite(value)) {
       out[key] = value
     } else if (typeof value === 'string') {
-      const clean = sanitizeTrackingTextValue(value, 256)
+      const clean = sanitizeFreeTextValue(value, 256)
       if (clean) out[key] = clean
     }
   }
@@ -144,9 +146,17 @@ function sanitizeStoreMetadata(
   for (const key of ALLOWED_STORE_METADATA_KEYS) {
     const val = raw[key]
     if (val == null) continue
-    const clean = sanitizeTrackingTextValue(val, 128)
-    if (clean) {
-      out[key] = clean
+    if (key === 'search_term') {
+      const clean = sanitizeFreeTextValue(val, 128)
+      if (clean) out[key] = clean
+      continue
+    }
+    const trimmed = typeof val === 'string' ? val.trim().slice(0, 128) : ''
+    if (!trimmed) continue
+    try {
+      out[key] = trackingText(trimmed, 128)
+    } catch {
+      // Drop invalid metadata field cleanly.
     }
   }
   return out
@@ -186,8 +196,10 @@ export interface TrackDispatchOptions {
  * Guarantees:
  * - Strictly rejects server-authoritative events (`purchase`, `custom_payment_received`,
  *   `order_refunded`, `complete_registration`) and reserved server event_id prefixes.
+ * - Automatically enforces empty isolated attribution `{}` for `payment_card_viewed`
+ *   and `/pay/*` views across ALL adapters (P1-03).
  * - Automatically populates unique `event_id`, ISO `event_time`, `source: 'web'`,
- *   and the current first-party `AttributionSnapshot`.
+ *   and the current first-party `AttributionSnapshot` for public storefront events.
  * - Dispatches asynchronously in parallel across all enabled adapters with strict
  *   error isolation (one failing adapter can never break other adapters or UI flows).
  */
@@ -236,8 +248,17 @@ export function track(
         ? new Date(input.event_time).toISOString()
         : new Date(now).toISOString()
 
-    const baseAttribution = options.attributionSnapshot ?? getAttributionSnapshot()
-    const attribution = mergeAttributionSnapshots(baseAttribution, input.attribution)
+    const cleanMetadata = sanitizeStoreMetadata(input.metadata)
+    const shouldIsolateAttribution =
+      Boolean(input.isolated_attribution) ||
+      isPaymentCardIsolatedEvent(rawName, cleanMetadata)
+
+    const attribution: StoreAttributionSnapshot = shouldIsolateAttribution
+      ? {}
+      : mergeAttributionSnapshots(
+          options.attributionSnapshot ?? getAttributionSnapshot(),
+          input.attribution
+        )
 
     const event: DispatchedWebEvent = {
       event_id: eventId,
@@ -246,7 +267,7 @@ export function track(
       source: 'web',
       items: Array.isArray(input.items) ? input.items : [],
       attribution,
-      metadata: sanitizeStoreMetadata(input.metadata),
+      metadata: cleanMetadata,
       properties: sanitizeProperties(input.properties),
       ...(typeof input.currency === 'string' && input.currency.trim()
         ? { currency: input.currency.trim().toUpperCase() }

@@ -245,7 +245,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
           (item) => item.variant_id === variantId
         )
         const parsedUnitPrice = addedLine?.unit_price
-          ? parseMajorToCents(addedLine.unit_price)
+          ? parseMajorToCents(addedLine.unit_price, { allowZero: true })
           : null
         void syncAttributionToBackend?.({ cartId: result.cart.id })
         trackAddToCart?.({

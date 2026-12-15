@@ -16,6 +16,11 @@ import {
   type ReviewStoreArtifactPayload,
   type ReviewStoreArtifactResponse,
 } from './store-api.ts'
+import {
+  clearCustomerAttributionSyncCache,
+  getAttributionSnapshot,
+  syncAttributionToBackend,
+} from './tracking/attribution.ts'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -646,6 +651,34 @@ export async function requestAccountOtp(
   })
 }
 
+function onAccountAuthSuccess(
+  result: AccountAuthSuccessResponse,
+  fetchImpl?: typeof fetch
+): void {
+  clearLegacyCustomerSessionStorage()
+  clearCustomerAttributionSyncCache()
+  notifySessionChanged()
+
+  const customerId =
+    typeof result?.customer?.id === 'string' && result.customer.id.trim()
+      ? result.customer.id.trim()
+      : null
+  if (!customerId) return
+
+  // Bind existing first-party attribution snapshot to the authenticated customer
+  // via `/account/api/tracking/attribution` (never emits `complete_registration` from Web).
+  const snapshot = getAttributionSnapshot()
+  if (snapshot.anonymous_id || snapshot.first_touch || snapshot.last_touch) {
+    void syncAttributionToBackend({
+      customerId,
+      snapshot,
+      endpoint: '/account/api/tracking/attribution',
+      authenticatedEndpoint: '/account/api/tracking/attribution',
+      ...(fetchImpl ? { fetchImpl } : {}),
+    })
+  }
+}
+
 export async function verifyAccountOtp(
   payload: {
     email: string
@@ -668,8 +701,7 @@ export async function verifyAccountOtp(
     '/account/api/auth/otp/verify',
     { method: 'POST', body, fetchImpl }
   )
-  clearLegacyCustomerSessionStorage()
-  notifySessionChanged()
+  onAccountAuthSuccess(result, fetchImpl)
   return result
 }
 
@@ -687,8 +719,7 @@ export async function loginWithAccountPassword(
     '/account/api/auth/password/login',
     { method: 'POST', body, fetchImpl }
   )
-  clearLegacyCustomerSessionStorage()
-  notifySessionChanged()
+  onAccountAuthSuccess(result, fetchImpl)
   return result
 }
 
@@ -712,8 +743,7 @@ export async function resetAccountPassword(
     '/account/api/auth/password/reset',
     { method: 'POST', body, fetchImpl }
   )
-  clearLegacyCustomerSessionStorage()
-  notifySessionChanged()
+  onAccountAuthSuccess(result, fetchImpl)
   return result
 }
 
@@ -749,8 +779,7 @@ export async function loginWithGoogleIdToken(
     '/account/api/auth/google',
     { method: 'POST', body, fetchImpl }
   )
-  clearLegacyCustomerSessionStorage()
-  notifySessionChanged()
+  onAccountAuthSuccess(result, fetchImpl)
   return result
 }
 
@@ -796,6 +825,7 @@ export async function logoutAccount(
 
   if (localCleared || ok) {
     clearLegacyCustomerSessionStorage()
+    clearCustomerAttributionSyncCache()
     notifySessionChanged()
   }
 

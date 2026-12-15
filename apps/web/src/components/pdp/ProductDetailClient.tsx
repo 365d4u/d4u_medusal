@@ -211,14 +211,14 @@ export function ProductDetailClient({
       ? null
       : findMatchingVariant(product.variants, product.defaultSelection)
     const variantPriceCents = initialVariant?.price
-      ? parseMajorToCents(initialVariant.price)
+      ? parseMajorToCents(initialVariant.price, { allowZero: true })
       : product.minPrice
-        ? parseMajorToCents(product.minPrice)
+        ? parseMajorToCents(product.minPrice, { allowZero: true })
         : null
+    // P2-07: Only use estimated item total for custom quote price_cents; NEVER substitute
+    // a starter deposit as unit price when no item estimate is configured.
     const customPriceCents = product.isCustomQuote
-      ? (product.customPricing?.estimated_total_min_cents ??
-          product.customPricing?.deposit_cents ??
-          null)
+      ? (product.customPricing?.estimated_total_min_cents ?? null)
       : null
     const resolvedPriceCents =
       product.isCustomQuote
@@ -235,6 +235,7 @@ export function ProductDetailClient({
       variantId: initialVariant?.id ?? null,
       sku: initialVariant?.sku ?? null,
       priceCents: resolvedPriceCents,
+      estimatedMaxCents: product.customPricing?.estimated_total_max_cents ?? null,
       depositCents: product.customPricing?.deposit_cents ?? null,
       estimatedPriceLabel: product.customPricing?.estimated_price_note ?? null,
       currency:
@@ -279,7 +280,7 @@ export function ProductDetailClient({
           setWishlistMessage('Saved to your 365D4U wishlist.')
           if (res.saved) {
             const parsedPrice = selectedVariant?.price
-              ? parseMajorToCents(selectedVariant.price)
+              ? parseMajorToCents(selectedVariant.price, { allowZero: true })
               : null
             trackAddToWishlist?.({
               productId: product.id,
@@ -289,12 +290,11 @@ export function ProductDetailClient({
               sku: selectedVariant?.sku ?? null,
               priceCents:
                 product.isCustomQuote
-                  ? (product.customPricing?.estimated_total_min_cents ??
-                      product.customPricing?.deposit_cents ??
-                      null)
+                  ? (product.customPricing?.estimated_total_min_cents ?? null)
                   : parsedPrice !== null && parsedPrice >= 0
                     ? parsedPrice
                     : null,
+              depositCents: product.customPricing?.deposit_cents ?? null,
               isCustomQuote: product.isCustomQuote,
               currency:
                 selectedVariant?.currencyCode ??
@@ -367,7 +367,7 @@ export function ProductDetailClient({
       setSavedInWishlist(outcome.saved)
       if (outcome.saved) {
         const parsedPrice = selectedVariant?.price
-          ? parseMajorToCents(selectedVariant.price)
+          ? parseMajorToCents(selectedVariant.price, { allowZero: true })
           : null
         trackAddToWishlist?.({
           productId: product.id,
@@ -377,12 +377,11 @@ export function ProductDetailClient({
           sku: selectedVariant?.sku ?? null,
           priceCents:
             product.isCustomQuote
-              ? (product.customPricing?.estimated_total_min_cents ??
-                  product.customPricing?.deposit_cents ??
-                  null)
+              ? (product.customPricing?.estimated_total_min_cents ?? null)
               : parsedPrice !== null && parsedPrice >= 0
                 ? parsedPrice
                 : null,
+          depositCents: product.customPricing?.deposit_cents ?? null,
           isCustomQuote: product.isCustomQuote,
           currency:
             selectedVariant?.currencyCode ??

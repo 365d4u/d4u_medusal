@@ -307,7 +307,7 @@ export function SiteHeader({
     const trimmed = searchQuery.trim()
     setSearchOpen(false)
     if (trimmed) {
-      trackSearch({ query: trimmed, pageType: 'header_search' })
+      trackSearch({ query: trimmed, pageType: 'header_search', fromFormSubmit: true })
       router.push(`/search?q=${encodeURIComponent(trimmed)}`)
     } else {
       router.push('/shop')
@@ -971,6 +971,7 @@ export function SiteHeader({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                maxLength={120}
                 placeholder="Search Cuban chains, custom pendants, rings..."
                 autoFocus
                 className="w-full rounded-full border border-[#d4d4d4] bg-[#f8f8f8] pl-11 pr-4 py-3 text-sm text-[#111] placeholder:text-[#8c8c8c] focus:border-[#111] focus:bg-white focus:outline-none transition-colors"
@@ -994,7 +995,11 @@ export function SiteHeader({
                 type="button"
                 onClick={() => {
                   setSearchOpen(false)
-                  trackSearch({ query: term, pageType: 'header_quick_search' })
+                  trackSearch({
+                    query: term,
+                    pageType: 'header_quick_search',
+                    fromFormSubmit: true,
+                  })
                   router.push(`/search?q=${encodeURIComponent(term)}`)
                 }}
                 className="rounded-full border border-[#e5e5e5] bg-white px-3 py-1 text-xs font-medium text-[#333] hover:border-[#111] hover:text-[#111] transition-colors cursor-pointer"
