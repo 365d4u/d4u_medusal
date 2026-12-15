@@ -6,24 +6,28 @@ import {
   FileQuestion,
   Mail,
   MessageCircle,
+  MessageSquare,
   PackageCheck,
   Phone,
   ShieldCheck,
 } from 'lucide-react'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
-import { CONTACT_CHANNELS } from '@/content/pages/brand'
+import { CONTACT_CHANNELS, SITE_CONTACT_CONFIG } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
 export const metadata: Metadata = buildEditorialMetadata({
   path: '/contact',
   title: 'Contact Us',
   description:
-    'Reach the 365D4U | Custom365D concierge team 24/7 via email, WhatsApp/SMS, phone, or Instagram for custom jewelry quotes, order updates, and warranty support.',
+    'Reach the 365D4U | Custom365D concierge team 24/7 via iMessage/SMS, WhatsApp, phone, email, or Instagram for custom jewelry quotes, order updates, and warranty support.',
 })
 
 function ChannelIcon({ id }: { id: string }) {
   if (id === 'email') return <Mail aria-hidden="true" className="h-5 w-5 text-[#0B0B0B]" />
+  if (id === 'sms') {
+    return <MessageSquare aria-hidden="true" className="h-5 w-5 text-[#0B0B0B]" />
+  }
   if (id === 'whatsapp') {
     return <MessageCircle aria-hidden="true" className="h-5 w-5 text-[#0B0B0B]" />
   }
@@ -150,13 +154,13 @@ export default function ContactPage() {
             .
           </p>
           <p className="m-0 text-[13px] leading-[1.6] text-[#666666]">
-            By contacting us on WhatsApp or SMS, your messaging preferences are covered by our{' '}
+            By contacting us via iMessage, SMS, or WhatsApp, your messaging preferences are covered by our{' '}
             <Link
-              href="/sms-consent"
+              href={SITE_CONTACT_CONFIG.smsConsent.href}
               prefetch={false}
               className="text-[#0B0B0B] underline underline-offset-4"
             >
-              SMS Consent Policy
+              {SITE_CONTACT_CONFIG.smsConsent.label}
             </Link>{' '}
             and{' '}
             <Link
@@ -166,7 +170,7 @@ export default function ContactPage() {
             >
               Privacy Policy
             </Link>
-            .
+            . {SITE_CONTACT_CONFIG.smsConsent.tcpaNotice}
           </p>
         </div>
       </section>
@@ -232,11 +236,11 @@ export default function ContactPage() {
             Refund &amp; Returns
           </Link>
           <Link
-            href="/sms-consent"
+            href={SITE_CONTACT_CONFIG.smsConsent.href}
             prefetch={false}
             className="text-[#333333] hover:text-[#0B0B0B] underline underline-offset-4"
           >
-            SMS Consent Policy
+            {SITE_CONTACT_CONFIG.smsConsent.label}
           </Link>
         </div>
       </section>

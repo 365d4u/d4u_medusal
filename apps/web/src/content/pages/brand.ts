@@ -1,4 +1,27 @@
+import {
+  FLOATING_CONTACT_CHANNELS,
+  SITE_CONTACT_CONFIG,
+  getFloatingContactLayoutMode,
+  isFloatingContactListingPath,
+  isFloatingContactProductPath,
+  shouldShowFloatingContact,
+  type ContactChannelDefinition,
+  type FloatingContactLayoutMode,
+  type SmsConsentLinkConfig,
+} from './contact-config.ts'
 import { VERIFIED_EDITORIAL_MEDIA } from './editorial-routes.ts'
+
+export {
+  FLOATING_CONTACT_CHANNELS,
+  SITE_CONTACT_CONFIG,
+  getFloatingContactLayoutMode,
+  isFloatingContactListingPath,
+  isFloatingContactProductPath,
+  shouldShowFloatingContact,
+  type ContactChannelDefinition,
+  type FloatingContactLayoutMode,
+  type SmsConsentLinkConfig,
+}
 
 export interface ContactChannel {
   id: string
@@ -11,34 +34,41 @@ export interface ContactChannel {
 
 export const CONTACT_CHANNELS: readonly ContactChannel[] = [
   {
-    id: 'email',
-    label: 'Email Support',
-    value: 'support@custom365d.com',
-    href: 'mailto:support@custom365d.com',
-    helper: 'Best for order inquiries, invoices, design files, and warranty requests.',
+    id: SITE_CONTACT_CONFIG.imessageSms.id,
+    label: SITE_CONTACT_CONFIG.imessageSms.label,
+    value: SITE_CONTACT_CONFIG.imessageSms.displayValue,
+    href: SITE_CONTACT_CONFIG.imessageSms.href,
+    helper: SITE_CONTACT_CONFIG.imessageSms.helper,
   },
   {
-    id: 'whatsapp',
-    label: 'WhatsApp / SMS Concierge',
-    value: '+1 617-309-7363',
-    href: 'https://wa.me/16173097363',
-    external: true,
-    helper: 'Direct messaging for custom quotes, design previews, and production videos.',
+    id: SITE_CONTACT_CONFIG.whatsapp.id,
+    label: 'WhatsApp Concierge',
+    value: SITE_CONTACT_CONFIG.whatsapp.displayValue,
+    href: SITE_CONTACT_CONFIG.whatsapp.href,
+    external: SITE_CONTACT_CONFIG.whatsapp.external,
+    helper: SITE_CONTACT_CONFIG.whatsapp.helper,
   },
   {
-    id: 'phone',
-    label: 'Phone Support',
-    value: '1-617-309-7891',
-    href: 'tel:+16173097891',
-    helper: 'Call our client service line directly for urgent order assistance.',
+    id: SITE_CONTACT_CONFIG.call.id,
+    label: SITE_CONTACT_CONFIG.call.shortLabel,
+    value: SITE_CONTACT_CONFIG.call.displayValue,
+    href: SITE_CONTACT_CONFIG.call.href,
+    helper: SITE_CONTACT_CONFIG.call.helper,
   },
   {
-    id: 'instagram',
-    label: 'Instagram Direct',
-    value: '@custom365d',
-    href: 'https://instagram.com/custom365d',
-    external: true,
-    helper: 'Share reference images and browse recent completed custom commissions.',
+    id: SITE_CONTACT_CONFIG.email.id,
+    label: SITE_CONTACT_CONFIG.email.label,
+    value: SITE_CONTACT_CONFIG.email.displayValue,
+    href: SITE_CONTACT_CONFIG.email.href,
+    helper: SITE_CONTACT_CONFIG.email.helper,
+  },
+  {
+    id: SITE_CONTACT_CONFIG.instagram.id,
+    label: SITE_CONTACT_CONFIG.instagram.label,
+    value: SITE_CONTACT_CONFIG.instagram.displayValue,
+    href: SITE_CONTACT_CONFIG.instagram.href,
+    external: SITE_CONTACT_CONFIG.instagram.external,
+    helper: SITE_CONTACT_CONFIG.instagram.helper,
   },
 ] as const
 

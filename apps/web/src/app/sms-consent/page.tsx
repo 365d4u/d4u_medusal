@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { MessageSquareCheck, ShieldCheck } from 'lucide-react'
 import { EditorialCallout, EditorialSection } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { SMS_CONSENT_DISCLOSURES } from '@/content/pages/legal'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
@@ -112,21 +113,35 @@ export default function SmsConsentPage() {
             WhatsApp’s built-in mute/block controls.
           </li>
           <li>
-            <strong>Direct Concierge Contact:</strong> Message us on WhatsApp / SMS at{' '}
+            <strong>Direct Concierge Contact:</strong> Text us via iMessage / SMS at{' '}
             <a
-              href="https://wa.me/16173097363"
+              href={SITE_CONTACT_CONFIG.imessageSms.href}
+              className="font-medium text-[#0B0B0B] underline underline-offset-4"
+            >
+              {SITE_CONTACT_CONFIG.imessageSms.displayValue}
+            </a>
+            , message us on WhatsApp at{' '}
+            <a
+              href={SITE_CONTACT_CONFIG.whatsapp.href}
               target="_blank"
               rel="noopener noreferrer"
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              +1 617-309-7363
-            </a>{' '}
-            or email{' '}
+              {SITE_CONTACT_CONFIG.whatsapp.displayValue}
+            </a>
+            , call{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.call.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.call.displayValue}
+            </a>
+            , or email{' '}
+            <a
+              href={SITE_CONTACT_CONFIG.email.href}
+              className="font-medium text-[#0B0B0B] underline underline-offset-4"
+            >
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>
             .
           </li>

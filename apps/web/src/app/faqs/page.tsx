@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { ChevronDown } from 'lucide-react'
 import { EditorialCallout } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import {
   buildFaqJsonLd,
   FAQ_ITEMS,
@@ -144,21 +145,30 @@ export default function FaqsPage() {
                         {item.id === 'start-process' ? (
                           <div className="pt-2 flex flex-wrap gap-3 text-[13px]">
                             <a
-                              href="https://instagram.com/custom365d"
+                              href={SITE_CONTACT_CONFIG.instagram.href}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="font-medium text-[#0B0B0B] underline underline-offset-4"
                             >
-                              Instagram @custom365d
+                              Instagram {SITE_CONTACT_CONFIG.instagram.displayValue}
                             </a>
                             <span className="text-[#CCCCCC]">·</span>
                             <a
-                              href="https://wa.me/16173097363"
+                              href={SITE_CONTACT_CONFIG.imessageSms.href}
+                              className="font-medium text-[#0B0B0B] underline underline-offset-4"
+                            >
+                              {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
+                              {SITE_CONTACT_CONFIG.imessageSms.displayValue}
+                            </a>
+                            <span className="text-[#CCCCCC]">·</span>
+                            <a
+                              href={SITE_CONTACT_CONFIG.whatsapp.href}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="font-medium text-[#0B0B0B] underline underline-offset-4"
                             >
-                              WhatsApp / SMS +1 617-309-7363
+                              {SITE_CONTACT_CONFIG.whatsapp.label}{' '}
+                              {SITE_CONTACT_CONFIG.whatsapp.displayValue}
                             </a>
                             <span className="text-[#CCCCCC]">·</span>
                             <Link

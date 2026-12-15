@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
 import { DailyShipmentsToast } from '@/components/storefront/DailyShipmentsToast'
+import { FloatingContactWidget } from '@/components/storefront/FloatingContactWidget'
 import { isStandaloneAuthPath } from '@/lib/login-showcase'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
 
@@ -46,6 +47,7 @@ export function StorefrontChrome({
       />
       <div className="flex-1 flex flex-col">{children}</div>
       <DailyShipmentsToast />
+      <FloatingContactWidget />
       <SiteFooter />
     </>
   )
