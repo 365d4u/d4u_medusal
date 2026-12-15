@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
-import { localDate, WooError } from './woocommerce-contract'
-import { wooMobileOrigin } from './woo-mobile-auth'
+import { localDate, WooError } from '../../lib/woocommerce-contract'
+import { wooMobileOrigin } from './auth'
 
 const siteName = '365D4U'
 const xmlRpcMethods = ['demo.sayHello', 'system.listMethods', 'wp.getUsersBlogs']

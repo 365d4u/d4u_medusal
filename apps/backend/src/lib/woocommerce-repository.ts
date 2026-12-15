@@ -2,7 +2,11 @@ import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
 import { legacyOrder, nativeOrder, orderSource, metaObject, wooError, wpDate } from './woocommerce-contract'
-import { orderSearchPredicate } from './woo-mobile-order-search'
+
+type OrderSearch = {
+  term: string
+  predicate: (term: string, params: any[]) => string
+}
 
 // Both namespaces retain their existing IDs. A collision fails closed; neither wins silently.
 export const wooOrdersCTE=`WITH native AS (
@@ -69,7 +73,7 @@ export class WooRepository {
     if(!row)throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     return this.serialize(row)
   }
-  async list(options:any, mobileStaffId?:string){
+  async list(options:any, mobileStaffId?:string, search?:OrderSearch){
     const {status,after,before,page,per_page,order,orderby}=options
     const column=orderby==='id'?'number::bigint':orderby==='modified'?'updated_at':'created_at'
     let where=`($1='any' OR status=ANY(string_to_array($1,','))) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
@@ -81,9 +85,9 @@ export class WooRepository {
     if(options.modifiedAfter)where+=` AND updated_at>$${params.push(options.modifiedAfter)}::timestamptz`
     if(options.include?.length)where+=` AND number=ANY($${params.push(options.include)}::text[])`
     if(options.exclude?.length)where+=` AND NOT (number=ANY($${params.push(options.exclude)}::text[]))`
-    if(options.search)where+=' AND '+orderSearchPredicate(options.search,params)
+    if(search?.term)where+=' AND '+search.predicate(search.term,params)
     const direction=order==='asc'?'ASC':'DESC'
-    const exact=/^\d+$/.test(options.search??'')?'$'+params.push(options.search):null
+    const exact=search && /^\d+$/.test(search.term)?'$'+params.push(search.term):null
     const sorted=(prefix:string)=>`${prefix}${column} ${direction} NULLS LAST, ${prefix}number::bigint ${direction}`
     // Staff entering an existing order number expect that single order. A number
     // found only in another employee's orders must not suppress visible phone or postcode hits.

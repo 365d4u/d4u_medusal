@@ -1,12 +1,12 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Modules } from '@medusajs/framework/utils'
-import { database } from '../modules/payment-shared/security'
-import { allowsStaffRequest, currentStaffGrant, staffAccessEnabled } from './staff-access'
-import { passwordEnabled } from '../modules/staff-iam/config'
-import { accountIp, accountLimiter } from './account-rate-limit'
-import { AccountError } from '../modules/customer-account/errors'
-import { wooError } from './woocommerce-contract'
+import { database } from '../../modules/payment-shared/security'
+import { allowsStaffRequest, currentStaffGrant, staffAccessEnabled } from '../../lib/staff-access'
+import { passwordEnabled } from '../../modules/staff-iam/config'
+import { accountIp, accountLimiter } from '../../lib/account-rate-limit'
+import { AccountError } from '../../modules/customer-account/errors'
+import { wooError } from '../../lib/woocommerce-contract'
 
 export type MobileRequest = MedusaRequest<Record<string, unknown>>
 type DeviceRequest = { headers: { authorization?: string } }

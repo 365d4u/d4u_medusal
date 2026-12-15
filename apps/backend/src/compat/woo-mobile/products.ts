@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { getVariantAvailability, QueryContext } from '@medusajs/framework/utils'
-import { database } from '../modules/payment-shared/security'
-import { localDate, money, positiveId, wooError, wpDate } from './woocommerce-contract'
+import { database } from '../../modules/payment-shared/security'
+import { localDate, money, positiveId, wooError, wpDate } from '../../lib/woocommerce-contract'
 
 /** Woo product IDs are numeric. Preserve migrated WordPress IDs and reserve a
  * separate exact-in-JavaScript range for products created in Medusa. */

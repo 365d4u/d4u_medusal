@@ -1,4 +1,1 @@
-import { mobilePasswords, mobileNewPassword } from '../../../../../../../lib/woo-mobile-auth-http'
-
-export const GET = mobilePasswords
-export const POST = mobileNewPassword
+export { mobilePasswords as GET, mobileNewPassword as POST } from '../../../../../../../compat/woo-mobile/auth-http'

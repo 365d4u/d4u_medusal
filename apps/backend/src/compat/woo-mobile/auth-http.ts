@@ -1,8 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { wooMobileRoute } from './woo-mobile-response'
+import { wooMobileRoute } from './response'
 import { devicePage, devicesForStaff, issueWooMobilePassword, listWooMobileDevices, requireWooMobileStaff,
-  revokeWooMobileDevice, setPairingSession, wooMobileLogin, wooMobileOrigin, wooMobileUser, wooPairingSession } from './woo-mobile-auth'
-import { WooError, wooError } from './woocommerce-contract'
+  revokeWooMobileDevice, setPairingSession, wooMobileLogin, wooMobileOrigin, wooMobileUser, wooPairingSession } from './auth'
+import { WooError, wooError } from '../../lib/woocommerce-contract'
 
 const loginPath = '/wp-login.php'
 const adminPath = '/wp-admin/'

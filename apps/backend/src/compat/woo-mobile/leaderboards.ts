@@ -1,9 +1,9 @@
-import { database } from '../modules/payment-shared/security'
-import { archiveDate, nativeOrders } from './woo-mobile-analytics'
-import { requireWooMobileStaff, wooMobileOrigin, wooMobileReadOwner } from './woo-mobile-auth'
-import { wooProductIdSql } from './woo-mobile-products'
-import { wooMobileRoute } from './woo-mobile-response'
-import { listOptions, localDate, wooError } from './woocommerce-contract'
+import { database } from '../../modules/payment-shared/security'
+import { archiveDate, nativeOrders } from './analytics'
+import { requireWooMobileStaff, wooMobileOrigin, wooMobileReadOwner } from './auth'
+import { wooProductIdSql } from './products'
+import { wooMobileRoute } from './response'
+import { listOptions, localDate, wooError } from '../../lib/woocommerce-contract'
 
 // Preserve Woo product IDs across migration so that the product lookup and ranking agree.
 // Only catalog lines participate. Custom amounts have no associated product.

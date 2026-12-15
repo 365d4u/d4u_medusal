@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { orderBase, positiveId } from './woocommerce-contract'
+import { orderBase, positiveId } from '../../lib/woocommerce-contract'
 
 function projectOrder(order: Record<string,any>, selection: unknown) {
   if (typeof selection !== 'string' || !selection.trim()) return order

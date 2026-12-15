@@ -1,6 +1,6 @@
-import { decimal } from '../modules/payment-shared/security'
-import { wooError } from './woocommerce-contract'
-import { validateInvoiceContact } from './invoices'
+import { decimal } from '../../modules/payment-shared/security'
+import { wooError } from '../../lib/woocommerce-contract'
+import { validateInvoiceContact } from '../../lib/invoices'
 
 export type MobileFee = {id: number, name: string, total: string, tax_status: 'taxable' | 'none'}
 export type MobileAmount = {fees: MobileFee[], note: string, email: string}
