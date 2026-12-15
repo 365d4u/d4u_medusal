@@ -1,3 +1,9 @@
+import type { StoreCustomProductPricing } from '../../shared/contracts/custom-product-pricing'
+import type {
+  ProductPricingSpecBatchResponse,
+  ProductPricingSpecResponse,
+  UpdateProductPricingSpecResponse,
+} from './custom-product-pricing'
 import { getIntlLocale, translateAdmin } from './admin-i18n'
 
 export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
@@ -1622,9 +1628,29 @@ export function shouldKeepPendingIdempotencyKey(
   return false
 }
 
+export interface AdminProductSummary {
+  id: string
+  title: string
+  handle?: string | null
+  status?: string | null
+  thumbnail?: string | null
+}
+
+export interface AdminProductListResponse {
+  products: AdminProductSummary[]
+  count: number
+  offset: number
+  limit: number
+}
+
+export interface CreateCustomDraftResponse extends CustomOrderRecord {
+  custom_pricing?: StoreCustomProductPricing | null
+  intended_deposit_cents?: number | null
+}
+
 async function requestJson<T>(
   path: string,
-  options: { method?: 'GET' | 'POST' | 'PATCH'; body?: Record<string, unknown> } = {}
+  options: { method?: 'GET' | 'POST' | 'PATCH' | 'PUT'; body?: Record<string, unknown> } = {}
 ): Promise<T> {
   const { method = 'GET', body } = options
   const response = await fetch(path, {
@@ -1693,13 +1719,53 @@ export const customOrdersApi = {
     title: string
     estimated_product_total_cents: number
     shipping_fee_cents?: number
+    intended_deposit_cents?: number
     threshold_policy_code?: string
     bundle_group_no?: string
     sku?: string
     specs?: CustomOrderSpecs
     note?: string
-  }): Promise<CustomOrderRecord> {
-    return requestJson<CustomOrderRecord>(ADMIN_BASE, { method: 'POST', body })
+  }): Promise<CreateCustomDraftResponse> {
+    return requestJson<CreateCustomDraftResponse>(ADMIN_BASE, { method: 'POST', body })
+  },
+
+  listReferenceProducts(params: {
+    q?: string
+    limit?: number
+  } = {}): Promise<AdminProductListResponse> {
+    return requestJson<AdminProductListResponse>(
+      `/admin/products${buildQueryString({
+        q: params.q?.trim() || undefined,
+        limit: params.limit ?? 20,
+        fields: 'id,title,handle,status,thumbnail',
+      })}`
+    )
+  },
+
+  getProductPricingSpec(productId: string): Promise<ProductPricingSpecResponse> {
+    return requestJson<ProductPricingSpecResponse>(
+      `${ADMIN_BASE}/product-specs/${encodeURIComponent(productId)}`
+    )
+  },
+
+  listProductPricingSpecs(productIds: string[]): Promise<ProductPricingSpecBatchResponse> {
+    const unique = [...new Set(productIds.map(id => id.trim()).filter(Boolean))].slice(0, 100)
+    if (unique.length === 0) {
+      return Promise.resolve({ specs: {} })
+    }
+    return requestJson<ProductPricingSpecBatchResponse>(
+      `${ADMIN_BASE}/product-specs${buildQueryString({ product_ids: unique.join(',') })}`
+    )
+  },
+
+  updateProductPricingSpec(
+    productId: string,
+    body: StoreCustomProductPricing
+  ): Promise<UpdateProductPricingSpecResponse> {
+    return requestJson<UpdateProductPricingSpecResponse>(
+      `${ADMIN_BASE}/product-specs/${encodeURIComponent(productId)}`,
+      { method: 'PUT', body: body as unknown as Record<string, unknown> }
+    )
   },
 
   updateOrderSpec(

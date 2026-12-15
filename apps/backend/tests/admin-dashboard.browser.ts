@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { after, before, test, type TestContext } from 'node:test'
 import { chromium, type Browser } from 'playwright'
 import { allowsStaffRequest, STAFF_PAGES } from '../src/lib/staff-access'
+import { formatCustomProductPricingDisplay, normalizeCustomProductPricingInput } from '../src/shared/contracts'
 
 const root = resolve(__dirname, '../.medusa/server/public/admin')
 const origin = 'https://admin.invalid'
@@ -1021,4 +1022,1077 @@ test('profile IAM workspace card wraps long values on 390x844 mobile and aligns 
     assert.ok(desktop.emailRight <= desktop.cardRight + 0.5, `Email overflows card at ${viewport.width}px`)
     assert.ok(desktop.scrollWidth <= desktop.viewportWidth, `Horizontal overflow at ${viewport.width}px`)
   }
+})
+
+test('product detail custom-product-pricing widget previews all 4 quote modes, validates bounds, saves exact cents, switches to standard, and translates cleanly', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.superAdmin = true
+  session.pages = ['products', 'custom-orders']
+
+  const productId = 'prod_bespoke_ring_01'
+  let specRecord: Record<string, unknown> | null = null
+  let currentSource: 'spec' | 'legacy_heuristic' | 'default_standard' = 'legacy_heuristic'
+  const putPayloads: Array<Record<string, unknown>> = []
+
+  await page.route(`${origin}/admin/**`, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const method = route.request().method()
+
+    if (path === `/admin/products/${productId}` && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: {
+          product: {
+            id: productId,
+            title: 'Bespoke Oval Emerald Ring',
+            handle: 'bespoke-oval-emerald-ring',
+            subtitle: 'Handcrafted 18K Yellow Gold',
+            description: 'Custom fine jewelry piece',
+            status: 'published',
+            is_giftcard: false,
+            discountable: false,
+            options: [],
+            variants: [],
+            images: [],
+            tags: [],
+            categories: [],
+            sales_channels: [],
+            metadata: {},
+            created_at: '2026-12-01T00:00:00Z',
+            updated_at: '2026-12-15T00:00:00Z',
+          },
+        },
+      })
+    }
+    if (path === `/admin/products/${productId}/variants` && method === 'GET') {
+      return route.fulfill({ status: 200, json: { variants: [], count: 0, offset: 0, limit: 20 } })
+    }
+    if (path === '/admin/store-management/product-attributes' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { attributes: {} } })
+    }
+    if (path === `/admin/custom-orders/product-specs/${productId}`) {
+      if (method === 'GET') {
+        const resolved = normalizeCustomProductPricingInput(
+          specRecord ?? { pricing_mode: currentSource === 'legacy_heuristic' ? 'custom_quote' : 'standard' }
+        )
+        return route.fulfill({
+          status: 200,
+          json: {
+            product_id: productId,
+            spec: specRecord,
+            resolved_pricing: resolved,
+            display: resolved.pricing_mode === 'custom_quote' ? formatCustomProductPricingDisplay(resolved) : null,
+            source: currentSource,
+          },
+        })
+      }
+      if (method === 'PUT') {
+        const body = route.request().postDataJSON() as Record<string, unknown>
+        putPayloads.push(body)
+        const normalized = normalizeCustomProductPricingInput(body)
+        specRecord = {
+          ...normalized,
+          product_id: productId,
+          updated_by: 'usr',
+          updated_at: '2026-12-15T08:30:00.000Z',
+        }
+        currentSource = 'spec'
+        return route.fulfill({
+          status: 200,
+          json: {
+            product_id: productId,
+            spec: specRecord,
+            display: normalized.pricing_mode === 'custom_quote' ? formatCustomProductPricingDisplay(normalized) : null,
+          },
+        })
+      }
+    }
+    if (
+      path === '/admin/shipping-profiles' ||
+      path === '/admin/collections' ||
+      path === '/admin/product-categories'
+    ) {
+      return route.fulfill({ status: 200, json: { [path.slice(7).replaceAll('-', '_')]: [], count: 0, offset: 0, limit: 20 } })
+    }
+    return route.fallback()
+  })
+
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
+  await checkLanguage(page, 'en', true)
+
+  await visit(`products/${productId}`)
+  const widget = page.getByTestId('custom-product-pricing-widget')
+  await widget.waitFor()
+  await widget.getByTestId('custom-pricing-source-badge').getByText('Legacy High-Custom Fallback').waitFor()
+  await widget.getByTestId('custom-pricing-legacy-notice').waitFor()
+
+  const depositInput = widget.getByTestId('custom-pricing-deposit-input')
+  const minInput = widget.getByTestId('custom-pricing-min-input')
+  const maxInput = widget.getByTestId('custom-pricing-max-input')
+  const noteInput = widget.getByTestId('custom-pricing-note-input')
+  const cardPreview = widget.getByTestId('custom-pricing-preview-card')
+  const pdpPreview = widget.getByTestId('custom-pricing-preview-pdp')
+  const saveBtn = widget.getByTestId('custom-pricing-save-btn')
+  const resetBtn = widget.getByTestId('custom-pricing-reset-btn')
+
+  // 1. Quote-only (all blank)
+  assert.match(await cardPreview.innerText(), /Custom Quote/)
+  assert.match(await cardPreview.innerText(), /Made to order · Request a quote/)
+
+  // 2. Deposit-only
+  await depositInput.fill('50')
+  assert.match(await cardPreview.innerText(), /Custom Quote/)
+  assert.match(await cardPreview.innerText(), /Start with \$50 deposit/)
+  assert.match(await pdpPreview.innerText(), /Start with \$50 Deposit · 100% credited toward your final piece/)
+
+  // 3. Single estimate (min only)
+  await minInput.fill('1200')
+  assert.match(await cardPreview.innerText(), /Est\. \$1,200/)
+  assert.match(await cardPreview.innerText(), /\$50 deposit to start/)
+
+  // 4. Range + deposit + note
+  await depositInput.fill('100')
+  await minInput.fill('950.50')
+  await maxInput.fill('1500')
+  await noteInput.fill('Final quote depends on stone size & gold karat')
+  assert.match(await cardPreview.innerText(), /Est\. \$950\.50 – \$1,500/)
+  assert.match(await cardPreview.innerText(), /\$100 deposit to start/)
+  assert.match(await pdpPreview.innerText(), /Start with \$100 Deposit · 100% credited toward your final piece/)
+  assert.match(await pdpPreview.innerText(), /Final quote depends on stone size & gold karat/)
+
+  // 5. Invalid deposit > min blocks PUT submission
+  await depositInput.fill('1000')
+  await widget.getByTestId('custom-pricing-deposit-error').waitFor()
+  await saveBtn.click()
+  assert.equal(putPayloads.length, 0, 'PUT must be blocked when deposit > min')
+
+  // Invalid min > max also blocks PUT
+  await depositInput.fill('100')
+  await minInput.fill('1600')
+  await maxInput.fill('1500')
+  await widget.getByTestId('custom-pricing-range-error').waitFor()
+  await saveBtn.click()
+  assert.equal(putPayloads.length, 0, 'PUT must be blocked when min > max')
+
+  // Restore valid range + fractional cents & save
+  await minInput.fill('950.50')
+  await maxInput.fill('1500')
+  await saveBtn.click()
+  await widget.getByTestId('custom-pricing-source-badge').getByText('Explicit Spec').waitFor()
+  await widget.getByTestId('custom-pricing-updated-at').waitFor()
+  assert.equal(putPayloads.length, 1)
+  assert.deepEqual(putPayloads[0], {
+    pricing_mode: 'custom_quote',
+    currency_code: 'usd',
+    deposit_cents: 10000,
+    estimated_total_min_cents: 95050,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: 'Final quote depends on stone size & gold karat',
+    self_serve_deposit_enabled: false,
+  })
+
+  // Reset restores saved values
+  await depositInput.fill('250')
+  await resetBtn.click()
+  assert.equal(await depositInput.inputValue(), '100')
+
+  // Check zero backdrop-blur & clean EN i18n
+  const hasBackdropBlur = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('*')).some(el => {
+      const s = getComputedStyle(el)
+      return (s.backdropFilter && s.backdropFilter !== 'none') ||
+        ((s as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter &&
+          (s as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter !== 'none')
+    })
+  )
+  assert.equal(hasBackdropBlur, false, 'backdrop-blur is forbidden')
+  await checkLanguage(page, 'en', false)
+
+  // Switch to zhCN and verify bilingual labels + switching back to standard
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  await visit(`products/${productId}`)
+  await widget.waitFor()
+  await widget.getByRole('heading', { name: '定制报价与启动定金', exact: true }).waitFor()
+  await widget.getByTestId('custom-pricing-source-badge').getByText('已显式配置').waitFor()
+  await checkLanguage(page, 'zhCN', false)
+
+  await widget.getByTestId('custom-pricing-mode-standard').click()
+  await widget.getByTestId('custom-pricing-standard-notice').waitFor()
+  await saveBtn.click()
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="custom-pricing-save-btn"]')?.hasAttribute('disabled') === true
+  )
+  assert.equal(putPayloads.length, 2)
+  assert.deepEqual(putPayloads[1], {
+    pricing_mode: 'standard',
+    currency_code: 'usd',
+    deposit_cents: null,
+    estimated_total_min_cents: null,
+    estimated_total_max_cents: null,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  })
+})
+
+test('product detail custom-product-pricing widget degrades gracefully on 403 read, 503 retry, and 403 write read-only boundary', async t => {
+  const { page, visit, session } = await dashboard(t, false)
+  session.superAdmin = false
+  session.pages = ['products']
+
+  const productId = 'prod_perm_check'
+  let specGetStatus = 403
+  let specPutStatus = 403
+  let specGetCount = 0
+
+  await page.route(`${origin}/admin/**`, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const method = route.request().method()
+
+    if (path === `/admin/products/${productId}` && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: {
+          product: {
+            id: productId,
+            title: 'Permission Boundary Ring',
+            handle: 'permission-boundary-ring',
+            status: 'published',
+            options: [],
+            variants: [],
+            images: [],
+            tags: [],
+            categories: [],
+            sales_channels: [],
+            metadata: {},
+          },
+        },
+      })
+    }
+    if (path === `/admin/products/${productId}/variants` && method === 'GET') {
+      return route.fulfill({ status: 200, json: { variants: [], count: 0, offset: 0, limit: 20 } })
+    }
+    if (path === '/admin/store-management/product-attributes' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { attributes: {} } })
+    }
+    if (path === `/admin/custom-orders/product-specs/${productId}`) {
+      if (method === 'GET') {
+        specGetCount += 1
+        if (specGetStatus === 403) {
+          return route.fulfill({ status: 403, json: { code: 'FORBIDDEN', message: 'Forbidden' } })
+        }
+        if (specGetStatus === 503) {
+          return route.fulfill({ status: 503, json: { code: 'IAM_UNAVAILABLE', message: 'IAM Unavailable' } })
+        }
+        const resolved = normalizeCustomProductPricingInput({
+          pricing_mode: 'custom_quote',
+          deposit_cents: 10000,
+          estimated_total_min_cents: 120000,
+          estimated_total_max_cents: 120000,
+        })
+        return route.fulfill({
+          status: 200,
+          json: {
+            product_id: productId,
+            spec: { ...resolved, product_id: productId, updated_by: 'admin', updated_at: '2026-12-15T00:00:00Z' },
+            resolved_pricing: resolved,
+            display: formatCustomProductPricingDisplay(resolved),
+            source: 'spec',
+          },
+        })
+      }
+      if (method === 'PUT' && specPutStatus === 403) {
+        return route.fulfill({ status: 403, json: { code: 'FORBIDDEN', message: 'Read-only staff cannot edit specs' } })
+      }
+    }
+    if (
+      path === '/admin/shipping-profiles' ||
+      path === '/admin/collections' ||
+      path === '/admin/product-categories'
+    ) {
+      return route.fulfill({ status: 200, json: { [path.slice(7).replaceAll('-', '_')]: [], count: 0, offset: 0, limit: 20 } })
+    }
+    return route.fallback()
+  })
+
+  // 1. 403 on GET: renders graceful restricted notice with zero extra requests; native product heading still works
+  await visit(`products/${productId}`)
+  await page.getByTestId('custom-pricing-forbidden').waitFor()
+  await page.getByRole('heading', { name: 'Permission Boundary Ring', exact: true }).first().waitFor()
+  await page.waitForTimeout(150)
+  assert.equal(specGetCount, 1, '403 read must not trigger retry loops or extra requests')
+
+  // 2. 503 on GET: renders 503 notice with Retry button and recovers when 200
+  specGetStatus = 503
+  await visit(`products/${productId}`)
+  await page.getByTestId('custom-pricing-unavailable-503').waitFor()
+  specGetStatus = 200
+  await page.getByTestId('custom-pricing-unavailable-503').getByRole('button').click()
+  await page.getByTestId('custom-pricing-deposit-input').waitFor()
+  assert.equal(await page.getByTestId('custom-pricing-deposit-input').inputValue(), '100')
+
+  // 3. 403 on PUT: switches widget into read-only mode with clear 403 error alert
+  await page.getByTestId('custom-pricing-deposit-input').fill('150')
+  await page.getByTestId('custom-pricing-save-btn').click()
+  await page.getByTestId('custom-pricing-readonly-badge').waitFor()
+  await page.getByTestId('custom-pricing-error-alert').waitFor()
+  assert.equal(await page.getByTestId('custom-pricing-save-btn').isDisabled(), true)
+})
+
+test('custom-orders Tab 1 Draft auto-fills deposit and single estimate from reference product, shows range hint, and preserves manual edits', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.superAdmin = true
+  session.pages = ['products', 'custom-orders']
+
+  const catalog = [
+    { id: 'prod_range_01', title: 'Emerald Halo Custom Ring', handle: 'emerald-halo' },
+    { id: 'prod_single_02', title: 'Solitaire Bespoke Pendant', handle: 'solitaire-pendant' },
+    { id: 'prod_std_03', title: 'Classic Ready Chain', handle: 'classic-chain' },
+  ]
+  const specsById: Record<string, Record<string, unknown>> = {
+    prod_range_01: {
+      product_id: 'prod_range_01',
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_cents: 10000,
+      estimated_total_min_cents: 95000,
+      estimated_total_max_cents: 150000,
+      estimated_price_note: 'Final quote depends on stone size',
+      self_serve_deposit_enabled: false,
+      updated_by: 'admin',
+      updated_at: '2026-12-15T00:00:00Z',
+    },
+    prod_single_02: {
+      product_id: 'prod_single_02',
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_cents: 15000,
+      estimated_total_min_cents: 120000,
+      estimated_total_max_cents: 120000,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: false,
+      updated_by: 'admin',
+      updated_at: '2026-12-15T00:00:00Z',
+    },
+    prod_std_03: {
+      product_id: 'prod_std_03',
+      pricing_mode: 'standard',
+      currency_code: 'usd',
+      deposit_cents: null,
+      estimated_total_min_cents: null,
+      estimated_total_max_cents: null,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: false,
+      updated_by: 'admin',
+      updated_at: '2026-12-15T00:00:00Z',
+    },
+  }
+  const createdDraftBodies: Array<Record<string, unknown>> = []
+  const storedOrders: Array<Record<string, unknown>> = []
+  const orderDetailsById = new Map<string, Record<string, unknown>>()
+
+  await page.route(`${origin}/admin/**`, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const method = route.request().method()
+
+    if (path === '/admin/products' && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: { products: catalog, count: catalog.length, offset: 0, limit: 20 },
+      })
+    }
+    if (path === '/admin/custom-orders/product-specs' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { specs: specsById } })
+    }
+    if (path.startsWith('/admin/custom-orders/product-specs/') && method === 'GET') {
+      const pid = decodeURIComponent(path.slice('/admin/custom-orders/product-specs/'.length))
+      const raw = specsById[pid]
+      if (!raw) return route.fulfill({ status: 404, json: { code: 'NOT_FOUND', message: 'Not found' } })
+      const resolved = normalizeCustomProductPricingInput(raw)
+      return route.fulfill({
+        status: 200,
+        json: {
+          product_id: pid,
+          spec: raw,
+          resolved_pricing: resolved,
+          display: resolved.pricing_mode === 'custom_quote' ? formatCustomProductPricingDisplay(resolved) : null,
+          source: 'spec',
+        },
+      })
+    }
+    if (path === '/admin/custom-orders' && method === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      createdDraftBodies.push(body)
+      const seqNo = createdDraftBodies.length
+      const orderId = `co_draft_ref_0${seqNo}`
+      const totalCents = Number(body.estimated_product_total_cents)
+      const shippingCents = Number(body.shipping_fee_cents ?? 0)
+      const grandTotal = totalCents + shippingCents
+      const orderRecord: Record<string, unknown> = {
+        id: orderId,
+        order_no: `CO-2026-009${seqNo}`,
+        bundle_group_no: null,
+        medusa_order_id: null,
+        customer_id: 'cus_vip_01',
+        customer_email: body.customer_email,
+        title: body.title,
+        status: 'draft',
+        current_stage: 1,
+        stage_started: false,
+        product_id: body.sku === 'SKU-PRESET-RING' ? 'prod_range_01' : 'prod_generic',
+        variant_id: 'var_generic',
+        sku: typeof body.sku === 'string' && body.sku ? body.sku : 'D4U-CUSTOM-JEWELRY',
+        product_classification: 'physical_custom_jewelry',
+        requires_shipping: true,
+        is_billable_digital_good: false,
+        currency_code: 'usd',
+        product_total_cents: totalCents,
+        shipping_fee_cents: shippingCents,
+        paid_total_cents: 0,
+        refunded_total_cents: 0,
+        threshold_policy_code: 'POLICY_B',
+        spec_json: body.specs ?? null,
+        staff_id: 'usr',
+        version: 1,
+        promoted_at: null,
+        cancelled_at: null,
+        cancellation_summary_json: null,
+        created_at: `2026-12-15T08:4${seqNo}:00Z`,
+        updated_at: `2026-12-15T08:4${seqNo}:00Z`,
+      }
+      storedOrders.unshift(orderRecord)
+      orderDetailsById.set(orderId, {
+        order: orderRecord,
+        progress: {
+          custom_order_id: orderId,
+          total_paid_cents: 0,
+          grand_total_cents: grandTotal,
+          remaining_balance_cents: grandTotal,
+          overpaid_cents: 0,
+          paid_ratio_bps: 0,
+          paid_percentage: 0,
+          is_fully_paid: false,
+          is_promoted_from_draft: false,
+          current_unlocked_stage: 0,
+          current_stage_locked_by_repricing: false,
+          next_stage_no: 1,
+          next_stage_shortfall_cents: 30000,
+          can_auto_unlock_next_stage: false,
+          highest_threshold_met_stage_no: 0,
+          stages: [],
+        },
+        cancellation_preview: {
+          custom_order_id: orderId,
+          total_paid_cents: 0,
+          highest_started_stage_no: 0,
+          highest_started_stage_code: 'not_started',
+          highest_started_stage_threshold_cents: 0,
+          reference_consumed_cents: 0,
+          reference_refundable_cents: 0,
+          approved_refund_cents: 0,
+          final_retained_cents: 0,
+          is_finance_override: false,
+        },
+        artifacts: [],
+        quote_revisions: [],
+        stage_overrides: [],
+        payments: [],
+      })
+      // Mirror real Wave 1 workflow (workflows/customization/orders.ts:31-50):
+      // - Generic fallback SKU has no product spec -> backend does NOT echo intended_deposit_cents.
+      // - Physical SKU with configured spec -> backend returns that SKU's spec deposit (10000), ignoring request body.
+      if (body.sku === 'SKU-PRESET-RING') {
+        const skuPricing = normalizeCustomProductPricingInput(specsById.prod_range_01)
+        return route.fulfill({
+          status: 201,
+          json: { ...orderRecord, custom_pricing: skuPricing, intended_deposit_cents: skuPricing.deposit_cents },
+        })
+      }
+      return route.fulfill({ status: 201, json: orderRecord })
+    }
+    if (path === '/admin/custom-orders' && method === 'GET') {
+      const statusFilter = url.searchParams.get('status')
+      const matches = statusFilter ? storedOrders.filter(o => o.status === statusFilter) : storedOrders
+      return route.fulfill({ status: 200, json: { orders: matches, count: matches.length, limit: 100, offset: 0 } })
+    }
+    if (path.startsWith('/admin/custom-orders/co_') && method === 'GET') {
+      const oid = path.slice('/admin/custom-orders/'.length)
+      const detail = orderDetailsById.get(oid)
+      if (detail) return route.fulfill({ status: 200, json: detail })
+    }
+    if (path === '/admin/payment-cards' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { payment_cards: [], count: 0, limit: 10, offset: 0 } })
+    }
+    return route.fallback()
+  })
+
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
+  await visit('custom-orders')
+
+  await page.getByRole('button', { name: 'New Custom Draft' }).click()
+  const refSelect = page.getByTestId('draft-reference-product-select')
+  const priceInput = page.getByTestId('draft-price-input')
+  const depositInput = page.getByTestId('draft-deposit-input')
+
+  // 1. Selecting single-estimate product auto-fills both deposit ($150.00) and estimated total ($1200.00)
+  await refSelect.click()
+  await page.getByRole('option', { name: /Solitaire Bespoke Pendant/ }).click()
+  await page.getByTestId('draft-estimate-autofilled-hint').waitFor()
+  assert.equal(await depositInput.inputValue(), '150.00')
+  assert.equal(await priceInput.inputValue(), '1200.00')
+
+  // 2. Switching to range product while untouched updates deposit ($100.00), clears single total (no guessing!), shows range hint & lower-bound button
+  await refSelect.click()
+  await page.getByRole('option', { name: /Emerald Halo Custom Ring/ }).click()
+  const rangeHint = page.getByTestId('draft-reference-range-hint')
+  await rangeHint.waitFor()
+  assert.match(await rangeHint.innerText(), /Est\. \$950 – \$1,500/)
+  assert.equal(await depositInput.inputValue(), '100.00')
+  assert.equal(await priceInput.inputValue(), '')
+  await page.getByTestId('draft-ref-price-note').waitFor()
+
+  // One-click lower bound button fills $950.00
+  await page.getByTestId('draft-use-range-min-btn').click()
+  assert.equal(await priceInput.inputValue(), '950.00')
+
+  // 3. Manual staff edits are NEVER overwritten when switching reference products
+  await priceInput.fill('1380.00')
+  await depositInput.fill('220.00')
+  await refSelect.click()
+  await page.getByRole('option', { name: /Solitaire Bespoke Pendant/ }).click()
+  await page.getByTestId('draft-reference-single-hint').waitFor()
+  await page.getByTestId('draft-reference-deposit-hint').waitFor()
+  assert.equal(await priceInput.inputValue(), '1380.00')
+  assert.equal(await depositInput.inputValue(), '220.00')
+
+  // 4a. Submit Draft with generic SKU: Wave 1 backend does NOT echo intended_deposit_cents, yet frontend pre-fills payable charge with local $220.00
+  await page.locator('#draft-email').fill('vip@example.com')
+  await page.locator('#draft-title').fill('Custom Bespoke Pendant for VIP')
+  await page.getByRole('button', { name: 'Create Draft & Add to Payable List' }).click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid="draft-reference-product-section"]'))
+  assert.equal(createdDraftBodies.length, 1)
+  assert.equal(createdDraftBodies[0].estimated_product_total_cents, 138000)
+  assert.deepEqual(createdDraftBodies[0].specs, { reference_product_id: 'prod_single_02' })
+  await page.getByText('CO-2026-0091', { exact: true }).first().waitFor()
+  assert.equal(await page.locator('input[inputmode="decimal"]').first().inputValue(), '220.00')
+
+  // 4b. Submit Draft with physical SKU and blank deposit: Wave 1 backend returns SKU spec deposit (10000), frontend pre-fills payable charge with $100.00
+  await page.getByRole('button', { name: 'New Custom Draft' }).click()
+  await page.locator('#draft-email').fill('vip@example.com')
+  await page.locator('#draft-title').fill('Physical SKU Ring Draft')
+  await page.getByTestId('draft-price-input').fill('1100.00')
+  await page.locator('#draft-sku').fill('SKU-PRESET-RING')
+  await page.getByRole('button', { name: 'Create Draft & Add to Payable List' }).click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid="draft-reference-product-section"]'))
+  await page.getByText('CO-2026-0092', { exact: true }).first().waitFor()
+  assert.equal(await page.locator('input[inputmode="decimal"]').first().inputValue(), '100.00')
+
+  // 5. Verify zhCN bilingual localization on Draft dropdown summaries and range hint (zero English leakage)
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  await visit('custom-orders')
+  await page.getByRole('button', { name: '新建定制草稿' }).click()
+  await page.getByTestId('draft-reference-product-select').click()
+  const zhOption = page.getByRole('option', { name: /Emerald Halo Custom Ring/ })
+  const zhOptionText = await zhOption.innerText()
+  assert.match(zhOptionText, /预估 \$950 – \$1,500 · 定金 \$100/)
+  assert.doesNotMatch(zhOptionText, /Est\.|deposit to start/i)
+  await zhOption.click()
+  const zhRangeHintText = await page.getByTestId('draft-reference-range-hint').innerText()
+  assert.match(zhRangeHintText, /参考预估区间：\$950 – \$1,500/)
+  assert.doesNotMatch(zhRangeHintText, /Est\./)
+  await checkLanguage(page, 'zhCN', false)
+})
+
+test('custom-orders Tab 1 blocks stale/404 reference drafts, guards non-USD currency mismatch, avoids 503 catalog retry loops, and clarifies bound ID in 403 fallback', async t => {
+  const { page, visit, session } = await dashboard(t, false)
+  session.superAdmin = false
+  session.pages = ['products', 'custom-orders']
+
+  const catalog = [
+    { id: 'prod_single_a', title: 'Single USD Pendant', handle: 'single-usd' },
+    { id: 'prod_range_b', title: 'Range USD Ring', handle: 'range-usd' },
+    { id: 'prod_eur_c', title: 'Paris EUR Bespoke Ring', handle: 'eur-ring' },
+  ]
+  const specsById: Record<string, Record<string, unknown>> = {
+    prod_single_a: {
+      product_id: 'prod_single_a',
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_cents: 15000,
+      estimated_total_min_cents: 120000,
+      estimated_total_max_cents: 120000,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: false,
+      updated_by: 'admin',
+      updated_at: '2026-12-15T00:00:00Z',
+    },
+    prod_range_b: {
+      product_id: 'prod_range_b',
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_cents: 10000,
+      estimated_total_min_cents: 95000,
+      estimated_total_max_cents: 150000,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: false,
+      updated_by: 'admin',
+      updated_at: '2026-12-15T00:00:00Z',
+    },
+    prod_eur_c: {
+      product_id: 'prod_eur_c',
+      pricing_mode: 'custom_quote',
+      currency_code: 'eur',
+      deposit_cents: 15000,
+      estimated_total_min_cents: 120000,
+      estimated_total_max_cents: 120000,
+      estimated_price_note: 'EUR atelier estimate',
+      self_serve_deposit_enabled: false,
+      updated_by: 'admin',
+      updated_at: '2026-12-15T00:00:00Z',
+    },
+  }
+
+  let catalogStatus = 503
+  let catalogGetCount = 0
+  let holdRangeB = false
+  let releaseRangeB: () => void = () => {}
+  const createdDraftBodies: Array<Record<string, unknown>> = []
+
+  await page.route(`${origin}/admin/**`, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const method = route.request().method()
+
+    if (path === '/admin/products' && method === 'GET') {
+      catalogGetCount += 1
+      if (catalogStatus !== 200) {
+        return route.fulfill({
+          status: catalogStatus,
+          json: { code: catalogStatus === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE', message: `HTTP ${catalogStatus}` },
+        })
+      }
+      return route.fulfill({ status: 200, json: { products: catalog, count: catalog.length, offset: 0, limit: 20 } })
+    }
+    if (path === '/admin/custom-orders/product-specs' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { specs: specsById } })
+    }
+    if (path.startsWith('/admin/custom-orders/product-specs/') && method === 'GET') {
+      const pid = decodeURIComponent(path.slice('/admin/custom-orders/product-specs/'.length))
+      if (pid === 'prod_range_b' && holdRangeB) {
+        await new Promise<void>(resolve => { releaseRangeB = resolve })
+      }
+      const raw = specsById[pid]
+      if (!raw) return route.fulfill({ status: 404, json: { code: 'NOT_FOUND', message: 'Product spec not found' } })
+      const resolved = normalizeCustomProductPricingInput(raw)
+      return route.fulfill({
+        status: 200,
+        json: {
+          product_id: pid,
+          spec: raw,
+          resolved_pricing: resolved,
+          display: resolved.pricing_mode === 'custom_quote' ? formatCustomProductPricingDisplay(resolved) : null,
+          source: 'spec',
+        },
+      })
+    }
+    if (path === '/admin/custom-orders' && method === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      createdDraftBodies.push(body)
+      return route.fulfill({
+        status: 201,
+        json: {
+          id: 'co_clean_01',
+          order_no: 'CO-2026-0101',
+          bundle_group_no: null,
+          medusa_order_id: null,
+          customer_id: 'cus_01',
+          customer_email: body.customer_email,
+          title: body.title,
+          status: 'draft',
+          current_stage: 1,
+          stage_started: false,
+          product_id: 'prod_generic',
+          variant_id: 'var_generic',
+          sku: 'D4U-CUSTOM-JEWELRY',
+          product_classification: 'physical_custom_jewelry',
+          requires_shipping: true,
+          is_billable_digital_good: false,
+          currency_code: 'usd',
+          product_total_cents: body.estimated_product_total_cents,
+          shipping_fee_cents: body.shipping_fee_cents ?? 0,
+          paid_total_cents: 0,
+          refunded_total_cents: 0,
+          threshold_policy_code: 'POLICY_B',
+          spec_json: body.specs ?? null,
+          staff_id: 'usr',
+          version: 1,
+          promoted_at: null,
+          cancelled_at: null,
+          cancellation_summary_json: null,
+          created_at: '2026-12-15T09:00:00Z',
+          updated_at: '2026-12-15T09:00:00Z',
+        },
+      })
+    }
+    if (path === '/admin/custom-orders' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { orders: [], count: 0, limit: 100, offset: 0 } })
+    }
+    if (path === '/admin/payment-cards' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { payment_cards: [], count: 0, limit: 10, offset: 0 } })
+    }
+    return route.fallback()
+  })
+
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
+  await visit('custom-orders')
+
+  // 1. P1-3: 503 on initial catalog load fires strictly ONCE (zero infinite retry loop) and supports manual Retry
+  await page.getByRole('button', { name: 'New Custom Draft' }).click()
+  await page.getByTestId('draft-ref-catalog-error').waitFor()
+  await page.waitForTimeout(450)
+  assert.equal(catalogGetCount, 1, '503 catalog error must not enter an automatic retry loop')
+  // Manual retry succeeds when catalog recovers
+  catalogStatus = 200
+  await page.getByTestId('draft-ref-catalog-retry-btn').click()
+  await page.getByTestId('draft-ref-catalog-error').waitFor({ state: 'detached' })
+  assert.equal(catalogGetCount, 2)
+
+  const refSelect = page.getByTestId('draft-reference-product-select')
+  const searchInput = page.getByTestId('draft-ref-search-input')
+  const lookupBtn = page.getByTestId('draft-ref-lookup-id-btn')
+  const priceInput = page.getByTestId('draft-price-input')
+  const depositInput = page.getByTestId('draft-deposit-input')
+
+  // 2. P1-1: Switching A -> B (pending) immediately clears A's auto-filled amounts and blocks submitting B while loading
+  await page.locator('#draft-email').fill('vip@example.com')
+  await page.locator('#draft-title').fill('Guard Test Draft')
+  await refSelect.click()
+  await page.getByRole('option', { name: /Single USD Pendant/ }).click()
+  await page.getByTestId('draft-estimate-autofilled-hint').waitFor()
+  assert.equal(await priceInput.inputValue(), '1200.00')
+  assert.equal(await depositInput.inputValue(), '150.00')
+
+  holdRangeB = true
+  await refSelect.click()
+  await page.getByRole('option', { name: /Range USD Ring/ }).click()
+  // Immediately cleared before B resolves!
+  assert.equal(await priceInput.inputValue(), '')
+  assert.equal(await depositInput.inputValue(), '')
+  assert.match(await page.getByTestId('draft-bound-ref-product').innerText(), /prod_range_b/)
+  // Even if staff fills a manual total while B is still loading, submit is blocked
+  await priceInput.fill('1100.00')
+  await page.getByRole('button', { name: 'Create Draft & Add to Payable List' }).click()
+  await page.waitForTimeout(100)
+  assert.equal(createdDraftBodies.length, 0, 'Must block draft submit while reference product is loading')
+  releaseRangeB()
+  holdRangeB = false
+  await page.getByTestId('draft-reference-range-hint').waitFor()
+
+  // 3. P1-1 (404 case): Lookup missing ID clears auto-filled values, preserves manual price, blocks submit until cleared
+  await page.getByTestId('draft-ref-clear-btn').click()
+  await priceInput.fill('')
+  await refSelect.click()
+  await page.getByRole('option', { name: /Single USD Pendant/ }).click()
+  await page.getByTestId('draft-estimate-autofilled-hint').waitFor()
+  assert.equal(await priceInput.inputValue(), '1200.00')
+  assert.equal(await depositInput.inputValue(), '150.00')
+
+  await searchInput.fill('prod_missing_404')
+  await lookupBtn.click()
+  await page.getByTestId('draft-ref-spec-error').waitFor()
+  assert.equal(await priceInput.inputValue(), '')
+  assert.equal(await depositInput.inputValue(), '')
+  assert.match(await page.getByTestId('draft-bound-ref-product').innerText(), /prod_missing_404/)
+  await priceInput.fill('999.00')
+  await page.getByRole('button', { name: 'Create Draft & Add to Payable List' }).click()
+  await page.waitForTimeout(100)
+  assert.equal(createdDraftBodies.length, 0, 'Must block draft submit when reference product failed with 404')
+
+  // Clearing unconfirmed reference allows submit with manual price and NO reference_product_id
+  await page.getByTestId('draft-ref-clear-btn').click()
+  assert.equal(await searchInput.inputValue(), '')
+  assert.equal(await priceInput.inputValue(), '999.00')
+  await page.getByRole('button', { name: 'Create Draft & Add to Payable List' }).click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid="draft-reference-product-section"]'))
+  assert.equal(createdDraftBodies.length, 1)
+  assert.equal(createdDraftBodies[0].estimated_product_total_cents, 99900)
+  assert.equal(createdDraftBodies[0].specs, undefined)
+
+  // 4. P1-2: EUR non-USD reference product MUST NOT auto-fill USD draft or expose one-click apply buttons
+  await page.getByRole('button', { name: 'New Custom Draft', exact: true }).click()
+  await refSelect.click()
+  await page.getByRole('option', { name: /Paris EUR Bespoke Ring/ }).click()
+  const mismatchBanner = page.getByTestId('draft-ref-currency-mismatch')
+  await mismatchBanner.waitFor()
+  const mismatchText = await mismatchBanner.innerText()
+  assert.match(mismatchText, /\bEUR\b/)
+  assert.match(mismatchText, /\bUSD\b/)
+  assert.equal(await priceInput.inputValue(), '')
+  assert.equal(await depositInput.inputValue(), '')
+  assert.equal(await page.getByTestId('draft-use-range-min-btn').count(), 0)
+  assert.equal(await page.getByTestId('draft-apply-single-estimate-btn').count(), 0)
+  assert.equal(await page.getByTestId('draft-apply-ref-deposit-btn').count(), 0)
+
+  // 5. P2-2: Catalog 403 fallback shows clear bound reference badge and Clear synchronously resets direct-ID input
+  catalogStatus = 403
+  await visit('custom-orders')
+  await page.getByRole('button', { name: 'New Custom Draft' }).click()
+  await page.getByTestId('draft-ref-search-input').fill('prod_single_a')
+  await page.getByTestId('draft-ref-lookup-id-btn').click()
+  const boundBadge = page.getByTestId('draft-bound-ref-product')
+  await boundBadge.getByText('Bound reference: prod_single_a').waitFor()
+  assert.equal(await page.getByTestId('draft-price-input').inputValue(), '1200.00')
+
+  // Typing another ID without clicking Load ID does not hide which ID is actually bound
+  await page.getByTestId('draft-ref-search-input').fill('prod_other_unloaded')
+  assert.match(await boundBadge.innerText(), /Bound reference: prod_single_a/)
+
+  // Clicking Clear removes bound ID, resets direct-ID input, and clears auto-filled amounts
+  await page.getByTestId('draft-ref-clear-btn').click()
+  assert.equal(await page.getByTestId('draft-bound-ref-product').count(), 0)
+  assert.equal(await page.getByTestId('draft-ref-search-input').inputValue(), '')
+  assert.equal(await page.getByTestId('draft-price-input').inputValue(), '')
+  assert.equal(await page.getByTestId('draft-deposit-input').inputValue(), '')
+
+  // 6. P2-1: zhCN 503 IAM_UNAVAILABLE on both catalog and direct ID lookup shows localized Chinese (no English 'IAM service unavailable')
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  catalogStatus = 503
+  await page.route(`${origin}/admin/products*`, route =>
+    route.fulfill({ status: 503, json: { code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' } })
+  )
+  await page.route(`${origin}/admin/custom-orders/product-specs/prod_iam_503`, route =>
+    route.fulfill({ status: 503, json: { code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' } })
+  )
+  await visit('custom-orders')
+  await page.getByRole('button', { name: '新建定制草稿', exact: true }).click()
+  const zhCatalogErr = await page.getByTestId('draft-ref-catalog-error').innerText()
+  assert.match(zhCatalogErr, /503/)
+  assert.doesNotMatch(zhCatalogErr, /IAM service unavailable/i)
+  await page.getByTestId('draft-ref-search-input').fill('prod_iam_503')
+  await page.getByTestId('draft-ref-lookup-id-btn').click()
+  const zhSpecErr = await page.getByTestId('draft-ref-spec-error').innerText()
+  assert.match(zhSpecErr, /503/)
+  assert.doesNotMatch(zhSpecErr, /IAM service unavailable/i)
+})
+
+test('product detail custom-product-pricing widget displays EUR currency labels accurately and isolates saving state across SPA product switches', async t => {
+  const { page, visit, session } = await dashboard(t, true)
+  session.superAdmin = true
+  session.pages = ['products', 'custom-orders']
+
+  const productsById: Record<string, Record<string, unknown>> = {
+    prod_eur_ring: {
+      id: 'prod_eur_ring',
+      title: 'Paris Atelier EUR Ring',
+      handle: 'paris-atelier-eur-ring',
+      status: 'published',
+      options: [],
+      variants: [],
+      images: [],
+      tags: [],
+      categories: [],
+      sales_channels: [],
+      metadata: {},
+    },
+    prod_save_b: {
+      id: 'prod_save_b',
+      title: 'Kyoto Atelier USD Bracelet',
+      handle: 'kyoto-atelier-usd-bracelet',
+      status: 'published',
+      options: [],
+      variants: [],
+      images: [],
+      tags: [],
+      categories: [],
+      sales_channels: [],
+      metadata: {},
+    },
+  }
+  const specsById: Record<string, Record<string, unknown>> = {
+    prod_eur_ring: {
+      product_id: 'prod_eur_ring',
+      pricing_mode: 'custom_quote',
+      currency_code: 'eur',
+      deposit_cents: 10000,
+      estimated_total_min_cents: 95000,
+      estimated_total_max_cents: 150000,
+      estimated_price_note: 'Paris atelier quote',
+      self_serve_deposit_enabled: false,
+      updated_by: 'usr',
+      updated_at: '2026-12-15T08:00:00Z',
+    },
+    prod_save_b: {
+      product_id: 'prod_save_b',
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_cents: 5000,
+      estimated_total_min_cents: 80000,
+      estimated_total_max_cents: 80000,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: false,
+      updated_by: 'usr',
+      updated_at: '2026-12-15T08:00:00Z',
+    },
+  }
+
+  let holdNextEurPut = true
+  let releaseEurPut: () => void = () => {}
+  const eurPutPayloads: Array<Record<string, unknown>> = []
+  const bPutPayloads: Array<Record<string, unknown>> = []
+  let eurGetCount = 0
+
+  await page.route(`${origin}/admin/**`, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const method = route.request().method()
+
+    if (path === '/admin/products' && method === 'GET') {
+      const list = Object.values(productsById)
+      return route.fulfill({ status: 200, json: { products: list, count: list.length, offset: 0, limit: 20 } })
+    }
+    if (path.startsWith('/admin/products/') && !path.endsWith('/variants') && method === 'GET') {
+      const pid = path.slice('/admin/products/'.length)
+      if (productsById[pid]) return route.fulfill({ status: 200, json: { product: productsById[pid] } })
+    }
+    if (path.endsWith('/variants') && method === 'GET') {
+      return route.fulfill({ status: 200, json: { variants: [], count: 0, offset: 0, limit: 20 } })
+    }
+    if (path === '/admin/store-management/product-attributes' && method === 'GET') {
+      return route.fulfill({ status: 200, json: { attributes: {} } })
+    }
+    if (path.startsWith('/admin/custom-orders/product-specs/')) {
+      const pid = decodeURIComponent(path.slice('/admin/custom-orders/product-specs/'.length))
+      if (method === 'GET' && specsById[pid]) {
+        if (pid === 'prod_eur_ring') eurGetCount += 1
+        const resolved = normalizeCustomProductPricingInput(specsById[pid])
+        return route.fulfill({
+          status: 200,
+          json: {
+            product_id: pid,
+            spec: specsById[pid],
+            resolved_pricing: resolved,
+            display: formatCustomProductPricingDisplay(resolved),
+            source: 'spec',
+          },
+        })
+      }
+      if (method === 'PUT' && pid === 'prod_eur_ring') {
+        const body = route.request().postDataJSON() as Record<string, unknown>
+        eurPutPayloads.push(body)
+        if (holdNextEurPut) {
+          holdNextEurPut = false
+          await new Promise<void>(resolve => { releaseEurPut = resolve })
+        }
+        const normalized = normalizeCustomProductPricingInput(body)
+        specsById[pid] = { ...normalized, product_id: pid, updated_by: 'usr', updated_at: '2026-12-15T09:10:00Z' }
+        return route.fulfill({
+          status: 200,
+          json: { product_id: pid, spec: specsById[pid], display: formatCustomProductPricingDisplay(normalized) },
+        })
+      }
+      if (method === 'PUT' && pid === 'prod_save_b') {
+        const body = route.request().postDataJSON() as Record<string, unknown>
+        bPutPayloads.push(body)
+        const normalized = normalizeCustomProductPricingInput(body)
+        specsById[pid] = { ...normalized, product_id: pid, updated_by: 'usr', updated_at: '2026-12-15T09:11:00Z' }
+        return route.fulfill({
+          status: 200,
+          json: { product_id: pid, spec: specsById[pid], display: formatCustomProductPricingDisplay(normalized) },
+        })
+      }
+    }
+    if (
+      path === '/admin/shipping-profiles' ||
+      path === '/admin/collections' ||
+      path === '/admin/product-categories'
+    ) {
+      return route.fulfill({ status: 200, json: { [path.slice(7).replaceAll('-', '_')]: [], count: 0, offset: 0, limit: 20 } })
+    }
+    return route.fallback()
+  })
+
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
+
+  // 1. P1-2 & P2-2: EUR spec displays EUR badge, EUR labels, EUR guidance examples (never USD/$), EUR preview
+  await visit('products/prod_eur_ring')
+  const widget = page.getByTestId('custom-product-pricing-widget')
+  await widget.waitFor()
+  assert.match(await widget.getByTestId('custom-pricing-currency-badge').innerText(), /Currency: EUR/)
+  await widget.getByTestId('custom-pricing-non-usd-notice').waitFor()
+  const widgetText = await widget.innerText()
+  assert.match(widgetText, /Starting Deposit \(EUR, Optional\)/)
+  assert.match(widgetText, /Estimated Total \(EUR, Optional\)/)
+  assert.match(widgetText, /€950 – €1,500/)
+  assert.match(widgetText, /€1,200/)
+  assert.doesNotMatch(widgetText, /\(USD|\$950|\$1,200/)
+  assert.match(await widget.getByTestId('custom-pricing-preview-card').innerText(), /Est\. €950 – €1,500/)
+
+  // 2. R3 P1: A (100 -> 120.29, PUT delayed) -> B (B also edits & saves!) -> A (before A PUT finishes) -> release A PUT -> edit note only -> second PUT keeps 12029 cents!
+  const eurGetsBeforeSave = eurGetCount
+  await widget.getByTestId('custom-pricing-deposit-input').fill('120.29')
+  await widget.getByTestId('custom-pricing-save-btn').click()
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="custom-pricing-save-btn"]')?.textContent?.includes('Saving')))
+  assert.equal(eurPutPayloads.length, 1)
+  assert.equal(eurPutPayloads[0].currency_code, 'eur')
+  assert.equal(eurPutPayloads[0].deposit_cents, 12029)
+
+  // Navigate directly from A -> B in-app without unmounting ProductDetail (same CustomProductPricingWidget instance)
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/app/products/prod_save_b')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await page.waitForURL(`${origin}/app/products/prod_save_b`)
+
+  const widgetB = page.getByTestId('custom-product-pricing-widget')
+  await widgetB.waitFor()
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="custom-pricing-deposit-input"]') as HTMLInputElement | null)?.value === '50'
+  )
+  // Product B is immediately editable AND can save independently while Product A's PUT is still in-flight
+  const depositB = widgetB.getByTestId('custom-pricing-deposit-input')
+  const saveBtnB = widgetB.getByTestId('custom-pricing-save-btn')
+  assert.equal(await depositB.isDisabled(), false, 'Product B deposit input must be immediately editable')
+  assert.doesNotMatch(await saveBtnB.innerText(), /Saving/)
+  await depositB.fill('75')
+  await saveBtnB.click()
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="custom-pricing-save-btn"]')?.hasAttribute('disabled') === true
+  )
+  assert.equal(bPutPayloads.length, 1)
+  assert.equal(bPutPayloads[0].deposit_cents, 7500)
+
+  // Return to Product A BEFORE A's first PUT finishes: must stay locked in saving state with ZERO pre-commit GET
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/app/products/prod_eur_ring')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await page.waitForURL(`${origin}/app/products/prod_eur_ring`)
+  await page.getByTestId('custom-pricing-saving-badge').waitFor()
+  assert.equal(await page.getByTestId('custom-pricing-deposit-input').count(), 0, 'Must not expose stale pre-PUT inputs while A save is in-flight')
+  assert.equal(eurGetCount, eurGetsBeforeSave, 'Must not fire a pre-commit GET for A while A PUT is in-flight')
+
+  // Release A's delayed PUT: A unlocks with committed 120.29 baseline (never stale 100!)
+  releaseEurPut()
+  await page.getByTestId('custom-pricing-deposit-input').waitFor()
+  assert.equal(await page.getByTestId('custom-pricing-deposit-input').inputValue(), '120.29')
+
+  // Edit ONLY the note and save again: second PUT must keep deposit_cents === 12029 (no regression to 10000!)
+  await page.getByTestId('custom-pricing-note-input').fill('Updated note after A-B-A re-entry')
+  await page.getByTestId('custom-pricing-save-btn').click()
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="custom-pricing-save-btn"]')?.hasAttribute('disabled') === true
+  )
+  assert.equal(eurPutPayloads.length, 2)
+  assert.equal(eurPutPayloads[1].deposit_cents, 12029)
+  assert.equal(eurPutPayloads[1].estimated_price_note, 'Updated note after A-B-A re-entry')
+  assert.equal(specsById.prod_eur_ring.deposit_cents, 12029)
 })
