@@ -17,9 +17,8 @@ import {
   type ReviewStoreArtifactResponse,
 } from './store-api.ts'
 import {
-  clearCustomerAttributionSyncCache,
-  getAttributionSnapshot,
-  syncAttributionToBackend,
+  bindCustomerAttributionOnAuth,
+  markCustomerAttributionLoggedOut,
 } from './tracking/attribution.ts'
 
 export type AccountProvider = 'google' | 'apple'
@@ -656,7 +655,6 @@ function onAccountAuthSuccess(
   fetchImpl?: typeof fetch
 ): void {
   clearLegacyCustomerSessionStorage()
-  clearCustomerAttributionSyncCache()
   notifySessionChanged()
 
   const customerId =
@@ -665,18 +663,11 @@ function onAccountAuthSuccess(
       : null
   if (!customerId) return
 
-  // Bind existing first-party attribution snapshot to the authenticated customer
-  // via `/account/api/tracking/attribution` (never emits `complete_registration` from Web).
-  const snapshot = getAttributionSnapshot()
-  if (snapshot.anonymous_id || snapshot.first_touch || snapshot.last_touch) {
-    void syncAttributionToBackend({
-      customerId,
-      snapshot,
-      endpoint: '/account/api/tracking/attribution',
-      authenticatedEndpoint: '/account/api/tracking/attribution',
-      ...(fetchImpl ? { fetchImpl } : {}),
-    })
-  }
+  // P1-2: Deduplicate same-customer repeat logins, isolate prior customer's consumed
+  // device snapshot on account switch, and never emit `complete_registration` from Web.
+  void bindCustomerAttributionOnAuth(customerId, {
+    ...(fetchImpl ? { fetchImpl } : {}),
+  })
 }
 
 export async function verifyAccountOtp(
@@ -825,7 +816,7 @@ export async function logoutAccount(
 
   if (localCleared || ok) {
     clearLegacyCustomerSessionStorage()
-    clearCustomerAttributionSyncCache()
+    markCustomerAttributionLoggedOut()
     notifySessionChanged()
   }
 

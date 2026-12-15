@@ -1,8 +1,10 @@
-import { describe, it, beforeEach } from 'node:test'
+import { describe, it, beforeEach, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { setImmediate as tick } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 import {
   parseStoreTrackingAttribution,
@@ -11,16 +13,26 @@ import {
   TOUCH_LIMITS,
 } from '../../../packages/contracts/src/tracking.ts'
 import {
+  mergeArrivalAttribution,
+  readBrowserAttribution,
+} from '../src/lib/attribution.ts'
+import * as cartApi from '../src/lib/cart-api.ts'
+import * as storeApi from '../src/lib/store-api.ts'
+import * as formatUtil from '../src/lib/format.ts'
+import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
+import {
   AID_COOKIE_MAX_AGE_SECONDS,
   AID_COOKIE_NAME,
   ATTR_COOKIE_MAX_AGE_SECONDS,
   ATTR_COOKIE_NAME,
   MAX_ATTR_COOKIE_ENCODED_BYTES,
+  bindCustomerAttributionOnAuth,
   captureAttribution,
   clearCustomerAttributionSyncCache,
   cookieEntryEncodedByteLength,
   ensureAnonymousId,
   getAttributionSnapshot,
+  markCustomerAttributionLoggedOut,
   resetAttributionSyncCacheForTests,
   syncAttributionToBackend,
   utf8ByteLength,
@@ -680,22 +692,53 @@ describe('Item 237 Wave 2B: P1-02 Customer Attribution Binding on Auth & P2-03 S
       assert.equal(bindA.body.customer_id, 'cus_A')
       assert.equal((bindA.body.first_touch as Record<string, unknown>)?.ad_id, 'ad_login_1')
 
-      // Logout clears customer sync cache and MUST NOT bind attribution
+      // Logout isolates previous customer's consumed ad and MUST NOT bind attribution
       calls.length = 0
       await logoutAccount({}, makeAuthFetch('cus_A'))
       await new Promise((r) => setTimeout(r, 10))
       assert.equal(calls.some((c) => c.url.includes('/tracking/attribution')), false)
 
-      // Account switch to cus_B via password, reset, and Google each binds via /account/api/tracking/attribution
-      for (const run of [
-        () => loginWithAccountPassword({ email: 'b@example.com', password: 'Password123!' }, makeAuthFetch('cus_B')),
-        () => resetAccountPassword({ email: 'c@example.com', code: '654321', new_password: 'Password123!' }, makeAuthFetch('cus_C')),
-        () => loginWithGoogleIdToken({ id_token: 'tok_google' }, makeAuthFetch('cus_D')),
-      ]) {
+      // Account switch to cus_B WITHOUT any new post-logout campaign MUST NOT inherit cus_A's old ad!
+      calls.length = 0
+      await loginWithAccountPassword({ email: 'b@example.com', password: 'Password123!' }, makeAuthFetch('cus_B'))
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
+
+      // When a brand-new post-logout campaign arrives before each subsequent auth flow,
+      // password, reset, and Google each bind cleanly to that fresh campaign with a rotated anonymous_id.
+      const flows: Array<{ adId: string; customerId: string; run: () => Promise<unknown> }> = [
+        {
+          adId: 'ad_login_pw_2',
+          customerId: 'cus_B2',
+          run: () => loginWithAccountPassword({ email: 'b2@example.com', password: 'Password123!' }, makeAuthFetch('cus_B2')),
+        },
+        {
+          adId: 'ad_login_reset_3',
+          customerId: 'cus_C',
+          run: () => resetAccountPassword({ email: 'c@example.com', code: '654321', new_password: 'Password123!' }, makeAuthFetch('cus_C')),
+        },
+        {
+          adId: 'ad_login_google_4',
+          customerId: 'cus_D',
+          run: () => loginWithGoogleIdToken({ id_token: 'tok_google' }, makeAuthFetch('cus_D')),
+        },
+      ]
+      for (const flow of flows) {
+        await logoutAccount({}, makeAuthFetch(flow.customerId))
+        captureAttribution({
+          pathname: '/shop',
+          search: `?utm_source=tiktok&ad_id=${flow.adId}`,
+          origin: 'https://www.365d4u.com',
+          cookies: memCookies,
+        })
         calls.length = 0
-        await run()
+        await flow.run()
         await new Promise((r) => setTimeout(r, 10))
-        assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 1)
+        const bindCalls = calls.filter((c) => c.url === '/account/api/tracking/attribution')
+        assert.equal(bindCalls.length, 1)
+        assert.equal(bindCalls[0].body.customer_id, flow.customerId)
+        assert.equal((bindCalls[0].body.first_touch as Record<string, unknown>)?.ad_id, flow.adId)
+        assert.notEqual(bindCalls[0].body.anonymous_id, bindA.body.anonymous_id)
       }
 
       clearCustomerAttributionSyncCache()
@@ -1195,5 +1238,657 @@ describe('Item 237 Wave 2B: Core Dispatcher, Server-Event Guards, & Anti-Vendor-
 
     assert.equal(ensureAnonymousId(), null)
     assert.deepEqual(getAttributionSnapshot(), {})
+  })
+})
+
+describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
+  beforeEach(() => {
+    resetAttributionSyncCacheForTests()
+    resetTrackingDispatcherForTests()
+    resetPendingSearchNavigationForTests()
+    resetDocumentNavigationStateForTests()
+  })
+
+  it('R2 P1-1: TikTok -> /shop?utm_source=ig&ad_id=A -> same-doc &sort=price preserves last_touch, referrer, captured_at & 1 sync; TrackingProvider uses Suspense + useSearchParams', async () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    const docState = createDocumentNavigationState()
+    const syncPayloads: Record<string, unknown>[] = []
+    const fetchImpl: typeof fetch = async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      syncPayloads.push(body)
+      return Response.json({
+        entity_type: 'session',
+        entity_id: body.anonymous_id,
+        source_locked: false,
+      })
+    }
+
+    const t1 = new Date(Date.now() - 10_000).toISOString()
+    processDocumentNavigation(
+      {
+        pathname: '/shop',
+        search: '?utm_source=ig&ad_id=ad_same_A',
+        referrer: 'https://www.tiktok.com/@custom365d',
+        origin: 'https://www.365d4u.com',
+        nowIso: t1,
+        cookies,
+        fetchImpl,
+      },
+      docState
+    )
+    const snap1 = getAttributionSnapshot(cookies)
+    assert.equal(snap1.last_touch?.ad_id, 'ad_same_A')
+    assert.equal(snap1.last_touch?.referrer, 'https://www.tiktok.com/@custom365d')
+    assert.equal(snap1.last_touch?.captured_at, t1)
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(syncPayloads.length, 1)
+
+    // Same-document SPA navigation keeping identical ad params + adding non-ad `&sort=price`
+    const t2 = new Date(Date.now() - 2_000).toISOString()
+    processDocumentNavigation(
+      {
+        pathname: '/shop',
+        search: '?utm_source=ig&ad_id=ad_same_A&sort=price',
+        referrer: 'https://www.tiktok.com/@custom365d',
+        origin: 'https://www.365d4u.com',
+        nowIso: t2,
+        cookies,
+        fetchImpl,
+      },
+      docState
+    )
+    const snap2 = getAttributionSnapshot(cookies)
+    assert.equal(snap2.last_touch?.ad_id, 'ad_same_A')
+    assert.equal(snap2.last_touch?.referrer, 'https://www.tiktok.com/@custom365d')
+    assert.equal(snap2.last_touch?.captured_at, t1)
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(syncPayloads.length, 1)
+
+    // Verify TrackingProvider subscribes via dedicated Suspense + useSearchParams child
+    const providerSrc = readFileSync(
+      join(WEB_ROOT, 'src/components/tracking/TrackingProvider.tsx'),
+      'utf8'
+    )
+    assert.match(providerSrc, /\bSuspense\b/)
+    assert.match(providerSrc, /\buseSearchParams\b/)
+  })
+
+  it('R2 P1-2: deduplicates serial & concurrent same-customer login, isolates A->B without new ad, binds new ad C to B, and ignores late A response', async () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=ig&ad_id=ad_A_only',
+      origin: 'https://www.365d4u.com',
+      cookies,
+    })
+
+    let releaseConcurrent!: () => void
+    const concurrentGate = new Promise<void>((r) => {
+      releaseConcurrent = r
+    })
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = []
+    const slowFetch: typeof fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      calls.push({ url: String(input), body })
+      await concurrentGate
+      return Response.json({
+        entity_type: 'customer',
+        entity_id: body.customer_id,
+        source_locked: false,
+      })
+    }
+
+    // 1. Concurrent duplicate logins for same cus_A -> coalesced to 1 request
+    const p1 = bindCustomerAttributionOnAuth('cus_A', { fetchImpl: slowFetch, cookies })
+    const p2 = bindCustomerAttributionOnAuth('cus_A', { fetchImpl: slowFetch, cookies })
+    releaseConcurrent()
+    await Promise.all([p1, p2])
+    assert.equal(calls.length, 1)
+
+    // 2. Serial duplicate login for same cus_A -> still 1 request total
+    await bindCustomerAttributionOnAuth('cus_A', { fetchImpl: slowFetch, cookies })
+    assert.equal(calls.length, 1)
+    const aidA = calls[0].body.anonymous_id
+
+    // 3. Logout -> NO new ad -> login cus_B -> 0 requests (NEVER leaks ad_A_only to cus_B!)
+    markCustomerAttributionLoggedOut()
+    const fastFetch: typeof fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      calls.push({ url: String(input), body })
+      return Response.json({
+        entity_type: 'customer',
+        entity_id: body.customer_id,
+        source_locked: false,
+      })
+    }
+    const resNoAd = await bindCustomerAttributionOnAuth('cus_B', { fetchImpl: fastFetch, cookies })
+    assert.equal(resNoAd, null)
+    assert.equal(calls.length, 1)
+
+    // 4. Logout -> fresh campaign C -> login cus_B -> binds C with rotated anonymous_id, and serial retry dedups
+    markCustomerAttributionLoggedOut()
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=tiktok&ad_id=ad_C_fresh',
+      origin: 'https://www.365d4u.com',
+      cookies,
+    })
+    const resC = await bindCustomerAttributionOnAuth('cus_B', { fetchImpl: fastFetch, cookies })
+    assert.equal(resC?.entity_id, 'cus_B')
+    assert.equal(calls.length, 2)
+    assert.equal((calls[1].body.first_touch as Record<string, unknown>)?.ad_id, 'ad_C_fresh')
+    assert.equal((calls[1].body.last_touch as Record<string, unknown>)?.ad_id, 'ad_C_fresh')
+    assert.notEqual(calls[1].body.anonymous_id, aidA)
+
+    // Serial duplicate login as cus_B stays deduplicated (still 2 calls total)
+    await bindCustomerAttributionOnAuth('cus_B', { fetchImpl: fastFetch, cookies })
+    assert.equal(calls.length, 2)
+
+    // 5. Late-returning request for cus_X after logout does NOT pollute cache
+    resetAttributionSyncCacheForTests()
+    const cookies2 = createMemoryCookieStore({ secure: true })
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=ig&ad_id=ad_late_1',
+      origin: 'https://www.365d4u.com',
+      cookies: cookies2,
+    })
+    let releaseLate!: () => void
+    const lateGate = new Promise<void>((r) => {
+      releaseLate = r
+    })
+    let lateCalls = 0
+    const lateFetch: typeof fetch = async (_u, init) => {
+      lateCalls += 1
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      if (lateCalls === 1) await lateGate
+      return Response.json({
+        entity_type: 'customer',
+        entity_id: body.customer_id,
+        source_locked: false,
+      })
+    }
+    const pLate = bindCustomerAttributionOnAuth('cus_X', { fetchImpl: lateFetch, cookies: cookies2 })
+    // Logout happens BEFORE pLate resolves
+    markCustomerAttributionLoggedOut()
+    releaseLate()
+    await pLate
+    // After logout + fresh ad, cus_X re-authenticating MUST NOT be blocked by stale late cache
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=google&ad_id=ad_late_2',
+      origin: 'https://www.365d4u.com',
+      cookies: cookies2,
+    })
+    const resAfterLate = await bindCustomerAttributionOnAuth('cus_X', {
+      fetchImpl: lateFetch,
+      cookies: cookies2,
+    })
+    assert.equal(resAfterLate?.entity_id, 'cus_X')
+    assert.equal(lateCalls, 2)
+  })
+
+  it('R2 P1-3: strips NANP & Unicode-dash phone variants in tracking search_term, utm_content, AND legacy lib/attribution.ts while keeping ad_id exempt', () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    const variants = [
+      'ring (202) 5550142',
+      'chain 202 5550142',
+      'pendant 202\u2011555\u20110142',
+      'grillz (202) 555-0142',
+      'watch 2025550142',
+      'bracelet +44 20 7946 0958',
+    ]
+
+    for (const v of variants) {
+      const ev = trackSearch({ query: v, pageType: 'search_bar' }, { nowMs: () => Date.now() + Math.random() * 1000 })
+      assert.ok(ev, `expected search event for ${v}`)
+      const serialized = JSON.stringify({ metadata: ev.metadata, properties: ev.properties })
+      assert.equal(serialized.includes('5550142'), false, `leaked in search: ${v} -> ${serialized}`)
+      assert.equal(serialized.includes('555-0142'), false, `leaked in search: ${v} -> ${serialized}`)
+      assert.equal(serialized.includes('555\u20110142'), false, `leaked in search: ${v} -> ${serialized}`)
+      assert.equal(serialized.includes('7946'), false, `leaked intl in search: ${v} -> ${serialized}`)
+    }
+
+    // Tracking attribution utm_content scrubbing + Luhn-valid 18-digit ad_id exempt
+    captureAttribution({
+      pathname: '/shop',
+      search: `?utm_source=ig&utm_content=${encodeURIComponent('ring (202) 5550142 202\u2011555\u20110142')}&ad_id=120214567890123455`,
+      origin: 'https://www.365d4u.com',
+      cookies,
+    })
+    const snap = getAttributionSnapshot(cookies)
+    assert.equal(snap.first_touch?.ad_id, '120214567890123455')
+    assert.equal(snap.first_touch?.utm_content, 'ring')
+
+    // Legacy apps/web/src/lib/attribution.ts mergeArrivalAttribution & readBrowserAttribution
+    const legacyParams = new URLSearchParams(
+      `utm_source=ig&utm_content=${encodeURIComponent('ring (202) 5550142 202 5550142 202\u2011555\u20110142')}&fbclid=120214567890123455`
+    )
+    const merged = mergeArrivalAttribution(null, '/shop', legacyParams)
+    assert.ok(merged)
+    assert.equal(merged.first_touch?.utm_content, 'ring')
+    assert.equal(merged.first_touch?.fbclid, '120214567890123455')
+
+    const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        sessionStorage: {
+          getItem: () =>
+            JSON.stringify({
+              first_touch: {
+                utm_source: 'ig',
+                utm_content: 'vip (202) 5550142',
+                utm_term: '202\u2011555\u20110142',
+                fbclid: '120214567890123455',
+                landing_path: '/shop',
+                captured_at: new Date().toISOString(),
+              },
+            }),
+          setItem: () => {},
+          removeItem: () => {},
+        },
+      },
+    })
+    try {
+      const readBack = readBrowserAttribution()
+      assert.equal(readBack?.first_touch?.utm_content, 'vip')
+      assert.equal(readBack?.first_touch?.utm_term, undefined)
+      assert.equal(readBack?.first_touch?.fbclid, '120214567890123455')
+    } finally {
+      if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+      else delete (globalThis as Record<string, unknown>).window
+    }
+  })
+
+  it('R2 P2-4: preserves newer in-memory last_touch on cookie over-budget or silent write drop, and stabilizes anonymous_id on throwing custom adapters', async () => {
+    // 1. Pre-existing ~3,094-byte cookie (first_touch A) -> visit B -> cookie stays <=3200 with A,
+    //    AND immediate getAttributionSnapshot, trackAddToCart & syncAttributionToBackend ALL see A + B.
+    const rawPreexisting = JSON.stringify({
+      f: {
+        utm_source: 'meta',
+        utm_campaign: '钻'.repeat(256),
+        fbclid: 'f'.repeat(512),
+        ad_id: 'ad_heavy_A',
+        landing_page: '/shop',
+      },
+    })
+    const preBytes = cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, rawPreexisting)
+    assert.ok(preBytes <= MAX_ATTR_COOKIE_ENCODED_BYTES && preBytes > 2800)
+
+    const cookiesOver = createMemoryCookieStore({
+      initial: { [ATTR_COOKIE_NAME]: rawPreexisting },
+      secure: true,
+    })
+    const resB = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=y&ad_id=ad_second_B&utm_campaign=fall_2026',
+      origin: 'https://www.365d4u.com',
+      cookies: cookiesOver,
+    })
+    assert.equal(resB.changed, true)
+    assert.equal(resB.snapshot.first_touch?.ad_id, 'ad_heavy_A')
+    assert.equal(resB.snapshot.last_touch?.ad_id, 'ad_second_B')
+    assert.ok(
+      cookieEntryEncodedByteLength(ATTR_COOKIE_NAME, cookiesOver.jar.get(ATTR_COOKIE_NAME) ?? '') <=
+        MAX_ATTR_COOKIE_ENCODED_BYTES
+    )
+
+    // Immediate read-back sees BOTH immutable A and newer B!
+    const snapImmediate = getAttributionSnapshot(cookiesOver)
+    assert.equal(snapImmediate.first_touch?.ad_id, 'ad_heavy_A')
+    assert.equal(snapImmediate.last_touch?.ad_id, 'ad_second_B')
+
+    // trackAddToCart & syncAttributionToBackend see the EXACT same consistent snapshot
+    const cartSyncBodies: Record<string, unknown>[] = []
+    const addEv = trackAddToCart(
+      { cartId: 'cart_mem_1', productId: 'p1', variantId: 'v1', quantity: 1, unitPriceCents: 10_000 },
+      { attributionSnapshot: getAttributionSnapshot(cookiesOver) }
+    )
+    assert.equal(addEv?.attribution.first_touch?.ad_id, 'ad_heavy_A')
+    assert.equal(addEv?.attribution.last_touch?.ad_id, 'ad_second_B')
+    await syncAttributionToBackend({
+      cartId: 'cart_mem_1',
+      cookies: cookiesOver,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        cartSyncBodies.push(body)
+        return Response.json({ entity_type: 'cart', entity_id: 'cart_mem_1', source_locked: false })
+      },
+    })
+    assert.equal((cartSyncBodies[0]?.first_touch as Record<string, unknown>)?.ad_id, 'ad_heavy_A')
+    assert.equal((cartSyncBodies[0]?.last_touch as Record<string, unknown>)?.ad_id, 'ad_second_B')
+
+    // 2. Silent write drop on normal cookie: read-back detects mismatch and serves newer in-memory snapshot
+    const baseCookies = createMemoryCookieStore({ secure: true })
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=ig&ad_id=ad_old_1',
+      origin: 'https://www.365d4u.com',
+      cookies: baseCookies,
+    })
+    const silentDropAdapter: CookieStoreAdapter = {
+      readCookieHeader: () => baseCookies.readCookieHeader(),
+      writeCookie: () => {
+        // Silently drops every write!
+      },
+      isSecureContext: () => true,
+    }
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=tiktok&ad_id=ad_new_2',
+      origin: 'https://www.365d4u.com',
+      cookies: silentDropAdapter,
+    })
+    const afterSilentDrop = getAttributionSnapshot(silentDropAdapter)
+    assert.equal(afterSilentDrop.first_touch?.ad_id, 'ad_old_1')
+    assert.equal(afterSilentDrop.last_touch?.ad_id, 'ad_new_2')
+
+    // 3. Custom throwing CookieStoreAdapter reuses a stable anonymous_id across consecutive public paths
+    const throwingAdapter: CookieStoreAdapter = {
+      readCookieHeader() {
+        throw new Error('SecurityError: cookie read blocked')
+      },
+      writeCookie() {
+        throw new Error('SecurityError: cookie write blocked')
+      },
+      isSecureContext: () => true,
+    }
+    const c1 = captureAttribution({ pathname: '/shop', search: '?utm_source=ig&ad_id=ad_t1', cookies: throwingAdapter })
+    const c2 = captureAttribution({ pathname: '/product/cuban', search: '', cookies: throwingAdapter })
+    assert.ok(c1.snapshot.anonymous_id)
+    assert.equal(c2.snapshot.anonymous_id, c1.snapshot.anonymous_id)
+    assert.equal(getAttributionSnapshot(throwingAdapter).anonymous_id, c1.snapshot.anonymous_id)
+  })
+
+  it('R2 P2-6: FirstPartyStoreAdapter forwards adjacent distinct payment pages (A -> repeat A -> B = 2 forwards) without token leakage', async () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=ig&ad_id=ad_device_leak_check',
+      origin: 'https://www.365d4u.com',
+      cookies,
+    })
+
+    const forwardedBodies: Record<string, unknown>[] = []
+    const storeAdapter = createFirstPartyStoreAdapter({
+      env: { NEXT_PUBLIC_TRACKING_SEND_PAGE_VIEW: 'true' },
+      fetchImpl: async (_u, init) => {
+        forwardedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return Response.json({ event_id: 'ok', queued: false }, { status: 202 })
+      },
+    })
+    setTrackingAdaptersForTests([storeAdapter])
+
+    const docState = createDocumentNavigationState()
+    // Payment page A -> repeat A -> Payment page B
+    processDocumentNavigation(
+      { pathname: '/pay/secret_tok_alpha', search: '', cookies },
+      docState
+    )
+    processDocumentNavigation(
+      { pathname: '/pay/secret_tok_alpha', search: '', cookies },
+      docState
+    )
+    processDocumentNavigation(
+      { pathname: '/pay/secret_tok_beta', search: '', cookies },
+      docState
+    )
+    await new Promise((r) => setTimeout(r, 15))
+
+    assert.equal(forwardedBodies.length, 2)
+    for (const body of forwardedBodies) {
+      assert.equal(body.event_name, 'page_view')
+      assert.equal((body.metadata as Record<string, unknown>)?.page_type, 'payment_card')
+      assert.equal('attribution' in body, false)
+      assert.equal(JSON.stringify(body).includes('secret_tok_alpha'), false)
+      assert.equal(JSON.stringify(body).includes('secret_tok_beta'), false)
+    }
+  })
+
+  it('R2 P2-7: binds pending search handoff to target navigation, invalidates on unrelated routes, and handles consecutive A/B submits', () => {
+    const received: DispatchedWebEvent[] = []
+    setTrackingAdaptersForTests([
+      { name: 'spy', isEnabled: () => true, track: (ev) => { received.push(ev) } },
+    ])
+    const cookies = createMemoryCookieStore({ secure: true })
+    const docState = createDocumentNavigationState()
+
+    // 1. Submit A -> user navigates to unrelated route /product/ring -> pending search A is invalidated
+    trackSearch({ query: 'Cuban Link', pageType: 'header_search', fromFormSubmit: true })
+    processDocumentNavigation({ pathname: '/product/ring', search: '', cookies }, docState)
+    assert.equal(consumePendingSearchNavigation('Cuban Link', '/search'), false)
+
+    // 2. Consecutive submits A then B -> both matched accurately without clobbering
+    trackSearch({ query: 'Tennis Chain', pageType: 'header_search', fromFormSubmit: true })
+    trackSearch({ query: 'Iced Pendant', pageType: 'header_search', fromFormSubmit: true })
+    assert.equal(consumePendingSearchNavigation('Tennis Chain', '/search'), true)
+    assert.equal(consumePendingSearchNavigation('Iced Pendant', '/search'), true)
+    assert.equal(consumePendingSearchNavigation('Iced Pendant', '/search'), false)
+
+    // 3. Direct landing with no prior submit returns false
+    assert.equal(consumePendingSearchNavigation('Diamond Watch', '/shop'), false)
+  })
+
+  it('R2 P2-8: CheckoutPageClient emits begin_checkout once for confirmed guest/bound member, defers on transient failure until retry bind succeeds, and suppresses on conflict/503', async (t: TestContext) => {
+    const addr = {
+      first_name: 'A',
+      last_name: 'B',
+      address_1: 'Road',
+      city: 'Town',
+      country_code: 'US',
+      phone: '123',
+    }
+    const makeBag = (id: string) =>
+      projectStorefrontCart({
+        id,
+        email: 'buyer@example.test',
+        currency_code: 'usd',
+        total: 100,
+        shipping_address: addr,
+        items: [{ id: 'line', variant_id: 'variant_1', title: 'Ring', quantity: 1, unit_price: 100, total: 100 }],
+        shipping_methods: [{ id: 'method', shipping_option_id: 'ship', name: 'Post', amount: 0 }],
+      })
+    const localBag = makeBag('cart_local')
+    const memberBag = makeBag('cart_member')
+
+    function mountComponent(name: string, modules: Record<string, unknown>) {
+      const source = readFileSync(join(WEB_ROOT, 'src/components', name + '.tsx'), 'utf8')
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+          jsxFactory: 'element',
+          jsxFragmentFactory: 'fragment',
+        },
+      })
+      let index = 0
+      const slots: any[] = []
+      const effects: (() => void)[] = []
+      const memo = (create: () => unknown, deps: unknown[]) => {
+        const i = index++
+        if (!slots[i] || deps.some((v, j) => slots[i].deps[j] !== v)) {
+          slots[i] = { deps, value: create() }
+        }
+        return slots[i].value
+      }
+      const hooks = {
+        createContext: () => ({ Provider: 'Provider' }),
+        useState(initial: unknown) {
+          const i = index++
+          if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
+          return [slots[i], (next: any) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
+        },
+        useRef: (current: unknown) => memo(() => ({ current }), []),
+        useMemo: memo,
+        useCallback: (fn: unknown, deps: unknown[]) => memo(() => fn, deps),
+        useEffect(run: () => void | (() => void), deps: unknown[]) {
+          const i = index
+          const old = slots[i]
+          memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
+        },
+      }
+      t.after(() => { for (const slot of slots) slot?.cleanup?.() })
+      const imports: Record<string, unknown> = {
+        react: hooks,
+        '@/lib/store-api': storeApi,
+        '@/lib/format': formatUtil,
+        '@/lib/countries': { COUNTRY_OPTIONS: [] },
+        '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null },
+        ...modules,
+      }
+      const exports: Record<string, Function> = {}
+      const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
+      new Function('require', 'exports', 'element', 'fragment', outputText)(
+        (key: string) => imports[key] ?? {},
+        exports,
+        element,
+        'fragment'
+      )
+      return () => {
+        index = 0
+        const tree = exports[name.split('/').at(-1)!]({})
+        for (const run of effects.splice(0)) run()
+        return tree
+      }
+    }
+
+    function findNode(tree: any, matches: (node: any) => boolean): any {
+      if (!tree || typeof tree !== 'object') return
+      if (!Array.isArray(tree) && matches(tree)) return tree
+      for (const child of Array.isArray(tree) ? tree : tree.children ?? []) {
+        const res = findNode(child, matches)
+        if (res) return res
+      }
+    }
+
+    async function runScenario(opts: {
+      fetchAccountAddresses: () => Promise<{ addresses: unknown[] }>
+      bindCartToAccount: () => Promise<{ cart: typeof memberBag }>
+      clickPayAfterMount?: boolean
+    }) {
+      const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      const tab = Object.assign(new EventTarget(), {
+        location: { pathname: '/checkout' },
+        localStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
+      })
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: tab })
+      try {
+        const renderProvider = mountComponent('cart/CartProvider', {
+          'next/navigation': { usePathname: () => '/checkout' },
+          '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: localBag }) },
+        })
+        const ctx = () => renderProvider().props.value
+        ctx()
+
+        const syncedCartIds: string[] = []
+        const beginCheckoutCartIds: string[] = []
+        const renderCheckout = mountComponent('checkout/CheckoutPageClient', {
+          '@/components/cart/CartProvider': { useCart: ctx },
+          'next/navigation': { useRouter: () => ({ replace: () => {}, push: () => {} }), useSearchParams: () => new URLSearchParams() },
+          '@/lib/account-api': {
+            fetchAccountAddresses: opts.fetchAccountAddresses,
+            createAccountAddress: async () => ({ address: { id: 'new', ...addr } }),
+          },
+          '@/lib/cart-api': {
+            ...cartApi,
+            fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
+            fetchCheckoutShippingOptions: async () => ({ shipping_options: [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd' }] }),
+            bindCartToAccount: opts.bindCartToAccount,
+            prepareCheckoutPayment: async () => {},
+            createCheckoutPayment: async () => ({ state: 'completed', order: { id: 'ord_1' } }),
+          },
+          '@/lib/tracking': {
+            syncAttributionToBackend: async (input: { cartId?: string }) => {
+              if (input.cartId) syncedCartIds.push(input.cartId)
+              return null
+            },
+            trackBeginCheckout: (input: { cartId?: string }) => {
+              if (input.cartId) beginCheckoutCartIds.push(input.cartId)
+              return null
+            },
+          },
+        })
+
+        for (let i = 0; i < 4; i++) {
+          renderCheckout()
+          await tick()
+        }
+
+        const beforePaySyncs = [...syncedCartIds]
+        const beforePayEvents = [...beginCheckoutCartIds]
+
+        if (opts.clickPayAfterMount) {
+          const payBtn = findNode(renderCheckout(), (n) => n.props['data-testid'] === 'checkout-pay-button')
+          assert.ok(payBtn, 'expected pay button')
+          payBtn.props.onClick()
+          await tick()
+          renderCheckout()
+          await tick()
+        }
+
+        return {
+          beforePaySyncs,
+          beforePayEvents,
+          syncedCartIds,
+          beginCheckoutCartIds,
+        }
+      } finally {
+        if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+        else delete (globalThis as Record<string, unknown>).window
+      }
+    }
+
+    // Scenario A: Confirmed guest (401 UNAUTHENTICATED) -> emits once for cart_local
+    const guestRes = await runScenario({
+      fetchAccountAddresses: async () => { throw new storeApi.StoreApiError(401, 'UNAUTHORIZED', 'guest') },
+      bindCartToAccount: async () => ({ cart: localBag }),
+    })
+    assert.deepEqual(guestRes.syncedCartIds, ['cart_local'])
+    assert.deepEqual(guestRes.beginCheckoutCartIds, ['cart_local'])
+
+    // Scenario B: Signed-in member, mount-time bind merges cart_local -> cart_member -> emits ONCE for cart_member ONLY
+    const mergeRes = await runScenario({
+      fetchAccountAddresses: async () => ({ addresses: [] }),
+      bindCartToAccount: async () => ({ cart: memberBag }),
+    })
+    assert.deepEqual(mergeRes.syncedCartIds, ['cart_member'])
+    assert.deepEqual(mergeRes.beginCheckoutCartIds, ['cart_member'])
+
+    // Scenario C: Mount-time bind transient failure -> 0 calls on mount -> payment-time retry succeeds -> emits ONCE for cart_member
+    let bindAttempt = 0
+    const retryRes = await runScenario({
+      fetchAccountAddresses: async () => ({ addresses: [] }),
+      bindCartToAccount: async () => {
+        if (++bindAttempt === 1) throw new Error('temporarily unavailable')
+        return { cart: memberBag }
+      },
+      clickPayAfterMount: true,
+    })
+    assert.deepEqual(retryRes.beforePaySyncs, [])
+    assert.deepEqual(retryRes.beforePayEvents, [])
+    assert.deepEqual(retryRes.syncedCartIds, ['cart_member'])
+    assert.deepEqual(retryRes.beginCheckoutCartIds, ['cart_member'])
+
+    // Scenario D: Ownership conflict -> 0 premature emissions
+    const conflictRes = await runScenario({
+      fetchAccountAddresses: async () => ({ addresses: [] }),
+      bindCartToAccount: async () => {
+        throw new storeApi.StoreApiError(409, 'CART_OWNERSHIP_CONFLICT', 'conflict')
+      },
+    })
+    assert.deepEqual(conflictRes.syncedCartIds, [])
+    assert.deepEqual(conflictRes.beginCheckoutCartIds, [])
+
+    // Scenario E: Account addresses 503 (unknown identity) -> 0 premature emissions
+    const err503Res = await runScenario({
+      fetchAccountAddresses: async () => {
+        throw new storeApi.StoreApiError(503, 'UPSTREAM_UNAVAILABLE', '503')
+      },
+      bindCartToAccount: async () => ({ cart: memberBag }),
+    })
+    assert.deepEqual(err503Res.syncedCartIds, [])
+    assert.deepEqual(err503Res.beginCheckoutCartIds, [])
   })
 })

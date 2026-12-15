@@ -2,6 +2,16 @@
  * Controlled marketing attribution (`d4u_attribution_v1`) and cart metadata safety guards.
  * Strictly mirrors `parseAttributionV1` in `packages/contracts/src/storefront.ts` byte-for-byte.
  */
+import { scrubFreeTextPrivacy } from './tracking/attribution.ts'
+
+const FREE_TEXT_UTM_KEYS = new Set<string>([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+])
 
 export const ATTRIBUTION_TOUCH_KEYS = [
   'utm_source',
@@ -226,7 +236,9 @@ export function mergeArrivalAttribution(
   for (const key of MARKETING_PARAM_KEYS) {
     const raw = searchParams.get(key)
     if (typeof raw !== 'string') continue
-    const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 256)
+    const clean = FREE_TEXT_UTM_KEYS.has(key)
+      ? scrubFreeTextPrivacy(raw).slice(0, 256).trim()
+      : raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 256)
     if (clean) {
       marketingValues[key] = clean
       hasMarketingParam = true
@@ -267,6 +279,23 @@ export function clearBrowserAttribution(): void {
   }
 }
 
+function scrubLegacyAttributionTouch(
+  touch: AttributionTouch | undefined
+): AttributionTouch | undefined {
+  if (!touch) return undefined
+  const out: AttributionTouch = {}
+  for (const [k, v] of Object.entries(touch) as Array<[AttributionTouchKey, string | undefined]>) {
+    if (typeof v !== 'string') continue
+    if (FREE_TEXT_UTM_KEYS.has(k)) {
+      const cleaned = scrubFreeTextPrivacy(v).slice(0, 256).trim()
+      if (cleaned) out[k] = cleaned
+    } else {
+      out[k] = v
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 export function readBrowserAttribution(): AttributionV1 | null {
   if (typeof window === 'undefined') return null
   try {
@@ -274,7 +303,11 @@ export function readBrowserAttribution(): AttributionV1 | null {
     if (!raw) return null
     const parsed = JSON.parse(raw)
     const validated = parseAttributionV1(parsed)
-    return validated.first_touch || validated.last_touch ? validated : null
+    const sanitized: AttributionV1 = {
+      ...(validated.first_touch ? { first_touch: scrubLegacyAttributionTouch(validated.first_touch) } : {}),
+      ...(validated.last_touch ? { last_touch: scrubLegacyAttributionTouch(validated.last_touch) } : {}),
+    }
+    return sanitized.first_touch || sanitized.last_touch ? sanitized : null
   } catch {
     // Immediately discard previously saved invalid or private-route attribution touches.
     clearBrowserAttribution()

@@ -3,66 +3,94 @@ import { track, type TrackDispatchOptions } from './dispatcher.ts'
 import type { DispatchedWebEvent, TrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
+const MAX_PENDING_SEARCH_QUEUE = 8
+const SEARCH_RESULT_PATHS = ['/search', '/shop'] as const
 
 interface PendingSearchNavigation {
   normalizedLowerKey: string
+  targetPaths: readonly string[]
 }
 
-let pendingSearchNav: PendingSearchNavigation | null = null
+const pendingSearchQueue: PendingSearchNavigation[] = []
+
+function resolveSearchDedupKey(raw: string): string {
+  const clean = normalizeSearchQuery(raw).toLowerCase()
+  if (clean) return clean
+  const fallback = (raw || '')
+    .trim()
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, MAX_SEARCH_QUERY_CHARS)
+    .trim()
+    .toLowerCase()
+  return fallback
+}
 
 /**
  * Shared search query normalization (P1-07 + P2-05):
  * - Collapses whitespace and trims
+ * - Uses UTF-16 `.slice(0, 120)` matching `catalog-api.ts#parseShopSearchParams` and
+ *   `<input maxLength={120}>` so submit, server parsing, and results mount agree 1:1
  * - Scrubs phone numbers and private payment links
- * - Applies the exact 120-character cap used by `<input maxLength={120}>` and catalog-api
- *   so header submit, SearchBarClient, and results pages always produce identical keys.
  */
 export function normalizeSearchQuery(raw: string): string {
-  const collapsed = (raw || '').trim().replace(/\s+/g, ' ')
+  const collapsed = (raw || '')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
   if (!collapsed) return ''
-  const capped = Array.from(collapsed).slice(0, MAX_SEARCH_QUERY_CHARS).join('').trim()
+  const capped = collapsed.slice(0, MAX_SEARCH_QUERY_CHARS).trim()
   return sanitizeFreeTextValue(capped, MAX_SEARCH_QUERY_CHARS) ?? ''
 }
 
 /**
- * Marks an interactive search form submission so the subsequent `/search?q=...` or
- * `/shop?q=...` mount consumes the handoff token instead of double-counting (even if
- * SSR takes >5 seconds).
+ * Registers a pending search submission bound to target search routes (`/search`, `/shop`).
+ * Supports consecutive A -> B submissions without overwriting A or letting A wipe B (P2-7).
  */
-export function markPendingSearchNavigation(rawQuery: string): void {
-  const key = normalizeSearchQuery(rawQuery).toLowerCase()
-  const fallbackKey = Array.from((rawQuery || '').trim().replace(/\s+/g, ' '))
-    .slice(0, MAX_SEARCH_QUERY_CHARS)
-    .join('')
-    .trim()
-    .toLowerCase()
-  const finalKey = key || fallbackKey
-  pendingSearchNav = finalKey ? { normalizedLowerKey: finalKey } : null
+export function markPendingSearchNavigation(
+  rawQuery: string,
+  targetPaths: readonly string[] = SEARCH_RESULT_PATHS
+): void {
+  const key = resolveSearchDedupKey(rawQuery)
+  if (!key) return
+  pendingSearchQueue.push({ normalizedLowerKey: key, targetPaths })
+  if (pendingSearchQueue.length > MAX_PENDING_SEARCH_QUEUE) {
+    pendingSearchQueue.shift()
+  }
 }
 
 /**
- * Consumes a pending search submission handoff if it matches `rawQuery`.
- * Returns `true` if this results view was already counted on form submission.
+ * Invalidates all pending search handoffs when navigation lands on an unrelated route
+ * (anything outside `/search` and `/shop`) or when a submission navigation is cancelled (P2-7).
  */
-export function consumePendingSearchNavigation(rawQuery: string): boolean {
-  if (!pendingSearchNav) return false
-  const key = normalizeSearchQuery(rawQuery).toLowerCase()
-  const fallbackKey = Array.from((rawQuery || '').trim().replace(/\s+/g, ' '))
-    .slice(0, MAX_SEARCH_QUERY_CHARS)
-    .join('')
-    .trim()
-    .toLowerCase()
-  const candidate = key || fallbackKey
-  if (candidate && pendingSearchNav.normalizedLowerKey === candidate) {
-    pendingSearchNav = null
-    return true
-  }
-  pendingSearchNav = null
-  return false
+export function invalidatePendingSearchNavigation(pathname?: string): void {
+  if (pathname === '/search' || pathname === '/shop') return
+  pendingSearchQueue.length = 0
+}
+
+/**
+ * Consumes ONLY the matching pending search submission for `rawQuery` (leaving any other
+ * queued submissions intact) and returns `true` if already counted on form submit (P2-7).
+ */
+export function consumePendingSearchNavigation(
+  rawQuery: string,
+  currentPathname?: string
+): boolean {
+  if (pendingSearchQueue.length === 0) return false
+  const candidate = resolveSearchDedupKey(rawQuery)
+  if (!candidate) return false
+  const idx = pendingSearchQueue.findIndex(
+    (entry) =>
+      entry.normalizedLowerKey === candidate &&
+      (!currentPathname || entry.targetPaths.includes(currentPathname))
+  )
+  if (idx < 0) return false
+  pendingSearchQueue.splice(idx, 1)
+  return true
 }
 
 export function resetPendingSearchNavigationForTests(): void {
-  pendingSearchNav = null
+  pendingSearchQueue.length = 0
 }
 
 export function inferStorefrontPageType(pathname: string): string {

@@ -3,7 +3,10 @@ import {
   syncAttributionToBackend,
   type CookieStoreAdapter,
 } from './attribution.ts'
-import { trackPageView } from './events.ts'
+import {
+  invalidatePendingSearchNavigation,
+  trackPageView,
+} from './events.ts'
 import type { TrackDispatchOptions } from './dispatcher.ts'
 
 export interface DocumentNavigationInput {
@@ -69,6 +72,9 @@ export function processDocumentNavigation(
       return
     }
     state.lastProcessedHref = hrefKey
+
+    // P2-7: Any navigation to an unrelated route invalidates stale pending search handoffs.
+    invalidatePendingSearchNavigation(pathname)
 
     const captured = captureAttribution({
       pathname,

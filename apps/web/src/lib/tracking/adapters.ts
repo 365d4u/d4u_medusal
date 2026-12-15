@@ -305,8 +305,6 @@ export interface FirstPartyStoreAdapterOptions {
 export function createFirstPartyStoreAdapter(
   options: FirstPartyStoreAdapterOptions = {}
 ): WebTrackingAdapter {
-  let lastForwardedPageViewKey: string | null = null
-
   return {
     name: 'first_party_store',
     isEnabled() {
@@ -320,15 +318,9 @@ export function createFirstPartyStoreAdapter(
 
       const allowedSet = options.forwardEvents ?? DEFAULT_FIRST_PARTY_FORWARD_EVENTS
       if (event.event_name === 'page_view') {
+        // P2-6: Rely on per-navigation sequence dedup in processDocumentNavigation/dispatcher
+        // instead of collapsing adjacent distinct payment pages by sanitized `page_type`.
         if (!sendPageView) return
-        const pageKey = String(
-          event.properties.path ??
-            event.properties.path_group ??
-            event.metadata.page_type ??
-            event.event_id
-        )
-        if (lastForwardedPageViewKey === pageKey) return
-        lastForwardedPageViewKey = pageKey
       } else if (!allowedSet.has(event.event_name)) {
         return
       }

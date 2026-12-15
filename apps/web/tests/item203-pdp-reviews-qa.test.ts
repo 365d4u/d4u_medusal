@@ -1224,6 +1224,11 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     discussionTotalOverride = 36
     await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
     await section.waitFor({ state: 'visible' })
+    await p.waitForFunction(
+      () =>
+        document.querySelectorAll('main').length === 1 &&
+        document.querySelectorAll('main [data-pdp-qa-anchor="resolved"]').length === 1
+    )
 
     const anchor36 = p.locator('main [data-pdp-qa-anchor="resolved"]')
     assert.equal((await anchor36.textContent())?.trim(), '36 Questions')
@@ -1252,6 +1257,11 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     discussionTotalOverride = 1
     await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
     await section.waitFor({ state: 'visible' })
+    await p.waitForFunction(
+      () =>
+        document.querySelectorAll('main').length === 1 &&
+        document.querySelectorAll('main [data-pdp-qa-anchor="resolved"]').length === 1
+    )
     assert.equal(
       (await p.locator('main [data-pdp-qa-anchor="resolved"]').textContent())?.trim(),
       '1 Question'
@@ -1261,6 +1271,11 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     discussionTotalOverride = 0
     await p.goto(`/product/${CUSTOM_PRODUCT_HANDLE}`, { waitUntil: 'load' })
     await section.waitFor({ state: 'visible' })
+    await p.waitForFunction(
+      () =>
+        document.querySelectorAll('main').length === 1 &&
+        document.querySelectorAll('main [data-pdp-qa-anchor="resolved"]').length === 1
+    )
     assert.equal(
       (await p.locator('main [data-pdp-qa-anchor="resolved"]').textContent())?.trim(),
       'Ask a Question'
