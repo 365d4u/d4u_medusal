@@ -476,12 +476,22 @@ export function ProductStickyActionBar({
                 ) : null}
               </>
             ) : priceState.kind === 'custom_quote' ? (
-              <span
-                data-pdp-sticky-price="true"
-                className="text-[14.5px] font-semibold text-[#111111]"
-              >
-                {priceState.label}
-              </span>
+              <div className="flex flex-col items-end text-right tabular-nums">
+                <span
+                  data-pdp-sticky-price="true"
+                  className="text-[15px] font-semibold leading-[1.2] text-[#111111] whitespace-nowrap"
+                >
+                  {priceState.label}
+                </span>
+                {priceState.customPricingDisplay?.deposit_amount_label ? (
+                  <span
+                    data-pdp-sticky-deposit="true"
+                    className="mt-0.5 text-[11.5px] leading-[1.2] font-normal text-[#595959] whitespace-nowrap"
+                  >
+                    {priceState.customPricingDisplay.card_secondary_label}
+                  </span>
+                ) : null}
+              </div>
             ) : (
               <span
                 data-pdp-sticky-price="true"
@@ -614,7 +624,7 @@ export function ProductStickyActionBar({
             ) : priceState.kind === 'custom_quote' ? (
               <span
                 data-pdp-sticky-price-mobile="true"
-                className="text-[14.5px] font-semibold leading-[1.2] text-[#111111]"
+                className="text-[14.5px] font-semibold leading-[1.2] text-[#111111] truncate"
               >
                 {priceState.label}
               </span>
@@ -659,6 +669,14 @@ export function ProductStickyActionBar({
                 />
               </span>
             </button>
+          ) : priceState.kind === 'custom_quote' &&
+            priceState.customPricingDisplay?.deposit_amount_label ? (
+            <p
+              data-pdp-sticky-deposit-mobile="true"
+              className="m-0 mt-0.5 text-[11.5px] leading-[1.3] text-[#595959] truncate tabular-nums"
+            >
+              {priceState.customPricingDisplay.card_secondary_label}
+            </p>
           ) : (
             <p className="m-0 mt-0.5 text-[11.5px] leading-[1.3] text-[#666666] truncate">
               {productTitle}

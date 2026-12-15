@@ -900,6 +900,7 @@ export function ProductDetailClient({
     () =>
       resolvePdpPriceState({
         isCustomQuote: product.isCustomQuote,
+        customPricing: product.customPricing ?? null,
         selectedVariantPrice: selectedVariant?.price ?? null,
         selectedVariantCompareAtPrice: selectedVariant?.compareAtPrice ?? null,
         minPrice: product.minPrice,
@@ -908,6 +909,7 @@ export function ProductDetailClient({
       }),
     [
       product.isCustomQuote,
+      product.customPricing,
       product.minPrice,
       product.currencyCode,
       selectedVariant?.price,
@@ -1218,10 +1220,10 @@ export function ProductDetailClient({
       {/* Right Column (~42%): Proposal C Conversion Hierarchy */}
       <div
         id="pdp-buy-box"
-        className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
+        className="lg:col-span-5 min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
       >
         {/* 1. Eyebrow & Honest Review / Q&A Anchor + Title + Price */}
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2.5 min-w-0">
           <div className="flex items-center justify-between gap-3 min-h-[18px]">
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
               {eyebrowLabel}
@@ -1279,13 +1281,55 @@ export function ProductDetailClient({
 
           {/* 2. Price & Stock / SKU Row (Strict Business Pricing Invariants) */}
           {priceState.kind === 'custom_quote' ? (
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pt-0.5">
-              <span
-                data-testid="pdp-price"
-                className="text-[24px] sm:text-[26px] font-semibold tracking-[-0.015em] text-[#111111]"
-              >
-                {priceState.label}
-              </span>
+            <div
+              className="flex flex-col gap-3 pt-0.5 min-w-0"
+              data-custom-pricing-kind={priceState.customPricingDisplay?.kind ?? 'quote_only'}
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <span
+                  data-testid="pdp-price"
+                  className="text-[24px] sm:text-[26px] font-semibold tracking-[-0.015em] text-[#111111] tabular-nums"
+                >
+                  {priceState.label}
+                </span>
+              </div>
+
+              {priceState.customPricingDisplay?.deposit_label ? (
+                <div
+                  data-testid="pdp-custom-deposit-card"
+                  className="min-w-0 rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-3 flex flex-col gap-1"
+                >
+                  <p
+                    data-testid="pdp-custom-deposit-label"
+                    className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0B0B0B] tabular-nums"
+                  >
+                    {priceState.customPricingDisplay.deposit_label}
+                  </p>
+                  {priceState.customPricingDisplay.deposit_credit_note ? (
+                    <p
+                      data-testid="pdp-custom-deposit-credit-note"
+                      className="m-0 text-[12.5px] leading-[1.45] text-[#525252]"
+                    >
+                      {priceState.customPricingDisplay.deposit_credit_note}
+                    </p>
+                  ) : null}
+                  {priceState.estimatedPriceNote ? (
+                    <p
+                      data-testid="pdp-custom-price-note"
+                      className="m-0 mt-1 border-t border-[#E5E5E5] pt-2 text-[12px] leading-[1.5] text-[#595959] break-words [overflow-wrap:anywhere]"
+                    >
+                      {priceState.estimatedPriceNote}
+                    </p>
+                  ) : null}
+                </div>
+              ) : priceState.estimatedPriceNote ? (
+                <p
+                  data-testid="pdp-custom-price-note"
+                  className="m-0 text-[12.5px] leading-[1.5] text-[#595959] break-words [overflow-wrap:anywhere]"
+                >
+                  {priceState.estimatedPriceNote}
+                </p>
+              ) : null}
             </div>
           ) : priceState.kind === 'unavailable' ? (
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pt-0.5">

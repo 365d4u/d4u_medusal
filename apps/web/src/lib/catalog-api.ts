@@ -4,6 +4,11 @@ import {
   UpstreamTimeoutError,
 } from './bounded-json.ts'
 import {
+  hasConflictingCustomQuotePricing,
+  parseStoreCustomProductPricing,
+  type StoreCustomProductPricing,
+} from './custom-product-pricing.ts'
+import {
   decodeHtmlEntities,
   toSafeImageUrl,
   toSafeVideoUrl,
@@ -180,6 +185,7 @@ export interface ProductDetailView {
   categories: Array<{ id: string; handle: string; name: string }>
   tags: Array<{ id: string; value: string }>
   isCustomQuote: boolean
+  customPricing?: StoreCustomProductPricing | null
   isReadyToShip: boolean
   isSemiCustom: boolean
   isFlashSale: boolean
@@ -1763,7 +1769,23 @@ export function projectProductDetail(
     })
   }
 
-  const isCustomQuote = isHighCustomCategory || eligibleVariants.length === 0
+  if (hasConflictingCustomQuotePricing(prod.requires_quote === true, prod.custom_pricing)) {
+    // Fail-closed: refuse contract-violating response where requires_quote: false
+    // conflicts with custom_pricing.pricing_mode === 'custom_quote' (never expose
+    // standard Add to Bag or Offer.price for a custom piece).
+    if (prod.requires_quote === false) {
+      return null
+    }
+  }
+
+  const isCustomQuote =
+    prod.requires_quote === true ||
+    isHighCustomCategory ||
+    eligibleVariants.length === 0 ||
+    hasConflictingCustomQuotePricing(false, prod.custom_pricing)
+  const customPricing = isCustomQuote
+    ? parseStoreCustomProductPricing(prod.custom_pricing)
+    : null
 
   // Sort standard variants by lowest price first so initial selection shows the honest lowest price
   if (!isCustomQuote) {
@@ -1869,6 +1891,7 @@ export function projectProductDetail(
     categories,
     tags,
     isCustomQuote,
+    customPricing,
     isReadyToShip,
     isSemiCustom,
     isFlashSale,
@@ -1904,6 +1927,11 @@ export function projectCanonicalProductDetail(
   const fromPrice = parseCanonicalPrice(prod.from_price)
   if (prod.from_price !== null && fromPrice === null) return null
   if (typeof prod.requires_quote !== 'boolean') return null
+  // Contract parity (`packages/contracts/src/storefront.ts:280`): fail closed when
+  // `requires_quote: false` conflicts with `custom_pricing.pricing_mode === 'custom_quote'`.
+  if (hasConflictingCustomQuotePricing(prod.requires_quote, prod.custom_pricing)) {
+    return null
+  }
 
   const salesChannelId =
     typeof prod.sales_channel_id === 'string' ? prod.sales_channel_id.trim() : ''
@@ -2009,6 +2037,9 @@ export function projectCanonicalProductDetail(
   }
 
   const isCustomQuote = prod.requires_quote
+  const customPricing = isCustomQuote
+    ? parseStoreCustomProductPricing(prod.custom_pricing)
+    : null
   const isReadyToShip = Boolean(prod.is_ready_to_ship)
   const categoryHandleSet = new Set([
     ...categories.map((c) => c.handle),
@@ -2173,6 +2204,7 @@ export function projectCanonicalProductDetail(
     categories,
     tags,
     isCustomQuote,
+    customPricing,
     isReadyToShip,
     isSemiCustom,
     isFlashSale,
@@ -2751,7 +2783,11 @@ export function projectHydratedWishlistProduct(
     }
   }
 
-  const requiresQuote = isHighCustom
+  const requiresQuote =
+    typeof rec.requires_quote === 'boolean' ? rec.requires_quote : isHighCustom
+  if (hasConflictingCustomQuotePricing(requiresQuote, rec.custom_pricing)) {
+    return null
+  }
 
   return projectProductCard({
     id,
@@ -2775,6 +2811,7 @@ export function projectHydratedWishlistProduct(
     is_ready_to_ship: isReadyToShip,
     is_semi: Boolean(legacy?.is_semi) || categories.includes('semi-custom'),
     requires_quote: requiresQuote,
+    custom_pricing: requiresQuote ? (rec.custom_pricing ?? null) : null,
     in_stock: minPrice !== null,
   })
 }

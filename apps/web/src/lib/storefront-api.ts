@@ -1,5 +1,10 @@
 import { readBoundedJson } from './bounded-json.ts'
 import {
+  hasConflictingCustomQuotePricing,
+  parseStoreCustomProductPricing,
+  type StoreCustomProductPricing,
+} from './custom-product-pricing.ts'
+import {
   decodeHtmlEntities,
   toSafeImageUrl,
   toSafeInternalHref,
@@ -111,6 +116,7 @@ export interface CatalogProductCard {
   currencyCode: string
   hasFromPrefix: boolean
   requiresQuote: boolean
+  customPricing?: StoreCustomProductPricing | null
   isReadyToShip: boolean
   inStock: boolean
   discountPercent: number | null
@@ -479,6 +485,14 @@ export function projectProductCard(
     typeof rec.requires_quote === 'boolean'
       ? rec.requires_quote
       : rawEffectivePrice === null
+  // Contract parity (`packages/contracts/src/storefront.ts:280`): fail closed if
+  // `requires_quote: false` conflicts with `custom_pricing.pricing_mode === 'custom_quote'`.
+  if (hasConflictingCustomQuotePricing(requiresQuote, rec.custom_pricing)) {
+    return null
+  }
+  const customPricing = requiresQuote
+    ? parseStoreCustomProductPricing(rec.custom_pricing)
+    : null
   const effectivePrice = requiresQuote ? null : rawEffectivePrice
 
   const rawCompareAt =
@@ -562,6 +576,7 @@ export function projectProductCard(
         ? rec.has_price_range
         : Boolean(rec.is_semi),
     requiresQuote,
+    customPricing,
     isReadyToShip,
     inStock,
     discountPercent,

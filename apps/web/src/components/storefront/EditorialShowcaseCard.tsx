@@ -197,30 +197,50 @@ export function EditorialShowcaseCard({
           {product.title}
         </h3>
 
-        <div className="flex items-baseline gap-2 text-[13.5px] leading-snug tabular-nums min-h-[20px]">
-          {priceDisplay.kind === 'priced' ? (
-            <>
-              <span
-                className={
-                  priceDisplay.isSale
-                    ? 'font-semibold text-[#111111]'
-                    : 'font-medium text-[#111111]'
-                }
-              >
-                {priceDisplay.primaryText}
-              </span>
-              {priceDisplay.compareAtText ? (
-                <span className="text-[12.5px] text-[#8C8C8C] line-through">
-                  {priceDisplay.compareAtText}
-                </span>
-              ) : null}
-            </>
-          ) : (
-            <span className="font-normal text-[#525252]">
+        {priceDisplay.kind === 'custom_quote' && priceDisplay.secondaryText ? (
+          <div
+            data-custom-pricing-kind={priceDisplay.customPricingKind}
+            className="flex flex-col gap-0.5 tabular-nums min-h-[20px]"
+          >
+            <span
+              data-card-price-primary="true"
+              className="text-[13.5px] leading-snug font-semibold text-[#111111] truncate"
+            >
               {priceDisplay.primaryText}
             </span>
-          )}
-        </div>
+            <span
+              data-card-price-secondary="true"
+              className="text-[11.5px] leading-snug font-normal text-[#595959] truncate"
+            >
+              {priceDisplay.secondaryText}
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-baseline gap-2 text-[13.5px] leading-snug tabular-nums min-h-[20px]">
+            {priceDisplay.kind === 'priced' ? (
+              <>
+                <span
+                  className={
+                    priceDisplay.isSale
+                      ? 'font-semibold text-[#111111]'
+                      : 'font-medium text-[#111111]'
+                  }
+                >
+                  {priceDisplay.primaryText}
+                </span>
+                {priceDisplay.compareAtText ? (
+                  <span className="text-[12.5px] text-[#8C8C8C] line-through">
+                    {priceDisplay.compareAtText}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="font-normal text-[#525252]">
+                {priceDisplay.primaryText}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </Link>
   )
