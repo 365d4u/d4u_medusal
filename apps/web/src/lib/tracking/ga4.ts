@@ -9,8 +9,15 @@ import type {
 export const GA4_SCRIPT_ORIGIN = 'https://www.googletagmanager.com'
 
 /**
- * Minimal official Google Analytics 4 (gtag.js) CSP allowlist.
- * Does NOT include bare `*` wildcards or unnecessary domains.
+ * Incremental CSP origins required by Google Analytics 4 (gtag.js) without Ads
+ * personalization / Google Signals (per Google Tag Platform CSP guide:
+ * https://developers.google.com/tag-platform/security/guides/csp#google_analytics).
+ *
+ * NOTE: This is an APPLICATION INCREMENTAL allowlist only — merge it into the
+ * edge (Nginx / Cloudflare) full base CSP alongside first-party `'self'`, R2
+ * media origins, Google Sign-In, PayPal, and Oceanpayment. Because Google
+ * Signals / Ads remarketing are not enabled here, `*.google.com` and
+ * `*.doubleclick.net` are intentionally omitted.
  */
 export const GA4_CSP_ALLOWLIST = {
   scriptSrc: ['https://www.googletagmanager.com'],
@@ -18,10 +25,12 @@ export const GA4_CSP_ALLOWLIST = {
     'https://www.google-analytics.com',
     'https://*.google-analytics.com',
     'https://*.analytics.google.com',
+    'https://www.googletagmanager.com',
   ],
   imgSrc: [
     'https://www.google-analytics.com',
     'https://*.google-analytics.com',
+    'https://www.googletagmanager.com',
   ],
 } as const
 
@@ -40,10 +49,25 @@ export const GA4_REDACTED_SHARE_COLLECTION_PATH = '/share-collection'
 const GA4_MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9]{4,20}$/i
 const GA4_SCRIPT_ATTR = 'data-d4u-ga4'
 const GA4_INIT_SYMBOL = Symbol.for('d4u.web.tracking.ga4.initialized')
-const GA4_LAST_PATH_SYMBOL = Symbol.for('d4u.web.tracking.ga4.lastPath')
+const GA4_NAV_STATE_SYMBOL = Symbol.for('d4u.web.tracking.ga4.navState')
 
 const SECRET_LIKE_PATTERN =
   /(?:sk|rk)_(?:live|test)_|(?:api[_-]?key|password|secret|token)\s*[:=]|\bbearer\s+[A-Za-z0-9._-]{12,}/i
+const EMBEDDED_SENSITIVE_KV_PATTERN =
+  /(?:^|[?&#\s])(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|next|redirect|returnTo)\s*=/i
+const EMBEDDED_PRIVATE_PATH_PATTERN =
+  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
+const PRIVATE_SEGMENT_SET = new Set([
+  'pay',
+  'payit',
+  'account',
+  'checkout',
+  'share-collection',
+  'invoices',
+  'payment-cards',
+  'auth',
+  'reset-password',
+])
 
 /**
  * Strict allowlist of public marketing / catalog query parameters permitted in
@@ -124,6 +148,11 @@ const OPAQUE_SECRET_TOKEN_PATTERN = /^[A-Za-z0-9_-]{28,}$/
 
 export type GtagFunction = (...args: unknown[]) => void
 
+interface Ga4NavigationReferrerState {
+  currentPageTemplate?: string
+  currentNavReferrer?: string
+}
+
 interface Ga4BrowserWindow {
   dataLayer?: unknown[]
   gtag?: GtagFunction
@@ -134,7 +163,7 @@ interface Ga4BrowserWindow {
     search?: string
   }
   [GA4_INIT_SYMBOL]?: Set<string>
-  [GA4_LAST_PATH_SYMBOL]?: string
+  [GA4_NAV_STATE_SYMBOL]?: Ga4NavigationReferrerState
 }
 
 export interface Ga4EcommerceItem {
@@ -231,10 +260,50 @@ export function sanitizeSafePaymentCardRef(value: unknown): string | undefined {
   return undefined
 }
 
+function decodeQueryValueSafely(raw: string): string | null {
+  let current = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!current.includes('%')) break
+    try {
+      const next = decodeURIComponent(current)
+      if (next === current) break
+      current = next
+    } catch {
+      return null
+    }
+  }
+  return current
+}
+
+function containsSensitiveQueryPayload(rawValue: string): boolean {
+  const decoded = decodeQueryValueSafely(rawValue)
+  if (decoded === null) return true
+  const collapsed = decoded
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!collapsed) return true
+  if (
+    collapsed.includes('@') ||
+    SECRET_LIKE_PATTERN.test(collapsed) ||
+    EMBEDDED_SENSITIVE_KV_PATTERN.test(collapsed) ||
+    EMBEDDED_PRIVATE_PATH_PATTERN.test(collapsed)
+  ) {
+    return true
+  }
+  const scrubbed = scrubFreeTextPrivacy(collapsed)
+  if (!scrubbed || scrubbed !== collapsed) {
+    return true
+  }
+  return false
+}
+
 function sanitizeAllowedQueryParamValue(key: string, rawValue: string): string | undefined {
   const trimmed = rawValue.trim()
   if (!trimmed) return undefined
-  if (trimmed.includes('@') || SECRET_LIKE_PATTERN.test(trimmed)) return undefined
+  if (containsSensitiveQueryPayload(trimmed)) return undefined
 
   if (key === 'page') {
     return /^[1-9]\d{0,4}$/.test(trimmed) ? trimmed : undefined
@@ -243,14 +312,32 @@ function sanitizeAllowedQueryParamValue(key: string, rawValue: string): string |
     return /^[a-z0-9_-]{1,32}$/i.test(trimmed) ? trimmed : undefined
   }
   if (key === 'category') {
-    return /^[a-z0-9/_-]{1,64}$/i.test(trimmed) ? trimmed : undefined
+    // Strict category slug only: NEVER starts with `/`, NEVER contains private route segments.
+    if (
+      trimmed.startsWith('/') ||
+      trimmed.includes('..') ||
+      !/^[a-z0-9][a-z0-9_-]{0,63}(?:\/[a-z0-9][a-z0-9_-]{0,63}){0,3}$/i.test(trimmed)
+    ) {
+      return undefined
+    }
+    const segments = trimmed.toLowerCase().split('/')
+    if (segments.some((seg) => PRIVATE_SEGMENT_SET.has(seg))) {
+      return undefined
+    }
+    return trimmed
   }
-  // utm_* values: reject anything modified by PII scrubbing (phone/private link) or > 64 chars.
-  const collapsed = trimmed.replace(/\s+/g, ' ')
-  const scrubbed = scrubFreeTextPrivacy(collapsed)
-  if (!scrubbed || scrubbed !== collapsed) return undefined
-  if (scrubbed.includes('@') || SECRET_LIKE_PATTERN.test(scrubbed)) return undefined
-  return scrubbed.slice(0, 64)
+
+  // utm_* values: disallow embedded URLs, leading path slashes, or query fragments.
+  const decoded = decodeQueryValueSafely(trimmed)
+  if (
+    decoded === null ||
+    decoded.startsWith('/') ||
+    decoded.includes('?') ||
+    decoded.includes('://')
+  ) {
+    return undefined
+  }
+  return trimmed.slice(0, 64)
 }
 
 function normalizeRouteTemplate(rawPath: string): {
@@ -518,7 +605,7 @@ export function resolveSafeGa4PageTitle(
 
 function mapItemsToGa4(
   event: DispatchedWebEvent,
-  options: { rejectOpaqueIds?: boolean } = {}
+  options: { rejectOpaqueIds?: boolean; omitVariant?: boolean } = {}
 ): { items: Ga4EcommerceItem[]; allItemsHavePrice: boolean; itemsTotalCents: number } {
   if (!Array.isArray(event.items) || event.items.length === 0) {
     return { items: [], allItemsHavePrice: false, itemsTotalCents: 0 }
@@ -556,7 +643,10 @@ function mapItemsToGa4(
     } else {
       allItemsHavePrice = false
     }
-    const variant = sanitizeGa4Text(raw.sku, 128)
+    let variant = options.omitVariant ? undefined : sanitizeGa4Text(raw.sku, 128)
+    if (variant && options.rejectOpaqueIds && isSuspectedOpaqueToken(variant)) {
+      variant = undefined
+    }
 
     out.push({
       item_id: itemId,
@@ -627,6 +717,7 @@ export function mapWebEventToGa4(
     title?: string
     referrer?: string
     previousSanitizedPath?: string
+    resolvedPageReferrer?: string
   }
 ): Ga4MappedEvent | null {
   if (!ALLOWED_GA4_STORE_EVENTS.has(event.event_name)) {
@@ -643,11 +734,15 @@ export function mapWebEventToGa4(
   const pageTitle = resolveSafeGa4PageTitle(loc.page_path, context?.title, {
     hasSearchQuery: loc.hasSearchQuery || event.event_name === 'search',
   })
-  const pageReferrer = sanitizeGa4Referrer(context?.referrer, {
-    currentOrigin: context?.origin,
-    destinationIsPrivate: loc.isPrivateRoute,
-    previousSanitizedPath: context?.previousSanitizedPath,
-  })
+  const pageReferrer = loc.isPrivateRoute
+    ? ''
+    : context?.resolvedPageReferrer !== undefined
+      ? context.resolvedPageReferrer
+      : sanitizeGa4Referrer(context?.referrer, {
+          currentOrigin: context?.origin,
+          destinationIsPrivate: loc.isPrivateRoute,
+          previousSanitizedPath: context?.previousSanitizedPath,
+        })
 
   const baseParams: Record<string, unknown> = {
     page_path: loc.page_path,
@@ -771,10 +866,10 @@ export function mapWebEventToGa4(
         event.properties.card_kind === 'custom' || event.properties.card_kind === 'invoice'
           ? event.properties.card_kind
           : undefined
-      // P2-A10: Reject opaque/secret tokens and secret prefixes; keep only verified
-      // non-sensitive public references, and screen item IDs for opaque tokens too.
+      // P2-A10: Reject opaque/secret tokens and secret prefixes; omit item_variant (SKU)
+      // on payment card views and screen item IDs for opaque tokens too.
       const safeCardRef = sanitizeSafePaymentCardRef(event.metadata.payment_card_id)
-      const { items } = mapItemsToGa4(event, { rejectOpaqueIds: true })
+      const { items } = mapItemsToGa4(event, { rejectOpaqueIds: true, omitVariant: true })
       return {
         name: 'payment_card_viewed',
         params: {
@@ -896,13 +991,20 @@ function ensureGa4Bootstrapped(
   return win.gtag
 }
 
+function getNavState(win: Ga4BrowserWindow): Ga4NavigationReferrerState {
+  if (!win[GA4_NAV_STATE_SYMBOL]) {
+    win[GA4_NAV_STATE_SYMBOL] = {}
+  }
+  return win[GA4_NAV_STATE_SYMBOL]!
+}
+
 export function resetGa4RuntimeForTests(win?: Ga4BrowserWindow | null): void {
   const target = win ?? getDefaultWindow()
   if (target) {
     if (target[GA4_INIT_SYMBOL]) {
       target[GA4_INIT_SYMBOL]!.clear()
     }
-    delete target[GA4_LAST_PATH_SYMBOL]
+    delete target[GA4_NAV_STATE_SYMBOL]
   }
 }
 
@@ -962,14 +1064,54 @@ export function createGa4Adapter(
         const origin = win.location?.origin
         const title = typeof doc.title === 'string' ? doc.title : undefined
         const docReferrer = typeof doc.referrer === 'string' ? doc.referrer : ''
-        const previousSanitizedPath = win[GA4_LAST_PATH_SYMBOL]
+        const navState = getNavState(win)
+        const eventLoc = resolveEventLocation(event, { href, origin })
+
+        // P2-R14: Separate `currentPageTemplate` from `currentNavReferrer`.
+        // Only advance the referrer on a genuinely new `page_view` navigation;
+        // subsequent same-page interaction events (`view_item`, `add_to_cart`, etc.)
+        // reuse the current navigation's referrer rather than treating the current page as referrer.
+        let resolvedNavReferrer: string
+        if (event.event_name === 'page_view') {
+          if (navState.currentPageTemplate === undefined) {
+            resolvedNavReferrer = sanitizeGa4Referrer(docReferrer, {
+              currentOrigin: origin,
+              destinationIsPrivate: eventLoc.isPrivateRoute,
+            })
+            navState.currentPageTemplate = eventLoc.page_path
+            navState.currentNavReferrer = resolvedNavReferrer
+          } else if (eventLoc.page_path !== navState.currentPageTemplate) {
+            resolvedNavReferrer = sanitizeGa4Referrer('', {
+              currentOrigin: origin,
+              destinationIsPrivate: eventLoc.isPrivateRoute,
+              previousSanitizedPath: navState.currentPageTemplate,
+            })
+            navState.currentPageTemplate = eventLoc.page_path
+            navState.currentNavReferrer = resolvedNavReferrer
+          } else {
+            resolvedNavReferrer = eventLoc.isPrivateRoute
+              ? ''
+              : (navState.currentNavReferrer ?? '')
+          }
+        } else {
+          if (navState.currentNavReferrer === undefined) {
+            resolvedNavReferrer = sanitizeGa4Referrer(docReferrer, {
+              currentOrigin: origin,
+              destinationIsPrivate: eventLoc.isPrivateRoute,
+            })
+            navState.currentPageTemplate = eventLoc.page_path
+            navState.currentNavReferrer = resolvedNavReferrer
+          } else {
+            resolvedNavReferrer = eventLoc.isPrivateRoute ? '' : navState.currentNavReferrer
+          }
+        }
 
         const mapped = mapWebEventToGa4(event, {
           href,
           origin,
           title,
           referrer: docReferrer,
-          previousSanitizedPath,
+          resolvedPageReferrer: resolvedNavReferrer,
         })
         if (!mapped) return
 
@@ -980,11 +1122,7 @@ export function createGa4Adapter(
           page_title: resolveSafeGa4PageTitle(initialLoc.page_path, title, {
             hasSearchQuery: initialLoc.hasSearchQuery,
           }),
-          page_referrer: sanitizeGa4Referrer(docReferrer, {
-            currentOrigin: origin,
-            destinationIsPrivate: initialLoc.isPrivateRoute,
-            previousSanitizedPath,
-          }),
+          page_referrer: initialLoc.isPrivateRoute ? '' : resolvedNavReferrer,
         }
 
         const gtag = ensureGa4Bootstrapped(
@@ -997,10 +1135,6 @@ export function createGa4Adapter(
         if (!gtag) return
 
         gtag('event', mapped.name, mapped.params)
-
-        if (event.event_name === 'page_view' && typeof mapped.params.page_path === 'string') {
-          win[GA4_LAST_PATH_SYMBOL] = mapped.params.page_path
-        }
       } catch {
         // Strictly isolate GA4 runtime failures from shopper UX.
       }

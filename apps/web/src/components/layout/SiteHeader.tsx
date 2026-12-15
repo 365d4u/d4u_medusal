@@ -23,7 +23,12 @@ import {
 import { useCart } from '@/components/cart/CartProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { Drawer } from '@/components/ui/Drawer'
-import { trackLead, trackSearch } from '@/lib/tracking'
+import {
+  navigateRespectingPrivacyBoundary,
+  trackLead,
+  trackSearch,
+  willTriggerHardPrivacyNavigation,
+} from '@/lib/tracking'
 import {
   ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
@@ -307,13 +312,25 @@ export function SiteHeader({
     const trimmed = searchQuery.trim()
     setSearchOpen(false)
     if (trimmed) {
+      const targetHref = `/search?q=${encodeURIComponent(trimmed)}`
+      // P0-A2 + P1-R13: When crossing a hard privacy boundary (Clarity active + sensitive query),
+      // stop Clarity & hard-navigate BEFORE any pushState, and skip emitting `search` in the old
+      // document so the fresh results document emits exactly ONE sanitized `search` event.
+      if (
+        typeof willTriggerHardPrivacyNavigation === 'function' &&
+        typeof navigateRespectingPrivacyBoundary === 'function' &&
+        willTriggerHardPrivacyNavigation(targetHref)
+      ) {
+        navigateRespectingPrivacyBoundary(targetHref, (href) => router.push(href))
+        return
+      }
       trackSearch({
         query: trimmed,
         pageType: 'header_search',
         fromFormSubmit: true,
         targetPath: '/search',
       })
-      router.push(`/search?q=${encodeURIComponent(trimmed)}`)
+      router.push(targetHref)
     } else {
       router.push('/shop')
     }
@@ -1000,13 +1017,22 @@ export function SiteHeader({
                 type="button"
                 onClick={() => {
                   setSearchOpen(false)
+                  const targetHref = `/search?q=${encodeURIComponent(term)}`
+                  if (
+                    typeof willTriggerHardPrivacyNavigation === 'function' &&
+                    typeof navigateRespectingPrivacyBoundary === 'function' &&
+                    willTriggerHardPrivacyNavigation(targetHref)
+                  ) {
+                    navigateRespectingPrivacyBoundary(targetHref, (href) => router.push(href))
+                    return
+                  }
                   trackSearch({
                     query: term,
                     pageType: 'header_quick_search',
                     fromFormSubmit: true,
                     targetPath: '/search',
                   })
-                  router.push(`/search?q=${encodeURIComponent(term)}`)
+                  router.push(targetHref)
                 }}
                 className="rounded-full border border-[#e5e5e5] bg-white px-3 py-1 text-xs font-medium text-[#333] hover:border-[#111] hover:text-[#111] transition-colors cursor-pointer"
               >

@@ -1,3 +1,4 @@
+import { scrubFreeTextPrivacy } from './attribution.ts'
 import type {
   ClarityAdapterConfig,
   DispatchedWebEvent,
@@ -41,6 +42,10 @@ const SENSITIVE_PRIVACY_ROUTE_PATTERN =
 
 const SENSITIVE_QUERY_KEY_PATTERN =
   /(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge)/i
+const EMBEDDED_SENSITIVE_KV_PATTERN =
+  /(?:^|[?&#\s])(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge)\s*=/i
+const EMBEDDED_PRIVATE_PATH_PATTERN =
+  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
 const EMAIL_LIKE_PATTERN = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/
 const SECRET_LIKE_PATTERN =
   /(?:sk|rk)_(?:live|test)_|\bbearer\s+[A-Za-z0-9._-]{12,}/i
@@ -131,9 +136,68 @@ export function isSensitivePrivacyRoute(pathname: string | null | undefined): bo
   return SENSITIVE_PRIVACY_ROUTE_PATTERN.test(normalized)
 }
 
+function decodeQueryValueSafely(raw: string): string | null {
+  let current = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!current.includes('%')) break
+    try {
+      const next = decodeURIComponent(current)
+      if (next === current) break
+      current = next
+    } catch {
+      return null
+    }
+  }
+  return current
+}
+
+/**
+ * Returns true if a query parameter value or path fragment contains:
+ * - an email address or secret/token pattern,
+ * - a bare or nested decoded private path (even without `?`, e.g. `/pay/review-placeholder`),
+ * - an embedded sensitive `key=value` pair (e.g. `code=`, `token=`, `email=`),
+ * - a North American / international phone number or private pay link (via `scrubFreeTextPrivacy`),
+ * - or malformed percent-encoding (fail-closed).
+ */
+export function isSensitiveQueryValue(rawValue: string | null | undefined): boolean {
+  if (typeof rawValue !== 'string') return false
+  if (!rawValue.trim()) return false
+
+  const decoded = decodeQueryValueSafely(rawValue)
+  if (decoded === null) return true
+
+  const normalized = decoded
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return false
+
+  if (
+    normalized.includes('@') ||
+    EMAIL_LIKE_PATTERN.test(normalized) ||
+    SECRET_LIKE_PATTERN.test(normalized) ||
+    EMBEDDED_SENSITIVE_KV_PATTERN.test(normalized) ||
+    isSensitivePrivacyRoute(normalized) ||
+    EMBEDDED_PRIVATE_PATH_PATTERN.test(normalized)
+  ) {
+    return true
+  }
+
+  // Detect phone numbers & private payment links using the shared first-party scrubber.
+  const scrubbed = scrubFreeTextPrivacy(normalized)
+  if (!scrubbed || scrubbed !== normalized) {
+    return true
+  }
+
+  return false
+}
+
 /**
  * Returns true when a URL query string carries sensitive keys (`token`, `key`, `code`,
- * `email`, `phone`, `secret`, etc.) or email/secret-shaped values.
+ * `email`, `phone`, `secret`, etc.) or sensitive values (emails, phone numbers,
+ * bare or nested private paths, secrets, or unparseable encodings).
  */
 export function hasSensitiveQueryParams(searchOrUrl: string | null | undefined): boolean {
   if (typeof searchOrUrl !== 'string' || !searchOrUrl.trim()) return false
@@ -158,32 +222,14 @@ export function hasSensitiveQueryParams(searchOrUrl: string | null | undefined):
 
   for (const [key, value] of params.entries()) {
     if (SENSITIVE_QUERY_KEY_PATTERN.test(key)) return true
-    if (value.includes('@') || EMAIL_LIKE_PATTERN.test(value) || SECRET_LIKE_PATTERN.test(value)) {
-      return true
-    }
-    // Check nested encoded URLs (e.g. `?next=%2Faccount%2Flogin%3Fcode%3Dsynthetic`).
-    if (value.includes('?') || value.includes('%3F') || value.includes('%3f')) {
-      let decoded = value
-      try {
-        decoded = decodeURIComponent(value)
-      } catch {
-        decoded = value
-      }
-      if (
-        isSensitivePrivacyRoute(decoded) ||
-        decoded.includes('@') ||
-        SENSITIVE_QUERY_KEY_PATTERN.test(decoded)
-      ) {
-        return true
-      }
-    }
+    if (isSensitiveQueryValue(value)) return true
   }
   return false
 }
 
 /**
  * Returns true when `document.referrer` points to a sensitive path or carries
- * sensitive query parameters / email values.
+ * sensitive query parameters, emails, phone numbers, or private paths.
  */
 export function hasSensitiveReferrer(referrer: string | null | undefined): boolean {
   if (typeof referrer !== 'string' || !referrer.trim()) return false
@@ -195,8 +241,35 @@ export function hasSensitiveReferrer(referrer: string | null | undefined): boole
   }
   if (parsed.username || parsed.password) return true
   if (isSensitivePrivacyRoute(parsed.pathname)) return true
+  if (isSensitiveQueryValue(parsed.pathname)) return true
   if (hasSensitiveQueryParams(parsed.search)) return true
   return false
+}
+
+/**
+ * Unified target URL sensitivity check shared by link clicks, programmatic
+ * navigation (`router.push`), and route-commit/popstate boundary guards.
+ * Fails closed (`true`) if the target URL cannot be reliably parsed.
+ */
+export function isSensitiveNavigationTarget(
+  targetHref: string | null | undefined,
+  currentOrigin?: string
+): boolean {
+  if (typeof targetHref !== 'string' || !targetHref.trim()) return false
+  try {
+    const base =
+      currentOrigin && /^https?:\/\/[^/\s]+$/i.test(currentOrigin)
+        ? currentOrigin
+        : 'https://d4u.invalid'
+    const resolved = new URL(targetHref.trim(), base)
+    if (resolved.username || resolved.password) return true
+    if (isSensitivePrivacyRoute(resolved.pathname)) return true
+    if (isSensitiveQueryValue(resolved.pathname)) return true
+    if (hasSensitiveQueryParams(resolved.search)) return true
+    return false
+  } catch {
+    return true
+  }
 }
 
 export function isClaritySensitiveContext(
@@ -440,11 +513,82 @@ export function stopClaritySession(
 }
 
 /**
+ * Returns true if navigating to `targetHref` from the current document MUST
+ * cross a hard full-page privacy boundary (because Clarity is currently active
+ * in this document AND `targetHref` enters a sensitive route or carries sensitive
+ * query parameters/values).
+ */
+export function willTriggerHardPrivacyNavigation(
+  targetHref: string,
+  runtime?: {
+    win?: ClarityBrowserWindow | null
+    doc?: Document | null
+  }
+): boolean {
+  try {
+    const win = runtime?.win ?? getDefaultWindow()
+    const doc = runtime?.doc ?? getDefaultDocument()
+    if (!win || !doc) return false
+    if (!isClarityActiveInDocument(win, doc)) return false
+    return isSensitiveNavigationTarget(targetHref, win.location?.origin)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Unified cross-boundary programmatic navigation helper (P0-A2).
+ * Call BEFORE `router.push(...)` / `router.replace(...)`:
+ * - When Clarity is active in the current public document and `targetHref` hits
+ *   any sensitive route or sensitive query/value, IMMEDIATELY stops Clarity
+ *   (`clarity('stop')` + `clarity('consent', false)` + removes `<script>`) and
+ *   performs a hard full-page `window.location.assign(targetHref)` BEFORE any
+ *   `history.pushState` / Next.js router state mutation occurs.
+ * - Otherwise delegates directly to `spaNavigate(targetHref)`.
+ */
+export function navigateRespectingPrivacyBoundary(
+  targetHref: string,
+  spaNavigate: (href: string) => void,
+  runtime?: {
+    win?: ClarityBrowserWindow | null
+    doc?: Document | null
+  }
+): 'hard' | 'spa' {
+  const win = runtime?.win ?? getDefaultWindow()
+  const doc = runtime?.doc ?? getDefaultDocument()
+  if (
+    win &&
+    doc &&
+    isClarityActiveInDocument(win, doc) &&
+    isSensitiveNavigationTarget(targetHref, win.location?.origin)
+  ) {
+    stopClaritySession(win, doc)
+    try {
+      const resolved = new URL(
+        targetHref,
+        win.location?.href || win.location?.origin || 'https://d4u.invalid'
+      )
+      if (typeof win.location?.assign === 'function') {
+        win.location.assign(resolved.href)
+        return 'hard'
+      }
+    } catch {
+      if (typeof win.location?.assign === 'function') {
+        win.location.assign(targetHref)
+        return 'hard'
+      }
+    }
+  }
+  spaNavigate(targetHref)
+  return 'spa'
+}
+
+/**
  * Enforces a hard document boundary when navigating from a public Clarity-recorded
- * document into a sensitive route (or sensitive query string), e.g. via programmatic
- * `router.push` or browser Back/Forward (`popstate`). Stops Clarity immediately and
- * replaces the document via `location.replace` so the sensitive page runs in a fresh
- * document with 0 Clarity script and 0 history listeners.
+ * document into a sensitive route (or sensitive query string), e.g. via browser
+ * Back/Forward (`popstate`). Stops Clarity immediately and replaces the document
+ * via `location.replace` so the sensitive page runs in a fresh document with 0
+ * Clarity script and 0 history listeners.
  *
  * Returns true if a hard navigation boundary transition was triggered.
  */
@@ -462,7 +606,9 @@ export function enforcePrivacyNavigationBoundary(
     if (!win || !doc) return false
 
     const isSensitiveTarget =
-      isSensitivePrivacyRoute(pathname) || hasSensitiveQueryParams(search)
+      isSensitivePrivacyRoute(pathname) ||
+      isSensitiveQueryValue(pathname) ||
+      hasSensitiveQueryParams(search)
     if (!isSensitiveTarget) return false
 
     if (!isClarityActiveInDocument(win, doc)) {
@@ -542,10 +688,7 @@ export function installPrivacyNavigationBoundaryGuard(
       const resolved = new URL(rawHref, win.location?.href || currentOrigin)
       if (resolved.origin !== currentOrigin) return
 
-      if (
-        !isSensitivePrivacyRoute(resolved.pathname) &&
-        !hasSensitiveQueryParams(resolved.search)
-      ) {
+      if (!isSensitiveNavigationTarget(resolved.href, currentOrigin)) {
         return
       }
 

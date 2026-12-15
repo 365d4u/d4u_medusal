@@ -473,10 +473,11 @@ export function createZernioWebAdapter(
   }
 }
 
-// --- Minimal Edge CSP Allowlist Contract for Direct GA4 + Clarity (P1-A8) ---
-// Global CSP is enforced at the edge (Nginx / Cloudflare) so Next.js never conflicts
-// with PayPal, Oceanpayment, R2 CDN, or Google Identity Services. Deployment configs
-// consume `buildAnalyticsCspDirectives(env)` so disabled adapters add ZERO origins.
+// --- Incremental Edge CSP Allowlist Contract for Direct GA4 + Clarity (P1-A8 / P2-A8) ---
+// Global base CSP (`'self'`, R2 CDN, PayPal, Oceanpayment, Google Sign-In) is managed
+// at the edge (Nginx / Cloudflare). These helpers export ONLY the incremental origins
+// required by GA4 (non-Ads / non-Google-Signals) and Microsoft Clarity so disabled
+// adapters add ZERO third-party origins to the edge policy.
 export interface AnalyticsCspDirectives {
   scriptSrc: readonly string[]
   connectSrc: readonly string[]

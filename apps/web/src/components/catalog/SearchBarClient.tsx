@@ -3,7 +3,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Search, X } from 'lucide-react'
-import { trackSearch } from '@/lib/tracking'
+import {
+  navigateRespectingPrivacyBoundary,
+  trackSearch,
+  willTriggerHardPrivacyNavigation,
+} from '@/lib/tracking'
 
 export interface SearchBarClientProps {
   initialQuery: string
@@ -21,13 +25,22 @@ export function SearchBarClient({ initialQuery }: SearchBarClientProps) {
     e.preventDefault()
     const trimmed = query.trim()
     if (trimmed) {
+      const targetHref = `/search?q=${encodeURIComponent(trimmed)}`
+      if (
+        typeof willTriggerHardPrivacyNavigation === 'function' &&
+        typeof navigateRespectingPrivacyBoundary === 'function' &&
+        willTriggerHardPrivacyNavigation(targetHref)
+      ) {
+        navigateRespectingPrivacyBoundary(targetHref, (href) => router.push(href))
+        return
+      }
       trackSearch({
         query: trimmed,
         pageType: 'search_bar',
         fromFormSubmit: true,
         targetPath: '/search',
       })
-      router.push(`/search?q=${encodeURIComponent(trimmed)}`)
+      router.push(targetHref)
     } else {
       router.push('/search')
     }

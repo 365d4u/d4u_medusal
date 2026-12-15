@@ -20,6 +20,7 @@ import {
   bindCustomerAttributionOnAuth,
   getBindableAnonymousIdForAuth,
   markCustomerAttributionLoggedOut,
+  parseAnonymousId,
 } from './tracking/attribution.ts'
 
 export type AccountProvider = 'google' | 'apple'
@@ -683,9 +684,9 @@ function resolveOptionalAuthAnonymousId(explicit?: string): string | undefined {
   if (!bindable) {
     return undefined
   }
-  if (typeof explicit === 'string') {
-    const trimmed = explicit.trim()
-    return trimmed && trimmed === bindable ? bindable : undefined
+  if (explicit !== undefined) {
+    const parsed = parseAnonymousId(explicit)
+    return parsed && parsed === bindable ? bindable : undefined
   }
   return bindable
 }

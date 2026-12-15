@@ -11,6 +11,7 @@ import {
   type ShopBrowseParams,
   type ShopFacets,
 } from '@/lib/catalog-api'
+import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export const CATALOG_SORT_OPTIONS: ReadonlyArray<{
   value: CatalogSort
@@ -247,7 +248,11 @@ export function CatalogToolbarClient({
       sort: nextSort,
       page: undefined,
     })
-    router.push(href)
+    if (typeof navigateRespectingPrivacyBoundary === 'function') {
+      navigateRespectingPrivacyBoundary(href, (nextHref) => router.push(nextHref))
+    } else {
+      router.push(href)
+    }
   }
 
   return (
