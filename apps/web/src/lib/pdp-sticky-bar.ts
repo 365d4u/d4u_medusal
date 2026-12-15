@@ -226,8 +226,8 @@ export function resolveStickyBarAction({
   if (kind === 'unavailable') {
     return {
       kind: 'unavailable',
-      desktopLabel: 'Ask Atelier',
-      mobileLabel: 'Ask Atelier',
+      desktopLabel: 'Ask a Question',
+      mobileLabel: 'Ask a Question',
       disabled: false,
     }
   }

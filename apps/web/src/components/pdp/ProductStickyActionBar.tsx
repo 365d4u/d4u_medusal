@@ -453,10 +453,6 @@ export function ProductStickyActionBar({
                   />
                 </span>
               </button>
-            ) : priceState.kind === 'custom_quote' ? (
-              <p className="m-0 mt-0.5 text-[12px] text-[#666666] truncate">
-                {priceState.subtitle}
-              </p>
             ) : null}
           </div>
         </div>
@@ -665,9 +661,7 @@ export function ProductStickyActionBar({
             </button>
           ) : (
             <p className="m-0 mt-0.5 text-[11.5px] leading-[1.3] text-[#666666] truncate">
-              {priceState.kind === 'custom_quote'
-                ? priceState.subtitle
-                : productTitle}
+              {productTitle}
             </p>
           )}
         </div>

@@ -385,7 +385,7 @@ describe('Item 140: resolveStickyBarAction', () => {
     })
   })
 
-  it('resolves high-custom quote strictly without price or Add to Bag, and unavailable to Ask Atelier', () => {
+  it('resolves high-custom quote strictly without price or Add to Bag, and unavailable to Ask a Question', () => {
     const customQuoteState = resolvePdpPriceState({
       isCustomQuote: true,
       selectedVariantPrice: '100.00',
@@ -422,8 +422,8 @@ describe('Item 140: resolveStickyBarAction', () => {
     })
     assert.deepEqual(unavailableAction, {
       kind: 'unavailable',
-      desktopLabel: 'Ask Atelier',
-      mobileLabel: 'Ask Atelier',
+      desktopLabel: 'Ask a Question',
+      mobileLabel: 'Ask a Question',
       disabled: false,
     })
   })

@@ -472,24 +472,29 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
   let reviewsGatePromise: Promise<void> | null = null
   let reviewsMode: 'default' | 'single_rated_plus_non_numeric' | 'all_mojibake' | 'error_503' = 'default'
   let discussionMode: 'default' | 'error_503' = 'default'
+  let discussionTotalOverride: number | null = null
 
   const PRODUCT_HANDLE = 'test-cuban-chain'
+  const CUSTOM_PRODUCT_HANDLE = 'test-custom-pendant'
   const PRODUCT_ID = 'prod_item203_test'
 
-  function buildProductPayload() {
+  function buildProductPayload(options?: { customQuote?: boolean }) {
+    const isCustomQuote = Boolean(options?.customQuote)
     return {
       region: { id: 'reg_usd', name: 'US', currency_code: 'usd' },
       product: {
-        id: PRODUCT_ID,
-        handle: PRODUCT_HANDLE,
-        title: '12mm Emerald Cut Cuban Chain',
-        subtitle: 'Hand-set VVS Moissanite',
+        id: isCustomQuote ? 'prod_item218_custom' : PRODUCT_ID,
+        handle: isCustomQuote ? CUSTOM_PRODUCT_HANDLE : PRODUCT_HANDLE,
+        title: isCustomQuote
+          ? 'Custom Iced Nameplate Pendant'
+          : '12mm Emerald Cut Cuban Chain',
+        subtitle: isCustomQuote ? null : 'Hand-set VVS Moissanite',
         description: '<p>Crafted in 925 sterling silver.</p>',
         thumbnail: 'https://img.365d4u.com/wp-content/uploads/chain-main.jpg',
         media: [{ type: 'image', url: 'https://img.365d4u.com/wp-content/uploads/chain-main.jpg' }],
-        from_price: '290.00',
-        requires_quote: false,
-        is_ready_to_ship: true,
+        from_price: isCustomQuote ? null : '290.00',
+        requires_quote: isCustomQuote,
+        is_ready_to_ship: !isCustomQuote,
         sales_channel_id: 'sc_default',
         region_id: 'reg_usd',
         currency_code: 'usd',
@@ -588,11 +593,12 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
   }
 
   function buildDiscussionPayload(pageNum: number) {
+    const total = discussionTotalOverride ?? 12
     return {
-      total: 12,
+      total,
       current_page: pageNum,
-      max_pages: 2,
-      reviews: [
+      max_pages: total > 0 ? 2 : 1,
+      reviews: total === 0 ? [] : [
         {
           id: `thread_p${pageNum}_a`,
           product_id: PRODUCT_ID,
@@ -627,6 +633,10 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
 
       if (url.pathname === `/store/catalog/products/${PRODUCT_HANDLE}`) {
         res.end(JSON.stringify(buildProductPayload()))
+        return
+      }
+      if (url.pathname === `/store/catalog/products/${CUSTOM_PRODUCT_HANDLE}`) {
+        res.end(JSON.stringify(buildProductPayload({ customQuote: true })))
         return
       }
       if (url.pathname === '/store/catalog/context') {
@@ -759,6 +769,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     reviewsGatePromise = null
     reviewsMode = 'default'
     discussionMode = 'default'
+    discussionTotalOverride = null
     await page?.close().catch(() => {})
     page = await browser!.newPage({ baseURL: origin, viewport: { width: 1440, height: 900 } })
     page.setDefaultTimeout(8000)
@@ -1190,5 +1201,78 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await section.waitFor({ state: 'visible' })
     assert.equal(await section.locator('[data-pdp-reviews-preview-unavailable="true"]').isVisible(), true)
     assert.equal(await section.locator('[data-pdp-reviews-true-empty="true"]').count(), 0)
+  })
+
+  it('Item 218: renders clean above-the-fold copy, Q&A anchor counts (36 Questions / 1 Question / Ask a Question), and Q&A jump scroll', async () => {
+    const p = page!
+    const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
+    const forbiddenCopy = [
+      'Bespoke Atelier Commission',
+      'Hand-Set VVS Clarity',
+      'Passes Diamond Tester',
+      '365D4U Atelier Craft',
+      'Every bespoke commission is individually quoted',
+      'Ask Atelier',
+    ]
+
+    // 1. Standard PDP with 36 questions
+    discussionTotalOverride = 36
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+
+    const anchor36 = p.locator('main [data-pdp-qa-anchor="resolved"]')
+    assert.equal((await anchor36.textContent())?.trim(), '36 Questions')
+    assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
+
+    const bodyTextStandard = (await p.locator('main').textContent()) ?? ''
+    for (const phrase of forbiddenCopy) {
+      assert.equal(
+        bodyTextStandard.includes(phrase),
+        false,
+        `Standard PDP must not render "${phrase}"`
+      )
+    }
+
+    // Clicking the Q&A anchor activates Q&A tab and scrolls to bottom section
+    await anchor36.click()
+    await p.waitForFunction(
+      () =>
+        document
+          .querySelector('main [data-pdp-tab="qa"]')
+          ?.getAttribute('aria-selected') === 'true'
+    )
+    await p.waitForFunction(() => window.scrollY > 50)
+
+    // 2. Single question -> "1 Question"
+    discussionTotalOverride = 1
+    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+    assert.equal(
+      (await p.locator('main [data-pdp-qa-anchor="resolved"]').textContent())?.trim(),
+      '1 Question'
+    )
+
+    // 3. Zero questions + High-Custom Quote PDP -> "Ask a Question" and clean "Custom Quote" without bespoke subtitle/blurb
+    discussionTotalOverride = 0
+    await p.goto(`/product/${CUSTOM_PRODUCT_HANDLE}`, { waitUntil: 'load' })
+    await section.waitFor({ state: 'visible' })
+    assert.equal(
+      (await p.locator('main [data-pdp-qa-anchor="resolved"]').textContent())?.trim(),
+      'Ask a Question'
+    )
+    assert.equal(
+      (await p.locator('main [data-testid="pdp-price"]').textContent())?.trim(),
+      'Custom Quote'
+    )
+    assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
+
+    const bodyTextCustom = (await p.locator('main').textContent()) ?? ''
+    for (const phrase of forbiddenCopy) {
+      assert.equal(
+        bodyTextCustom.includes(phrase),
+        false,
+        `High-custom PDP must not render "${phrase}"`
+      )
+    }
   })
 })

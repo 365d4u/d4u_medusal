@@ -33,6 +33,7 @@ import * as googleAuthFlow from '../src/lib/google-auth-flow.ts'
 import * as loginNotice from '../src/lib/login-notice.ts'
 import * as otpCooldownState from '../src/lib/otp-cooldown-state.ts'
 import * as pdpOptionSwatches from '../src/lib/pdp-option-swatches.ts'
+import * as pdpReviewsQa from '../src/lib/pdp-reviews-qa.ts'
 import * as pdpStickyBar from '../src/lib/pdp-sticky-bar.ts'
 import * as pdpZoomMath from '../src/lib/pdp-zoom-math.ts'
 import { createShelfTabController } from '../src/lib/shelf-tab-controller.ts'
@@ -1351,6 +1352,7 @@ describe('Item 175 Wave 2b · P2-4: ProductDetailClient 401 on wishlist remove n
         '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
         '@/components/storefront/StructuredBlocksView': { StructuredBlocksView: 'Blocks' },
         '@/lib/pdp-option-swatches': pdpOptionSwatches,
+        '@/lib/pdp-reviews-qa': pdpReviewsQa,
         '@/lib/pdp-sticky-bar': pdpStickyBar,
         '@/lib/pdp-zoom-math': pdpZoomMath,
         '@/lib/account-api': {

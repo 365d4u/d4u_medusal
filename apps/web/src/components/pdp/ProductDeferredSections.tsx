@@ -9,6 +9,7 @@ import type {
 import {
   computeStoreReviewSummary,
   DEFAULT_PDP_CURATED_REVIEW_LIMIT,
+  formatPdpQuestionAnchorLabel,
   selectCuratedStoreReviews,
 } from '@/lib/pdp-reviews-qa'
 
@@ -45,10 +46,10 @@ export function ProductHeroSkeleton() {
         </div>
       </div>
 
-      {/* Right Column (~42%): Title, Price, Craftsmanship Strip, Options & CTA */}
+      {/* Right Column (~42%): Title, Price, Options & CTA */}
       <div className="lg:col-span-5 flex flex-col gap-5">
         <div className="flex flex-col gap-2.5">
-          {/* Eyebrow + Ask Atelier row */}
+          {/* Eyebrow + Q&A anchor row */}
           <div className="flex items-center justify-between gap-3 h-[18px]">
             <div className={`h-3 w-28 rounded-full bg-[#ece9e2] ${SKELETON_PULSE}`} />
             <div className={`h-3 w-20 rounded-full bg-[#f7f6f3] ${SKELETON_PULSE}`} />
@@ -66,11 +67,6 @@ export function ProductHeroSkeleton() {
             <div className={`h-4 w-24 rounded-full bg-[#f7f6f3] ${SKELETON_PULSE}`} />
           </div>
         </div>
-
-        {/* Craftsmanship Warm-Stone Strip */}
-        <div
-          className={`h-[44px] w-full rounded-xl border border-[#ece9e2] bg-[#f7f6f3] ${SKELETON_PULSE}`}
-        />
 
         {/* Option Group 1: Metallic Swatch Row */}
         <div className="flex flex-col gap-2.5 pt-1">
@@ -207,7 +203,7 @@ export async function ProductDiscussionCountAnchor({
       data-pdp-discussion-total={total}
       className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
     >
-      {total > 0 ? `${total} Q&A · Ask Atelier` : 'Ask Atelier'}
+      {formatPdpQuestionAnchorLabel(total)}
     </a>
   )
 }
