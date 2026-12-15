@@ -14,13 +14,14 @@ import {
 
 export const AID_COOKIE_NAME = '_d4u_aid'
 export const ATTR_COOKIE_NAME = '_d4u_attr'
+export const ATTR_ISO_COOKIE_NAME = '_d4u_attr_iso'
 
 export const AID_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60 // 400 days
 export const ATTR_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days
+export const ATTR_ISO_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days
 
 export const MAX_ATTR_COOKIE_ENCODED_BYTES = 3200
 const INITIAL_TOUCH_HEADROOM_TARGET_BYTES = 2400
-const SAFE_ANONYMOUS_ID_PATTERN = /^[\w.:-]{8,128}$/
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f-\x9f]/g
 const UNICODE_DASH_PATTERN = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g
 const UNICODE_SPACE_PATTERN = /[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g
@@ -496,16 +497,26 @@ export function generateAnonymousId(): string {
   return `${rand()}-${rand().slice(0, 4)}-4${rand().slice(1, 4)}-a${rand().slice(1, 4)}-${rand()}${rand().slice(0, 4)}`
 }
 
-export function isValidAnonymousId(value: unknown): value is string {
-  if (typeof value !== 'string' || !SAFE_ANONYMOUS_ID_PATTERN.test(value)) {
-    return false
-  }
+/**
+ * Unified anonymous_id parser aligned 1:1 with the shared contract `trackingId`
+ * (non-empty trimmed identifier up to 200 chars, `/^[\w.:-]+$/`, no `@`/secrets/cards).
+ */
+export function parseAnonymousId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
   try {
-    trackingId(value)
-    return true
+    return trackingId(trimmed)
   } catch {
+    return null
+  }
+}
+
+export function isValidAnonymousId(value: unknown): value is string {
+  if (typeof value !== 'string' || value !== value.trim()) {
     return false
   }
+  return parseAnonymousId(value) !== null
 }
 
 export function parseDocumentCookies(cookieHeader: string): Record<string, string> {
@@ -1087,12 +1098,19 @@ export function captureAttribution(
     nowIso: input?.nowIso,
   })
 
-  const { next, changed } = mergeFirstPartyAttribution(existingAttr, {
+  const { next, changed: mergeChanged } = mergeFirstPartyAttribution(existingAttr, {
     ...incoming,
     isHistoryTraversal: input?.isHistoryTraversal,
     previousQuerySignalKey: memState.lastCanonicalQuerySignalKey,
   })
 
+  const isCrossTabIsolated = parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
+  const isPostLogoutNewCampaign =
+    (customerSessionState.isolatedFromPreviousCustomer || isCrossTabIsolated) &&
+    incoming.hasCampaignSignal &&
+    !input?.isHistoryTraversal
+
+  const changed = mergeChanged || isPostLogoutNewCampaign
   let effectiveAttr = next
 
   if (changed) {
@@ -1104,14 +1122,11 @@ export function captureAttribution(
       memState.lastCanonicalQuerySignalKey = incomingQueryKey
     }
 
-    // P1-1 / P1-2: If a previous customer logged out (isolating the old session) and a brand-new
-    // campaign signal C arrives, rotate to a fresh anonymous_id and record C/C as the active
+    // P1-1 / P1-2 / P1-A5: If a previous customer logged out (in this tab OR another tab via
+    // `_d4u_attr_iso=1`) and a brand-new campaign signal C arrives, rotate to a fresh
+    // anonymous_id, clear the cross-tab isolation cookie, and record C/C as the active
     // bindable session snapshot for auto-session sync, customer B binding, cart sync & events.
-    if (
-      customerSessionState.isolatedFromPreviousCustomer &&
-      incoming.hasCampaignSignal &&
-      !input?.isHistoryTraversal
-    ) {
+    if (isPostLogoutNewCampaign) {
       const freshAid = generateAnonymousId()
       anonymousId = freshAid
       memState.anonymousId = freshAid
@@ -1122,6 +1137,14 @@ export function captureAttribution(
           secure: safeIsSecureContext(adapter),
         })
       )
+      safeWriteCookie(
+        adapter,
+        serializeFirstPartyCookie(ATTR_ISO_COOKIE_NAME, '', {
+          maxAgeSeconds: 0,
+          secure: safeIsSecureContext(adapter),
+        })
+      )
+      delete parsedCookies[ATTR_ISO_COOKIE_NAME]
       customerSessionState.postLogoutSnapshot = {
         anonymous_id: freshAid,
         first_touch: incoming.touch,
@@ -1219,12 +1242,29 @@ function enrichLastTouchWithClickCookies(
  *   (`freshAid` + `first_touch = C, last_touch = C`) across ALL callers while device
  *   history cookie `_d4u_attr` continues preserving immutable device `first_touch`.
  */
+function isCrossTabIsolatedByCookie(parsedCookies: Record<string, string>): boolean {
+  return parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
+}
+
+function readCrossTabIsolationCookie(cookies?: CookieStoreAdapter): boolean {
+  const adapter = cookies ?? createBrowserCookieAdapter()
+  if (!adapter) return false
+  const read = safeReadCookieHeader(adapter)
+  if (!read.ok) return false
+  return isCrossTabIsolatedByCookie(parseDocumentCookies(read.header))
+}
+
 function resolveActiveSessionSnapshot(
   anonymousId: string | undefined,
   persisted: PersistedAttrPayload,
   parsedCookies: Record<string, string>
 ): StoreAttributionSnapshot {
   hydrateCustomerIsolationFromSession()
+  // P1-A5: Cross-tab shared isolation cookie takes immediate precedence over any
+  // stale in-memory/sessionStorage state in new or already-open second tabs.
+  if (isCrossTabIsolatedByCookie(parsedCookies)) {
+    return {}
+  }
   if (
     customerSessionState.isolatedFromPreviousCustomer &&
     !customerSessionState.postLogoutSnapshot
@@ -1354,11 +1394,16 @@ function invalidateCustomerTargetCache(customerId: string): void {
 
 /**
  * Marks the current customer session ended (logout).
- * Isolates the previous customer's consumed device snapshot so a subsequent
- * customer logging in on the same device WITHOUT a fresh ad arrival will NEVER
- * inherit the previous customer's ad attribution (P1-2).
+ * Isolates the previous customer's consumed device snapshot across ALL tabs
+ * (in-memory + sessionStorage + cross-tab first-party `_d4u_attr_iso=1` cookie)
+ * while preserving immutable device `first_touch` in `_d4u_attr`, so a subsequent
+ * customer logging in on the same device (even in a brand-new or existing second tab)
+ * WITHOUT a fresh ad arrival will NEVER inherit the previous customer's `anonymous_id`
+ * or ad attribution (P1-2 / P1-A5).
  */
-export function markCustomerAttributionLoggedOut(): void {
+export function markCustomerAttributionLoggedOut(
+  cookies?: CookieStoreAdapter
+): void {
   hydrateCustomerIsolationFromSession()
   if (customerSessionState.activeCustomerId) {
     invalidateCustomerTargetCache(customerSessionState.activeCustomerId)
@@ -1367,6 +1412,17 @@ export function markCustomerAttributionLoggedOut(): void {
   customerSessionState.isolatedFromPreviousCustomer = true
   customerSessionState.postLogoutSnapshot = null
   persistCustomerIsolationToSession()
+
+  const adapter = cookies ?? createBrowserCookieAdapter()
+  if (adapter) {
+    safeWriteCookie(
+      adapter,
+      serializeFirstPartyCookie(ATTR_ISO_COOKIE_NAME, '1', {
+        maxAgeSeconds: ATTR_ISO_COOKIE_MAX_AGE_SECONDS,
+        secure: safeIsSecureContext(adapter),
+      })
+    )
+  }
 }
 
 /**
@@ -1439,10 +1495,12 @@ export async function bindCustomerAttributionOnAuth(
     customerSessionState.isolatedFromPreviousCustomer = true
   }
 
-  // If isolated from a previous customer and NO fresh campaign arrived since, do NOT re-bind old ad!
+  // If isolated from a previous customer (in this tab or across tabs via `_d4u_attr_iso=1`)
+  // and NO fresh campaign arrived since, do NOT re-bind old ad!
   if (
-    customerSessionState.isolatedFromPreviousCustomer &&
-    !customerSessionState.postLogoutSnapshot
+    readCrossTabIsolationCookie(options.cookies) ||
+    (customerSessionState.isolatedFromPreviousCustomer &&
+      !customerSessionState.postLogoutSnapshot)
   ) {
     customerSessionState.activeCustomerId = cleanId
     persistCustomerIsolationToSession()
@@ -1594,13 +1652,14 @@ export async function syncAttributionToBackend(
     if (!fetchImpl) return null
 
     hydrateCustomerIsolationFromSession()
-    // P1-1: During post-logout account-switch isolation (before any fresh campaign C arrives),
+    // P1-1 / P1-A5: During post-logout account-switch isolation (same-tab or cross-tab cookie),
     // never sync the previous customer's consumed anonymous_id or A/A attribution to session,
     // customer, or cart targets.
     if (
       !options.snapshot &&
-      customerSessionState.isolatedFromPreviousCustomer &&
-      !customerSessionState.postLogoutSnapshot
+      (readCrossTabIsolationCookie(options.cookies) ||
+        (customerSessionState.isolatedFromPreviousCustomer &&
+          !customerSessionState.postLogoutSnapshot))
     ) {
       return null
     }

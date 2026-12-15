@@ -26,7 +26,7 @@ export default async function ShareCollectionPage({
   const result = await fetchSharedWishlist(rawToken)
 
   return (
-    <main id="main-content" className="w-full bg-white text-[#111111]">
+    <main id="main-content" data-clarity-mask="true" className="w-full bg-white text-[#111111]">
       <div className="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 pt-8 pb-20">
         <header className="mb-8 border-b border-[#e5e5e5] pb-6 space-y-2">
           <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">

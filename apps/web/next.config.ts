@@ -181,6 +181,11 @@ const nextConfig: NextConfig = {
       },
     ]
   },
+  // Global Content-Security-Policy is managed at the edge (Nginx / Cloudflare) so
+  // Next.js never conflicts with PayPal, Oceanpayment, R2 CDN, or Google Sign-In.
+  // When enabling GA4 / Clarity at the edge, append only the minimal origins returned
+  // by `buildAnalyticsCspDirectives(env)` in `src/lib/tracking/adapters.ts` (zero
+  // extra origins when disabled, zero bare `*` wildcards).
   async headers() {
     return [
       {

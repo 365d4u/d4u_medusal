@@ -304,6 +304,7 @@ export function AskQuestionModal({
         <Dialog.Content
           aria-modal="true"
           data-pdp-qa-modal="true"
+          data-clarity-mask="true"
           className="fixed left-1/2 top-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-[560px] max-h-[88vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white shadow-2xl focus:outline-none d4u-overlay-animate"
         >
           <div className="flex items-start justify-between gap-4 border-b border-[#E5E2DC] px-6 py-5">
@@ -332,6 +333,7 @@ export function AskQuestionModal({
 
           <form
             onSubmit={handleSubmit}
+            data-clarity-mask="true"
             className="overflow-y-auto px-6 py-5 space-y-4"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -699,6 +701,7 @@ export function WriteStoreReviewModal({
         <Dialog.Content
           aria-modal="true"
           data-pdp-write-review-modal="true"
+          data-clarity-mask="true"
           className="fixed left-1/2 top-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-[560px] max-h-[88vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white shadow-2xl focus:outline-none d4u-overlay-animate"
         >
           <div className="flex items-start justify-between gap-4 border-b border-[#E5E2DC] px-6 py-5">
@@ -726,6 +729,7 @@ export function WriteStoreReviewModal({
 
           <form
             onSubmit={handleSubmit}
+            data-clarity-mask="true"
             className="overflow-y-auto px-6 py-5 space-y-4"
           >
             <div className="space-y-1.5">

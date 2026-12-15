@@ -64,7 +64,7 @@ export function NewsletterForm({ variant = 'dark' }: NewsletterFormProps) {
   const isDark = variant === 'dark'
 
   return (
-    <div>
+    <div data-clarity-mask="true">
       <form
         aria-label="newsletter"
         onSubmit={handleSubmit}

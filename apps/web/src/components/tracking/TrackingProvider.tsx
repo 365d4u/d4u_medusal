@@ -2,7 +2,11 @@
 
 import { Suspense, useEffect, useRef } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { processDocumentNavigation } from '@/lib/tracking'
+import {
+  enforcePrivacyNavigationBoundary,
+  installPrivacyNavigationBoundaryGuard,
+  processDocumentNavigation,
+} from '@/lib/tracking'
 
 function normalizeRouteKey(pathname: string, search: string): string {
   const cleanPath = pathname || '/'
@@ -21,12 +25,15 @@ function SearchParamsRouteObserver() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return
+    const uninstallGuard = installPrivacyNavigationBoundaryGuard?.()
     const onPopState = () => {
       try {
-        const targetKey = normalizeRouteKey(
-          window.location.pathname || '/',
-          window.location.search || ''
-        )
+        const nextPath = window.location.pathname || '/'
+        const nextSearch = window.location.search || ''
+        if (enforcePrivacyNavigationBoundary?.(nextPath, nextSearch)) {
+          return
+        }
+        const targetKey = normalizeRouteKey(nextPath, nextSearch)
         // P2-4: Ignore hash-only popstate changes where pathname and search did not change,
         // so a subsequent normal campaign navigation is never misclassified as history traversal.
         if (targetKey === lastCommittedRouteKeyRef.current) {
@@ -41,6 +48,7 @@ function SearchParamsRouteObserver() {
     window.addEventListener('popstate', onPopState)
     return () => {
       window.removeEventListener('popstate', onPopState)
+      uninstallGuard?.()
     }
   }, [])
 
@@ -49,6 +57,9 @@ function SearchParamsRouteObserver() {
     try {
       const currentPath = window.location.pathname || pathname || '/'
       const rawSearch = searchKey ? `?${searchKey}` : window.location.search || ''
+      if (enforcePrivacyNavigationBoundary?.(currentPath, rawSearch)) {
+        return
+      }
       const committedKey = normalizeRouteKey(currentPath, rawSearch)
       const isHistoryTraversal = pendingPopStateTargetRef.current === committedKey
       pendingPopStateTargetRef.current = null

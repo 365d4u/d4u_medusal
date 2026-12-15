@@ -169,7 +169,6 @@ export interface MetaPixelAdapterConfig {
 export interface ClarityAdapterConfig {
   enabled?: boolean
   projectId?: string
-  allowSensitiveRoutes?: boolean
   env?: Record<string, string | undefined>
 }
 

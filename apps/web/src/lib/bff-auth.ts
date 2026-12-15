@@ -5,6 +5,7 @@ import {
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
 } from './bounded-json.ts'
+import { parseAnonymousId } from './tracking/attribution.ts'
 
 export {
   readBoundedJson,
@@ -36,8 +37,6 @@ export const MAX_UPSTREAM_PROXY_RESPONSE_BYTES = 1024 * 1024
 
 const ISO_8601_TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/
-
-const SAFE_ANONYMOUS_ID_PATTERN = /^[\w.:-]{8,128}$/
 
 export const SAFE_PATH_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 export const VALID_DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
@@ -1610,12 +1609,13 @@ export async function handlePublicAuthIssue(
   const parsedBody = await readAllowedJsonBody(request, allowedKeys)
   if (!parsedBody.ok) return parsedBody.response
 
-  // Non-blocking optional attribution anonymous_id passthrough: drop malformed values
+  // Non-blocking optional attribution anonymous_id passthrough (P2-A11): validates
+  // with the shared contract `trackingId` parser and drops malformed values cleanly
   // rather than disrupting customer login/registration.
   if ('anonymous_id' in parsedBody.body) {
-    const rawAnon = parsedBody.body.anonymous_id
-    if (typeof rawAnon === 'string' && SAFE_ANONYMOUS_ID_PATTERN.test(rawAnon.trim())) {
-      parsedBody.body.anonymous_id = rawAnon.trim()
+    const validAnon = parseAnonymousId(parsedBody.body.anonymous_id)
+    if (validAnon) {
+      parsedBody.body.anonymous_id = validAnon
     } else {
       delete parsedBody.body.anonymous_id
     }
@@ -1795,12 +1795,13 @@ export async function handlePublicAuthForward(
   const parsedBody = await readAllowedJsonBody(request, allowedKeys)
   if (!parsedBody.ok) return parsedBody.response
 
-  // Non-blocking optional attribution anonymous_id passthrough: drop malformed values
+  // Non-blocking optional attribution anonymous_id passthrough (P2-A11): validates
+  // with the shared contract `trackingId` parser and drops malformed values cleanly
   // rather than disrupting customer login/registration.
   if ('anonymous_id' in parsedBody.body) {
-    const rawAnon = parsedBody.body.anonymous_id
-    if (typeof rawAnon === 'string' && SAFE_ANONYMOUS_ID_PATTERN.test(rawAnon.trim())) {
-      parsedBody.body.anonymous_id = rawAnon.trim()
+    const validAnon = parseAnonymousId(parsedBody.body.anonymous_id)
+    if (validAnon) {
+      parsedBody.body.anonymous_id = validAnon
     } else {
       delete parsedBody.body.anonymous_id
     }

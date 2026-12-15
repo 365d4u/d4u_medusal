@@ -4,8 +4,16 @@ import {
   sanitizeFreeTextValue,
   utf8ByteLength,
 } from './attribution.ts'
-import { CLARITY_CSP_ALLOWLIST, createClarityAdapter } from './clarity.ts'
-import { GA4_CSP_ALLOWLIST, createGa4Adapter } from './ga4.ts'
+import {
+  CLARITY_CSP_ALLOWLIST,
+  createClarityAdapter,
+  isValidClarityProjectId,
+} from './clarity.ts'
+import {
+  GA4_CSP_ALLOWLIST,
+  createGa4Adapter,
+  isValidGa4MeasurementId,
+} from './ga4.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
   RESERVED_SERVER_EVENT_ID_PREFIXES,
@@ -52,7 +60,6 @@ export interface PublicTrackingEnvSnapshot {
   ga4MeasurementId: string | undefined
   ga4DebugMode: string | undefined
   clarityProjectId: string | undefined
-  clarityAllowSensitiveRoutes: string | undefined
 }
 
 /**
@@ -73,7 +80,6 @@ export function readPublicTrackingEnv(
       ga4MeasurementId: env.NEXT_PUBLIC_GA4_MEASUREMENT_ID,
       ga4DebugMode: env.NEXT_PUBLIC_GA4_DEBUG_MODE,
       clarityProjectId: env.NEXT_PUBLIC_CLARITY_PROJECT_ID,
-      clarityAllowSensitiveRoutes: env.NEXT_PUBLIC_CLARITY_ALLOW_SENSITIVE_ROUTES,
     }
   }
   return {
@@ -105,10 +111,6 @@ export function readPublicTrackingEnv(
     clarityProjectId:
       typeof process !== 'undefined'
         ? process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID
-        : undefined,
-    clarityAllowSensitiveRoutes:
-      typeof process !== 'undefined'
-        ? process.env.NEXT_PUBLIC_CLARITY_ALLOW_SENSITIVE_ROUTES
         : undefined,
   }
 }
@@ -471,12 +473,47 @@ export function createZernioWebAdapter(
   }
 }
 
-// --- Minimal CSP Allowlist for Direct GA4 + Clarity Integration ---
-export const ANALYTICS_CSP_ALLOWLIST = {
+// --- Minimal Edge CSP Allowlist Contract for Direct GA4 + Clarity (P1-A8) ---
+// Global CSP is enforced at the edge (Nginx / Cloudflare) so Next.js never conflicts
+// with PayPal, Oceanpayment, R2 CDN, or Google Identity Services. Deployment configs
+// consume `buildAnalyticsCspDirectives(env)` so disabled adapters add ZERO origins.
+export interface AnalyticsCspDirectives {
+  scriptSrc: readonly string[]
+  connectSrc: readonly string[]
+  imgSrc: readonly string[]
+}
+
+export const ANALYTICS_CSP_DIRECTIVES: AnalyticsCspDirectives = {
   scriptSrc: [...GA4_CSP_ALLOWLIST.scriptSrc, ...CLARITY_CSP_ALLOWLIST.scriptSrc],
   connectSrc: [...GA4_CSP_ALLOWLIST.connectSrc, ...CLARITY_CSP_ALLOWLIST.connectSrc],
   imgSrc: [...GA4_CSP_ALLOWLIST.imgSrc, ...CLARITY_CSP_ALLOWLIST.imgSrc],
-} as const
+}
+
+export const ANALYTICS_CSP_ALLOWLIST = ANALYTICS_CSP_DIRECTIVES
+
+export function buildAnalyticsCspDirectives(
+  env?: Record<string, string | undefined>
+): AnalyticsCspDirectives {
+  const snap = readPublicTrackingEnv(env)
+  const ga4On = isValidGa4MeasurementId(snap.ga4MeasurementId)
+  const clarityOn = isValidClarityProjectId(snap.clarityProjectId)
+
+  const dedupe = (list: string[]) => Array.from(new Set(list))
+  return {
+    scriptSrc: dedupe([
+      ...(ga4On ? GA4_CSP_ALLOWLIST.scriptSrc : []),
+      ...(clarityOn ? CLARITY_CSP_ALLOWLIST.scriptSrc : []),
+    ]),
+    connectSrc: dedupe([
+      ...(ga4On ? GA4_CSP_ALLOWLIST.connectSrc : []),
+      ...(clarityOn ? CLARITY_CSP_ALLOWLIST.connectSrc : []),
+    ]),
+    imgSrc: dedupe([
+      ...(ga4On ? GA4_CSP_ALLOWLIST.imgSrc : []),
+      ...(clarityOn ? CLARITY_CSP_ALLOWLIST.imgSrc : []),
+    ]),
+  }
+}
 
 // --- Direct GA4 & Microsoft Clarity Adapters (Zero Zernio Dependency) ---
 export { createGa4Adapter, createClarityAdapter }

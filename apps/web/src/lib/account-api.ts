@@ -19,7 +19,6 @@ import {
 import {
   bindCustomerAttributionOnAuth,
   getBindableAnonymousIdForAuth,
-  isValidAnonymousId,
   markCustomerAttributionLoggedOut,
 } from './tracking/attribution.ts'
 
@@ -672,13 +671,23 @@ function onAccountAuthSuccess(
   })
 }
 
+/**
+ * Resolves the optional `anonymous_id` for OTP/Google auth passthrough (P1-A5):
+ * - Always re-checks the current non-isolated bindable session snapshot (including
+ *   the cross-tab `_d4u_attr_iso` logout isolation cookie).
+ * - Never allows an explicit stale `anonymous_id` argument to bypass post-logout
+ *   isolation or send a different user's identifier.
+ */
 function resolveOptionalAuthAnonymousId(explicit?: string): string | undefined {
-  if (typeof explicit === 'string') {
-    const trimmed = explicit.trim()
-    if (isValidAnonymousId(trimmed)) return trimmed
+  const bindable = getBindableAnonymousIdForAuth()
+  if (!bindable) {
     return undefined
   }
-  return getBindableAnonymousIdForAuth()
+  if (typeof explicit === 'string') {
+    const trimmed = explicit.trim()
+    return trimmed && trimmed === bindable ? bindable : undefined
+  }
+  return bindable
 }
 
 export async function verifyAccountOtp(

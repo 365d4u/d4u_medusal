@@ -1,45 +1,79 @@
 import { scrubFreeTextPrivacy } from './attribution.ts'
-import {
-  AD_IDENTIFIER_TOUCH_KEYS,
-  type DispatchedWebEvent,
-  type Ga4AdapterConfig,
-  type StoreTrackingEventName,
-  type WebTrackingAdapter,
+import type {
+  DispatchedWebEvent,
+  Ga4AdapterConfig,
+  StoreTrackingEventName,
+  WebTrackingAdapter,
 } from './types.ts'
 
 export const GA4_SCRIPT_ORIGIN = 'https://www.googletagmanager.com'
 
+/**
+ * Minimal official Google Analytics 4 (gtag.js) CSP allowlist.
+ * Does NOT include bare `*` wildcards or unnecessary domains.
+ */
 export const GA4_CSP_ALLOWLIST = {
   scriptSrc: ['https://www.googletagmanager.com'],
   connectSrc: [
     'https://www.google-analytics.com',
     'https://*.google-analytics.com',
     'https://*.analytics.google.com',
-    'https://www.googletagmanager.com',
   ],
   imgSrc: [
     'https://www.google-analytics.com',
     'https://*.google-analytics.com',
-    'https://www.googletagmanager.com',
   ],
 } as const
 
 export const GA4_REDACTED_PAY_PATH = '/pay/[redacted]'
+export const GA4_REDACTED_PAYIT_PATH = '/payit/[redacted]'
 export const GA4_REDACTED_ORDER_PAY_PATH = '/checkout/order-pay/[redacted]'
+export const GA4_REDACTED_CUSTOM_ORDER_PATH = '/account/custom-orders/[redacted]'
+export const GA4_REDACTED_ACCOUNT_ORDER_PATH = '/account/orders/[redacted]'
+export const GA4_REDACTED_SHARE_COLLECTION_PATH = '/share-collection'
 
-const GA4_MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9_-]{2,32}$/i
+/**
+ * Strict GA4 Measurement ID format: `G-` followed by 4–20 ASCII alphanumerics.
+ * Leading and trailing ASCII whitespace is trimmed before validation; interior
+ * whitespace, hyphens (`G---`), underscores, and placeholder strings are rejected.
+ */
+const GA4_MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9]{4,20}$/i
 const GA4_SCRIPT_ATTR = 'data-d4u-ga4'
 const GA4_INIT_SYMBOL = Symbol.for('d4u.web.tracking.ga4.initialized')
+const GA4_LAST_PATH_SYMBOL = Symbol.for('d4u.web.tracking.ga4.lastPath')
 
 const SECRET_LIKE_PATTERN =
   /(?:sk|rk)_(?:live|test)_|(?:api[_-]?key|password|secret|token)\s*[:=]|\bbearer\s+[A-Za-z0-9._-]{12,}/i
-const SENSITIVE_QUERY_KEY_PATTERN =
-  /(?:token|key|email|mail|phone|tel|secret|pass|pwd|code|auth|session|sig|signature|nonce|challenge|card|cvv|ssn|name|address|zip|postal|receipt|order_ref)/i
-const PAY_TOKEN_PATH_PATTERN = /^\/(?:pay|payit)\/.+/i
-const PAY_ROOT_PATH_PATTERN = /^\/(?:pay|payit)\/?$/i
+
+/**
+ * Strict allowlist of public marketing / catalog query parameters permitted in
+ * GA4 `page_location`. All other query keys (including `next`, `redirect`,
+ * `returnTo`, `q`, `token`, `key`, `code`, `email`, `phone`, and unknown params)
+ * are dropped unconditionally.
+ */
+export const GA4_ALLOWED_QUERY_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'page',
+  'sort',
+  'category',
+])
+
+const PAY_TOKEN_PATH_PATTERN = /^\/pay\/.+/i
+const PAY_ROOT_PATH_PATTERN = /^\/pay\/?$/i
+const PAYIT_TOKEN_PATH_PATTERN = /^\/payit\/.+/i
+const PAYIT_ROOT_PATH_PATTERN = /^\/payit\/?$/i
 const ORDER_PAY_PATH_PATTERN = /^\/checkout\/order-pay\/.+/i
-const STRIP_ALL_QUERY_PATH_PATTERN = /^\/(?:pay|payit|account|checkout)(?:\/|$)/i
-const AD_CLICK_PARAM_SET = new Set<string>(AD_IDENTIFIER_TOUCH_KEYS)
+const ACCOUNT_CUSTOM_ORDER_DETAIL_PATTERN = /^\/account\/custom-orders\/.+/i
+const ACCOUNT_ORDER_DETAIL_PATTERN = /^\/account\/orders\/.+/i
+const SHARE_COLLECTION_PATH_PATTERN = /^\/share-collection(?:\/.*)?$/i
+const PRIVATE_ROUTE_PREFIX_PATTERN =
+  /^\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+const SEARCH_PATH_PATTERN = /^\/search(?:\/|$)/i
+
 const ALLOWED_GA4_STORE_EVENTS = new Set<StoreTrackingEventName>([
   'page_view',
   'view_item',
@@ -50,6 +84,43 @@ const ALLOWED_GA4_STORE_EVENTS = new Set<StoreTrackingEventName>([
   'begin_checkout',
   'payment_card_viewed',
 ])
+
+/**
+ * Strict allowlist of storefront `page_type` enum values permitted in GA4 events.
+ */
+export const ALLOWED_GA4_PAGE_TYPES = new Set([
+  'home',
+  'pdp',
+  'pdp_standard',
+  'pdp_custom',
+  'category',
+  'tag',
+  'brand',
+  'shop',
+  'search',
+  'search_results',
+  'header_search',
+  'cart',
+  'checkout',
+  'payment_card',
+  'payment_card_custom',
+  'payment_card_invoice',
+  'contact',
+  'contact_channel',
+  'custom_inquiry',
+  'newsletter',
+  'product_question',
+  'timeline',
+  'account',
+  'share_collection',
+  'content',
+])
+
+const FORBIDDEN_PAYMENT_REF_PREFIX_PATTERN =
+  /^(?:rt|pc|inv|tok|token|sec|secret|key|sess|auth|pay|bearer)_/i
+const SAFE_PUBLIC_PAYMENT_CARD_NO_PATTERN = /^PC-\d{4}-\d{1,8}$/i
+const SAFE_SHORT_PUBLIC_PAYMENT_REF_PATTERN = /^(?:card|ord|order)_[A-Za-z0-9_-]{1,20}$/i
+const OPAQUE_SECRET_TOKEN_PATTERN = /^[A-Za-z0-9_-]{28,}$/
 
 export type GtagFunction = (...args: unknown[]) => void
 
@@ -63,6 +134,7 @@ interface Ga4BrowserWindow {
     search?: string
   }
   [GA4_INIT_SYMBOL]?: Set<string>
+  [GA4_LAST_PATH_SYMBOL]?: string
 }
 
 export interface Ga4EcommerceItem {
@@ -89,7 +161,9 @@ export interface Ga4RuntimeOverrides {
 }
 
 export function isValidGa4MeasurementId(value: unknown): value is string {
-  return typeof value === 'string' && GA4_MEASUREMENT_ID_PATTERN.test(value.trim())
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return GA4_MEASUREMENT_ID_PATTERN.test(trimmed)
 }
 
 /**
@@ -123,19 +197,143 @@ export function sanitizeGa4Text(value: unknown, maxLength = 128): string | undef
   return scrubbed
 }
 
-function isSensitivePathForQueryStripping(pathname: string): boolean {
-  return STRIP_ALL_QUERY_PATH_PATTERN.test(pathname)
+function sanitizeGa4PageType(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const lower = value.trim().toLowerCase()
+  return ALLOWED_GA4_PAGE_TYPES.has(lower) ? lower : undefined
+}
+
+function isSuspectedOpaqueToken(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  if (FORBIDDEN_PAYMENT_REF_PREFIX_PATTERN.test(trimmed)) return true
+  if (SECRET_LIKE_PATTERN.test(trimmed)) return true
+  if (OPAQUE_SECRET_TOKEN_PATTERN.test(trimmed)) return true
+  return false
+}
+
+/**
+ * Validates a payment card / invoice reference for GA4 `payment_card_viewed`.
+ * Rejects opaque high-entropy tokens (e.g. 43-char tokens) and secret prefixes
+ * (`rt_`, `pc_`, `inv_`, `tok_`, `sec_`, etc.), accepting only known safe public
+ * card numbers (`PC-YYYY-NNN`) or short non-secret public refs (`card_*` / `ord_*`).
+ */
+export function sanitizeSafePaymentCardRef(value: unknown): string | undefined {
+  const clean = sanitizeGa4Text(value, 64)
+  if (!clean) return undefined
+  if (isSuspectedOpaqueToken(clean)) return undefined
+  if (
+    SAFE_PUBLIC_PAYMENT_CARD_NO_PATTERN.test(clean) ||
+    SAFE_SHORT_PUBLIC_PAYMENT_REF_PATTERN.test(clean)
+  ) {
+    return clean
+  }
+  return undefined
+}
+
+function sanitizeAllowedQueryParamValue(key: string, rawValue: string): string | undefined {
+  const trimmed = rawValue.trim()
+  if (!trimmed) return undefined
+  if (trimmed.includes('@') || SECRET_LIKE_PATTERN.test(trimmed)) return undefined
+
+  if (key === 'page') {
+    return /^[1-9]\d{0,4}$/.test(trimmed) ? trimmed : undefined
+  }
+  if (key === 'sort') {
+    return /^[a-z0-9_-]{1,32}$/i.test(trimmed) ? trimmed : undefined
+  }
+  if (key === 'category') {
+    return /^[a-z0-9/_-]{1,64}$/i.test(trimmed) ? trimmed : undefined
+  }
+  // utm_* values: reject anything modified by PII scrubbing (phone/private link) or > 64 chars.
+  const collapsed = trimmed.replace(/\s+/g, ' ')
+  const scrubbed = scrubFreeTextPrivacy(collapsed)
+  if (!scrubbed || scrubbed !== collapsed) return undefined
+  if (scrubbed.includes('@') || SECRET_LIKE_PATTERN.test(scrubbed)) return undefined
+  return scrubbed.slice(0, 64)
+}
+
+function normalizeRouteTemplate(rawPath: string): {
+  page_path: string
+  isPayRoute: boolean
+  isPrivateRoute: boolean
+} {
+  let normalized = rawPath || '/'
+  if (!normalized.startsWith('/')) {
+    normalized = `/${normalized}`
+  }
+  // Collapse duplicate slashes.
+  normalized = normalized.replace(/\/{2,}/g, '/')
+
+  if (PAY_TOKEN_PATH_PATTERN.test(normalized)) {
+    return { page_path: GA4_REDACTED_PAY_PATH, isPayRoute: true, isPrivateRoute: true }
+  }
+  if (PAY_ROOT_PATH_PATTERN.test(normalized)) {
+    return { page_path: '/pay', isPayRoute: true, isPrivateRoute: true }
+  }
+  if (PAYIT_TOKEN_PATH_PATTERN.test(normalized)) {
+    return { page_path: GA4_REDACTED_PAYIT_PATH, isPayRoute: true, isPrivateRoute: true }
+  }
+  if (PAYIT_ROOT_PATH_PATTERN.test(normalized)) {
+    return { page_path: '/payit', isPayRoute: true, isPrivateRoute: true }
+  }
+  if (ORDER_PAY_PATH_PATTERN.test(normalized)) {
+    return {
+      page_path: GA4_REDACTED_ORDER_PAY_PATH,
+      isPayRoute: true,
+      isPrivateRoute: true,
+    }
+  }
+  if (ACCOUNT_CUSTOM_ORDER_DETAIL_PATTERN.test(normalized)) {
+    return {
+      page_path: GA4_REDACTED_CUSTOM_ORDER_PATH,
+      isPayRoute: false,
+      isPrivateRoute: true,
+    }
+  }
+  if (ACCOUNT_ORDER_DETAIL_PATTERN.test(normalized)) {
+    return {
+      page_path: GA4_REDACTED_ACCOUNT_ORDER_PATH,
+      isPayRoute: false,
+      isPrivateRoute: true,
+    }
+  }
+  if (SHARE_COLLECTION_PATH_PATTERN.test(normalized)) {
+    return {
+      page_path: GA4_REDACTED_SHARE_COLLECTION_PATH,
+      isPayRoute: false,
+      isPrivateRoute: true,
+    }
+  }
+
+  const safeSegments = normalized.split('/').map((segment) => {
+    if (!segment) return ''
+    let decoded = segment
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      decoded = segment
+    }
+    if (decoded.includes('@') || SECRET_LIKE_PATTERN.test(decoded)) {
+      return '[redacted]'
+    }
+    return segment
+  })
+  const pagePath = safeSegments.join('/') || '/'
+  const isPrivateRoute = PRIVATE_ROUTE_PREFIX_PATTERN.test(pagePath)
+  return { page_path: pagePath, isPayRoute: false, isPrivateRoute }
 }
 
 /**
  * Sanitizes any path or full URL for GA4 `page_path` and `page_location`:
- * - Any `/pay/<token>`, `/pay/[token]`, or `/payit/<token>` path is redacted to
- *   `/pay/[redacted]` with ALL query parameters removed.
- * - Any `/checkout/order-pay/<token>` path is redacted to `/checkout/order-pay/[redacted]`
- *   with ALL query parameters removed.
- * - Sensitive routes (`/account/*`, `/checkout*`, `/pay`) drop all query parameters.
- * - Public routes drop sensitive query keys (`token`, `key`, `email`, `phone`, `code`, etc.)
- *   and any parameter value containing an email, phone number, secret, or private pay link.
+ * - Replaces all private dynamic segments with route templates:
+ *   `/pay/[redacted]`, `/payit/[redacted]`, `/checkout/order-pay/[redacted]`,
+ *   `/account/custom-orders/[redacted]`, `/account/orders/[redacted]`,
+ *   `/share-collection`.
+ * - Strips ALL query parameters on private/sensitive routes.
+ * - On public routes, applies a strict allowlist (`utm_*`, `page`, `sort`, `category`)
+ *   with deduplication and per-key validation; drops `next`, `redirect`, `q`, tokens,
+ *   emails, and all unknown parameters.
  */
 export function sanitizeGa4PageLocation(
   rawUrlOrPath: string | null | undefined,
@@ -144,6 +342,8 @@ export function sanitizeGa4PageLocation(
   page_path: string
   page_location: string
   isPayRoute: boolean
+  isPrivateRoute: boolean
+  hasSearchQuery: boolean
 } {
   const safeFallbackOrigin =
     fallbackOrigin && /^https?:\/\/[^/\s]+$/i.test(fallbackOrigin)
@@ -161,6 +361,8 @@ export function sanitizeGa4PageLocation(
       page_path: pagePath,
       page_location: safeFallbackOrigin ? `${safeFallbackOrigin}${pagePath}` : pagePath,
       isPayRoute: false,
+      isPrivateRoute: false,
+      hasSearchQuery: false,
     }
   }
 
@@ -169,78 +371,30 @@ export function sanitizeGa4PageLocation(
       ? parsed.origin
       : safeFallbackOrigin
 
-  let rawPath = parsed.pathname || '/'
-  if (!rawPath.startsWith('/')) {
-    rawPath = `/${rawPath}`
-  }
+  const hasSearchQuery = Boolean((parsed.searchParams.get('q') ?? '').trim())
+  const { page_path: pagePath, isPayRoute, isPrivateRoute } = normalizeRouteTemplate(
+    parsed.pathname || '/'
+  )
 
-  if (PAY_TOKEN_PATH_PATTERN.test(rawPath)) {
-    return {
-      page_path: GA4_REDACTED_PAY_PATH,
-      page_location: resolvedOrigin
-        ? `${resolvedOrigin}${GA4_REDACTED_PAY_PATH}`
-        : GA4_REDACTED_PAY_PATH,
-      isPayRoute: true,
-    }
-  }
-
-  if (PAY_ROOT_PATH_PATTERN.test(rawPath)) {
-    return {
-      page_path: '/pay',
-      page_location: resolvedOrigin ? `${resolvedOrigin}/pay` : '/pay',
-      isPayRoute: true,
-    }
-  }
-
-  if (ORDER_PAY_PATH_PATTERN.test(rawPath)) {
-    return {
-      page_path: GA4_REDACTED_ORDER_PAY_PATH,
-      page_location: resolvedOrigin
-        ? `${resolvedOrigin}${GA4_REDACTED_ORDER_PAY_PATH}`
-        : GA4_REDACTED_ORDER_PAY_PATH,
-      isPayRoute: true,
-    }
-  }
-
-  // Redact any unexpected email-like or secret-like path segment on public paths.
-  const safeSegments = rawPath.split('/').map((segment) => {
-    if (!segment) return ''
-    let decoded = segment
-    try {
-      decoded = decodeURIComponent(segment)
-    } catch {
-      decoded = segment
-    }
-    if (decoded.includes('@') || SECRET_LIKE_PATTERN.test(decoded)) {
-      return '[redacted]'
-    }
-    return segment
-  })
-  const pagePath = safeSegments.join('/') || '/'
-
-  if (isSensitivePathForQueryStripping(pagePath)) {
+  if (isPrivateRoute) {
     return {
       page_path: pagePath,
       page_location: resolvedOrigin ? `${resolvedOrigin}${pagePath}` : pagePath,
-      isPayRoute: false,
+      isPayRoute,
+      isPrivateRoute,
+      hasSearchQuery,
     }
   }
 
   const safeParams = new URLSearchParams()
-  for (const [key, value] of parsed.searchParams.entries()) {
-    if (!key || SENSITIVE_QUERY_KEY_PATTERN.test(key)) continue
-    if (!value) continue
-    if (value.includes('@') || SECRET_LIKE_PATTERN.test(value)) continue
-    if (AD_CLICK_PARAM_SET.has(key.toLowerCase())) {
-      if (/^[\w.:~+/=-]{1,256}$/.test(value)) {
-        safeParams.append(key, value)
-      }
-      continue
-    }
-    const scrubbed = scrubFreeTextPrivacy(value)
-    // If scrubbing removed PII (phone number or private pay link), drop the param entirely.
-    if (!scrubbed || scrubbed !== value.trim().replace(/\s+/g, ' ')) continue
-    safeParams.append(key, scrubbed.slice(0, 128))
+  const seenKeys = new Set<string>()
+  for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+    const key = rawKey.trim().toLowerCase()
+    if (!GA4_ALLOWED_QUERY_PARAMS.has(key) || seenKeys.has(key)) continue
+    const cleanVal = sanitizeAllowedQueryParamValue(key, rawValue)
+    if (!cleanVal) continue
+    seenKeys.add(key)
+    safeParams.append(key, cleanVal)
   }
 
   const safeQuery = safeParams.toString()
@@ -248,12 +402,127 @@ export function sanitizeGa4PageLocation(
   return {
     page_path: pagePath,
     page_location: resolvedOrigin ? `${resolvedOrigin}${locationPath}` : locationPath,
-    isPayRoute: false,
+    isPayRoute,
+    isPrivateRoute,
+    hasSearchQuery,
   }
 }
 
-function mapItemsToGa4(event: DispatchedWebEvent): Ga4EcommerceItem[] {
-  if (!Array.isArray(event.items) || event.items.length === 0) return []
+/**
+ * Produces an explicit, privacy-safe `page_referrer` string (never `undefined`,
+ * so GA4 never falls back to reading raw `document.referrer`):
+ * - Returns `""` on isolated payment/private destinations or private/unknown referrers.
+ * - Same-origin referrers keep ONLY the sanitized route template (zero query/token/code).
+ * - Cross-origin HTTPS/HTTP referrers keep ONLY the trusted `origin` (no path/query/hash).
+ */
+export function sanitizeGa4Referrer(
+  rawReferrer: string | null | undefined,
+  options: {
+    currentOrigin?: string
+    destinationIsPrivate?: boolean
+    previousSanitizedPath?: string
+  } = {}
+): string {
+  if (options.destinationIsPrivate) {
+    return ''
+  }
+
+  const cleanOrigin =
+    options.currentOrigin && /^https?:\/\/[^/\s]+$/i.test(options.currentOrigin)
+      ? options.currentOrigin.replace(/\/+$/, '')
+      : ''
+
+  if (options.previousSanitizedPath) {
+    const prev = normalizeRouteTemplate(options.previousSanitizedPath)
+    if (prev.isPrivateRoute) return ''
+    return cleanOrigin ? `${cleanOrigin}${prev.page_path}` : prev.page_path
+  }
+
+  if (typeof rawReferrer !== 'string' || !rawReferrer.trim()) {
+    return ''
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(rawReferrer.trim())
+  } catch {
+    return ''
+  }
+
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password ||
+    !parsed.hostname
+  ) {
+    return ''
+  }
+
+  if (cleanOrigin && parsed.origin.toLowerCase() === cleanOrigin.toLowerCase()) {
+    const sameOrigin = normalizeRouteTemplate(parsed.pathname || '/')
+    if (sameOrigin.isPrivateRoute) return ''
+    return `${parsed.origin}${sameOrigin.page_path}`
+  }
+
+  // External referrer: keep origin ONLY (strip path, query, hash).
+  return parsed.origin
+}
+
+/**
+ * Produces an explicit, privacy-safe `page_title` string (never `undefined`,
+ * so GA4 never falls back to reading raw `document.title` containing search queries/emails):
+ * - Sensitive routes (`/pay*`, `/payit*`, `/account*`, `/checkout*`, `/share-collection*`)
+ *   and search views (`/search`, `/shop?q=...`) ALWAYS receive fixed safe titles.
+ * - Other public routes sanitize `document.title` and fall back to `"365D4U Store"`.
+ */
+export function resolveSafeGa4PageTitle(
+  pagePath: string,
+  rawTitle: string | null | undefined,
+  options: { hasSearchQuery?: boolean } = {}
+): string {
+  const clean = (pagePath || '/').split(/[?#]/, 1)[0] || '/'
+  if (
+    PAY_TOKEN_PATH_PATTERN.test(clean) ||
+    PAY_ROOT_PATH_PATTERN.test(clean) ||
+    PAYIT_TOKEN_PATH_PATTERN.test(clean) ||
+    PAYIT_ROOT_PATH_PATTERN.test(clean) ||
+    ORDER_PAY_PATH_PATTERN.test(clean)
+  ) {
+    return 'Payment'
+  }
+  if (/^\/checkout(?:\/|$)/i.test(clean)) {
+    return 'Checkout'
+  }
+  if (/^\/account(?:\/|$)/i.test(clean)) {
+    return 'Account'
+  }
+  if (SHARE_COLLECTION_PATH_PATTERN.test(clean)) {
+    return 'Shared Collection'
+  }
+  if (SEARCH_PATH_PATTERN.test(clean) || (clean === '/shop' && options.hasSearchQuery)) {
+    return 'Search'
+  }
+
+  if (typeof rawTitle === 'string') {
+    const trimmed = rawTitle.trim().replace(/\s+/g, ' ')
+    if (trimmed) {
+      const sanitized = sanitizeGa4Text(trimmed, 120)
+      // Reject titles that were altered by PII scrubbing (e.g. contained phone/email/pay URL).
+      if (sanitized && sanitized === trimmed.slice(0, 120).trim()) {
+        return sanitized
+      }
+    }
+  }
+  return '365D4U Store'
+}
+
+function mapItemsToGa4(
+  event: DispatchedWebEvent,
+  options: { rejectOpaqueIds?: boolean } = {}
+): { items: Ga4EcommerceItem[]; allItemsHavePrice: boolean; itemsTotalCents: number } {
+  if (!Array.isArray(event.items) || event.items.length === 0) {
+    return { items: [], allItemsHavePrice: false, itemsTotalCents: 0 }
+  }
   const singleTitle =
     event.items.length === 1 ? sanitizeGa4Text(event.properties.title, 128) : undefined
   const category =
@@ -264,14 +533,29 @@ function mapItemsToGa4(event: DispatchedWebEvent): Ga4EcommerceItem[] {
       : undefined
 
   const out: Ga4EcommerceItem[] = []
+  let allItemsHavePrice = true
+  let itemsTotalCents = 0
+
   for (const raw of event.items.slice(0, 100)) {
     const itemId = sanitizeGa4Text(raw.item_id, 128)
     if (!itemId) continue
+    if (options.rejectOpaqueIds && isSuspectedOpaqueToken(itemId)) {
+      continue
+    }
     const quantity =
       typeof raw.quantity === 'number' && Number.isSafeInteger(raw.quantity) && raw.quantity >= 1
         ? raw.quantity
         : 1
     const price = centsToGa4Amount(raw.price_cents)
+    if (
+      typeof raw.price_cents === 'number' &&
+      Number.isSafeInteger(raw.price_cents) &&
+      raw.price_cents >= 0
+    ) {
+      itemsTotalCents += raw.price_cents * quantity
+    } else {
+      allItemsHavePrice = false
+    }
     const variant = sanitizeGa4Text(raw.sku, 128)
 
     out.push({
@@ -283,13 +567,23 @@ function mapItemsToGa4(event: DispatchedWebEvent): Ga4EcommerceItem[] {
       ...(price !== undefined ? { price } : {}),
     })
   }
-  return out
+  return {
+    items: out,
+    allItemsHavePrice: out.length > 0 && allItemsHavePrice,
+    itemsTotalCents,
+  }
 }
 
 function resolveEventLocation(
   event: DispatchedWebEvent,
   context?: { href?: string; origin?: string }
-): { page_path: string; page_location: string; isPayRoute: boolean } {
+): {
+  page_path: string
+  page_location: string
+  isPayRoute: boolean
+  isPrivateRoute: boolean
+  hasSearchQuery: boolean
+} {
   const isPaymentCardEvent =
     event.event_name === 'payment_card_viewed' ||
     (typeof event.metadata.page_type === 'string' &&
@@ -307,16 +601,14 @@ function resolveEventLocation(
         : undefined
 
   if (propPath) {
-    // If browser href matches the same non-pay pathname, preserve sanitized query params from href.
-    if (context?.href && !PAY_TOKEN_PATH_PATTERN.test(propPath)) {
+    const fromProp = sanitizeGa4PageLocation(propPath, context?.origin)
+    if (context?.href && !fromProp.isPrivateRoute) {
       const fromHref = sanitizeGa4PageLocation(context.href, context.origin)
-      const fromProp = sanitizeGa4PageLocation(propPath, context.origin)
       if (fromHref.page_path === fromProp.page_path) {
         return fromHref
       }
-      return fromProp
     }
-    return sanitizeGa4PageLocation(propPath, context?.origin)
+    return fromProp
   }
 
   return sanitizeGa4PageLocation(context?.href ?? '/', context?.origin)
@@ -324,46 +616,57 @@ function resolveEventLocation(
 
 /**
  * Maps a unified first-party `DispatchedWebEvent` into a GA4 Recommended
- * Ecommerce / Analytics event payload with strict PII & `/pay/*` redaction.
+ * Ecommerce / Analytics event payload with strict PII, query allowlist,
+ * explicit `page_referrer`, explicit `page_title`, and `/pay/*` redaction.
  */
 export function mapWebEventToGa4(
   event: DispatchedWebEvent,
-  context?: { href?: string; origin?: string; title?: string }
+  context?: {
+    href?: string
+    origin?: string
+    title?: string
+    referrer?: string
+    previousSanitizedPath?: string
+  }
 ): Ga4MappedEvent | null {
   if (!ALLOWED_GA4_STORE_EVENTS.has(event.event_name)) {
     return null
   }
 
   const loc = resolveEventLocation(event, context)
-  const pageType = sanitizeGa4Text(event.metadata.page_type, 64)
+  const pageType = sanitizeGa4PageType(event.metadata.page_type)
   const currency =
     typeof event.currency === 'string' && /^[A-Za-z]{3}$/.test(event.currency.trim())
       ? event.currency.trim().toUpperCase()
       : 'USD'
-  const value = centsToGa4Amount(event.value_cents)
-  const items = mapItemsToGa4(event)
+  const eventValue = centsToGa4Amount(event.value_cents)
+  const pageTitle = resolveSafeGa4PageTitle(loc.page_path, context?.title, {
+    hasSearchQuery: loc.hasSearchQuery || event.event_name === 'search',
+  })
+  const pageReferrer = sanitizeGa4Referrer(context?.referrer, {
+    currentOrigin: context?.origin,
+    destinationIsPrivate: loc.isPrivateRoute,
+    previousSanitizedPath: context?.previousSanitizedPath,
+  })
 
   const baseParams: Record<string, unknown> = {
     page_path: loc.page_path,
     page_location: loc.page_location,
+    page_title: pageTitle,
+    page_referrer: pageReferrer,
     ...(pageType ? { page_type: pageType } : {}),
   }
 
   switch (event.event_name) {
     case 'page_view': {
-      const safeTitle = loc.isPayRoute
-        ? 'Secure Payment'
-        : sanitizeGa4Text(context?.title, 128)
       return {
         name: 'page_view',
-        params: {
-          ...baseParams,
-          ...(safeTitle ? { page_title: safeTitle } : {}),
-        },
+        params: baseParams,
       }
     }
 
     case 'view_item': {
+      const { items } = mapItemsToGa4(event)
       const pricingMode =
         event.properties.is_custom === true ? 'custom_quote' : 'standard'
       return {
@@ -371,7 +674,7 @@ export function mapWebEventToGa4(
         params: {
           ...baseParams,
           currency,
-          ...(value !== undefined ? { value } : {}),
+          ...(eventValue !== undefined ? { value: eventValue } : {}),
           items,
           pricing_mode: pricingMode,
         },
@@ -386,6 +689,7 @@ export function mapWebEventToGa4(
         name: 'search',
         params: {
           ...baseParams,
+          page_title: 'Search',
           ...(searchTerm
             ? { search_term: searchTerm }
             : { search_term_redacted: true }),
@@ -394,6 +698,7 @@ export function mapWebEventToGa4(
     }
 
     case 'add_to_wishlist': {
+      const { items } = mapItemsToGa4(event)
       const pricingMode =
         typeof event.properties.is_custom === 'boolean'
           ? event.properties.is_custom
@@ -405,7 +710,7 @@ export function mapWebEventToGa4(
         params: {
           ...baseParams,
           currency,
-          ...(value !== undefined ? { value } : {}),
+          ...(eventValue !== undefined ? { value: eventValue } : {}),
           items,
           ...(pricingMode ? { pricing_mode: pricingMode } : {}),
         },
@@ -430,24 +735,32 @@ export function mapWebEventToGa4(
     }
 
     case 'add_to_cart': {
+      const { items } = mapItemsToGa4(event)
       return {
         name: 'add_to_cart',
         params: {
           ...baseParams,
           currency,
-          ...(value !== undefined ? { value } : {}),
+          ...(eventValue !== undefined ? { value: eventValue } : {}),
           items,
         },
       }
     }
 
     case 'begin_checkout': {
+      // P1-A6: Per GA4 begin_checkout spec, `value` MUST equal the sum of sent
+      // item `price * quantity` (excluding shipping & tax). Omit when any item
+      // lacks a reliable unit price instead of falling back to cart payable total.
+      const { items, allItemsHavePrice, itemsTotalCents } = mapItemsToGa4(event)
+      const itemsSubtotal = allItemsHavePrice
+        ? centsToGa4Amount(itemsTotalCents)
+        : undefined
       return {
         name: 'begin_checkout',
         params: {
           ...baseParams,
           currency,
-          ...(value !== undefined ? { value } : {}),
+          ...(itemsSubtotal !== undefined ? { value: itemsSubtotal } : {}),
           items,
         },
       }
@@ -458,17 +771,22 @@ export function mapWebEventToGa4(
         event.properties.card_kind === 'custom' || event.properties.card_kind === 'invoice'
           ? event.properties.card_kind
           : undefined
-      const cardRef = sanitizeGa4Text(event.metadata.payment_card_id, 128)
+      // P2-A10: Reject opaque/secret tokens and secret prefixes; keep only verified
+      // non-sensitive public references, and screen item IDs for opaque tokens too.
+      const safeCardRef = sanitizeSafePaymentCardRef(event.metadata.payment_card_id)
+      const { items } = mapItemsToGa4(event, { rejectOpaqueIds: true })
       return {
         name: 'payment_card_viewed',
         params: {
           ...baseParams,
           page_path: GA4_REDACTED_PAY_PATH,
           page_location: loc.page_location,
+          page_title: 'Payment',
+          page_referrer: '',
           currency,
-          ...(value !== undefined ? { value } : {}),
+          ...(eventValue !== undefined ? { value: eventValue } : {}),
           ...(cardKind ? { card_kind: cardKind } : {}),
-          ...(cardRef ? { payment_card_id: cardRef } : {}),
+          ...(safeCardRef ? { payment_card_id: safeCardRef } : {}),
           ...(items.length > 0 ? { items } : {}),
         },
       }
@@ -520,7 +838,12 @@ function ensureGa4Bootstrapped(
   doc: Document,
   measurementId: string,
   debugMode: boolean,
-  initialLocation: { page_path: string; page_location: string }
+  initialMeta: {
+    page_path: string
+    page_location: string
+    page_title: string
+    page_referrer: string
+  }
 ): GtagFunction | null {
   if (!Array.isArray(win.dataLayer)) {
     win.dataLayer = []
@@ -545,9 +868,11 @@ function ensureGa4Bootstrapped(
     if (!existingScript && typeof doc.createElement === 'function') {
       const script = doc.createElement('script')
       script.async = true
+      script.referrerPolicy = 'no-referrer'
       script.src = `${GA4_SCRIPT_ORIGIN}/gtag/js?id=${encodeURIComponent(measurementId)}`
       if (typeof script.setAttribute === 'function') {
         script.setAttribute(GA4_SCRIPT_ATTR, measurementId)
+        script.setAttribute('referrerpolicy', 'no-referrer')
       }
       const mountTarget = doc.head ?? doc.documentElement
       if (mountTarget && typeof mountTarget.appendChild === 'function') {
@@ -559,8 +884,10 @@ function ensureGa4Bootstrapped(
     win.gtag('config', measurementId, {
       send_page_view: false,
       anonymize_ip: true,
-      page_path: initialLocation.page_path,
-      page_location: initialLocation.page_location,
+      page_path: initialMeta.page_path,
+      page_location: initialMeta.page_location,
+      page_title: initialMeta.page_title,
+      page_referrer: initialMeta.page_referrer,
       ...(debugMode ? { debug_mode: true } : {}),
     })
     initialized.add(measurementId)
@@ -571,21 +898,35 @@ function ensureGa4Bootstrapped(
 
 export function resetGa4RuntimeForTests(win?: Ga4BrowserWindow | null): void {
   const target = win ?? getDefaultWindow()
-  if (target && target[GA4_INIT_SYMBOL]) {
-    target[GA4_INIT_SYMBOL]!.clear()
+  if (target) {
+    if (target[GA4_INIT_SYMBOL]) {
+      target[GA4_INIT_SYMBOL]!.clear()
+    }
+    delete target[GA4_LAST_PATH_SYMBOL]
   }
 }
 
 /**
  * Direct Google Analytics 4 browser adapter (zero Zernio dependency).
  *
+ * Production Rollout Checklist (P1-A4):
+ * - In GA4 Admin -> Data Streams -> Enhanced Measurement, you MUST disable
+ *   "Page changes based on browser history events" so SPA navigations are NOT
+ *   double-counted alongside manual `track('page_view')` and raw browser URLs
+ *   are never auto-captured. Also review/disable automatic site search & form
+ *   interactions so `trackSearch` / `trackLead` remain the single sanitized sender.
+ *
  * Guardrails:
  * - Strictly DISABLED by default when `NEXT_PUBLIC_GA4_MEASUREMENT_ID` is empty:
  *   0 `<script>` injections, 0 `gtag` calls, 0 external network requests.
- * - Uses `send_page_view: false` on `gtag('config', ...)` to prevent duplicate
- *   counts alongside SPA `track('page_view')` and to prevent unredacted `/pay/*` hits.
- * - Redacts `/pay/*` & `/payit/*` to `/pay/[redacted]` and strips sensitive query params.
- * - Never transmits customer email, phone, name, address, or secret payment tokens.
+ * - Uses `send_page_view: false` on `gtag('config', ...)` AND explicitly passes
+ *   sanitized `page_location`, `page_path`, `page_title`, and `page_referrer` on
+ *   `config` and every `event` so GA4 never falls back to raw browser values.
+ * - Dynamic `<script>` enforces `referrerPolicy = 'no-referrer'`.
+ * - Enforces strict query allowlist (`utm_*`, `page`, `sort`, `category`) and
+ *   private route templating (`/pay/[redacted]`, `/payit/[redacted]`,
+ *   `/account/custom-orders/[redacted]`, `/account/orders/[redacted]`,
+ *   `/share-collection`).
  */
 export function createGa4Adapter(
   config: Ga4AdapterConfig = {},
@@ -620,21 +961,46 @@ export function createGa4Adapter(
         const href = win.location?.href ?? win.location?.pathname ?? '/'
         const origin = win.location?.origin
         const title = typeof doc.title === 'string' ? doc.title : undefined
+        const docReferrer = typeof doc.referrer === 'string' ? doc.referrer : ''
+        const previousSanitizedPath = win[GA4_LAST_PATH_SYMBOL]
 
-        const mapped = mapWebEventToGa4(event, { href, origin, title })
+        const mapped = mapWebEventToGa4(event, {
+          href,
+          origin,
+          title,
+          referrer: docReferrer,
+          previousSanitizedPath,
+        })
         if (!mapped) return
 
         const initialLoc = sanitizeGa4PageLocation(href, origin)
+        const initialMeta = {
+          page_path: initialLoc.page_path,
+          page_location: initialLoc.page_location,
+          page_title: resolveSafeGa4PageTitle(initialLoc.page_path, title, {
+            hasSearchQuery: initialLoc.hasSearchQuery,
+          }),
+          page_referrer: sanitizeGa4Referrer(docReferrer, {
+            currentOrigin: origin,
+            destinationIsPrivate: initialLoc.isPrivateRoute,
+            previousSanitizedPath,
+          }),
+        }
+
         const gtag = ensureGa4Bootstrapped(
           win,
           doc,
           cfg.measurementId,
           cfg.debugMode,
-          initialLoc
+          initialMeta
         )
         if (!gtag) return
 
         gtag('event', mapped.name, mapped.params)
+
+        if (event.event_name === 'page_view' && typeof mapped.params.page_path === 'string') {
+          win[GA4_LAST_PATH_SYMBOL] = mapped.params.page_path
+        }
       } catch {
         // Strictly isolate GA4 runtime failures from shopper UX.
       }

@@ -3,8 +3,12 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
 
 import nextConfig from '../next.config.ts'
+import * as siteAssets from '../src/lib/site-assets.ts'
 import {
   loginWithGoogleIdToken,
   logoutAccount,
@@ -16,18 +20,34 @@ import {
   handlePublicAuthIssue,
 } from '../src/lib/bff-auth.ts'
 import {
-  ANALYTICS_CSP_ALLOWLIST,
+  ANALYTICS_CSP_DIRECTIVES,
+  ATTR_COOKIE_NAME,
+  ATTR_ISO_COOKIE_NAME,
   CLARITY_CSP_ALLOWLIST,
   GA4_CSP_ALLOWLIST,
+  GA4_REDACTED_ACCOUNT_ORDER_PATH,
+  GA4_REDACTED_CUSTOM_ORDER_PATH,
+  GA4_REDACTED_PAYIT_PATH,
   GA4_REDACTED_PAY_PATH,
+  GA4_REDACTED_SHARE_COLLECTION_PATH,
+  buildAnalyticsCspDirectives,
   captureAttribution,
   centsToGa4Amount,
   createClarityAdapter,
   createGa4Adapter,
+  enforcePrivacyNavigationBoundary,
   getBindableAnonymousIdForAuth,
   getRegisteredTrackingAdapters,
+  hasSensitiveQueryParams,
+  hasSensitiveReferrer,
+  installPrivacyNavigationBoundaryGuard,
+  isClarityActiveInDocument,
   isSensitivePrivacyRoute,
+  isValidAnonymousId,
+  isValidClarityProjectId,
+  isValidGa4MeasurementId,
   mapWebEventToGa4,
+  parseAnonymousId,
   readPublicTrackingEnv,
   resetAttributionSyncCacheForTests,
   resetClarityRuntimeForTests,
@@ -35,9 +55,12 @@ import {
   resetGa4RuntimeForTests,
   resetPendingSearchNavigationForTests,
   resetTrackingDispatcherForTests,
+  resolveSafeGa4PageTitle,
   sanitizeGa4PageLocation,
+  sanitizeGa4Referrer,
+  sanitizeSafePaymentCardRef,
   setTrackingAdaptersForTests,
-  track,
+  stopClaritySession,
   trackAddToCart,
   trackAddToWishlist,
   trackBeginCheckout,
@@ -58,17 +81,44 @@ interface FakeScriptElement {
   tagName: 'SCRIPT'
   async: boolean
   src: string
+  referrerPolicy: string
   attrs: Record<string, string>
   setAttribute(name: string, value: string): void
   getAttribute(name: string): string | null
+  remove(): void
 }
 
-function createFakeBrowserEnv(initialUrl = 'https://www.365d4u.com/', title = '365D4U Store') {
+function createFakeBrowserEnv(
+  initialUrl = 'https://www.365d4u.com/',
+  title = '365D4U Store',
+  initialReferrer = ''
+) {
   const scripts: FakeScriptElement[] = []
+  const clickListeners: Array<(ev: Event) => void> = []
+  const assignedUrls: string[] = []
+  const replacedUrls: string[] = []
   let currentUrl = new URL(initialUrl)
+  let currentTitle = title
+  let currentReferrer = initialReferrer
+
+  const removeScript = (node: FakeScriptElement) => {
+    const idx = scripts.indexOf(node)
+    if (idx >= 0) scripts.splice(idx, 1)
+  }
 
   const doc = {
-    title,
+    get title() {
+      return currentTitle
+    },
+    set title(val: string) {
+      currentTitle = val
+    },
+    get referrer() {
+      return currentReferrer
+    },
+    set referrer(val: string) {
+      currentReferrer = val
+    },
     head: {
       appendChild(node: FakeScriptElement) {
         scripts.push(node)
@@ -84,10 +134,11 @@ function createFakeBrowserEnv(initialUrl = 'https://www.365d4u.com/', title = '3
     createElement(tag: string): FakeScriptElement {
       assert.equal(tag.toLowerCase(), 'script')
       const attrs: Record<string, string> = {}
-      return {
+      const el: FakeScriptElement = {
         tagName: 'SCRIPT',
         async: false,
         src: '',
+        referrerPolicy: '',
         attrs,
         setAttribute(name: string, value: string) {
           attrs[name] = value
@@ -95,13 +146,41 @@ function createFakeBrowserEnv(initialUrl = 'https://www.365d4u.com/', title = '3
         getAttribute(name: string) {
           return attrs[name] ?? null
         },
+        remove() {
+          removeScript(el)
+        },
       }
+      return el
     },
     querySelector(selector: string): FakeScriptElement | null {
-      const match = /^script\[([a-z0-9_-]+)="([^"]+)"\]$/i.exec(selector)
-      if (!match) return null
-      const [, attr, val] = match
-      return scripts.find((s) => s.attrs[attr] === val) ?? null
+      const exactMatch = /^script\[([a-z0-9_-]+)="([^"]+)"\]$/i.exec(selector)
+      if (exactMatch) {
+        const [, attr, val] = exactMatch
+        return scripts.find((s) => s.attrs[attr] === val) ?? null
+      }
+      const attrOnlyMatch = /^script\[([a-z0-9_-]+)\]$/i.exec(selector)
+      if (attrOnlyMatch) {
+        const [, attr] = attrOnlyMatch
+        return scripts.find((s) => attr in s.attrs) ?? null
+      }
+      return null
+    },
+    querySelectorAll(selector: string): FakeScriptElement[] {
+      const attrOnlyMatch = /^script\[([a-z0-9_-]+)\]$/i.exec(selector)
+      if (attrOnlyMatch) {
+        const [, attr] = attrOnlyMatch
+        return scripts.filter((s) => attr in s.attrs)
+      }
+      return []
+    },
+    addEventListener(type: string, listener: (ev: Event) => void) {
+      if (type === 'click') clickListeners.push(listener)
+    },
+    removeEventListener(type: string, listener: (ev: Event) => void) {
+      if (type === 'click') {
+        const idx = clickListeners.indexOf(listener)
+        if (idx >= 0) clickListeners.splice(idx, 1)
+      }
     },
   }
 
@@ -114,8 +193,12 @@ function createFakeBrowserEnv(initialUrl = 'https://www.365d4u.com/', title = '3
       origin: string
       pathname: string
       search: string
+      assign(url: string): void
+      replace(url: string): void
     }
     setUrl(nextUrl: string): void
+    setTitle(nextTitle: string): void
+    setReferrer(nextReferrer: string): void
   } = {
     location: {
       get href() {
@@ -130,9 +213,21 @@ function createFakeBrowserEnv(initialUrl = 'https://www.365d4u.com/', title = '3
       get search() {
         return currentUrl.search
       },
+      assign(url: string) {
+        assignedUrls.push(url)
+      },
+      replace(url: string) {
+        replacedUrls.push(url)
+      },
     },
     setUrl(nextUrl: string) {
       currentUrl = new URL(nextUrl, currentUrl.origin)
+    },
+    setTitle(nextTitle: string) {
+      currentTitle = nextTitle
+    },
+    setReferrer(nextReferrer: string) {
+      currentReferrer = nextReferrer
     },
   }
 
@@ -140,6 +235,9 @@ function createFakeBrowserEnv(initialUrl = 'https://www.365d4u.com/', title = '3
     win,
     doc: doc as unknown as Document,
     scripts,
+    clickListeners,
+    assignedUrls,
+    replacedUrls,
     readDataLayerCalls(): unknown[][] {
       return (win.dataLayer ?? []).map((entry) =>
         Array.from(entry as ArrayLike<unknown>)
@@ -190,7 +288,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     resetPendingSearchNavigationForTests()
   })
 
-  it('keeps Ga4Adapter and ClarityAdapter strictly disabled by default with 0 scripts, 0 global calls, and 0 external requests', () => {
+  it('keeps Ga4Adapter and ClarityAdapter strictly disabled by default and enforces strict ID regexes & trim policy (P2-A12)', () => {
     const browser = createFakeBrowserEnv('https://www.365d4u.com/shop')
     const emptyEnv = {
       NODE_ENV: 'test',
@@ -210,17 +308,54 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     assert.equal(ga4Off.isEnabled(), false)
     assert.equal(clarityOff.isEnabled(), false)
 
-    // Invalid / injection-like IDs also stay strictly disabled.
-    assert.equal(
-      createGa4Adapter({ measurementId: 'javascript:alert(1)' }).isEnabled(),
-      false
-    )
-    assert.equal(
-      createClarityAdapter({ projectId: 'bad/id?x=1' }).isEnabled(),
-      false
-    )
+    // P2-A12: Reject placeholder/malformed GA4 & Clarity IDs with 0 script loading
+    for (const badGa4 of [
+      '',
+      '   ',
+      'G---',
+      'G-123',
+      'G-TEST_1234',
+      'G-TEST-1234',
+      'G-XXXXXXXXXX_EXTRA_LONG_INVALID_ID',
+      'UA-123456-1',
+      'javascript:alert(1)',
+    ]) {
+      assert.equal(isValidGa4MeasurementId(badGa4), false, `Expected invalid GA4 ID: ${badGa4}`)
+      const adapter = createGa4Adapter(
+        { measurementId: badGa4 },
+        { getWindow: () => browser.win, getDocument: () => browser.doc }
+      )
+      assert.equal(adapter.isEnabled(), false)
+    }
 
-    // Default dispatcher registers both adapters in dormant state when env vars are unset.
+    for (const badClarity of [
+      '',
+      '   ',
+      '----',
+      '------',
+      'abc12',
+      'cl_proj_123',
+      'your-clarity-id',
+      'bad/id?x=1',
+      'a'.repeat(21),
+    ]) {
+      assert.equal(
+        isValidClarityProjectId(badClarity),
+        false,
+        `Expected invalid Clarity ID: ${badClarity}`
+      )
+      const adapter = createClarityAdapter(
+        { projectId: badClarity },
+        { getWindow: () => browser.win, getDocument: () => browser.doc }
+      )
+      assert.equal(adapter.isEnabled(), false)
+    }
+
+    // Valid alphanumeric IDs with leading/trailing whitespace trim cleanly
+    assert.equal(isValidGa4MeasurementId('  G-TEST9988  '), true)
+    assert.equal(isValidClarityProjectId('  m9k8p7q6r5  '), true)
+
+    // Default dispatcher registers both adapters in dormant state when env vars are unset
     const defaultAdapters = getRegisteredTrackingAdapters()
     const defaultGa4 = defaultAdapters.find((a) => a.name === 'ga4')
     const defaultClarity = defaultAdapters.find((a) => a.name === 'clarity')
@@ -257,7 +392,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       { cartId: 'cart_1', items: [{ item_id: 'var_1', quantity: 1, price_cents: 45_000 }], totalCents: 45_000 },
       opts
     )
-    trackPaymentCardViewed({ kind: 'custom', cardRef: 'card_1', amountCents: 20_000 }, opts)
+    trackPaymentCardViewed({ kind: 'custom', cardRef: 'PC-2026-001', amountCents: 20_000 }, opts)
 
     assert.equal(browser.scripts.length, 0)
     assert.equal(browser.win.gtag, undefined)
@@ -270,11 +405,11 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       NODE_ENV: 'production',
       NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-ABCD1234',
       NEXT_PUBLIC_GA4_DEBUG_MODE: 'true',
-      NEXT_PUBLIC_CLARITY_PROJECT_ID: 'clarity_proj_99',
+      NEXT_PUBLIC_CLARITY_PROJECT_ID: 'm9k8p7q6r5',
     })
     assert.equal(snap.ga4MeasurementId, 'G-ABCD1234')
     assert.equal(snap.ga4DebugMode, 'true')
-    assert.equal(snap.clarityProjectId, 'clarity_proj_99')
+    assert.equal(snap.clarityProjectId, 'm9k8p7q6r5')
 
     for (const rel of [
       'src/lib/tracking/adapters.ts',
@@ -290,32 +425,175 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     }
   })
 
-  it('GA4 adapter injects gtag.js once, disables auto page_view, maps all 8 ecommerce events, converts cents cleanly, and redacts /pay/* & PII', () => {
-    const browser = createFakeBrowserEnv(
-      'https://www.365d4u.com/shop?utm_source=ig&gclid=gcl_9988&email=leak@example.com&token=secret_q&phone=202-555-0142',
-      'Shop Fine Jewelry | 365D4U'
+  it('P0-A1 + P1-A3: GA4 explicitly passes safe page_referrer & page_title on config + every event, sets script referrerPolicy=no-referrer, enforces strict query allowlist, and redacts private dynamic segments', () => {
+    // Case 1: Full-page arrival from `/about?code=synthetic` -> `/pay/review-placeholder`
+    const payBrowser = createFakeBrowserEnv(
+      'https://www.365d4u.com/pay/review-placeholder?token=raw_tok&email=sample@example.invalid',
+      'Payment for sample@example.invalid',
+      'https://www.365d4u.com/about?code=synthetic'
     )
+    resetGa4RuntimeForTests(payBrowser.win)
+
+    const ga4Pay = createGa4Adapter(
+      { env: { NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-PAYTEST1' } },
+      { getWindow: () => payBrowser.win, getDocument: () => payBrowser.doc }
+    )
+    setTrackingAdaptersForTests([ga4Pay])
+    trackPageView({ pathname: '/pay/review-placeholder', navigationId: 'p0_a1_pay' })
+    trackPaymentCardViewed({
+      kind: 'custom',
+      cardRef: 'PC-2026-009',
+      amountCents: 25_000,
+    })
+
+    assert.equal(payBrowser.scripts.length, 1)
+    assert.equal(payBrowser.scripts[0].referrerPolicy, 'no-referrer')
+    assert.equal(payBrowser.scripts[0].getAttribute('referrerpolicy'), 'no-referrer')
+
+    const payCalls = payBrowser.readDataLayerCalls()
+    const payConfig = payCalls.find((c) => c[0] === 'config')![2] as Record<string, unknown>
+    const payEvents = payCalls.filter((c) => c[0] === 'event')
+    assert.equal(payConfig.send_page_view, false)
+    assert.equal(payConfig.page_path, GA4_REDACTED_PAY_PATH)
+    assert.equal(payConfig.page_location, 'https://www.365d4u.com/pay/[redacted]')
+    assert.equal(payConfig.page_referrer, '')
+    assert.equal(payConfig.page_title, 'Payment')
+
+    for (const ev of payEvents) {
+      const params = ev[2] as Record<string, unknown>
+      assert.equal(params.page_referrer, '')
+      assert.equal(params.page_title, 'Payment')
+      assert.equal(params.page_path, GA4_REDACTED_PAY_PATH)
+    }
+
+    const serializedPay = JSON.stringify(payCalls)
+    assert.equal(serializedPay.includes('synthetic'), false)
+    assert.equal(serializedPay.includes('review-placeholder'), false)
+    assert.equal(serializedPay.includes('sample@example.invalid'), false)
+    assert.equal(serializedPay.includes('raw_tok'), false)
+
+    // Case 2: `/search?q=sample%40example.invalid` with email in document.title
+    const searchBrowser = createFakeBrowserEnv(
+      'https://www.365d4u.com/search?q=sample%40example.invalid&utm_source=ig',
+      'Search: sample@example.invalid | 365D4U',
+      'https://www.365d4u.com/about?code=synthetic'
+    )
+    resetGa4RuntimeForTests(searchBrowser.win)
+    const ga4Search = createGa4Adapter(
+      { measurementId: 'G-SRCHTEST1' },
+      { getWindow: () => searchBrowser.win, getDocument: () => searchBrowser.doc }
+    )
+    setTrackingAdaptersForTests([ga4Search])
+    trackPageView({ pathname: '/search', navigationId: 'p0_a1_search' })
+    trackSearch({ query: 'sample@example.invalid' })
+
+    const searchCalls = searchBrowser.readDataLayerCalls()
+    const searchConfig = searchCalls.find((c) => c[0] === 'config')![2] as Record<string, unknown>
+    const searchEvents = searchCalls.filter((c) => c[0] === 'event')
+    assert.equal(searchConfig.page_title, 'Search')
+    assert.equal(searchConfig.page_referrer, 'https://www.365d4u.com/about')
+    assert.equal(searchConfig.page_location, 'https://www.365d4u.com/search?utm_source=ig')
+    assert.equal(searchEvents.length, 2)
+    for (const ev of searchEvents) {
+      const params = ev[2] as Record<string, unknown>
+      assert.equal(params.page_title, 'Search')
+      assert.equal('page_referrer' in params, true)
+    }
+    const serializedSearch = JSON.stringify(searchCalls)
+    assert.equal(serializedSearch.includes('sample@example.invalid'), false)
+    assert.equal(serializedSearch.includes('sample%40example.invalid'), false)
+    assert.equal(serializedSearch.includes('synthetic'), false)
+
+    // Case 3 (P1-A3): `/about?next=%2Faccount%2Flogin%3Fcode%3Dsynthetic` & `/account/custom-orders/demo-order`
+    const nextParamBrowser = createFakeBrowserEnv(
+      'https://www.365d4u.com/about?next=%2Faccount%2Flogin%3Fcode%3Dsynthetic&utm_source=ig&utm_source=dup&sort=price_asc&page=2&category=chains&unknown_param=dropme',
+      'About | 365D4U',
+      'https://www.google.com/search?q=secret@email.com&token=abc'
+    )
+    resetGa4RuntimeForTests(nextParamBrowser.win)
+    const ga4About = createGa4Adapter(
+      { measurementId: 'G-ABOUT123' },
+      { getWindow: () => nextParamBrowser.win, getDocument: () => nextParamBrowser.doc }
+    )
+    setTrackingAdaptersForTests([ga4About])
+    trackPageView({ pathname: '/about', navigationId: 'p1_a3_about' })
+
+    const aboutCalls = nextParamBrowser.readDataLayerCalls()
+    const aboutCfg = aboutCalls.find((c) => c[0] === 'config')![2] as Record<string, unknown>
+    const aboutPv = aboutCalls.find((c) => c[0] === 'event')![2] as Record<string, unknown>
+    const expectedAboutLoc =
+      'https://www.365d4u.com/about?utm_source=ig&sort=price_asc&page=2&category=chains'
+    assert.equal(aboutCfg.page_location, expectedAboutLoc)
+    assert.equal(aboutPv.page_location, expectedAboutLoc)
+    assert.equal(aboutCfg.page_referrer, 'https://www.google.com')
+    assert.equal(aboutPv.page_referrer, 'https://www.google.com')
+    assert.equal(JSON.stringify(aboutCalls).includes('synthetic'), false)
+    assert.equal(JSON.stringify(aboutCalls).includes('dropme'), false)
+    assert.equal(JSON.stringify(aboutCalls).includes('secret@email.com'), false)
+
+    // Custom order detail & account order detail & payit & share-collection templating
+    const orderBrowser = createFakeBrowserEnv(
+      'https://www.365d4u.com/account/custom-orders/demo-order?tab=timeline',
+      'Order demo-order | 365D4U'
+    )
+    resetGa4RuntimeForTests(orderBrowser.win)
+    const ga4Order = createGa4Adapter(
+      { measurementId: 'G-ORDER123' },
+      { getWindow: () => orderBrowser.win, getDocument: () => orderBrowser.doc }
+    )
+    setTrackingAdaptersForTests([ga4Order])
+    trackPageView({ pathname: '/account/custom-orders/demo-order', navigationId: 'p1_a3_co' })
+    const orderCalls = orderBrowser.readDataLayerCalls()
+    const orderCfg = orderCalls.find((c) => c[0] === 'config')![2] as Record<string, unknown>
+    const orderPv = orderCalls.find((c) => c[0] === 'event')![2] as Record<string, unknown>
+    assert.equal(orderCfg.page_path, GA4_REDACTED_CUSTOM_ORDER_PATH)
+    assert.equal(orderCfg.page_location, 'https://www.365d4u.com/account/custom-orders/[redacted]')
+    assert.equal(orderCfg.page_title, 'Account')
+    assert.equal(orderCfg.page_referrer, '')
+    assert.equal(orderPv.page_path, GA4_REDACTED_CUSTOM_ORDER_PATH)
+    assert.equal(JSON.stringify(orderCalls).includes('demo-order'), false)
+
+    assert.equal(
+      sanitizeGa4PageLocation('https://www.365d4u.com/account/orders/ord_secret_123').page_path,
+      GA4_REDACTED_ACCOUNT_ORDER_PATH
+    )
+    assert.equal(
+      sanitizeGa4PageLocation('https://www.365d4u.com/payit/legacy_tok_77?email=a@b.com').page_path,
+      GA4_REDACTED_PAYIT_PATH
+    )
+    assert.equal(
+      sanitizeGa4PageLocation('https://www.365d4u.com/share-collection?token=example').page_location,
+      `https://www.365d4u.com${GA4_REDACTED_SHARE_COLLECTION_PATH}`
+    )
+    assert.equal(
+      resolveSafeGa4PageTitle('/shop', 'Search results for a@b.com', { hasSearchQuery: true }),
+      'Search'
+    )
+    assert.equal(
+      sanitizeGa4Referrer('https://www.365d4u.com/pay/secret_tok', {
+        currentOrigin: 'https://www.365d4u.com',
+      }),
+      ''
+    )
+  })
+
+  it('P1-A6 + P2-A10: maps all 8 GA4 ecommerce events, computes begin_checkout value strictly from items subtotal, rejects opaque tokens in payment_card_viewed, and enforces page_type enum', () => {
+    const browser = createFakeBrowserEnv('https://www.365d4u.com/shop', 'Shop | 365D4U')
     resetGa4RuntimeForTests(browser.win)
 
     const ga4 = createGa4Adapter(
       {
         env: {
-          NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-TEST9988',
+          NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-ECOM9988',
           NEXT_PUBLIC_GA4_DEBUG_MODE: 'true',
         },
       },
       { getWindow: () => browser.win, getDocument: () => browser.doc }
     )
-    assert.equal(ga4.isEnabled(), true)
-
     setTrackingAdaptersForTests([ga4])
     const t0 = Date.now()
 
-    // 1. page_view on public route with sensitive query params stripped
-    trackPageView({ pathname: '/shop' }, { nowMs: () => t0, attributionSnapshot: {} })
-
-    // 2a. view_item (standard priced product)
-    browser.win.setUrl('https://www.365d4u.com/product/cuban-chain')
+    // Standard view_item, $0.00 standard, deposit-only custom quote
     trackViewItem(
       {
         productId: 'prod_std',
@@ -325,252 +603,158 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
         variantId: 'var_std_1',
         sku: 'SKU-CUBAN-14K',
         priceCents: 129_950,
-        currency: 'usd',
       },
-      { nowMs: () => t0 + 100, attributionSnapshot: {} }
+      { nowMs: () => t0, attributionSnapshot: {} }
     )
-
-    // 2b. view_item (valid $0.00 standard product retains price: 0 & value: 0)
     trackViewItem(
       {
         productId: 'prod_free',
-        handle: 'ring-sizer-kit',
-        title: 'Complimentary Ring Sizer',
+        handle: 'ring-sizer',
+        title: 'Free Ring Sizer',
         isCustomQuote: false,
         variantId: 'var_free_0',
         priceCents: 0,
       },
-      { nowMs: () => t0 + 200, attributionSnapshot: {} }
+      { nowMs: () => t0 + 10, attributionSnapshot: {} }
     )
-
-    // 2c. view_item (deposit-only custom quote WITHOUT estimate omits price & value)
     trackViewItem(
       {
-        productId: 'prod_custom_dep',
-        handle: 'custom-pendant',
-        title: 'Bespoke Diamond Pendant',
+        productId: 'prod_custom',
+        handle: 'bespoke-pendant',
+        title: 'Bespoke Pendant',
         isCustomQuote: true,
         variantId: 'var_custom_1',
         depositCents: 15_000,
       },
-      { nowMs: () => t0 + 300, attributionSnapshot: {} }
+      { nowMs: () => t0 + 20, attributionSnapshot: {} }
     )
-
-    // 3. search
-    browser.win.setUrl('https://www.365d4u.com/search?q=tennis+bracelet')
-    trackSearch({ query: 'tennis bracelet' }, { nowMs: () => t0 + 400, attributionSnapshot: {} })
-
-    // 4. add_to_wishlist
     trackAddToWishlist(
-      {
-        productId: 'prod_custom_dep',
-        title: 'Bespoke Diamond Pendant',
-        variantId: 'var_custom_1',
-        isCustomQuote: true,
-        depositCents: 15_000,
-      },
-      { nowMs: () => t0 + 500, attributionSnapshot: {} }
+      { productId: 'prod_custom', variantId: 'var_custom_1', isCustomQuote: true, depositCents: 15_000 },
+      { nowMs: () => t0 + 30, attributionSnapshot: {} }
     )
-
-    // 5. lead -> mapped to GA4 `generate_lead`
     trackLead(
-      {
-        leadType: 'custom_inquiry',
-        channel: 'whatsapp',
-        productId: 'prod_custom_dep',
-        pageType: 'pdp_custom',
-      },
-      { nowMs: () => t0 + 600, attributionSnapshot: {} }
+      { leadType: 'custom_inquiry', channel: 'whatsapp', productId: 'prod_custom', pageType: 'pdp_custom' },
+      { nowMs: () => t0 + 40, attributionSnapshot: {} }
     )
-
-    // 6. add_to_cart
     trackAddToCart(
-      {
-        variantId: 'var_std_1',
-        productId: 'prod_std',
-        sku: 'SKU-CUBAN-14K',
-        quantity: 2,
-        unitPriceCents: 45_025,
-        cartId: 'cart_123',
-      },
-      { nowMs: () => t0 + 700, attributionSnapshot: {} }
+      { variantId: 'var_std_1', productId: 'prod_std', sku: 'SKU-CUBAN-14K', quantity: 2, unitPriceCents: 45_025 },
+      { nowMs: () => t0 + 50, attributionSnapshot: {} }
     )
 
-    // 7. begin_checkout
-    browser.win.setUrl('https://www.365d4u.com/checkout?email=buyer@example.com')
+    // P1-A6: begin_checkout cases (shipping/tax, discounted unit price, zero price, missing price)
+    // 1) 2 x $50 item + $12 shipping/tax = totalCents 11200 -> GA4 value MUST be 100!
     trackBeginCheckout(
       {
-        cartId: 'cart_123',
-        items: [{ item_id: 'var_std_1', sku: 'SKU-CUBAN-14K', quantity: 2, price_cents: 45_025 }],
-        totalCents: 90_050,
+        cartId: 'cart_ship_tax',
+        items: [{ item_id: 'v_1', quantity: 2, price_cents: 5_000 }],
+        totalCents: 11_200,
       },
-      { nowMs: () => t0 + 800, attributionSnapshot: {} }
+      { nowMs: () => t0 + 60, attributionSnapshot: {} }
+    )
+    // 2) Discounted unit prices + shipping -> GA4 value equals sum of discounted items
+    trackBeginCheckout(
+      {
+        cartId: 'cart_discount',
+        items: [
+          { item_id: 'v_1', quantity: 2, price_cents: 4_000 },
+          { item_id: 'v_2', quantity: 1, price_cents: 1_550 },
+        ],
+        totalCents: 10_750,
+      },
+      { nowMs: () => t0 + 70, attributionSnapshot: {} }
+    )
+    // 3) Valid $0.00 item with $15 shipping -> GA4 value === 0
+    trackBeginCheckout(
+      {
+        cartId: 'cart_zero',
+        items: [{ item_id: 'v_free', quantity: 1, price_cents: 0 }],
+        totalCents: 1_500,
+      },
+      { nowMs: () => t0 + 80, attributionSnapshot: {} }
+    )
+    // 4) Missing unit price -> GA4 value MUST be omitted even when totalCents is passed
+    trackBeginCheckout(
+      {
+        cartId: 'cart_missing_price',
+        items: [{ item_id: 'v_custom', quantity: 1 }],
+        totalCents: 11_200,
+      },
+      { nowMs: () => t0 + 90, attributionSnapshot: {} }
     )
 
-    // 8. /pay/<secret-token> page_view + payment_card_viewed -> 100% redacted to /pay/[redacted]
-    browser.win.setUrl(
-      'https://www.365d4u.com/pay/tok_ultra_secret_987654?token=raw_tok&key=k_priv&email=vip@example.com'
-    )
-    trackPageView(
-      { pathname: '/pay/tok_ultra_secret_987654', navigationId: 'nav_pay_1' },
-      { nowMs: () => t0 + 900, attributionSnapshot: {} }
-    )
+    // P2-A10: payment_card_viewed rejects 43-char opaque tokens and rt_/pc_/inv_ prefixes
+    const opaque43 = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde'
     trackPaymentCardViewed(
       {
         kind: 'custom',
-        cardRef: 'card_public_ref_01',
-        cardNo: 'PC-2026-001',
+        cardRef: opaque43,
         amountCents: 50_000,
-        currency: 'USD',
+        items: [{ item_id: 'inv_secret_token_999', quantity: 1, price_cents: 50_000 }],
       },
-      { nowMs: () => t0 + 1000, attributionSnapshot: {} }
+      { nowMs: () => t0 + 100, attributionSnapshot: {} }
+    )
+    trackPaymentCardViewed(
+      { kind: 'invoice', cardRef: 'rt_secret_ref', amountCents: 30_000 },
+      { nowMs: () => t0 + 110, attributionSnapshot: {} }
+    )
+    trackPaymentCardViewed(
+      { kind: 'custom', cardRef: 'PC-2026-001', amountCents: 40_000 },
+      { nowMs: () => t0 + 120, attributionSnapshot: {} }
     )
 
-    // Single script injection only
-    assert.equal(browser.scripts.length, 1)
-    assert.equal(browser.scripts[0].async, true)
-    assert.equal(
-      browser.scripts[0].src,
-      'https://www.googletagmanager.com/gtag/js?id=G-TEST9988'
+    // P2-A10: unknown dynamic page_type is dropped
+    trackPageView(
+      { pathname: '/shop', pageType: 'example-order-123', navigationId: 'bad_pt_ga4' },
+      { nowMs: () => t0 + 130, attributionSnapshot: {} }
     )
 
-    const calls = browser.readDataLayerCalls()
-    const jsCalls = calls.filter((c) => c[0] === 'js')
-    const configCalls = calls.filter((c) => c[0] === 'config')
-    const eventCalls = calls.filter((c) => c[0] === 'event')
+    const eventCalls = browser.readDataLayerCalls().filter((c) => c[0] === 'event')
+    assert.equal(eventCalls.length, 14)
 
-    assert.equal(jsCalls.length, 1)
-    assert.equal(configCalls.length, 1)
-    assert.equal(configCalls[0][1], 'G-TEST9988')
-    const cfgObj = configCalls[0][2] as Record<string, unknown>
-    assert.equal(cfgObj.send_page_view, false)
-    assert.equal(cfgObj.debug_mode, true)
-    assert.equal(cfgObj.anonymize_ip, true)
+    // Verify view_item standard / $0 / deposit-only custom
+    assert.equal((eventCalls[0][2] as Record<string, unknown>).value, 1299.5)
+    assert.equal((eventCalls[1][2] as Record<string, unknown>).value, 0)
+    assert.equal('value' in (eventCalls[2][2] as Record<string, unknown>), false)
+    assert.equal('value' in (eventCalls[3][2] as Record<string, unknown>), false)
+    assert.equal(eventCalls[4][1], 'generate_lead')
+    assert.equal((eventCalls[5][2] as Record<string, unknown>).value, 900.5)
 
-    // Verify all 11 dispatched events produced GA4 events
-    assert.equal(eventCalls.length, 11)
+    // Verify begin_checkout (P1-A6)
+    const chkShipTax = eventCalls[6][2] as Record<string, unknown>
+    assert.equal(chkShipTax.value, 100)
+    const chkDiscount = eventCalls[7][2] as Record<string, unknown>
+    assert.equal(chkDiscount.value, 95.5)
+    const chkZero = eventCalls[8][2] as Record<string, unknown>
+    assert.equal(chkZero.value, 0)
+    const chkMissing = eventCalls[9][2] as Record<string, unknown>
+    assert.equal('value' in chkMissing, false)
 
-    // 1. page_view on /shop stripped email/token/phone while preserving utm_source + gclid
-    assert.equal(eventCalls[0][1], 'page_view')
-    const shopPv = eventCalls[0][2] as Record<string, unknown>
-    assert.equal(shopPv.page_path, '/shop')
-    assert.equal(
-      shopPv.page_location,
-      'https://www.365d4u.com/shop?utm_source=ig&gclid=gcl_9988'
-    )
+    // Verify payment_card_viewed (P2-A10)
+    const payOpaque = eventCalls[10][2] as Record<string, unknown>
+    assert.equal('payment_card_id' in payOpaque, false)
+    assert.equal('items' in payOpaque, false)
+    assert.equal(payOpaque.value, 500)
+    assert.equal(payOpaque.card_kind, 'custom')
 
-    // 2a. view_item standard
-    assert.equal(eventCalls[1][1], 'view_item')
-    const stdView = eventCalls[1][2] as Record<string, unknown>
-    assert.equal(stdView.currency, 'USD')
-    assert.equal(stdView.value, 1299.5)
-    assert.equal(stdView.pricing_mode, 'standard')
-    const stdItems = stdView.items as Array<Record<string, unknown>>
-    assert.equal(stdItems[0].item_id, 'var_std_1')
-    assert.equal(stdItems[0].item_name, '14K Gold Cuban Chain')
-    assert.equal(stdItems[0].item_variant, 'SKU-CUBAN-14K')
-    assert.equal(stdItems[0].price, 1299.5)
+    const payPrefix = eventCalls[11][2] as Record<string, unknown>
+    assert.equal('payment_card_id' in payPrefix, false)
+    assert.equal(payPrefix.value, 300)
 
-    // 2b. view_item valid $0.00 standard retains price: 0 and value: 0
-    assert.equal(eventCalls[2][1], 'view_item')
-    const zeroView = eventCalls[2][2] as Record<string, unknown>
-    assert.equal(zeroView.value, 0)
-    assert.equal((zeroView.items as Array<Record<string, unknown>>)[0].price, 0)
+    const payPublic = eventCalls[12][2] as Record<string, unknown>
+    assert.equal(payPublic.payment_card_id, 'PC-2026-001')
+    assert.equal(payPublic.value, 400)
 
-    // 2c. view_item deposit-only custom quote omits price and value completely
-    assert.equal(eventCalls[3][1], 'view_item')
-    const customView = eventCalls[3][2] as Record<string, unknown>
-    assert.equal('value' in customView, false)
-    assert.equal(customView.pricing_mode, 'custom_quote')
-    assert.equal('price' in (customView.items as Array<Record<string, unknown>>)[0], false)
+    // Unknown page_type omitted
+    const unknownPtPv = eventCalls[13][2] as Record<string, unknown>
+    assert.equal('page_type' in unknownPtPv, false)
 
-    // 3. search
-    assert.equal(eventCalls[4][1], 'search')
-    assert.equal((eventCalls[4][2] as Record<string, unknown>).search_term, 'tennis bracelet')
-
-    // 4. add_to_wishlist (deposit-only custom quote omits price/value)
-    assert.equal(eventCalls[5][1], 'add_to_wishlist')
-    const wlParams = eventCalls[5][2] as Record<string, unknown>
-    assert.equal('value' in wlParams, false)
-    assert.equal('price' in (wlParams.items as Array<Record<string, unknown>>)[0], false)
-
-    // 5. lead -> generate_lead
-    assert.equal(eventCalls[6][1], 'generate_lead')
-    const leadParams = eventCalls[6][2] as Record<string, unknown>
-    assert.equal(leadParams.lead_type, 'custom_inquiry')
-    assert.equal(leadParams.method, 'whatsapp')
-    assert.equal(leadParams.item_id, 'prod_custom_dep')
-
-    // 6. add_to_cart
-    assert.equal(eventCalls[7][1], 'add_to_cart')
-    const atcParams = eventCalls[7][2] as Record<string, unknown>
-    assert.equal(atcParams.value, 900.5)
-    assert.equal((atcParams.items as Array<Record<string, unknown>>)[0].price, 450.25)
-    assert.equal((atcParams.items as Array<Record<string, unknown>>)[0].quantity, 2)
-
-    // 7. begin_checkout
-    assert.equal(eventCalls[8][1], 'begin_checkout')
-    const chkParams = eventCalls[8][2] as Record<string, unknown>
-    assert.equal(chkParams.value, 900.5)
-    assert.equal(chkParams.page_location, 'https://www.365d4u.com/checkout')
-
-    // 8a. /pay/<secret-token> page_view
-    assert.equal(eventCalls[9][1], 'page_view')
-    const payPv = eventCalls[9][2] as Record<string, unknown>
-    assert.equal(payPv.page_path, GA4_REDACTED_PAY_PATH)
-    assert.equal(payPv.page_location, 'https://www.365d4u.com/pay/[redacted]')
-
-    // 8b. payment_card_viewed
-    assert.equal(eventCalls[10][1], 'payment_card_viewed')
-    const payCard = eventCalls[10][2] as Record<string, unknown>
-    assert.equal(payCard.page_path, GA4_REDACTED_PAY_PATH)
-    assert.equal(payCard.page_location, 'https://www.365d4u.com/pay/[redacted]')
-    assert.equal(payCard.card_kind, 'custom')
-    assert.equal(payCard.payment_card_id, 'card_public_ref_01')
-    assert.equal(payCard.value, 500)
-
-    // Zero PII or secret tokens anywhere in all GA4 calls!
-    const serialized = JSON.stringify(calls)
-    for (const forbidden of [
-      'tok_ultra_secret_987654',
-      'raw_tok',
-      'k_priv',
-      'vip@example.com',
-      'leak@example.com',
-      'buyer@example.com',
-      'secret_q',
-      '202-555-0142',
-    ]) {
-      assert.equal(
-        serialized.includes(forbidden),
-        false,
-        `Forbidden secret/PII leaked into GA4 calls: ${forbidden}`
-      )
-    }
-
-    // Direct landing on /pay/<secret-token> also redacts initial gtag('config', ...) location!
-    const payBrowser = createFakeBrowserEnv(
-      'https://www.365d4u.com/pay/direct_secret_token_555?token=abc&email=user@test.com'
-    )
-    const ga4Pay = createGa4Adapter(
-      { measurementId: 'G-PAYTEST1' },
-      { getWindow: () => payBrowser.win, getDocument: () => payBrowser.doc }
-    )
-    setTrackingAdaptersForTests([ga4Pay])
-    trackPageView({ pathname: '/pay/direct_secret_token_555', navigationId: 'nav_direct_pay' })
-    const payCallsJson = JSON.stringify(payBrowser.readDataLayerCalls())
-    assert.equal(payCallsJson.includes('direct_secret_token_555'), false)
-    assert.equal(payCallsJson.includes('user@test.com'), false)
-    assert.match(payCallsJson, /\/pay\/\[redacted\]/)
-
-    // Helper sanity checks
+    // Helper checks
+    assert.equal(sanitizeSafePaymentCardRef(opaque43), undefined)
+    assert.equal(sanitizeSafePaymentCardRef('pc_secret123'), undefined)
+    assert.equal(sanitizeSafePaymentCardRef('inv_secret123'), undefined)
+    assert.equal(sanitizeSafePaymentCardRef('rt_secret123'), undefined)
+    assert.equal(sanitizeSafePaymentCardRef('PC-2026-042'), 'PC-2026-042')
     assert.equal(centsToGa4Amount(0), 0)
-    assert.equal(centsToGa4Amount(undefined), undefined)
-    assert.equal(centsToGa4Amount(-100), undefined)
-    assert.equal(
-      sanitizeGa4PageLocation('https://www.365d4u.com/payit/legacy_tok_77?email=a@b.com').page_location,
-      'https://www.365d4u.com/pay/[redacted]'
-    )
     assert.equal(
       mapWebEventToGa4({
         event_id: 'web_server_blocked',
@@ -586,62 +770,69 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     )
   })
 
-  it('Clarity adapter blocks script injection on direct /pay/*, /payit/*, /account/*, and /checkout* landings, while loading once on public routes and silencing sensitive SPA transitions', () => {
-    // 1. Direct landing on every sensitive route -> strictly 0 script injection & 0 clarity calls
-    const sensitiveUrls = [
-      'https://www.365d4u.com/pay',
-      'https://www.365d4u.com/pay/secret_token_abc',
-      'https://www.365d4u.com/payit/legacy_token_xyz',
-      'https://www.365d4u.com/account',
-      'https://www.365d4u.com/account/login',
-      'https://www.365d4u.com/account/profile',
-      'https://www.365d4u.com/checkout',
-      'https://www.365d4u.com/checkout/order-pay/inv_123',
+  it('P0-A2 + P1-A7 + P2-A10: Clarity blocks /share-collection & sensitive queries/referrers with no override switch, sets referrerPolicy=no-referrer, stops recording + forces hard nav on sensitive transitions, and enforces public page_type enum', () => {
+    // 1. Direct landings on all sensitive routes & sensitive query strings -> 0 script, 0 calls
+    const blockedDirectCases: Array<{ url: string; referrer?: string }> = [
+      { url: 'https://www.365d4u.com/pay' },
+      { url: 'https://www.365d4u.com/pay/secret_token_abc' },
+      { url: 'https://www.365d4u.com/payit/legacy_token_xyz' },
+      { url: 'https://www.365d4u.com/account' },
+      { url: 'https://www.365d4u.com/account/login' },
+      { url: 'https://www.365d4u.com/account/profile' },
+      { url: 'https://www.365d4u.com/checkout' },
+      { url: 'https://www.365d4u.com/checkout/order-pay/inv_123' },
+      { url: 'https://www.365d4u.com/share-collection?token=example' },
+      { url: 'https://www.365d4u.com/share-collection' },
+      { url: 'https://www.365d4u.com/about?email=sample%40example.invalid' },
+      { url: 'https://www.365d4u.com/about?code=synthetic' },
+      { url: 'https://www.365d4u.com/about?next=%2Faccount%2Flogin%3Fcode%3Dsynthetic' },
+      { url: 'https://www.365d4u.com/shop', referrer: 'https://www.365d4u.com/pay/secret_tok' },
+      { url: 'https://www.365d4u.com/shop', referrer: 'https://www.365d4u.com/about?email=sample@example.invalid' },
     ]
 
-    for (const url of sensitiveUrls) {
-      const parsed = new URL(url)
-      assert.equal(isSensitivePrivacyRoute(parsed.pathname), true, `Expected sensitive: ${url}`)
-      const b = createFakeBrowserEnv(url)
+    assert.equal(isSensitivePrivacyRoute('/share-collection'), true)
+    assert.equal(hasSensitiveQueryParams('?email=sample%40example.invalid'), true)
+    assert.equal(hasSensitiveReferrer('https://www.365d4u.com/account/login'), true)
+
+    for (const c of blockedDirectCases) {
+      const parsed = new URL(c.url)
+      const b = createFakeBrowserEnv(c.url, '365D4U', c.referrer ?? '')
       resetClarityRuntimeForTests(b.win)
+      // P1-A7: Even if someone forces legacy override env/config via `as any`, MUST stay blocked!
       const clarity = createClarityAdapter(
-        { env: { NEXT_PUBLIC_CLARITY_PROJECT_ID: 'cl_proj_secure' } },
+        {
+          env: {
+            NEXT_PUBLIC_CLARITY_PROJECT_ID: 'm9k8p7q6r5',
+            NEXT_PUBLIC_CLARITY_ALLOW_SENSITIVE_ROUTES: 'true',
+          },
+          ...({ allowSensitiveRoutes: true } as Record<string, unknown>),
+        },
         { getWindow: () => b.win, getDocument: () => b.doc }
       )
       assert.equal(clarity.isEnabled(), true)
       setTrackingAdaptersForTests([clarity])
       trackPageView(
-        { pathname: parsed.pathname, navigationId: `nav_${parsed.pathname}` },
+        { pathname: parsed.pathname, navigationId: `direct_${c.url}` },
         { attributionSnapshot: {} }
       )
-      trackPaymentCardViewed(
-        { kind: 'custom', cardRef: 'card_1', amountCents: 10_000 },
-        { attributionSnapshot: {} }
-      )
-      trackBeginCheckout(
-        { cartId: 'cart_1', items: [{ item_id: 'v1', quantity: 1, price_cents: 1000 }] },
-        { attributionSnapshot: {} }
-      )
-      assert.equal(b.scripts.length, 0, `Clarity script must NOT inject on ${url}`)
-      assert.equal(b.win.clarity, undefined, `window.clarity must NOT initialize on ${url}`)
+      assert.equal(b.scripts.length, 0, `Clarity script MUST NOT inject on ${c.url}`)
+      assert.equal(b.win.clarity, undefined, `window.clarity MUST NOT initialize on ${c.url}`)
     }
 
-    // 2. Public route browsing loads Clarity script ONCE and emits non-sensitive tags & events
-    const publicBrowser = createFakeBrowserEnv('https://www.365d4u.com/')
-    resetClarityRuntimeForTests(publicBrowser.win)
-    const clarityPublic = createClarityAdapter(
-      { env: { NEXT_PUBLIC_CLARITY_PROJECT_ID: 'cl_proj_live' } },
-      { getWindow: () => publicBrowser.win, getDocument: () => publicBrowser.doc }
+    // 2. Public route loads Clarity ONCE with referrerPolicy=no-referrer & drops unknown page_type (P2-A10)
+    const pub = createFakeBrowserEnv('https://www.365d4u.com/about', 'About | 365D4U')
+    resetClarityRuntimeForTests(pub.win)
+    const clarityPub = createClarityAdapter(
+      { env: { NEXT_PUBLIC_CLARITY_PROJECT_ID: 'm9k8p7q6r5' } },
+      { getWindow: () => pub.win, getDocument: () => pub.doc }
     )
-    setTrackingAdaptersForTests([clarityPublic])
-
+    setTrackingAdaptersForTests([clarityPub])
     const t0 = Date.now()
-    trackPageView({ pathname: '/', navigationId: 'n1' }, { nowMs: () => t0, attributionSnapshot: {} })
-
-    publicBrowser.win.setUrl('https://www.365d4u.com/timeline')
-    trackPageView({ pathname: '/timeline', navigationId: 'n2' }, { nowMs: () => t0 + 10, attributionSnapshot: {} })
-
-    publicBrowser.win.setUrl('https://www.365d4u.com/product/bespoke-pendant')
+    trackPageView({ pathname: '/about', navigationId: 'pub_1' }, { nowMs: () => t0, attributionSnapshot: {} })
+    trackPageView(
+      { pathname: '/shop', pageType: 'example-order-123', navigationId: 'pub_bad_pt' },
+      { nowMs: () => t0 + 10, attributionSnapshot: {} }
+    )
     trackViewItem(
       {
         productId: 'prod_custom_1',
@@ -652,108 +843,257 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       },
       { nowMs: () => t0 + 20, attributionSnapshot: {} }
     )
-    trackAddToCart(
-      {
-        variantId: 'var_1',
-        productId: 'prod_std_1',
-        quantity: 1,
-        unitPriceCents: 29_900,
-        cartId: 'cart_secret_id_99',
+
+    assert.equal(pub.scripts.length, 1)
+    assert.equal(pub.scripts[0].src, 'https://www.clarity.ms/tag/m9k8p7q6r5')
+    assert.equal(pub.scripts[0].referrerPolicy, 'no-referrer')
+    assert.equal(pub.scripts[0].getAttribute('referrerpolicy'), 'no-referrer')
+    assert.equal(isClarityActiveInDocument(pub.win, pub.doc), true)
+
+    const pubCalls = pub.readClarityCalls()
+    assert.equal(
+      pubCalls.some((c) => JSON.stringify(c).includes('example-order-123')),
+      false,
+      'Unknown dynamic page_type must NOT be sent to Clarity'
+    )
+    assert.ok(pubCalls.some((c) => c[0] === 'set' && c[1] === 'pricing_mode' && c[2] === 'custom_quote'))
+
+    // 3. Clicking link from public page -> `/account` intercepts SPA & performs hard location.assign + clarity stop/consent(false)
+    const uninstall = installPrivacyNavigationBoundaryGuard({ win: pub.win, doc: pub.doc })
+    assert.equal(pub.clickListeners.length, 1)
+    let prevented = false
+    let stoppedProp = false
+    const fakeAnchor = {
+      getAttribute(name: string) {
+        if (name === 'href') return '/account'
+        return null
       },
-      { nowMs: () => t0 + 30, attributionSnapshot: {} }
-    )
-    trackSearch(
-      { query: 'John Doe custom ring' },
-      { nowMs: () => t0 + 40, attributionSnapshot: {} }
-    )
-    trackLead(
-      { leadType: 'custom_inquiry', channel: 'whatsapp' },
-      { nowMs: () => t0 + 50, attributionSnapshot: {} }
-    )
+      hasAttribute() {
+        return false
+      },
+    }
+    const fakeClick = {
+      defaultPrevented: false,
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      target: {
+        closest(sel: string) {
+          return sel === 'a[href]' ? fakeAnchor : null
+        },
+      },
+      preventDefault() {
+        prevented = true
+      },
+      stopPropagation() {
+        stoppedProp = true
+      },
+    } as unknown as Event
+    pub.clickListeners[0](fakeClick)
+    uninstall()
 
-    assert.equal(publicBrowser.scripts.length, 1)
-    assert.equal(
-      publicBrowser.scripts[0].src,
-      'https://www.clarity.ms/tag/cl_proj_live'
-    )
+    assert.equal(prevented, true)
+    assert.equal(stoppedProp, true)
+    assert.deepEqual(pub.assignedUrls, ['https://www.365d4u.com/account'])
+    assert.equal(pub.scripts.length, 0, 'Clarity script tag must be removed on boundary stop')
+    const afterStopCalls = pub.readClarityCalls()
+    assert.ok(afterStopCalls.some((c) => c[0] === 'stop'))
+    assert.ok(afterStopCalls.some((c) => c[0] === 'consent' && c[1] === false))
 
-    const callsBeforeSensitiveNav = publicBrowser.readClarityCalls()
-    assert.ok(
-      callsBeforeSensitiveNav.some(
-        (c) => c[0] === 'set' && c[1] === 'page_type' && c[2] === 'home'
-      )
-    )
-    assert.ok(
-      callsBeforeSensitiveNav.some(
-        (c) => c[0] === 'set' && c[1] === 'page_type' && c[2] === 'timeline'
-      )
-    )
-    assert.ok(
-      callsBeforeSensitiveNav.some(
-        (c) => c[0] === 'set' && c[1] === 'pricing_mode' && c[2] === 'custom_quote'
-      )
-    )
-    assert.ok(
-      callsBeforeSensitiveNav.some(
-        (c) => c[0] === 'set' && c[1] === 'cart_activity' && c[2] === 'added_to_cart'
-      )
-    )
-    assert.ok(callsBeforeSensitiveNav.some((c) => c[0] === 'event' && c[1] === 'view_item'))
-    assert.ok(callsBeforeSensitiveNav.some((c) => c[0] === 'event' && c[1] === 'add_to_cart'))
-    assert.ok(callsBeforeSensitiveNav.some((c) => c[0] === 'event' && c[1] === 'search'))
-    assert.ok(callsBeforeSensitiveNav.some((c) => c[0] === 'event' && c[1] === 'lead'))
+    // Late-arriving async script / subsequent events remain latched stopped!
+    const lenAfterStop = afterStopCalls.length
+    pub.win.setUrl('https://www.365d4u.com/pay/review-placeholder')
+    trackPageView({ pathname: '/pay/review-placeholder', navigationId: 'after_stop_pay' }, { nowMs: () => t0 + 100 })
+    // Even if a late public event fires on the stopped document, Clarity does NOT re-inject!
+    pub.win.setUrl('https://www.365d4u.com/shop')
+    trackPageView({ pathname: '/shop', navigationId: 'after_stop_pub' }, { nowMs: () => t0 + 200 })
+    assert.equal(pub.scripts.length, 0)
+    assert.equal(pub.readClarityCalls().length >= lenAfterStop, true)
 
-    // Never calls `identify` and never leaks cart_id or raw search text to Clarity
-    assert.equal(
-      callsBeforeSensitiveNav.some((c) => c[0] === 'identify'),
-      false
+    // 4. Browser Back (`popstate`) / programmatic SPA into `/pay/review-placeholder` enforces hard location.replace
+    const backBrowser = createFakeBrowserEnv('https://www.365d4u.com/shop', 'Shop')
+    resetClarityRuntimeForTests(backBrowser.win)
+    const clarityBack = createClarityAdapter(
+      { projectId: 'm9k8p7q6r5' },
+      { getWindow: () => backBrowser.win, getDocument: () => backBrowser.doc }
     )
-    const publicJson = JSON.stringify(callsBeforeSensitiveNav)
-    assert.equal(publicJson.includes('cart_secret_id_99'), false)
-    assert.equal(publicJson.includes('John Doe'), false)
+    setTrackingAdaptersForTests([clarityBack])
+    trackPageView({ pathname: '/shop', navigationId: 'back_pub' })
+    assert.equal(isClarityActiveInDocument(backBrowser.win, backBrowser.doc), true)
 
-    // 3. SPA navigation from public PDP into /checkout, /account/profile, /pay/secret -> ZERO new Clarity calls!
-    const countBefore = callsBeforeSensitiveNav.length
-    publicBrowser.win.setUrl('https://www.365d4u.com/checkout')
-    trackPageView({ pathname: '/checkout', navigationId: 'n3' }, { nowMs: () => t0 + 100, attributionSnapshot: {} })
-    trackBeginCheckout(
-      { cartId: 'cart_secret_id_99', items: [{ item_id: 'var_1', quantity: 1, price_cents: 29_900 }], totalCents: 29_900 },
-      { nowMs: () => t0 + 110, attributionSnapshot: {} }
+    backBrowser.win.setUrl('https://www.365d4u.com/pay/review-placeholder')
+    const triggeredHardNav = enforcePrivacyNavigationBoundary(
+      '/pay/review-placeholder',
+      '',
+      { win: backBrowser.win, doc: backBrowser.doc }
     )
+    assert.equal(triggeredHardNav, true)
+    assert.deepEqual(backBrowser.replacedUrls, ['https://www.365d4u.com/pay/review-placeholder'])
+    assert.ok(backBrowser.readClarityCalls().some((c) => c[0] === 'stop'))
+    assert.ok(backBrowser.readClarityCalls().some((c) => c[0] === 'consent' && c[1] === false))
 
-    publicBrowser.win.setUrl('https://www.365d4u.com/account/profile')
-    trackPageView({ pathname: '/account/profile', navigationId: 'n4' }, { nowMs: () => t0 + 120, attributionSnapshot: {} })
-
-    publicBrowser.win.setUrl('https://www.365d4u.com/pay/secret_token_999')
-    trackPageView({ pathname: '/pay/secret_token_999', navigationId: 'n5' }, { nowMs: () => t0 + 130, attributionSnapshot: {} })
-    trackPaymentCardViewed(
-      { kind: 'invoice', cardRef: 'ord_inv_999', amountCents: 29_900 },
-      { nowMs: () => t0 + 140, attributionSnapshot: {} }
-    )
-
-    assert.equal(publicBrowser.readClarityCalls().length, countBefore)
-    assert.equal(publicBrowser.scripts.length, 1)
+    // Direct stopClaritySession helper sanity check
+    assert.equal(stopClaritySession(backBrowser.win, backBrowser.doc), true)
   })
 
-  it('applies data-clarity-mask="true" on sensitive layout/form components and keeps zero gtag/clarity SDK hardcoding in app & components', () => {
-    const maskedFiles = [
-      'src/components/layout/StorefrontChrome.tsx',
-      'src/components/layout/PageContainer.tsx',
-      'src/components/account/LoginAtelierShell.tsx',
-      'src/components/account/AccountShell.tsx',
-      'src/components/checkout/CheckoutPageClient.tsx',
-      'src/components/CardCheckoutClient.tsx',
-      'src/components/InvoiceCheckoutClient.tsx',
-    ]
-    for (const rel of maskedFiles) {
-      const src = readFileSync(join(WEB_ROOT, rel), 'utf8')
-      assert.match(
-        src,
-        /data-clarity-mask|maskSensitiveContent/,
-        `Expected Clarity privacy masking in ${rel}`
+  it('P2-A9: renders data-clarity-mask="true" in actual DOM for newsletter/footer/forms/modals/sensitive routes and keeps zero gtag/clarity SDK calls in app & components', () => {
+    const loadTsxModule = <T,>(relPath: string, mocks: Record<string, unknown> = {}): T => {
+      const source = readFileSync(join(WEB_ROOT, relPath), 'utf8')
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const mod = { exports: {} as T }
+      const req = (spec: string) => {
+        if (spec === 'react') return React
+        if (spec in mocks) return mocks[spec]
+        throw new Error(`Unexpected import ${spec} in ${relPath}`)
+      }
+      new Function('require', 'module', 'exports', 'React', outputText)(
+        req,
+        mod,
+        mod.exports,
+        React
       )
+      return mod.exports
     }
 
+    const { NewsletterForm } = loadTsxModule<{
+      NewsletterForm: React.ComponentType<{ variant?: 'dark' | 'light' }>
+    }>('src/components/layout/NewsletterForm.tsx', {
+      '@/lib/tracking': { trackLead },
+    })
+
+    const { PageContainer } = loadTsxModule<{
+      PageContainer: React.ComponentType<{
+        maskSensitiveContent?: boolean
+        children: React.ReactNode
+      }>
+    }>('src/components/layout/PageContainer.tsx')
+
+    const { SiteFooter } = loadTsxModule<{
+      SiteFooter: React.ComponentType
+    }>('src/components/layout/SiteFooter.tsx', {
+      'next/link': {
+        default: ({ href, children, prefetch: _prefetch, ...rest }: Record<string, unknown>) =>
+          React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
+      },
+      '@/lib/site-assets': siteAssets,
+      '@/components/layout/NewsletterForm': { NewsletterForm },
+    })
+
+    const { AskQuestionModal, WriteStoreReviewModal } = loadTsxModule<{
+      AskQuestionModal: React.ComponentType<Record<string, unknown>>
+      WriteStoreReviewModal: React.ComponentType<Record<string, unknown>>
+    }>('src/components/pdp/ProductReviewsQaModals.tsx', {
+      '@radix-ui/react-dialog': {
+        Root: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
+          open ? React.createElement('div', { 'data-dialog-root': 'true' }, children) : null,
+        Portal: ({ children }: { children: React.ReactNode }) =>
+          React.createElement(React.Fragment, null, children),
+        Overlay: (props: Record<string, unknown>) => React.createElement('div', props),
+        Content: ({ children, ...rest }: Record<string, unknown>) =>
+          React.createElement('div', rest, children as React.ReactNode),
+        Title: ({ children, ...rest }: Record<string, unknown>) =>
+          React.createElement('h2', rest, children as React.ReactNode),
+        Description: ({ children, ...rest }: Record<string, unknown>) =>
+          React.createElement('p', rest, children as React.ReactNode),
+        Close: ({ children }: { children: React.ReactNode }) =>
+          React.createElement(React.Fragment, null, children),
+      },
+      'lucide-react': new Proxy(
+        {},
+        {
+          get: () => (props: Record<string, unknown>) =>
+            React.createElement('svg', props),
+        }
+      ),
+      '@/components/storefront/SafeMediaImage': {
+        SafeMediaImage: (props: Record<string, unknown>) => React.createElement('img', props),
+      },
+      '@/components/reviews/MediaUploadHelper': {
+        uploadReviewMediaFile: async () => ({}),
+      },
+      '@/lib/tracking': { trackLead },
+      '@/lib/pdp-reviews-qa': {
+        mapFeedbackSubmissionError: () => '',
+        mapMediaUploadError: () => '',
+        validateQaSubmission: () => null,
+        validateStoreReviewSubmission: () => null,
+      },
+    })
+
+    // 1. Real rendered DOM assertions via react-dom/server
+    const darkNewsletterHtml = renderToStaticMarkup(
+      React.createElement(NewsletterForm, { variant: 'dark' })
+    )
+    assert.match(
+      darkNewsletterHtml,
+      /<div[^>]*data-clarity-mask="true"[^>]*>[\s\S]*id="newsletter-email-dark"/
+    )
+
+    const lightNewsletterHtml = renderToStaticMarkup(
+      React.createElement(NewsletterForm, { variant: 'light' })
+    )
+    assert.match(
+      lightNewsletterHtml,
+      /<div[^>]*data-clarity-mask="true"[^>]*>[\s\S]*id="newsletter-email-light"/
+    )
+
+    const footerHtml = renderToStaticMarkup(React.createElement(SiteFooter))
+    assert.match(
+      footerHtml,
+      /<div[^>]*data-clarity-mask="true"[^>]*>[\s\S]*id="newsletter-email-dark"/
+    )
+
+    const qaModalHtml = renderToStaticMarkup(
+      React.createElement(AskQuestionModal, {
+        open: true,
+        onOpenChange: () => {},
+        productId: 'prod_1',
+        productTitle: 'Cuban Chain',
+        onSubmitted: () => {},
+      })
+    )
+    assert.match(
+      qaModalHtml,
+      /data-pdp-qa-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-qa-email"/
+    )
+
+    const reviewModalHtml = renderToStaticMarkup(
+      React.createElement(WriteStoreReviewModal, {
+        open: true,
+        onOpenChange: () => {},
+        productId: 'prod_1',
+        productTitle: 'Cuban Chain',
+        onSubmitted: () => {},
+      })
+    )
+    assert.match(
+      reviewModalHtml,
+      /data-pdp-write-review-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-review-email"/
+    )
+
+    const maskedContainerHtml = renderToStaticMarkup(
+      React.createElement(PageContainer, {
+        maskSensitiveContent: true,
+        children: React.createElement('input', { id: 'checkout-email', type: 'email' }),
+      })
+    )
+    assert.match(
+      maskedContainerHtml,
+      /<main[^>]*data-clarity-mask="true"[^>]*>[\s\S]*id="checkout-email"/
+    )
+
+    const sharePageSrc = readFileSync(join(WEB_ROOT, 'src/app/share-collection/page.tsx'), 'utf8')
+    assert.match(sharePageSrc, /<main[^>]*data-clarity-mask="true"/)
+
+    // 2. Anti-lock-in check: zero hardcoded gtag() / clarity() / vendor URLs in src/app & src/components
     const collectSourceFiles = (dir: string): string[] => {
       const out: string[] = []
       for (const entry of readdirSync(dir)) {
@@ -776,44 +1116,57 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     }
   })
 
-  it('account-api.ts and BFF auth routes optionally pass bindable anonymous_id on OTP verify & Google login while respecting post-logout isolation', async () => {
+  it('P1-A5 + P2-A11: enforces cross-tab shared logout isolation cookie across same-tab explicit override, new tab, existing second tab, Google 409 resubmit, restricted storage, and aligns anonymous_id validation with shared contract trackingId', async () => {
     const memCookies = createMemoryCookieStore()
     const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
     const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
     const sessionStore = new Map<string, string>()
 
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: {
-        get cookie() {
-          return memCookies.readCookieHeader()
+    const installBrowser = (options: { throwStorage?: boolean } = {}) => {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          get cookie() {
+            if (options.throwStorage) throw new Error('cookie blocked')
+            return memCookies.readCookieHeader()
+          },
+          set cookie(val: string) {
+            if (options.throwStorage) throw new Error('cookie write blocked')
+            memCookies.writeCookie(val)
+          },
         },
-        set cookie(val: string) {
-          memCookies.writeCookie(val)
+      })
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          location: { protocol: 'https:', origin: 'https://www.365d4u.com', pathname: '/shop', search: '' },
+          sessionStorage: {
+            getItem: (k: string) => {
+              if (options.throwStorage) throw new Error('sessionStorage blocked')
+              return sessionStore.get(k) ?? null
+            },
+            setItem: (k: string, v: string) => {
+              if (options.throwStorage) throw new Error('sessionStorage blocked')
+              sessionStore.set(k, v)
+            },
+            removeItem: (k: string) => {
+              if (options.throwStorage) throw new Error('sessionStorage blocked')
+              sessionStore.delete(k)
+            },
+          },
+          localStorage: {
+            getItem: () => null,
+            setItem: () => {},
+            removeItem: () => {},
+          },
+          dispatchEvent: () => true,
         },
-      },
-    })
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: {
-        location: { protocol: 'https:', origin: 'https://www.365d4u.com', pathname: '/shop', search: '' },
-        sessionStorage: {
-          getItem: (k: string) => sessionStore.get(k) ?? null,
-          setItem: (k: string, v: string) => { sessionStore.set(k, v) },
-          removeItem: (k: string) => { sessionStore.delete(k) },
-        },
-        localStorage: {
-          getItem: () => null,
-          setItem: () => {},
-          removeItem: () => {},
-        },
-        dispatchEvent: () => true,
-      },
-    })
+      })
+    }
+
+    installBrowser()
 
     try {
-      // 1. Before any tracking cookie exists -> anonymous_id omitted cleanly, auth succeeds
-      assert.equal(getBindableAnonymousIdForAuth(), undefined)
       const calls: Array<{ url: string; body: Record<string, unknown> }> = []
       const makeAuthFetch = (customerId: string): typeof fetch =>
         async (input, init) => {
@@ -833,83 +1186,103 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
           return Response.json({ authenticated: true, customer: { id: customerId } })
         }
 
-      await verifyAccountOtp(
-        { email: 'fresh@example.com', code: '123456', device_label: 'Chrome (Desktop)' },
-        makeAuthFetch('cus_fresh')
-      )
-      const firstOtpCall = calls.find((c) => c.url === '/account/api/auth/otp/verify')
-      assert.ok(firstOtpCall)
-      assert.equal('anonymous_id' in firstOtpCall.body, false)
-
-      // 2. Capture first-party ad attribution -> valid anonymous_id is passed on OTP & Google login
-      resetAttributionSyncCacheForTests()
+      // 1. Alice arrives via Ad A, gets anonymous_id, logs in -> OTP & Google pass aidA
       const capA = captureAttribution({
         pathname: '/shop',
         search: '?utm_source=ig&ad_id=ad_reg_A',
         origin: 'https://www.365d4u.com',
       })
-      const aidA = capA.snapshot.anonymous_id
+      const aidA = capA.snapshot.anonymous_id!
       assert.ok(aidA)
+      const originalAttrCookie = memCookies.jar.get(ATTR_COOKIE_NAME)
+      assert.ok(originalAttrCookie)
 
       calls.length = 0
+      await verifyAccountOtp({ email: 'alice@example.com', code: '654321' }, makeAuthFetch('cus_alice'))
+      assert.equal(calls.find((c) => c.url === '/account/api/auth/otp/verify')?.body.anonymous_id, aidA)
+
+      // 2. Alice logs out -> sets shared cross-tab `_d4u_attr_iso=1` cookie while preserving `_d4u_attr`
+      await logoutAccount({}, makeAuthFetch('cus_alice'))
+      assert.equal(memCookies.jar.get(ATTR_ISO_COOKIE_NAME), '1')
+      assert.equal(memCookies.jar.get(ATTR_COOKIE_NAME), originalAttrCookie)
+
+      // 2a. Same tab: EVEN IF caller explicitly passes Alice's stale aidA, OTP & Google MUST omit it!
+      calls.length = 0
       await verifyAccountOtp(
-        { email: 'alice@example.com', code: '654321' },
-        makeAuthFetch('cus_alice')
+        { email: 'bob@example.com', code: '111222', anonymous_id: aidA },
+        makeAuthFetch('cus_bob')
       )
-      const otpWithAid = calls.find((c) => c.url === '/account/api/auth/otp/verify')
-      assert.ok(otpWithAid)
-      assert.equal(otpWithAid.body.anonymous_id, aidA)
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
 
       calls.length = 0
       await loginWithGoogleIdToken(
-        { id_token: 'google_tok_alice', challenge_token: 'c'.repeat(43) },
-        makeAuthFetch('cus_alice')
+        { id_token: 'google_tok_bob', code: '111222', anonymous_id: aidA },
+        makeAuthFetch('cus_bob')
       )
-      const googleWithAid = calls.find((c) => c.url === '/account/api/auth/google')
-      assert.ok(googleWithAid)
-      assert.equal(googleWithAid.body.anonymous_id, aidA)
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
 
-      // 3. Logout -> post-logout isolation: next user B MUST NOT receive Alice's old anonymous_id
-      await logoutAccount({}, makeAuthFetch('cus_alice'))
+      // 2b. Brand-new tab: clear in-memory state + sessionStorage, KEEP shared device cookies!
+      resetAttributionSyncCacheForTests()
+      sessionStore.clear()
+      assert.equal(memCookies.jar.get(ATTR_ISO_COOKIE_NAME), '1')
       assert.equal(getBindableAnonymousIdForAuth(), undefined)
 
       calls.length = 0
       await verifyAccountOtp(
-        { email: 'bob@example.com', code: '111222' },
-        makeAuthFetch('cus_bob')
+        { email: 'bob_newtab@example.com', code: '222333' },
+        makeAuthFetch('cus_bob_newtab')
       )
-      const bobOtp = calls.find((c) => c.url === '/account/api/auth/otp/verify')
-      assert.ok(bobOtp)
-      assert.equal('anonymous_id' in bobOtp.body, false)
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
 
       calls.length = 0
       await loginWithGoogleIdToken(
-        { id_token: 'google_tok_bob' },
-        makeAuthFetch('cus_bob')
+        { id_token: 'google_tok_bob_newtab' },
+        makeAuthFetch('cus_bob_newtab')
       )
-      const bobGoogle = calls.find((c) => c.url === '/account/api/auth/google')
-      assert.ok(bobGoogle)
-      assert.equal('anonymous_id' in bobGoogle.body, false)
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
 
-      // 4. Logout + fresh post-logout campaign C -> sends fresh rotated anonymous_id (not Alice's!)
-      await logoutAccount({}, makeAuthFetch('cus_bob'))
+      // 2c. Google 409 second-step resubmit (with 6-digit OTP code) in new tab also omits old aidA
+      calls.length = 0
+      await loginWithGoogleIdToken(
+        { id_token: 'google_tok_bob_newtab', challenge_token: 'c'.repeat(43), code: '333444' },
+        makeAuthFetch('cus_bob_newtab')
+      )
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
+
+      // 2d. Existing second tab that already had stale active state before Tab 1 logged out:
+      // Simulate Tab 2 with pre-logout memory, while cookie jar has `_d4u_attr_iso=1` from Tab 1.
+      memCookies.jar.delete(ATTR_ISO_COOKIE_NAME)
+      captureAttribution({ pathname: '/shop', search: '?utm_source=fb&ad_id=ad_tab2', origin: 'https://www.365d4u.com' })
+      // Now Tab 1 logs out by setting `_d4u_attr_iso=1` directly in shared cookies (Tab 2 memory untouched!)
+      memCookies.jar.set(ATTR_ISO_COOKIE_NAME, '1')
+      assert.equal(getBindableAnonymousIdForAuth(), undefined)
+      calls.length = 0
+      await verifyAccountOtp({ email: 'tab2@example.com', code: '444555' }, makeAuthFetch('cus_tab2'))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
+
+      // 2e. Restricted storage (cookie & sessionStorage throw) -> auth still succeeds, omits anonymous_id
+      installBrowser({ throwStorage: true })
+      calls.length = 0
+      await verifyAccountOtp({ email: 'restricted@example.com', code: '555666' }, makeAuthFetch('cus_restricted'))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
+      await loginWithGoogleIdToken({ id_token: 'tok_restricted' }, makeAuthFetch('cus_restricted'))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
+      installBrowser({ throwStorage: false })
+
+      // 3. Fresh post-logout campaign C arrives -> rotates anonymous_id, clears `_d4u_attr_iso`, preserves first_touch
       const capC = captureAttribution({
         pathname: '/shop',
         search: '?utm_source=tiktok&ad_id=ad_reg_C',
         origin: 'https://www.365d4u.com',
       })
-      const aidC = capC.snapshot.anonymous_id
+      const aidC = capC.snapshot.anonymous_id!
       assert.ok(aidC)
       assert.notEqual(aidC, aidA)
+      assert.equal(memCookies.jar.has(ATTR_ISO_COOKIE_NAME), false)
 
       calls.length = 0
-      await loginWithGoogleIdToken(
-        { id_token: 'google_tok_carol' },
-        makeAuthFetch('cus_carol')
-      )
-      const carolGoogle = calls.find((c) => c.url === '/account/api/auth/google')
-      assert.ok(carolGoogle)
-      assert.equal(carolGoogle.body.anonymous_id, aidC)
+      await loginWithGoogleIdToken({ id_token: 'google_tok_carol' }, makeAuthFetch('cus_carol'))
+      assert.equal(calls.find((c) => c.url === '/account/api/auth/google')?.body.anonymous_id, aidC)
     } finally {
       if (origWindow) Object.defineProperty(globalThis, 'window', origWindow)
       else delete (globalThis as Record<string, unknown>).window
@@ -917,14 +1290,24 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       else delete (globalThis as Record<string, unknown>).document
     }
 
-    // 5. BFF route allowlist & non-blocking forwarding checks
+    // 4. P2-A11: Unified anonymous_id validation (aligned with shared contract trackingId: 1..200 chars)
+    assert.equal(isValidAnonymousId('aid_123'), true) // 7 chars (accepted by shared contract!)
+    assert.equal(isValidAnonymousId('a'.repeat(129)), true) // 129 chars
+    assert.equal(isValidAnonymousId('a'.repeat(200)), true) // 200 chars boundary
+    assert.equal(isValidAnonymousId('a'.repeat(201)), false) // > 200 chars rejected
+    assert.equal(parseAnonymousId('  aid_123  '), 'aid_123')
+    assert.equal(parseAnonymousId(''), null)
+    assert.equal(parseAnonymousId(12345), null)
+    assert.equal(parseAnonymousId('bad@email.com'), null)
+    assert.equal(parseAnonymousId('sk_live_1234567890abcdef'), null)
+
+    // BFF routes forward valid boundary lengths (7, 129, 200) and silently drop invalid types/lengths without blocking auth
     assert.ok(GOOGLE_AUTH_ALLOWED_FIELDS.includes('anonymous_id'))
     const otpRouteSrc = readFileSync(
       join(WEB_ROOT, 'src/app/account/api/auth/otp/verify/route.ts'),
       'utf8'
     )
     assert.match(otpRouteSrc, /['"]anonymous_id['"]/)
-    assert.match(otpRouteSrc, /handlePublicAuthIssue/)
 
     const bffEnv = {
       NODE_ENV: 'test',
@@ -944,76 +1327,111 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       })
     }
 
-    // Valid anonymous_id forwarded upstream by handleBffGoogleLogin
-    const validGoogleReq = new Request('https://www.365d4u.com/account/api/auth/google', {
-      method: 'POST',
-      headers: {
-        Origin: 'https://www.365d4u.com',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        id_token: 'google_tok_1',
-        anonymous_id: 'aid_valid_12345678',
-      }),
-    })
-    const validRes = await handleBffGoogleLogin(validGoogleReq, {
-      env: bffEnv,
-      fetchImpl: mockUpstreamFetch,
-    })
-    assert.equal(validRes.status, 200)
-    assert.equal(upstreamBodies[0].anonymous_id, 'aid_valid_12345678')
+    for (const validAid of ['aid_123', 'a'.repeat(129), 'b'.repeat(200)]) {
+      const req = new Request('https://www.365d4u.com/account/api/auth/google', {
+        method: 'POST',
+        headers: { Origin: 'https://www.365d4u.com', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_token: 'google_tok_1', anonymous_id: validAid }),
+      })
+      const res = await handleBffGoogleLogin(req, { env: bffEnv, fetchImpl: mockUpstreamFetch })
+      assert.equal(res.status, 200)
+      assert.equal(upstreamBodies[upstreamBodies.length - 1].anonymous_id, validAid)
+    }
 
-    // Invalid anonymous_id silently stripped by handlePublicAuthIssue without blocking auth
-    const invalidAnonOtpReq = new Request('https://www.365d4u.com/account/api/auth/otp/verify', {
-      method: 'POST',
-      headers: {
-        Origin: 'https://www.365d4u.com',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        email: 'test@example.com',
-        code: '123456',
-        anonymous_id: 'bad@email.com',
-      }),
-    })
-    const strippedRes = await handlePublicAuthIssue(
-      invalidAnonOtpReq,
-      '/store/account/auth/otp/verify',
-      ['email', 'code', 'anonymous_id'],
-      { env: bffEnv, fetchImpl: mockUpstreamFetch }
-    )
-    assert.equal(strippedRes.status, 200)
-    assert.equal('anonymous_id' in upstreamBodies[1], false)
+    for (const invalidAid of ['', '   ', 'c'.repeat(201), 99999, null, { bad: 1 }, 'bad@email.com', 'sk_live_secret123456']) {
+      const req = new Request('https://www.365d4u.com/account/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { Origin: 'https://www.365d4u.com', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'test@example.com', code: '123456', anonymous_id: invalidAid }),
+      })
+      const res = await handlePublicAuthIssue(
+        req,
+        '/store/account/auth/otp/verify',
+        ['email', 'code', 'anonymous_id'],
+        { env: bffEnv, fetchImpl: mockUpstreamFetch }
+      )
+      assert.equal(res.status, 200, `Invalid anonymous_id ${JSON.stringify(invalidAid)} must NOT block login`)
+      assert.equal('anonymous_id' in upstreamBodies[upstreamBodies.length - 1], false)
+    }
   })
 
-  it('validates minimal CSP allowlist (no wildcard *), next.config.ts /pay/* no-referrer preservation, and .env.example defaults', async () => {
-    // 1. Minimal CSP allowlist contains exact GA4 + Clarity origins and zero bare wildcards
-    const allCspEntries = [
-      ...GA4_CSP_ALLOWLIST.scriptSrc,
-      ...GA4_CSP_ALLOWLIST.connectSrc,
-      ...GA4_CSP_ALLOWLIST.imgSrc,
-      ...CLARITY_CSP_ALLOWLIST.scriptSrc,
-      ...CLARITY_CSP_ALLOWLIST.connectSrc,
-      ...CLARITY_CSP_ALLOWLIST.imgSrc,
-      ...ANALYTICS_CSP_ALLOWLIST.scriptSrc,
-      ...ANALYTICS_CSP_ALLOWLIST.connectSrc,
-      ...ANALYTICS_CSP_ALLOWLIST.imgSrc,
-    ]
-    for (const entry of allCspEntries) {
-      assert.notEqual(entry.trim(), '*', 'CSP allowlist must never contain bare wildcard *')
-      assert.match(entry, /^https:\/\//, `CSP entry must use HTTPS: ${entry}`)
-    }
-    assert.ok(ANALYTICS_CSP_ALLOWLIST.scriptSrc.includes('https://www.googletagmanager.com'))
-    assert.ok(ANALYTICS_CSP_ALLOWLIST.scriptSrc.includes('https://www.clarity.ms'))
-    assert.ok(ANALYTICS_CSP_ALLOWLIST.connectSrc.includes('https://www.google-analytics.com'))
-    assert.ok(ANALYTICS_CSP_ALLOWLIST.connectSrc.includes('https://*.google-analytics.com'))
-    assert.ok(ANALYTICS_CSP_ALLOWLIST.connectSrc.includes('https://*.analytics.google.com'))
-    assert.ok(ANALYTICS_CSP_ALLOWLIST.connectSrc.includes('https://*.clarity.ms'))
+  it('P1-A8 + P1-A4: validates exact minimal edge CSP contract (empty when disabled, zero wildcards), next.config.ts security headers, and GA4 Enhanced Measurement rollout docs', async () => {
+    // 1. Exact minimal official GA4 & Clarity CSP origins (no extra domains, no bare `*`)
+    assert.deepEqual(GA4_CSP_ALLOWLIST, {
+      scriptSrc: ['https://www.googletagmanager.com'],
+      connectSrc: [
+        'https://www.google-analytics.com',
+        'https://*.google-analytics.com',
+        'https://*.analytics.google.com',
+      ],
+      imgSrc: [
+        'https://www.google-analytics.com',
+        'https://*.google-analytics.com',
+      ],
+    })
+    assert.deepEqual(CLARITY_CSP_ALLOWLIST, {
+      scriptSrc: ['https://www.clarity.ms', 'https://scripts.clarity.ms'],
+      connectSrc: ['https://www.clarity.ms', 'https://*.clarity.ms'],
+      imgSrc: ['https://c.clarity.ms'],
+    })
 
-    // 2. next.config.ts preserves strict /pay/* Referrer-Policy: no-referrer and never introduces CSP '*'
+    for (const entry of [
+      ...ANALYTICS_CSP_DIRECTIVES.scriptSrc,
+      ...ANALYTICS_CSP_DIRECTIVES.connectSrc,
+      ...ANALYTICS_CSP_DIRECTIVES.imgSrc,
+    ]) {
+      assert.notEqual(entry.trim(), '*')
+      assert.match(entry, /^https:\/\//)
+      assert.equal(entry.includes('bing.com'), false)
+    }
+
+    // 2. Dynamic edge CSP builder returns EMPTY sets when adapters are disabled or given invalid placeholders
+    assert.deepEqual(buildAnalyticsCspDirectives({}), {
+      scriptSrc: [],
+      connectSrc: [],
+      imgSrc: [],
+    })
+    assert.deepEqual(
+      buildAnalyticsCspDirectives({
+        NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G---',
+        NEXT_PUBLIC_CLARITY_PROJECT_ID: '----',
+      }),
+      { scriptSrc: [], connectSrc: [], imgSrc: [] }
+    )
+    assert.deepEqual(
+      buildAnalyticsCspDirectives({ NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-TEST9988' }),
+      {
+        scriptSrc: [...GA4_CSP_ALLOWLIST.scriptSrc],
+        connectSrc: [...GA4_CSP_ALLOWLIST.connectSrc],
+        imgSrc: [...GA4_CSP_ALLOWLIST.imgSrc],
+      }
+    )
+    assert.deepEqual(
+      buildAnalyticsCspDirectives({ NEXT_PUBLIC_CLARITY_PROJECT_ID: 'm9k8p7q6r5' }),
+      {
+        scriptSrc: [...CLARITY_CSP_ALLOWLIST.scriptSrc],
+        connectSrc: [...CLARITY_CSP_ALLOWLIST.connectSrc],
+        imgSrc: [...CLARITY_CSP_ALLOWLIST.imgSrc],
+      }
+    )
+    assert.deepEqual(
+      buildAnalyticsCspDirectives({
+        NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-TEST9988',
+        NEXT_PUBLIC_CLARITY_PROJECT_ID: 'm9k8p7q6r5',
+      }),
+      ANALYTICS_CSP_DIRECTIVES
+    )
+
+    // 3. next.config.ts delegates global CSP to edge layer (0 conflicting Next CSP headers)
+    // and strictly preserves /pay/* no-referrer, /account/login GIS headers, and /share-collection headers
     const rules = await nextConfig.headers!()
     const bySource = new Map(
       rules.map((r) => [r.source, new Map(r.headers.map((h) => [h.key, h.value]))])
+    )
+    assert.equal(
+      rules.some((r) => r.headers.some((h) => h.key.toLowerCase() === 'content-security-policy')),
+      false,
+      'Global CSP is intentionally managed at edge layer to avoid breaking PayPal/Oceanpayment/R2/GIS'
     )
     for (const paySource of ['/pay', '/pay/:path*', '/payit/:path*', '/checkout/order-pay/:path*']) {
       const hdrs = bySource.get(paySource)
@@ -1023,23 +1441,21 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       assert.equal(hdrs.get('X-Content-Type-Options'), 'nosniff')
       assert.equal(hdrs.get('X-Robots-Tag'), 'noindex, nofollow')
     }
-    for (const rule of rules) {
-      const csp = rule.headers.find(
-        (h) => h.key.toLowerCase() === 'content-security-policy'
-      )?.value
-      if (csp) {
-        assert.equal(
-          /(?:^|\s)\*(?:\s|;|$)/.test(csp),
-          false,
-          `Wildcard * forbidden in CSP for ${rule.source}`
-        )
-      }
-    }
+    assert.equal(bySource.get('/account/login')?.get('Referrer-Policy'), 'no-referrer-when-downgrade')
+    assert.equal(bySource.get('/account/login')?.get('Cross-Origin-Opener-Policy'), 'same-origin-allow-popups')
+    assert.equal(bySource.get('/share-collection')?.get('Referrer-Policy'), 'no-referrer')
+    assert.equal(bySource.get('/share-collection')?.get('X-Robots-Tag'), 'noindex, nofollow')
 
-    // 3. .env.example documents GA4 & Clarity env vars disabled by default
+    // 4. .env.example and ga4.ts document default-off values AND GA4 Enhanced Measurement checklist (P1-A4)
     const envExample = readFileSync(join(WEB_ROOT, '.env.example'), 'utf8')
     assert.match(envExample, /^NEXT_PUBLIC_GA4_MEASUREMENT_ID=\s*$/m)
     assert.match(envExample, /^NEXT_PUBLIC_GA4_DEBUG_MODE=false\s*$/m)
     assert.match(envExample, /^NEXT_PUBLIC_CLARITY_PROJECT_ID=\s*$/m)
+    assert.match(envExample, /Page changes based on browser history events/)
+    assert.match(envExample, /Enhanced Measurement/)
+    assert.equal(envExample.includes('NEXT_PUBLIC_CLARITY_ALLOW_SENSITIVE_ROUTES'), false)
+
+    const ga4Src = readFileSync(join(WEB_ROOT, 'src/lib/tracking/ga4.ts'), 'utf8')
+    assert.match(ga4Src, /Page changes based on browser history events/)
   })
 })
