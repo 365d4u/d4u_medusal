@@ -10,7 +10,16 @@ import {
 } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { ArrowRight, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import {
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Mail,
+  Search,
+  ShoppingBag,
+  User,
+  X,
+} from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { Drawer } from '@/components/ui/Drawer'
@@ -345,7 +354,7 @@ export function SiteHeader({
             className="w-full shrink-0 bg-[#111111] text-white"
           >
             <div
-              className={`mx-auto flex max-w-[1340px] items-center justify-center min-h-[34px] md:min-h-[36px] py-1.5 ${
+              className={`mx-auto flex max-w-[1340px] items-center justify-center min-h-[34px] md:min-h-[36px] py-1 ${
                 hasMultipleAds
                   ? 'px-2 sm:px-4 md:px-[20px] gap-1.5 sm:gap-3'
                   : 'px-4 md:px-[20px]'
@@ -428,35 +437,35 @@ export function SiteHeader({
 
         {/* Main Navigation Row (.header-inner > .navDiv) */}
         <div data-testid="header-main-nav" className="w-full bg-white">
-          <div className="mx-auto max-w-[1340px] px-[20px] py-[10px] lg:py-[12px] xl:py-[20px] flex items-center justify-between flex-nowrap gap-2 lg:gap-4">
+          <div className="mx-auto max-w-[1340px] px-4 sm:px-5 lg:px-6 h-[56px] lg:h-[68px] grid grid-cols-[1fr_auto_1fr] lg:grid-cols-[176px_1fr_176px] items-center gap-2 lg:gap-4">
             {/* Compact/Mobile Left: Hamburger Menu Button (shown below 1024px / lg) */}
-            <div className="flex w-1/3 items-center justify-start lg:hidden">
+            <div className="flex items-center justify-start lg:hidden">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Menu"
                 aria-expanded={mobileMenuOpen}
-                className="inline-flex h-10 w-10 -ml-2 items-center justify-center text-[#111111] cursor-pointer"
+                className="inline-flex h-9 w-9 -ml-2 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
-                <span className="relative block w-[16px] h-[12px]">
-                  <span className="absolute left-0 right-0 top-0 h-[2px] bg-[#000]" />
-                  <span className="absolute left-0 right-0 top-[5px] h-[2px] bg-[#000]" />
-                  <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-[#000]" />
+                <span className="relative block w-[18px] h-[12px]">
+                  <span className="absolute left-0 right-0 top-0 h-[1.65px] rounded-full bg-[#111111]" />
+                  <span className="absolute left-0 right-0 top-[5.25px] h-[1.65px] rounded-full bg-[#111111]" />
+                  <span className="absolute left-0 right-0 bottom-0 h-[1.65px] rounded-full bg-[#111111]" />
                 </span>
               </button>
             </div>
 
-            {/* Logo (Centered below 1024px, Left column on Desktop; 197px at xl/1440px) */}
-            <div className="flex w-1/3 lg:w-[168px] xl:w-[197px] shrink-0 items-center justify-center lg:justify-start">
+            {/* Logo (Centered below 1024px, Left 176px column on Desktop for exact symmetry) */}
+            <div className="flex items-center justify-center lg:justify-start">
               <Link
                 href="/"
                 aria-label="365D4U Home"
                 onClick={closeMenuImmediately}
-                className="flex h-[50px] w-[50px] lg:h-[64px] lg:w-[64px] xl:h-[80px] xl:w-[80px] items-center justify-center lg:justify-start"
+                className="inline-flex items-center justify-center focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#111111]"
               >
                 <BrandLogo
                   tone="dark"
-                  className="h-[38px] lg:h-[42px]"
+                  className="h-[34px] lg:h-[38px] xl:h-[40px]"
                 />
               </Link>
             </div>
@@ -464,16 +473,16 @@ export function SiteHeader({
             {/* Desktop Center: Single-row 4-item Primary Navigation (lg >= 1024px) */}
             <nav
               aria-label="Primary"
-              className="hidden lg:flex flex-1 min-w-0 items-center justify-center"
+              className="hidden lg:flex h-full min-w-0 items-center justify-center"
             >
-              <ul className="flex flex-nowrap items-center justify-center lg:gap-[12px] xl:gap-[24px] py-[10px] xl:py-[16px] m-0 list-none">
+              <ul className="flex flex-nowrap items-center justify-center gap-6 xl:gap-9 h-full m-0 p-0 list-none">
                 {menuItems.map((item) => {
                   const hasChildren = item.children.length > 0
                   const isActive = hasChildren && activeMenu?.key === item.key
                   return (
                     <li
                       key={item.key}
-                      className="relative shrink-0"
+                      className="relative flex h-full items-center shrink-0"
                       onMouseEnter={() => {
                         if (hasChildren) {
                           openMenu(item.key)
@@ -496,8 +505,10 @@ export function SiteHeader({
                           }
                         }}
                         onClick={closeMenuImmediately}
-                        className={`inline-flex items-center rounded-full lg:px-[12px] xl:px-[14px] py-[8px] lg:text-[16px] xl:text-[18px] font-normal text-[#111111] no-underline whitespace-nowrap transition-colors duration-200 hover:bg-black/[0.06] ${
-                          isActive ? 'bg-black/[0.07]' : ''
+                        className={`relative inline-flex h-full items-center px-1 text-[14.5px] font-medium tracking-[0.01em] whitespace-nowrap no-underline transition-colors duration-150 after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-[1.5px] after:bg-[#111111] after:origin-center after:transition-transform after:duration-200 ${
+                          isActive
+                            ? 'text-[#111111] after:scale-x-100'
+                            : 'text-[#222222] hover:text-[#111111] after:scale-x-0 hover:after:scale-x-100'
                         }`}
                       >
                         {item.name}
@@ -508,11 +519,11 @@ export function SiteHeader({
               </ul>
             </nav>
 
-            {/* Right: Utility Icon Group (Mail desktop-only >= lg, Search, Account, Cart) */}
-            <div className="flex w-1/3 lg:w-[168px] xl:w-[197px] shrink-0 items-center justify-end gap-[8px] xl:gap-[10px]">
+            {/* Right: Utility Icon Group (Mail desktop-only >= lg, Search, Account, Bag) */}
+            <div className="flex items-center justify-end gap-1">
               {/* Desktop Mail / Quick Contact Hover Popover */}
               <div
-                className="relative hidden lg:inline-flex items-center lg:pr-[8px] xl:pr-[14px]"
+                className="relative hidden lg:inline-flex items-center"
                 onMouseEnter={() => {
                   closeMenuImmediately()
                   setContactOpen(true)
@@ -527,31 +538,14 @@ export function SiteHeader({
                   }}
                   aria-label="Contact 365D4U"
                   aria-expanded={contactOpen}
-                  className="inline-flex items-center justify-center w-[23px] h-[23px] text-[#111111] cursor-pointer"
+                  title="Contact 365D4U"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
                 >
-                  <svg
+                  <Mail
                     aria-hidden="true"
-                    fill="none"
-                    height="24"
-                    viewBox="0 0 24 24"
-                    width="24"
-                    className="w-full h-auto block"
-                  >
-                    <path
-                      d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
-                      stroke="currentColor"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                    />
-                    <polyline
-                      points="22,6 12,13 2,6"
-                      stroke="currentColor"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                    />
-                  </svg>
+                    className="h-[19px] w-[19px]"
+                    strokeWidth={1.65}
+                  />
                 </button>
 
                 {contactOpen ? (
@@ -623,16 +617,13 @@ export function SiteHeader({
                 }}
                 aria-label="Search"
                 title="Search"
-                className="inline-flex items-center justify-center w-[28px] lg:w-[30px] h-[30px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
-                <svg
+                <Search
                   aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  className="w-full h-auto block"
-                >
-                  <path d="M13 5c-3.3 0-6 2.7-6 6 0 1.4.5 2.7 1.3 3.7l-3.8 3.8 1.1 1.1 3.8-3.8c1 .8 2.3 1.3 3.7 1.3 3.3 0 6-2.7 6-6S16.3 5 13 5zm0 10.5c-2.5 0-4.5-2-4.5-4.5s2-4.5 4.5-4.5 4.5 2 4.5 4.5-2 4.5-4.5 4.5z" />
-                </svg>
+                  className="h-[19px] w-[19px]"
+                  strokeWidth={1.65}
+                />
               </button>
 
               {/* Account Icon (/account) */}
@@ -641,23 +632,16 @@ export function SiteHeader({
                 onClick={closeMenuImmediately}
                 aria-label="My account"
                 title="My account"
-                className="inline-flex items-center justify-center w-[28px] lg:w-[30px] h-[30px] lg:ml-[5px] text-[#111111] hover:opacity-70 transition-opacity"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors"
               >
-                <svg
+                <User
                   aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  className="w-full h-auto block"
-                >
-                  <path
-                    clipRule="evenodd"
-                    fillRule="evenodd"
-                    d="M7.25 16.437a6.5 6.5 0 1 1 9.5 0V16A2.75 2.75 0 0 0 14 13.25h-4A2.75 2.75 0 0 0 7.25 16v.437Zm1.5 1.193a6.47 6.47 0 0 0 3.25.87 6.47 6.47 0 0 0 3.25-.87V16c0-.69-.56-1.25-1.25-1.25h-4c-.69 0-1.25.56-1.25 1.25v1.63ZM4 12a8 8 0 1 1 16 0 8 8 0 0 1-16 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"
-                  />
-                </svg>
+                  className="h-[19px] w-[19px]"
+                  strokeWidth={1.65}
+                />
               </Link>
 
-              {/* Shopping Cart Icon (Opens Global Live CartDrawer) */}
+              {/* Shopping Bag Icon (Opens Global Live CartDrawer) */}
               <button
                 type="button"
                 onClick={() => {
@@ -671,33 +655,17 @@ export function SiteHeader({
                     : 'Shopping cart'
                 }
                 title="Shopping cart"
-                className="relative inline-flex items-center justify-center p-[6px] lg:p-[8px] text-[#111111] hover:opacity-70 transition-opacity cursor-pointer"
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
-                <svg
+                <ShoppingBag
                   aria-hidden="true"
-                  fill="currentColor"
-                  height="26"
-                  viewBox="0 0 32 32"
-                  width="26"
-                  className="block"
-                >
-                  <circle cx="12.667" cy="24.667" r="2" />
-                  <circle cx="23.333" cy="24.667" r="2" />
-                  <path
-                    clipRule="evenodd"
-                    fillRule="evenodd"
-                    d="M9.285 10.036a1 1 0 0 1 .776-.37h15.272a1 1 0 0 1 .99 1.142l-1.333 9.333A1 1 0 0 1 24 21H12a1 1 0 0 1-.98-.797L9.083 10.87a1 1 0 0 1 .203-.834m2.005 1.63L12.814 19h10.319l1.047-7.333z"
-                  />
-                  <path
-                    clipRule="evenodd"
-                    fillRule="evenodd"
-                    d="M5.667 6.667a1 1 0 0 1 1-1h2.666a1 1 0 0 1 .984.82l.727 4a1 1 0 1 1-1.967.359l-.578-3.18H6.667a1 1 0 0 1-1-1"
-                  />
-                </svg>
+                  className="h-[19px] w-[19px]"
+                  strokeWidth={1.65}
+                />
                 {itemCount > 0 ? (
                   <span
                     data-testid="header-cart-badge"
-                    className="absolute top-0 right-0 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#111111] px-1 text-[10px] font-semibold leading-none text-white tabular-nums"
+                    className="absolute top-0.5 right-0.5 inline-flex min-w-[16px] h-[16px] items-center justify-center rounded-full bg-[#111111] px-1 text-[10px] font-semibold leading-none text-white tabular-nums"
                   >
                     {itemCount > 99 ? '99+' : itemCount}
                   </span>
