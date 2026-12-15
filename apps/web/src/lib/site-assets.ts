@@ -15,6 +15,8 @@ const ui = `${origin}/c365/site-assets`
 export const SITE_BRAND_ASSETS = {
   logoDark: `${brand}/logo-365d4u-dark.png`,
   logoLight: `${brand}/logo-365d4u-light.png`,
+  favicon: `${brand}/favicon.ico`,
+  appleTouchIcon: `${brand}/apple-touch-icon.png`,
 } as const
 
 export const SITE_UI_ASSETS = {
