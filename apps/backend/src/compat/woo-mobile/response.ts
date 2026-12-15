@@ -1,6 +1,6 @@
 import type { MedusaResponse } from '@medusajs/framework/http'
-import { requireWooMobileEnabled, type MobileRequest } from './woo-mobile-auth'
-import { WooError, wooError } from './woocommerce-contract'
+import { requireWooMobileEnabled, type MobileRequest } from './auth'
+import { WooError, wooError } from '../../lib/woocommerce-contract'
 
 /** Return Woo REST errors without exposing credentials, SQL or customer data. */
 export function wooMobileRoute(handler: (req: MobileRequest, res: MedusaResponse) => Promise<unknown>) {

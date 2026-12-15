@@ -1,5 +1,4 @@
-import { discardMobileDraft, readWooOrders, saveMobileDraft } from '../../../../../../lib/woo-mobile-order-routes'
-
+import { discardMobileDraft, readWooOrders, saveMobileDraft } from '../../../../../../compat/woo-mobile/order-routes'
 export const GET = readWooOrders('detail')
 export const POST = saveMobileDraft
 export const PUT = saveMobileDraft

@@ -1,3 +1,3 @@
-import { mobileLeaderboards } from '../../../../lib/woo-mobile-leaderboards'
+import { mobileLeaderboards } from '../../../../compat/woo-mobile/leaderboards'
 
 export const GET = mobileLeaderboards()

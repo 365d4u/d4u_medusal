@@ -1,1 +1,1 @@
-export { wooMobileAnalyticsRoute as GET } from '../../../../../../lib/woo-mobile-analytics'
+export { wooMobileAnalyticsRoute as GET } from '../../../../../../compat/woo-mobile/analytics'

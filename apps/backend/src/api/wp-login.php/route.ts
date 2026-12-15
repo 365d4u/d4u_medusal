@@ -1,4 +1,1 @@
-import { mobileLoginPage, mobileLoginPost } from '../../lib/woo-mobile-auth-http'
-
-export const GET = mobileLoginPage
-export const POST = mobileLoginPost
+export { mobileLoginPage as GET, mobileLoginPost as POST } from '../../compat/woo-mobile/auth-http'

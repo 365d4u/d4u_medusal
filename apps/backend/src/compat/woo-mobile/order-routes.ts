@@ -1,11 +1,11 @@
-import { authenticateWoo, listOptions, positiveId, WooError, wooError, wooStatuses, wpDate } from './woocommerce-contract'
-import { wooHandler } from './woocommerce-http'
-import { WooRepository } from './woocommerce-repository'
-import { requireWooMobileStaff, wooMobileReadOwner } from './woo-mobile-auth'
-import { mobileOrderDates, mobileOrderSearchOptions } from './woo-mobile-order-search'
-import { mobileOrderResponse } from './woo-mobile-order-response'
-import { createWooMobileOrder, discardWooMobileOrderDraft, getWooMobileOrderDraft, updateWooMobileOrder } from './woo-mobile-orders'
-import { wooMobileRoute } from './woo-mobile-response'
+import { authenticateWoo, listOptions, positiveId, WooError, wooError, wooStatuses, wpDate } from '../../lib/woocommerce-contract'
+import { wooHandler } from '../../lib/woocommerce-http'
+import { WooRepository } from '../../lib/woocommerce-repository'
+import { requireWooMobileStaff, wooMobileReadOwner } from './auth'
+import { mobileOrderDates, mobileOrderSearchOptions, orderSearchPredicate } from './order-search'
+import { mobileOrderResponse } from './order-response'
+import { createWooMobileOrder, discardWooMobileOrderDraft, getWooMobileOrderDraft, updateWooMobileOrder } from './orders'
+import { wooMobileRoute } from './response'
 
 // Existing consumers use configured service keys and retain their original read contract.
 export function readWooOrders(action: 'list' | 'detail') {
@@ -34,7 +34,10 @@ export function readWooOrders(action: 'list' | 'detail') {
     if (status !== 'any' && !status.split(',').every(s => wooStatuses.includes(s) || s === 'auto-draft' || s === 'paid')) {
       throw wooError('rest_invalid_param', 'Invalid order status.')
     }
-    const result = await repo.list({ ...options, ...mobileOrderSearchOptions(query), modifiedAfter, status }, wooMobileReadOwner(staff))
+    const { search, ...filters } = mobileOrderSearchOptions(query)
+    const result = await repo.list({ ...options, ...filters, modifiedAfter, status }, wooMobileReadOwner(staff), {
+      term: search, predicate: orderSearchPredicate,
+    })
     res.setHeader('X-WP-Total', String(result.total))
     res.setHeader('X-WP-TotalPages', String(result.pages))
     return res.json(result.orders.map(order => mobileOrderResponse(order,query._fields)))

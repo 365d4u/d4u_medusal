@@ -1,3 +1,4 @@
+import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { authenticateWoo,listOptions,positiveId,statusIds,WooError,wooError } from './woocommerce-contract'
 import { WooRepository } from './woocommerce-repository'
 
@@ -33,4 +34,12 @@ export function wooHandler(action:WooAction,deps=wooDependencies,env:NodeJS.Proc
       return res.status(e?.status||500).json({code:e?.code||'woocommerce_rest_error',message:e?.message||'The order request could not be completed.',data:{status:e?.status||500}})
     }
   }
+}
+
+export async function retiredWooOrderCreation(_req: MedusaRequest, res: MedusaResponse) {
+  res.setHeader('Cache-Control','no-store')
+  return res.status(410).json({
+    code:'LEGACY_WOO_RETIRED',
+    message:'Legacy WooCommerce order creation endpoint is retired.',
+  })
 }

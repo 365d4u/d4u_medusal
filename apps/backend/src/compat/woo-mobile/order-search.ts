@@ -1,4 +1,4 @@
-import { positiveId, queryDate, wooError } from './woocommerce-contract'
+import { positiveId, queryDate, wooError } from '../../lib/woocommerce-contract'
 
 export function mobileOrderDates(query: Record<string,unknown>, storeZone: string) {
   const zone = ['true','1'].includes(String(query.dates_are_gmt).toLowerCase()) ? 'UTC' : storeZone

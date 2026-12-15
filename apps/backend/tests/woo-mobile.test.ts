@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { readdirSync, readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
@@ -11,8 +12,8 @@ import { configManager } from '@medusajs/framework/config'
 import { createMedusaContainer, Modules } from '@medusajs/framework/utils'
 import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
-import { WooMobileOrders } from '../src/lib/woo-mobile-orders'
-import { parseMobileAmount } from '../src/lib/woo-mobile-order-input'
+import { WooMobileOrders } from '../src/compat/woo-mobile/orders'
+import { parseMobileAmount } from '../src/compat/woo-mobile/order-input'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { nativeReadFixture } from './order-center-fixture'
 
@@ -34,6 +35,22 @@ const reports = [analytics+'/reports/orders/stats',analytics+'/reports/revenue/s
 const totals = wc+'/reports/orders/totals'
 const products = wc+'/products'
 const protectedGets = [...settings,...reports,totals,products,orders+'/99/notes',me,devices,noncePath]
+
+test('Woo Mobile stays isolated and uses only public Medusa imports', () => {
+  const src = resolve(__dirname, '../src')
+  const compat = resolve(src, 'compat/woo-mobile')
+  for (const file of readdirSync(resolve(src, 'lib'), { recursive: true, encoding: 'utf8' })) {
+    assert.doesNotMatch(file, /(^|[/\\])woo-mobile-/)
+    if (file.endsWith('.ts')) {
+      assert.doesNotMatch(readFileSync(resolve(src, 'lib', file), 'utf8'), /compat\/woo-mobile/, file)
+    }
+  }
+  for (const file of readdirSync(compat, { recursive: true, encoding: 'utf8' })) {
+    if (file.endsWith('.ts')) {
+      assert.doesNotMatch(readFileSync(resolve(compat, file), 'utf8'), /@medusajs\/[^/'"\s]+\/dist\//, file)
+    }
+  }
+})
 
 async function setup(db:PGlite) {
   await nativeReadFixture(db)

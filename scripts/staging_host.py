@@ -44,7 +44,8 @@ NODE_SHA = '88fd1ce767091fd8d4a99fdb2356e98c819f93f3b1f8663853a2dee9b438068a'
 SWAP = Path('/d4u-medusa.swap')
 FSTAB = Path('/etc/fstab')
 SWAPS = Path('/proc/swaps')
-WOO_ENTRIES = ('lib/woo-mobile-auth', 'lib/woo-mobile-orders', 'api/wp-admin/admin-ajax.php/route',
+WOO_ENTRIES = ('compat/woo-mobile/auth', 'compat/woo-mobile/orders', 'compat/woo-mobile/order-routes',
+               'compat/woo-mobile/handlers', 'compat/woo-mobile/middlewares', 'api/wp-admin/admin-ajax.php/route',
                'api/wp-admin/authorize-application.php/route', 'api/wp-login.php/route', 'api/xmlrpc.php/route',
                'api/wp-json/route', 'api/wp-json/wp/v2/users/me/route', 'api/wp-json/wc/v3/orders/route')
 IAM_KEYS = ('IAM_ISSUER', 'IAM_CLIENT_ID', 'IAM_CLIENT_SECRET', 'IAM_RESOURCE', 'IAM_INTERNAL_RESOURCE', 'IAM_SCOPES')

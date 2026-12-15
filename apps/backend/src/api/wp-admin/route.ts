@@ -1,4 +1,1 @@
-import { mobileAdminPage, mobileAdminRevoke } from '../../lib/woo-mobile-auth-http'
-
-export const GET = mobileAdminPage
-export const POST = mobileAdminRevoke
+export { mobileAdminPage as GET, mobileAdminRevoke as POST } from '../../compat/woo-mobile/auth-http'

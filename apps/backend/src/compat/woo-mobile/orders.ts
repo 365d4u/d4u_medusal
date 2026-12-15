@@ -1,12 +1,12 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
-import { ordinaryOrderSql } from './custom-native-order'
-import { database, sha256 } from '../modules/payment-shared/security'
-import { createInvoice } from './invoices'
-import { localDate, orderBase, positiveId, wooError, wpDate } from './woocommerce-contract'
-import { WooRepository } from './woocommerce-repository'
-import { MobileAmount, parseMobileAmount } from './woo-mobile-order-input'
+import { ordinaryOrderSql } from '../../lib/custom-native-order'
+import { database, sha256 } from '../../modules/payment-shared/security'
+import { createInvoice } from '../../lib/invoices'
+import { localDate, orderBase, positiveId, wooError, wpDate } from '../../lib/woocommerce-contract'
+import { WooRepository } from '../../lib/woocommerce-repository'
+import { MobileAmount, parseMobileAmount } from './order-input'
 
 // These client-visible draft identifiers fit a Swift Int64 and an exact JS integer,
 // and do not consume or overlap Medusa's PostgreSQL serial order numbers.

@@ -1,1 +1,1 @@
-export { mobileProductsReport as GET } from '../../../../../lib/woo-mobile-leaderboards'
+export { mobileProductsReport as GET } from '../../../../../compat/woo-mobile/leaderboards'

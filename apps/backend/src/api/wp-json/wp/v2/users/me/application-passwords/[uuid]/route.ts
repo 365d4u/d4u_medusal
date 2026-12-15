@@ -1,3 +1,1 @@
-import { mobileRevokePassword } from '../../../../../../../../lib/woo-mobile-auth-http'
-
-export const DELETE = mobileRevokePassword
+export { mobileRevokePassword as DELETE } from '../../../../../../../../compat/woo-mobile/auth-http'

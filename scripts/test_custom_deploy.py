@@ -335,6 +335,13 @@ class Deployment(HostCase):
             self.assertEqual(deploy['main'](['--backup-only']), 1)
         self.assertNotIn(secret, output.getvalue())
 
+    def test_woo_mobile_preflight_matches_backend_sources(self):
+        src = SCRIPTS.parent / 'apps/backend/src'
+        for entry in host.WOO_ENTRIES:
+            self.assertTrue((src / (entry + '.ts')).is_file(), entry)
+        for module in ('auth', 'orders', 'order-routes', 'handlers', 'middlewares'):
+            self.assertIn('compat/woo-mobile/' + module, host.WOO_ENTRIES)
+
     def test_pinned_archive_without_worktree_or_storefront(self):
         sha, data = deploy['package']('web', 'HEAD')
         self.assertRegex(sha, r'^[a-f0-9]{40}$')

@@ -1,4 +1,4 @@
-import { wooError } from './woocommerce-contract'
+import { wooError } from '../../lib/woocommerce-contract'
 
 // The native reports use the settlement date by default and read Medusa directly.
 export const mobileAnalyticsDateType = 'date_paid'
