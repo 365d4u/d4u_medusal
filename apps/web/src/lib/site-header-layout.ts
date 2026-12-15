@@ -1,3 +1,5 @@
+import type { TopAnnouncement } from './storefront-api.ts'
+
 /**
  * Pure responsive layout helpers for `SiteHeader` and its desktop Mega-Menu.
  * Kept DOM-free so breakpoint and column-count invariants are directly unit-tested.
@@ -9,13 +11,46 @@ export const DESKTOP_NAV_MIN_WIDTH = 1024
 /** Minimum comfortable column width in pixels inside the desktop Mega-Menu. */
 export const MEGA_MENU_MIN_COLUMN_WIDTH_PX = 160
 
+/** Auto-rotation interval (ms) when multiple top announcements are configured. */
+export const ANNOUNCEMENT_ROTATE_INTERVAL_MS = 5000
+
 /**
  * Viewport-height scroll safety classes for the desktop Mega-Menu panel.
- * Accounts for the sticky header height (138px at `lg`, 170px at `xl`) so
- * tall category lists never clip off-screen on shorter laptop displays.
+ * Accounts for the sticky nav bar height (88px at `lg`, 120px at `xl`) plus
+ * the non-sticky top announcement strip (~36px) when opened at `scrollY = 0`.
  */
 export const MEGA_MENU_SCROLL_CLASSES =
-  'max-h-[calc(100dvh-144px)] xl:max-h-[calc(100dvh-176px)] overflow-y-auto overscroll-contain'
+  'max-h-[calc(100dvh-128px)] xl:max-h-[calc(100dvh-160px)] overflow-y-auto overscroll-contain'
+
+/**
+ * Normalizes `SiteHeader` announcement props without injecting stale hardcoded fallback copy.
+ * - Explicit `announcements` (including `[]`) takes precedence so empty CMS `top_ads` hides the bar.
+ * - Falls back to single `announcement` only when `announcements` is omitted (`undefined`).
+ */
+export function resolveHeaderAnnouncements(
+  announcements?: TopAnnouncement[],
+  announcement?: TopAnnouncement
+): TopAnnouncement[] {
+  const source =
+    announcements !== undefined
+      ? announcements
+      : announcement !== undefined
+        ? [announcement]
+        : []
+
+  const normalized: TopAnnouncement[] = []
+  for (const item of source) {
+    if (!item || typeof item.text !== 'string') continue
+    const text = item.text.trim()
+    if (!text) continue
+    const href =
+      typeof item.href === 'string' && item.href.trim().length > 0
+        ? item.href.trim()
+        : null
+    normalized.push({ text, href })
+  }
+  return normalized
+}
 
 const MEGA_MENU_SUBTITLES: Record<string, string> = {
   'full-custom': 'Bespoke fine jewelry crafted to your exact specification',

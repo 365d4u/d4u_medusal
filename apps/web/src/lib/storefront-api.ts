@@ -593,8 +593,9 @@ export function projectTopAnnouncements(raw: unknown): TopAnnouncement[] {
     const rec = asRecord(item)
     const text = asNonEmptyString(rec?.text ?? rec?.title, 180)
     if (text) {
-      const href = rec?.link_url ? toSafeInternalHref(rec.link_url, '/shop') : null
-      items.push({ text, href })
+      const rawHref = typeof rec?.link_url === 'string' ? rec.link_url.trim() : ''
+      const safeHref = rawHref ? toSafeInternalHref(rawHref, '') : ''
+      items.push({ text, href: safeHref || null })
     }
   }
   return items
@@ -1321,22 +1322,26 @@ export function extractProductsArray(raw: unknown): { items: unknown[]; total: n
 }
 
 /**
- * Fetches all rotating top announcement items with fast timeout and graceful fallback.
+ * Fetches all active top announcement items with fast timeout.
+ * Returns `[]` when the backend has no active `top_ads` (so operations can disable
+ * the banner cleanly) or when the upstream is unavailable (avoiding stale hardcoded copy).
  */
 export async function fetchTopAnnouncements(
   options: StorefrontFetchOptions = {}
 ): Promise<TopAnnouncement[]> {
   const config = resolveStorefrontUpstreamConfig(options.env)
   if (!config) {
-    return [{ text: DEFAULT_TOP_ANNOUNCEMENT, href: null }]
+    return []
   }
   const raw = await fetchStoreJson(config, '/store/legacy?action=top_ads', {
     fetchImpl: options.fetchImpl ?? fetch,
     timeoutMs: options.timeoutMs ?? 2000,
     revalidate: 300,
   })
-  const items = projectTopAnnouncements(raw)
-  return items.length > 0 ? items : [{ text: DEFAULT_TOP_ANNOUNCEMENT, href: null }]
+  if (!raw) {
+    return []
+  }
+  return projectTopAnnouncements(raw)
 }
 
 /**
@@ -1381,7 +1386,7 @@ export async function fetchHomepageData(
   if (!config) {
     return {
       announcement: { text: DEFAULT_TOP_ANNOUNCEMENT, href: null },
-      announcements: [{ text: DEFAULT_TOP_ANNOUNCEMENT, href: null }],
+      announcements: [],
       slides: [],
       categories: [],
       categoryBanners: [],
