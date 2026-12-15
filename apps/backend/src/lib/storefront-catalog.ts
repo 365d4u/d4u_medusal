@@ -148,7 +148,7 @@ export function catalogPage(products: any[], reviews: any[], currency: string, i
     if (input.tag && ![...(legacy.tag_slugs ?? []),...(p.tags ?? []).flatMap(t=>[t.id,t.value])].includes(input.tag)) return false
     return !input.q || [p.title,p.description,...(p.variants ?? []).map(v=>v.sku)].some(v=>v?.toLowerCase().includes(input.q!.toLowerCase()))
   }).map(candidate).filter(e=>input.feed !== 'fresh' || fresh(e))
-  applyRatings(entries,reviews.filter(r=>!r.parent_id).map(r=>({...r,n:1})))
+  applyRatings(entries,reviews.filter(r=>r.status==='approved'&&!r.parent_id).map(r=>({...r,n:1})))
   for (const e of entries) {
     const variants = (e.product.variants ?? []).filter(v=>standardVariant(v,e.product))
     e.card = productCard(e,variants,e.product.quota_usage ?? [],currency,now)

@@ -4,22 +4,35 @@ import { Redis } from 'ioredis'
 import type { MedusaRequest } from '@medusajs/framework/http'
 import { AccountError } from '../modules/customer-account/errors'
 
-type Bucket = [string,number]
+type Bucket = [key: string, max: number, windowMs?: number]
 export function accountLimiter(maxKeys = 32_768, clock = Date.now) {
-  const attempts = new Map<string,number>()
-  let reset = 0
+  // One bounded map per configured window length, never per request.
+  const windows = new Map<number, {reset: number, attempts: Map<string,number>}>()
   return (keys: Bucket[]) => {
     const now = clock()
-    if (now >= reset) { attempts.clear(); reset = now + 60_000 }
-    const added = keys.filter(([key]) => !attempts.has(key)).length
-    if (attempts.size + added > maxKeys || keys.some(([key,max]) => (attempts.get(key) ?? 0) >= max))
-      throw new AccountError(429,'RATE_LIMITED',Math.ceil((reset-now)/1000))
-    for (const [key] of keys) attempts.set(key,(attempts.get(key) ?? 0)+1)
+    const added = new Map<number,number>()
+    let wait = 0
+    for (const [key,max,ms = 60_000] of keys) {
+      let window = windows.get(ms)
+      if (!window || now >= window.reset) {
+        window = {reset:now+ms,attempts:new Map()}
+        windows.set(ms,window)
+      }
+      const {attempts,reset} = window
+      if (!attempts.has(key)) added.set(ms,(added.get(ms) ?? 0)+1)
+      if (attempts.size + (added.get(ms) ?? 0) > maxKeys || (attempts.get(key) ?? 0) >= max)
+        wait = Math.max(wait,reset-now)
+    }
+    if (wait) throw new AccountError(429,'RATE_LIMITED',Math.ceil(wait/1000))
+    for (const [key,,ms = 60_000] of keys) {
+      const {attempts} = windows.get(ms)!
+      attempts.set(key,(attempts.get(key) ?? 0)+1)
+    }
   }
 }
 
-// Check every dimension before charging any. Fixed one-minute windows start
-// on first use. A common hash tag keeps a multi-key script in one Redis slot.
+// Check every dimension before charging any. Fixed windows start on first use.
+// A common hash tag keeps a multi-key script in one Redis slot.
 const script = `
 local wait = 0
 for i, key in ipairs(KEYS) do
@@ -29,8 +42,8 @@ for i, key in ipairs(KEYS) do
   end
 end
 if wait > 0 then return wait end
-for _, key in ipairs(KEYS) do
-  if redis.call('INCR',key) == 1 then redis.call('PEXPIRE',key,60000) end
+for i, key in ipairs(KEYS) do
+  if redis.call('INCR',key) == 1 then redis.call('PEXPIRE',key,ARGV[#KEYS+i]) end
 end
 return 0`
 
@@ -67,7 +80,7 @@ export function sharedAccountLimiter(counter?: Counter, local = accountLimiter()
     if (!counter) return local(keys)
     const names = keys.map(([key]) => 'd4u:{account}:' + createHash('sha256').update(key).digest('hex'))
     let wait: unknown
-    try { wait = await counter(script,names.length,...names,...keys.map(([,max]) => String(max))) }
+    try { wait = await counter(script,names.length,...names,...keys.map(([,max]) => String(max)),...keys.map(([,,ms]) => String(ms ?? 60_000))) }
     catch { return local(keys) }
     if (typeof wait !== 'number' || !Number.isSafeInteger(wait) || wait < 0) return local(keys)
     if (wait > 0) throw new AccountError(429,'RATE_LIMITED',Math.ceil(wait/1000))

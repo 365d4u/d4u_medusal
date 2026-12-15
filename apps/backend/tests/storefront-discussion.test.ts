@@ -49,7 +49,7 @@ test('product discussions fetch only matching public rows in one live SQL read, 
   await insert('reviews',[{id:'store',product_id:42}])
   await insert('product-reviews',[
     ...Array.from({length:100},(_,id)=>({id,product_id:43,content:'x'.repeat(4000)})),
-    {id:'gone',product_id:'gone'}, {id:'orphan',product_id:'import-only'},
+    {id:'gone',product_id:'gone'}, {id:'orphan',product_id:'import-only',status:'approved'},
     ...['pending','spam','trash','rejected'].map(status=>({id:status,status,product_id:42})),
   ])
   const empty = await request(discussion)
@@ -57,7 +57,7 @@ test('product discussions fetch only matching public rows in one live SQL read, 
   assert.deepEqual(empty.data,{reviews:[],total:0,current_page:1,max_pages:0})
   assert.ok(Buffer.byteLength(JSON.stringify(empty.data)) < 2048)
   const root = {id:1,product_id:42,review_date:'2026-01-01',status:'approved'}
-  const child = {id:2,product_id:'prod_a',parent_id:'1',review_date:'2026-01-02'}
+  const child = {id:2,status:'approved',product_id:'prod_a',parent_id:'1',review_date:'2026-01-02'}
   await pg.query(`UPDATE d4u_content_record SET payload=jsonb_build_object('reviews',(payload->'reviews') || $1::jsonb)
     WHERE key='product-reviews' AND deleted_at IS NULL`,[JSON.stringify([{...root,...privateFields},{...child,...privateFields}])])
   for (const product_id of ['prod_a','42','42,prod_a,42']) {
@@ -73,10 +73,10 @@ test('product discussions fetch only matching public rows in one live SQL read, 
 test('root paging preserves replies through depth ten, rating filters and stable date/rating sorts',async t=>{
   const {request,insert} = await discussionFixture(t)
   await insert('product-reviews',[
-    {id:'old',product_id:42,rating:5,review_date:'2025'},
-    {id:'root',product_id:'42',rating:2,review_date:'2026',status:null},
-    {id:'tie',product_id:42,rating:2,review_date:'2026',status:''},
-    ...Array.from({length:12},(_,i)=>({id:i+1,parent_id:i || 'root',product_id:'prod_a',rating:3,review_date:'2027'})),
+    {id:'old',status:'approved',product_id:42,rating:5,review_date:'2025'},
+    {id:'root',product_id:'42',rating:2,review_date:'2026',status:'approved'},
+    {id:'tie',product_id:42,rating:2,review_date:'2026',status:'approved'},
+    ...Array.from({length:12},(_,i)=>({id:i+1,status:'approved',parent_id:i || 'root',product_id:'prod_a',rating:3,review_date:'2027'})),
   ])
   const page = async (query={})=>(await request({...discussion,per_page:1,...query})).data
   const first = await page()

@@ -14,7 +14,7 @@ import { Readable } from 'node:stream'
 import { reviewMediaType } from './cos-media'
 import { r2FileOptions } from './media-storage'
 
-type UploadOwner = { kind: 'review' } | { kind: 'admin'; actorId: string }
+type UploadOwner = { kind: 'review' | 'admin'; actorId: string }
 type Receipt = { filename: string; bytes: number; expires: number }
 const contentType = 'video/mp4'
 const uploadLifetime = 15 * 60
@@ -35,7 +35,7 @@ function validBytes(bytes: unknown, owner: UploadOwner): bytes is number {
 function sign(value: string, owner: UploadOwner): Buffer {
   const secret = process.env.COOKIE_SECRET
   if (!secret) throw new Error('Medusa cookie secret is required')
-  const scope = owner.kind === 'admin' ? owner.kind + ':' + owner.actorId : owner.kind
+  const scope = owner.kind + ':' + owner.actorId
   return createHmac('sha256', secret).update('medusa-r2-video:' + scope + ':' + value).digest()
 }
 

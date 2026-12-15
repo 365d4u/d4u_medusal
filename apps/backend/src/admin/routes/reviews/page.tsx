@@ -453,6 +453,7 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                               <Badge color={r.parent_id ? 'blue' : 'grey'} size="2xsmall" className="w-fit">
                                 {r.parent_id ? t('d4u.reviews.typeReply') : t('d4u.reviews.typeComment')}
                               </Badge>
+                              {!r.parent_id && r.rating ? <StarRatingDisplay rating={r.rating} /> : null}
                               <Text size="xsmall" className="font-mono text-ui-fg-base">
                                 {t('d4u.reviews.productRef', { id: r.product_id })}
                               </Text>
@@ -683,22 +684,20 @@ export function ReviewManager({ productReviews = false }: { productReviews?: boo
                   </Label>
                 </div>
 
-                {!productReviews && (
-                  <div className="space-y-2">
-                    <Label htmlFor="review-blocked-words" size="small" weight="plus">
-                      {t('d4u.reviews.blockedWords')}
-                    </Label>
-                    <Textarea
-                      id="review-blocked-words"
-                      rows={6}
-                      className="font-mono text-xs"
-                      value={Array.isArray(options.blocked_words) ? options.blocked_words.join('\n') : ''}
-                      onChange={e =>
-                        setOptions({ ...options, blocked_words: e.target.value.split('\n') })
-                      }
-                    />
-                  </div>
-                )}
+                <div className="space-y-2">
+                  <Label htmlFor="review-blocked-words" size="small" weight="plus">
+                    {t('d4u.reviews.blockedWords')}
+                  </Label>
+                  <Textarea
+                    id="review-blocked-words"
+                    rows={6}
+                    className="font-mono text-xs"
+                    value={Array.isArray(options.blocked_words) ? options.blocked_words.join('\n') : ''}
+                    onChange={e =>
+                      setOptions({ ...options, blocked_words: e.target.value.split('\n') })
+                    }
+                  />
+                </div>
 
                 <div className="flex items-center justify-end border-t border-ui-border-base pt-4">
                   <Button

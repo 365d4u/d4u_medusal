@@ -71,18 +71,17 @@ export function validAdminMediaUrl(value: unknown, env: NodeJS.ProcessEnv = proc
   return false
  }
 }
-function publicReview({reviewer_email,email,ip_address,...review}: any) {
+function publicReview({reviewer_email,email,customer_id,ip_address,...review}: any) {
   return review
 }
 
 export async function publicReviews(kind:'reviews'|'product-reviews'='reviews') {
   const data = await contentRecord(kind)
-  return (data?.reviews || []).filter((r:any)=>!r.status || r.status==='approved').map(publicReview)
+  return (data?.reviews || []).filter((r:any)=>r.status==='approved').map(publicReview)
 }
 
 export async function publicProductReviews(ids: string[]) {
-  // Retain direct matches even for imports without a native product. Legacy
-  // reviews with a falsy status are public, as in publicReviews above.
+  // Retain direct matches even for imports without a native product.
   const {rows} = await managementDb().query(`WITH matches AS (
     SELECT id,metadata->'legacy'->>'id' AS legacy_id FROM product
     WHERE deleted_at IS NULL AND (id=ANY($1::text[]) OR metadata->'legacy'->>'id'=ANY($1::text[]))
@@ -93,15 +92,22 @@ export async function publicProductReviews(ids: string[]) {
     CROSS JOIN LATERAL jsonb_array_elements(nullif(payload->'reviews','null')) WITH ORDINALITY AS r(review,position)
   WHERE key='product-reviews' AND deleted_at IS NULL
     AND review->>'product_id' IN (SELECT id FROM aliases)
-    AND (review->'status' IS NULL OR review->'status' IN ('null','false','0','""','"approved"'))
+    AND review->>'status'='approved'
   ORDER BY position`,[ids])
   // Keep the original order for tied dates/ratings and every reply for root paging.
   return rows.map(({review})=>publicReview(review))
 }
-export async function reviewOptions(product=false){return await contentRecord('settings:'+(product?'product-reviews':'reviews'))||{revision:0,require_approval:false,blocked_words:product?[]:['fake','scam','scammer','fraud','spam']}}
-export function validateReviewOptions(input:any,product=false){
- if(typeof input.require_approval!=='boolean'||!Array.isArray(input.blocked_words)||input.blocked_words.length>200||input.blocked_words.some((w:any)=>typeof w!=='string'||w.length>100))throw bad('Invalid review moderation settings.')
- return {require_approval:input.require_approval,blocked_words:product?[]:[...new Set(input.blocked_words.map((w:string)=>w.trim().toLowerCase()).filter(Boolean))]}
+export async function reviewOptions(product=false) {
+ const saved = await contentRecord('settings:'+(product?'product-reviews':'reviews'))
+ return {
+   revision: saved?.revision ?? 0,
+   require_approval: saved?.require_approval !== false,
+   blocked_words: Array.isArray(saved?.blocked_words) ? saved.blocked_words : ['fake','scam','scammer','fraud','spam'],
+ }
+}
+export function validateReviewOptions(input:any){
+ if(typeof input?.require_approval!=='boolean'||!Array.isArray(input.blocked_words)||input.blocked_words.length>200||input.blocked_words.some((w:any)=>typeof w!=='string'||w.length>100))throw bad('Invalid review moderation settings.')
+ return {require_approval:input.require_approval,blocked_words:[...new Set(input.blocked_words.map((w:string)=>w.trim().toLowerCase()).filter(Boolean))]}
 }
 export function validateCommentThreads(reviews:any[]){
  const records=new Map(reviews.map(r=>[String(r.id),r]))
@@ -123,8 +129,8 @@ export function reviewImport(body:any,product:boolean){
  return body.reviews
 }
 export function validateReview(input:any,product=false,priorMedia: readonly {type?:unknown;url?:unknown}[] = []){
- const reviewer_name=String(input.reviewer_name||'').trim(),content=String(input.content||'').trim(),rating=product?null:Number(input.rating),status=input.status||'approved'
- if(!reviewer_name||reviewer_name.length>100||content.length<1||content.length>5000||!product&&(!Number.isInteger(rating)||rating!<1||rating!>5)||!['approved','pending','spam','trash'].includes(status))throw bad('Invalid review name, text, rating or status.')
+ const reviewer_name=String(input.reviewer_name||'').trim(),content=String(input.content||'').trim(),rating=product&&(input.rating==null||input.parent_id)?null:Number(input.rating),status=input.status||'approved'
+ if(!reviewer_name||reviewer_name.length>100||content.length<1||content.length>5000||rating!==null&&(!Number.isInteger(rating)||rating<1||rating>5)||!['approved','pending','spam','trash'].includes(status))throw bad('Invalid review name, text, rating or status.')
  const media=input.media||[]
  if(!Array.isArray(media)||media.length>(product?20:10)||media.some((m:any)=>!m||!['image','video'].includes(m.type)||typeof m.url!=='string'||
    !(validAdminMediaUrl(m.url)||(/^https?:\/\//.test(m.url)&&priorMedia.some(prior=>prior?.type===m.type&&prior.url===m.url)))))throw bad('Upload review media to the store media library.')
