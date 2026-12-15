@@ -1,0 +1,109 @@
+import { randomUUID } from 'node:crypto'
+import type { MedusaContainer } from '@medusajs/framework/types'
+import type { TrackingAdapterName, TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
+import TrackingService, { type TrackingDatabase } from '../../modules/tracking/service'
+import type { Delivery, Identity, TrackingDestinationAdapter } from './adapter'
+import { ZernioTrackingAdapter } from './zernio'
+
+type Claimed = TrackingOutboxEvent & { lease_token: string }
+type Attempt = Delivery & { adapter: TrackingDestinationAdapter; duration: number }
+type Registry = Record<TrackingAdapterName,TrackingDestinationAdapter | undefined>
+export function destinations(): Registry {
+  return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,ga4_mp:undefined}
+}
+
+export class TrackingDispatcher {
+  constructor(private readonly db: TrackingDatabase,
+    private readonly adapters: TrackingDestinationAdapter[],
+    private readonly identify: (row: TrackingOutboxEvent)=>Promise<Identity> = async row=>({externalId:row.customer_id ?? undefined})) {}
+
+  // No network I/O under a row lock. A crashed worker's lease expires and its
+  // token cannot finalize a newer attempt. Replay claims the same row atomically.
+  private async claim(id?: string) {
+    const token = randomUUID()
+    const filter = id ? `id=$2 AND status IN ('failed','partial_failed','skipped_dry_run')
+        AND (lease_token IS NULL OR next_retry_at<=now())
+        AND (next_retry_at IS NULL OR next_retry_at<=now() OR NOT EXISTS (
+          SELECT 1 FROM d4u_tracking_delivery_log log WHERE log.outbox_event_id=d4u_tracking_outbox_event.id
+          AND log.http_status=429 AND log.created_at=d4u_tracking_outbox_event.updated_at))`
+      : `status IN ('pending','failed','partial_failed') AND next_retry_at<=now()`
+    return (await this.db.query<Claimed>(`UPDATE d4u_tracking_outbox_event SET
+        lease_token=$1, next_retry_at=now()+interval '2 minutes', updated_at=now(),
+        status='pending',retry_count=${id ? '0' : 'retry_count'}
+      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter}
+        ORDER BY next_retry_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING *`,id ? [token,id] : [token])).rows[0]
+  }
+
+  private async deliver(row: Claimed) {
+    const previous = await this.db.query(`SELECT adapter,mode FROM d4u_tracking_delivery_log
+      WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
+    const pending = this.adapters.filter(a=>!previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
+    const identity = await this.identify(row).catch(()=>({externalId:row.customer_id ?? undefined}))
+    const attempts = await Promise.all(pending.map(async (adapter): Promise<Attempt>=>{
+      const start = Date.now()
+      let delivery: Delivery
+      try { delivery = await adapter.deliver(row.payload_json,identity) }
+      catch { delivery = {status:'failed',error:'Adapter failed',request:{},retry:true} }
+      return {...delivery,adapter,duration:Date.now()-start}
+    }))
+    const failed = attempts.filter(a=>a.status==='failed' || a.status==='partial_failed')
+    const someSent = previous.rows.length || attempts.some(a=>a.status==='sent' || a.status==='partial_failed')
+    const status: TrackingOutboxStatus = failed.length ? (someSent ? 'partial_failed' : 'failed') :
+      attempts.length && attempts.every(a=>a.status==='skipped_dry_run') ? 'skipped_dry_run' : 'sent'
+    const retry = failed.some(a=>a.retry) && row.retry_count < row.max_retries
+    const delay = Math.max(30000 * 2 ** row.retry_count,...failed.map(a=>a.retryAfterMs ?? 0))
+    const logs = attempts.map(a=>({id:randomUUID(),adapter:a.adapter.name,mode:a.adapter.mode,status:a.status,
+      http_status:a.httpStatus,request_summary_json:a.request,response_summary_json:a.response ?? {},
+      error_message:a.error,duration_ms:a.duration}))
+    const error = attempts.map(a=>a.error).filter(Boolean).join(', ').slice(0,1000) || null
+    await this.db.query(`WITH finished AS (
+        UPDATE d4u_tracking_outbox_event SET status=$3,last_error=$4,lease_token=NULL,updated_at=now(),
+          retry_count=retry_count+CASE WHEN $5::bigint IS NULL THEN 0 ELSE 1 END,
+          next_retry_at=now()+$5::bigint*interval '1 millisecond',
+          dispatched_at=CASE WHEN $5 IS NULL THEN now() END
+        WHERE id=$1 AND lease_token=$2 RETURNING id,event_id
+      )
+      INSERT INTO d4u_tracking_delivery_log
+        (id,outbox_event_id,event_id,adapter,mode,status,http_status,request_summary_json,response_summary_json,error_message,duration_ms)
+      SELECT l.id,f.id,f.event_id,l.adapter,l.mode,l.status,l.http_status,l.request_summary_json,l.response_summary_json,l.error_message,l.duration_ms
+      FROM finished f CROSS JOIN jsonb_to_recordset($6::jsonb) AS l(id text,adapter text,mode text,status text,
+        http_status integer,request_summary_json jsonb,response_summary_json jsonb,error_message text,duration_ms integer)`,
+      [row.id,row.lease_token,status,error,retry ? delay : null,JSON.stringify(logs)])
+  }
+
+  async dispatch(limit = 25) {
+    let processed = 0
+    if (this.adapters.length) while (processed < limit) {
+      const row = await this.claim()
+      if (!row) break
+      await this.deliver(row)
+      processed++
+    }
+    return {processed}
+  }
+
+  async replay(id: string) {
+    if (!this.adapters.length) return
+    const row = await this.claim(id)
+    if (!row) return
+    await this.deliver(row)
+    return {event_id:row.event_id,processed:1}
+  }
+}
+
+export function dispatcher(scope: MedusaContainer) {
+  const registry: Registry = destinations()
+  const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>!!a && (a.enabled || a.mode==='dry_run'))
+  return new TrackingDispatcher(scope.resolve<TrackingService>('tracking').db,adapters,async row=>{
+    // Resolve contact details just in time. They never enter the outbox.
+    const customer = row.customer_id
+    const order = row.entity_type==='order' || row.entity_type==='invoice'
+    if (!customer && !order) return {}
+    const {data:[person]} = await scope.resolve('query').graph(customer
+      ? {entity:'customer',filters:{id:customer},fields:['email','phone']}
+      : {entity:'order',filters:{id:row.entity_id},fields:['email','billing_address.phone']})
+    return {externalId:customer ?? undefined,email:person?.email ?? undefined,
+      phone:(person && ('phone' in person ? person.phone : person.billing_address?.phone)) ?? undefined}
+  })
+}

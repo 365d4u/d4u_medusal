@@ -9,6 +9,7 @@ export interface CustomOrder extends Row {
   customer_id: string
   customer_email: string
   order_no: string
+  sku: string
   medusa_order_id: string | null
   current_stage: FulfillmentStageNo
   stage_started: boolean
@@ -41,6 +42,7 @@ export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
 }
 export interface Transaction extends Connection {
+  afterCommit?: (work: (db: Connection) => Promise<unknown>) => void
   /** Schedule the authoritative projection after the whole batch has posted. */
   observeOrder?: (id:string)=>void
   /** The production adapter verifies the native link and financial snapshot under the custom order lock. */

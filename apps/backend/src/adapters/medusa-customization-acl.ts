@@ -1,3 +1,4 @@
+import { bestEffort } from '../lib/tracking/authoritative'
 import { recordOrderEvents } from '../modules/customization/order-events'
 import { checkCustomOrder } from '../modules/customization/order-authority'
 import { Modules } from '@medusajs/framework/utils'
@@ -220,14 +221,17 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
     intentGateway: gateway && 'createSession' in gateway ? gateway : createCustomPaymentGateway(),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,
     async transaction(run) {
-      return pgTransaction(pool, 'BEGIN', async db => {
+      const observers: ((db: Connection) => Promise<unknown>)[] = []
+      const committed = await pgTransaction(pool, 'BEGIN', async db => {
         const changed=new Set<string>()
-        const result=await run({ query: db.query.bind(db), eventSink, observeOrder:id=>changed.add(id),
+        const result=await run({ query: db.query.bind(db), eventSink, afterCommit: work=>observers.push(work), observeOrder:id=>changed.add(id),
           checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
           promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, db) })
         for (const id of [...changed].sort()) await recordOrderEvents(db,id)
         return result
       })
+      for (const work of observers) bestEffort(()=>work(pool))
+      return committed
     },
   }
 }

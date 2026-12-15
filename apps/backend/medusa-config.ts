@@ -44,6 +44,7 @@ module.exports = defineConfig({
     { resolve: "./src/modules/staff-iam" },
     { resolve: "./src/modules/legacy-content" },
     { resolve: "./src/modules/customization" },
+    { resolve: "./src/modules/tracking" },
     { resolve: "./src/modules/customer-account" },
     { resolve: "./src/modules/storefront-checkout" },
     { resolve: "@medusajs/medusa/auth", options: { providers: [

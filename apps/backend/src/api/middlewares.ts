@@ -34,6 +34,7 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,validateCartBearer] },
   { matcher: '/store/carts', middlewares: [validateCartBearer] },
   { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },
   { matcher: '/store/carts', method:'POST', middlewares: [verifyCartCreationChannel] },

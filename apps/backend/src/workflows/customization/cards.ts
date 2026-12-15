@@ -1,3 +1,4 @@
+import { customSource } from '../../lib/tracking/authoritative'
 import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
 import { confirmReferencedIntent } from './intents'
 import { randomBytes } from 'node:crypto'
@@ -50,6 +51,7 @@ export async function createCombinedPaymentCard(rt: CustomizationRuntime, { acto
       raw_total_amount_cents: JSON.stringify({ value: String(plan.total_charged_cents), precision: 20 }),
       ocean_exempt_by_staff_id: exempt ? employee.id : null,
       ocean_over_limit: oceanOverLimit(plan.total_charged_cents, card.currency_code, policy), items_json: items, expires_at: card.expires_at ?? null, created_by_staff_id: employee.id })
+    for (const order of orders) tx.afterCommit?.(db=>customSource(db,order,body.attribution,audit.crm_contact_id))
     return { ...created, total_amount_cents: plan.total_charged_cents }
   })
 }

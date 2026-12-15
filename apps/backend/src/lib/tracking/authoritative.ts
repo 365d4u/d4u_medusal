@@ -1,0 +1,70 @@
+import { parseAttributionSnapshot, trackingId, trackingIsoTime, trackingText, type StandardTrackingEvent,
+  type AttributionSnapshot, type TrackingItem, type TrackingOrderType, type TrackingPaymentStage } from '../../shared/contracts'
+import { attribution, mergeAttribution, snapshot, enqueue, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
+
+export function bestEffort(work: () => Promise<unknown>) {
+  void Promise.resolve().then(work).catch(()=>console.warn('Tracking projection failed after commit'))
+}
+
+type OrderReference = { id: string; customer_id: string; crm_contact_id?: string | null }
+type CustomOrderReference = OrderReference & { order_no: string; sku: string; currency_code: string }
+export async function customSource(db: TrackingDatabase, order: OrderReference, raw?: unknown, cardContact?: string | null) {
+  const target = {entity_type:'custom_order' as const,entity_id:order.id,customer_id:order.customer_id}
+  let source: AttributionSnapshot = {}
+  // A malformed optional browser snapshot cannot discard a verified CRM source.
+  try { source = parseAttributionSnapshot(raw ?? {},true) }
+  catch { console.warn('Ignored invalid custom attribution snapshot') }
+  const contact = order.crm_contact_id ?? cardContact
+  if (contact) {
+    try { source.crm_contact_id = trackingId(contact) }
+    catch { console.warn('Ignored invalid attribution contact') }
+  }
+  if (Object.keys(source).length) return mergeAttribution(db,target,source,true)
+  return attribution(db,'custom_order',order.id)
+}
+
+type Receipt = {
+  order_type: TrackingOrderType
+  payment_stage: TrackingPaymentStage
+  payment_id: string
+  refund_id?: string
+  currency: string
+  value_cents: number
+  time: string | Date
+  items: TrackingItem[]
+  metadata: Record<string,string>
+}
+const prefixes = {standard:'std_pay_',invoice:'inv_pay_',custom:'cst_pay_'}
+export async function recordReceipt(db: TrackingDatabase, target: TrackingTarget, input: Receipt) {
+  const {order_type,currency,value_cents,items,payment_stage,refund_id,metadata} = input
+  if (!Number.isSafeInteger(value_cents) || value_cents <= 0 || !/^[a-z]{3}$/i.test(currency)) throw new Error('Invalid receipt')
+  const original = prefixes[order_type] + trackingId(input.payment_id)
+  const record = await attribution(db,target.entity_type,target.entity_id)
+  const event: StandardTrackingEvent = {
+    event_id:refund_id ? 'ref_'+trackingId(refund_id) : original,
+    event_name:refund_id ? 'order_refunded' : order_type === 'custom' ? 'custom_payment_received' : 'purchase',
+    source:'server',event_time:trackingIsoTime(new Date(input.time).toISOString()),order_type,
+    payment_stage:refund_id ? 'refund' : payment_stage,currency:currency.toUpperCase(),value_cents,items,
+    attribution:snapshot(record),metadata:{...metadata,...(refund_id && {original_event_id:original})},
+  }
+  return enqueue(db,target,event)
+}
+
+export async function customReceipt(db: TrackingDatabase, order: CustomOrderReference,
+  input: Pick<Receipt,'payment_id'|'payment_stage'|'value_cents'|'time'|'refund_id'> & { card_id?: string | null }) {
+  await customSource(db,order)
+  const target = {entity_type:'custom_order' as const,entity_id:order.id,customer_id:order.customer_id}
+  let sku: string | undefined
+  try { sku = trackingText(order.sku,128) }
+  catch { console.warn('Ignored invalid tracking SKU') }
+  return recordReceipt(db,target,{...input,order_type:'custom',currency:order.currency_code,
+    items:[{item_id:sku ?? order.id,sku,quantity:1,price_cents:input.value_cents}],
+    metadata:{custom_order_id:order.id,custom_order_no:order.order_no,...(input.card_id && {payment_card_id:input.card_id})}})
+}
+
+export async function registration(db: TrackingDatabase, id: string) {
+  const target = {entity_type:'customer' as const,entity_id:id,customer_id:id}
+  return enqueue(db,target,{event_id:'cust_reg_'+trackingId(id),event_name:'complete_registration',source:'server',
+    event_time:new Date().toISOString(),order_type:null,payment_stage:null,currency:null,value_cents:null,items:[],
+    attribution:snapshot(await attribution(db,'customer',id)),metadata:{}})
+}

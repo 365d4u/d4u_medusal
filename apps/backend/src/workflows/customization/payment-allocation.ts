@@ -1,3 +1,4 @@
+import { customReceipt } from '../../lib/tracking/authoritative'
 import { enqueueReceipt } from '../../modules/customization/outbox'
 import { sha256 } from '../../modules/payment-shared/security'
 import { oceanAllowed } from '../../lib/payment-policy'
@@ -84,6 +85,9 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
     provider_payment_id: providerPaymentId, status: 'captured', paid_at: paidAt, idempotency_key: p.idempotency_key,
     actor_type: actor.type, actor_id: actor.id, metadata_json: { ...(origin.intentId ? { payment_intent_id: origin.intentId } : {}),
       ...('fingerprint' in origin ? { request_fingerprint: origin.fingerprint } : {}), details: { mode: p.payment_mode, installment: p.installment_metadata, note: p.note }, receipt } })
+  tx.afterCommit?.(db=>customReceipt(db,order,{payment_id:trancheId,card_id:cardId,time:paidAt,
+    value_cents:p.amount_cents,payment_stage:promoted ? 'custom_deposit' :
+      evaluation.is_fully_paid ? 'custom_final' : 'custom_installment'}))
   await tx.eventSink.append(tx, events, cardId ?? undefined)
   if (!cardId) await enqueueReceipt(tx, payment, { recipient: order.customer_email, currency_code: order.currency_code, paid_at: paidAt,
     items: [receiptItem(receipt, p.amount_cents)] })

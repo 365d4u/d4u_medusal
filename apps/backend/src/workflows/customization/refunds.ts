@@ -1,3 +1,4 @@
+import { customReceipt } from '../../lib/tracking/authoritative'
 import { updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { randomUUID } from 'node:crypto'
 import type { GatewayRefund, PaymentIntent } from '../../adapters/custom-payment-gateway'
@@ -146,6 +147,8 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     if (complete && order) {
       if (amount > orderRefundableCents(order, 0)) conflict('Refund exceeds approved amount')
       await update(tx, 'order', order.id, { refunded_total_cents: order.refunded_total_cents + amount })
+      tx.afterCommit?.(db=>customReceipt(db,order,{payment_id:r.tranche_id,refund_id:r.id,card_id:r.payment_card_id,
+        value_cents:amount,payment_stage:'refund',time:refund.completed_at}))
       await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.refund_recorded', 'refund:' + r.id, {
         refund_id: r.id, tranche_id: r.tranche_id, amount_cents: amount, currency_code: order.currency_code })], r.payment_card_id ?? undefined)
     } else if (complete && intent) {
