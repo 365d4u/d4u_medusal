@@ -1,28 +1,36 @@
 'use client'
 
-import { useState, type ChangeEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Paperclip,
   PenLine,
   Play,
   X,
 } from 'lucide-react'
-import { Drawer } from '@/components/ui/Drawer'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
-  uploadReviewMediaFile,
-  type UploadedReviewMedia,
-} from './MediaUploadHelper'
+  SolidMediaLightbox,
+  WriteStoreReviewModal,
+  type SolidMediaLightboxState,
+} from '@/components/pdp/ProductReviewsQaModals'
+import { fetchAccountSession } from '@/lib/account-api'
 import type {
-  PublicMediaAttachment,
   PublicReviewsPage,
   PublicStoreReview,
 } from '@/lib/catalog-api'
+import { resolveReviewDisplayTitle } from '@/lib/customer-says'
+import {
+  resolveSessionPrefill,
+  type FeedbackAuthState,
+  type FeedbackSubmissionReceipt,
+  type SessionPrefillResult,
+} from '@/lib/pdp-reviews-qa'
+import { subscribeSessionChanges } from '@/lib/store-api'
 
 export interface CustomerReviewsClientProps {
   pageData: PublicReviewsPage
@@ -102,125 +110,115 @@ export function CustomerReviewsClient({
   const router = useRouter()
 
   const [writeOpen, setWriteOpen] = useState(false)
-  const [lightboxState, setLightboxState] = useState<{
-    review: PublicStoreReview
-    media: PublicMediaAttachment
-  } | null>(null)
+  const [writeSeq, setWriteSeq] = useState(0)
+  const [lightboxState, setLightboxState] =
+    useState<SolidMediaLightboxState | null>(null)
+  const [submittedReceipt, setSubmittedReceipt] =
+    useState<FeedbackSubmissionReceipt | null>(null)
 
-  // Write review form state
-  const [rating, setRating] = useState(5)
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [content, setContent] = useState('')
-  const [attachments, setAttachments] = useState<UploadedReviewMedia[]>([])
-  const [uploading, setUploading] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-  const [formError, setFormError] = useState<string | null>(null)
-  const [submittedNotice, setSubmittedNotice] = useState<string | null>(null)
+  // Lazy signed-in customer check (fetched ONLY on user modal open, invalidated on session change)
+  const [authState, setAuthState] = useState<FeedbackAuthState>('idle')
+  const [sessionPrefill, setSessionPrefill] =
+    useState<SessionPrefillResult | null>(null)
+  const [sessionEpoch, setSessionEpoch] = useState(0)
+  const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
+  const sessionGenerationRef = useRef(0)
+  const writeTriggerRef = useRef<HTMLButtonElement | null>(null)
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? [])
-    e.target.value = ''
-    if (files.length === 0) return
+  const reviewLifecycleKey = `customer-says:${pageData.currentPage}:${activeRating ?? 'all'}:${activeSort}:${writeSeq}`
+  const activeReviewLifecycleRef = useRef(reviewLifecycleKey)
+  activeReviewLifecycleRef.current = reviewLifecycleKey
 
-    const remaining = Math.max(0, 5 - attachments.length)
-    if (remaining === 0) {
-      setFormError('You can attach up to 5 photos or videos per review.')
+  const loginFallbackPath = buildReviewsHref({
+    page: pageData.currentPage,
+    rating: activeRating,
+    sort: activeSort,
+  })
+
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      sessionGenerationRef.current += 1
+      sessionFetchStateRef.current = 'idle'
+      setAuthState('idle')
+      setSessionPrefill(null)
+      setSessionEpoch((prev) => prev + 1)
+    })
+  }, [])
+
+  const requestSessionLazily = useCallback((force = false) => {
+    if (
+      !force &&
+      (sessionFetchStateRef.current === 'loaded' ||
+        sessionFetchStateRef.current === 'loading')
+    ) {
       return
     }
+    sessionFetchStateRef.current = 'loading'
+    setAuthState('loading')
+    const generation = sessionGenerationRef.current
+    void fetchAccountSession()
+      .then((session) => {
+        if (sessionGenerationRef.current !== generation) return
+        sessionFetchStateRef.current = 'loaded'
+        if (session.authenticated && session.customer) {
+          setSessionPrefill(resolveSessionPrefill(session))
+          setAuthState('authenticated')
+        } else {
+          setSessionPrefill(null)
+          setAuthState('unauthenticated')
+        }
+      })
+      .catch(() => {
+        if (sessionGenerationRef.current !== generation) return
+        sessionFetchStateRef.current = 'idle'
+        setSessionPrefill(null)
+        setAuthState('error')
+      })
+  }, [])
 
-    setFormError(null)
-    setUploading(true)
-    try {
-      const uploaded: UploadedReviewMedia[] = []
-      for (const file of files.slice(0, remaining)) {
-        const res = await uploadReviewMediaFile(file)
-        uploaded.push(res)
-      }
-      setAttachments((prev) => [...prev, ...uploaded])
-    } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Unable to upload attachment.'
-      )
-    } finally {
-      setUploading(false)
-    }
+  const openWriteReviewModal = () => {
+    setSubmittedReceipt(null)
+    setWriteSeq((prev) => prev + 1)
+    setWriteOpen(true)
+    requestSessionLazily()
   }
 
-  const handleReviewSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (submitting || uploading) return
-    setFormError(null)
-    setSubmittedNotice(null)
-
-    const cleanName = name.trim()
-    const cleanEmail = email.trim()
-    const cleanContent = content.trim()
-    if (!cleanName || !cleanEmail || cleanContent.length < 3) {
-      setFormError('Please enter your name, email, rating, and review (at least 3 characters).')
-      return
-    }
-
-    setSubmitting(true)
-    try {
-      const res = await fetch('/shop/api/reviews', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          name: cleanName,
-          email: cleanEmail,
-          rating,
-          content: cleanContent,
-          media: attachments,
-        }),
-      })
-      const body = (await res.json().catch(() => null)) as {
-        success?: boolean
-        requires_approval?: boolean
-        message?: string
-      } | null
-
-      if (!res.ok || !body?.success) {
-        setFormError(body?.message || 'Unable to submit your review right now.')
-        return
-      }
-
-      setSubmittedNotice(
-        body.requires_approval
-          ? 'Thank you! Your review has been received and is pending moderation.'
-          : 'Thank you! Your review has been published.'
-      )
-      setName('')
-      setEmail('')
-      setContent('')
-      setRating(5)
-      setAttachments([])
-      setWriteOpen(false)
-      router.refresh()
-    } catch {
-      setFormError('Network error while submitting your review. Please try again.')
-    } finally {
-      setSubmitting(false)
-    }
+  const openReviewLightbox = (review: PublicStoreReview, startIndex: number) => {
+    if (review.media.length === 0) return
+    setLightboxState({
+      items: review.media,
+      index: startIndex,
+      authorName: review.reviewerName,
+      dateLabel: formatReviewDate(review.reviewDate),
+      rating: review.rating,
+      title: resolveReviewDisplayTitle(review.title, review.reviewerName),
+      content: review.content,
+      badgeLabel: 'Verified 365D4U Store Review',
+    })
   }
 
   return (
     <div className="space-y-8">
-      {/* Submission confirmation banner */}
-      {submittedNotice ? (
+      {/* Honest post-submission confirmation banner (shown after closing modal) */}
+      {!writeOpen && submittedReceipt ? (
         <div
           role="status"
-          className="rounded-[12px] border border-[#bbf7d0] bg-[#f0fdf4] px-4 py-3 text-[13.5px] font-medium text-[#166534] flex items-center justify-between gap-3"
+          data-feedback-moderation-receipt={submittedReceipt.status}
+          className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-3.5 text-[13.5px] text-[#0B0B0B] flex items-start justify-between gap-3"
         >
-          <span>{submittedNotice}</span>
+          <span className="inline-flex items-start gap-2.5">
+            <Check className="h-4 w-4 shrink-0 mt-0.5 text-[#0B0B0B]" strokeWidth={2} />
+            <span>
+              <strong className="font-semibold">{submittedReceipt.title}</strong>
+              {' — '}
+              <span className="text-[#404040]">{submittedReceipt.notice}</span>
+            </span>
+          </span>
           <button
             type="button"
-            onClick={() => setSubmittedNotice(null)}
+            onClick={() => setSubmittedReceipt(null)}
             aria-label="Dismiss notice"
-            className="text-[#166534] hover:opacity-75 cursor-pointer"
+            className="text-[#0B0B0B] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1 shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -242,8 +240,8 @@ export function CustomerReviewsClient({
                 prefetch={false}
                 className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium no-underline border transition-colors ${
                   active
-                    ? 'bg-[#111111] text-white border-[#111111]'
-                    : 'bg-white text-[#333333] border-[#e5e5e5] hover:border-[#111111]'
+                    ? 'bg-[#0B0B0B] text-white border-[#0B0B0B]'
+                    : 'bg-white text-[#333333] border-[#e5e5e5] hover:border-[#0B0B0B]'
                 }`}
               >
                 {star === null ? 'All Ratings' : `${star} ★`}
@@ -265,7 +263,7 @@ export function CustomerReviewsClient({
                   })
                 )
               }
-              className="appearance-none rounded-full border border-[#d4d4d4] bg-white pl-3.5 pr-9 py-2 text-[13px] font-medium text-[#111111] hover:border-[#111111] focus:border-[#111111] focus:outline-none cursor-pointer"
+              className="appearance-none rounded-full border border-[#d4d4d4] bg-white pl-3.5 pr-9 py-2 text-[13px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] focus:border-[#0B0B0B] focus:outline-none cursor-pointer"
             >
               <option value="date_desc">Newest</option>
               <option value="rating_desc">Highest Rated</option>
@@ -278,12 +276,11 @@ export function CustomerReviewsClient({
           </div>
 
           <button
+            ref={writeTriggerRef}
             type="button"
-            onClick={() => {
-              setFormError(null)
-              setWriteOpen(true)
-            }}
-            className="inline-flex items-center gap-2 rounded-full bg-[#111111] px-5 py-2 text-[13.5px] font-medium text-white hover:bg-[#333333] transition-colors cursor-pointer"
+            onClick={openWriteReviewModal}
+            data-customer-says-write-review-trigger="true"
+            className="inline-flex items-center gap-2 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
           >
             <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
             <span>Write a Review</span>
@@ -293,13 +290,17 @@ export function CustomerReviewsClient({
 
       {/* Reviews Grid */}
       {pageData.reviews.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div
+          data-customer-says-reviews-grid="true"
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+        >
           {pageData.reviews.map((review) => {
             const dateLabel = formatReviewDate(review.reviewDate)
             return (
               <article
                 key={review.id}
-                className="flex flex-col rounded-[14px] border border-[#ebebeb] bg-white p-5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-shadow hover:shadow-[0_6px_24px_rgba(0,0,0,0.08)]"
+                data-customer-says-review-card="true"
+                className="flex flex-col rounded-[14px] border border-[#e5e5e5] bg-white p-5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-shadow hover:shadow-[0_6px_24px_rgba(0,0,0,0.08)]"
               >
                 {review.media.length > 0 ? (
                   <div
@@ -312,9 +313,9 @@ export function CustomerReviewsClient({
                         key={`${review.id}-m-${idx}`}
                         type="button"
                         data-testid="review-media-trigger"
-                        onClick={() => setLightboxState({ review, media: m })}
+                        onClick={() => openReviewLightbox(review, idx)}
                         aria-label={`Inspect review media by ${review.reviewerName}`}
-                        className="relative aspect-square w-full overflow-hidden rounded-[10px] bg-[#f5f5f5] border-0 p-0 cursor-pointer block"
+                        className="relative aspect-square w-full overflow-hidden rounded-[10px] bg-[#f6f6f6] border-0 p-0 cursor-pointer block"
                       >
                         {m.type === 'video' ? (
                           <>
@@ -352,7 +353,7 @@ export function CustomerReviewsClient({
                 </div>
 
                 {review.title ? (
-                  <h3 className="m-0 mb-1.5 text-[15px] font-semibold text-[#111111] leading-[1.35]">
+                  <h3 className="m-0 mb-1.5 text-[15px] font-semibold text-[#0B0B0B] leading-[1.35]">
                     {review.title}
                   </h3>
                 ) : null}
@@ -362,7 +363,7 @@ export function CustomerReviewsClient({
                 </p>
 
                 <div className="mt-auto border-t border-[#f0f0f0] pt-3 flex items-center justify-between gap-2">
-                  <span className="text-[13.5px] font-semibold text-[#111111] truncate">
+                  <span className="text-[13.5px] font-semibold text-[#0B0B0B] truncate">
                     {review.reviewerName}
                   </span>
                   <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#737373]">
@@ -374,8 +375,8 @@ export function CustomerReviewsClient({
           })}
         </div>
       ) : (
-        <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f8f9fa] px-6 py-14 text-center space-y-3">
-          <h2 className="m-0 text-[18px] font-semibold text-[#111111]">
+        <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f6f6f6] px-6 py-14 text-center space-y-3">
+          <h2 className="m-0 text-[18px] font-semibold text-[#0B0B0B]">
             No reviews match this filter yet
           </h2>
           <p className="m-0 text-[14px] text-[#595959]">
@@ -385,7 +386,7 @@ export function CustomerReviewsClient({
             <Link
               href="/customer-says"
               prefetch={false}
-              className="rounded-full bg-[#111111] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#333333]"
+              className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#262626]"
             >
               Show All Reviews
             </Link>
@@ -407,7 +408,7 @@ export function CustomerReviewsClient({
                 sort: activeSort,
               })}
               prefetch={false}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B]"
             >
               <ChevronLeft className="h-4 w-4" />
               <span>Previous</span>
@@ -431,7 +432,7 @@ export function CustomerReviewsClient({
                 sort: activeSort,
               })}
               prefetch={false}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[13px] font-medium text-[#0B0B0B] no-underline hover:border-[#0B0B0B]"
             >
               <span>Next</span>
               <ChevronRight className="h-4 w-4" />
@@ -445,249 +446,43 @@ export function CustomerReviewsClient({
         </nav>
       ) : null}
 
-      {/* Review Media Lightbox Modal */}
-      <Drawer
-        open={lightboxState !== null}
-        onOpenChange={(open) => {
-          if (!open) setLightboxState(null)
-        }}
-        side="center"
-        title={
-          lightboxState
-            ? `Customer Review · ${lightboxState.review.reviewerName}`
-            : 'Customer Review'
+      {/* Solid-Surface Review Media Lightbox (zero blur) */}
+      <SolidMediaLightbox
+        state={lightboxState}
+        onClose={() => setLightboxState(null)}
+        onIndexChange={(nextIndex) =>
+          setLightboxState((prev) =>
+            prev ? { ...prev, index: nextIndex } : null
+          )
         }
-      >
-        {lightboxState ? (
-          <div className="grid grid-cols-1 md:grid-cols-12 max-h-[82vh] overflow-y-auto">
-            <div className="md:col-span-7 bg-black flex items-center justify-center min-h-[280px] sm:min-h-[380px]">
-              {lightboxState.media.type === 'video' ? (
-                <video
-                  src={lightboxState.media.url}
-                  poster={lightboxState.media.previewUrl || undefined}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="max-h-[70vh] w-full object-contain"
-                />
-              ) : (
-                <SafeMediaImage
-                  src={lightboxState.media.url}
-                  alt={`Review photo by ${lightboxState.review.reviewerName}`}
-                  loading="eager"
-                  className="max-h-[70vh] w-full object-contain"
-                />
-              )}
-            </div>
-            <div className="md:col-span-5 p-6 flex flex-col justify-between gap-5 bg-white">
-              <div className="space-y-3">
-                <GoldStars rating={lightboxState.review.rating} />
-                {lightboxState.review.title ? (
-                  <h3 className="m-0 text-[16px] font-semibold text-[#111111]">
-                    {lightboxState.review.title}
-                  </h3>
-                ) : null}
-                <p className="m-0 text-[14px] leading-[1.65] text-[#404040] whitespace-pre-line">
-                  {lightboxState.review.content}
-                </p>
-              </div>
-              <div className="border-t border-[#f0f0f0] pt-4 flex items-center justify-between text-[12.5px] text-[#737373]">
-                <span className="font-semibold text-[#111111]">
-                  {lightboxState.review.reviewerName}
-                </span>
-                <span>{formatReviewDate(lightboxState.review.reviewDate)}</span>
-              </div>
-            </div>
-          </div>
-        ) : null}
-      </Drawer>
+      />
 
-      {/* Write a Review Modal */}
-      <Drawer
+      {/* Solid-Surface Authenticated Write a Store Review Modal (zero blur) */}
+      <WriteStoreReviewModal
         open={writeOpen}
-        onOpenChange={setWriteOpen}
-        side="center"
-        title="Write a Store Review"
-        description="Share your experience with 365D4U craftsmanship and service."
-      >
-        <form
-          onSubmit={handleReviewSubmit}
-          className="p-6 space-y-4 max-h-[82vh] overflow-y-auto"
-        >
-          {/* Star Rating Selector */}
-          <div className="space-y-1.5">
-            <span className="block text-[12.5px] font-medium text-[#333333]">
-              Overall Rating *
-            </span>
-            <div className="flex items-center gap-1.5">
-              {[1, 2, 3, 4, 5].map((star) => (
-                <button
-                  key={star}
-                  type="button"
-                  onClick={() => setRating(star)}
-                  aria-label={`Rate ${star} out of 5 stars`}
-                  aria-pressed={rating === star}
-                  className="p-1 cursor-pointer bg-transparent border-0"
-                >
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    className={`h-7 w-7 transition-colors ${
-                      star <= rating ? 'text-[#c89b3c]' : 'text-[#e5e7eb]'
-                    }`}
-                  >
-                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
-                  </svg>
-                </button>
-              ))}
-              <span className="ml-2 text-[13px] font-medium text-[#595959] tabular-nums">
-                {rating} / 5
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label
-                htmlFor="review-name"
-                className="block text-[12.5px] font-medium text-[#333333] mb-1"
-              >
-                Your Name *
-              </label>
-              <input
-                id="review-name"
-                type="text"
-                required
-                maxLength={100}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Marcus"
-                className="w-full rounded-[10px] border border-[#d4d4d4] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] focus:border-[#111111] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="review-email"
-                className="block text-[12.5px] font-medium text-[#333333] mb-1"
-              >
-                Email Address * <span className="font-normal text-[#737373]">(never published)</span>
-              </label>
-              <input
-                id="review-email"
-                type="email"
-                required
-                maxLength={254}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full rounded-[10px] border border-[#d4d4d4] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] focus:border-[#111111] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="review-content"
-              className="block text-[12.5px] font-medium text-[#333333] mb-1"
-            >
-              Your Review *
-            </label>
-            <textarea
-              id="review-content"
-              required
-              rows={4}
-              minLength={3}
-              maxLength={5000}
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              placeholder="Tell us about your custom piece, shine, packaging, and customer support..."
-              className="w-full rounded-[10px] border border-[#d4d4d4] bg-white px-3.5 py-2.5 text-[14px] text-[#111111] focus:border-[#111111] focus:outline-none resize-y"
-            />
-          </div>
-
-          {/* Optional <=5 Photo/Video Uploads */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-2 rounded-full border border-[#d4d4d4] bg-white px-4 py-2 text-[12.5px] font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer">
-                <Paperclip className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>
-                  {uploading
-                    ? 'Uploading...'
-                    : `Add Photos / MP4 (${attachments.length}/5)`}
-                </span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif,video/mp4"
-                  multiple
-                  disabled={uploading || attachments.length >= 5}
-                  onChange={handleFileChange}
-                  className="sr-only"
-                />
-              </label>
-              <span className="text-[12px] text-[#737373]">
-                Up to 5 files · max 10 MB each
-              </span>
-            </div>
-
-            {attachments.length > 0 ? (
-              <div className="flex flex-wrap gap-2">
-                {attachments.map((att, idx) => (
-                  <div
-                    key={`${att.url}-${idx}`}
-                    className="relative h-16 w-16 overflow-hidden rounded-[8px] border border-[#d4d4d4]"
-                  >
-                    {att.type === 'video' ? (
-                      <div className="flex h-full w-full items-center justify-center bg-[#111111] text-[11px] font-medium text-white">
-                        MP4
-                      </div>
-                    ) : (
-                      <SafeMediaImage
-                        src={att.url}
-                        alt="Uploaded review photo"
-                        className="h-full w-full object-cover block"
-                      />
-                    )}
-                    <button
-                      type="button"
-                      aria-label="Remove attachment"
-                      onClick={() =>
-                        setAttachments((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          {formError ? (
-            <p role="alert" className="m-0 text-[13px] font-medium text-[#b91c1c]">
-              {formError}
-            </p>
-          ) : null}
-
-          <div className="flex items-center justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => setWriteOpen(false)}
-              className="rounded-full border border-[#d4d4d4] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#333333] hover:border-[#111111] cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || uploading}
-              className="rounded-full bg-[#111111] px-6 py-2.5 text-[13.5px] font-semibold text-white hover:bg-[#333333] disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? 'Submitting...' : 'Submit Review'}
-            </button>
-          </div>
-        </form>
-      </Drawer>
+        onOpenChange={(open) => {
+          setWriteOpen(open)
+          if (!open) {
+            setWriteSeq((prev) => prev + 1)
+          }
+        }}
+        lifecycleKey={reviewLifecycleKey}
+        sessionEpoch={sessionEpoch}
+        authState={authState}
+        onRetryAuth={() => requestSessionLazily(true)}
+        loginFallbackPath={loginFallbackPath}
+        prefill={sessionPrefill}
+        returnFocusRef={writeTriggerRef}
+        onSubmitted={(receipt, submittedKey) => {
+          if (activeReviewLifecycleRef.current !== submittedKey) return
+          setSubmittedReceipt(receipt)
+          if (receipt.status === 'approved' && !receipt.requiresApproval) {
+            setWriteOpen(false)
+            setWriteSeq((prev) => prev + 1)
+            router.refresh()
+          }
+        }}
+      />
     </div>
   )
 }

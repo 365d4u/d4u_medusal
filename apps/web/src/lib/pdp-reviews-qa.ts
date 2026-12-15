@@ -20,6 +20,106 @@ export interface SessionPrefillResult {
   email: string
 }
 
+export type FeedbackAuthState =
+  | 'idle'
+  | 'loading'
+  | 'authenticated'
+  | 'unauthenticated'
+  | 'error'
+
+export interface FeedbackSubmissionReceipt {
+  status: 'pending' | 'approved'
+  requiresApproval: boolean
+  title: string
+  notice: string
+}
+
+/**
+ * Builds the `/account/login?next=...` redirect target for feedback/Q&A auth gates,
+ * preserving the shopper's current pathname and query string safely.
+ */
+export function buildFeedbackLoginHref(fallbackPath: string): string {
+  const safeFallback =
+    fallbackPath.startsWith('/') && !fallbackPath.startsWith('//')
+      ? fallbackPath
+      : '/customer-says'
+  let target = safeFallback
+  if (typeof window !== 'undefined') {
+    const candidate = `${window.location.pathname}${window.location.search}`
+    if (candidate.startsWith('/') && !candidate.startsWith('//')) {
+      target = candidate
+    }
+  }
+  return `/account/login?next=${encodeURIComponent(target)}`
+}
+
+/**
+ * Resolves honest moderation feedback from a successful feedback BFF response.
+ * Treats any submission as pending moderation unless the server explicitly confirms
+ * `status === 'approved'` AND `requires_approval === false`.
+ */
+export function resolveFeedbackSubmissionReceipt(
+  body: {
+    status?: unknown
+    requires_approval?: unknown
+  } | null | undefined,
+  kind: 'review' | 'question' | 'reply'
+): FeedbackSubmissionReceipt {
+  const isApproved =
+    body?.status === 'approved' && body?.requires_approval === false
+
+  if (!isApproved) {
+    if (kind === 'review') {
+      return {
+        status: 'pending',
+        requiresApproval: true,
+        title: 'Submitted for review',
+        notice:
+          'Thank you! Your review has been received and will appear once approved by our team.',
+      }
+    }
+    if (kind === 'reply') {
+      return {
+        status: 'pending',
+        requiresApproval: true,
+        title: 'Reply submitted',
+        notice:
+          'Thank you! Your reply is pending moderation and will appear once approved.',
+      }
+    }
+    return {
+      status: 'pending',
+      requiresApproval: true,
+      title: 'Question submitted',
+      notice:
+        'Thank you! Your question is pending moderation and will appear once approved.',
+    }
+  }
+
+  if (kind === 'review') {
+    return {
+      status: 'approved',
+      requiresApproval: false,
+      title: 'Review published',
+      notice: 'Thank you! Your 365D4U store review has been published.',
+    }
+  }
+  if (kind === 'reply') {
+    return {
+      status: 'approved',
+      requiresApproval: false,
+      title: 'Reply posted',
+      notice: 'Thank you! Your reply has been published.',
+    }
+  }
+  return {
+    status: 'approved',
+    requiresApproval: false,
+    title: 'Question posted',
+    notice: 'Thank you! Your question has been published.',
+  }
+}
+
 export interface PendingPdpInteractionIntent {
   tab: PdpInteractionTab
   shouldScroll: boolean
@@ -376,18 +476,18 @@ export function isValidFeedbackEmail(raw: string): boolean {
 }
 
 export function validateQaSubmission(input: {
-  name: string
-  email: string
+  name?: string
   content: string
+  requireName?: boolean
 }): string | null {
-  const cleanName = input.name.trim()
+  const cleanName = typeof input.name === 'string' ? input.name.trim() : ''
   const cleanContent = input.content.trim()
 
-  if (!cleanName || cleanName.length > 100) {
-    return 'Please enter your name (up to 100 characters).'
+  if (input.requireName && !cleanName) {
+    return 'Please enter a display name (up to 100 characters).'
   }
-  if (!isValidFeedbackEmail(input.email)) {
-    return 'Please enter a valid email address.'
+  if (cleanName.length > 100) {
+    return 'Display name must be 100 characters or fewer.'
   }
   if (cleanContent.length < 3 || cleanContent.length > 5000) {
     return 'Please enter a message between 3 and 5,000 characters.'
@@ -397,17 +497,17 @@ export function validateQaSubmission(input: {
 
 export function validateStoreReviewSubmission(input: {
   rating: number
-  name: string
-  email: string
+  name?: string
   content: string
+  requireName?: boolean
 }): string | null {
   if (!Number.isInteger(input.rating) || input.rating < 1 || input.rating > 5) {
     return 'Please select a star rating from 1 to 5.'
   }
   return validateQaSubmission({
     name: input.name,
-    email: input.email,
     content: input.content,
+    requireName: input.requireName,
   })
 }
 
@@ -423,12 +523,17 @@ export function mapFeedbackSubmissionError(
   const normalizedCode = typeof code === 'string' ? code.trim().toUpperCase() : ''
 
   switch (normalizedCode) {
+    case 'AUTH_REQUIRED':
+    case 'SESSION_REVOKED':
+    case 'UNAUTHORIZED':
+    case 'TOKEN_EXPIRED':
+      return 'Your session has expired. Please sign in again to submit.'
     case 'INVALID_EMAIL':
       return 'Please enter a valid email address.'
     case 'INVALID_INPUT':
       return kind === 'review'
-        ? 'Please review your name, rating, and comment, then try again.'
-        : 'Please check your name, email, and message, then try again.'
+        ? 'Please review your display name, rating, and comment, then try again.'
+        : 'Please check your display name and message, then try again.'
     case 'INVALID_MEDIA':
       return 'One or more attachments could not be accepted. Please remove them and try again.'
     case 'RATE_LIMITED':
@@ -451,6 +556,9 @@ export function mapFeedbackSubmissionError(
       break
   }
 
+  if (status === 401) {
+    return 'Your session has expired. Please sign in again to submit.'
+  }
   if (status === 429) {
     return 'Too many submissions right now. Please wait a moment and try again.'
   }
@@ -465,8 +573,8 @@ export function mapFeedbackSubmissionError(
   }
   if (status === 400 || status === 422) {
     return kind === 'review'
-      ? 'Please review your name, rating, and comment, then try again.'
-      : 'Please check your name, email, and message, then try again.'
+      ? 'Please review your display name, rating, and comment, then try again.'
+      : 'Please check your display name and message, then try again.'
   }
 
   return kind === 'review'
@@ -479,6 +587,16 @@ export function mapFeedbackSubmissionError(
  * exposing raw network, storage, or upstream diagnostic messages.
  */
 export function mapMediaUploadError(err: unknown): string {
+  const status =
+    err && typeof err === 'object' && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : null
+  if (status === 401) {
+    return 'Your session has expired. Please sign in again to upload media.'
+  }
+  if (status === 429) {
+    return 'Too many uploads right now. Please wait a moment and try again.'
+  }
   const msg = err instanceof Error ? err.message : ''
   if (/file is empty/i.test(msg)) {
     return 'File is empty.'

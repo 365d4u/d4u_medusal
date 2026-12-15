@@ -310,7 +310,35 @@ const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
   '/account/checkout-resume',
 ])
 
-const ALLOWED_EXACT_STOREFRONT_PATHS = new Set(['/cart', '/shop'])
+const ALLOWED_EXACT_STOREFRONT_PATHS = new Set(['/cart', '/shop', '/customer-says'])
+
+function isAllowedCustomerSaysSearch(searchParams: URLSearchParams): boolean {
+  const allowedKeys = new Set(['page', 'rating', 'sort'])
+  for (const [key, value] of searchParams.entries()) {
+    if (!allowedKeys.has(key)) return false
+    if (key === 'page' && !/^[1-9]\d{0,4}$/.test(value)) return false
+    if (key === 'rating' && !/^[1-5]$/.test(value)) return false
+    if (
+      key === 'sort' &&
+      value !== 'date_desc' &&
+      value !== 'rating_desc' &&
+      value !== 'rating_asc'
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function isAllowedProductSearch(searchParams: URLSearchParams): boolean {
+  const entries = Array.from(searchParams.entries())
+  if (entries.length === 0) return true
+  if (entries.length !== 1) return false
+  const [key, value] = entries[0]
+  if (key === 'wishlist' && value === 'pending') return true
+  if (key === 'discussion_page' && /^[1-9]\d{0,4}$/.test(value)) return true
+  return false
+}
 
 /**
  * Extracts the raw return path parameter from login search params, supporting
@@ -405,7 +433,8 @@ export function sanitizeAccountNextPath(
       /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname))
 
   const isAllowedStorefrontPath =
-    parsed.search === '' && ALLOWED_EXACT_STOREFRONT_PATHS.has(pathname)
+    (parsed.search === '' && ALLOWED_EXACT_STOREFRONT_PATHS.has(pathname)) ||
+    (pathname === '/customer-says' && isAllowedCustomerSaysSearch(parsed.searchParams))
 
   const isAllowedPayReturnPath =
     pathname === '/pay/return' &&
@@ -413,7 +442,7 @@ export function sanitizeAccountNextPath(
 
   const isAllowedProductPath =
     /^\/product\/[A-Za-z0-9._-]{1,160}$/.test(pathname) &&
-    (parsed.search === '' || parsed.search === '?wishlist=pending')
+    isAllowedProductSearch(parsed.searchParams)
 
   if (
     !isAllowedAccountPath &&

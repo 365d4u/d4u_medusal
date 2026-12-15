@@ -1046,7 +1046,7 @@ export function isSessionAuth401(
   return message === 'Unauthorized'
 }
 
-function buildForwardedClientHeaders(
+export function buildForwardedClientHeaders(
   request: Request,
   extra: Record<string, string> = {}
 ): Record<string, string> {
