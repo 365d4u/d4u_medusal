@@ -758,6 +758,74 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       created_at: '2026-12-06T00:00:00.000Z',
     },
     {
+      id: 'prod_item233_cents_range',
+      sales_channel_id: 'sc_default',
+      region_id: 'reg_usd',
+      handle: 'bespoke-fractional-pendant',
+      title: 'Bespoke Diamond Cluster Pendant',
+      subtitle: null,
+      thumbnail: 'https://img.365d4u.com/item233-cluster.png',
+      hover_image: null,
+      video_url: null,
+      video_width: null,
+      video_height: null,
+      currency_code: 'usd',
+      from_price: null,
+      compare_at_price: null,
+      has_price_range: false,
+      is_ready_to_ship: false,
+      requires_quote: true,
+      custom_pricing: {
+        pricing_mode: 'custom_quote' as const,
+        currency_code: 'usd' as const,
+        deposit_cents: 10000,
+        estimated_total_min_cents: 129999,
+        estimated_total_max_cents: 159999,
+        estimated_price_note: null,
+        self_serve_deposit_enabled: false,
+      },
+      in_stock: false,
+      sale: null,
+      rating_avg: 4.9,
+      review_count: 7,
+      category_handles: ['high-custom'],
+      created_at: '2026-12-05T12:00:00.000Z',
+    },
+    {
+      id: 'prod_item233_high_ticket_range',
+      sales_channel_id: 'sc_default',
+      region_id: 'reg_usd',
+      handle: 'bespoke-high-ticket-diamond-chain',
+      title: 'High-Ticket 18K VVS Diamond Chain',
+      subtitle: null,
+      thumbnail: 'https://img.365d4u.com/item233-highticket.png',
+      hover_image: null,
+      video_url: null,
+      video_width: null,
+      video_height: null,
+      currency_code: 'usd',
+      from_price: null,
+      compare_at_price: null,
+      has_price_range: false,
+      is_ready_to_ship: false,
+      requires_quote: true,
+      custom_pricing: {
+        pricing_mode: 'custom_quote' as const,
+        currency_code: 'usd' as const,
+        deposit_cents: 10000,
+        estimated_total_min_cents: 1250095,
+        estimated_total_max_cents: 1850099,
+        estimated_price_note: null,
+        self_serve_deposit_enabled: false,
+      },
+      in_stock: false,
+      sale: null,
+      rating_avg: 5,
+      review_count: 9,
+      category_handles: ['high-custom'],
+      created_at: '2026-12-05T06:00:00.000Z',
+    },
+    {
       id: 'prod_item233_standard',
       sales_channel_id: 'sc_default',
       region_id: 'reg_usd',
@@ -1209,6 +1277,18 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
         secondary: 'Made to order · Request a quote',
         kind: 'quote_only',
       },
+      {
+        id: 'prod_item233_cents_range',
+        primary: 'Est. $1,299.99 – $1,599.99',
+        secondary: '$100 deposit to start',
+        kind: 'range',
+      },
+      {
+        id: 'prod_item233_high_ticket_range',
+        primary: 'Est. $12,500.95 – $18,500.99',
+        secondary: '$100 deposit to start',
+        kind: 'range',
+      },
     ]
 
     // 1. /shop desktop (1440x900)
@@ -1248,18 +1328,18 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
         for (const card of cards) {
           const primary = card.querySelector<HTMLElement>('[data-card-price-primary="true"]')
           const secondary = card.querySelector<HTMLElement>('[data-card-price-secondary="true"]')
-          if (primary && primary.scrollWidth > primary.clientWidth + 1) {
+          if (primary && primary.scrollWidth > primary.clientWidth) {
             issues.push(
               `primary truncated (${primary.textContent?.trim()}): scrollWidth=${primary.scrollWidth} > clientWidth=${primary.clientWidth}`
             )
           }
-          if (secondary && secondary.scrollWidth > secondary.clientWidth + 1) {
+          if (secondary && secondary.scrollWidth > secondary.clientWidth) {
             issues.push(
               `secondary truncated (${secondary.textContent?.trim()}): scrollWidth=${secondary.scrollWidth} > clientWidth=${secondary.clientWidth}`
             )
           }
           const waterfallFooter = card.closest<HTMLElement>('[data-waterfall-card] > div:last-child')
-          if (waterfallFooter && waterfallFooter.scrollHeight > waterfallFooter.clientHeight + 1) {
+          if (waterfallFooter && waterfallFooter.scrollHeight > waterfallFooter.clientHeight) {
             issues.push(
               `waterfall footer vertically clipped (${primary?.textContent?.trim()} / ${secondary?.textContent?.trim()}): scrollHeight=${waterfallFooter.scrollHeight} > clientHeight=${waterfallFooter.clientHeight}`
             )

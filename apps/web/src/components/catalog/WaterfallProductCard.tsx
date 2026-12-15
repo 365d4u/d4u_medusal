@@ -552,7 +552,7 @@ export function WaterfallProductCard({
             >
               <div
                 data-card-price-primary="true"
-                className="text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111] whitespace-nowrap"
+                className="text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
               >
                 {customPricingDisplay.primary_label}
               </div>
