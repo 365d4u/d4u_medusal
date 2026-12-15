@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -342,15 +343,60 @@ class Deployment(HostCase):
         for module in ('auth', 'orders', 'order-routes', 'handlers', 'middlewares'):
             self.assertIn('compat/woo-mobile/' + module, host.WOO_ENTRIES)
 
-    def test_pinned_archive_without_worktree_or_storefront(self):
-        sha, data = deploy['package']('web', 'HEAD')
-        self.assertRegex(sha, r'^[a-f0-9]{40}$')
+    def test_release_archives_include_only_app_and_required_dependencies(self):
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=SCRIPTS, text=True).strip()
+        for app in ('backend', 'web'):
+            sha, data = deploy['package'](app, 'HEAD')
+            self.assertEqual(sha, head)
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                names = {item.name for item in tar if item.isfile()}
+            roots = {'package.json', 'package-lock.json'} if app == 'backend' else set()
+            prefixes = (f'apps/{app}/', 'packages/contracts/')
+            if app == 'backend':
+                prefixes += ('packages/customization-core/',)
+            self.assertTrue(roots <= names)
+            self.assertTrue(all(p.startswith(prefixes) for p in names - roots))
+            self.assertFalse(any(re.search(r'/(\.env|\.medusa/|\.next/)', p) for p in names))
+            self.assertIn(f'apps/{app}/package-lock.json', names)
+            self.assertIn('packages/contracts/src/index.ts', names)
+            if app == 'web':
+                self.assertIn('packages/contracts/src/storefront.ts', names)
+
+    def test_pinned_archive_excludes_tracked_outputs_and_worktree_changes(self):
+        package = deploy['package']
+        repo = self.root/'repo'
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(['git', '-c', 'user.name=Fixture', '-c', 'user.email=test@example.test',
+                                            *args], cwd=repo, text=True).strip()
+
+        required = {'apps/web/package.json', 'apps/web/package-lock.json', 'packages/contracts/src/index.ts'}
+        for name in required | {'apps/web/.next/static/chunk.js', 'apps/web/.env.local', 'apps/storefront/old.js',
+                                'packages/contracts/.medusa/server/index.js', 'packages/contracts/.env.test/data'}:
+            path = repo/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('pinned')
+        manifest = repo/'apps/web/package.json'
+        env = dict(PATH=os.environ['PATH'], HOME=str(self.root), GIT_CONFIG_NOSYSTEM='1')
+        with patch.dict(package.__globals__, ROOT=repo), patch.dict(os.environ, env, clear=True):
+            git('init', '-q')
+            git('add', '-f', '.')
+            git('commit', '-qm', 'pinned')
+            pinned = git('rev-parse', 'HEAD')
+            manifest.write_text('newer')
+            git('commit', '-qam', 'newer')
+            manifest.write_text('dirty')
+            (repo/'apps/web/untracked').touch()
+            sha, data = package('web', pinned)
+        self.assertEqual(sha, pinned)
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            names = [item.name for item in tar if item.isfile()]
-        self.assertTrue(all(p.startswith('apps/web/') and '/.env' not in p for p in names))
-        self.assertIn('apps/web/package-lock.json', names)
-        paths = ['apps/backend', 'packages/contracts', 'packages/customization-core']
-        entries = ['apps/backend/package.json', 'apps/backend/package-lock.json']
+            self.assertEqual({item.name for item in tar if item.isfile()}, required)
+            self.assertEqual(tar.extractfile('apps/web/package.json').read(), b'pinned')
+
+    def test_backend_archive_rejects_missing_dependencies_and_private_files(self):
+        paths = ['apps/backend', 'package.json', 'package-lock.json', 'packages/contracts', 'packages/customization-core']
+        entries = ['package.json', 'package-lock.json', 'apps/backend/package.json', 'apps/backend/package-lock.json']
         for pkg in ('contracts', 'customization-core'):
             entries.extend([f'packages/{pkg}/src/index.ts', f'apps/backend/src/shared/{pkg}/index.ts'])
         def validate(names):
@@ -363,7 +409,11 @@ class Deployment(HostCase):
             validate(entries)
         entries.extend('apps/backend/src/' + p + '.ts' for p in host.WOO_ENTRIES)
         validate(entries)
-        for extra in ('apps/storefront/src/server.mjs', 'apps/backend/.env', 'apps/backend/.medusa/server/admin.js'):
+        for missing in ('package.json', 'package-lock.json', 'packages/contracts/src/index.ts'):
+            with self.assertRaises(ValueError):
+                validate([name for name in entries if name != missing])
+        for extra in ('apps/storefront/src/server.mjs', 'apps/backend/.env', 'apps/backend/.medusa/server/admin.js',
+                      'packages/contracts/.env.local', 'packages/contracts/.next/BUILD_ID'):
             with self.assertRaises(ValueError):
                 validate(entries + [extra])
 
@@ -418,9 +468,13 @@ class Deployment(HostCase):
         settings = host.parse_env(host.merge_backend(remote_env(), IAM))
         with patch.object(host, 'execute', execute), patch.object(host, 'check_runtime'):
             self.assertEqual(host.build('backend', RELEASE, node, b'archive', settings), backend)
-        self.assertEqual([args[1] for args, _ in commands], ['-xzf', 'ci', 'run', 'run', '-e'])
-        self.assertIn('--include=dev', commands[1][0])
-        self.assertEqual(commands[2][0][2], 'check:shared')
+        self.assertEqual([args[1] for args, _ in commands], ['-xzf', 'ci', 'ci', 'run', 'run', '-e'])
+        self.assertEqual(commands[1][1]['cwd'], backend.parents[1])
+        self.assertEqual(commands[1][0][:4], (node + '/npm', 'ci', '--ignore-scripts', '--include=dev'))
+        self.assertEqual([kwargs['cwd'] for _, kwargs in commands[2:5]], [backend] * 3)
+        self.assertIn('--include=dev', commands[2][0])
+        self.assertNotIn('--ignore-scripts', commands[2][0])
+        self.assertEqual([args[2] for args, _ in commands[3:5]], ['check:shared', 'build'])
         self.assertIn('runtimePreflight()', commands[-1][0][-1])
         for args, kwargs in commands:
             self.assertEqual(kwargs['user'], os.getuid())
@@ -428,6 +482,7 @@ class Deployment(HostCase):
             self.assertNotIn('IAM_CLIENT_SECRET', str(args))
         self.assertEqual(commands[-1][1]['env']['IAM_CLIENT_SECRET'], IAM['IAM_CLIENT_SECRET'])
         self.assertNotIn('IAM_CLIENT_SECRET', commands[1][1]['env'])
+        self.assertNotIn('IAM_CLIENT_SECRET', commands[2][1]['env'])
 
     def test_target_verifies_live_unit_site_and_database(self):
         drops, relay = self.root/'drops', self.root/'relay.env'
@@ -491,13 +546,73 @@ class Deployment(HostCase):
             self.assertEqual(runtime['WOO_MOBILE_ENABLED'], 'true')
             self.assertEqual(host.ENV.stat().st_mode & 0o777, 0o600)
             self.assertTrue(host.ENV.read_bytes().startswith(original))
-            self.assertIn('candidate/.medusa/server', host.OVERRIDE.read_text())
+            override = host.OVERRIDE.read_text()
+            self.assertIn('candidate/.medusa/server', override)
+            self.assertIn('--max-semi-space-size=64', override)
+            self.assertIn('runtimePreflight()', override)
+            self.assertNotIn(IAM['IAM_CLIENT_SECRET'], override)
             restart.assert_called_once_with(host.BACKEND, legacy=False)
             host.rollback(RELEASE)
         self.assertEqual(host.ENV.read_bytes(), original)
         self.assertFalse(host.OVERRIDE.exists())
         for name in ('65-order-paid-relay.conf', '75-woo-mobile-test.conf'):
             self.assertEqual((self.root/name).read_bytes(), b'unchanged')
+
+    def test_warmup_is_fingerprinted_and_rollback_restores_prior_override(self):
+        previous = b'[Service]\nExecStart=\nExecStart=/old/node cli.js start\n'
+        host.OVERRIDE.write_bytes(previous)
+        before = host.snapshot('backend')
+        override = host.unit('backend', self.root, host.NODE_BIN).encode()
+        files = {**before, host.OVERRIDE: (override, 0o644, host.identity())}
+        with patch.object(host, 'execute'), patch.object(host, 'restart'):
+            host.publish('backend', RELEASE, files)
+            manifest = json.loads((host.BACKUPS/RELEASE/'rollback.json').read_text())
+            self.assertEqual(manifest['after'], host.fingerprints(files))
+            host.OVERRIDE.write_bytes(override.replace(b'--max-semi-space-size=64', b''))
+            with self.assertRaisesRegex(ValueError, 'Current release has changed'):
+                host.rollback(RELEASE)
+            host.OVERRIDE.write_bytes(override)
+            host.rollback(RELEASE)
+        self.assertEqual(host.snapshot('backend'), before)
+
+    def test_backend_start_awaits_warmup_in_cli_process_and_fails_closed(self):
+        unit = host.unit('backend', self.root, host.NODE_BIN)
+        commands = [line.split('=', 1)[1] for line in unit.splitlines() if line.startswith('ExecStart=/')]
+        self.assertEqual(len(commands), 1)
+        argv = shlex.split(commands[0])
+        self.assertEqual(argv[:2], [host.NODE_BIN + '/node', '--max-semi-space-size=64'])
+        server = self.root/'.medusa/server'
+        modules = self.root/'node_modules'
+
+        def write(path, code):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(code)
+
+        for name in ('r2-file', 'paypal', 'oceanpayment'):
+            write(server/'src/modules'/name/'index.js', f"(global.loaded ??= []).push('{name}')")
+        write(modules/'@medusajs/framework/index.js', "global.loaded.push('framework')")
+        write(server/'src/lib/runtime-preflight.js', """
+            exports.runtimePreflight = async () => {
+                await new Promise(resolve => setImmediate(resolve))
+                if (process.env.FAIL) throw new Error(process.env.FAIL)
+                global.loaded.push('ready')
+            }
+        """)
+        write(modules/'@medusajs/cli/cli.js', "console.log(JSON.stringify([global.loaded, process.argv.slice(2)]))")
+
+        def start(**env):
+            return subprocess.run(['node', *argv[1:]], cwd=server, env=dict(PATH=os.environ['PATH'], **env),
+                                  capture_output=True, text=True, timeout=10)
+
+        result = start()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        loaded, args = json.loads(result.stdout)
+        self.assertEqual(loaded, ['r2-file', 'paypal', 'oceanpayment', 'framework', 'ready'])
+        self.assertEqual(args, ['start', '--host', '127.0.0.1', '--port', '9055'])
+        failed = start(FAIL='PRIVATE-SENTINEL')
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failed.stdout, '')
+        self.assertNotIn('PRIVATE-SENTINEL', failed.stderr)
 
     def test_web_first_activation_failure_removes_unit(self):
         unit = host.UNITS / host.WEB
