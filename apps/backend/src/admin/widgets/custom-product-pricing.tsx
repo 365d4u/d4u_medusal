@@ -18,7 +18,7 @@ import {
 } from '@medusajs/ui'
 import { ArrowPath, LockClosedSolid, ShieldCheck, Sparkles } from '@medusajs/icons'
 import type { CustomProductPricingMode } from '../../shared/contracts/custom-product-pricing'
-import { useAdminI18n } from '../lib/admin-i18n'
+import { translateAdmin, useAdminI18n } from '../lib/admin-i18n'
 import {
   CustomOrderApiError,
   customOrdersApi,
@@ -29,21 +29,23 @@ import {
   MAX_ESTIMATED_PRICE_NOTE_LENGTH,
   buildProductPricingFormState,
   getProductPricingDisplayKindLabel,
+  getProductPricingGuidanceExamples,
   getProductPricingSourceMeta,
   validateAndBuildProductPricingPayload,
   type ProductPricingFormState,
   type ProductPricingSpecResponse,
   type ProductPricingSpecSource,
+  type UpdateProductPricingSpecResponse,
 } from '../lib/custom-product-pricing'
 
 type LoadFailureKind = 'forbidden' | 'unavailable_503' | 'error'
 
 interface LoadFailure {
   kind: LoadFailureKind
-  rawMessage?: string
 }
 
 const inFlightSpecLoads = new Map<string, Promise<ProductPricingSpecResponse>>()
+const inFlightSpecSaves = new Map<string, Promise<UpdateProductPricingSpecResponse>>()
 const recentForbiddenLoads = new Map<string, number>()
 const FORBIDDEN_DEDUPE_WINDOW_MS = 5000
 
@@ -96,18 +98,36 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
   const [form, setForm] = useState<ProductPricingFormState | null>(null)
 
   const [dirty, setDirty] = useState(false)
-  const [savingProductId, setSavingProductId] = useState<string | null>(null)
+  const [savingProductIds, setSavingProductIds] = useState<string[]>([])
   const [saveError, setSaveError] = useState<string | null>(null)
   const [writeForbidden, setWriteForbidden] = useState(false)
   const [submitAttempted, setSubmitAttempted] = useState(false)
 
-  const saving = Boolean(productId && savingProductId === productId)
+  const saving = Boolean(
+    productId && (savingProductIds.includes(productId) || inFlightSpecSaves.has(productId))
+  )
   const reqSeqRef = useRef(0)
 
-  const applyServerSpec = useCallback((res: ProductPricingSpecResponse) => {
-    const nextForm = buildProductPricingFormState(res.resolved_pricing)
-    setSource(res.source)
-    setUpdatedAt(res.spec?.updated_at ?? null)
+  const applyServerSpec = useCallback(
+    (res: ProductPricingSpecResponse, options: { preserveSaveError?: boolean } = {}) => {
+      const nextForm = buildProductPricingFormState(res.resolved_pricing)
+      setSource(res.source)
+      setUpdatedAt(res.spec?.updated_at ?? null)
+      setBaseline(nextForm)
+      setForm(nextForm)
+      setDirty(false)
+      if (!options.preserveSaveError) {
+        setSaveError(null)
+      }
+      setSubmitAttempted(false)
+    },
+    []
+  )
+
+  const applySavedSpec = useCallback((updated: UpdateProductPricingSpecResponse) => {
+    const nextForm = buildProductPricingFormState(updated.spec)
+    setSource('spec')
+    setUpdatedAt(updated.spec.updated_at)
     setBaseline(nextForm)
     setForm(nextForm)
     setDirty(false)
@@ -123,10 +143,50 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
       setLoadFailure(null)
       setSaveError(null)
       setWriteForbidden(false)
+
+      // If this product already has an in-flight PUT, NEVER fire a pre-commit GET that would
+      // establish a stale baseline. Keep it locked until the in-flight PUT settles.
+      const pendingSave = inFlightSpecSaves.get(targetProductId)
+      let preserveSaveErrorAfterPendingFailure = false
+      if (pendingSave) {
+        setSavingProductIds(prev =>
+          prev.includes(targetProductId) ? prev : [...prev, targetProductId]
+        )
+        try {
+          const updated = await pendingSave
+          if (seq !== reqSeqRef.current) return
+          applySavedSpec(updated)
+          return
+        } catch (err) {
+          if (seq !== reqSeqRef.current) return
+          preserveSaveErrorAfterPendingFailure = true
+          if (err instanceof CustomOrderApiError && err.status === 403) {
+            setWriteForbidden(true)
+            setSaveError(translateAdmin('d4u.widgets.customPricing.writeForbiddenError'))
+          } else if (
+            err instanceof CustomOrderApiError &&
+            (err.status === 503 || err.code === 'IAM_UNAVAILABLE')
+          ) {
+            setSaveError(translateAdmin('d4u.widgets.customPricing.saveUnavailable503'))
+          } else {
+            setSaveError(translateAdmin('d4u.widgets.customPricing.saveFailedFallback'))
+          }
+        } finally {
+          setSavingProductIds(prev =>
+            inFlightSpecSaves.has(targetProductId)
+              ? prev
+              : prev.filter(id => id !== targetProductId)
+          )
+          if (seq === reqSeqRef.current && !preserveSaveErrorAfterPendingFailure) {
+            setLoading(false)
+          }
+        }
+      }
+
       try {
-        const res = await fetchProductPricingSpecOnce(targetProductId, force)
+        const res = await fetchProductPricingSpecOnce(targetProductId, force || preserveSaveErrorAfterPendingFailure)
         if (seq !== reqSeqRef.current) return
-        applyServerSpec(res)
+        applyServerSpec(res, { preserveSaveError: preserveSaveErrorAfterPendingFailure })
       } catch (err) {
         if (seq !== reqSeqRef.current) return
         if (err instanceof CustomOrderApiError) {
@@ -135,16 +195,10 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
           } else if (err.status === 503 || err.code === 'IAM_UNAVAILABLE') {
             setLoadFailure({ kind: 'unavailable_503' })
           } else {
-            setLoadFailure({
-              kind: 'error',
-              rawMessage: err.message || undefined,
-            })
+            setLoadFailure({ kind: 'error' })
           }
         } else {
-          setLoadFailure({
-            kind: 'error',
-            rawMessage: err instanceof Error && err.message ? err.message : undefined,
-          })
+          setLoadFailure({ kind: 'error' })
         }
       } finally {
         if (seq === reqSeqRef.current) {
@@ -152,7 +206,7 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
         }
       }
     },
-    [applyServerSpec]
+    [applySavedSpec, applyServerSpec]
   )
 
   useEffect(() => {
@@ -218,22 +272,24 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
     }
 
     const targetProductId = productId
+    if (inFlightSpecSaves.has(targetProductId)) return
     const seq = reqSeqRef.current
-    setSavingProductId(targetProductId)
+    inFlightSpecLoads.delete(targetProductId)
+    const savePromise = customOrdersApi
+      .updateProductPricingSpec(targetProductId, validation.payload)
+      .finally(() => {
+        if (inFlightSpecSaves.get(targetProductId) === savePromise) {
+          inFlightSpecSaves.delete(targetProductId)
+        }
+      })
+    inFlightSpecSaves.set(targetProductId, savePromise)
+    setSavingProductIds(prev =>
+      prev.includes(targetProductId) ? prev : [...prev, targetProductId]
+    )
     try {
-      const updated = await customOrdersApi.updateProductPricingSpec(
-        targetProductId,
-        validation.payload
-      )
+      const updated = await savePromise
       if (seq !== reqSeqRef.current) return
-      const nextForm = buildProductPricingFormState(updated.spec)
-      setSource('spec')
-      setUpdatedAt(updated.spec.updated_at)
-      setBaseline(nextForm)
-      setForm(nextForm)
-      setDirty(false)
-      setSaveError(null)
-      setSubmitAttempted(false)
+      applySavedSpec(updated)
       toast.success(t('d4u.widgets.customPricing.savedToast'))
     } catch (err) {
       if (seq !== reqSeqRef.current) return
@@ -252,19 +308,19 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
           return
         }
       }
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : t('d4u.widgets.customPricing.saveFailedFallback')
+      const msg = t('d4u.widgets.customPricing.saveFailedFallback')
       setSaveError(msg)
       toast.error(msg)
     } finally {
-      setSavingProductId(prev => (prev === targetProductId ? null : prev))
+      setSavingProductIds(prev =>
+        inFlightSpecSaves.has(targetProductId) ? prev : prev.filter(id => id !== targetProductId)
+      )
     }
   }
 
   const sourceMeta = getProductPricingSourceMeta(source, locale)
   const currencyLabel = formatCurrencyCode(form?.currency_code)
+  const guidanceExamples = getProductPricingGuidanceExamples(form?.currency_code)
   const isNonUsdCurrency = Boolean(form && form.currency_code.trim().toLowerCase() !== 'usd')
   const canSave = !saving && !writeForbidden && (dirty || source === 'legacy_heuristic')
 
@@ -291,6 +347,11 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                 data-testid="custom-pricing-currency-badge"
               >
                 {t('d4u.widgets.customPricing.currencyBadge', { currency: currencyLabel })}
+              </Badge>
+            )}
+            {saving && loading && (
+              <Badge color="blue" size="2xsmall" data-testid="custom-pricing-saving-badge">
+                {t('d4u.common.saving')}
               </Badge>
             )}
             {writeForbidden && (
@@ -360,7 +421,7 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                     ? t('d4u.widgets.customPricing.forbiddenDesc')
                     : loadFailure.kind === 'unavailable_503'
                       ? t('d4u.widgets.customPricing.unavailable503Desc')
-                      : loadFailure.rawMessage || t('d4u.widgets.customPricing.loadErrorFallback')}
+                      : t('d4u.widgets.customPricing.loadErrorFallback')}
                 </Text>
               </div>
             </Alert>
@@ -599,7 +660,10 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                         </Text>
                       ) : (
                         <Hint className="mt-1.5 text-ui-fg-subtle">
-                          {t('d4u.widgets.customPricing.estimateGuidance')}
+                          {t('d4u.widgets.customPricing.estimateGuidance', {
+                            rangeExample: guidanceExamples.rangeExample,
+                            singleExample: guidanceExamples.singleExample,
+                          })}
                         </Hint>
                       )}
                     </div>

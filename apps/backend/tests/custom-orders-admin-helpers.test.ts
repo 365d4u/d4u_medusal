@@ -3,8 +3,13 @@ import assert from 'node:assert/strict'
 import {
   applyDraftReferencePricingSuggestion,
   buildProductPricingFormState,
+  classifyReferenceCatalogError,
+  classifyReferenceSpecError,
   formatCentsForPricingInput,
   formatProductSpecShortSummary,
+  getProductPricingGuidanceExamples,
+  getReferenceCatalogErrorMessage,
+  getReferenceSpecErrorMessage,
   resolveDraftReferencePricingSuggestion,
   validateAndBuildProductPricingPayload,
 } from '../src/admin/lib/custom-product-pricing'
@@ -1232,4 +1237,31 @@ test('resolveDraftReferencePricingSuggestion and applyDraftReferencePricingSugge
     ),
     '非标定制报价'
   )
+
+  // Dynamic currency guidance examples format according to active currency
+  assert.deepEqual(getProductPricingGuidanceExamples('usd'), {
+    rangeExample: '$950 – $1,500',
+    singleExample: '$1,200',
+  })
+  assert.deepEqual(getProductPricingGuidanceExamples('eur'), {
+    rangeExample: '€950 – €1,500',
+    singleExample: '€1,200',
+  })
+
+  // Reference catalog & spec error classifiers localize 503 IAM_UNAVAILABLE and network failures without English leakage in zhCN
+  const iam503 = new CustomOrderApiError(503, 'IAM_UNAVAILABLE', 'IAM service unavailable')
+  const netErr = new TypeError('Failed to fetch')
+  assert.equal(classifyReferenceCatalogError(iam503), 'unavailable_503')
+  assert.equal(classifyReferenceCatalogError(netErr), 'network')
+  assert.equal(classifyReferenceSpecError(iam503), 'unavailable_503')
+  assert.equal(classifyReferenceSpecError(netErr), 'network')
+  assert.equal(classifyReferenceSpecError(new CustomOrderApiError(404, 'NOT_FOUND', 'Not found')), 'not_found')
+  assert.equal(classifyReferenceSpecError(new CustomOrderApiError(403, 'FORBIDDEN', 'Forbidden')), 'forbidden')
+
+  const zhCat503 = getReferenceCatalogErrorMessage('unavailable_503', 'zhCN')
+  const zhSpec503 = getReferenceSpecErrorMessage('unavailable_503', 'zhCN')
+  const zhSpecNet = getReferenceSpecErrorMessage('network', 'zhCN')
+  assert.match(zhCat503, /503/)
+  assert.match(zhSpec503, /503/)
+  assert.doesNotMatch(zhCat503 + zhSpec503 + zhSpecNet, /IAM service unavailable|Failed to fetch/i)
 })

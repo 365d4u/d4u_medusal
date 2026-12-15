@@ -58,9 +58,15 @@ import {
 } from '../../lib/custom-orders-api'
 import {
   applyDraftReferencePricingSuggestion,
+  classifyReferenceCatalogError,
+  classifyReferenceSpecError,
   formatProductSpecShortSummary,
+  getReferenceCatalogErrorMessage,
+  getReferenceSpecErrorMessage,
   resolveDraftReferencePricingSuggestion,
   type ProductPricingSpecResponse,
+  type ReferenceCatalogErrorKind,
+  type ReferenceSpecErrorKind,
 } from '../../lib/custom-product-pricing'
 import { translateAdmin, useAdminI18n } from '../../lib/admin-i18n'
 
@@ -220,10 +226,11 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
   const [refCatalogAttempted, setRefCatalogAttempted] = useState(false)
   const [refProductsLoading, setRefProductsLoading] = useState(false)
   const [refProductsForbidden, setRefProductsForbidden] = useState(false)
-  const [refCatalogError, setRefCatalogError] = useState<string | null>(null)
+  const [refCatalogErrorKind, setRefCatalogErrorKind] =
+    useState<ReferenceCatalogErrorKind | null>(null)
   const [selectedRefProductId, setSelectedRefProductId] = useState('')
   const [refSpecLoading, setRefSpecLoading] = useState(false)
-  const [refSpecError, setRefSpecError] = useState<string | null>(null)
+  const [refSpecErrorKind, setRefSpecErrorKind] = useState<ReferenceSpecErrorKind | null>(null)
   const [refSpecResponse, setRefSpecResponse] = useState<ProductPricingSpecResponse | null>(null)
 
   const refProductsReqSeqRef = useRef(0)
@@ -254,14 +261,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     const seq = ++refProductsReqSeqRef.current
     setRefCatalogAttempted(true)
     setRefProductsLoading(true)
-    setRefCatalogError(null)
+    setRefCatalogErrorKind(null)
     try {
       const res = await customOrdersApi.listReferenceProducts({ q: query, limit: 20 })
       if (seq !== refProductsReqSeqRef.current) return
       const products = Array.isArray(res.products) ? res.products : []
       setRefProducts(products)
       setRefProductsForbidden(false)
-      setRefCatalogError(null)
+      setRefCatalogErrorKind(null)
       if (products.length > 0) {
         try {
           const batch = await customOrdersApi.listProductPricingSpecs(products.map(p => p.id))
@@ -275,14 +282,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       if (seq !== refProductsReqSeqRef.current) return
       if (err instanceof CustomOrderApiError && err.status === 403) {
         setRefProductsForbidden(true)
-        setRefCatalogError(null)
+        setRefCatalogErrorKind(null)
         setRefProducts([])
       } else {
-        setRefCatalogError(
-          err instanceof Error && err.message
-            ? err.message
-            : translateAdmin('d4u.customOrders.csBilling.referenceProductCatalogError')
-        )
+        setRefCatalogErrorKind(classifyReferenceCatalogError(err))
       }
     } finally {
       if (seq === refProductsReqSeqRef.current) {
@@ -295,7 +298,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     const nextId = rawProductId === '__none__' ? '' : rawProductId.trim()
     const seq = ++refSpecReqSeqRef.current
     setSelectedRefProductId(nextId)
-    setRefSpecError(null)
+    setRefSpecErrorKind(null)
     setRefSpecResponse(null)
 
     // Immediately clear any previously auto-filled values before loading the next product
@@ -352,11 +355,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       setDraftProductTotalAutoFilled(applied.productTotalAutoFilled)
     } catch (err) {
       if (seq !== refSpecReqSeqRef.current) return
-      setRefSpecError(
-        err instanceof Error && err.message
-          ? err.message
-          : translateAdmin('d4u.customOrders.csBilling.referenceProductLoadError')
-      )
+      setRefSpecErrorKind(classifyReferenceSpecError(err))
     } finally {
       if (seq === refSpecReqSeqRef.current) {
         setRefSpecLoading(false)
@@ -397,7 +396,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       setRefProductSearch('')
       setSelectedRefProductId('')
       setRefSpecLoading(false)
-      setRefSpecError(null)
+      setRefSpecErrorKind(null)
       setRefSpecResponse(null)
     },
     [defaultPolicyCode]
@@ -873,7 +872,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
         toast.error(t('d4u.customOrders.csBilling.toasts.refProductStillLoading'))
         return
       }
-      if (refSpecError || refSpecResponse?.product_id !== selectedRefProductId) {
+      if (refSpecErrorKind || refSpecResponse?.product_id !== selectedRefProductId) {
         toast.error(t('d4u.customOrders.csBilling.toasts.refProductUnconfirmed'))
         return
       }
@@ -1275,7 +1274,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                       color={
                         refSpecLoading
                           ? 'blue'
-                          : refSpecError || refSpecResponse?.product_id !== selectedRefProductId
+                          : refSpecErrorKind || refSpecResponse?.product_id !== selectedRefProductId
                             ? 'red'
                             : 'green'
                       }
@@ -1286,7 +1285,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                         ? t('d4u.customOrders.csBilling.referenceProductLoadingBadge', {
                             id: selectedRefProductId,
                           })
-                        : refSpecError || refSpecResponse?.product_id !== selectedRefProductId
+                        : refSpecErrorKind || refSpecResponse?.product_id !== selectedRefProductId
                           ? t('d4u.customOrders.csBilling.referenceProductErrorBadge', {
                               id: selectedRefProductId,
                             })
@@ -1405,13 +1404,13 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 </Text>
               )}
 
-              {refCatalogError && !refProductsForbidden && (
+              {refCatalogErrorKind && !refProductsForbidden && (
                 <div
                   className="mt-2 flex flex-wrap items-center gap-2"
                   data-testid="draft-ref-catalog-error"
                 >
                   <Text size="xsmall" className="text-ui-fg-error">
-                    {refCatalogError}
+                    {getReferenceCatalogErrorMessage(refCatalogErrorKind, locale)}
                   </Text>
                   <Button
                     type="button"
@@ -1432,10 +1431,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 </Text>
               )}
 
-              {refSpecError && (
+              {refSpecErrorKind && (
                 <div className="mt-2 flex flex-col gap-0.5" data-testid="draft-ref-spec-error">
                   <Text size="xsmall" className="text-ui-fg-error">
-                    {refSpecError}
+                    {getReferenceSpecErrorMessage(refSpecErrorKind, locale)}
                   </Text>
                   <Text size="xsmall" className="text-ui-fg-subtle">
                     {t('d4u.customOrders.csBilling.referenceProductUnconfirmedHint')}

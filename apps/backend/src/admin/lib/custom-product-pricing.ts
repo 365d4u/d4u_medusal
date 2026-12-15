@@ -9,6 +9,7 @@ import {
 } from '../../shared/contracts/custom-product-pricing'
 import { translateAdmin } from './admin-i18n'
 import {
+  CustomOrderApiError,
   MAX_CUSTOM_ORDER_AMOUNT_CENTS,
   formatCentsToMajor,
   formatCurrencyCode,
@@ -418,4 +419,142 @@ export function formatProductSpecShortSummary(
     )
   }
   return translateAdmin('d4u.customOrders.csBilling.summaryQuoteOnly', undefined, locale)
+}
+
+export function getProductPricingGuidanceExamples(currencyCode?: string | null): {
+  rangeExample: string
+  singleExample: string
+} {
+  const normalizedCurrency = (currencyCode || 'usd').trim().toLowerCase() || 'usd'
+  try {
+    const rangeDisplay = formatCustomProductPricingDisplay(
+      normalizeCustomProductPricingInput({
+        pricing_mode: 'custom_quote',
+        currency_code: normalizedCurrency,
+        estimated_total_min_cents: 95000,
+        estimated_total_max_cents: 150000,
+      })
+    )
+    const singleDisplay = formatCustomProductPricingDisplay(
+      normalizeCustomProductPricingInput({
+        pricing_mode: 'custom_quote',
+        currency_code: normalizedCurrency,
+        estimated_total_min_cents: 120000,
+        estimated_total_max_cents: 120000,
+      })
+    )
+    return {
+      rangeExample: rangeDisplay.range_label ?? '$950 – $1,500',
+      singleExample: singleDisplay.range_label ?? '$1,200',
+    }
+  } catch {
+    return {
+      rangeExample: '$950 – $1,500',
+      singleExample: '$1,200',
+    }
+  }
+}
+
+export type ReferenceCatalogErrorKind = 'unavailable_503' | 'network' | 'generic'
+export type ReferenceSpecErrorKind =
+  | 'not_found'
+  | 'forbidden'
+  | 'unavailable_503'
+  | 'network'
+  | 'generic'
+
+export function classifyReferenceCatalogError(err: unknown): ReferenceCatalogErrorKind {
+  if (err instanceof CustomOrderApiError) {
+    if (
+      err.status === 503 ||
+      err.code === 'IAM_UNAVAILABLE' ||
+      err.code === 'CUSTOMIZATION_UNAVAILABLE'
+    ) {
+      return 'unavailable_503'
+    }
+    return 'generic'
+  }
+  return 'network'
+}
+
+export function classifyReferenceSpecError(err: unknown): ReferenceSpecErrorKind {
+  if (err instanceof CustomOrderApiError) {
+    if (err.status === 404 || err.code === 'NOT_FOUND') return 'not_found'
+    if (err.status === 403 || err.code === 'FORBIDDEN') return 'forbidden'
+    if (
+      err.status === 503 ||
+      err.code === 'IAM_UNAVAILABLE' ||
+      err.code === 'CUSTOMIZATION_UNAVAILABLE'
+    ) {
+      return 'unavailable_503'
+    }
+    return 'generic'
+  }
+  return 'network'
+}
+
+export function getReferenceCatalogErrorMessage(
+  kind: ReferenceCatalogErrorKind,
+  locale?: string | null
+): string {
+  switch (kind) {
+    case 'unavailable_503':
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductCatalogUnavailable503',
+        undefined,
+        locale
+      )
+    case 'network':
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductCatalogNetworkError',
+        undefined,
+        locale
+      )
+    case 'generic':
+    default:
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductCatalogError',
+        undefined,
+        locale
+      )
+  }
+}
+
+export function getReferenceSpecErrorMessage(
+  kind: ReferenceSpecErrorKind,
+  locale?: string | null
+): string {
+  switch (kind) {
+    case 'not_found':
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductNotFound',
+        undefined,
+        locale
+      )
+    case 'forbidden':
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductForbidden',
+        undefined,
+        locale
+      )
+    case 'unavailable_503':
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductUnavailable503',
+        undefined,
+        locale
+      )
+    case 'network':
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductNetworkError',
+        undefined,
+        locale
+      )
+    case 'generic':
+    default:
+      return translateAdmin(
+        'd4u.customOrders.csBilling.referenceProductLoadError',
+        undefined,
+        locale
+      )
+  }
 }

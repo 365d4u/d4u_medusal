@@ -1860,6 +1860,27 @@ test('custom-orders Tab 1 blocks stale/404 reference drafts, guards non-USD curr
   assert.equal(await page.getByTestId('draft-ref-search-input').inputValue(), '')
   assert.equal(await page.getByTestId('draft-price-input').inputValue(), '')
   assert.equal(await page.getByTestId('draft-deposit-input').inputValue(), '')
+
+  // 6. P2-1: zhCN 503 IAM_UNAVAILABLE on both catalog and direct ID lookup shows localized Chinese (no English 'IAM service unavailable')
+  await visit('settings/profile')
+  await page.getByTestId('profile-language-widget').getByTestId('admin-lang-zhCN').click()
+  catalogStatus = 503
+  await page.route(`${origin}/admin/products*`, route =>
+    route.fulfill({ status: 503, json: { code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' } })
+  )
+  await page.route(`${origin}/admin/custom-orders/product-specs/prod_iam_503`, route =>
+    route.fulfill({ status: 503, json: { code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' } })
+  )
+  await visit('custom-orders')
+  await page.getByRole('button', { name: '新建定制草稿', exact: true }).click()
+  const zhCatalogErr = await page.getByTestId('draft-ref-catalog-error').innerText()
+  assert.match(zhCatalogErr, /503/)
+  assert.doesNotMatch(zhCatalogErr, /IAM service unavailable/i)
+  await page.getByTestId('draft-ref-search-input').fill('prod_iam_503')
+  await page.getByTestId('draft-ref-lookup-id-btn').click()
+  const zhSpecErr = await page.getByTestId('draft-ref-spec-error').innerText()
+  assert.match(zhSpecErr, /503/)
+  assert.doesNotMatch(zhSpecErr, /IAM service unavailable/i)
 })
 
 test('product detail custom-product-pricing widget displays EUR currency labels accurately and isolates saving state across SPA product switches', async t => {
@@ -1922,8 +1943,11 @@ test('product detail custom-product-pricing widget displays EUR currency labels 
     },
   }
 
+  let holdNextEurPut = true
   let releaseEurPut: () => void = () => {}
   const eurPutPayloads: Array<Record<string, unknown>> = []
+  const bPutPayloads: Array<Record<string, unknown>> = []
+  let eurGetCount = 0
 
   await page.route(`${origin}/admin/**`, async route => {
     const url = new URL(route.request().url())
@@ -1947,6 +1971,7 @@ test('product detail custom-product-pricing widget displays EUR currency labels 
     if (path.startsWith('/admin/custom-orders/product-specs/')) {
       const pid = decodeURIComponent(path.slice('/admin/custom-orders/product-specs/'.length))
       if (method === 'GET' && specsById[pid]) {
+        if (pid === 'prod_eur_ring') eurGetCount += 1
         const resolved = normalizeCustomProductPricingInput(specsById[pid])
         return route.fulfill({
           status: 200,
@@ -1962,9 +1987,22 @@ test('product detail custom-product-pricing widget displays EUR currency labels 
       if (method === 'PUT' && pid === 'prod_eur_ring') {
         const body = route.request().postDataJSON() as Record<string, unknown>
         eurPutPayloads.push(body)
-        await new Promise<void>(resolve => { releaseEurPut = resolve })
+        if (holdNextEurPut) {
+          holdNextEurPut = false
+          await new Promise<void>(resolve => { releaseEurPut = resolve })
+        }
         const normalized = normalizeCustomProductPricingInput(body)
         specsById[pid] = { ...normalized, product_id: pid, updated_by: 'usr', updated_at: '2026-12-15T09:10:00Z' }
+        return route.fulfill({
+          status: 200,
+          json: { product_id: pid, spec: specsById[pid], display: formatCustomProductPricingDisplay(normalized) },
+        })
+      }
+      if (method === 'PUT' && pid === 'prod_save_b') {
+        const body = route.request().postDataJSON() as Record<string, unknown>
+        bPutPayloads.push(body)
+        const normalized = normalizeCustomProductPricingInput(body)
+        specsById[pid] = { ...normalized, product_id: pid, updated_by: 'usr', updated_at: '2026-12-15T09:11:00Z' }
         return route.fulfill({
           status: 200,
           json: { product_id: pid, spec: specsById[pid], display: formatCustomProductPricingDisplay(normalized) },
@@ -1984,7 +2022,7 @@ test('product detail custom-product-pricing widget displays EUR currency labels 
   await visit('settings/profile')
   await page.getByTestId('profile-language-widget').getByTestId('admin-lang-en').click()
 
-  // 1. P1-2: EUR spec displays EUR badge, EUR labels (never USD), EUR storefront preview, and saves currency_code='eur'
+  // 1. P1-2 & P2-2: EUR spec displays EUR badge, EUR labels, EUR guidance examples (never USD/$), EUR preview
   await visit('products/prod_eur_ring')
   const widget = page.getByTestId('custom-product-pricing-widget')
   await widget.waitFor()
@@ -1993,16 +2031,19 @@ test('product detail custom-product-pricing widget displays EUR currency labels 
   const widgetText = await widget.innerText()
   assert.match(widgetText, /Starting Deposit \(EUR, Optional\)/)
   assert.match(widgetText, /Estimated Total \(EUR, Optional\)/)
-  assert.doesNotMatch(widgetText, /\(USD/)
+  assert.match(widgetText, /€950 – €1,500/)
+  assert.match(widgetText, /€1,200/)
+  assert.doesNotMatch(widgetText, /\(USD|\$950|\$1,200/)
   assert.match(await widget.getByTestId('custom-pricing-preview-card').innerText(), /Est\. €950 – €1,500/)
 
-  // 2. P2-1: Trigger in-flight PUT on prod_eur_ring, then navigate in-app via React Router to prod_save_b
-  await widget.getByTestId('custom-pricing-deposit-input').fill('120')
+  // 2. R3 P1: A (100 -> 120.29, PUT delayed) -> B (B also edits & saves!) -> A (before A PUT finishes) -> release A PUT -> edit note only -> second PUT keeps 12029 cents!
+  const eurGetsBeforeSave = eurGetCount
+  await widget.getByTestId('custom-pricing-deposit-input').fill('120.29')
   await widget.getByTestId('custom-pricing-save-btn').click()
   await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="custom-pricing-save-btn"]')?.textContent?.includes('Saving')))
   assert.equal(eurPutPayloads.length, 1)
   assert.equal(eurPutPayloads[0].currency_code, 'eur')
-  assert.equal(eurPutPayloads[0].deposit_cents, 12000)
+  assert.equal(eurPutPayloads[0].deposit_cents, 12029)
 
   // Navigate directly from A -> B in-app without unmounting ProductDetail (same CustomProductPricingWidget instance)
   await page.evaluate(() => {
@@ -2016,18 +2057,42 @@ test('product detail custom-product-pricing widget displays EUR currency labels 
   await page.waitForFunction(
     () => (document.querySelector('[data-testid="custom-pricing-deposit-input"]') as HTMLInputElement | null)?.value === '50'
   )
-  // Product B must be immediately editable and NOT stuck in Saving… state
+  // Product B is immediately editable AND can save independently while Product A's PUT is still in-flight
   const depositB = widgetB.getByTestId('custom-pricing-deposit-input')
   const saveBtnB = widgetB.getByTestId('custom-pricing-save-btn')
   assert.equal(await depositB.isDisabled(), false, 'Product B deposit input must be immediately editable')
   assert.doesNotMatch(await saveBtnB.innerText(), /Saving/)
   await depositB.fill('75')
-  assert.equal(await depositB.inputValue(), '75')
-  assert.equal(await saveBtnB.isDisabled(), false, 'Product B save button must be enabled after edit')
+  await saveBtnB.click()
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="custom-pricing-save-btn"]')?.hasAttribute('disabled') === true
+  )
+  assert.equal(bPutPayloads.length, 1)
+  assert.equal(bPutPayloads[0].deposit_cents, 7500)
 
-  // Resolving delayed PUT from Product A must NOT overwrite or disable Product B
+  // Return to Product A BEFORE A's first PUT finishes: must stay locked in saving state with ZERO pre-commit GET
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/app/products/prod_eur_ring')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await page.waitForURL(`${origin}/app/products/prod_eur_ring`)
+  await page.getByTestId('custom-pricing-saving-badge').waitFor()
+  assert.equal(await page.getByTestId('custom-pricing-deposit-input').count(), 0, 'Must not expose stale pre-PUT inputs while A save is in-flight')
+  assert.equal(eurGetCount, eurGetsBeforeSave, 'Must not fire a pre-commit GET for A while A PUT is in-flight')
+
+  // Release A's delayed PUT: A unlocks with committed 120.29 baseline (never stale 100!)
   releaseEurPut()
-  await page.waitForTimeout(150)
-  assert.equal(await depositB.inputValue(), '75')
-  assert.equal(await depositB.isDisabled(), false)
+  await page.getByTestId('custom-pricing-deposit-input').waitFor()
+  assert.equal(await page.getByTestId('custom-pricing-deposit-input').inputValue(), '120.29')
+
+  // Edit ONLY the note and save again: second PUT must keep deposit_cents === 12029 (no regression to 10000!)
+  await page.getByTestId('custom-pricing-note-input').fill('Updated note after A-B-A re-entry')
+  await page.getByTestId('custom-pricing-save-btn').click()
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="custom-pricing-save-btn"]')?.hasAttribute('disabled') === true
+  )
+  assert.equal(eurPutPayloads.length, 2)
+  assert.equal(eurPutPayloads[1].deposit_cents, 12029)
+  assert.equal(eurPutPayloads[1].estimated_price_note, 'Updated note after A-B-A re-entry')
+  assert.equal(specsById.prod_eur_ring.deposit_cents, 12029)
 })
