@@ -1,3 +1,4 @@
+import { customSource } from '../../lib/tracking/authoritative'
 import { getProductSpecByProductId } from '../../modules/customization/product-specs'
 import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
 import { assertCurrencyCode, normalizeCustomProductPricingInput, assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
@@ -47,6 +48,7 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
       threshold_policy_code: template.code, threshold_policy_snapshot_json: draft.threshold_policy,
       custom_stage_thresholds_json: draft.custom_stage_thresholds_cents ?? null, bundle_group_no: body.bundle_group_no ?? null,
       spec_json: { ...draft.specs, note: draft.note }, staff_id: employee.id })
+    tx.afterCommit?.(db=>customSource(db,order,body.attribution))
     return pricing ? {...order, custom_pricing:pricing, intended_deposit_cents:pricing.deposit_cents} : order
   })
 }

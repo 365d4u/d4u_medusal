@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
+  STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
+
+const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
+test('the eight Store events cannot claim server identities, money, or reserved keys',()=>{
+  assert.equal(new Set(TRACKING_EVENTS).size,12)
+  for (const event_name of STORE_TRACKING_EVENTS) {
+    const event = parseStoreTrackingEvent({...base,event_name,items:[{item_id:'sku',quantity:1}]})
+    assert.equal(event.event_name,event_name)
+    assert.equal(event.value_cents,null)
+  }
+  for (const patch of [...SERVER_TRACKING_EVENTS.map(event_name=>({event_name})),{event_name:'Purchase'},
+    {source:'server'},{event_id:'std_pay_123'},{event_id:'cust_reg_123'},{value_cents:1},{metadata:{api_key:'x'}},
+    {items:[{item_id:'sku',quantity:0}]},{metadata:{search_term:'4111 1111 1111 1111'}},{event_id:'a'.repeat(201)}])
+    assert.throws(()=>parseStoreTrackingEvent({...base,...patch}),TrackingInputError)
+})
+
+test('attribution drops query strings and fragments, trims, enforces limits, and reserves trusted fields',()=>{
+  assert.deepEqual(parseStoreTrackingAttribution({cart_id:'cart_a',anonymous_id:'visitor',first_touch:{
+    utm_medium:null,utm_source:' ad ',landing_page:'https://shop.test/ring?email=x#private'}}),
+    {cart_id:'cart_a',anonymous_id:'visitor',first_touch:{utm_source:'ad',landing_page:'https://shop.test/ring'}})
+  for (const value of [{order_id:'order'},{cart_id:'a',customer_id:'b'},{crm_contact_id:'crm'},
+    {last_touch:{utm_campaign:'x'.repeat(257)}},{last_touch:{referrer:'/pay/secret'}},
+    {first_touch:{gclid:'a\nb'}},{last_touch:{referrer:'javascript:alert(1)'}}])
+    assert.throws(()=>parseStoreTrackingAttribution({anonymous_id:'visitor',...value}),TrackingInputError)
+  assert.equal(parseAttributionSnapshot({crm_contact_id:'crm'},true).crm_contact_id,'crm')
+})
+
+test('tracking timestamps are UTC seconds on the wire, never millisecond epochs',()=>{
+  assert.equal(trackingUnixSeconds('2026-01-01T08:00:00.555+08:00'),1767225600)
+  assert.equal(trackingIsoTime(1767225600),'2026-01-01T00:00:00.000Z')
+  for (const value of [1767225600000,1.1,-1,NaN,'not a date','2026-01-01T00:00:00'])
+    assert.throws(()=>trackingUnixSeconds(value),TrackingInputError)
+})
+
+test('structured advertising IDs and cookie timestamps can pass Luhn without being card data',()=>{
+  const meta = '120123456789012343'
+  const timestamp = '1765800000009'
+  const touch = {ad_id:meta,adset_id:meta,campaign_id:meta,fbp:'fb.1.'+timestamp+'.123',fbc:'fb.1.'+timestamp+'.click',
+    fbclid:'test_click-1',gclid:'Cj0KCQabc',gbraid:'g~1',wbraid:'w_1',ttclid:'t-1',ttp:'t.1'}
+  assert.deepEqual(parseStoreTrackingAttribution({anonymous_id:'visitor',first_touch:touch}).first_touch,touch)
+  // Even an identifier beginning with a common issuer prefix uses identifier validation.
+  const ad_id = '420123456789012347'
+  assert.equal(parseAttributionSnapshot({last_touch:{ad_id}}).last_touch?.ad_id,ad_id)
+  for (const id of ['','x'.repeat(129),'a\nb','a@b.com','token=abcd','a b',123])
+    assert.throws(()=>parseAttributionSnapshot({first_touch:{ad_id:id}}),TrackingInputError)
+})
+
+test('public pages strip parameters before validating length and allow only complete social handle segments',()=>{
+  const referrer = 'https://www.tiktok.com/@custom365d'
+  const landing_page = 'https://shop.test/ring'
+  assert.deepEqual(parseAttributionSnapshot({last_touch:{
+    referrer:referrer+'?token=secret',landing_page:landing_page+'?email=a@b.com&ad_id=120123456789012343#'+'x'.repeat(1024),
+  }}).last_touch,{referrer,landing_page})
+  assert.equal(parseAttributionSnapshot({first_touch:{referrer:'/@custom.365_d-4/videos'}}).first_touch?.referrer,
+    '/@custom.365_d-4/videos')
+  for (const page of ['https://buyer@shop.test/','mailto:a@b.com','/local@example.com','/local%40example.com',
+    '/@a@b.com','/pay/secret?ref=1','/path%0a','/path\nmore','/'+ 'a'.repeat(1024),'//example.test/path'])
+    assert.throws(()=>parseAttributionSnapshot({first_touch:{referrer:page}}),TrackingInputError)
+})
+
+test('jewelry phrases and ordinary numeric references pass while credentials and PANs remain blocked',()=>{
+  const search = (search_term:string)=>parseStoreTrackingEvent({...base,event_name:'search',metadata:{search_term}})
+  for (const term of ['secret message necklace','token of love ring','120123456789012343'])
+    assert.equal(search(term).metadata.search_term,term)
+  for (const term of ['token = value','api-key: secret','password=value','secret:abcd','Bearer A234567890abcdef',
+    '4111 1111 1111 1111','5555-5555-5555-4444','378282246310005','6011111111111117','2221000000000009'])
+    assert.throws(()=>search(term),TrackingInputError)
+})
+
+test('Store event time accepts both window edges and rejects older or future timestamps',t=>{
+  const now = Date.parse('2026-12-15T10:00:00.456Z')
+  t.mock.method(Date,'now',()=>now)
+  const unix = Math.floor(now/1000)
+  const iso = (offset:number)=>new Date(now+offset).toISOString()
+  for (const event_time of [unix-604800,unix+300,iso(-604800000),iso(300000)])
+    assert.equal(parseStoreTrackingEvent({...base,event_time}).event_time,trackingIsoTime(event_time))
+  for (const event_time of [unix-604801,unix+301,iso(-604800001),iso(300001),0,now,'9999-01-01T00:00:00Z'])
+    assert.throws(()=>parseStoreTrackingEvent({...base,event_time}),TrackingInputError)
+  assert.equal(parseStoreTrackingEvent(base).event_time,iso(0))
+})

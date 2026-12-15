@@ -81,7 +81,7 @@ export interface CrmRouting {
   crm_channel?: string
   crm_conversation_id?: string
 }
-export interface CrmAuditInput extends CrmRouting { crm_agent_id?: string }
+export interface CrmAuditInput extends CrmRouting { crm_agent_id?: string; attribution?: import('./tracking').AttributionSnapshot }
 
 /** origin is the Phase 1 spelling of origin_channel. Both must agree when supplied. */
 export type CreateCustomOrderDraftRequest = (

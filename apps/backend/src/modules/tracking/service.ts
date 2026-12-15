@@ -1,0 +1,87 @@
+import { randomUUID } from 'node:crypto'
+import { database } from '../payment-shared/security'
+import type { AttributionSnapshot, AttributionTouch, StandardTrackingEvent, TrackingAttributionRecord,
+  TrackingEntityType, TrackingOutboxEvent } from '../../shared/contracts'
+
+export interface TrackingDatabase {
+  query<T extends Record<string,any> = Record<string,any>>(sql: string, params?: any[]): Promise<{ rows: T[] }>
+}
+export type TrackingTarget = { entity_type: TrackingEntityType; entity_id: string; customer_id?: string | null }
+const first = ['utm_source','utm_campaign','ad_id'] as const
+const last = ['utm_source','utm_medium','utm_campaign','ad_id','adset_id','campaign_id'] as const
+const clicks = ['fbclid','gclid','ttclid','fbp','fbc'] as const
+
+export function snapshot(record?: TrackingAttributionRecord): AttributionSnapshot {
+  if (!record) return {}
+  const {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch_json,last_touch_json} = record
+  // Preserve intervening click IDs for inheritance and delivery without changing the raw touch.
+  const last = last_touch_json && {...last_touch_json}
+  if (last) for (const key of clicks) {
+    if (last[key] == null && record[key] != null && record[key] !== first_touch_json?.[key]) last[key] = record[key]
+  }
+  return {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch:first_touch_json,last_touch:last}
+}
+
+// The conflict row lock serializes concurrent arrivals. Keep the denormalized
+// dimensions on the exact same branch as their JSON touch.
+const immutable = "a.source_locked AND (a.crm_contact_id IS NOT NULL OR a.entity_type IN ('custom_order','order','invoice'))"
+const advance = `EXCLUDED.last_touch_json IS NOT NULL AND (a.last_touch_json IS NULL OR
+  a.last_touch_json->>'captured_at' IS NULL OR
+  EXCLUDED.last_touch_json->>'captured_at' > a.last_touch_json->>'captured_at')`
+const firstColumns = ['first_touch_json',...first.map(k=>'first_'+k)]
+const lastColumns = ['last_touch_json',...last.map(k=>'last_'+k)]
+const dimensions = [...firstColumns,...lastColumns,...clicks]
+const mergeSql = `INSERT INTO d4u_attribution_record AS a
+  (id,entity_type,entity_id,customer_id,anonymous_id,crm_contact_id,zernio_visitor_id,source_locked,${dimensions.join(',')})
+  VALUES (${Array.from({length:8+dimensions.length},(_,i)=>'$'+(i+1)).join(',')})
+  ON CONFLICT (entity_type,entity_id) DO UPDATE SET
+    customer_id=coalesce(a.customer_id,EXCLUDED.customer_id),
+    anonymous_id=coalesce(a.anonymous_id,EXCLUDED.anonymous_id),
+    zernio_visitor_id=coalesce(a.zernio_visitor_id,EXCLUDED.zernio_visitor_id),
+    crm_contact_id=CASE WHEN a.source_locked THEN a.crm_contact_id ELSE EXCLUDED.crm_contact_id END,
+    source_locked=a.source_locked OR EXCLUDED.source_locked, updated_at=now(),
+    ${firstColumns.map(k=>k+'=CASE WHEN a.first_touch_json IS NULL THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
+    ${lastColumns.map(k=>k+'=CASE WHEN '+advance+' THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
+    ${clicks.map(k=>k+"=coalesce((CASE WHEN "+advance+" THEN EXCLUDED.last_touch_json ELSE a.last_touch_json END)->>'"+k+
+      "',a."+k+",coalesce(a.first_touch_json,EXCLUDED.first_touch_json)->>'"+k+"')").join(',\n    ')}
+  WHERE NOT (${immutable})
+  RETURNING *`
+
+export async function attribution(db: TrackingDatabase, type: TrackingEntityType, id: string) {
+  return (await db.query<TrackingAttributionRecord>(
+    'SELECT * FROM d4u_attribution_record WHERE entity_type=$1 AND entity_id=$2',[type,id])).rows[0]
+}
+
+export async function mergeAttribution(db: TrackingDatabase, target: TrackingTarget, input: AttributionSnapshot, lock = false) {
+  const f = input.first_touch, l = input.last_touch ?? f
+  const json = (touch?: AttributionTouch | null) => touch ? JSON.stringify(touch) : null
+  const result = await db.query<TrackingAttributionRecord>(mergeSql,[
+    randomUUID(),target.entity_type,target.entity_id,target.customer_id,input.anonymous_id,input.crm_contact_id,
+    input.zernio_visitor_id,lock || !!(f || input.crm_contact_id),
+    json(f),...first.map(k=>f?.[k]),json(l),...last.map(k=>l?.[k]),...clicks.map(k=>l?.[k] ?? f?.[k]),
+  ].map(v=>v ?? null))
+  return result.rows[0] ?? await attribution(db,target.entity_type,target.entity_id)
+}
+
+export async function enqueue(db: TrackingDatabase, target: TrackingTarget, event: StandardTrackingEvent) {
+  const {event_id,event_name,source,order_type,payment_stage,currency,value_cents} = event
+  const result = await db.query(`INSERT INTO d4u_tracking_outbox_event
+    (id,event_id,event_name,source,entity_type,entity_id,customer_id,order_type,payment_stage,currency,value_cents,payload_json)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (event_id) DO NOTHING RETURNING id`,
+    [randomUUID(),event_id,event_name,source,target.entity_type,target.entity_id,target.customer_id ?? null,
+      order_type,payment_stage,currency,value_cents,JSON.stringify(event)])
+  return !!result.rows.length
+}
+
+export function publicEvent({lease_token,...row}: TrackingOutboxEvent & { lease_token?: string }): TrackingOutboxEvent {
+  return {...row,value_cents:row.payload_json.value_cents}
+}
+
+export default class TrackingService {
+  __joinerConfig() { return { serviceName:'tracking', primaryKeys:['id'], linkableKeys:{} } }
+  get db(): TrackingDatabase { return database(process.env.DATABASE_URL!) }
+  merge(target: TrackingTarget, input: AttributionSnapshot, lock = false) {
+    return mergeAttribution(this.db,target,input,lock)
+  }
+  enqueue(target: TrackingTarget, event: StandardTrackingEvent) { return enqueue(this.db,target,event) }
+}

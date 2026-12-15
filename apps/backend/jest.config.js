@@ -8,6 +8,8 @@ module.exports = {
       {
         jsc: {
           parser: { syntax: "typescript", decorators: true },
+          // MikroORM entities rely on the same decorator metadata as tsc.
+          transform: { legacyDecorator: true, decoratorMetadata: true },
         },
       },
     ],

@@ -1,4 +1,6 @@
 import type OrderModule from '@medusajs/medusa/order'
+import { bestEffort } from '../lib/tracking/authoritative'
+import { trackNative } from '../lib/tracking/native'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { createOrderCreditLinesWorkflow } from '@medusajs/medusa/core-flows'
@@ -163,6 +165,10 @@ export async function reconcileNativeRefund(db: Connection,scope: MedusaContaine
       amount:majorAmount(basis.credit,row.minor_digits),reference:basis.reference,reference_id:basis.reference_id,
     }]}})
     stage=await projection(db,row,r.id,cmd,basis)
+  }
+  if (stage==='complete' && mode==='repair') {
+    const refundId = r.id
+    bestEffort(()=>trackNative(scope,cmd.allocation_id,'payment.refunded',refundId))
   }
   return stage==='complete' ? 'applied' : 'uncertain'
 }

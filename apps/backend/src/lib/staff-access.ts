@@ -4,6 +4,7 @@ import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
 
 export const STAFF_PAGES = [
+  {id:'tracking',label:'Tracking reports',paths:['/tracking'],api:['tracking']},
   {id:'email-log',label:'Email log',paths:['/settings/email-log','/email-log'],api:['email-management']},
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},

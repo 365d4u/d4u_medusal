@@ -1,3 +1,4 @@
+import { bestEffort, registration } from '../../lib/tracking/authoritative'
 import { createHmac, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import type { MedusaContainer } from '@medusajs/framework/types'
@@ -23,9 +24,10 @@ export interface AccountDependencies {
   secret: string
   mailer(): OtpSender
   google: typeof verifyGoogleToken
+  onRegistered?: (id: string) => Promise<unknown>
 }
 
-export function accountService({ db, native, secret, mailer, google }: AccountDependencies) {
+export function accountService({ db, native, secret, mailer, google, onRegistered }: AccountDependencies) {
   const drain = (batchSize: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize)
   const scheduleDrain = () => scheduleOutboxDrain(db,drain)
   async function verify<T>(work: AccountWork,email: string,purpose: AccountOtpPurpose,code: string, beforeConsume: (tx: Connection) => Promise<T>) {
@@ -61,6 +63,7 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
       await work.lock('customer:' + customer.id)
       await native.assertNoMfa(customer.id)
     }
+    return !customer?.has_account
   }
   return {
     drainAuthMailOutbox: (batchSize = outboxBatchSize) => scheduleOutboxDrain(db,drain,batchSize),
@@ -78,11 +81,13 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
     verifyOtp(input: Input<'verifyOtp'>) {
       return db.run(async work => {
         await work.lock('email:' + input.email)
-        await verify(work,input.email,'login',input.code,() => preflightMailbox(work,input.email))
+        const first = await verify(work,input.email,'login',input.code,() => preflightMailbox(work,input.email))
         const customer = await native.ensure(input.email,input)
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
-        return work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
+        const session = await work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
+        if (first && onRegistered) bestEffort(()=>onRegistered(customer.id))
+        return session
       })
     },
     login(input: Input<'login'>) {
@@ -128,6 +133,7 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
         const { rows } = await work.query(`SELECT customer_id FROM d4u_customer_auth_identity
           WHERE provider='google' AND provider_subject=$1 AND deleted_at IS NULL`, [subject])
         let id: string = rows[0]?.customer_id
+        let first = false
         if (!id || challenge?.pending) {
           await work.lock('email:' + email)
           if (!email_authoritative || challenge?.pending) {
@@ -135,20 +141,22 @@ export function accountService({ db, native, secret, mailer, google }: AccountDe
               await challenge?.bindOtp()
               throw new AccountError(409,'GOOGLE_EMAIL_VERIFICATION_REQUIRED')
             }
-            await verify(work,email,'login',input.code,() => preflightMailbox(work,email))
-          } else await preflightMailbox(work,email)
+            first = await verify(work,email,'login',input.code,() => preflightMailbox(work,email))
+          } else first = await preflightMailbox(work,email)
           if (!id) id = (await native.ensure(email)).id
         }
         await work.lock('customer:' + id)
         if (rows.length) await native.assertNoMfa(id)
         if (!rows.length || (email_authoritative && (await native.get(id)).email?.toLowerCase() === email))
           await verifyMailbox(work,native,id)
-        return work.transaction(async tx => {
+        const session = await work.transaction(async tx => {
           await challenge?.consume(tx)
           if (!rows.length) await tx.query(`INSERT INTO d4u_customer_auth_identity(id,customer_id,provider,provider_subject,email_normalized)
             VALUES($1,$2,'google',$3,$4)`, [randomUUID(),id,subject,email])
           return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id))
         })
+        if (!rows.length && first && onRegistered) bestEffort(()=>onRegistered(id))
+        return session
       })
     },
     refresh: (input: Input<'refresh'>) => rotate(db,native,secret,input.refresh_token,input.device_id),
@@ -224,5 +232,6 @@ export function accounts(scope: MedusaContainer) {
   if (typeof jwt !== 'string' && !Buffer.isBuffer(jwt)) throw new AccountError(503,'IDENTITY_UNAVAILABLE')
   const secret = process.env.CUSTOMER_AUTH_OTP_SECRET || createHmac('sha256',jwt).update('d4u-customer-otp-v1').digest('hex')
   return accountService({ native: medusaAccount(scope),db: accountDatabase(database(process.env.DATABASE_URL!)),
+    onRegistered:id=>registration(database(process.env.DATABASE_URL!),id),
     secret, mailer: accountMailer, google: verifyGoogleToken })
 }
