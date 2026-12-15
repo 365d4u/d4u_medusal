@@ -1,13 +1,24 @@
 import {
+  buildAuthSetCookieHeaders,
+  buildClearSessionAndCommerceCookieHeaders,
+  buildForwardedClientHeaders,
+  createRequestAuthContext,
+  executeAuthenticatedMedusa,
+  isJwtAccessTokenExpired,
+  isSecureCookieRequest,
+  isSessionAuth401,
   jsonBffResponse,
+  MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
   readAllowedJsonBody,
   readBoundedJson,
+  refreshWithSingleFlight,
   resolveBffUpstreamConfig,
   UPSTREAM_FETCH_TIMEOUT_MS,
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
   validateMutationRequest,
   type BffRuntimeOptions,
+  type RequestAuthContext,
 } from './bff-auth.ts'
 import { validateR2UploadUrl } from './r2-upload-url.ts'
 import { toSafeImageUrl, toSafeVideoUrl } from './media-url.ts'
@@ -17,6 +28,7 @@ export const MAX_VIDEO_UPLOAD_CONTROL_BYTES = 4 * 1024 // 4 KiB
 export const MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES = 64 * 1024 // 64 KiB
 const MIN_VIDEO_UPLOAD_BYTES = 12
 const ALLOWED_R2_SIGNED_HEADER_PATTERN = /^(?:content-type|content-md5|x-amz-[a-z0-9-]+)$/i
+const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,120}$/
 
 export function isAllowedR2UploadUrl(
   rawUrl: unknown,
@@ -63,20 +75,48 @@ export function sanitizeR2UploadHeaders(
   return out
 }
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
-const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,120}$/
-
 interface ValidatedMediaEntry {
   type: 'image' | 'video'
   url: string
 }
 
-function normalizeEmail(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const normalized = raw.trim().toLowerCase()
-  if (normalized.length < 5 || normalized.length > 254) return null
-  if (!EMAIL_PATTERN.test(normalized)) return null
-  return normalized
+function requireFeedbackAuthContext(
+  request: Request,
+  options: BffRuntimeOptions
+): { ok: true; authContext: RequestAuthContext } | { ok: false; response: Response } {
+  const authContext = options.authContext ?? createRequestAuthContext(request)
+  if (!authContext.accessToken && !authContext.refreshToken) {
+    return {
+      ok: false,
+      response: jsonBffResponse(
+        {
+          code: 'AUTH_REQUIRED',
+          message: 'Please sign in to continue.',
+        },
+        { status: 401, setCookies: authContext.setCookies }
+      ),
+    }
+  }
+  return { ok: true, authContext }
+}
+
+function normalizeOptionalDisplayName(
+  raw: unknown
+): { ok: true; name?: string } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true }
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, message: 'Display name must be 100 characters or fewer.' }
+  }
+  const clean = raw.trim()
+  if (!clean) {
+    return { ok: true }
+  }
+  if (clean.length > 100) {
+    return { ok: false, message: 'Display name must be 100 characters or fewer.' }
+  }
+  return { ok: true, name: clean }
 }
 
 function validateMediaList(
@@ -257,130 +297,171 @@ async function readBoundedBytes(
   return { ok: true, bytes: combined }
 }
 
+function buildAuthErrorResponse(
+  body: Record<string, unknown>,
+  setCookies: string[],
+  retryAfter: string | null
+): Response {
+  const code =
+    typeof body.code === 'string' && body.code.trim()
+      ? body.code.trim()
+      : 'AUTH_REQUIRED'
+  const message =
+    typeof body.message === 'string' &&
+    body.message.trim() &&
+    body.message.trim() !== 'Unauthorized'
+      ? body.message.trim()
+      : 'Please sign in to continue.'
+  return jsonBffResponse(
+    {
+      code,
+      message,
+    },
+    {
+      status: 401,
+      setCookies,
+      extraHeaders: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+    }
+  )
+}
+
 async function forwardFeedbackSubmission(
+  request: Request,
   payload: Record<string, unknown>,
-  options: BffRuntimeOptions
+  options: BffRuntimeOptions,
+  authContext: RequestAuthContext
 ): Promise<Response> {
-  const env = options.env ?? process.env
-  const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS
-
-  const upstream = resolveBffUpstreamConfig(env)
-  if (!upstream.ok) return upstream.response
-
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
-  if (typeof timer.unref === 'function') timer.unref()
-
-  try {
-    const res = await fetchImpl(`${upstream.config.backendUrl}/store/feedback`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-publishable-api-key': upstream.config.publishableKey,
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    })
-
-    const upstreamRaw = await readBoundedJson(
-      res,
+  const result = await executeAuthenticatedMedusa(request, {
+    method: 'POST',
+    upstreamPath: '/store/feedback',
+    body: payload,
+    maxResponseBytes:
       options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
-      { signal: controller.signal, isTimedOut: () => timedOut }
-    )
-    const upstreamJson =
-      upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
-        ? (upstreamRaw as Record<string, unknown>)
-        : null
+    ...options,
+    authContext,
+  })
 
-    if (res.ok) {
-      const requiresApproval = Boolean(upstreamJson?.requires_approval)
-      return jsonBffResponse(
-        {
-          success: true,
-          review_id:
-            typeof upstreamJson?.review_id === 'string'
-              ? upstreamJson.review_id
-              : null,
-          requires_approval: requiresApproval,
-          message: requiresApproval
-            ? 'Thank you! Your submission has been received and is pending moderation.'
-            : 'Thank you! Your submission has been published.',
-        },
-        { status: 200 }
-      )
-    }
-
-    if (res.status === 400 || res.status === 422) {
-      return jsonBffResponse(
-        {
-          code: 'INVALID_INPUT',
-          message:
-            typeof upstreamJson?.message === 'string'
-              ? upstreamJson.message
-              : 'Please check your submission and try again.',
-        },
-        { status: 400 }
-      )
-    }
-
-    if (res.status === 429) {
-      return jsonBffResponse(
-        {
-          code: 'RATE_LIMITED',
-          message: 'Too many submissions. Please wait a moment and try again.',
-        },
-        { status: 429 }
-      )
-    }
-
-    return jsonBffResponse(
-      {
-        code: 'UPSTREAM_ERROR',
-        message: 'Unable to submit right now. Please try again shortly.',
-      },
-      { status: 502 }
-    )
-  } catch (err) {
-    if (err instanceof UpstreamResponseTooLargeError) {
+  if (result.status >= 200 && result.status < 300) {
+    const reviewId =
+      typeof result.body.review_id === 'string'
+        ? result.body.review_id.trim()
+        : ''
+    if (result.body.success !== true || !reviewId) {
       return jsonBffResponse(
         {
           code: 'INVALID_UPSTREAM_RESPONSE',
-          message: 'Upstream response exceeded size limit.',
+          message: 'Unable to confirm your submission right now. Please try again.',
         },
-        { status: 502 }
+        { status: 502, setCookies: result.setCookies }
       )
     }
-    if (
-      timedOut ||
-      err instanceof UpstreamTimeoutError ||
-      (err instanceof Error && err.name === 'AbortError')
-    ) {
-      return jsonBffResponse(
-        { code: 'UPSTREAM_TIMEOUT', message: 'Request timed out. Please try again.' },
-        { status: 504 }
-      )
-    }
+
+    const isExplicitlyApproved =
+      result.body.status === 'approved' &&
+      result.body.requires_approval === false
+    const requiresApproval = !isExplicitlyApproved
+    const status: 'pending' | 'approved' = isExplicitlyApproved
+      ? 'approved'
+      : 'pending'
+
+    return jsonBffResponse(
+      {
+        success: true,
+        review_id: reviewId,
+        status,
+        requires_approval: requiresApproval,
+        message: isExplicitlyApproved
+          ? 'Thank you! Your submission has been published.'
+          : 'Thank you! Your submission has been received and is pending moderation.',
+      },
+      { status: 200, setCookies: result.setCookies }
+    )
+  }
+
+  if (result.status === 401) {
+    return buildAuthErrorResponse(result.body, result.setCookies, result.retryAfter)
+  }
+
+  if (result.status === 400 || result.status === 422) {
+    return jsonBffResponse(
+      {
+        code: 'INVALID_INPUT',
+        message:
+          typeof result.body.message === 'string' && result.body.message.trim()
+            ? result.body.message.trim()
+            : 'Please check your submission and try again.',
+      },
+      { status: 400, setCookies: result.setCookies }
+    )
+  }
+
+  if (result.status === 429) {
+    return jsonBffResponse(
+      {
+        code: 'RATE_LIMITED',
+        message: 'Too many submissions. Please wait a moment and try again.',
+      },
+      {
+        status: 429,
+        setCookies: result.setCookies,
+        extraHeaders: result.retryAfter
+          ? { 'Retry-After': result.retryAfter }
+          : undefined,
+      }
+    )
+  }
+
+  if (result.status === 504) {
+    return jsonBffResponse(
+      { code: 'UPSTREAM_TIMEOUT', message: 'Request timed out. Please try again.' },
+      { status: 504, setCookies: result.setCookies }
+    )
+  }
+
+  if (
+    result.status === 503 &&
+    (result.body.code === 'BFF_CONFIG_UNAVAILABLE' ||
+      result.body.code === 'SERVICE_BUSY')
+  ) {
+    return jsonBffResponse(result.body, {
+      status: 503,
+      setCookies: result.setCookies,
+    })
+  }
+
+  if (result.body.code === 'INVALID_UPSTREAM_RESPONSE') {
+    return jsonBffResponse(
+      {
+        code: 'INVALID_UPSTREAM_RESPONSE',
+        message: 'Upstream response exceeded size limit.',
+      },
+      { status: 502, setCookies: result.setCookies }
+    )
+  }
+
+  if (result.body.code === 'ACCOUNT_UNAVAILABLE') {
     return jsonBffResponse(
       {
         code: 'UPSTREAM_UNAVAILABLE',
         message: 'Service is temporarily unavailable. Please try again.',
       },
-      { status: 502 }
+      { status: 502, setCookies: result.setCookies }
     )
-  } finally {
-    clearTimeout(timer)
   }
+
+  return jsonBffResponse(
+    {
+      code: 'UPSTREAM_ERROR',
+      message: 'Unable to submit right now. Please try again shortly.',
+    },
+    { status: 502, setCookies: result.setCookies }
+  )
 }
 
 /**
- * `POST /shop/api/discussion` -> `POST /store/feedback` (`type: "product_review"`).
- * Honest Q&A / discussion thread submission (no star ratings).
+ * `POST /account/api/discussion` (and `/shop/api/discussion`) -> `POST /store/feedback` (`type: "product_review"`).
+ * Requires authenticated customer session (HttpOnly cookies + single-flight refresh).
+ * Server binds authoritative customer email/id; client `name` is optional and `email` is not required.
  */
 export async function handleDiscussionSubmit(
   request: Request,
@@ -393,6 +474,9 @@ export async function handleDiscussionSubmit(
   })
   if (csrfRejection) return csrfRejection
 
+  const authCheck = requireFeedbackAuthContext(request, options)
+  if (!authCheck.ok) return authCheck.response
+
   const bodyResult = await readAllowedJsonBody(request, [
     'product_id',
     'name',
@@ -403,7 +487,7 @@ export async function handleDiscussionSubmit(
   ])
   if (!bodyResult.ok) return bodyResult.response
 
-  const { product_id, name, email, content, parent_id, media } = bodyResult.body
+  const { product_id, name, content, parent_id, media } = bodyResult.body
 
   const cleanProductId = typeof product_id === 'string' ? product_id.trim() : ''
   if (!SAFE_ID_PATTERN.test(cleanProductId)) {
@@ -413,18 +497,10 @@ export async function handleDiscussionSubmit(
     )
   }
 
-  const cleanName = typeof name === 'string' ? name.trim() : ''
-  if (!cleanName || cleanName.length > 100) {
+  const nameValidation = normalizeOptionalDisplayName(name)
+  if (!nameValidation.ok) {
     return jsonBffResponse(
-      { code: 'INVALID_INPUT', message: 'Please enter your name (up to 100 characters).' },
-      { status: 400 }
-    )
-  }
-
-  const cleanEmail = normalizeEmail(email)
-  if (!cleanEmail) {
-    return jsonBffResponse(
-      { code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' },
+      { code: 'INVALID_INPUT', message: nameValidation.message },
       { status: 400 }
     )
   }
@@ -460,22 +536,25 @@ export async function handleDiscussionSubmit(
   }
 
   return forwardFeedbackSubmission(
+    request,
     {
       type: 'product_review',
       product_id: cleanProductId,
-      name: cleanName,
-      email: cleanEmail,
+      ...(nameValidation.name ? { name: nameValidation.name } : {}),
       content: cleanContent,
       ...(cleanParentId ? { parent_id: cleanParentId } : {}),
       media: mediaValidation.media,
     },
-    options
+    options,
+    authCheck.authContext
   )
 }
 
 /**
- * `POST /shop/api/reviews` -> `POST /store/feedback` (`type: "review"`).
+ * `POST /account/api/reviews` (and `/shop/api/reviews`) -> `POST /store/feedback` (`type: "review"`).
+ * Requires authenticated customer session (HttpOnly cookies + single-flight refresh).
  * Store-wide verified customer review submission with required 1..5 rating and <=5 media items.
+ * Server binds authoritative customer email/id; client `name` is optional and `email` is not required.
  */
 export async function handleStoreReviewSubmit(
   request: Request,
@@ -488,6 +567,9 @@ export async function handleStoreReviewSubmit(
   })
   if (csrfRejection) return csrfRejection
 
+  const authCheck = requireFeedbackAuthContext(request, options)
+  if (!authCheck.ok) return authCheck.response
+
   const bodyResult = await readAllowedJsonBody(request, [
     'name',
     'email',
@@ -497,20 +579,12 @@ export async function handleStoreReviewSubmit(
   ])
   if (!bodyResult.ok) return bodyResult.response
 
-  const { name, email, rating, content, media } = bodyResult.body
+  const { name, rating, content, media } = bodyResult.body
 
-  const cleanName = typeof name === 'string' ? name.trim() : ''
-  if (!cleanName || cleanName.length > 100) {
+  const nameValidation = normalizeOptionalDisplayName(name)
+  if (!nameValidation.ok) {
     return jsonBffResponse(
-      { code: 'INVALID_INPUT', message: 'Please enter your name (up to 100 characters).' },
-      { status: 400 }
-    )
-  }
-
-  const cleanEmail = normalizeEmail(email)
-  if (!cleanEmail) {
-    return jsonBffResponse(
-      { code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' },
+      { code: 'INVALID_INPUT', message: nameValidation.message },
       { status: 400 }
     )
   }
@@ -543,15 +617,16 @@ export async function handleStoreReviewSubmit(
   }
 
   return forwardFeedbackSubmission(
+    request,
     {
       type: 'review',
-      name: cleanName,
-      email: cleanEmail,
+      ...(nameValidation.name ? { name: nameValidation.name } : {}),
       rating: numericRating,
       content: cleanContent,
       media: mediaValidation.media,
     },
-    options
+    options,
+    authCheck.authContext
   )
 }
 
@@ -565,8 +640,9 @@ const ALLOWED_BINARY_CONTENT_TYPES = new Set([
 ])
 
 /**
- * `POST /shop/api/review-media` -> `POST /store/review-media`.
- * Raw binary stream proxy (<=10 MiB) with strict same-origin CSRF and magic-byte validation.
+ * `POST /account/api/review-media` (and `/shop/api/review-media`) -> `POST /store/review-media`.
+ * Authenticated raw binary stream proxy (<=10 MiB) with strict same-origin CSRF,
+ * HttpOnly session verification + single-flight refresh, and magic-byte validation.
  */
 export async function handleReviewMediaUpload(
   request: Request,
@@ -575,12 +651,17 @@ export async function handleReviewMediaUpload(
   const env = options.env ?? process.env
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 30_000
+  const nowFn = options.nowMs ?? Date.now
 
   const csrfRejection = validateMutationRequest(request, {
     requireJson: false,
     env,
   })
   if (csrfRejection) return csrfRejection
+
+  const authCheck = requireFeedbackAuthContext(request, options)
+  if (!authCheck.ok) return authCheck.response
+  const authContext = authCheck.authContext
 
   const rawContentType = (request.headers.get('content-type') ?? '')
     .split(';')[0]
@@ -621,54 +702,205 @@ export async function handleReviewMediaUpload(
   const upstream = resolveBffUpstreamConfig(env)
   if (!upstream.ok) return upstream.response
 
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
-  if (typeof timer.unref === 'function') timer.unref()
+  const secure = isSecureCookieRequest(request, env)
 
-  try {
-    const res = await fetchImpl(`${upstream.config.backendUrl}/store/review-media`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        Accept: 'application/json',
-        'x-publishable-api-key': upstream.config.publishableKey,
-      },
-      body: Buffer.from(readResult.bytes),
-      signal: controller.signal,
-    })
-
-    const upstreamRaw = await readBoundedJson(
-      res,
-      options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
-      { signal: controller.signal, isTimedOut: () => timedOut }
-    )
-    const upstreamJson =
-      upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
-        ? (upstreamRaw as Record<string, unknown>)
-        : null
-
-    if (!res.ok) {
+  const performRefresh = async (): Promise<Response | null> => {
+    if (!authContext.refreshToken) {
+      authContext.accessToken = null
+      authContext.sessionCleared = true
+      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
       return jsonBffResponse(
         {
-          code: res.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'UPLOAD_FAILED',
-          message:
-            typeof upstreamJson?.message === 'string'
-              ? upstreamJson.message
-              : 'Media upload failed. Please try again.',
+          code: 'AUTH_REQUIRED',
+          message: 'Please sign in to continue.',
         },
-        { status: res.status === 400 || res.status === 413 ? res.status : 502 }
+        { status: 401, setCookies: authContext.setCookies }
       )
     }
 
-    const type = upstreamJson?.type === 'video' ? 'video' : 'image'
+    authContext.didRefresh = true
+    const refreshed = await refreshWithSingleFlight(
+      authContext.refreshToken,
+      authContext.deviceId,
+      request,
+      {
+        ...options,
+        timeoutMs: Math.min(timeoutMs, UPSTREAM_FETCH_TIMEOUT_MS),
+        maxResponseBytes: MAX_UPSTREAM_AUTH_RESPONSE_BYTES,
+      }
+    )
+
+    if (!refreshed.ok) {
+      if (refreshed.clearCookies) {
+        authContext.accessToken = null
+        authContext.refreshToken = null
+        authContext.sessionCleared = true
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      }
+      return jsonBffResponse(
+        {
+          code: refreshed.code,
+          message: refreshed.message,
+        },
+        {
+          status: refreshed.status,
+          setCookies: authContext.setCookies,
+          extraHeaders: refreshed.retryAfter
+            ? { 'Retry-After': refreshed.retryAfter }
+            : undefined,
+        }
+      )
+    }
+
+    authContext.accessToken = refreshed.access_token
+    authContext.refreshToken = refreshed.refresh_token
+    authContext.deviceId = refreshed.device_id
+    authContext.setCookies = buildAuthSetCookieHeaders(refreshed, {
+      secure,
+      nowMs: nowFn(),
+    })
+    return null
+  }
+
+  const accessTokenExpired =
+    Boolean(authContext.accessToken) &&
+    isJwtAccessTokenExpired(authContext.accessToken, nowFn())
+
+  if (
+    (!authContext.accessToken || accessTokenExpired) &&
+    !authContext.didRefresh
+  ) {
+    const refreshFailure = await performRefresh()
+    if (refreshFailure) return refreshFailure
+  }
+
+  const callUpstreamBinary = async (): Promise<{
+    status: number
+    ok: boolean
+    retryAfter: string | null
+    body: Record<string, unknown> | null
+  }> => {
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    if (typeof timer.unref === 'function') timer.unref()
+
+    try {
+      const res = await fetchImpl(`${upstream.config.backendUrl}/store/review-media`, {
+        method: 'POST',
+        headers: buildForwardedClientHeaders(request, {
+          'Content-Type': 'application/octet-stream',
+          'x-publishable-api-key': upstream.config.publishableKey,
+          Authorization: `Bearer ${authContext.accessToken}`,
+        }),
+        body: Buffer.from(readResult.bytes),
+        signal: controller.signal,
+      })
+
+      const upstreamRaw = await readBoundedJson(
+        res,
+        options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
+        { signal: controller.signal, isTimedOut: () => timedOut }
+      )
+      const upstreamJson =
+        upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
+          ? (upstreamRaw as Record<string, unknown>)
+          : null
+
+      return {
+        status: res.status,
+        ok: res.ok,
+        retryAfter: res.headers.get('retry-after')?.trim() || null,
+        body: upstreamJson,
+      }
+    } catch (err) {
+      if (
+        timedOut ||
+        err instanceof UpstreamTimeoutError ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        throw new UpstreamTimeoutError()
+      }
+      throw err
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  try {
+    let uploadRes = await callUpstreamBinary()
+
+    if (
+      uploadRes.body &&
+      isSessionAuth401(uploadRes.status, uploadRes.body) &&
+      !authContext.didRefresh &&
+      authContext.refreshToken
+    ) {
+      const refreshFailure = await performRefresh()
+      if (refreshFailure) return refreshFailure
+      uploadRes = await callUpstreamBinary()
+    }
+
+    if (uploadRes.body && isSessionAuth401(uploadRes.status, uploadRes.body)) {
+      if (!authContext.refreshToken || authContext.didRefresh) {
+        authContext.accessToken = null
+        authContext.refreshToken = null
+        authContext.sessionCleared = true
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      }
+    }
+
+    if (uploadRes.status === 401) {
+      return buildAuthErrorResponse(
+        uploadRes.body ?? {},
+        authContext.setCookies,
+        uploadRes.retryAfter
+      )
+    }
+
+    if (uploadRes.status === 429) {
+      return jsonBffResponse(
+        {
+          code: 'RATE_LIMITED',
+          message: 'Too many uploads right now. Please wait a moment and try again.',
+        },
+        {
+          status: 429,
+          setCookies: authContext.setCookies,
+          extraHeaders: uploadRes.retryAfter
+            ? { 'Retry-After': uploadRes.retryAfter }
+            : undefined,
+        }
+      )
+    }
+
+    if (!uploadRes.ok) {
+      return jsonBffResponse(
+        {
+          code: uploadRes.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'UPLOAD_FAILED',
+          message:
+            typeof uploadRes.body?.message === 'string'
+              ? uploadRes.body.message
+              : 'Media upload failed. Please try again.',
+        },
+        {
+          status:
+            uploadRes.status === 400 || uploadRes.status === 413
+              ? uploadRes.status
+              : 502,
+          setCookies: authContext.setCookies,
+        }
+      )
+    }
+
+    const type = uploadRes.body?.type === 'video' ? 'video' : 'image'
     const safeUrl =
       type === 'video'
-        ? toSafeVideoUrl(upstreamJson?.url)
-        : toSafeImageUrl(upstreamJson?.url)
+        ? toSafeVideoUrl(uploadRes.body?.url)
+        : toSafeImageUrl(uploadRes.body?.url)
 
     if (!safeUrl) {
       return jsonBffResponse(
@@ -676,11 +908,14 @@ export async function handleReviewMediaUpload(
           code: 'INVALID_UPSTREAM_RESPONSE',
           message: 'Uploaded media returned an unrecognized host.',
         },
-        { status: 502 }
+        { status: 502, setCookies: authContext.setCookies }
       )
     }
 
-    return jsonBffResponse({ url: safeUrl, type }, { status: 200 })
+    return jsonBffResponse(
+      { url: safeUrl, type },
+      { status: 200, setCookies: authContext.setCookies }
+    )
   } catch (err) {
     if (err instanceof UpstreamResponseTooLargeError) {
       return jsonBffResponse(
@@ -688,46 +923,42 @@ export async function handleReviewMediaUpload(
           code: 'INVALID_UPSTREAM_RESPONSE',
           message: 'Upstream upload response exceeded size limit.',
         },
-        { status: 502 }
+        { status: 502, setCookies: authContext.setCookies }
       )
     }
-    if (
-      timedOut ||
-      err instanceof UpstreamTimeoutError ||
-      (err instanceof Error && err.name === 'AbortError')
-    ) {
+    if (err instanceof UpstreamTimeoutError) {
       return jsonBffResponse(
         { code: 'UPSTREAM_TIMEOUT', message: 'Upload timed out. Please try again.' },
-        { status: 504 }
+        { status: 504, setCookies: authContext.setCookies }
       )
     }
     return jsonBffResponse(
       { code: 'UPLOAD_FAILED', message: 'Media upload service is temporarily unavailable.' },
-      { status: 502 }
+      { status: 502, setCookies: authContext.setCookies }
     )
-  } finally {
-    clearTimeout(timer)
   }
 }
 
 /**
- * `POST /shop/api/review-video-upload` -> `POST /store/review-video-upload`.
- * Two-stage R2 direct video upload control plane (`prepare` / `complete`), strictly <=4 KiB JSON,
- * strict same-origin CSRF, and zero URL/receipt logging.
+ * `POST /account/api/review-video-upload` (and `/shop/api/review-video-upload`) -> `POST /store/review-video-upload`.
+ * Authenticated two-stage R2 direct video upload control plane (`prepare` / `complete`),
+ * strictly <=4 KiB JSON, strict same-origin CSRF, HttpOnly session verification + single-flight refresh,
+ * and zero URL/receipt logging.
  */
 export async function handleReviewVideoUpload(
   request: Request,
   options: BffRuntimeOptions = {}
 ): Promise<Response> {
   const env = options.env ?? process.env
-  const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS
 
   const csrfRejection = validateMutationRequest(request, {
     requireJson: true,
     env,
   })
   if (csrfRejection) return csrfRejection
+
+  const authCheck = requireFeedbackAuthContext(request, options)
+  if (!authCheck.ok) return authCheck.response
 
   const rawBytes = await readBoundedBytes(request, MAX_VIDEO_UPLOAD_CONTROL_BYTES)
   if (!rawBytes.ok) {
@@ -820,117 +1051,125 @@ export async function handleReviewVideoUpload(
     )
   }
 
-  const upstream = resolveBffUpstreamConfig(env)
-  if (!upstream.ok) return upstream.response
-
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
-  if (typeof timer.unref === 'function') timer.unref()
-
-  try {
-    const res = await fetchImpl(
-      `${upstream.config.backendUrl}/store/review-video-upload`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'x-publishable-api-key': upstream.config.publishableKey,
-        },
-        body: JSON.stringify(forwardBody),
-        signal: controller.signal,
-      }
-    )
-
-    const upstreamRaw = await readBoundedJson(
-      res,
+  const result = await executeAuthenticatedMedusa(request, {
+    method: 'POST',
+    upstreamPath: '/store/review-video-upload',
+    body: forwardBody,
+    maxResponseBytes:
       options.maxResponseBytes ?? MAX_UPSTREAM_FEEDBACK_RESPONSE_BYTES,
-      { signal: controller.signal, isTimedOut: () => timedOut }
-    )
-    const upstreamJson =
-      upstreamRaw && typeof upstreamRaw === 'object' && !Array.isArray(upstreamRaw)
-        ? (upstreamRaw as Record<string, unknown>)
-        : null
+    ...options,
+    authContext: authCheck.authContext,
+  })
 
-    if (!res.ok) {
-      return jsonBffResponse(
-        {
-          code: res.status === 400 ? 'INVALID_INPUT' : 'UPLOAD_FAILED',
-          message:
-            typeof upstreamJson?.message === 'string'
-              ? upstreamJson.message
-              : 'Video upload failed. Please try again.',
-        },
-        { status: res.status >= 400 && res.status < 500 ? res.status : 502 }
-      )
-    }
+  if (result.status === 401) {
+    return buildAuthErrorResponse(result.body, result.setCookies, result.retryAfter)
+  }
 
-    if (action === 'prepare') {
-      const safeUploadUrl = isAllowedR2UploadUrl(upstreamJson?.url, env)
-      const issuedReceipt =
-        typeof upstreamJson?.receipt === 'string' ? upstreamJson.receipt.trim() : ''
-      const sanitizedHeaders = sanitizeR2UploadHeaders(upstreamJson?.headers)
-      if (!safeUploadUrl || !issuedReceipt || !sanitizedHeaders) {
-        return jsonBffResponse(
-          {
-            code: 'INVALID_UPSTREAM_RESPONSE',
-            message: 'Video upload preparation returned an invalid payload.',
-          },
-          { status: 502 }
-        )
+  if (result.status === 429) {
+    return jsonBffResponse(
+      {
+        code: 'RATE_LIMITED',
+        message: 'Too many uploads right now. Please wait a moment and try again.',
+      },
+      {
+        status: 429,
+        setCookies: result.setCookies,
+        extraHeaders: result.retryAfter
+          ? { 'Retry-After': result.retryAfter }
+          : undefined,
       }
+    )
+  }
 
-      return jsonBffResponse(
-        {
-          url: safeUploadUrl,
-          headers: sanitizedHeaders,
-          receipt: issuedReceipt,
-        },
-        { status: 200 }
-      )
-    }
+  if (result.status === 504) {
+    return jsonBffResponse(
+      { code: 'UPSTREAM_TIMEOUT', message: 'Video upload timed out. Please try again.' },
+      { status: 504, setCookies: result.setCookies }
+    )
+  }
 
-    const finalUrl = toSafeVideoUrl(upstreamJson?.url)
-    if (!finalUrl) {
-      return jsonBffResponse(
-        {
-          code: 'INVALID_UPSTREAM_RESPONSE',
-          message: 'Completed video URL is not from an allowed media host.',
-        },
-        { status: 502 }
-      )
-    }
+  if (
+    result.status === 503 &&
+    (result.body.code === 'BFF_CONFIG_UNAVAILABLE' ||
+      result.body.code === 'SERVICE_BUSY')
+  ) {
+    return jsonBffResponse(result.body, {
+      status: 503,
+      setCookies: result.setCookies,
+    })
+  }
 
-    return jsonBffResponse({ url: finalUrl, type: 'video' }, { status: 200 })
-  } catch (err) {
-    if (err instanceof UpstreamResponseTooLargeError) {
-      return jsonBffResponse(
-        {
-          code: 'INVALID_UPSTREAM_RESPONSE',
-          message: 'Upstream video upload response exceeded size limit.',
-        },
-        { status: 502 }
-      )
-    }
-    if (
-      timedOut ||
-      err instanceof UpstreamTimeoutError ||
-      (err instanceof Error && err.name === 'AbortError')
-    ) {
-      return jsonBffResponse(
-        { code: 'UPSTREAM_TIMEOUT', message: 'Video upload timed out. Please try again.' },
-        { status: 504 }
-      )
-    }
+  if (result.body.code === 'INVALID_UPSTREAM_RESPONSE') {
+    return jsonBffResponse(
+      {
+        code: 'INVALID_UPSTREAM_RESPONSE',
+        message: 'Upstream video upload response exceeded size limit.',
+      },
+      { status: 502, setCookies: result.setCookies }
+    )
+  }
+
+  if (result.body.code === 'ACCOUNT_UNAVAILABLE') {
     return jsonBffResponse(
       { code: 'UPLOAD_FAILED', message: 'Video upload service is temporarily unavailable.' },
-      { status: 502 }
+      { status: 502, setCookies: result.setCookies }
     )
-  } finally {
-    clearTimeout(timer)
   }
+
+  if (result.status < 200 || result.status >= 300) {
+    return jsonBffResponse(
+      {
+        code: result.status === 400 ? 'INVALID_INPUT' : 'UPLOAD_FAILED',
+        message:
+          typeof result.body.message === 'string' && result.body.message.trim()
+            ? result.body.message.trim()
+            : 'Video upload failed. Please try again.',
+      },
+      {
+        status: result.status >= 400 && result.status < 500 ? result.status : 502,
+        setCookies: result.setCookies,
+      }
+    )
+  }
+
+  if (action === 'prepare') {
+    const safeUploadUrl = isAllowedR2UploadUrl(result.body.url, env)
+    const issuedReceipt =
+      typeof result.body.receipt === 'string' ? result.body.receipt.trim() : ''
+    const sanitizedHeaders = sanitizeR2UploadHeaders(result.body.headers)
+    if (!safeUploadUrl || !issuedReceipt || !sanitizedHeaders) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Video upload preparation returned an invalid payload.',
+        },
+        { status: 502, setCookies: result.setCookies }
+      )
+    }
+
+    return jsonBffResponse(
+      {
+        url: safeUploadUrl,
+        headers: sanitizedHeaders,
+        receipt: issuedReceipt,
+      },
+      { status: 200, setCookies: result.setCookies }
+    )
+  }
+
+  const finalUrl = toSafeVideoUrl(result.body.url)
+  if (!finalUrl) {
+    return jsonBffResponse(
+      {
+        code: 'INVALID_UPSTREAM_RESPONSE',
+        message: 'Completed video URL is not from an allowed media host.',
+      },
+      { status: 502, setCookies: result.setCookies }
+    )
+  }
+
+  return jsonBffResponse(
+    { url: finalUrl, type: 'video' },
+    { status: 200, setCookies: result.setCookies }
+  )
 }

@@ -5,6 +5,23 @@ export interface UploadedReviewMedia {
   url: string
 }
 
+export class ReviewMediaUploadError extends Error {
+  readonly status?: number
+  readonly code?: string
+  readonly retryAfter?: string | null
+
+  constructor(
+    message: string,
+    options: { status?: number; code?: string; retryAfter?: string | null } = {}
+  ) {
+    super(message)
+    this.name = 'ReviewMediaUploadError'
+    this.status = options.status
+    this.code = options.code
+    this.retryAfter = options.retryAfter ?? null
+  }
+}
+
 export const MAX_CLIENT_MEDIA_BYTES = 10 * 1024 * 1024 // 10 MiB
 
 const ALLOWED_IMAGE_MIME = new Set([
@@ -55,11 +72,12 @@ export function buildDirectVideoPutHeaders(
 }
 
 /**
- * Uploads a customer review or discussion photo/video through our same-origin BFF:
- * - Images (JPG/PNG/WebP/GIF, <=10 MiB): raw binary POST `/shop/api/review-media`
- * - MP4 videos (<=10 MiB): 2-stage direct R2 upload via `/shop/api/review-video-upload`
- *   (prepare -> PUT to signed R2 URL -> complete), falling back to `/shop/api/review-media`
- *   if direct R2 staging is unavailable in a dev environment.
+ * Uploads an authenticated customer's review or discussion photo/video through our same-origin `/account/api/*` BFF
+ * (required so `Path=/account` HttpOnly customer session cookies are attached by the browser):
+ * - Images (JPG/PNG/WebP/GIF, <=10 MiB): raw binary POST `/account/api/review-media`
+ * - MP4 videos (<=10 MiB): 2-stage direct R2 upload via `/account/api/review-video-upload`
+ *   (prepare -> PUT to signed R2 URL -> complete), falling back to `/account/api/review-media`
+ *   only when direct R2 staging is unavailable in a dev environment (never on 401/429).
  */
 export async function uploadReviewMediaFile(
   file: File,
@@ -67,10 +85,10 @@ export async function uploadReviewMediaFile(
 ): Promise<UploadedReviewMedia> {
   const fetchImpl = options.fetchImpl ?? fetch
   if (file.size <= 0) {
-    throw new Error('Selected file is empty.')
+    throw new ReviewMediaUploadError('Selected file is empty.')
   }
   if (file.size > MAX_CLIENT_MEDIA_BYTES) {
-    throw new Error(
+    throw new ReviewMediaUploadError(
       'File exceeds the 10 MB limit. Please compress or trim your photo/video to under 10 MB before uploading.'
     )
   }
@@ -83,14 +101,15 @@ export async function uploadReviewMediaFile(
     /\.(jpe?g|png|webp|gif)$/i.test(nameLower)
 
   if (!isImage && !isVideo) {
-    throw new Error(
+    throw new ReviewMediaUploadError(
       'Unsupported file format. Please choose JPG, PNG, WebP, GIF, or MP4 (max 10 MB).'
     )
   }
 
   if (isVideo) {
-    const prepareRes = await fetchImpl('/shop/api/review-video-upload', {
+    const prepareRes = await fetchImpl('/account/api/review-video-upload', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -100,6 +119,24 @@ export async function uploadReviewMediaFile(
         bytes: file.size,
       }),
     })
+
+    if (prepareRes.status === 401 || prepareRes.status === 429) {
+      const errBody = (await prepareRes.json().catch(() => null)) as {
+        code?: string
+        message?: string
+      } | null
+      throw new ReviewMediaUploadError(
+        errBody?.message ||
+          (prepareRes.status === 401
+            ? 'Please sign in to continue.'
+            : 'Too many uploads right now. Please wait a moment and try again.'),
+        {
+          status: prepareRes.status,
+          code: errBody?.code,
+          retryAfter: prepareRes.headers.get('retry-after'),
+        }
+      )
+    }
 
     if (prepareRes.ok) {
       const prepared = (await prepareRes.json()) as {
@@ -113,7 +150,9 @@ export async function uploadReviewMediaFile(
         options.allowedUploadOrigin
       )
       if (!safePutUrl) {
-        throw new Error('Video upload destination failed security verification.')
+        throw new ReviewMediaUploadError(
+          'Video upload destination failed security verification.'
+        )
       }
 
       const putHeaders = buildDirectVideoPutHeaders(prepared.headers)
@@ -125,11 +164,14 @@ export async function uploadReviewMediaFile(
         redirect: 'error',
       })
       if (!putRes.ok) {
-        throw new Error('Video upload failed during storage transfer. Please try again.')
+        throw new ReviewMediaUploadError(
+          'Video upload failed during storage transfer. Please try again.'
+        )
       }
 
-      const completeRes = await fetchImpl('/shop/api/review-video-upload', {
+      const completeRes = await fetchImpl('/account/api/review-video-upload', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -142,23 +184,30 @@ export async function uploadReviewMediaFile(
       const completeBody = (await completeRes.json().catch(() => null)) as {
         url?: string
         type?: 'video'
+        code?: string
         message?: string
       } | null
 
       if (!completeRes.ok || !completeBody?.url) {
-        throw new Error(
-          completeBody?.message || 'Unable to finalize video upload. Please try again.'
+        throw new ReviewMediaUploadError(
+          completeBody?.message || 'Unable to finalize video upload. Please try again.',
+          {
+            status: completeRes.status,
+            code: completeBody?.code,
+            retryAfter: completeRes.headers.get('retry-after'),
+          }
         )
       }
 
       return { type: 'video', url: completeBody.url }
     }
-    // Fall through to binary /shop/api/review-media when prepare is unavailable
+    // Fall through to binary /account/api/review-media when prepare is unavailable
   }
 
   const buffer = await file.arrayBuffer()
-  const res = await fetchImpl('/shop/api/review-media', {
+  const res = await fetchImpl('/account/api/review-media', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/octet-stream',
       Accept: 'application/json',
@@ -168,11 +217,19 @@ export async function uploadReviewMediaFile(
   const data = (await res.json().catch(() => null)) as {
     url?: string
     type?: 'image' | 'video'
+    code?: string
     message?: string
   } | null
 
   if (!res.ok || !data?.url) {
-    throw new Error(data?.message || 'Media upload failed. Please try again.')
+    throw new ReviewMediaUploadError(
+      data?.message || 'Media upload failed. Please try again.',
+      {
+        status: res.status,
+        code: data?.code,
+        retryAfter: res.headers.get('retry-after'),
+      }
+    )
   }
 
   return {

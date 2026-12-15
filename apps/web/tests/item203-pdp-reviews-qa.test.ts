@@ -183,24 +183,38 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
     assert.equal(summary.starCount, 5)
   })
 
-  it('P2-6: aligns client email validation with shop-feedback-bff and maps technical errors to customer copy', () => {
+  it('P2-6: validates authenticated feedback fields without client email and maps technical errors to customer copy', () => {
     assert.equal(isValidFeedbackEmail('j@a.b'), false)
     assert.equal(isValidFeedbackEmail('a@b.c'), false)
     assert.equal(isValidFeedbackEmail('alex@example.com'), true)
+    assert.equal(
+      validateQaSubmission({
+        name: '',
+        content: 'Does this come in 22 inches?',
+      }),
+      null
+    )
     assert.ok(
       validateQaSubmission({
-        name: 'Jordan',
-        email: 'j@a.b',
+        name: '',
         content: 'Does this come in 22 inches?',
+        requireName: true,
       })
     )
     assert.ok(
       validateStoreReviewSubmission({
-        rating: 5,
+        rating: 6,
         name: 'Jordan',
-        email: 'j@a.b',
         content: 'Love the craftsmanship!',
       })
+    )
+    assert.equal(
+      validateStoreReviewSubmission({
+        rating: 5,
+        name: 'Jordan',
+        content: 'Love the craftsmanship!',
+      }),
+      null
     )
 
     const mapped502 = mapFeedbackSubmissionError('INVALID_UPSTREAM_RESPONSE', 502, 'qa')
@@ -209,8 +223,8 @@ describe('Item 203: PII redaction, strict numeric ratings, email parity & error 
     assert.ok(mapped502.includes('could not post'))
 
     assert.equal(
-      mapFeedbackSubmissionError('INVALID_EMAIL', 400, 'review'),
-      'Please enter a valid email address.'
+      mapFeedbackSubmissionError('AUTH_REQUIRED', 401, 'review'),
+      'Your session has expired. Please sign in again to submit.'
     )
     assert.equal(
       mapFeedbackSubmissionError('RATE_LIMITED', 429, 'review'),
@@ -870,9 +884,16 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     let discussionPostCount = 0
 
     await p.route('**/account/api/auth/session', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ authenticated: false, customer: null }) })
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          customer: { first_name: 'Jordan', last_name: 'Lee', email: 'jordan@example.com' },
+        }),
+      })
     )
-    await p.route('**/shop/api/review-media', async (route) => {
+    await p.route('**/account/api/review-media', async (route) => {
       uploadCallCount += 1
       const callIdx = uploadCallCount
       if (callIdx === 2) {
@@ -884,14 +905,14 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         body: JSON.stringify({ type: 'image', url: `https://img.365d4u.com/wp-content/uploads/test-${callIdx}.png` }),
       })
     })
-    await p.route('**/shop/api/discussion', async (route) => {
+    await p.route('**/account/api/discussion', async (route) => {
       discussionPostCount += 1
       if (discussionPostCount === 1) {
         await new Promise<void>((resolve) => { delayedPost.release = resolve })
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ success: true, requires_approval: true }),
+          body: JSON.stringify({ success: true, status: 'pending', requires_approval: true }),
         })
         return
       }
@@ -910,10 +931,11 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await section.waitFor({ state: 'visible' })
     await section.locator('[data-pdp-tab="qa"]').click()
 
-    // 1. Open Reply A, fill draft + upload 1 image, close via Escape -> open Ask a Question -> clean empty form
+    // 1. Open Reply A, fill draft + upload 1 image, close via Escape -> open Ask a Question -> clean empty form (no email input)
     await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
+    await p.locator('#pdp-qa-content').waitFor({ state: 'visible' })
+    assert.equal(await p.locator('#pdp-qa-email').count(), 0)
     await p.locator('#pdp-qa-name').fill('Old User')
-    await p.locator('#pdp-qa-email').fill('old@example.com')
     await p.locator('#pdp-qa-content').fill('Old reply draft')
     const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
     await p.locator('[data-pdp-qa-modal="true"] input[type="file"]').setInputFiles({
@@ -926,12 +948,14 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await p.locator('[data-pdp-qa-modal="true"]').waitFor({ state: 'hidden' })
 
     await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    await p.locator('#pdp-qa-content').waitFor({ state: 'visible' })
     assert.equal(await p.locator('#pdp-qa-content').inputValue(), '')
     assert.equal(await p.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').count(), 0)
 
     // 2. Late upload from Reply A must NEVER pollute new Ask a Question modal
     await p.keyboard.press('Escape')
     await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
+    await p.locator('#pdp-qa-content').waitFor({ state: 'visible' })
     await p.locator('[data-pdp-qa-modal="true"] input[type="file"]').setInputFiles({
       name: 'delayed.png',
       mimeType: 'image/png',
@@ -940,6 +964,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await p.waitForFunction(() => true)
     await p.keyboard.press('Escape')
     await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    await p.locator('#pdp-qa-content').waitFor({ state: 'visible' })
     delayedUpload.release?.()
     await p.waitForTimeout(150)
     assert.equal(await p.locator('[data-pdp-qa-modal="true"] button[aria-label="Remove attachment"]').count(), 0)
@@ -947,30 +972,23 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     // 3. Late POST from Reply A must NEVER close or clear the new Ask a Question modal
     await p.keyboard.press('Escape')
     await section.locator('[data-pdp-qa-reply-trigger="true"]').first().click()
+    await p.locator('#pdp-qa-content').waitFor({ state: 'visible' })
     await p.locator('#pdp-qa-name').fill('Reply Sender')
-    await p.locator('#pdp-qa-email').fill('reply@example.com')
     await p.locator('#pdp-qa-content').fill('Delayed reply body')
     await p.locator('[data-pdp-qa-modal="true"] button[type="submit"]').click()
     await p.waitForTimeout(50)
     await p.keyboard.press('Escape')
 
     await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+    await p.locator('#pdp-qa-content').waitFor({ state: 'visible' })
     await p.locator('#pdp-qa-content').fill('Brand new untouched question')
     delayedPost.release?.()
     await p.waitForTimeout(150)
     assert.equal(await p.locator('[data-pdp-qa-modal="true"]').isVisible(), true)
     assert.equal(await p.locator('#pdp-qa-content').inputValue(), 'Brand new untouched question')
 
-    // 4. P2-6: j@a.b rejected client-side; 502 raw message never leaked
+    // 4. P2-6: 502 raw message never leaked to shopper
     await p.locator('#pdp-qa-name').fill('Jordan')
-    await p.locator('#pdp-qa-email').fill('j@a.b')
-    await p.locator('[data-pdp-qa-modal="true"] button[type="submit"]').click()
-    assert.equal(
-      await p.locator('[data-pdp-qa-modal="true"] [role="alert"]').textContent(),
-      'Please enter a valid email address.'
-    )
-
-    await p.locator('#pdp-qa-email').fill('jordan@example.com')
     await p.locator('[data-pdp-qa-modal="true"] button[type="submit"]').click()
     const mappedAlert = await p.locator('[data-pdp-qa-modal="true"] [role="alert"]').textContent()
     assert.ok(mappedAlert && !mappedAlert.includes('Upstream response exceeded size limit'))
@@ -979,6 +997,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     // 5. P2-5: Write Review multi-file over-limit notice + partial success preservation
     await section.locator('[data-pdp-tab="reviews"]').click()
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.locator('#pdp-review-content').waitFor({ state: 'visible' })
     await p.locator('[data-pdp-write-review-modal="true"] input[type="file"]').setInputFiles([
       { name: 'good.png', mimeType: 'image/png', buffer: pngBytes },
       { name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) },
@@ -1009,7 +1028,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     assert.ok(limitMsg?.includes('skipped'))
   })
 
-  it('P1-3: clears cached prefill on account logout/switch and retries after initial session failure', async () => {
+  it('P1-3: retries after initial session failure, prefills signed-in display name, and locks to sign-in gate after logout', async () => {
     const p = page!
     let sessionCall = 0
     await p.route('**/account/api/auth/session', (route) => {
@@ -1039,20 +1058,20 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await section.waitFor({ state: 'visible' })
     assert.equal(sessionCall, 0, 'Must NOT probe session on initial PDP load')
 
-    // 1st open: fails transiently -> guest form still usable
+    // 1st open: fails transiently -> shows auth retry panel (no anonymous form)
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
-    await p.waitForTimeout(100)
+    await p.locator('[data-feedback-auth-error="true"]').waitFor({ state: 'visible' })
     assert.equal(sessionCall, 1)
-    assert.equal(await p.locator('#pdp-review-email').inputValue(), '')
+    assert.equal(await p.locator('#pdp-review-content').count(), 0)
     await p.keyboard.press('Escape')
 
-    // 2nd open: retries and prefills Ann
+    // 2nd open: retries and prefills Ann Lee (with zero email input)
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
-    await p.waitForFunction(() => (document.getElementById('pdp-review-email') as HTMLInputElement)?.value === 'ann@example.org')
-    assert.equal(await p.locator('#pdp-review-name').inputValue(), 'Ann Lee')
+    await p.waitForFunction(() => (document.getElementById('pdp-review-name') as HTMLInputElement)?.value === 'Ann Lee')
+    assert.equal(await p.locator('#pdp-review-email').count(), 0)
     await p.keyboard.press('Escape')
 
-    // Logout signal -> clears cached prefill; next open fetches fresh guest session
+    // Logout signal -> clears cached auth; next open fetches fresh guest session and shows sign-in gate
     await p.evaluate((evName) => {
       window.dispatchEvent(
         new CustomEvent(evName, { detail: { senderId: 'test-sender', eventId: 'evt-logout-1' } })
@@ -1061,10 +1080,9 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
 
     await section.locator('[data-pdp-tab="qa"]').click()
     await section.locator('[data-pdp-ask-question-trigger="true"]').click()
-    await p.waitForTimeout(120)
+    await p.locator('[data-feedback-auth-gate="true"]').waitFor({ state: 'visible' })
     assert.equal(sessionCall, 3, 'Must re-fetch session after notifySessionChanged')
-    assert.equal(await p.locator('#pdp-qa-name').inputValue(), '')
-    assert.equal(await p.locator('#pdp-qa-email').inputValue(), '')
+    assert.equal(await p.locator('#pdp-qa-content').count(), 0)
   })
 
   it('P2-1 (R2 #3): skeleton-phase anchor click causes zero React #418 hydration errors, activates Q&A, and scrolls into view; ?discussion_page=2 also scrolls', async () => {
@@ -1128,35 +1146,53 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ authenticated: false, customer: null }),
+        body: JSON.stringify({
+          authenticated: true,
+          customer: { first_name: 'Page', last_name: 'Two', email: 'pagetwo@example.com' },
+        }),
       })
     )
-    await p.route('**/shop/api/reviews', async (route) => {
+    await p.route('**/account/api/reviews', async (route) => {
       await new Promise<void>((resolve) => {
         delayedReviewPost.release = resolve
       })
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ success: true, requires_approval: true }),
+        body: JSON.stringify({ success: true, status: 'pending', requires_approval: true }),
       })
     })
 
     const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
     await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
     await section.waitFor({ state: 'visible' })
-    await section.locator('[data-pdp-tab="qa"]').click()
+    const qaTab = section.locator('[data-pdp-tab="qa"]')
+    await qaTab.click()
+    await p.waitForFunction(
+      () =>
+        document
+          .querySelector('main [data-pdp-tab="qa"]')
+          ?.getAttribute('aria-selected') === 'true'
+    )
 
-    // Paginate from Page 1 -> Page 2 via Older link
-    await section.locator('a', { hasText: 'Older →' }).click()
-    await p.waitForURL((u) => u.searchParams.get('discussion_page') === '2')
-    await section.waitFor({ state: 'visible' })
+    // Center Older link away from top sticky header & bottom PDP sticky bar before clicking
+    const olderLink = section.locator('a', { hasText: 'Older →' })
+    await olderLink.waitFor({ state: 'visible' })
+    assert.ok(((await olderLink.getAttribute('href')) ?? '').includes('discussion_page=2'))
+    await olderLink.evaluate((el) =>
+      el.scrollIntoView({ block: 'center', behavior: 'instant' })
+    )
+    await Promise.all([
+      p.waitForURL((u) => u.searchParams.get('discussion_page') === '2'),
+      olderLink.click(),
+    ])
+    await section.locator('text=Page 2 of 2').waitFor({ state: 'visible' })
 
     // On Page 2, switch to Reviews, open Write a Review, fill draft & start in-flight POST
     await section.locator('[data-pdp-tab="reviews"]').click()
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.locator('#pdp-review-content').waitFor({ state: 'visible' })
     await p.locator('#pdp-review-name').fill('Page Two Reviewer')
-    await p.locator('#pdp-review-email').fill('pagetwo@example.com')
     await p.locator('#pdp-review-content').fill('Page two draft review text')
     await p.locator('[data-pdp-write-review-modal="true"] button[type="submit"]').click()
     await p.waitForTimeout(60)
@@ -1164,8 +1200,9 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     // Navigate back to Page 1 while the Page 2 review POST is still in flight
     await p.goBack()
     await p.waitForURL((u) => !u.searchParams.get('discussion_page'))
-    await section.waitFor({ state: 'visible' })
     await p.locator('[data-pdp-write-review-modal="true"]').waitFor({ state: 'hidden' })
+    await section.locator('[data-pdp-tab="qa"]').click()
+    await section.locator('text=Page 1 of 2').waitFor({ state: 'visible' })
 
     // Modal must be closed on Page 1
     assert.equal(await p.locator('[data-pdp-write-review-modal="true"]').isVisible(), false)
@@ -1176,10 +1213,11 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await section.locator('[data-pdp-tab="reviews"]').click()
     assert.equal(await section.locator('[role="status"]').count(), 0)
 
-    // Reopening Write a Review on Page 1 must start with a clean empty form
+    // Reopening Write a Review on Page 1 must start with a clean empty review text and account display name
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
+    await p.locator('#pdp-review-content').waitFor({ state: 'visible' })
     assert.equal(await p.locator('#pdp-review-content').inputValue(), '')
-    assert.equal(await p.locator('#pdp-review-name').inputValue(), '')
+    assert.equal(await p.locator('#pdp-review-name').inputValue(), 'Page Two')
   })
 
   it('P2-2 + P2-3 + P2-4: cites rated sample denominator honestly, hides degraded tab counts, and distinguishes filtered preview from true zero', async () => {

@@ -374,8 +374,10 @@ describe('Step 2B-2b: PDP Canonical Wave 1 Detail, Deposit SKU Filtering & High-
   })
 })
 
-describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => {
-  it('validates POST /shop/api/discussion CSRF, allowlist, and forwards type=product_review', async () => {
+describe('Step 2B-2b: Authenticated Feedback, Media Upload & Video Upload BFFs', () => {
+  const AUTH_COOKIE = 'd4u_cust_at=cust_access_token_test'
+
+  it('validates POST /shop/api/discussion CSRF, auth gate, allowlist, and forwards type=product_review with Bearer token', async () => {
     const crossOrigin = await handleDiscussionSubmit(
       new Request('https://www.365d4u.com/shop/api/discussion', {
         method: 'POST',
@@ -386,7 +388,6 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
         body: JSON.stringify({
           product_id: 'prod_1',
           name: 'Alex',
-          email: 'alex@example.com',
           content: 'Does this pass diamond tester?',
         }),
       }),
@@ -394,8 +395,9 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     )
     assert.equal(crossOrigin.status, 403)
 
-    // Smuggled rating field rejected (PDP discussion does NOT accept star ratings)
-    const smuggled = await handleDiscussionSubmit(
+    // Anonymous request rejected with 401 before upstream
+    let anonUpstreamCalled = false
+    const anonRes = await handleDiscussionSubmit(
       new Request('https://www.365d4u.com/shop/api/discussion', {
         method: 'POST',
         headers: {
@@ -404,8 +406,32 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
         },
         body: JSON.stringify({
           product_id: 'prod_1',
+          content: 'Does this pass diamond tester?',
+        }),
+      }),
+      {
+        env: TEST_ENV,
+        fetchImpl: async () => {
+          anonUpstreamCalled = true
+          return new Response('{}', { status: 200 })
+        },
+      }
+    )
+    assert.equal(anonRes.status, 401)
+    assert.equal(anonUpstreamCalled, false)
+
+    // Smuggled rating field rejected (PDP discussion does NOT accept star ratings)
+    const smuggled = await handleDiscussionSubmit(
+      new Request('https://www.365d4u.com/shop/api/discussion', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
+        },
+        body: JSON.stringify({
+          product_id: 'prod_1',
           name: 'Alex',
-          email: 'alex@example.com',
           content: 'Great question',
           rating: 5,
         }),
@@ -415,18 +441,19 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(smuggled.status, 400)
 
     let capturedBody: Record<string, unknown> = {}
+    let capturedAuth: string | null = null
     const okRes = await handleDiscussionSubmit(
-      new Request('https://www.365d4u.com/shop/api/discussion', {
+      new Request('https://www.365d4u.com/account/api/discussion', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
         },
         body: JSON.stringify({
           product_id: 'prod_1',
           parent_id: 'comment_parent_1',
           name: 'Alex',
-          email: 'Alex@Example.com',
           content: 'Can I upgrade the clasp to 14K gold?',
           media: [
             { type: 'image', url: 'https://img.3654u.top/c365/2026/09/ref.jpg' },
@@ -436,11 +463,13 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
       {
         env: TEST_ENV,
         fetchImpl: async (_url, init) => {
+          capturedAuth = new Headers(init?.headers).get('authorization')
           capturedBody = JSON.parse(String(init?.body ?? '{}'))
           return new Response(
             JSON.stringify({
               success: true,
               review_id: 'rev_123',
+              status: 'pending',
               requires_approval: true,
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -450,24 +479,29 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     )
 
     assert.equal(okRes.status, 200)
+    assert.equal(capturedAuth, 'Bearer cust_access_token_test')
     assert.equal(capturedBody.type, 'product_review')
     assert.equal(capturedBody.parent_id, 'comment_parent_1')
-    assert.equal(capturedBody.email, 'alex@example.com')
-    const json = (await okRes.json()) as { requires_approval?: boolean }
+    assert.equal('email' in capturedBody, false)
+    const json = (await okRes.json()) as {
+      status?: string
+      requires_approval?: boolean
+    }
+    assert.equal(json.status, 'pending')
     assert.equal(json.requires_approval, true)
   })
 
-  it('validates POST /shop/api/reviews rating range (1..5), <=5 media, and allowlisted CDN hosts', async () => {
+  it('validates POST /shop/api/reviews auth, rating range (1..5), <=5 media, and allowlisted CDN hosts', async () => {
     const badRating = await handleStoreReviewSubmit(
-      new Request('https://www.365d4u.com/shop/api/reviews', {
+      new Request('https://www.365d4u.com/account/api/reviews', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
         },
         body: JSON.stringify({
           name: 'Maya',
-          email: 'maya@example.com',
           rating: 6,
           content: 'Amazing piece!',
         }),
@@ -477,15 +511,15 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(badRating.status, 400)
 
     const badHost = await handleStoreReviewSubmit(
-      new Request('https://www.365d4u.com/shop/api/reviews', {
+      new Request('https://www.365d4u.com/account/api/reviews', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
         },
         body: JSON.stringify({
           name: 'Maya',
-          email: 'maya@example.com',
           rating: 5,
           content: 'Amazing piece!',
           media: [{ type: 'image', url: 'https://evil.example.com/x.jpg' }],
@@ -496,16 +530,17 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(badHost.status, 400)
 
     let forwarded: Record<string, unknown> = {}
+    let forwardedAuth: string | null = null
     const okRes = await handleStoreReviewSubmit(
-      new Request('https://www.365d4u.com/shop/api/reviews', {
+      new Request('https://www.365d4u.com/account/api/reviews', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
         },
         body: JSON.stringify({
           name: 'Maya',
-          email: 'maya@example.com',
           rating: 5,
           content: 'Incredible sparkle and fast delivery.',
         }),
@@ -513,20 +548,28 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
       {
         env: TEST_ENV,
         fetchImpl: async (_url, init) => {
+          forwardedAuth = new Headers(init?.headers).get('authorization')
           forwarded = JSON.parse(String(init?.body ?? '{}'))
           return new Response(
-            JSON.stringify({ success: true, review_id: 'r1', requires_approval: false }),
+            JSON.stringify({
+              success: true,
+              review_id: 'r1',
+              status: 'pending',
+              requires_approval: true,
+            }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           )
         },
       }
     )
     assert.equal(okRes.status, 200)
+    assert.equal(forwardedAuth, 'Bearer cust_access_token_test')
     assert.equal(forwarded.type, 'review')
     assert.equal(forwarded.rating, 5)
+    assert.equal('email' in forwarded, false)
   })
 
-  it('validates POST /shop/api/review-media magic bytes, 10 MiB limit, and response allowlist', async () => {
+  it('validates POST /shop/api/review-media auth, magic bytes, 10 MiB limit, and response allowlist', async () => {
     const pngHeader = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     ])
@@ -538,11 +581,12 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(detectAllowedReviewMediaSignature(new Uint8Array(12).fill(0x41)), null)
 
     const badSig = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/shop/api/review-media', {
+      new Request('https://www.365d4u.com/account/api/review-media', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/octet-stream',
+          Cookie: AUTH_COOKIE,
         },
         body: new Uint8Array(32).fill(0x41),
       }),
@@ -551,12 +595,13 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(badSig.status, 400)
 
     const tooLarge = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/shop/api/review-media', {
+      new Request('https://www.365d4u.com/account/api/review-media', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/octet-stream',
           'Content-Length': String(11 * 1024 * 1024),
+          Cookie: AUTH_COOKIE,
         },
         body: pngHeader,
       }),
@@ -565,11 +610,12 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(tooLarge.status, 413)
 
     const okUpload = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/shop/api/review-media', {
+      new Request('https://www.365d4u.com/account/api/review-media', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/octet-stream',
+          Cookie: AUTH_COOKIE,
         },
         body: pngHeader,
       }),
@@ -592,14 +638,15 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     })
   })
 
-  it('validates POST /shop/api/review-video-upload prepare/complete and <=4 KiB body limit', async () => {
+  it('validates POST /shop/api/review-video-upload auth, prepare/complete, and <=4 KiB body limit', async () => {
     const hugeBody = JSON.stringify({ action: 'complete', receipt: 'x'.repeat(5000) })
     const res413 = await handleReviewVideoUpload(
-      new Request('https://www.365d4u.com/shop/api/review-video-upload', {
+      new Request('https://www.365d4u.com/account/api/review-video-upload', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
         },
         body: hugeBody,
       }),
@@ -608,11 +655,12 @@ describe('Step 2B-2b: Public Feedback, Media Upload & Video Upload BFFs', () => 
     assert.equal(res413.status, 413)
 
     const prepareOk = await handleReviewVideoUpload(
-      new Request('https://www.365d4u.com/shop/api/review-video-upload', {
+      new Request('https://www.365d4u.com/account/api/review-video-upload', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: AUTH_COOKIE,
         },
         body: JSON.stringify({ action: 'prepare', bytes: 1024 * 1024 }),
       }),

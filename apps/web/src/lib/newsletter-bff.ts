@@ -1,4 +1,5 @@
 import {
+  buildForwardedClientHeaders,
   jsonBffResponse,
   readAllowedJsonBody,
   resolveBffUpstreamConfig,
@@ -6,6 +7,7 @@ import {
   validateMutationRequest,
   type BffRuntimeOptions,
 } from './bff-auth.ts'
+import { extractClientIpAddress } from './invoice-bff.ts'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
@@ -19,9 +21,12 @@ export function normalizeNewsletterEmail(raw: unknown): string | null {
 
 /**
  * Same-origin BFF handler for `POST /shop/api/newsletter`.
+ * - Guest-accessible (no customer sign-in required).
  * - Enforces strict same-origin CSRF check + `application/json` Content-Type.
  * - Strictly allowlists `{ email }` (rejects arbitrary smuggled fields).
- * - Forwards `{ type: 'newsletter', email }` to Medusa `POST /store/feedback`.
+ * - Safely forwards visitor client IP headers (`x-forwarded-for` / `x-real-ip`)
+ *   so backend per-IP newsletter rate limiting never collapses behind a local reverse proxy.
+ * - Forwards `{ type: 'newsletter', email }` to Medusa `POST /store/feedback` and preserves `429` + `Retry-After`.
  */
 export async function handleNewsletterSubscribe(
   request: Request,
@@ -54,17 +59,31 @@ export async function handleNewsletterSubscribe(
   const upstream = resolveBffUpstreamConfig(env)
   if (!upstream.ok) return upstream.response
 
+  const upstreamHeaders = buildForwardedClientHeaders(request, {
+    'Content-Type': 'application/json',
+    'x-publishable-api-key': upstream.config.publishableKey,
+  })
+  if (!upstreamHeaders['x-forwarded-for']) {
+    const hasExplicitProxyIp =
+      Boolean(request.headers.get('x-real-ip')?.trim()) ||
+      (env.TRUST_CF_CONNECTING_IP === 'true' &&
+        Boolean(request.headers.get('cf-connecting-ip')?.trim()))
+    if (hasExplicitProxyIp) {
+      const clientIp = extractClientIpAddress(request, env)
+      if (clientIp) {
+        upstreamHeaders['x-forwarded-for'] = clientIp
+      }
+    }
+  }
+
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
 
   try {
     const response = await fetchImpl(`${upstream.config.backendUrl}/store/feedback`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-publishable-api-key': upstream.config.publishableKey,
-      },
+      headers: upstreamHeaders,
       body: JSON.stringify({
         type: 'newsletter',
         email,
@@ -93,12 +112,16 @@ export async function handleNewsletterSubscribe(
     }
 
     if (response.status === 429) {
+      const retryAfter = response.headers.get('retry-after')?.trim() || null
       return jsonBffResponse(
         {
           code: 'RATE_LIMITED',
           message: 'Too many requests. Please try again in a moment.',
         },
-        { status: 429 }
+        {
+          status: 429,
+          extraHeaders: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+        }
       )
     }
 

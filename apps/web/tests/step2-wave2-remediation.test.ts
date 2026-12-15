@@ -1376,11 +1376,12 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
 
     // BFF rejects non-R2 prepared URL with 502
     const badPrepare = await handleReviewVideoUpload(
-      new Request('https://shop.365d4u.com/shop/api/review-video-upload', {
+      new Request('https://shop.365d4u.com/account/api/review-video-upload', {
         method: 'POST',
         headers: {
           Origin: 'https://shop.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: 'd4u_cust_at=cust_at_test',
         },
         body: JSON.stringify({ action: 'prepare', bytes: 1024 }),
       }),
@@ -1402,7 +1403,7 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
     const uploaded = await uploadReviewMediaFile(mp4File, {
       fetchImpl: async (url, init) => {
         const u = String(url)
-        if (u === '/shop/api/review-video-upload' && init?.method === 'POST') {
+        if (u === '/account/api/review-video-upload' && init?.method === 'POST') {
           const body = JSON.parse(String(init.body)) as { action: string }
           if (body.action === 'prepare') {
             return makeJsonResponse({
@@ -1459,15 +1460,15 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
 
     // 2. shop-feedback-bff
     const revRes = await handleStoreReviewSubmit(
-      new Request('https://shop.365d4u.com/shop/api/reviews', {
+      new Request('https://shop.365d4u.com/account/api/reviews', {
         method: 'POST',
         headers: {
           Origin: 'https://shop.365d4u.com',
           'Content-Type': 'application/json',
+          Cookie: 'd4u_cust_at=cust_at_test',
         },
         body: JSON.stringify({
           name: 'Maya',
-          email: 'maya@example.com',
           rating: 5,
           content: 'Great ring!',
         }),
