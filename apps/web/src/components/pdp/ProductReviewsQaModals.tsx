@@ -39,6 +39,7 @@ import {
   validateQaSubmission,
   validateStoreReviewSubmission,
   type FeedbackAuthState,
+  type FeedbackReturnIntent,
   type FeedbackSubmissionReceipt,
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
@@ -262,6 +263,7 @@ function SessionExpiredInlineAlert({
       <Link
         href={loginHref}
         prefetch={false}
+        onPointerDown={onBeforeSignIn}
         onClick={onBeforeSignIn}
         data-feedback-reauth-cta="true"
         className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-1.5 text-[12.5px] font-medium text-white no-underline hover:bg-[#262626] transition-colors"
@@ -338,9 +340,20 @@ export function AskQuestionModal({
     ? null
     : (replyTarget ?? restoredReplyTarget)
 
+  const returnIntent = useMemo<FeedbackReturnIntent>(
+    () =>
+      effectiveReplyTarget
+        ? { type: 'reply', replyTo: effectiveReplyTarget.id }
+        : { type: 'question' },
+    [effectiveReplyTarget]
+  )
+
   const loginHref = useMemo(
-    () => (open ? buildFeedbackLoginHref(loginFallbackPath) : `/account/login?next=${encodeURIComponent(loginFallbackPath)}`),
-    [open, loginFallbackPath]
+    () =>
+      open
+        ? buildFeedbackLoginHref(loginFallbackPath, returnIntent)
+        : buildFeedbackLoginHref(loginFallbackPath, returnIntent, loginFallbackPath),
+    [open, loginFallbackPath, returnIntent]
   )
 
   const persistDraftForReauth = (override?: {
@@ -944,7 +957,14 @@ export function WriteStoreReviewModal({
   }
 
   const loginHref = useMemo(
-    () => (open ? buildFeedbackLoginHref(loginFallbackPath) : `/account/login?next=${encodeURIComponent(loginFallbackPath)}`),
+    () =>
+      open
+        ? buildFeedbackLoginHref(loginFallbackPath, { type: 'review' })
+        : buildFeedbackLoginHref(
+            loginFallbackPath,
+            { type: 'review' },
+            loginFallbackPath
+          ),
     [open, loginFallbackPath]
   )
 

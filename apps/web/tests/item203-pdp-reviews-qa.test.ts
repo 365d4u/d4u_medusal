@@ -1028,7 +1028,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     assert.ok(limitMsg?.includes('skipped'))
   })
 
-  it('P1-3: retries after initial session failure, prefills signed-in display name, and locks to sign-in gate after logout', async () => {
+  it('P1-3: retries after initial session failure without opening modal, prefills signed-in display name, and redirects directly to login after logout', async () => {
     const p = page!
     let sessionCall = 0
     await p.route('**/account/api/auth/session', (route) => {
@@ -1058,20 +1058,21 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await section.waitFor({ state: 'visible' })
     assert.equal(sessionCall, 0, 'Must NOT probe session on initial PDP load')
 
-    // 1st open: fails transiently -> shows auth retry panel (no anonymous form)
+    // 1st click: fails transiently -> shows inline probe error banner with ZERO modal opened
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
-    await p.locator('[data-feedback-auth-error="true"]').waitFor({ state: 'visible' })
+    await section.locator('[data-feedback-auth-probe-error="true"]').waitFor({ state: 'visible' })
     assert.equal(sessionCall, 1)
+    assert.equal(await p.locator('[role="dialog"]').count(), 0)
     assert.equal(await p.locator('#pdp-review-content').count(), 0)
-    await p.keyboard.press('Escape')
 
-    // 2nd open: retries and prefills Ann Lee (with zero email input)
+    // 2nd click: retries and opens writable modal prefilled with Ann Lee (zero email input)
     await section.locator('[data-pdp-write-review-trigger="true"]').click()
     await p.waitForFunction(() => (document.getElementById('pdp-review-name') as HTMLInputElement)?.value === 'Ann Lee')
     assert.equal(await p.locator('#pdp-review-email').count(), 0)
     await p.keyboard.press('Escape')
+    await p.locator('[data-pdp-write-review-modal="true"]').waitFor({ state: 'hidden' })
 
-    // Logout signal -> clears cached auth; next open fetches fresh guest session and shows sign-in gate
+    // Logout signal -> clears cached auth; next click probes fresh guest session and redirects directly to /account/login (zero modal)
     await p.evaluate((evName) => {
       window.dispatchEvent(
         new CustomEvent(evName, { detail: { senderId: 'test-sender', eventId: 'evt-logout-1' } })
@@ -1080,8 +1081,13 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
 
     await section.locator('[data-pdp-tab="qa"]').click()
     await section.locator('[data-pdp-ask-question-trigger="true"]').click()
-    await p.locator('[data-feedback-auth-gate="true"]').waitFor({ state: 'visible' })
+    await p.waitForURL(
+      (u) =>
+        u.pathname === '/account/login' &&
+        u.searchParams.get('next') === `/product/${PRODUCT_HANDLE}?open=question`
+    )
     assert.equal(sessionCall, 3, 'Must re-fetch session after notifySessionChanged')
+    assert.equal(await p.locator('[data-pdp-qa-modal="true"]').count(), 0)
     assert.equal(await p.locator('#pdp-qa-content').count(), 0)
   })
 

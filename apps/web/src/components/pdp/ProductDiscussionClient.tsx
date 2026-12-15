@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import {
   ArrowRight,
   Check,
+  Loader2,
   MessageSquare,
   PenLine,
   Play,
@@ -20,7 +21,6 @@ import {
   WriteStoreReviewModal,
   type SolidMediaLightboxState,
 } from '@/components/pdp/ProductReviewsQaModals'
-import { fetchAccountSession } from '@/lib/account-api'
 import type {
   ProductDiscussionComment,
   ProductDiscussionPage,
@@ -30,23 +30,32 @@ import type {
 } from '@/lib/catalog-api'
 import { resolveReviewDisplayTitle } from '@/lib/customer-says'
 import {
+  invalidateFeedbackSessionCache,
+  probeFeedbackSession,
+  readFeedbackSessionSnapshot,
+  subscribeSessionChangesWithCache,
+} from '@/lib/feedback-auth-session'
+import {
+  buildFeedbackLoginHref,
   computeStoreReviewSummary,
   consumePendingPdpInteractionIntent,
   DEFAULT_PDP_CURATED_REVIEW_LIMIT,
+  findDiscussionCommentById,
   formatStoreReviewsTabCount,
+  parseFeedbackReturnIntent,
   PDP_INTERACTION_TAB_EVENT,
   resolveInitialPdpInteractionTab,
-  resolveSessionAccountKey,
-  resolveSessionPrefill,
   selectCuratedStoreReviews,
+  stripFeedbackIntentParamsFromUrl,
   type FeedbackAuthState,
+  type FeedbackReturnIntent,
   type FeedbackSubmissionReceipt,
   type PdpInteractionTab,
   type PdpReviewMediaFilter,
   type SessionPrefillResult,
   type StoreReviewSummaryMetrics,
 } from '@/lib/pdp-reviews-qa'
-import { subscribeSessionChanges } from '@/lib/store-api'
+import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export interface StoreReviewsPreviewPayload {
   summary: StoreReviewSummaryMetrics
@@ -63,6 +72,13 @@ export interface ProductDiscussionClientProps {
   initialStoreReviews?: PublicReviewsPage
   storeReviewsLoadError?: boolean
 }
+
+type ActivePdpFeedbackModal =
+  | { kind: 'none' }
+  | { kind: 'review' }
+  | { kind: 'qa'; replyTarget: { id: string; name: string } | null }
+
+const REDIRECT_LOCK_FALLBACK_MS = 4_000
 
 const EMPTY_STORE_REVIEWS: PublicReviewsPage = {
   reviews: [],
@@ -178,16 +194,16 @@ export function ProductDiscussionClient({
   )
   const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
 
-  // Isolated modal lifecycle states (NO permanently expanded forms on the page)
-  const [qaModalOpen, setQaModalOpen] = useState(false)
+  // Single mutually exclusive modal state: at most one form dialog can ever be open
+  const [activeModal, setActiveModal] = useState<ActivePdpFeedbackModal>({
+    kind: 'none',
+  })
   const [qaModalSeq, setQaModalSeq] = useState(0)
-  const [replyTarget, setReplyTarget] = useState<{
-    id: string
-    name: string
-  } | null>(null)
-
-  const [writeReviewOpen, setWriteReviewOpen] = useState(false)
   const [writeReviewSeq, setWriteReviewSeq] = useState(0)
+
+  const qaModalOpen = activeModal.kind === 'qa'
+  const writeReviewOpen = activeModal.kind === 'review'
+  const replyTarget = activeModal.kind === 'qa' ? activeModal.replyTarget : null
 
   const [lightboxState, setLightboxState] =
     useState<SolidMediaLightboxState | null>(null)
@@ -198,17 +214,35 @@ export function ProductDiscussionClient({
   const [reviewSuccessReceipt, setReviewSuccessReceipt] =
     useState<FeedbackSubmissionReceipt | null>(null)
 
-  // Lazy signed-in customer session check (fetched ONLY on user modal open, invalidated on session change or 401)
+  // Shared lazy auth check: unauthenticated clicks redirect directly to /account/login (zero modal)
   const [authState, setAuthState] = useState<FeedbackAuthState>('idle')
   const [sessionAccountKey, setSessionAccountKey] = useState<string | null>(null)
   const [sessionPrefill, setSessionPrefill] =
     useState<SessionPrefillResult | null>(null)
   const [sessionEpoch, setSessionEpoch] = useState(0)
-  const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
-  const sessionGenerationRef = useRef(0)
+  const [checkingTrigger, setCheckingTrigger] = useState<string | null>(null)
+  const [redirectingTrigger, setRedirectingTrigger] = useState<string | null>(
+    null
+  )
+  const [authProbeError, setAuthProbeError] = useState<{
+    tab: PdpInteractionTab
+    message: string
+    loginHref: string
+    retry: () => void
+  } | null>(null)
+
+  const busyTrigger = checkingTrigger ?? redirectingTrigger
+
+  const mountedRef = useRef(true)
+  const actionSeqRef = useRef(0)
+  const openModalVerifySeqRef = useRef(0)
+  const redirectingRef = useRef(false)
+  const redirectResetTimerRef = useRef<number | null>(null)
   const staleAfter401Ref = useRef(false)
   const isModalOpenRef = useRef(false)
   isModalOpenRef.current = qaModalOpen || writeReviewOpen
+  const threadsRef = useRef(initialPage.threads)
+  threadsRef.current = initialPage.threads
 
   const sectionRef = useRef<HTMLElement | null>(null)
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null)
@@ -225,6 +259,49 @@ export function ProductDiscussionClient({
   const activeReviewLifecycleRef = useRef(reviewLifecycleKey)
   activeQaLifecycleRef.current = qaLifecycleKey
   activeReviewLifecycleRef.current = reviewLifecycleKey
+
+  const loginFallbackPath =
+    initialPage.currentPage > 1
+      ? `/product/${encodeURIComponent(productHandle)}?discussion_page=${initialPage.currentPage}`
+      : `/product/${encodeURIComponent(productHandle)}`
+
+  const clearRedirectLock = useCallback(() => {
+    if (redirectResetTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(redirectResetTimerRef.current)
+      redirectResetTimerRef.current = null
+    }
+    redirectingRef.current = false
+    setRedirectingTrigger(null)
+  }, [])
+
+  const stripCurrentIntentUrl = useCallback(() => {
+    if (typeof window === 'undefined') return
+    const cleaned = stripFeedbackIntentParamsFromUrl(window.location.href)
+    if (cleaned) {
+      window.history.replaceState(window.history.state, '', cleaned)
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    const handlePageShow = () => {
+      clearRedirectLock()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handlePageShow)
+    }
+    return () => {
+      mountedRef.current = false
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pageshow', handlePageShow)
+      }
+      if (redirectResetTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(redirectResetTimerRef.current)
+        redirectResetTimerRef.current = null
+      }
+      redirectingRef.current = false
+    }
+  }, [clearRedirectLock])
 
   const scrollSectionIntoView = useCallback((focusTab?: PdpInteractionTab) => {
     const section =
@@ -244,45 +321,94 @@ export function ProductDiscussionClient({
     }
   }, [])
 
-  const requestSessionLazily = useCallback((force = false) => {
-    if (
-      !force &&
-      (sessionFetchStateRef.current === 'loaded' ||
-        sessionFetchStateRef.current === 'loading')
-    ) {
-      return
-    }
-    sessionFetchStateRef.current = 'loading'
-    setAuthState('loading')
-    const generation = sessionGenerationRef.current
-    void fetchAccountSession()
-      .then((session) => {
-        if (sessionGenerationRef.current !== generation) return
-        sessionFetchStateRef.current = 'loaded'
-        staleAfter401Ref.current = false
-        if (session.authenticated && session.customer) {
-          setSessionAccountKey(resolveSessionAccountKey(session))
-          setSessionPrefill(resolveSessionPrefill(session))
-          setAuthState('authenticated')
-        } else {
-          setSessionAccountKey(null)
-          setSessionPrefill(null)
-          setAuthState('unauthenticated')
+  const redirectToLoginForIntent = useCallback(
+    (intent: FeedbackReturnIntent, triggerKey: string) => {
+      if (redirectingRef.current) return
+      redirectingRef.current = true
+      setRedirectingTrigger(triggerKey)
+      if (typeof window !== 'undefined') {
+        if (redirectResetTimerRef.current !== null) {
+          window.clearTimeout(redirectResetTimerRef.current)
         }
-      })
-      .catch(() => {
-        // Allow retry on the next modal open or explicit retry click
-        if (sessionGenerationRef.current !== generation) return
-        sessionFetchStateRef.current = 'idle'
+        redirectResetTimerRef.current = window.setTimeout(() => {
+          redirectResetTimerRef.current = null
+          redirectingRef.current = false
+          if (mountedRef.current) {
+            setRedirectingTrigger(null)
+          }
+        }, REDIRECT_LOCK_FALLBACK_MS)
+      }
+      const loginHref = buildFeedbackLoginHref(loginFallbackPath, intent)
+      try {
+        navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))
+      } catch {
+        clearRedirectLock()
+      }
+    },
+    [clearRedirectLock, loginFallbackPath, router]
+  )
+
+  const openAuthenticatedAskQuestionModal = useCallback(
+    (
+      target: { id: string; name: string } | null,
+      accountKey: string | null,
+      prefill: SessionPrefillResult | null
+    ) => {
+      clearRedirectLock()
+      staleAfter401Ref.current = false
+      setSessionAccountKey(accountKey)
+      setSessionPrefill(prefill)
+      setAuthState('authenticated')
+      setQaSuccessReceipt(null)
+      setAuthProbeError(null)
+      setQaModalSeq((prev) => prev + 1)
+      setActiveModal({ kind: 'qa', replyTarget: target })
+    },
+    [clearRedirectLock]
+  )
+
+  const openAuthenticatedWriteReviewModal = useCallback(
+    (accountKey: string | null, prefill: SessionPrefillResult | null) => {
+      clearRedirectLock()
+      staleAfter401Ref.current = false
+      setSessionAccountKey(accountKey)
+      setSessionPrefill(prefill)
+      setAuthState('authenticated')
+      setReviewSuccessReceipt(null)
+      setAuthProbeError(null)
+      setWriteReviewSeq((prev) => prev + 1)
+      setActiveModal({ kind: 'review' })
+    },
+    [clearRedirectLock]
+  )
+
+  const reverifyOpenModalSession = useCallback((force = true) => {
+    const verifySeq = ++openModalVerifySeqRef.current
+    setAuthState('loading')
+    void probeFeedbackSession({ force }).then((result) => {
+      if (!mountedRef.current || openModalVerifySeqRef.current !== verifySeq) return
+      if (result.status === 'stale') return
+      staleAfter401Ref.current = false
+      if (result.status === 'authenticated') {
+        setSessionAccountKey(result.accountKey)
+        setSessionPrefill(result.prefill)
+        setAuthState('authenticated')
+      } else if (result.status === 'unauthenticated') {
+        setSessionAccountKey(null)
+        setSessionPrefill(null)
+        setAuthState('unauthenticated')
+      } else {
         setSessionAccountKey(null)
         setSessionPrefill(null)
         setAuthState('error')
-      })
+      }
+    })
   }, [])
 
   const handleSessionExpired = useCallback(() => {
-    sessionGenerationRef.current += 1
-    sessionFetchStateRef.current = 'idle'
+    openModalVerifySeqRef.current += 1
+    actionSeqRef.current += 1
+    invalidateFeedbackSessionCache()
     staleAfter401Ref.current = true
     setSessionAccountKey(null)
     setSessionPrefill(null)
@@ -290,27 +416,101 @@ export function ProductDiscussionClient({
 
   // Subscribe to global account session changes (login / logout / switch across tabs)
   useEffect(() => {
-    return subscribeSessionChanges(() => {
-      sessionGenerationRef.current += 1
-      sessionFetchStateRef.current = 'idle'
+    return subscribeSessionChangesWithCache(() => {
+      openModalVerifySeqRef.current += 1
+      actionSeqRef.current += 1
+      clearRedirectLock()
       staleAfter401Ref.current = false
+      setCheckingTrigger(null)
+      setAuthProbeError(null)
       setSessionAccountKey(null)
       setSessionPrefill(null)
       setSessionEpoch((prev) => prev + 1)
       if (isModalOpenRef.current) {
-        requestSessionLazily(true)
+        reverifyOpenModalSession(true)
       } else {
         setAuthState('idle')
       }
     })
-  }, [requestSessionLazily])
+  }, [clearRedirectLock, reverifyOpenModalSession])
 
   // Guarantee an open modal never stalls in idle state without an active session verification
   useEffect(() => {
     if ((qaModalOpen || writeReviewOpen) && authState === 'idle') {
-      requestSessionLazily(true)
+      reverifyOpenModalSession(true)
     }
-  }, [qaModalOpen, writeReviewOpen, authState, requestSessionLazily])
+  }, [qaModalOpen, writeReviewOpen, authState, reverifyOpenModalSession])
+
+  // Auto-open review / Q&A / reply modal when returning from `/account/login?next=/product/<handle>?open=...`
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const parsed = parseFeedbackReturnIntent(window.location.search, 'pdp')
+    if (!parsed.hasIntentParams) return
+
+    const capturedPathname = window.location.pathname
+    const initialParams = new URLSearchParams(window.location.search)
+    const capturedOpen = initialParams.get('open')
+    const capturedReplyTo = initialParams.get('replyTo')
+
+    const stripCapturedIntentIfMatching = () => {
+      if (typeof window === 'undefined') return
+      if (window.location.pathname !== capturedPathname) return
+      const currentParams = new URLSearchParams(window.location.search)
+      if (
+        currentParams.get('open') !== capturedOpen ||
+        currentParams.get('replyTo') !== capturedReplyTo
+      ) {
+        return
+      }
+      const cleaned = stripFeedbackIntentParamsFromUrl(window.location.href)
+      if (cleaned) {
+        window.history.replaceState(window.history.state, '', cleaned)
+      }
+    }
+
+    if (!parsed.intent) {
+      stripCapturedIntentIfMatching()
+      return
+    }
+
+    const intent = parsed.intent
+    const intentSeq = ++actionSeqRef.current
+    let cancelled = false
+    void probeFeedbackSession().then((result) => {
+      if (cancelled || !mountedRef.current) return
+      if (result.status === 'stale') {
+        stripCapturedIntentIfMatching()
+        return
+      }
+      stripCapturedIntentIfMatching()
+      if (actionSeqRef.current !== intentSeq) return
+      if (result.status !== 'authenticated') return
+
+      if (intent.type === 'review') {
+        setActiveTab('reviews')
+        openAuthenticatedWriteReviewModal(result.accountKey, result.prefill)
+      } else if (intent.type === 'question') {
+        setActiveTab('qa')
+        scrollSectionIntoView()
+        openAuthenticatedAskQuestionModal(null, result.accountKey, result.prefill)
+      } else {
+        setActiveTab('qa')
+        scrollSectionIntoView()
+        const target = findDiscussionCommentById(threadsRef.current, intent.replyTo)
+        openAuthenticatedAskQuestionModal(target, result.accountKey, result.prefill)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    productId,
+    initialPage.currentPage,
+    openAuthenticatedAskQuestionModal,
+    openAuthenticatedWriteReviewModal,
+    scrollSectionIntoView,
+  ])
 
   // Reset both Q&A and Store Review modals/drafts/in-flight requests when product or Q&A page changes
   useEffect(() => {
@@ -321,10 +521,12 @@ export function ProductDiscussionClient({
     prevProductIdRef.current = productId
     prevDiscussionPageRef.current = initialPage.currentPage
 
-    setQaModalOpen(false)
-    setReplyTarget(null)
+    actionSeqRef.current += 1
+    clearRedirectLock()
+    setCheckingTrigger(null)
+    setAuthProbeError(null)
+    setActiveModal({ kind: 'none' })
     setQaModalSeq((prev) => prev + 1)
-    setWriteReviewOpen(false)
     setWriteReviewSeq((prev) => prev + 1)
     setQaSuccessReceipt(null)
     setReviewSuccessReceipt(null)
@@ -344,7 +546,7 @@ export function ProductDiscussionClient({
       setActiveTab('qa')
       scrollSectionIntoView('qa')
     }
-  }, [productId, initialPage.currentPage, scrollSectionIntoView])
+  }, [productId, initialPage.currentPage, clearRedirectLock, scrollSectionIntoView])
 
   const initialDiscussionPageRef = useRef(initialPage.currentPage)
 
@@ -383,12 +585,13 @@ export function ProductDiscussionClient({
     }
 
     const handlePopState = () => {
+      clearRedirectLock()
       const discPage = syncFromLocation()
       if (discPage !== prevDiscussionPageRef.current) {
-        setQaModalOpen(false)
-        setReplyTarget(null)
+        actionSeqRef.current += 1
+        setCheckingTrigger(null)
+        setActiveModal({ kind: 'none' })
         setQaModalSeq((prev) => prev + 1)
-        setWriteReviewOpen(false)
         setWriteReviewSeq((prev) => prev + 1)
         setQaSuccessReceipt(null)
         setReviewSuccessReceipt(null)
@@ -417,7 +620,7 @@ export function ProductDiscussionClient({
       window.removeEventListener('popstate', handlePopState)
       window.removeEventListener(PDP_INTERACTION_TAB_EVENT, handleTabEvent)
     }
-  }, [scrollSectionIntoView])
+  }, [clearRedirectLock, scrollSectionIntoView])
 
   const reviewSummary = useMemo(() => {
     if (initialStoreReviewsPreview) {
@@ -450,39 +653,115 @@ export function ProductDiscussionClient({
     ? formatStoreReviewsTabCount(reviewSummary.totalCount)
     : null
 
-  const loginFallbackPath =
-    initialPage.currentPage > 1
-      ? `/product/${encodeURIComponent(productHandle)}?discussion_page=${initialPage.currentPage}`
-      : `/product/${encodeURIComponent(productHandle)}`
-
   const openAskQuestionModal = (
     target: { id: string; name: string } | null,
+    triggerKey: string,
     triggerEl?: HTMLElement | null
   ) => {
+    if (checkingTrigger !== null || redirectingRef.current) return
+    const actionSeq = ++actionSeqRef.current
+    stripCurrentIntentUrl()
+    setAuthProbeError(null)
     qaTriggerRef.current =
       triggerEl ??
       (typeof document !== 'undefined' &&
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null)
-    setReplyTarget(target)
-    setQaSuccessReceipt(null)
-    setQaModalSeq((prev) => prev + 1)
-    setQaModalOpen(true)
-    requestSessionLazily()
+
+    const intent: FeedbackReturnIntent = target
+      ? { type: 'reply', replyTo: target.id }
+      : { type: 'question' }
+
+    const cached = readFeedbackSessionSnapshot()
+    if (cached.status === 'unauthenticated') {
+      redirectToLoginForIntent(intent, triggerKey)
+      return
+    }
+    if (cached.status === 'authenticated') {
+      openAuthenticatedAskQuestionModal(target, cached.accountKey, cached.prefill)
+      return
+    }
+
+    setCheckingTrigger(triggerKey)
+    void probeFeedbackSession()
+      .then((result) => {
+        if (!mountedRef.current || actionSeqRef.current !== actionSeq) return
+        if (result.status === 'authenticated') {
+          openAuthenticatedAskQuestionModal(
+            target,
+            result.accountKey,
+            result.prefill
+          )
+        } else if (result.status === 'unauthenticated') {
+          redirectToLoginForIntent(intent, triggerKey)
+        } else if (result.status === 'error') {
+          setAuthProbeError({
+            tab: 'qa',
+            message:
+              'Unable to verify your sign-in status right now. Please try again, or sign in to continue.',
+            loginHref: buildFeedbackLoginHref(loginFallbackPath, intent),
+            retry: () => openAskQuestionModal(target, triggerKey, triggerEl),
+          })
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && actionSeqRef.current === actionSeq) {
+          setCheckingTrigger(null)
+        }
+      })
   }
 
-  const openWriteReviewModal = (triggerEl?: HTMLElement | null) => {
+  const openWriteReviewModal = (
+    triggerKey: string,
+    triggerEl?: HTMLElement | null
+  ) => {
+    if (checkingTrigger !== null || redirectingRef.current) return
+    const actionSeq = ++actionSeqRef.current
+    stripCurrentIntentUrl()
+    setAuthProbeError(null)
     reviewTriggerRef.current =
       triggerEl ??
       (typeof document !== 'undefined' &&
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null)
-    setReviewSuccessReceipt(null)
-    setWriteReviewSeq((prev) => prev + 1)
-    setWriteReviewOpen(true)
-    requestSessionLazily()
+
+    const intent: FeedbackReturnIntent = { type: 'review' }
+
+    const cached = readFeedbackSessionSnapshot()
+    if (cached.status === 'unauthenticated') {
+      redirectToLoginForIntent(intent, triggerKey)
+      return
+    }
+    if (cached.status === 'authenticated') {
+      openAuthenticatedWriteReviewModal(cached.accountKey, cached.prefill)
+      return
+    }
+
+    setCheckingTrigger(triggerKey)
+    void probeFeedbackSession()
+      .then((result) => {
+        if (!mountedRef.current || actionSeqRef.current !== actionSeq) return
+        if (result.status === 'authenticated') {
+          openAuthenticatedWriteReviewModal(result.accountKey, result.prefill)
+        } else if (result.status === 'unauthenticated') {
+          redirectToLoginForIntent(intent, triggerKey)
+        } else if (result.status === 'error') {
+          setAuthProbeError({
+            tab: 'reviews',
+            message:
+              'Unable to verify your sign-in status right now. Please try again, or sign in to continue.',
+            loginHref: buildFeedbackLoginHref(loginFallbackPath, intent),
+            retry: () => openWriteReviewModal(triggerKey, triggerEl),
+          })
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && actionSeqRef.current === actionSeq) {
+          setCheckingTrigger(null)
+        }
+      })
   }
 
   const openReviewLightbox = (review: PublicStoreReview, startIndex: number) => {
@@ -559,19 +838,30 @@ export function ProductDiscussionClient({
           {depth < 9 ? (
             <button
               type="button"
+              disabled={busyTrigger !== null}
+              aria-busy={busyTrigger === `reply:${comment.id}`}
               onClick={(e) =>
                 openAskQuestionModal(
                   {
                     id: comment.id,
                     name: comment.reviewerName,
                   },
+                  `reply:${comment.id}`,
                   e.currentTarget
                 )
               }
               data-pdp-qa-reply-trigger="true"
-              className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-[12px] font-medium text-[#4A4A4A] hover:border-[#0B0B0B] hover:text-[#0B0B0B] transition-colors cursor-pointer"
+              data-pdp-qa-reply-id={comment.id}
+              data-feedback-auth-checking={
+                checkingTrigger === `reply:${comment.id}` ? 'true' : undefined
+              }
+              className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-[12px] font-medium text-[#4A4A4A] hover:border-[#0B0B0B] hover:text-[#0B0B0B] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
             >
-              <Reply className="h-3 w-3" strokeWidth={1.8} />
+              {busyTrigger === `reply:${comment.id}` ? (
+                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.8} />
+              ) : (
+                <Reply className="h-3 w-3" strokeWidth={1.8} />
+              )}
               <span>Reply</span>
             </button>
           ) : null}
@@ -659,11 +949,22 @@ export function ProductDiscussionClient({
           {activeTab === 'qa' ? (
             <button
               type="button"
-              onClick={(e) => openAskQuestionModal(null, e.currentTarget)}
+              disabled={busyTrigger !== null}
+              aria-busy={busyTrigger === 'qa-header'}
+              onClick={(e) =>
+                openAskQuestionModal(null, 'qa-header', e.currentTarget)
+              }
               data-pdp-ask-question-trigger="true"
-              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer shrink-0"
+              data-feedback-auth-checking={
+                checkingTrigger === 'qa-header' ? 'true' : undefined
+              }
+              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer shrink-0"
             >
-              <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.8} />
+              {busyTrigger === 'qa-header' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.8} />
+              )}
               <span>Ask a Question</span>
             </button>
           ) : null}
@@ -829,15 +1130,62 @@ export function ProductDiscussionClient({
 
               <button
                 type="button"
-                onClick={(e) => openWriteReviewModal(e.currentTarget)}
+                disabled={busyTrigger !== null}
+                aria-busy={busyTrigger === 'review-summary'}
+                onClick={(e) =>
+                  openWriteReviewModal('review-summary', e.currentTarget)
+                }
                 data-pdp-write-review-trigger="true"
-                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer whitespace-nowrap"
+                data-feedback-auth-checking={
+                  checkingTrigger === 'review-summary' ? 'true' : undefined
+                }
+                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer whitespace-nowrap"
               >
-                <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+                {busyTrigger === 'review-summary' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                ) : (
+                  <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+                )}
                 <span>Write a Review</span>
               </button>
             </div>
           </div>
+
+          {!writeReviewOpen && authProbeError?.tab === 'reviews' ? (
+            <div
+              role="alert"
+              data-feedback-auth-probe-error="true"
+              className="rounded-xl border border-[#0B0B0B] bg-[#F6F6F6] px-4 py-3.5 text-[13px] text-[#0B0B0B] flex flex-wrap items-center justify-between gap-3"
+            >
+              <span className="font-medium">{authProbeError.message}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={authProbeError.retry}
+                  data-feedback-auth-probe-retry="true"
+                  className="rounded-full bg-[#0B0B0B] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                >
+                  Try Again
+                </button>
+                <Link
+                  href={authProbeError.loginHref}
+                  prefetch={false}
+                  data-feedback-auth-probe-login="true"
+                  className="rounded-full border border-[#0B0B0B] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F0F0F0] transition-colors"
+                >
+                  Sign In
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setAuthProbeError(null)}
+                  aria-label="Dismiss sign-in status error"
+                  className="text-[#0B0B0B] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {!writeReviewOpen && reviewSuccessReceipt ? (
             <div
@@ -886,10 +1234,20 @@ export function ProductDiscussionClient({
                 </Link>
                 <button
                   type="button"
-                  onClick={(e) => openWriteReviewModal(e.currentTarget)}
-                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer"
+                  disabled={busyTrigger !== null}
+                  aria-busy={busyTrigger === 'review-degraded'}
+                  onClick={(e) =>
+                    openWriteReviewModal('review-degraded', e.currentTarget)
+                  }
+                  data-feedback-auth-checking={
+                    checkingTrigger === 'review-degraded' ? 'true' : undefined
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] disabled:opacity-60 disabled:cursor-wait cursor-pointer"
                 >
-                  Write a Review
+                  {busyTrigger === 'review-degraded' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  ) : null}
+                  <span>Write a Review</span>
                 </button>
               </div>
             </div>
@@ -1047,10 +1405,20 @@ export function ProductDiscussionClient({
                 </Link>
                 <button
                   type="button"
-                  onClick={(e) => openWriteReviewModal(e.currentTarget)}
-                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer"
+                  disabled={busyTrigger !== null}
+                  aria-busy={busyTrigger === 'review-preview'}
+                  onClick={(e) =>
+                    openWriteReviewModal('review-preview', e.currentTarget)
+                  }
+                  data-feedback-auth-checking={
+                    checkingTrigger === 'review-preview' ? 'true' : undefined
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] disabled:opacity-60 disabled:cursor-wait cursor-pointer"
                 >
-                  Write a Review
+                  {busyTrigger === 'review-preview' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  ) : null}
+                  <span>Write a Review</span>
                 </button>
               </div>
             </div>
@@ -1068,10 +1436,20 @@ export function ProductDiscussionClient({
               <div className="pt-1">
                 <button
                   type="button"
-                  onClick={(e) => openWriteReviewModal(e.currentTarget)}
-                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] cursor-pointer"
+                  disabled={busyTrigger !== null}
+                  aria-busy={busyTrigger === 'review-empty'}
+                  onClick={(e) =>
+                    openWriteReviewModal('review-empty', e.currentTarget)
+                  }
+                  data-feedback-auth-checking={
+                    checkingTrigger === 'review-empty' ? 'true' : undefined
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait cursor-pointer"
                 >
-                  Write a Review
+                  {busyTrigger === 'review-empty' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  ) : null}
+                  <span>Write a Review</span>
                 </button>
               </div>
             </div>
@@ -1086,6 +1464,42 @@ export function ProductDiscussionClient({
           data-pdp-panel="qa"
           className="space-y-5"
         >
+          {!qaModalOpen && authProbeError?.tab === 'qa' ? (
+            <div
+              role="alert"
+              data-feedback-auth-probe-error="true"
+              className="rounded-xl border border-[#0B0B0B] bg-[#F6F6F6] px-4 py-3.5 text-[13px] text-[#0B0B0B] flex flex-wrap items-center justify-between gap-3"
+            >
+              <span className="font-medium">{authProbeError.message}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={authProbeError.retry}
+                  data-feedback-auth-probe-retry="true"
+                  className="rounded-full bg-[#0B0B0B] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                >
+                  Try Again
+                </button>
+                <Link
+                  href={authProbeError.loginHref}
+                  prefetch={false}
+                  data-feedback-auth-probe-login="true"
+                  className="rounded-full border border-[#0B0B0B] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F0F0F0] transition-colors"
+                >
+                  Sign In
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setAuthProbeError(null)}
+                  aria-label="Dismiss sign-in status error"
+                  className="text-[#0B0B0B] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {!qaModalOpen && qaSuccessReceipt ? (
             <div
               role="status"
@@ -1132,10 +1546,20 @@ export function ProductDiscussionClient({
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={() => openAskQuestionModal(null)}
-                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                  disabled={busyTrigger !== null}
+                  aria-busy={busyTrigger === 'qa-degraded'}
+                  onClick={(e) =>
+                    openAskQuestionModal(null, 'qa-degraded', e.currentTarget)
+                  }
+                  data-feedback-auth-checking={
+                    checkingTrigger === 'qa-degraded' ? 'true' : undefined
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer"
                 >
-                  Ask a Question
+                  {busyTrigger === 'qa-degraded' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  ) : null}
+                  <span>Ask a Question</span>
                 </button>
                 <Link
                   href="/contact"
@@ -1203,11 +1627,21 @@ export function ProductDiscussionClient({
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={(e) => openAskQuestionModal(null, e.currentTarget)}
+                  disabled={busyTrigger !== null}
+                  aria-busy={busyTrigger === 'qa-empty'}
+                  onClick={(e) =>
+                    openAskQuestionModal(null, 'qa-empty', e.currentTarget)
+                  }
                   data-pdp-qa-empty-ask="true"
-                  className="rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                  data-feedback-auth-checking={
+                    checkingTrigger === 'qa-empty' ? 'true' : undefined
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0B0B0B] px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer"
                 >
-                  Ask a Question
+                  {busyTrigger === 'qa-empty' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  ) : null}
+                  <span>Ask a Question</span>
                 </button>
                 <Link
                   href="/contact"
@@ -1226,12 +1660,12 @@ export function ProductDiscussionClient({
       <AskQuestionModal
         open={qaModalOpen}
         onOpenChange={(open) => {
-          setQaModalOpen(open)
           if (!open) {
-            setReplyTarget(null)
+            setActiveModal((prev) => (prev.kind === 'qa' ? { kind: 'none' } : prev))
             setQaModalSeq((prev) => prev + 1)
             if (staleAfter401Ref.current) {
               staleAfter401Ref.current = false
+              invalidateFeedbackSessionCache()
               setAuthState('idle')
             }
           }
@@ -1240,7 +1674,7 @@ export function ProductDiscussionClient({
         sessionEpoch={sessionEpoch}
         authState={authState}
         accountKey={sessionAccountKey}
-        onRetryAuth={() => requestSessionLazily(true)}
+        onRetryAuth={() => reverifyOpenModalSession(true)}
         onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         productId={productId}
@@ -1251,8 +1685,7 @@ export function ProductDiscussionClient({
           if (activeQaLifecycleRef.current !== submittedKey) return
           setQaSuccessReceipt(receipt)
           if (receipt.status === 'approved' && !receipt.requiresApproval) {
-            setQaModalOpen(false)
-            setReplyTarget(null)
+            setActiveModal((prev) => (prev.kind === 'qa' ? { kind: 'none' } : prev))
             setQaModalSeq((prev) => prev + 1)
             router.refresh()
           }
@@ -1262,11 +1695,14 @@ export function ProductDiscussionClient({
       <WriteStoreReviewModal
         open={writeReviewOpen}
         onOpenChange={(open) => {
-          setWriteReviewOpen(open)
           if (!open) {
+            setActiveModal((prev) =>
+              prev.kind === 'review' ? { kind: 'none' } : prev
+            )
             setWriteReviewSeq((prev) => prev + 1)
             if (staleAfter401Ref.current) {
               staleAfter401Ref.current = false
+              invalidateFeedbackSessionCache()
               setAuthState('idle')
             }
           }
@@ -1275,7 +1711,7 @@ export function ProductDiscussionClient({
         sessionEpoch={sessionEpoch}
         authState={authState}
         accountKey={sessionAccountKey}
-        onRetryAuth={() => requestSessionLazily(true)}
+        onRetryAuth={() => reverifyOpenModalSession(true)}
         onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         prefill={sessionPrefill}
@@ -1284,7 +1720,9 @@ export function ProductDiscussionClient({
           if (activeReviewLifecycleRef.current !== submittedKey) return
           setReviewSuccessReceipt(receipt)
           if (receipt.status === 'approved' && !receipt.requiresApproval) {
-            setWriteReviewOpen(false)
+            setActiveModal((prev) =>
+              prev.kind === 'review' ? { kind: 'none' } : prev
+            )
             setWriteReviewSeq((prev) => prev + 1)
             router.refresh()
           }

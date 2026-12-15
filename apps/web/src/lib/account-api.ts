@@ -314,9 +314,10 @@ const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
 
 const ALLOWED_EXACT_STOREFRONT_PATHS = new Set(['/cart', '/shop', '/customer-says'])
 const MAX_ACCOUNT_NEXT_PATH_LENGTH = 256
+const SAFE_FEEDBACK_REPLY_TO_PATTERN = /^[A-Za-z0-9_-]{1,120}$/
 
 function isAllowedCustomerSaysSearch(searchParams: URLSearchParams): boolean {
-  const allowedKeys = new Set(['page', 'rating', 'sort'])
+  const allowedKeys = new Set(['page', 'rating', 'sort', 'open'])
   const seenKeys = new Set<string>()
   for (const [key, value] of searchParams.entries()) {
     if (!allowedKeys.has(key) || seenKeys.has(key)) return false
@@ -331,6 +332,7 @@ function isAllowedCustomerSaysSearch(searchParams: URLSearchParams): boolean {
     ) {
       return false
     }
+    if (key === 'open' && value !== 'review') return false
   }
   return true
 }
@@ -338,11 +340,43 @@ function isAllowedCustomerSaysSearch(searchParams: URLSearchParams): boolean {
 function isAllowedProductSearch(searchParams: URLSearchParams): boolean {
   const entries = Array.from(searchParams.entries())
   if (entries.length === 0) return true
-  if (entries.length !== 1) return false
-  const [key, value] = entries[0]
-  if (key === 'wishlist' && value === 'pending') return true
-  if (key === 'discussion_page' && /^[1-9]\d{0,4}$/.test(value)) return true
-  return false
+
+  const seenKeys = new Set<string>()
+  let openValue: string | null = null
+  let hasReplyTo = false
+  let hasWishlist = false
+
+  for (const [key, value] of entries) {
+    if (seenKeys.has(key)) return false
+    seenKeys.add(key)
+    if (key === 'wishlist') {
+      if (value !== 'pending') return false
+      hasWishlist = true
+      continue
+    }
+    if (key === 'discussion_page') {
+      if (!/^[1-9]\d{0,4}$/.test(value)) return false
+      continue
+    }
+    if (key === 'open') {
+      if (value !== 'review' && value !== 'question' && value !== 'reply') {
+        return false
+      }
+      openValue = value
+      continue
+    }
+    if (key === 'replyTo') {
+      if (!SAFE_FEEDBACK_REPLY_TO_PATTERN.test(value)) return false
+      hasReplyTo = true
+      continue
+    }
+    return false
+  }
+
+  if (hasWishlist && entries.length !== 1) return false
+  if (hasReplyTo && openValue !== 'reply') return false
+  if (openValue === 'reply' && !hasReplyTo) return false
+  return true
 }
 
 /**
@@ -571,13 +605,20 @@ interface BffFetchOptions {
   body?: Record<string, unknown>
   headers?: Record<string, string>
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }
 
 async function bffRequest<T>(
   path: string,
   options: BffFetchOptions = {}
 ): Promise<T> {
-  const { method = 'GET', body, headers: extraHeaders, fetchImpl = fetch } = options
+  const {
+    method = 'GET',
+    body,
+    headers: extraHeaders,
+    fetchImpl = fetch,
+    signal,
+  } = options
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(method === 'POST' || method === 'PATCH'
@@ -591,6 +632,7 @@ async function bffRequest<T>(
     headers,
     credentials: 'same-origin',
     cache: 'no-store',
+    ...(signal ? { signal } : {}),
     ...(method === 'POST' || method === 'PATCH'
       ? { body: JSON.stringify(body ?? {}) }
       : {}),
@@ -665,11 +707,13 @@ function getClientDeviceLabel(): string | undefined {
 // --- BFF Auth Endpoints ---
 
 export async function fetchAccountSession(
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  options?: { signal?: AbortSignal }
 ): Promise<AccountSessionResponse> {
   return bffRequest<AccountSessionResponse>('/account/api/auth/session', {
     method: 'GET',
     fetchImpl,
+    signal: options?.signal,
   })
 }
 

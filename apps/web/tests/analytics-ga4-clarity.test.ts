@@ -1280,6 +1280,40 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       'clarity:consent:false',
       'assign:https://www.365d4u.com/account/login?next=%2Fproduct%2Fcuban-chain%3Fwishlist%3Dpending',
     ])
+
+    // Item 247: feedback direct-login redirects (Write a Review / Ask a Question / Reply) also enforce hard privacy boundary
+    const fbBrowser = createFakeBrowserEnv('https://www.365d4u.com/product/cuban-chain', 'Cuban Chain')
+    const fbTimeline: string[] = []
+    fbBrowser.win.location.assign = (url: string) => {
+      fbTimeline.push(`assign:${url}`)
+      fbBrowser.assignedUrls.push(url)
+    }
+    resetClarityRuntimeForTests(fbBrowser.win)
+    setTrackingAdaptersForTests([
+      createClarityAdapter(
+        { projectId: 'm9k8p7q6r5' },
+        { getWindow: () => fbBrowser.win, getDocument: () => fbBrowser.doc }
+      ),
+    ])
+    trackPageView({ pathname: '/product/cuban-chain', navigationId: 'fb_pv' }, { attributionSnapshot: {} })
+    const rawFbClarity = fbBrowser.win.clarity!
+    fbBrowser.win.clarity = ((...args: unknown[]) => {
+      fbTimeline.push(`clarity:${args.join(':')}`)
+      rawFbClarity(...args)
+    }) as ClarityFunction
+    let fbSpaPush = 0
+    const fbMode = navigateRespectingPrivacyBoundary(
+      '/account/login?next=%2Fproduct%2Fcuban-chain%3Fopen%3Dreply%26replyTo%3Dqa_existing_1',
+      () => { fbSpaPush += 1 },
+      { win: fbBrowser.win, doc: fbBrowser.doc }
+    )
+    assert.equal(fbMode, 'hard')
+    assert.equal(fbSpaPush, 0)
+    assert.deepEqual(fbTimeline, [
+      'clarity:stop',
+      'clarity:consent:false',
+      'assign:https://www.365d4u.com/account/login?next=%2Fproduct%2Fcuban-chain%3Fopen%3Dreply%26replyTo%3Dqa_existing_1',
+    ])
   })
 
   it('P2-A9: renders data-clarity-mask="true" in actual DOM for newsletter/footer/forms/modals/sensitive routes and keeps zero gtag/clarity SDK calls in app & components', () => {
@@ -1335,6 +1369,10 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       AskQuestionModal: React.ComponentType<Record<string, unknown>>
       WriteStoreReviewModal: React.ComponentType<Record<string, unknown>>
     }>('src/components/pdp/ProductReviewsQaModals.tsx', {
+      'next/link': {
+        default: ({ children, href, ...rest }: Record<string, unknown>) =>
+          React.createElement('a', { href, ...rest }, children as React.ReactNode),
+      },
       '@radix-ui/react-dialog': {
         Root: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
           open ? React.createElement('div', { 'data-dialog-root': 'true' }, children) : null,
@@ -1361,12 +1399,24 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
         SafeMediaImage: (props: Record<string, unknown>) => React.createElement('img', props),
       },
       '@/components/reviews/MediaUploadHelper': {
+        ReviewMediaUploadError: class ReviewMediaUploadError extends Error {},
         uploadReviewMediaFile: async () => ({}),
       },
       '@/lib/tracking': { trackLead },
       '@/lib/pdp-reviews-qa': {
+        buildFeedbackLoginHref: (fallback: string) =>
+          `/account/login?next=${encodeURIComponent(fallback)}`,
+        clearSavedFeedbackDraft: () => {},
         mapFeedbackSubmissionError: () => '',
         mapMediaUploadError: () => '',
+        readFeedbackDraftForAccount: () => null,
+        resolveFeedbackSubmissionReceipt: () => ({
+          status: 'pending',
+          requiresApproval: true,
+          title: 'Submitted',
+          notice: 'Pending moderation',
+        }),
+        saveFeedbackDraft: () => true,
         validateQaSubmission: () => null,
         validateStoreReviewSubmission: () => null,
       },
@@ -1399,29 +1449,59 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       React.createElement(AskQuestionModal, {
         open: true,
         onOpenChange: () => {},
+        lifecycleKey: 'qa-clarity-1',
+        sessionEpoch: 0,
+        authState: 'authenticated',
+        accountKey: 'id:cust_1',
+        onRetryAuth: () => {},
+        loginFallbackPath: '/product/cuban-chain',
         productId: 'prod_1',
-        productTitle: 'Cuban Chain',
+        replyTarget: null,
+        prefill: { name: 'Jordan', email: 'jordan@example.com' },
         onSubmitted: () => {},
       })
     )
     assert.match(
       qaModalHtml,
-      /data-pdp-qa-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-qa-email"/
+      /data-pdp-qa-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-qa-content"/
     )
 
     const reviewModalHtml = renderToStaticMarkup(
       React.createElement(WriteStoreReviewModal, {
         open: true,
         onOpenChange: () => {},
-        productId: 'prod_1',
-        productTitle: 'Cuban Chain',
+        lifecycleKey: 'review-clarity-1',
+        sessionEpoch: 0,
+        authState: 'authenticated',
+        accountKey: 'id:cust_1',
+        onRetryAuth: () => {},
+        loginFallbackPath: '/customer-says',
+        prefill: { name: 'Jordan', email: 'jordan@example.com' },
         onSubmitted: () => {},
       })
     )
     assert.match(
       reviewModalHtml,
-      /data-pdp-write-review-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-review-email"/
+      /data-pdp-write-review-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-review-content"/
     )
+
+    // Item 247 (P2-4): feedback direct-login transitions MUST directly invoke navigateRespectingPrivacyBoundary with zero fallback router.push bypass
+    for (const relPath of [
+      'src/components/pdp/ProductDiscussionClient.tsx',
+      'src/components/reviews/CustomerReviewsClient.tsx',
+    ]) {
+      const src = readFileSync(join(WEB_ROOT, relPath), 'utf8')
+      assert.match(
+        src,
+        /navigateRespectingPrivacyBoundary\(\s*loginHref\s*,\s*\(\s*href\s*\)\s*=>\s*router\.push\(\s*href\s*\)\s*\)/,
+        `${relPath} must directly call navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))`
+      )
+      assert.equal(
+        /typeof\s+navigateRespectingPrivacyBoundary/.test(src),
+        false,
+        `${relPath} must not keep a redundant typeof navigateRespectingPrivacyBoundary fallback branch`
+      )
+    }
 
     const maskedContainerHtml = renderToStaticMarkup(
       React.createElement(PageContainer, {
