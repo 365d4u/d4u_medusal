@@ -2188,16 +2188,19 @@
         "dry_run": {
           "badge": "DRY RUN 空跑",
           "title": "本地空跑模式（零外网请求）",
+          "notReadyTitle": "空跑模式（存在配置异常，消费可能失败）",
           "description": "本地空跑模式：零外网请求，不会向外部广告平台发送真实数据，仅生成脱敏校验日志并标记为 skipped_dry_run。"
         },
         "test": {
           "badge": "TEST 测试态（testCode）",
           "title": "测试投递模式（携带 testCode）",
+          "notReadyTitle": "测试模式（通道未就绪，当前不会投递）",
           "description": "事件将附带 testCode 发送至已配置的广告平台测试通道，与正式投放数据隔离，不污染线上报表。"
         },
         "production": {
           "badge": "PRODUCTION 生产态",
           "title": "生产模式（可向外部广告平台发送真实转化）",
+          "notReadyTitle": "生产模式（通道未就绪，当前不会对外投递）",
           "description": "当前已启用真实转化投递能力；执行手动消费或重放前，请仔细确认已启用适配器与安全告警提示。"
         }
       },
@@ -2223,9 +2226,11 @@
       },
       "readiness": {
         "notReadyBadge": "当前未就绪 · 不会投递",
+        "dryRunConfigErrorBadge": "配置异常 · 可能失败",
         "readyShort": "已就绪",
         "localOnlyShort": "仅本地空跑",
         "blockedShort": "未就绪",
+        "dry_run_config_warnings": "空跑模式下存在下方配置校验异常：执行队列消费或重放可能按配置失败处理，不会标记为 skipped_dry_run。",
         "no_adapters": "通道当前未就绪：未启用任何外部投递适配器，不会向广告平台发送转化，手动消费或重放也不会触发外网投递。",
         "missing_test_code": "通道当前未就绪：测试模式（test）必须先配置 ANALYTICS_ZERNIO_TEST_CODE 后才可投递。",
         "config_warnings": "通道当前未就绪：下方配置校验告警未清零前，外部投递不会执行。"
@@ -2246,10 +2251,19 @@
       "confirmProd": {
         "dispatchTitle": "确认按生产模式触发队列消费",
         "dispatchDesc": "当前运行模式为 PRODUCTION（生产态）。继续执行将按生产配置向已启用的外部广告平台发送真实转化事件，请确认是否继续？",
+        "dispatchNotReadyDesc": "当前运行模式为 PRODUCTION（生产态），但通道尚未就绪（当前不会向外部平台发送真实转化）。继续执行仍将在生产模式下运行并可能处理 0 条或失败，请确认是否继续？",
         "replayTitle": "确认按生产模式重放事件",
         "replayDesc": "当前运行模式为 PRODUCTION（生产态）。重放事件 {{id}} 将沿用原 event_id 向外部广告平台发送真实转化，请确认是否继续？",
         "replayDryRunDesc": "当前运行模式为 PRODUCTION（生产态）。事件 {{id}} 历史状态为空跑跳过（skipped_dry_run），本次重放将按当前生产配置向外部广告平台发送真实转化，请确认是否继续？",
+        "replayNotReadyDesc": "当前运行模式为 PRODUCTION（生产态），但通道尚未就绪（当前不会向外部平台发送真实转化）。重放事件 {{id}} 将在生产模式下尝试执行并可能失败或被拒，请确认是否继续？",
+        "switchedNotice": "实时复核检测到运行模式已从 {{from}} 切换为 PRODUCTION（生产态）。",
         "confirmAction": "确认按生产模式执行"
+      },
+      "confirmModeChange": {
+        "title": "运行模式已变更 — 请确认操作",
+        "desc": "实时复核检测到运行模式已从 {{from}} 变更为 {{to}}，页面态势已更新。确认继续在 {{to}} 模式下执行本次操作？",
+        "descNotReady": "实时复核检测到运行模式已从 {{from}} 变更为 {{to}}，且当前投递通道未就绪。确认继续执行本次操作？",
+        "confirmAction": "确认并继续执行"
       },
       "statuses": {
         "pending": "待投递",
@@ -2391,7 +2405,8 @@
         "tableTitle": "第一方归因记录",
         "empty": "当前筛选条件下暂无第一方归因记录。",
         "crmLockedBadge": "已锁定 · CRM/客服关联保护",
-        "firstTouchLockedBadge": "来源已锁定（首触保留）",
+        "sourceLockedBadge": "来源已锁定",
+        "sessionFirstTouchLockedBadge": "来源已锁定（首触保留）",
         "unlockedBadge": "未锁定",
         "customerShort": "客户：{{id}}",
         "noCustomer": "游客 / 未绑定客户",
@@ -2424,7 +2439,8 @@
       "attributionDrawer": {
         "title": "第一方归因详情",
         "crmLockedNotice": "该记录已关联 CRM / 客服联系人，原始归因来源受保护，后续他人代付或新访客触达不会覆写原始来源。",
-        "firstTouchLockedNotice": "来源已锁定（首触保留，末触可更新）：普通会话与购物车在保留首次触达的同时仍允许推进末次触达。",
+        "sourceLockedNotice": "来源已锁定：该实体已启用服务端来源锁定，不会按普通访客会话规则自动覆写归因。",
+        "sessionFirstTouchLockedNotice": "来源已锁定（首触保留，末触可更新）：普通会话与购物车在保留首次触达的同时仍允许推进末次触达。",
         "identityHeading": "客户与身份关联",
         "fields": {
           "recordId": "归因记录主键",
@@ -2459,6 +2475,7 @@
         "networkError": "网络请求失败，请检查网络连接后重试。",
         "unknownWithDetail": "{{fallback}}（{{detail}}）",
         "loadOverview": "加载追踪概览态势失败。",
+        "verifyOverviewBeforeWrite": "提交前实时复核运行模式失败，为保障安全已中止本次操作。",
         "loadEvents": "加载出站转化事件列表失败。",
         "loadEventDetail": "加载追踪事件详情失败。",
         "loadAttributions": "加载第一方归因记录失败。",

@@ -545,9 +545,9 @@ export function TrackingAttributionsTab({
                             color={
                               protectionKind === 'crm_locked'
                                 ? 'purple'
-                                : protectionKind === 'first_touch_locked'
-                                  ? 'blue'
-                                  : 'grey'
+                                : protectionKind === 'unlocked'
+                                  ? 'grey'
+                                  : 'blue'
                             }
                             size="2xsmall"
                             data-testid={`tracking-attr-lock-${row.id}`}
@@ -557,9 +557,11 @@ export function TrackingAttributionsTab({
                             )}
                             {protectionKind === 'crm_locked'
                               ? t('d4u.tracking.attributions.crmLockedBadge')
-                              : protectionKind === 'first_touch_locked'
-                                ? t('d4u.tracking.attributions.firstTouchLockedBadge')
-                                : t('d4u.tracking.attributions.unlockedBadge')}
+                              : protectionKind === 'session_first_touch_locked'
+                                ? t('d4u.tracking.attributions.sessionFirstTouchLockedBadge')
+                                : protectionKind === 'source_locked'
+                                  ? t('d4u.tracking.attributions.sourceLockedBadge')
+                                  : t('d4u.tracking.attributions.unlockedBadge')}
                           </Badge>
                           {row.crm_contact_id && (
                             <div

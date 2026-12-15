@@ -143,9 +143,9 @@ export function TrackingAttributionDrawer({
                       color={
                         protectionKind === 'crm_locked'
                           ? 'purple'
-                          : protectionKind === 'first_touch_locked'
-                            ? 'blue'
-                            : 'grey'
+                          : protectionKind === 'unlocked'
+                            ? 'grey'
+                            : 'blue'
                       }
                       size="2xsmall"
                       data-testid="tracking-attr-drawer-lock-badge"
@@ -155,9 +155,11 @@ export function TrackingAttributionDrawer({
                       )}
                       {protectionKind === 'crm_locked'
                         ? t('d4u.tracking.attributions.crmLockedBadge')
-                        : protectionKind === 'first_touch_locked'
-                          ? t('d4u.tracking.attributions.firstTouchLockedBadge')
-                          : t('d4u.tracking.attributions.unlockedBadge')}
+                        : protectionKind === 'session_first_touch_locked'
+                          ? t('d4u.tracking.attributions.sessionFirstTouchLockedBadge')
+                          : protectionKind === 'source_locked'
+                            ? t('d4u.tracking.attributions.sourceLockedBadge')
+                            : t('d4u.tracking.attributions.unlockedBadge')}
                     </Badge>
                   </>
                 )}
@@ -188,10 +190,15 @@ export function TrackingAttributionDrawer({
                   <Text size="xsmall">{t('d4u.tracking.attributionDrawer.crmLockedNotice')}</Text>
                 </Alert>
               )}
-              {protectionKind === 'first_touch_locked' && (
+              {protectionKind === 'source_locked' && (
+                <Alert variant="info" data-testid="tracking-attr-drawer-lock-notice">
+                  <Text size="xsmall">{t('d4u.tracking.attributionDrawer.sourceLockedNotice')}</Text>
+                </Alert>
+              )}
+              {protectionKind === 'session_first_touch_locked' && (
                 <Alert variant="info" data-testid="tracking-attr-drawer-lock-notice">
                   <Text size="xsmall">
-                    {t('d4u.tracking.attributionDrawer.firstTouchLockedNotice')}
+                    {t('d4u.tracking.attributionDrawer.sessionFirstTouchLockedNotice')}
                   </Text>
                 </Alert>
               )}

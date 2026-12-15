@@ -241,8 +241,10 @@ export function TrackingOverviewSection({
                   ) : (
                     <ShieldCheck className="h-4 w-4 shrink-0" />
                   )}
-                  <Text size="small" weight="plus" className="text-current">
-                    {t(`d4u.tracking.modes.${mode}.title`)}
+                  <Text size="small" weight="plus" className="text-current" data-testid="tracking-mode-title">
+                    {readiness.ready
+                      ? t(`d4u.tracking.modes.${mode}.title`)
+                      : t(`d4u.tracking.modes.${mode}.notReadyTitle`)}
                   </Text>
                   <Badge color={TRACKING_MODE_COLOR[mode]} size="2xsmall">
                     {getTrackingModeLabel(mode, locale)}
@@ -254,7 +256,9 @@ export function TrackingOverviewSection({
                   )}
                   {!readiness.ready && (
                     <Badge color="red" size="2xsmall" data-testid="tracking-channel-not-ready-badge">
-                      {t('d4u.tracking.readiness.notReadyBadge')}
+                      {readiness.reason === 'dry_run_config_warnings'
+                        ? t('d4u.tracking.readiness.dryRunConfigErrorBadge')
+                        : t('d4u.tracking.readiness.notReadyBadge')}
                     </Badge>
                   )}
                 </div>

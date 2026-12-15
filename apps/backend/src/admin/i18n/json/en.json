@@ -2188,16 +2188,19 @@
         "dry_run": {
           "badge": "DRY RUN",
           "title": "Local Dry-Run Mode (Zero External Network Requests)",
+          "notReadyTitle": "Dry-Run Mode (Configuration Errors — Processing May Fail)",
           "description": "Safe local mode: zero external network requests are sent to ad platforms. Dispatch only generates scrubbed payload previews and marks events as skipped_dry_run."
         },
         "test": {
           "badge": "TEST (testCode)",
           "title": "Test Delivery Mode (Tagged with Test Code)",
+          "notReadyTitle": "Test Mode (Channel Not Ready — Delivery Blocked)",
           "description": "Events are sent to configured ad destinations with testCode attached so live ad reporting and optimization stay isolated."
         },
         "production": {
           "badge": "PRODUCTION",
           "title": "Production Mode (Live Conversion Delivery Enabled)",
+          "notReadyTitle": "Production Mode (Channel Not Ready — Delivery Blocked)",
           "description": "Authoritative conversion events can be delivered to external ad platforms. Verify adapters, warnings, and test code settings before manual actions."
         }
       },
@@ -2223,9 +2226,11 @@
       },
       "readiness": {
         "notReadyBadge": "Not Ready · Will Not Deliver",
+        "dryRunConfigErrorBadge": "Config Error · May Fail",
         "readyShort": "Ready",
         "localOnlyShort": "Local Dry Run",
         "blockedShort": "Not Ready",
+        "dry_run_config_warnings": "Dry-run configuration errors detected below: manual dispatch or replay may fail instead of completing as skipped_dry_run.",
         "no_adapters": "Channel not ready: no delivery adapters are currently enabled. External delivery will not occur and manual dispatch/replay will not send conversions.",
         "missing_test_code": "Channel not ready: test mode requires ANALYTICS_ZERNIO_TEST_CODE to be configured before events can be delivered.",
         "config_warnings": "Channel not ready: configuration warnings below block external delivery until resolved."
@@ -2246,10 +2251,19 @@
       "confirmProd": {
         "dispatchTitle": "Confirm Production Outbox Dispatch",
         "dispatchDesc": "Current runtime mode is PRODUCTION. Dispatching due outbox events will send real conversions to enabled external ad platforms. Continue?",
+        "dispatchNotReadyDesc": "Current runtime mode is PRODUCTION, but no delivery channel is currently ready (external conversions will not be sent until adapters and configuration are valid). Proceeding still executes under PRODUCTION mode. Continue?",
         "replayTitle": "Confirm Production Event Replay",
         "replayDesc": "Current runtime mode is PRODUCTION. Replaying event {{id}} will deliver a real conversion to enabled external ad platforms using the original event_id. Continue?",
         "replayDryRunDesc": "Current runtime mode is PRODUCTION. Event {{id}} was previously skipped_dry_run and will NOW be delivered as a real conversion to external ad platforms under production config. Continue?",
+        "replayNotReadyDesc": "Current runtime mode is PRODUCTION, but no delivery channel is currently ready. Replaying event {{id}} executes under PRODUCTION mode and may fail or be rejected until adapters and configuration are valid. Continue?",
+        "switchedNotice": "Live check detected that runtime mode changed from {{from}} to PRODUCTION.",
         "confirmAction": "Confirm Production Execution"
+      },
+      "confirmModeChange": {
+        "title": "Runtime Mode Changed — Confirm Action",
+        "desc": "Live check detected that runtime mode changed from {{from}} to {{to}}. The overview banner has been updated. Continue executing this action under {{to}}?",
+        "descNotReady": "Live check detected that runtime mode changed from {{from}} to {{to}}, and the delivery channel is currently not ready. Continue executing this action?",
+        "confirmAction": "Confirm and Continue"
       },
       "statuses": {
         "pending": "Pending",
@@ -2391,7 +2405,8 @@
         "tableTitle": "First-Party Attribution Records",
         "empty": "No attribution records match the current filters.",
         "crmLockedBadge": "CRM / CS Linked · Locked",
-        "firstTouchLockedBadge": "Source Locked",
+        "sourceLockedBadge": "Source Locked",
+        "sessionFirstTouchLockedBadge": "Source Locked (First Touch)",
         "unlockedBadge": "Unlocked",
         "customerShort": "Customer: {{id}}",
         "noCustomer": "Guest / Unlinked",
@@ -2424,7 +2439,8 @@
       "attributionDrawer": {
         "title": "First-Party Attribution Details",
         "crmLockedNotice": "CRM / CS contact is linked to this attribution record, protecting the original source from proxy-payer or later store overwrites.",
-        "firstTouchLockedNotice": "Source is locked: first-touch attribution is preserved, while last-touch may still advance on ordinary sessions and carts.",
+        "sourceLockedNotice": "Source is locked on this record. Attribution updates for this entity are restricted by server lock rules.",
+        "sessionFirstTouchLockedNotice": "Source is locked (first touch preserved, last touch updatable): ordinary sessions and carts retain first-touch attribution while allowing last-touch updates.",
         "identityHeading": "Identity & Contact Mapping",
         "fields": {
           "recordId": "Record ID",
@@ -2459,6 +2475,7 @@
         "networkError": "Network request failed. Please check your connection and retry.",
         "unknownWithDetail": "{{fallback}} ({{detail}})",
         "loadOverview": "Failed to load tracking overview.",
+        "verifyOverviewBeforeWrite": "Failed to verify live tracking mode before submitting; action canceled for safety.",
         "loadEvents": "Failed to load tracking events.",
         "loadEventDetail": "Failed to load tracking event details.",
         "loadAttributions": "Failed to load attribution records.",

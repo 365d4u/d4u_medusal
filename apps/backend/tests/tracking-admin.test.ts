@@ -24,6 +24,8 @@ import {
   localizeTrackingWarning,
   mapTrackingErrorMessage,
   trackingApi,
+  validateAttributionsResponse,
+  validateEventDetailResponse,
   validateEventsResponse,
   validateOverviewResponse,
   validateTrackingTextFilter,
@@ -249,17 +251,41 @@ describe('tracking-api pure helpers, validators & HTTP client', () => {
     assert.equal(isAuthoritativeEvent('add_to_cart', 'web'), false)
     assert.equal(isAuthoritativeEvent('lead', 'app'), false)
 
-    // P1-3: distinguish CRM-linked vs ordinary first-touch lock vs unlocked
+    // P1-3 (R3): distinguish CRM-linked vs locked business order vs ordinary session/cart first-touch lock vs unlocked
     assert.equal(
-      getAttributionProtectionKind({ source_locked: true, crm_contact_id: 'crm_1' }),
+      getAttributionProtectionKind({
+        entity_type: 'custom_order',
+        source_locked: true,
+        crm_contact_id: 'crm_1',
+      }),
       'crm_locked'
     )
+    for (const orderEntity of ['order', 'custom_order', 'invoice'] as const) {
+      assert.equal(
+        getAttributionProtectionKind({
+          entity_type: orderEntity,
+          source_locked: true,
+          crm_contact_id: null,
+        }),
+        'source_locked'
+      )
+    }
+    for (const sessionEntity of ['session', 'cart'] as const) {
+      assert.equal(
+        getAttributionProtectionKind({
+          entity_type: sessionEntity,
+          source_locked: true,
+          crm_contact_id: null,
+        }),
+        'session_first_touch_locked'
+      )
+    }
     assert.equal(
-      getAttributionProtectionKind({ source_locked: true, crm_contact_id: null }),
-      'first_touch_locked'
-    )
-    assert.equal(
-      getAttributionProtectionKind({ source_locked: false, crm_contact_id: null }),
+      getAttributionProtectionKind({
+        entity_type: 'session',
+        source_locked: false,
+        crm_contact_id: null,
+      }),
       'unlocked'
     )
   })
@@ -313,6 +339,30 @@ describe('tracking-api pure helpers, validators & HTTP client', () => {
         warnings: ['Dry run only. No network delivery.'],
       }),
       { ready: true, reason: 'dry_run_local' }
+    )
+    // dry_run WITH blocking config warnings -> NOT ready (dispatch/replay will fail instead of skipped_dry_run)
+    assert.deepEqual(
+      evaluateTrackingChannelReadiness({
+        mode: 'dry_run',
+        enabled_adapters: [],
+        counts: baseCounts,
+        test_code_configured: false,
+        success_rate_24h: null,
+        warnings: ['Invalid ANALYTICS_ZERNIO_DESTINATION_IDS', 'Dry run only. No network delivery.'],
+      }),
+      { ready: false, reason: 'dry_run_config_warnings' }
+    )
+    // production with all adapters disabled -> blocked
+    assert.deepEqual(
+      evaluateTrackingChannelReadiness({
+        mode: 'production',
+        enabled_adapters: [],
+        counts: baseCounts,
+        test_code_configured: false,
+        success_rate_24h: null,
+        warnings: ['Production mode can send real conversions.'],
+      }),
+      { ready: false, reason: 'no_adapters' }
     )
     // test with no adapters -> blocked
     assert.deepEqual(
@@ -457,6 +507,40 @@ describe('tracking-api pure helpers, validators & HTTP client', () => {
       limit: 25,
       offset: 0,
     })
+
+    // R3 P2-8: Reject malformed nested elements & object-typed nullable string fields
+    const baseEvent = makeEvent()
+    assert.throws(
+      () =>
+        validateEventDetailResponse({
+          event: {
+            ...baseEvent,
+            payload_json: { ...baseEvent.payload_json, items: [null] },
+          },
+          deliveries: [],
+        }),
+      /payload_json\.items\[\]/
+    )
+    assert.throws(
+      () =>
+        validateAttributionsResponse({
+          attributions: [{ ...makeAttribution(), crm_contact_id: { key: 'bad' } }],
+          count: 1,
+          limit: 25,
+          offset: 0,
+        }),
+      /attribution\.crm_contact_id/
+    )
+    assert.throws(
+      () =>
+        validateAttributionsResponse({
+          attributions: [{ ...makeAttribution(), first_touch_json: { utm_source: { bad: 1 } } }],
+          count: 1,
+          limit: 25,
+          offset: 0,
+        }),
+      /first_touch_json\.utm_source/
+    )
 
     // HTTP client tests: empty 200 body, 200 {}, valid dispatch, 409 replay
     const originalFetch = globalThis.fetch
@@ -754,13 +838,17 @@ describe('/app/tracking Admin UI browser verification (P1 + P2 regressions)', ()
 
     const replayA = deferred<{ status: number; json: unknown }>()
     const replayB = deferred<{ status: number; json: unknown }>()
+    const replayBStarted = deferred<void>()
     const replayCalls: string[] = []
 
     const { pageErrors } = await mountCustom(page, {
       replayHandler: async id => {
         replayCalls.push(id)
         if (id === 'evt_A') return replayA.promise
-        if (id === 'evt_B') return replayB.promise
+        if (id === 'evt_B') {
+          replayBStarted.resolve()
+          return replayB.promise
+        }
         return { status: 200, json: { event_id: id, processed: 1 } }
       },
     })
@@ -774,6 +862,7 @@ describe('/app/tracking Admin UI browser verification (P1 + P2 regressions)', ()
     await page.waitForFunction(() => document.querySelector('[data-testid="tracking-event-replay-evt_A"]')?.hasAttribute('disabled'))
     await btnB.click()
     await page.waitForFunction(() => document.querySelector('[data-testid="tracking-event-replay-evt_B"]')?.hasAttribute('disabled'))
+    await replayBStarted.promise
     assert.equal(await btnA.isDisabled(), true)
     assert.equal(await btnB.isDisabled(), true)
     assert.deepEqual(replayCalls, ['evt_A', 'evt_B'])
@@ -927,7 +1016,7 @@ describe('/app/tracking Admin UI browser verification (P1 + P2 regressions)', ()
 
     // P1-3 zhCN: ordinary session with source_locked=true & crm_contact_id=null is NOT labeled CRM protected
     const sessionLockTextZh = await page.getByTestId('tracking-attr-lock-attr_session').innerText()
-    assert.match(sessionLockTextZh, /来源已锁定/)
+    assert.match(sessionLockTextZh, /来源已锁定（首触保留）/)
     assert.doesNotMatch(sessionLockTextZh, /CRM/)
     assert.match(await page.getByTestId('tracking-attr-lock-attr_crm').innerText(), /CRM\/客服关联保护/)
 
@@ -950,9 +1039,320 @@ describe('/app/tracking Admin UI browser verification (P1 + P2 regressions)', ()
     // Switch to English and re-verify
     await page.evaluate(() => (window as any).__setTrackingTestLocale('en'))
     await page.waitForFunction(() => document.body.innerText.includes('First-Party Attribution Records'))
-    assert.equal(await page.getByTestId('tracking-attr-lock-attr_session').innerText(), 'Source Locked')
+    assert.equal(
+      await page.getByTestId('tracking-attr-lock-attr_session').innerText(),
+      'Source Locked (First Touch)'
+    )
     assert.match(await page.getByTestId('tracking-attr-lock-attr_crm').innerText(), /CRM \/ CS Linked/)
     assert.match(await page.getByTestId('tracking-attr-first-ad-attr_session').innerText(), /1st:.*Ad ad_first_1/)
+    assert.deepEqual(pageErrors, [])
+  })
+
+  test('R3 P1: silent dry_run -> production server switch triggers pre-submit overview verification and confirmation across Dispatch, row Replay, and drawer Replay', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+
+    let currentOverview: AdminTrackingOverviewResponse = {
+      mode: 'dry_run',
+      enabled_adapters: ['zernio'],
+      counts: { pending: 2, sent: 18, partial_failed: 1, failed: 3, skipped_dry_run: 5 },
+      test_code_configured: true,
+      success_rate_24h: 0.947,
+      warnings: ['Dry run only. No network delivery.'],
+    }
+    let failOverviewStatus: number | null = null
+    let pendingOverviewGate: Deferred<void> | null = null
+
+    const { requests, pageErrors } = await mountCustom(page, {
+      overviewHandler: async () => {
+        if (pendingOverviewGate) {
+          await pendingOverviewGate.promise
+        }
+        if (failOverviewStatus) {
+          return { status: failOverviewStatus, json: { code: failOverviewStatus === 403 ? 'FORBIDDEN' : 'UNAVAILABLE' } }
+        }
+        return { status: 200, json: currentOverview }
+      },
+    })
+
+    // Initial load finishes in dry_run
+    await page.getByTestId('tracking-mode-banner').waitFor()
+    await page.getByTestId('tracking-event-row-evt_B').waitFor()
+    assert.match(await page.getByTestId('tracking-mode-banner').innerText(), /DRY RUN/)
+
+    // Server silently switches to production WITHOUT user clicking refresh!
+    const prodOverview: AdminTrackingOverviewResponse = {
+      ...currentOverview,
+      mode: 'production',
+      warnings: ['Production mode can send real conversions.'],
+    }
+    currentOverview = prodOverview
+
+    // 1) Dispatch button: holds lock during pre-submit overview check, prevents double click, opens production prompt
+    pendingOverviewGate = deferred<void>()
+    const overviewCountBeforeDispatch = requests.filter(r => r.path === '/admin/tracking/overview').length
+    await page.getByTestId('tracking-dispatch-btn').click()
+    assert.equal(await page.getByTestId('tracking-dispatch-btn').isDisabled(), true)
+    pendingOverviewGate.resolve()
+    pendingOverviewGate = null
+
+    const dialog = page.getByTestId('tracking-prod-confirm-dialog')
+    await dialog.waitFor()
+    assert.ok(
+      requests.filter(r => r.path === '/admin/tracking/overview').length > overviewCountBeforeDispatch,
+      'Must re-verify GET /admin/tracking/overview before dispatch'
+    )
+    assert.match(await dialog.innerText(), /实时复核检测到运行模式已从.*切换为 PRODUCTION/)
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/dispatch').length, 0)
+
+    // Cancel -> 0 dispatch POSTs, lock released
+    await page.getByTestId('tracking-prod-cancel-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/dispatch').length, 0)
+    assert.equal(await page.getByTestId('tracking-dispatch-btn').isDisabled(), false)
+
+    // Reset page state back to dry_run to test silent switch on Row Replay & Drawer Replay
+    currentOverview = { ...currentOverview, mode: 'dry_run', warnings: ['Dry run only. No network delivery.'] }
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() => (document.querySelector('[data-testid="tracking-mode-banner"]')?.textContent ?? '').includes('DRY RUN'))
+
+    // 2) Silent switch to production -> Row Replay on skipped_dry_run evt_B
+    currentOverview = prodOverview
+    await page.getByTestId('tracking-event-replay-evt_B').click()
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /skipped_dry_run/)
+    assert.equal(await page.getByTestId('tracking-event-replay-evt_B').isDisabled(), true)
+    await page.getByTestId('tracking-prod-cancel-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+    assert.equal(await page.getByTestId('tracking-event-replay-evt_B').isDisabled(), false)
+
+    // 3) Reset back to dry_run -> silent switch to production -> Drawer Replay on evt_B -> Confirm sends 1 POST
+    currentOverview = { ...currentOverview, mode: 'dry_run', warnings: ['Dry run only. No network delivery.'] }
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() => (document.querySelector('[data-testid="tracking-mode-banner"]')?.textContent ?? '').includes('DRY RUN'))
+
+    await page.getByTestId('tracking-event-inspect-evt_B').click()
+    const drawer = page.getByTestId('tracking-event-drawer')
+    await drawer.getByTestId('tracking-drawer-replay-btn').waitFor()
+
+    currentOverview = prodOverview
+    await drawer.getByTestId('tracking-drawer-replay-btn').click()
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /skipped_dry_run/)
+    assert.equal(requests.filter(r => r.path.endsWith('/replay')).length, 0)
+    await page.getByTestId('tracking-prod-confirm-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.body.innerText.includes('安全重放事件 cst_pay_B'))
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/events/evt_B/replay').length, 1)
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'detached' })
+
+    // 4) Pre-submit overview verification failure (403) aborts submission with 0 POSTs and calls refreshAccess
+    const meBefore = requests.filter(r => r.path === '/admin/staff-access/me').length
+    const dispatchBefore = requests.filter(r => r.path === '/admin/tracking/dispatch').length
+    failOverviewStatus = 403
+    await page.getByTestId('tracking-dispatch-btn').click()
+    await page.getByTestId('tracking-overview-stale-alert').waitFor()
+    assert.equal(requests.filter(r => r.path === '/admin/tracking/dispatch').length, dispatchBefore)
+    assert.ok(requests.filter(r => r.path === '/admin/staff-access/me').length > meBefore)
+    assert.deepEqual(pageErrors, [])
+  })
+
+  test('R3 P2: non-CRM locked order/custom_order/invoice use neutral lock copy in zhCN & en without session last-touch claims', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+
+    const orderLocked = makeAttribution({
+      id: 'attr_order_no_crm',
+      entity_type: 'order',
+      entity_id: 'ord_locked_1',
+      source_locked: true,
+      crm_contact_id: null,
+      first_touch_json: null,
+      first_utm_source: null,
+      first_utm_campaign: null,
+      first_ad_id: null,
+    })
+    const customLocked = makeAttribution({
+      id: 'attr_custom_no_crm',
+      entity_type: 'custom_order',
+      entity_id: 'co_locked_2',
+      source_locked: true,
+      crm_contact_id: null,
+    })
+    const invoiceLocked = makeAttribution({
+      id: 'attr_invoice_no_crm',
+      entity_type: 'invoice',
+      entity_id: 'inv_locked_3',
+      source_locked: true,
+      crm_contact_id: null,
+    })
+
+    const { pageErrors } = await mountCustom(page, {
+      attributionsHandler: () => ({
+        status: 200,
+        json: {
+          attributions: [orderLocked, customLocked, invoiceLocked],
+          count: 3,
+          limit: 25,
+          offset: 0,
+        },
+      }),
+    })
+
+    await page.getByTestId('tracking-tab-attributions').click()
+    await page.getByTestId('tracking-attr-row-attr_order_no_crm').waitFor()
+
+    for (const id of ['attr_order_no_crm', 'attr_custom_no_crm', 'attr_invoice_no_crm']) {
+      const badgeText = await page.getByTestId(`tracking-attr-lock-${id}`).innerText()
+      assert.equal(badgeText, '来源已锁定')
+    }
+
+    await page.getByTestId('tracking-attr-inspect-attr_order_no_crm').click()
+    const drawer = page.getByTestId('tracking-attribution-drawer')
+    await drawer.waitFor()
+    const noticeZh = await drawer.getByTestId('tracking-attr-drawer-lock-notice').innerText()
+    assert.match(noticeZh, /来源已锁定/)
+    assert.doesNotMatch(noticeZh, /首触保留|末触可更新|CRM/)
+
+    await page.evaluate(() => (window as any).__setTrackingTestLocale('en'))
+    await page.waitForFunction(() => document.body.innerText.includes('First-Party Attribution Details'))
+    assert.equal(await drawer.getByTestId('tracking-attr-drawer-lock-badge').innerText(), 'Source Locked')
+    const noticeEn = await drawer.getByTestId('tracking-attr-drawer-lock-notice').innerText()
+    assert.match(noticeEn, /Source is locked on this record/)
+    assert.doesNotMatch(noticeEn, /first-touch|last-touch|CRM/)
+    assert.deepEqual(pageErrors, [])
+  })
+
+  test('R3 P2: dry_run config errors, test missing testCode, and production without adapters show accurate unready titles and confirmation copy', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+
+    const baseCounts = { pending: 1, sent: 0, partial_failed: 0, failed: 0, skipped_dry_run: 0 }
+    let overviewData: AdminTrackingOverviewResponse = {
+      mode: 'dry_run',
+      enabled_adapters: [],
+      counts: baseCounts,
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: ['Invalid ANALYTICS_ZERNIO_DESTINATION_IDS', 'Dry run only. No network delivery.'],
+    }
+
+    const { pageErrors } = await mountCustom(page, {
+      overviewHandler: () => ({ status: 200, json: overviewData }),
+    })
+
+    // 1) dry_run with blocking config errors -> does NOT promise skipped_dry_run
+    await page.getByTestId('tracking-mode-banner').waitFor()
+    const dryErrTextZh = await page.getByTestId('tracking-mode-banner').innerText()
+    assert.match(dryErrTextZh, /存在配置异常，消费可能失败/)
+    assert.match(dryErrTextZh, /不会标记为 skipped_dry_run/)
+    assert.match(await page.getByTestId('tracking-channel-not-ready-badge').innerText(), /配置异常 · 可能失败/)
+
+    // 2) test missing testCode -> title does NOT say "携带 testCode"
+    overviewData = {
+      mode: 'test',
+      enabled_adapters: ['zernio'],
+      counts: baseCounts,
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: ['Missing ANALYTICS_ZERNIO_TEST_CODE'],
+    }
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-title"]')?.textContent ?? '').includes('测试模式（通道未就绪')
+    )
+    assert.doesNotMatch(await page.getByTestId('tracking-mode-title').innerText(), /携带 testCode/)
+
+    // 3) production with all adapters disabled -> banner title says not ready, AND dispatch confirm still warns production & notes not ready
+    overviewData = {
+      mode: 'production',
+      enabled_adapters: [],
+      counts: baseCounts,
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: ['Production mode can send real conversions.'],
+    }
+    await page.getByTestId('tracking-refresh-btn').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-title"]')?.textContent ?? '').includes('生产模式（通道未就绪')
+    )
+    assert.doesNotMatch(await page.getByTestId('tracking-mode-title').innerText(), /可向外部广告平台发送真实转化/)
+
+    await page.getByTestId('tracking-dispatch-btn').click()
+    const dialog = page.getByTestId('tracking-prod-confirm-dialog')
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /PRODUCTION（生产态），但通道尚未就绪/)
+    await page.getByTestId('tracking-prod-cancel-btn').click()
+    await dialog.waitFor({ state: 'detached' })
+
+    // Verify English banner title for unready production too
+    await page.evaluate(() => (window as any).__setTrackingTestLocale('en'))
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-testid="tracking-mode-title"]')?.textContent ?? '').includes(
+        'Production Mode (Channel Not Ready'
+      )
+    )
+    assert.deepEqual(pageErrors, [])
+  })
+
+  test('R3 P2: malformed nested 2xx payloads (items:[null] and object crm_contact_id) enter retryable error state without crashing and recover on retry', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+
+    let corruptDetail = true
+    let corruptAttr = true
+    const validEvent = makeEvent({ id: 'evt_A', event_id: 'std_pay_A', status: 'failed' })
+    const validAttr = makeAttribution({ id: 'attr_ok', entity_id: 'co_ok_1' })
+
+    const { pageErrors } = await mountCustom(page, {
+      eventDetailHandler: () => ({
+        status: 200,
+        json: {
+          event: corruptDetail
+            ? { ...validEvent, payload_json: { ...validEvent.payload_json, items: [null] } }
+            : validEvent,
+          deliveries: [],
+        },
+      }),
+      attributionsHandler: () => ({
+        status: 200,
+        json: {
+          attributions: [
+            corruptAttr ? ({ ...validAttr, crm_contact_id: { key: 'bad' } } as unknown) : validAttr,
+          ],
+          count: 1,
+          limit: 25,
+          offset: 0,
+        },
+      }),
+    })
+
+    // 1) Open event detail with items:[null] -> drawer shows retryable error, zero pageErrors, retry recovers
+    await page.getByTestId('tracking-event-inspect-evt_A').click()
+    const drawer = page.getByTestId('tracking-event-drawer')
+    await drawer.getByText(/异常或残缺的数据结构/).waitFor()
+    assert.equal(await page.getByTestId('tracking-workbench').count(), 1)
+    assert.deepEqual(pageErrors, [])
+
+    corruptDetail = false
+    await drawer.getByRole('button', { name: '重试' }).click()
+    await drawer.getByText('RING-18K-OVAL').waitFor()
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'detached' })
+
+    // 2) Switch to Attributions with crm_contact_id:{key:"bad"} -> shows retryable error, zero pageErrors, retry recovers
+    await page.getByTestId('tracking-tab-attributions').click()
+    const attrError = page.getByTestId('tracking-attributions-error')
+    await attrError.waitFor()
+    assert.match(await attrError.innerText(), /异常或残缺的数据结构/)
+    assert.equal(await page.getByTestId('tracking-workbench').count(), 1)
+    assert.deepEqual(pageErrors, [])
+
+    corruptAttr = false
+    await attrError.getByRole('button', { name: '重试' }).click()
+    await page.getByTestId('tracking-attr-row-attr_ok').waitFor()
     assert.deepEqual(pageErrors, [])
   })
 

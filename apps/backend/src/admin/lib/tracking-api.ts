@@ -104,9 +104,14 @@ export const TRACKING_ENTITY_COLOR: Record<TrackingEntityType, SemanticBadgeColo
   session: 'grey',
 }
 
-export type AttributionProtectionKind = 'crm_locked' | 'first_touch_locked' | 'unlocked'
+export type AttributionProtectionKind =
+  | 'crm_locked'
+  | 'source_locked'
+  | 'session_first_touch_locked'
+  | 'unlocked'
 
 export const TRACKING_BLOCKED_READINESS_REASONS = [
+  'dry_run_config_warnings',
   'no_adapters',
   'missing_test_code',
   'config_warnings',
@@ -220,14 +225,27 @@ export function isAuthoritativeEvent(
   return source === 'server' || SERVER_EVENT_SET.has(eventName)
 }
 
+const INFORMATIONAL_MODE_WARNINGS = new Set<string>([
+  'Dry run only. No network delivery.',
+  'Production mode can send real conversions.',
+])
+
+const SESSION_MUTABLE_LAST_TOUCH_ENTITIES = new Set<TrackingEntityType>(['session', 'cart'])
+
+export function getBlockingTrackingWarnings(warnings: readonly string[]): string[] {
+  return warnings.filter(warning => !INFORMATIONAL_MODE_WARNINGS.has(warning.trim()))
+}
+
 export function getAttributionProtectionKind(
-  record: Pick<TrackingAttributionRecord, 'source_locked' | 'crm_contact_id'>
+  record: Pick<TrackingAttributionRecord, 'entity_type' | 'source_locked' | 'crm_contact_id'>
 ): AttributionProtectionKind {
   if (typeof record.crm_contact_id === 'string' && record.crm_contact_id.trim().length > 0) {
     return 'crm_locked'
   }
   if (record.source_locked === true) {
-    return 'first_touch_locked'
+    return SESSION_MUTABLE_LAST_TOUCH_ENTITIES.has(record.entity_type)
+      ? 'session_first_touch_locked'
+      : 'source_locked'
   }
   return 'unlocked'
 }
@@ -235,7 +253,11 @@ export function getAttributionProtectionKind(
 export function evaluateTrackingChannelReadiness(
   overview: AdminTrackingOverviewResponse
 ): TrackingChannelReadiness {
+  const blockingWarnings = getBlockingTrackingWarnings(overview.warnings)
   if (overview.mode === 'dry_run') {
+    if (blockingWarnings.length > 0) {
+      return { ready: false, reason: 'dry_run_config_warnings' }
+    }
     return { ready: true, reason: 'dry_run_local' }
   }
   if (overview.enabled_adapters.length === 0) {
@@ -245,15 +267,11 @@ export function evaluateTrackingChannelReadiness(
     if (!overview.test_code_configured) {
       return { ready: false, reason: 'missing_test_code' }
     }
-    if (overview.warnings.length > 0) {
+    if (blockingWarnings.length > 0) {
       return { ready: false, reason: 'config_warnings' }
     }
     return { ready: true, reason: 'test_ready' }
   }
-  // production mode
-  const blockingWarnings = overview.warnings.filter(
-    w => w !== 'Production mode can send real conversions.'
-  )
   if (blockingWarnings.length > 0) {
     return { ready: false, reason: 'config_warnings' }
   }
@@ -634,6 +652,71 @@ function invalidResponse(status: number, reason: string): never {
   throw new TrackingApiError(`Invalid response payload: ${reason}`, status, 'INVALID_RESPONSE')
 }
 
+function validateTrackingItem(raw: unknown, status: number): void {
+  if (!isPlainRecord(raw)) invalidResponse(status, 'payload_json.items[]')
+  if (!isNonEmptyString(raw.item_id)) invalidResponse(status, 'payload_json.items[].item_id')
+  if (!isNonNegativeInt(raw.quantity)) invalidResponse(status, 'payload_json.items[].quantity')
+  if (raw.sku !== undefined && !isNullableString(raw.sku)) {
+    invalidResponse(status, 'payload_json.items[].sku')
+  }
+  if (raw.price_cents !== undefined && !isNullableNumber(raw.price_cents)) {
+    invalidResponse(status, 'payload_json.items[].price_cents')
+  }
+}
+
+function validateAttributionTouchObject(raw: unknown, status: number, label: string): void {
+  if (raw === null || raw === undefined) return
+  if (!isPlainRecord(raw)) invalidResponse(status, label)
+  for (const [key, value] of Object.entries(raw)) {
+    if (value !== null && value !== undefined && typeof value !== 'string') {
+      invalidResponse(status, `${label}.${key}`)
+    }
+  }
+}
+
+function validatePayloadAttribution(raw: unknown, status: number): void {
+  if (raw === undefined) return
+  if (!isPlainRecord(raw)) invalidResponse(status, 'payload_json.attribution')
+  for (const key of ['anonymous_id', 'crm_contact_id', 'zernio_visitor_id'] as const) {
+    if (raw[key] !== undefined && !isNullableString(raw[key])) {
+      invalidResponse(status, `payload_json.attribution.${key}`)
+    }
+  }
+  validateAttributionTouchObject(raw.first_touch, status, 'payload_json.attribution.first_touch')
+  validateAttributionTouchObject(raw.last_touch, status, 'payload_json.attribution.last_touch')
+}
+
+function validatePayloadMetadata(raw: unknown, status: number): void {
+  if (raw === undefined) return
+  if (!isPlainRecord(raw)) invalidResponse(status, 'payload_json.metadata')
+  for (const [key, value] of Object.entries(raw)) {
+    if (value !== null && value !== undefined && typeof value !== 'string') {
+      invalidResponse(status, `payload_json.metadata.${key}`)
+    }
+  }
+}
+
+const ATTRIBUTION_NULLABLE_STRING_FIELDS = [
+  'customer_id',
+  'anonymous_id',
+  'crm_contact_id',
+  'zernio_visitor_id',
+  'first_utm_source',
+  'first_utm_campaign',
+  'first_ad_id',
+  'last_utm_source',
+  'last_utm_medium',
+  'last_utm_campaign',
+  'last_ad_id',
+  'last_adset_id',
+  'last_campaign_id',
+  'fbclid',
+  'gclid',
+  'ttclid',
+  'fbp',
+  'fbc',
+] as const
+
 function validateOutboxEvent(raw: unknown, status: number): TrackingOutboxEvent {
   if (!isPlainRecord(raw)) invalidResponse(status, 'event')
   if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.event_id)) {
@@ -675,7 +758,11 @@ function validateOutboxEvent(raw: unknown, status: number): TrackingOutboxEvent 
   if (!isNonNegativeInt(raw.retry_count) || !isNonNegativeInt(raw.max_retries)) {
     invalidResponse(status, 'retry counters')
   }
-  if (!isNullableString(raw.last_error) || !isNullableString(raw.next_retry_at) || !isNullableString(raw.dispatched_at)) {
+  if (
+    !isNullableString(raw.last_error) ||
+    !isNullableString(raw.next_retry_at) ||
+    !isNullableString(raw.dispatched_at)
+  ) {
     invalidResponse(status, 'nullable fields')
   }
   if (typeof raw.created_at !== 'string' || typeof raw.updated_at !== 'string') {
@@ -685,21 +772,27 @@ function validateOutboxEvent(raw: unknown, status: number): TrackingOutboxEvent 
     invalidResponse(status, 'payload_json')
   }
   const payload = raw.payload_json
+  if (payload.event_time !== undefined && !isNullableString(payload.event_time)) {
+    invalidResponse(status, 'payload_json.event_time')
+  }
   if (!Array.isArray(payload.items)) {
     invalidResponse(status, 'payload_json.items')
   }
-  if (payload.metadata !== undefined && !isPlainRecord(payload.metadata)) {
-    invalidResponse(status, 'payload_json.metadata')
+  for (const item of payload.items) {
+    validateTrackingItem(item, status)
   }
-  if (payload.attribution !== undefined && !isPlainRecord(payload.attribution)) {
-    invalidResponse(status, 'payload_json.attribution')
-  }
+  validatePayloadMetadata(payload.metadata, status)
+  validatePayloadAttribution(payload.attribution, status)
   return raw as unknown as TrackingOutboxEvent
 }
 
 function validateDeliveryLog(raw: unknown, status: number): TrackingDeliveryLog {
   if (!isPlainRecord(raw)) invalidResponse(status, 'delivery log')
-  if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.event_id)) {
+  if (
+    !isNonEmptyString(raw.id) ||
+    !isNonEmptyString(raw.event_id) ||
+    (raw.outbox_event_id !== undefined && !isNullableString(raw.outbox_event_id))
+  ) {
     invalidResponse(status, 'delivery identifiers')
   }
   if (typeof raw.adapter !== 'string' || !ADAPTER_SET.has(raw.adapter)) {
@@ -737,20 +830,13 @@ function validateAttributionRecord(raw: unknown, status: number): TrackingAttrib
   if (typeof raw.source_locked !== 'boolean') {
     invalidResponse(status, 'attribution source_locked')
   }
-  if (
-    raw.first_touch_json !== null &&
-    raw.first_touch_json !== undefined &&
-    !isPlainRecord(raw.first_touch_json)
-  ) {
-    invalidResponse(status, 'first_touch_json')
+  for (const field of ATTRIBUTION_NULLABLE_STRING_FIELDS) {
+    if (!isNullableString(raw[field])) {
+      invalidResponse(status, `attribution.${field}`)
+    }
   }
-  if (
-    raw.last_touch_json !== null &&
-    raw.last_touch_json !== undefined &&
-    !isPlainRecord(raw.last_touch_json)
-  ) {
-    invalidResponse(status, 'last_touch_json')
-  }
+  validateAttributionTouchObject(raw.first_touch_json, status, 'first_touch_json')
+  validateAttributionTouchObject(raw.last_touch_json, status, 'last_touch_json')
   if (typeof raw.created_at !== 'string' || typeof raw.updated_at !== 'string') {
     invalidResponse(status, 'attribution timestamps')
   }
