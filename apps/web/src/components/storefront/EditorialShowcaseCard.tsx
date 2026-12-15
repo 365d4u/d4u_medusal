@@ -8,6 +8,12 @@ import {
   useState,
 } from 'react'
 import Link from 'next/link'
+import { Heart } from 'lucide-react'
+import {
+  formatFavoritesAriaLabel,
+  formatFavoritesCount,
+  normalizeFavoritesCount,
+} from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
   deriveWhatsHotMicroTag,
@@ -119,6 +125,7 @@ export function EditorialShowcaseCard({
 
   const microTag = deriveWhatsHotMicroTag(product, activeTab, fallbackMicroTag)
   const priceDisplay = resolveWhatsHotPriceDisplay(product)
+  const favoritesCount = normalizeFavoritesCount(product.favoritesCount)
 
   return (
     <Link
@@ -183,15 +190,32 @@ export function EditorialShowcaseCard({
       </div>
 
       <div className="p-4 flex flex-col gap-1.5 bg-white">
-        <span
-          data-editorial-micro-tag={microTag.tone}
-          data-whats-hot-micro-tag={sectionKey === 'whats-hot' ? microTag.tone : undefined}
-          className={`text-[10.5px] font-semibold uppercase tracking-[0.09em] leading-none truncate ${
-            microTag.tone === 'flash' ? 'text-[#B42318]' : 'text-[#737373]'
-          }`}
-        >
-          {microTag.label}
-        </span>
+        <div className="flex items-center justify-between gap-2 min-h-[14px]">
+          <span
+            data-editorial-micro-tag={microTag.tone}
+            data-whats-hot-micro-tag={sectionKey === 'whats-hot' ? microTag.tone : undefined}
+            className={`min-w-0 text-[10.5px] font-semibold uppercase tracking-[0.09em] leading-none truncate ${
+              microTag.tone === 'flash' ? 'text-[#B42318]' : 'text-[#737373]'
+            }`}
+          >
+            {microTag.label}
+          </span>
+          {favoritesCount > 0 ? (
+            <span
+              data-card-favorites="true"
+              data-testid="card-favorites-count"
+              aria-label={formatFavoritesAriaLabel(favoritesCount)}
+              className="inline-flex items-center gap-[3px] text-[11px] font-medium text-[#666666] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]"
+            >
+              <Heart
+                aria-hidden="true"
+                className="w-[11px] h-[11px] text-[#737373] shrink-0"
+                strokeWidth={1.65}
+              />
+              <span>{formatFavoritesCount(favoritesCount)}</span>
+            </span>
+          ) : null}
+        </div>
 
         <h3 className="m-0 text-[14px] font-semibold text-[#111111] leading-snug line-clamp-1">
           {product.title}

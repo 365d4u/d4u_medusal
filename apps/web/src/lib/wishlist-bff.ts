@@ -66,7 +66,7 @@ export async function handleWishlistGet(
 /**
  * `POST /account/api/wishlist`:
  * Strict same-origin CSRF + JSON allowlist accepting either:
- * - `{ product_id: string, action?: "save" | "remove" | "toggle" }`
+ * - `{ product_id: string, action?: "save" | "add" | "remove" | "toggle" }`
  * - `{ action: "share" }` (create 7-day share link `{ token, expires_at }`)
  */
 export async function handleWishlistPost(
@@ -114,7 +114,12 @@ export async function handleWishlistPost(
     if (!validId.ok) return validId.response
 
     if (hasAction) {
-      if (action !== 'save' && action !== 'remove' && action !== 'toggle') {
+      if (
+        action !== 'save' &&
+        action !== 'add' &&
+        action !== 'remove' &&
+        action !== 'toggle'
+      ) {
         return jsonBffResponse(
           { code: 'INVALID_INPUT', message: 'Unsupported wishlist action.' },
           { status: 400 }

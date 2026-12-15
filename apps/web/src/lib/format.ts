@@ -418,3 +418,43 @@ export function formatMilestoneFundingLabel(
     ? `Milestone Stage ${clamped} Reached`
     : `Stage ${clamped} Funded`
 }
+
+/**
+ * Normalizes an upstream product `favorites_count` into a safe non-negative integer,
+ * defaulting to `0` when absent, negative, or malformed.
+ */
+export function normalizeFavoritesCount(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : 0
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+    }
+  }
+  return 0
+}
+
+/**
+ * Formats a non-negative favorites count with clear thousands grouping (e.g. `248`, `1,240`).
+ */
+export function formatFavoritesCount(count: number): string {
+  const safe = normalizeFavoritesCount(count)
+  try {
+    return new Intl.NumberFormat('en-US', {
+      maximumFractionDigits: 0,
+    }).format(safe)
+  } catch {
+    return String(safe)
+  }
+}
+
+/**
+ * Builds an accessible label for a product favorites count indicator.
+ */
+export function formatFavoritesAriaLabel(count: number): string {
+  const safe = normalizeFavoritesCount(count)
+  return safe === 1 ? '1 favorite' : `${formatFavoritesCount(safe)} favorites`
+}

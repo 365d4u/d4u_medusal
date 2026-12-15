@@ -16,6 +16,11 @@ import {
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import type { ProductOptionGroup } from '@/lib/catalog-api'
 import {
+  formatFavoritesAriaLabel,
+  formatFavoritesCount,
+  normalizeFavoritesCount,
+} from '@/lib/format'
+import {
   isColorOptionGroup,
   resolveColorSwatch,
   shouldUseSegmentedOptionBar,
@@ -47,6 +52,7 @@ export interface ProductStickyActionBarProps {
   onAskAtelier: () => void
   onCustomQuoteClick?: () => void
   savedInWishlist: boolean
+  favoritesCount?: number
   wishlistBusy: boolean
   onWishlistClick: () => void
 }
@@ -70,6 +76,7 @@ export function ProductStickyActionBar({
   onAskAtelier,
   onCustomQuoteClick,
   savedInWishlist,
+  favoritesCount = 0,
   wishlistBusy,
   onWishlistClick,
 }: ProductStickyActionBarProps) {
@@ -582,27 +589,47 @@ export function ProductStickyActionBar({
             </button>
           )}
 
-          {/* Circular Wishlist Heart (synced 1:1) */}
-          <button
-            type="button"
-            tabIndex={tabIndex}
-            onClick={onWishlistClick}
-            disabled={wishlistBusy}
-            aria-label={
-              savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'
-            }
-            aria-pressed={savedInWishlist}
-            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
-              savedInWishlist
-                ? 'border-[#111111] bg-[#111111] text-white'
-                : 'border-[#e5e2dc] bg-white text-[#111111] hover:border-[#111111]'
-            }`}
-          >
-            <Heart
-              className={`h-[16px] w-[16px] ${savedInWishlist ? 'fill-current' : ''}`}
-              strokeWidth={1.75}
-            />
-          </button>
+          {/* Wishlist Heart Pill (synced 1:1) */}
+          {(() => {
+            const safeFavoritesCount = normalizeFavoritesCount(favoritesCount)
+            const hasFavorites = safeFavoritesCount > 0
+            return (
+              <button
+                type="button"
+                tabIndex={tabIndex}
+                onClick={onWishlistClick}
+                disabled={wishlistBusy}
+                aria-label={
+                  hasFavorites
+                    ? `${savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'} (${formatFavoritesAriaLabel(safeFavoritesCount)})`
+                    : savedInWishlist
+                      ? 'Remove from wishlist'
+                      : 'Save to wishlist'
+                }
+                aria-pressed={savedInWishlist}
+                className={`inline-flex h-10 shrink-0 items-center justify-center rounded-full border bg-white transition-colors cursor-pointer disabled:opacity-50 ${
+                  hasFavorites ? 'px-3 gap-1.5' : 'w-10'
+                } ${
+                  savedInWishlist
+                    ? 'border-[#0B0B0B] text-[#0B0B0B]'
+                    : 'border-[#E5E5E5] text-[#0B0B0B] hover:border-[#0B0B0B]'
+                }`}
+              >
+                <Heart
+                  aria-hidden="true"
+                  className={`h-[16px] w-[16px] shrink-0 ${
+                    savedInWishlist ? 'fill-[#C81E1E] text-[#C81E1E]' : 'text-[#0B0B0B]'
+                  }`}
+                  strokeWidth={1.75}
+                />
+                {hasFavorites ? (
+                  <span className="text-[12.5px] leading-none font-medium tabular-nums whitespace-nowrap">
+                    {formatFavoritesCount(safeFavoritesCount)}
+                  </span>
+                ) : null}
+              </button>
+            )
+          })()}
         </div>
       </div>
 

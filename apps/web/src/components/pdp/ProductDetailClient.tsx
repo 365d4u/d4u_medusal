@@ -60,7 +60,12 @@ import {
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
 import { StoreApiError } from '@/lib/store-api'
-import { parseMajorToCents } from '@/lib/format'
+import {
+  formatFavoritesAriaLabel,
+  formatFavoritesCount,
+  normalizeFavoritesCount,
+  parseMajorToCents,
+} from '@/lib/format'
 import {
   trackAddToWishlist,
   trackLead,
@@ -183,10 +188,18 @@ export function ProductDetailClient({
 
   // Wishlist state (strictly no customer auth session probe on public PDP mount)
   const [savedInWishlist, setSavedInWishlist] = useState(false)
+  const [favoritesCount, setFavoritesCount] = useState<number>(() =>
+    normalizeFavoritesCount(product.favoritesCount)
+  )
   const [wishlistBusy, setWishlistBusy] = useState(false)
   const [wishlistMessage, setWishlistMessage] = useState<string | null>(null)
   const [pendingUrlFlag, setPendingUrlFlag] = useState(wishlistPending)
   const resumedIntentRef = useRef(false)
+  const wishlistInFlightRef = useRef(false)
+
+  useEffect(() => {
+    setFavoritesCount(normalizeFavoritesCount(product.favoritesCount))
+  }, [product.id, product.favoritesCount])
 
   useEffect(() => {
     setPendingUrlFlag(wishlistPending)
@@ -269,6 +282,7 @@ export function ProductDetailClient({
     if (resumedIntentRef.current) return
     if (!wishlistPending) return
     resumedIntentRef.current = true
+    wishlistInFlightRef.current = true
     setWishlistBusy(true)
     void (async () => {
       try {
@@ -276,6 +290,9 @@ export function ProductDetailClient({
         if (!res.replayed) return
         if (res.ok) {
           setSavedInWishlist(res.saved)
+          if (typeof res.favoritesCount === 'number') {
+            setFavoritesCount(res.favoritesCount)
+          }
           setPendingUrlFlag(false)
           setWishlistMessage('Saved to your 365D4U wishlist.')
           if (res.saved) {
@@ -317,6 +334,7 @@ export function ProductDetailClient({
           )
         }
       } finally {
+        wishlistInFlightRef.current = false
         setWishlistBusy(false)
       }
     })()
@@ -344,27 +362,51 @@ export function ProductDetailClient({
   }
 
   const handleWishlistClick = async () => {
-    if (wishlistBusy) return
+    if (wishlistInFlightRef.current || wishlistBusy) return
+    wishlistInFlightRef.current = true
     const { action: clickAction } = resolvePdpWishlistClickAction({
       productId: product.id,
       savedInWishlist,
       wishlistPending: pendingUrlFlag,
     })
+    const previousSaved = savedInWishlist
+    const previousCount = favoritesCount
+    const optimisticSaved = clickAction !== 'remove'
+    const optimisticCount = optimisticSaved
+      ? previousCount + 1
+      : Math.max(0, previousCount - 1)
+
     setWishlistBusy(true)
     setWishlistMessage(null)
+    setSavedInWishlist(optimisticSaved)
+    setFavoritesCount(optimisticCount)
+
     try {
       const outcome = await executePdpWishlistClick({
         productId: product.id,
-        savedInWishlist,
+        savedInWishlist: previousSaved,
         wishlistPending: pendingUrlFlag,
       })
       if (outcome.action === 'save' && !outcome.saved) {
+        setSavedInWishlist(previousSaved)
+        setFavoritesCount(previousCount)
         setWishlistMessage(
           'Unable to save this piece right now. Please tap the heart icon to try again.'
         )
         return
       }
       setSavedInWishlist(outcome.saved)
+      if (typeof outcome.favoritesCount === 'number') {
+        setFavoritesCount(outcome.favoritesCount)
+      } else if (outcome.saved !== optimisticSaved) {
+        setFavoritesCount(
+          outcome.saved === previousSaved
+            ? previousCount
+            : outcome.saved
+              ? previousCount + 1
+              : Math.max(0, previousCount - 1)
+        )
+      }
       if (outcome.saved) {
         const parsedPrice = selectedVariant?.price
           ? parseMajorToCents(selectedVariant.price, { allowZero: true })
@@ -400,6 +442,8 @@ export function ProductDetailClient({
         outcome.saved ? 'Saved to your wishlist.' : 'Removed from your wishlist.'
       )
     } catch (err) {
+      setSavedInWishlist(previousSaved)
+      setFavoritesCount(previousCount)
       if (err instanceof StoreApiError && err.status === 401) {
         if (clickAction === 'remove') {
           clearPendingWishlistIntent(product.id)
@@ -424,6 +468,7 @@ export function ProductDetailClient({
           : 'Unable to update wishlist right now. Please try again.'
       )
     } finally {
+      wishlistInFlightRef.current = false
       setWishlistBusy(false)
     }
   }
@@ -1069,23 +1114,49 @@ export function ProductDetailClient({
           .join(' · ')
       : '365D4U ATELIER'
 
+  const hasFavoritesCount = favoritesCount > 0
+  const wishlistAriaLabel = hasFavoritesCount
+    ? `${savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'} (${formatFavoritesAriaLabel(favoritesCount)})`
+    : savedInWishlist
+      ? 'Remove from wishlist'
+      : 'Save to wishlist'
+
   const wishlistButton = (
     <button
       type="button"
+      data-testid="pdp-wishlist-button"
+      data-pdp-wishlist="true"
+      data-saved={savedInWishlist ? 'true' : 'false'}
       onClick={handleWishlistClick}
       disabled={wishlistBusy}
-      aria-label={savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'}
+      aria-label={wishlistAriaLabel}
       aria-pressed={savedInWishlist}
-      className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+      className={`inline-flex h-12 min-w-12 shrink-0 items-center justify-center rounded-full border bg-white transition-colors duration-150 cursor-pointer disabled:opacity-50 ${
+        hasFavoritesCount ? 'px-3.5 sm:px-4 gap-1.5' : 'w-12'
+      } ${
         savedInWishlist
-          ? 'border-[#111111] bg-[#111111] text-white'
-          : 'border-[#e5e2dc] bg-white text-[#111111] hover:border-[#111111]'
+          ? 'border-[#0B0B0B] text-[#0B0B0B]'
+          : 'border-[#E5E5E5] text-[#0B0B0B] hover:border-[#0B0B0B]'
       }`}
     >
       <Heart
-        className={`h-[18px] w-[18px] ${savedInWishlist ? 'fill-current' : ''}`}
+        aria-hidden="true"
+        className={`h-[18px] w-[18px] shrink-0 transition-colors ${
+          savedInWishlist ? 'fill-[#C81E1E] text-[#C81E1E]' : 'text-[#0B0B0B]'
+        }`}
         strokeWidth={1.75}
       />
+      {hasFavoritesCount ? (
+        <span
+          data-testid="pdp-favorites-count"
+          data-pdp-favorites-count={favoritesCount}
+          className={`text-[13px] leading-none tabular-nums whitespace-nowrap ${
+            savedInWishlist ? 'font-semibold text-[#0B0B0B]' : 'font-medium text-[#525252]'
+          }`}
+        >
+          {formatFavoritesCount(favoritesCount)}
+        </span>
+      ) : null}
     </button>
   )
 
@@ -1497,9 +1568,9 @@ export function ProductDetailClient({
                     pageType: 'pdp_custom',
                   })
                 }
-                className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
               >
-                <span>Request a Custom Quote</span>
+                <span className="truncate">Request a Custom Quote</span>
               </Link>
               {wishlistButton}
             </div>
@@ -1918,6 +1989,7 @@ export function ProductDetailClient({
           })
         }
         savedInWishlist={savedInWishlist}
+        favoritesCount={favoritesCount}
         wishlistBusy={wishlistBusy}
         onWishlistClick={() => void handleWishlistClick()}
       />

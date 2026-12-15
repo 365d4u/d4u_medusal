@@ -143,11 +143,12 @@ export interface GoogleAuthChallenge {
   expires_in_seconds: number
 }
 
-export type WishlistAction = 'save' | 'remove' | 'toggle'
+export type WishlistAction = 'save' | 'add' | 'remove' | 'toggle'
 
 export interface AccountWishlistMutationResponse {
   ids: string[]
   saved?: boolean
+  favorites_count?: number
 }
 
 export interface AccountPasswordUpdateResponse {
@@ -1224,6 +1225,7 @@ export interface AccountWishlistResponse {
     } | null
     ratingAvg: number | null
     reviewCount: number
+    favoritesCount: number
     isFlashSale: boolean
     flashEndTs: number | null
     flashRemaining: number | null
@@ -1423,6 +1425,16 @@ export function resolvePdpWishlistClickAction(params: {
   return { action: 'toggle', isPendingSaveRetry: false }
 }
 
+function extractAuthoritativeFavoritesCount(
+  res: Pick<AccountWishlistMutationResponse, 'favorites_count'>
+): number | undefined {
+  return typeof res.favorites_count === 'number' &&
+    Number.isSafeInteger(res.favorites_count) &&
+    res.favorites_count >= 0
+    ? res.favorites_count
+    : undefined
+}
+
 export async function executePdpWishlistClick(params: {
   productId: string
   savedInWishlist: boolean
@@ -1433,6 +1445,7 @@ export async function executePdpWishlistClick(params: {
   action: WishlistAction
   saved: boolean
   ids: string[]
+  favoritesCount?: number
   confirmedSaveClearedIntent: boolean
   shouldStripPendingUrl: boolean
 }> {
@@ -1444,6 +1457,7 @@ export async function executePdpWishlistClick(params: {
   )
   const ids = Array.isArray(res.ids) ? res.ids : []
   const confirmedSaved = isWishlistSaveConfirmed(params.productId, res)
+  const favoritesCount = extractAuthoritativeFavoritesCount(res)
 
   if (action === 'save') {
     if (!confirmedSaved) {
@@ -1451,6 +1465,7 @@ export async function executePdpWishlistClick(params: {
         action,
         saved: false,
         ids,
+        ...(favoritesCount !== undefined ? { favoritesCount } : {}),
         confirmedSaveClearedIntent: false,
         shouldStripPendingUrl: false,
       }
@@ -1460,6 +1475,7 @@ export async function executePdpWishlistClick(params: {
       action,
       saved: true,
       ids,
+      ...(favoritesCount !== undefined ? { favoritesCount } : {}),
       confirmedSaveClearedIntent: true,
       shouldStripPendingUrl: Boolean(params.wishlistPending),
     }
@@ -1472,6 +1488,7 @@ export async function executePdpWishlistClick(params: {
     action,
     saved: confirmedSaved,
     ids,
+    ...(favoritesCount !== undefined ? { favoritesCount } : {}),
     confirmedSaveClearedIntent: confirmedSaved,
     shouldStripPendingUrl: confirmedSaved && Boolean(params.wishlistPending),
   }
@@ -1491,7 +1508,7 @@ export async function replayPendingWishlistSave(
   } = {}
 ): Promise<
   | { replayed: false }
-  | { replayed: true; ok: true; ids: string[]; saved: true }
+  | { replayed: true; ok: true; ids: string[]; saved: true; favoritesCount?: number }
   | { replayed: true; ok: false; error: unknown }
 > {
   const intent = peekPendingWishlistIntent(expectedProductId, options.storage)
@@ -1513,12 +1530,14 @@ export async function replayPendingWishlistSave(
         error: new Error('Wishlist save was not confirmed.'),
       }
     }
+    const favoritesCount = extractAuthoritativeFavoritesCount(res)
     clearPendingWishlistIntent(intent.productId, options.storage)
     return {
       replayed: true,
       ok: true,
       ids,
       saved: true,
+      ...(favoritesCount !== undefined ? { favoritesCount } : {}),
     }
   } catch (error) {
     return {
