@@ -4,6 +4,7 @@ import {
   applyDraftReferencePricingSuggestion,
   buildProductPricingFormState,
   formatCentsForPricingInput,
+  formatProductSpecShortSummary,
   resolveDraftReferencePricingSuggestion,
   validateAndBuildProductPricingPayload,
 } from '../src/admin/lib/custom-product-pricing'
@@ -1131,4 +1132,104 @@ test('resolveDraftReferencePricingSuggestion and applyDraftReferencePricingSugge
     nextProductTotalValue: '1880.00',
     productTotalAutoFilled: false,
   })
+
+  // Currency mismatch (EUR spec vs USD draft) must NEVER auto-fill and must clear old auto-filled values while keeping manual edits
+  const eurSuggestion = resolveDraftReferencePricingSuggestion(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'eur',
+      deposit_cents: 15000,
+      estimated_total_min_cents: 120000,
+      estimated_total_max_cents: 120000,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: false,
+    },
+    null,
+    'usd'
+  )
+  assert.equal(eurSuggestion.currencyMismatch, true)
+  assert.equal(eurSuggestion.currencyCode, 'eur')
+  assert.equal(eurSuggestion.targetCurrencyCode, 'usd')
+  assert.deepEqual(
+    applyDraftReferencePricingSuggestion(
+      {
+        depositValue: '100.00',
+        depositTouched: false,
+        productTotalValue: '950.00',
+        productTotalTouched: false,
+      },
+      eurSuggestion
+    ),
+    {
+      nextDepositValue: '',
+      depositAutoFilled: false,
+      nextProductTotalValue: '',
+      productTotalAutoFilled: false,
+    }
+  )
+  assert.deepEqual(
+    applyDraftReferencePricingSuggestion(
+      {
+        depositValue: '200.00',
+        depositTouched: true,
+        productTotalValue: '1400.00',
+        productTotalTouched: true,
+      },
+      eurSuggestion
+    ),
+    {
+      nextDepositValue: '200.00',
+      depositAutoFilled: false,
+      nextProductTotalValue: '1400.00',
+      productTotalAutoFilled: false,
+    }
+  )
+
+  // Non-USD widget validation messages cite actual currency code (EUR, never USD)
+  const eurInvalid = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'eur',
+      deposit_major: '-5',
+      estimated_min_major: '0',
+      estimated_max_major: 'abc',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(eurInvalid.valid, false)
+  assert.match(eurInvalid.errors.deposit ?? '', /\bEUR\b/)
+  assert.doesNotMatch(eurInvalid.errors.deposit ?? '', /\bUSD\b/)
+
+  // Localized CS dropdown summary avoids English leakage in zhCN
+  const rangeSpec = {
+    pricing_mode: 'custom_quote' as const,
+    currency_code: 'usd',
+    deposit_cents: 10000,
+    estimated_total_min_cents: 95000,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  }
+  assert.equal(formatProductSpecShortSummary(rangeSpec, 'en'), 'Est. $950 – $1,500 · $100 deposit')
+  assert.equal(formatProductSpecShortSummary(rangeSpec, 'zhCN'), '预估 $950 – $1,500 · 定金 $100')
+  assert.equal(
+    formatProductSpecShortSummary({ ...rangeSpec, deposit_cents: null, estimated_total_max_cents: 95000 }, 'zhCN'),
+    '预估 $950'
+  )
+  assert.equal(
+    formatProductSpecShortSummary(
+      { ...rangeSpec, estimated_total_min_cents: null, estimated_total_max_cents: null },
+      'zhCN'
+    ),
+    '定金 $100'
+  )
+  assert.equal(
+    formatProductSpecShortSummary(
+      { ...rangeSpec, deposit_cents: null, estimated_total_min_cents: null, estimated_total_max_cents: null },
+      'zhCN'
+    ),
+    '非标定制报价'
+  )
 })

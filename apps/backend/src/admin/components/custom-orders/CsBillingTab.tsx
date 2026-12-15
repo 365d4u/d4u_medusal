@@ -136,7 +136,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBillingTabProps) {
-  const { t } = useAdminI18n()
+  const { t, locale } = useAdminI18n()
   const [lookupInput, setLookupInput] = useState('')
   const [activeLookup, setActiveLookup] = useState<CustomerLookup | null>(null)
 
@@ -217,9 +217,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
   const [refProductSpecsMap, setRefProductSpecsMap] = useState<
     Record<string, CustomProductPricingSpec>
   >({})
-  const [refProductsLoaded, setRefProductsLoaded] = useState(false)
+  const [refCatalogAttempted, setRefCatalogAttempted] = useState(false)
   const [refProductsLoading, setRefProductsLoading] = useState(false)
   const [refProductsForbidden, setRefProductsForbidden] = useState(false)
+  const [refCatalogError, setRefCatalogError] = useState<string | null>(null)
   const [selectedRefProductId, setSelectedRefProductId] = useState('')
   const [refSpecLoading, setRefSpecLoading] = useState(false)
   const [refSpecError, setRefSpecError] = useState<string | null>(null)
@@ -242,7 +243,8 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       refSpecResponse
         ? resolveDraftReferencePricingSuggestion(
             refSpecResponse.resolved_pricing,
-            refSpecResponse.display
+            refSpecResponse.display,
+            'usd'
           )
         : null,
     [refSpecResponse]
@@ -250,14 +252,16 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
   const fetchReferenceProducts = useCallback(async (query = '') => {
     const seq = ++refProductsReqSeqRef.current
+    setRefCatalogAttempted(true)
     setRefProductsLoading(true)
+    setRefCatalogError(null)
     try {
       const res = await customOrdersApi.listReferenceProducts({ q: query, limit: 20 })
       if (seq !== refProductsReqSeqRef.current) return
       const products = Array.isArray(res.products) ? res.products : []
       setRefProducts(products)
-      setRefProductsLoaded(true)
       setRefProductsForbidden(false)
+      setRefCatalogError(null)
       if (products.length > 0) {
         try {
           const batch = await customOrdersApi.listProductPricingSpecs(products.map(p => p.id))
@@ -271,8 +275,14 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
       if (seq !== refProductsReqSeqRef.current) return
       if (err instanceof CustomOrderApiError && err.status === 403) {
         setRefProductsForbidden(true)
+        setRefCatalogError(null)
         setRefProducts([])
-        setRefProductsLoaded(true)
+      } else {
+        setRefCatalogError(
+          err instanceof Error && err.message
+            ? err.message
+            : translateAdmin('d4u.customOrders.csBilling.referenceProductCatalogError')
+        )
       }
     } finally {
       if (seq === refProductsReqSeqRef.current) {
@@ -281,76 +291,84 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
     }
   }, [])
 
-  const handleSelectReferenceProduct = useCallback(
-    async (rawProductId: string) => {
-      const nextId = rawProductId === '__none__' ? '' : rawProductId.trim()
-      const seq = ++refSpecReqSeqRef.current
-      setSelectedRefProductId(nextId)
-      setRefSpecError(null)
+  const handleSelectReferenceProduct = useCallback(async (rawProductId: string) => {
+    const nextId = rawProductId === '__none__' ? '' : rawProductId.trim()
+    const seq = ++refSpecReqSeqRef.current
+    setSelectedRefProductId(nextId)
+    setRefSpecError(null)
+    setRefSpecResponse(null)
 
-      if (!nextId) {
+    // Immediately clear any previously auto-filled values before loading the next product
+    // (manual staff edits are always preserved).
+    const cleared = applyDraftReferencePricingSuggestion(
+      {
+        depositValue: draftIntendedDepositRef.current,
+        depositTouched: draftDepositTouchedRef.current,
+        productTotalValue: draftProductTotalRef.current,
+        productTotalTouched: draftProductTotalTouchedRef.current,
+      },
+      resolveDraftReferencePricingSuggestion(null)
+    )
+    draftIntendedDepositRef.current = cleared.nextDepositValue
+    draftProductTotalRef.current = cleared.nextProductTotalValue
+    setDraftIntendedDeposit(cleared.nextDepositValue)
+    setDraftDepositAutoFilled(cleared.depositAutoFilled)
+    setDraftProductTotal(cleared.nextProductTotalValue)
+    setDraftProductTotalAutoFilled(cleared.productTotalAutoFilled)
+
+    if (!nextId) {
+      setRefSpecLoading(false)
+      setRefProductSearch('')
+      return
+    }
+
+    setRefSpecLoading(true)
+    try {
+      const res = await customOrdersApi.getProductPricingSpec(nextId)
+      if (seq !== refSpecReqSeqRef.current) return
+      setRefSpecResponse(res)
+      if (res.spec) {
+        setRefProductSpecsMap(prev => ({ ...prev, [res.product_id]: res.spec! }))
+      }
+      const suggestion = resolveDraftReferencePricingSuggestion(
+        res.resolved_pricing,
+        res.display,
+        'usd'
+      )
+      const applied = applyDraftReferencePricingSuggestion(
+        {
+          depositValue: draftIntendedDepositRef.current,
+          depositTouched: draftDepositTouchedRef.current,
+          productTotalValue: draftProductTotalRef.current,
+          productTotalTouched: draftProductTotalTouchedRef.current,
+        },
+        suggestion
+      )
+      draftIntendedDepositRef.current = applied.nextDepositValue
+      draftProductTotalRef.current = applied.nextProductTotalValue
+      setDraftIntendedDeposit(applied.nextDepositValue)
+      setDraftDepositAutoFilled(applied.depositAutoFilled)
+      setDraftProductTotal(applied.nextProductTotalValue)
+      setDraftProductTotalAutoFilled(applied.productTotalAutoFilled)
+    } catch (err) {
+      if (seq !== refSpecReqSeqRef.current) return
+      setRefSpecError(
+        err instanceof Error && err.message
+          ? err.message
+          : translateAdmin('d4u.customOrders.csBilling.referenceProductLoadError')
+      )
+    } finally {
+      if (seq === refSpecReqSeqRef.current) {
         setRefSpecLoading(false)
-        setRefSpecResponse(null)
-        const cleared = applyDraftReferencePricingSuggestion(
-          {
-            depositValue: draftIntendedDepositRef.current,
-            depositTouched: draftDepositTouchedRef.current,
-            productTotalValue: draftProductTotalRef.current,
-            productTotalTouched: draftProductTotalTouchedRef.current,
-          },
-          resolveDraftReferencePricingSuggestion(null)
-        )
-        setDraftIntendedDeposit(cleared.nextDepositValue)
-        setDraftDepositAutoFilled(cleared.depositAutoFilled)
-        setDraftProductTotal(cleared.nextProductTotalValue)
-        setDraftProductTotalAutoFilled(cleared.productTotalAutoFilled)
-        return
       }
-
-      setRefSpecLoading(true)
-      setRefSpecResponse(null)
-      try {
-        const res = await customOrdersApi.getProductPricingSpec(nextId)
-        if (seq !== refSpecReqSeqRef.current) return
-        setRefSpecResponse(res)
-        if (res.spec) {
-          setRefProductSpecsMap(prev => ({ ...prev, [res.product_id]: res.spec! }))
-        }
-        const suggestion = resolveDraftReferencePricingSuggestion(res.resolved_pricing, res.display)
-        const applied = applyDraftReferencePricingSuggestion(
-          {
-            depositValue: draftIntendedDepositRef.current,
-            depositTouched: draftDepositTouchedRef.current,
-            productTotalValue: draftProductTotalRef.current,
-            productTotalTouched: draftProductTotalTouchedRef.current,
-          },
-          suggestion
-        )
-        setDraftIntendedDeposit(applied.nextDepositValue)
-        setDraftDepositAutoFilled(applied.depositAutoFilled)
-        setDraftProductTotal(applied.nextProductTotalValue)
-        setDraftProductTotalAutoFilled(applied.productTotalAutoFilled)
-      } catch (err) {
-        if (seq !== refSpecReqSeqRef.current) return
-        setRefSpecError(
-          err instanceof Error && err.message
-            ? err.message
-            : t('d4u.customOrders.csBilling.referenceProductLoadError')
-        )
-      } finally {
-        if (seq === refSpecReqSeqRef.current) {
-          setRefSpecLoading(false)
-        }
-      }
-    },
-    [t]
-  )
+    }
+  }, [])
 
   useEffect(() => {
-    if (draftOpen && !refProductsLoaded && !refProductsLoading && !refProductsForbidden) {
+    if (draftOpen && !refCatalogAttempted) {
       void fetchReferenceProducts('')
     }
-  }, [draftOpen, refProductsLoaded, refProductsLoading, refProductsForbidden, fetchReferenceProducts])
+  }, [draftOpen, refCatalogAttempted, fetchReferenceProducts])
 
   const resetDraftForm = useCallback(
     (closePanel = false) => {
@@ -850,6 +868,16 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
 
   const handleCreateDraft = async (e: FormEvent) => {
     e.preventDefault()
+    if (selectedRefProductId) {
+      if (refSpecLoading) {
+        toast.error(t('d4u.customOrders.csBilling.toasts.refProductStillLoading'))
+        return
+      }
+      if (refSpecError || refSpecResponse?.product_id !== selectedRefProductId) {
+        toast.error(t('d4u.customOrders.csBilling.toasts.refProductUnconfirmed'))
+        return
+      }
+    }
     const email = draftEmail.trim().toLowerCase()
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       toast.error(t('d4u.customOrders.csBilling.toasts.invalidEmail'))
@@ -1233,14 +1261,41 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
               data-testid="draft-reference-product-section"
             >
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <Label
-                  htmlFor={refProductsForbidden ? 'draft-ref-search' : 'draft-reference-product'}
-                  size="small"
-                  weight="plus"
-                  className="text-ui-fg-base"
-                >
-                  {t('d4u.customOrders.csBilling.referenceProductLabel')}
-                </Label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label
+                    htmlFor={refProductsForbidden ? 'draft-ref-search' : 'draft-reference-product'}
+                    size="small"
+                    weight="plus"
+                    className="text-ui-fg-base"
+                  >
+                    {t('d4u.customOrders.csBilling.referenceProductLabel')}
+                  </Label>
+                  {selectedRefProductId && (
+                    <Badge
+                      color={
+                        refSpecLoading
+                          ? 'blue'
+                          : refSpecError || refSpecResponse?.product_id !== selectedRefProductId
+                            ? 'red'
+                            : 'green'
+                      }
+                      size="2xsmall"
+                      data-testid="draft-bound-ref-product"
+                    >
+                      {refSpecLoading
+                        ? t('d4u.customOrders.csBilling.referenceProductLoadingBadge', {
+                            id: selectedRefProductId,
+                          })
+                        : refSpecError || refSpecResponse?.product_id !== selectedRefProductId
+                          ? t('d4u.customOrders.csBilling.referenceProductErrorBadge', {
+                              id: selectedRefProductId,
+                            })
+                          : t('d4u.customOrders.csBilling.referenceProductBoundBadge', {
+                              id: selectedRefProductId,
+                            })}
+                    </Badge>
+                  )}
+                </div>
                 {selectedRefProductId && (
                   <Button
                     type="button"
@@ -1328,7 +1383,8 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                           )}
                         {refProducts.map(product => {
                           const summary = formatProductSpecShortSummary(
-                            refProductSpecsMap[product.id]
+                            refProductSpecsMap[product.id],
+                            locale
                           )
                           return (
                             <Select.Item key={product.id} value={product.id}>
@@ -1349,6 +1405,27 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                 </Text>
               )}
 
+              {refCatalogError && !refProductsForbidden && (
+                <div
+                  className="mt-2 flex flex-wrap items-center gap-2"
+                  data-testid="draft-ref-catalog-error"
+                >
+                  <Text size="xsmall" className="text-ui-fg-error">
+                    {refCatalogError}
+                  </Text>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    isLoading={refProductsLoading}
+                    data-testid="draft-ref-catalog-retry-btn"
+                    onClick={() => void fetchReferenceProducts(refProductSearch.trim())}
+                  >
+                    {t('d4u.common.retry')}
+                  </Button>
+                </div>
+              )}
+
               {refSpecLoading && (
                 <Text size="xsmall" className="mt-2 text-ui-fg-subtle">
                   {t('d4u.customOrders.csBilling.referenceProductLoading')}
@@ -1356,34 +1433,60 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
               )}
 
               {refSpecError && (
-                <Text size="xsmall" className="mt-2 text-ui-fg-error">
-                  {refSpecError}
-                </Text>
+                <div className="mt-2 flex flex-col gap-0.5" data-testid="draft-ref-spec-error">
+                  <Text size="xsmall" className="text-ui-fg-error">
+                    {refSpecError}
+                  </Text>
+                  <Text size="xsmall" className="text-ui-fg-subtle">
+                    {t('d4u.customOrders.csBilling.referenceProductUnconfirmedHint')}
+                  </Text>
+                </div>
               )}
 
               {!refSpecLoading && refSpecResponse && refPricingSuggestion && (
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                  {!refPricingSuggestion.isCustomQuote ? (
-                    <Text size="xsmall" className="text-ui-fg-subtle">
-                      {t('d4u.customOrders.csBilling.referenceProductStandardHint')}
-                    </Text>
-                  ) : refPricingSuggestion.display?.kind === 'quote_only' ? (
-                    <Text size="xsmall" className="text-ui-fg-subtle">
-                      {t('d4u.customOrders.csBilling.referenceProductQuoteOnlyHint')}
-                    </Text>
-                  ) : null}
-
-                  {refPricingSuggestion.priceNote && (
-                    <Text
-                      size="xsmall"
-                      className="text-ui-fg-subtle"
-                      data-testid="draft-ref-price-note"
-                    >
-                      {t('d4u.customOrders.csBilling.referencePriceNote', {
-                        note: refPricingSuggestion.priceNote,
-                      })}
-                    </Text>
+                <div className="mt-2 flex flex-col gap-1.5 text-xs">
+                  {refPricingSuggestion.currencyMismatch && (
+                    <Alert variant="warning" data-testid="draft-ref-currency-mismatch">
+                      <Text size="xsmall">
+                        {t('d4u.customOrders.csBilling.referenceProductCurrencyMismatch', {
+                          sourceCurrency: formatCurrencyCode(refPricingSuggestion.currencyCode),
+                          targetCurrency: formatCurrencyCode(
+                            refPricingSuggestion.targetCurrencyCode
+                          ),
+                          summary:
+                            formatProductSpecShortSummary(
+                              refSpecResponse.resolved_pricing,
+                              locale
+                            ) || formatCurrencyCode(refPricingSuggestion.currencyCode),
+                        })}
+                      </Text>
+                    </Alert>
                   )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!refPricingSuggestion.isCustomQuote ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        {t('d4u.customOrders.csBilling.referenceProductStandardHint')}
+                      </Text>
+                    ) : !refPricingSuggestion.currencyMismatch &&
+                      refPricingSuggestion.display?.kind === 'quote_only' ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        {t('d4u.customOrders.csBilling.referenceProductQuoteOnlyHint')}
+                      </Text>
+                    ) : null}
+
+                    {refPricingSuggestion.priceNote && (
+                      <Text
+                        size="xsmall"
+                        className="text-ui-fg-subtle"
+                        data-testid="draft-ref-price-note"
+                      >
+                        {t('d4u.customOrders.csBilling.referencePriceNote', {
+                          note: refPricingSuggestion.priceNote,
+                        })}
+                      </Text>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -1440,16 +1543,18 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                     setDraftProductTotalAutoFilled(false)
                   }}
                 />
-                {refPricingSuggestion?.rangeMinCents !== null &&
-                refPricingSuggestion?.rangeMaxCents !== null &&
-                refPricingSuggestion?.display ? (
+                {refPricingSuggestion &&
+                !refPricingSuggestion.currencyMismatch &&
+                refPricingSuggestion.rangeMinCents !== null &&
+                refPricingSuggestion.rangeMaxCents !== null &&
+                refPricingSuggestion.display?.range_label ? (
                   <div
                     className="mt-1.5 flex flex-wrap items-center gap-1.5"
                     data-testid="draft-reference-range-hint"
                   >
                     <Text size="xsmall" className="tabular-nums text-ui-fg-subtle">
                       {t('d4u.customOrders.csBilling.referenceRangeHint', {
-                        label: refPricingSuggestion.display.primary_label,
+                        range: refPricingSuggestion.display.range_label,
                       })}
                     </Text>
                     <Button
@@ -1482,8 +1587,10 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                   >
                     {t('d4u.customOrders.csBilling.estimateAutoFilled')}
                   </Text>
-                ) : refPricingSuggestion?.singleEstimateCents !== null &&
-                  refPricingSuggestion?.display &&
+                ) : refPricingSuggestion &&
+                  !refPricingSuggestion.currencyMismatch &&
+                  refPricingSuggestion.singleEstimateCents !== null &&
+                  refPricingSuggestion.display?.range_label &&
                   parseMajorToCents(draftProductTotal) !==
                     refPricingSuggestion.singleEstimateCents ? (
                   <div
@@ -1492,7 +1599,7 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                   >
                     <Text size="xsmall" className="tabular-nums text-ui-fg-subtle">
                       {t('d4u.customOrders.csBilling.referenceSingleHint', {
-                        label: refPricingSuggestion.display.primary_label,
+                        amount: refPricingSuggestion.display.range_label,
                       })}
                     </Text>
                     <Button
@@ -1547,8 +1654,9 @@ export function CsBillingTab({ context, refreshToken = 0, onInspectOrder }: CsBi
                   >
                     {t('d4u.customOrders.csBilling.intendedDepositAutoFilled')}
                   </Text>
-                ) : refPricingSuggestion?.depositCents !== null &&
-                  refPricingSuggestion !== null &&
+                ) : refPricingSuggestion &&
+                  !refPricingSuggestion.currencyMismatch &&
+                  refPricingSuggestion.depositCents !== null &&
                   parseMajorToCents(draftIntendedDeposit) !== refPricingSuggestion.depositCents ? (
                   <div
                     className="mt-1.5 flex flex-wrap items-center gap-1.5"

@@ -22,6 +22,7 @@ import { useAdminI18n } from '../lib/admin-i18n'
 import {
   CustomOrderApiError,
   customOrdersApi,
+  formatCurrencyCode,
   formatDateTime,
 } from '../lib/custom-orders-api'
 import {
@@ -95,11 +96,12 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
   const [form, setForm] = useState<ProductPricingFormState | null>(null)
 
   const [dirty, setDirty] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [savingProductId, setSavingProductId] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [writeForbidden, setWriteForbidden] = useState(false)
   const [submitAttempted, setSubmitAttempted] = useState(false)
 
+  const saving = Boolean(productId && savingProductId === productId)
   const reqSeqRef = useRef(0)
 
   const applyServerSpec = useCallback((res: ProductPricingSpecResponse) => {
@@ -215,10 +217,14 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
       return
     }
 
+    const targetProductId = productId
     const seq = reqSeqRef.current
-    setSaving(true)
+    setSavingProductId(targetProductId)
     try {
-      const updated = await customOrdersApi.updateProductPricingSpec(productId, validation.payload)
+      const updated = await customOrdersApi.updateProductPricingSpec(
+        targetProductId,
+        validation.payload
+      )
       if (seq !== reqSeqRef.current) return
       const nextForm = buildProductPricingFormState(updated.spec)
       setSource('spec')
@@ -253,13 +259,13 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
       setSaveError(msg)
       toast.error(msg)
     } finally {
-      if (seq === reqSeqRef.current) {
-        setSaving(false)
-      }
+      setSavingProductId(prev => (prev === targetProductId ? null : prev))
     }
   }
 
   const sourceMeta = getProductPricingSourceMeta(source, locale)
+  const currencyLabel = formatCurrencyCode(form?.currency_code)
+  const isNonUsdCurrency = Boolean(form && form.currency_code.trim().toLowerCase() !== 'usd')
   const canSave = !saving && !writeForbidden && (dirty || source === 'legacy_heuristic')
 
   return (
@@ -277,6 +283,15 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
               >
                 {sourceMeta.label}
               </StatusBadge>
+            )}
+            {!loading && !loadFailure && form && (
+              <Badge
+                color={isNonUsdCurrency ? 'blue' : 'grey'}
+                size="2xsmall"
+                data-testid="custom-pricing-currency-badge"
+              >
+                {t('d4u.widgets.customPricing.currencyBadge', { currency: currencyLabel })}
+              </Badge>
             )}
             {writeForbidden && (
               <Badge color="orange" size="2xsmall" data-testid="custom-pricing-readonly-badge">
@@ -371,6 +386,16 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
               </Alert>
             )}
 
+            {isNonUsdCurrency && (
+              <Alert variant="info" data-testid="custom-pricing-non-usd-notice">
+                <Text size="small">
+                  {t('d4u.widgets.customPricing.nonUsdCurrencyNotice', {
+                    currency: currencyLabel,
+                  })}
+                </Text>
+              </Alert>
+            )}
+
             {saveError && (
               <Alert variant="error" role="alert" data-testid="custom-pricing-error-alert">
                 <Text size="small">{saveError}</Text>
@@ -459,7 +484,7 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                         weight="plus"
                         className="mb-1.5 block text-ui-fg-base"
                       >
-                        {t('d4u.widgets.customPricing.depositLabel')}
+                        {t('d4u.widgets.customPricing.depositLabel', { currency: currencyLabel })}
                       </Label>
                       <Input
                         id="custom-pricing-deposit"
@@ -500,7 +525,9 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                     {/* Estimated Total Min & Max */}
                     <div className="md:col-span-2">
                       <Label size="small" weight="plus" className="mb-1.5 block text-ui-fg-base">
-                        {t('d4u.widgets.customPricing.estimateRangeLabel')}
+                        {t('d4u.widgets.customPricing.estimateRangeLabel', {
+                          currency: currencyLabel,
+                        })}
                       </Label>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
@@ -509,7 +536,9 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                             size="xsmall"
                             className="mb-1 block text-ui-fg-subtle"
                           >
-                            {t('d4u.widgets.customPricing.estimateMinLabel')}
+                            {t('d4u.widgets.customPricing.estimateMinLabel', {
+                              currency: currencyLabel,
+                            })}
                           </Label>
                           <Input
                             id="custom-pricing-min"
@@ -536,7 +565,9 @@ export default function CustomProductPricingWidget({ data }: { data?: { id?: str
                             size="xsmall"
                             className="mb-1 block text-ui-fg-subtle"
                           >
-                            {t('d4u.widgets.customPricing.estimateMaxLabel')}
+                            {t('d4u.widgets.customPricing.estimateMaxLabel', {
+                              currency: currencyLabel,
+                            })}
                           </Label>
                           <Input
                             id="custom-pricing-max"

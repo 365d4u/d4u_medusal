@@ -11,6 +11,7 @@ import { translateAdmin } from './admin-i18n'
 import {
   MAX_CUSTOM_ORDER_AMOUNT_CENTS,
   formatCentsToMajor,
+  formatCurrencyCode,
   formatMoney,
   parseMajorToCents,
   type SemanticBadgeColor,
@@ -67,6 +68,8 @@ export interface ProductPricingValidationResult {
 export interface DraftReferencePricingSuggestion {
   isCustomQuote: boolean
   currencyCode: string
+  targetCurrencyCode: string
+  currencyMismatch: boolean
   depositCents: number | null
   singleEstimateCents: number | null
   rangeMinCents: number | null
@@ -203,12 +206,13 @@ export function validateAndBuildProductPricingPayload(
 
   const errors: Partial<Record<ProductPricingFieldErrorKey, string>> = {}
   const maxFormatted = formatMoney(MAX_CUSTOM_ORDER_AMOUNT_CENTS, currencyCode)
+  const currencyLabel = formatCurrencyCode(currencyCode)
 
   const depositParsed = parseOptionalPositiveUsd(form.deposit_major)
   if (!depositParsed.valid) {
     errors.deposit = translateAdmin(
       'd4u.widgets.customPricing.validation.invalidDeposit',
-      { max: maxFormatted },
+      { currency: currencyLabel, max: maxFormatted },
       locale
     )
   }
@@ -217,7 +221,7 @@ export function validateAndBuildProductPricingPayload(
   if (!minParsed.valid) {
     errors.estimated_min = translateAdmin(
       'd4u.widgets.customPricing.validation.invalidMin',
-      { max: maxFormatted },
+      { currency: currencyLabel, max: maxFormatted },
       locale
     )
   }
@@ -226,7 +230,7 @@ export function validateAndBuildProductPricingPayload(
   if (!maxParsed.valid) {
     errors.estimated_max = translateAdmin(
       'd4u.widgets.customPricing.validation.invalidMax',
-      { max: maxFormatted },
+      { currency: currencyLabel, max: maxFormatted },
       locale
     )
   }
@@ -305,12 +309,17 @@ export function validateAndBuildProductPricingPayload(
 
 export function resolveDraftReferencePricingSuggestion(
   pricing: StoreCustomProductPricing | null | undefined,
-  display?: CustomProductPricingDisplay | null
+  display?: CustomProductPricingDisplay | null,
+  targetCurrencyCode = 'usd'
 ): DraftReferencePricingSuggestion {
+  const targetCurrency = (targetCurrencyCode || 'usd').trim().toLowerCase() || 'usd'
   if (!pricing || pricing.pricing_mode !== 'custom_quote') {
+    const sourceCurrency = (pricing?.currency_code || targetCurrency).trim().toLowerCase() || targetCurrency
     return {
       isCustomQuote: false,
-      currencyCode: (pricing?.currency_code || 'usd').trim().toLowerCase() || 'usd',
+      currencyCode: sourceCurrency,
+      targetCurrencyCode: targetCurrency,
+      currencyMismatch: false,
       depositCents: null,
       singleEstimateCents: null,
       rangeMinCents: null,
@@ -325,10 +334,13 @@ export function resolveDraftReferencePricingSuggestion(
   const min = normalized.estimated_total_min_cents
   const max = normalized.estimated_total_max_cents
   const isRange = min !== null && max !== null && min < max
+  const currencyMismatch = normalized.currency_code !== targetCurrency
 
   return {
     isCustomQuote: true,
     currencyCode: normalized.currency_code,
+    targetCurrencyCode: targetCurrency,
+    currencyMismatch,
     depositCents: normalized.deposit_cents,
     singleEstimateCents: !isRange ? (min ?? max ?? null) : null,
     rangeMinCents: isRange ? min : null,
@@ -346,10 +358,12 @@ export function applyDraftReferencePricingSuggestion(
   const preserveManualTotal =
     current.productTotalTouched && current.productTotalValue.trim() !== ''
 
+  const canAutoFill = suggestion.isCustomQuote && !suggestion.currencyMismatch
+
   let nextDepositValue = current.depositValue
   let depositAutoFilled = false
   if (!preserveManualDeposit) {
-    if (suggestion.isCustomQuote && suggestion.depositCents !== null) {
+    if (canAutoFill && suggestion.depositCents !== null) {
       nextDepositValue = formatCentsToMajor(suggestion.depositCents)
       depositAutoFilled = true
     } else {
@@ -360,7 +374,7 @@ export function applyDraftReferencePricingSuggestion(
   let nextProductTotalValue = current.productTotalValue
   let productTotalAutoFilled = false
   if (!preserveManualTotal) {
-    if (suggestion.isCustomQuote && suggestion.singleEstimateCents !== null) {
+    if (canAutoFill && suggestion.singleEstimateCents !== null) {
       nextProductTotalValue = formatCentsToMajor(suggestion.singleEstimateCents)
       productTotalAutoFilled = true
     } else {
@@ -377,15 +391,31 @@ export function applyDraftReferencePricingSuggestion(
 }
 
 export function formatProductSpecShortSummary(
-  spec: StoreCustomProductPricing | null | undefined
+  spec: StoreCustomProductPricing | null | undefined,
+  locale?: string | null
 ): string | null {
   if (!spec || spec.pricing_mode !== 'custom_quote') return null
   const display = formatCustomProductPricingDisplay(normalizeCustomProductPricingInput(spec))
-  if (display.deposit_amount_label && display.range_label) {
-    return `${display.primary_label} · ${display.card_secondary_label}`
+  if (display.range_label && display.deposit_amount_label) {
+    return translateAdmin(
+      'd4u.customOrders.csBilling.summaryEstimateDeposit',
+      { estimate: display.range_label, deposit: display.deposit_amount_label },
+      locale
+    )
+  }
+  if (display.range_label) {
+    return translateAdmin(
+      'd4u.customOrders.csBilling.summaryEstimateOnly',
+      { estimate: display.range_label },
+      locale
+    )
   }
   if (display.deposit_amount_label) {
-    return display.card_secondary_label
+    return translateAdmin(
+      'd4u.customOrders.csBilling.summaryDepositOnly',
+      { deposit: display.deposit_amount_label },
+      locale
+    )
   }
-  return display.primary_label
+  return translateAdmin('d4u.customOrders.csBilling.summaryQuoteOnly', undefined, locale)
 }
