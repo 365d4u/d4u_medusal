@@ -3,15 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import {
-  ArrowRight,
-  ArrowUpRight,
-  ChevronRight,
-  MessageCircle,
-  MessageSquare,
-  Phone,
-  X,
-} from 'lucide-react'
+import { ChevronRight, ChevronUp } from 'lucide-react'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import {
   FLOATING_CONTACT_CHANNELS,
@@ -23,32 +15,109 @@ import {
   type FloatingContactLayoutMode,
 } from '@/content/pages/contact-config'
 
+function BrandBadgeGlyph() {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#111111]"
+    >
+      <svg
+        viewBox="0 0 34 34"
+        fill="none"
+        aria-hidden="true"
+        className="h-[34px] w-[34px]"
+      >
+        <text
+          x="17"
+          y="15.4"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontFamily='var(--font-d4u-sans), "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif'
+          fontSize="9.8"
+          fontWeight="700"
+          letterSpacing="0.015em"
+        >
+          365
+        </text>
+        <text
+          x="17"
+          y="25"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontFamily='var(--font-d4u-sans), "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif'
+          fontSize="9.1"
+          fontWeight="700"
+          letterSpacing="0.03em"
+        >
+          D4U
+        </text>
+      </svg>
+    </span>
+  )
+}
+
 function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
   if (id === 'sms') {
     return (
-      <MessageSquare
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
         aria-hidden="true"
-        className="h-[17px] w-[17px]"
-        strokeWidth={1.85}
-      />
+        className="h-[21px] w-[21px]"
+      >
+        <path
+          d="M12 3.25C6.89 3.25 2.75 6.83 2.75 11.25c0 2.02.87 3.86 2.31 5.27-.19 1.44-.83 2.66-1.57 3.55-.16.19-.01.48.24.44 1.68-.26 3.31-.88 4.46-1.76 1.18.35 2.47.55 3.81.55 5.11 0 9.25-3.58 9.25-8.05S17.11 3.25 12 3.25Z"
+          fill="#FFFFFF"
+        />
+        <circle cx="8.4" cy="11.35" r="1.2" fill="#111111" />
+        <circle cx="12" cy="11.35" r="1.2" fill="#111111" />
+        <circle cx="15.6" cy="11.35" r="1.2" fill="#111111" />
+      </svg>
     )
   }
+
   if (id === 'whatsapp') {
     return (
-      <MessageCircle
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
         aria-hidden="true"
-        className="h-[17px] w-[17px]"
-        strokeWidth={1.85}
-      />
+        className="h-[22px] w-[22px]"
+      >
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M12.04 2.75c-5.08 0-9.21 4.12-9.21 9.2 0 1.62.42 3.2 1.23 4.59L2.75 21.25l4.84-1.27a9.2 9.2 0 0 0 4.45 1.13h.01c5.08 0 9.21-4.12 9.21-9.2 0-2.46-.96-4.77-2.7-6.51a9.16 9.16 0 0 0-6.52-2.65Zm0 16.8h-.01a7.6 7.6 0 0 1-3.88-1.06l-.28-.16-2.87.75.77-2.8-.18-.29a7.61 7.61 0 0 1-1.17-4.04c0-4.21 3.43-7.64 7.64-7.64 2.04 0 3.96.8 5.4 2.24a7.59 7.59 0 0 1 2.23 5.4c0 4.22-3.43 7.6-7.65 7.6Z"
+          fill="#FFFFFF"
+        />
+        <path
+          d="M16.24 13.84c-.23-.12-1.36-.67-1.57-.75-.21-.08-.36-.12-.52.12-.15.23-.59.75-.73.9-.13.15-.27.17-.5.06-.23-.12-.97-.36-1.85-1.14-.68-.61-1.14-1.36-1.28-1.59-.13-.23-.01-.35.1-.47.1-.1.23-.27.35-.4.11-.14.15-.23.23-.39.08-.15.04-.29-.02-.4-.06-.12-.52-1.25-.71-1.71-.19-.45-.38-.39-.52-.4h-.44c-.15 0-.4.06-.61.29-.21.23-.8.78-.8 1.9s.82 2.21.93 2.36c.12.15 1.61 2.46 3.9 3.45.55.24.97.38 1.3.48.55.17 1.05.15 1.44.09.44-.07 1.36-.56 1.55-1.1.19-.54.19-1 .13-1.1-.06-.1-.21-.15-.44-.27Z"
+          fill="#FFFFFF"
+        />
+      </svg>
     )
   }
+
   return (
-    <Phone
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
       aria-hidden="true"
-      className="h-[17px] w-[17px]"
-      strokeWidth={1.85}
-    />
+      className="h-[19px] w-[19px]"
+    >
+      <path
+        d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2Z"
+        fill="#FFFFFF"
+      />
+    </svg>
   )
+}
+
+function getChannelDisplayLabel(channel: ContactChannelDefinition): string {
+  if (channel.id === 'phone') {
+    return 'Call us'
+  }
+  return channel.label
 }
 
 function getPositionClasses(
@@ -71,26 +140,27 @@ function getPanelMaxHeightClasses(
   layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>
 ): string {
   if (layoutMode === 'pdp') {
-    // Reserves mobile bottom offset (78px) + trigger (44px) + gap (10px) + 12px top margin = 144px
-    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-144px)] md:max-h-[calc(100dvh-152px)]'
+    // Reserves mobile bottom offset (78px) + trigger (48px) + gap (12px) + 12px top margin = 150px
+    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)]'
   }
   if (layoutMode === 'listing') {
-    // Reserves mobile bottom offset (82px) + trigger (44px) + gap (10px) + 12px top margin = 148px
-    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-148px)] md:max-h-[calc(100dvh-96px)]'
+    // Reserves mobile bottom offset (82px) + trigger (48px) + gap (12px) + 12px top margin = 154px
+    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)]'
   }
-  // Reserves mobile bottom offset (88px) + trigger (44px) + gap (10px) + 12px top margin = 154px
-  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-96px)]'
+  // Reserves mobile bottom offset (88px) + trigger (48px) + gap (12px) + 12px top margin = 160px
+  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-160px)] md:max-h-[calc(100dvh-110px)]'
 }
 
 /**
- * Global storefront bottom-right concierge floating contact widget.
- * - Strictly solid black & white luxury aesthetic (#FFFFFF / #0B0B0B / #F7F6F3 / #E5E2DC),
+ * Global storefront bottom-right concierge floating contact widget (M1 monochrome edition).
+ * - Strictly solid monochrome + warm-stone aesthetic (#FFFFFF / #111111 / #555555 / #E5E2DC / #EFECE6 / #F7F6F3),
  *   zero glassmorphism.
  * - Single static configuration source (`SITE_CONTACT_CONFIG`) for iMessage/SMS,
- *   WhatsApp, Call Us, and TCPA `/sms-consent` opt-in link.
- * - Silently omitted on `/checkout`, `/pay`, `/pay/*`, `/payit/*`, `/account/*`, and `/cart`.
- * - Smart mobile anti-overlap positioning on `/product/*` (above sticky bar) and catalog
- *   listing routes (above centered `Filter & Sort` pill).
+ *   WhatsApp, Call us, and `/sms-consent` opt-in link.
+ * - Silently omitted on `/checkout`, `/pay`, `/pay/*`, `/payit/*`, `/account/*`, `/cart`,
+ *   and static 404 fallback routes for silent prefixes.
+ * - Smart mobile anti-overlap positioning on `/product/*` (above sticky bar), catalog
+ *   listing routes (above centered `Filter & Sort` pill), and default routes (above DailyShipmentsToast).
  */
 export function FloatingContactWidget() {
   const pathname = usePathname()
@@ -127,7 +197,7 @@ export function FloatingContactWidget() {
 
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
 
   const panelId = useId()
   const titleId = useId()
@@ -141,16 +211,19 @@ export function FloatingContactWidget() {
     }
   }, [])
 
-  // Collapse cleanly on route changes (e.g., after clicking SMS Opt-In & Consent)
+  // Collapse cleanly on route changes (e.g., after clicking SMS Opt-in & Consent)
   useEffect(() => {
     setOpen(false)
   }, [pathname])
 
-  // Move focus to the panel close button when opened
+  // Move focus to the first channel row inside the panel when opened for keyboard accessibility
   useEffect(() => {
     if (!open) return
     const frameId = requestAnimationFrame(() => {
-      closeButtonRef.current?.focus({ preventScroll: true })
+      const firstChannel = panelRef.current?.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-channel-sms"]'
+      )
+      firstChannel?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frameId)
   }, [open])
@@ -191,6 +264,7 @@ export function FloatingContactWidget() {
 
   const positionClasses = getPositionClasses(layoutMode)
   const panelMaxHeightClasses = getPanelMaxHeightClasses(layoutMode)
+  const optInUrl = SITE_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
 
   return (
     <aside
@@ -201,123 +275,90 @@ export function FloatingContactWidget() {
       data-open={open ? 'true' : 'false'}
       className={`fixed ${positionClasses} ${
         open ? 'z-[44]' : 'z-[38]'
-      } flex flex-col items-end gap-2.5`}
+      } flex flex-col items-end gap-3`}
     >
       {open ? (
         <div
+          ref={panelRef}
           id={panelId}
           role="dialog"
           aria-modal="false"
           aria-labelledby={titleId}
           data-testid="floating-contact-panel"
-          className={`flex flex-col ${panelMaxHeightClasses} w-[296px] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_20px_50px_rgba(11,11,11,0.16),0_4px_14px_rgba(11,11,11,0.06)]`}
+          className={`flex flex-col ${panelMaxHeightClasses} w-[312px] sm:w-[320px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[20px] border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_12px_36px_rgba(0,0,0,0.10)]`}
         >
-          {/* Card Header (pinned visible even on short landscape viewports) */}
-          <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[#EFECE6] bg-white px-4 py-3.5">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#0B0B0B]"
-                />
-                <h2
-                  id={titleId}
-                  className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[#0B0B0B]"
-                >
-                  365D4U Concierge
-                </h2>
-              </div>
-              <p className="mt-1 mb-0 text-[12px] leading-snug text-[#666666]">
-                Direct client support · Fast response
-              </p>
-            </div>
-            <button
-              ref={closeButtonRef}
-              type="button"
-              onClick={() => closePanel(true)}
-              aria-label="Close 365D4U Concierge panel"
-              data-testid="floating-contact-close"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#111111] transition-colors hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
+          {/* Minimal Bold Header (pinned visible even on short landscape viewports) */}
+          <div className="shrink-0 bg-white px-5 pt-5 pb-2">
+            <h2
+              id={titleId}
+              className="m-0 text-[16px] font-bold leading-[1.3] tracking-[-0.015em] text-[#111111]"
             >
-              <X aria-hidden="true" className="h-4 w-4" strokeWidth={2} />
-            </button>
+              How would you like to reach us?
+            </h2>
           </div>
 
-          {/* Scrollable Body (Direct Channels + TCPA Opt-In Footer) */}
+          {/* Scrollable Body (3 Flat Divider-Separated Channels + Minimal Opt-in Link) */}
           <div
             data-testid="floating-contact-body"
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
           >
-            {/* Direct Channels */}
-            <div className="flex flex-col gap-2 bg-white p-3">
-              {FLOATING_CONTACT_CHANNELS.map((channel) => (
-                <TrackedLeadAnchor
-                  key={channel.id}
-                  href={channel.href}
-                  leadType="contact_channel"
-                  channel={channel.id}
-                  pageType="floating_contact_widget"
-                  target={channel.external ? '_blank' : undefined}
-                  rel={channel.external ? 'noopener noreferrer' : undefined}
-                  data-testid={`floating-contact-channel-${channel.id}`}
-                  className="group flex items-center gap-3 rounded-xl border border-[#ECE9E2] bg-white px-3 py-2.5 text-left no-underline transition-colors hover:border-[#0B0B0B] hover:bg-[#FAF9F6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B]"
-                >
-                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors group-hover:border-[#0B0B0B] group-hover:bg-[#0B0B0B] group-hover:text-white">
-                    <ChannelGlyph id={channel.id} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-semibold leading-tight text-[#0B0B0B]">
-                      {channel.label}
-                    </span>
-                    <span className="mt-0.5 block truncate text-[12px] font-medium leading-tight text-[#595959] tabular-nums">
-                      {channel.displayValue}
-                    </span>
-                  </span>
-                  {channel.external ? (
-                    <ArrowUpRight
+            <div className="flex flex-col">
+              {FLOATING_CONTACT_CHANNELS.map((channel, index) => (
+                <div key={channel.id}>
+                  {index > 0 ? (
+                    <div
                       aria-hidden="true"
-                      className="h-4 w-4 shrink-0 text-[#8A8A8A] transition-colors group-hover:text-[#0B0B0B]"
-                      strokeWidth={1.9}
+                      className="mx-5 h-px bg-[#EFECE6]"
                     />
-                  ) : (
+                  ) : null}
+                  <TrackedLeadAnchor
+                    href={channel.href}
+                    leadType="contact_channel"
+                    channel={channel.id}
+                    pageType="floating_contact_widget"
+                    target={channel.external ? '_blank' : undefined}
+                    rel={channel.external ? 'noopener noreferrer' : undefined}
+                    data-testid={`floating-contact-channel-${channel.id}`}
+                    className="group flex items-center gap-3.5 bg-white px-5 py-3.5 text-left no-underline transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+                  >
+                    <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
+                      <ChannelGlyph id={channel.id} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
+                        {getChannelDisplayLabel(channel)}
+                      </span>
+                      <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555] tabular-nums">
+                        {channel.displayValue}
+                      </span>
+                    </span>
                     <ChevronRight
                       aria-hidden="true"
-                      className="h-4 w-4 shrink-0 text-[#8A8A8A] transition-colors group-hover:text-[#0B0B0B]"
-                      strokeWidth={1.9}
+                      className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
+                      strokeWidth={2}
                     />
-                  )}
-                </TrackedLeadAnchor>
+                  </TrackedLeadAnchor>
+                </div>
               ))}
             </div>
 
-            {/* TCPA Opt-In & Consent Footer */}
-            <div className="border-t border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3">
+            {/* Minimal Centered SMS Opt-in Link */}
+            <div className="bg-white px-5 pt-2 pb-4 text-center">
               <Link
-                href={SITE_CONTACT_CONFIG.smsConsent.href}
+                href={optInUrl}
                 prefetch={false}
                 onClick={() => setOpen(false)}
                 data-testid="floating-contact-sms-consent"
-                className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0B0B0B] underline underline-offset-4 decoration-[#B8B4AC] transition-colors hover:decoration-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] rounded-sm"
+                className="inline-block rounded-sm text-[11.5px] font-normal leading-none text-[#8C8881] no-underline transition-colors hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
               >
-                <span>{SITE_CONTACT_CONFIG.smsConsent.label}</span>
-                <ArrowRight
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0"
-                  strokeWidth={2}
-                />
+                SMS Opt-in &amp; Consent
               </Link>
-              <p
-                data-testid="floating-contact-tcpa-notice"
-                className="mt-1.5 mb-0 text-[11px] leading-[1.45] text-[#595959]"
-              >
-                {SITE_CONTACT_CONFIG.smsConsent.tcpaNotice}
-              </p>
             </div>
           </div>
         </div>
       ) : null}
 
-      {/* Collapsed / Toggle Trigger Button */}
+      {/* White Monochrome Trigger Pill (Desktop) / Compact 48x48 White Circle (Mobile) */}
       <button
         ref={triggerRef}
         type="button"
@@ -328,29 +369,25 @@ export function FloatingContactWidget() {
             setOpen(true)
           }
         }}
-        aria-label={open ? 'Close contact concierge' : 'Contact 365D4U Concierge'}
+        aria-label={open ? 'Close contact concierge' : 'Contact us'}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
-        className="inline-flex h-11 w-11 sm:w-auto sm:px-4 items-center justify-center gap-2 rounded-full border border-white/15 bg-[#0B0B0B] text-white shadow-[0_10px_28px_rgba(11,11,11,0.24)] transition-[background-color,transform] duration-150 hover:bg-[#222222] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-2 cursor-pointer"
+        className="inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.12)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
       >
-        {open ? (
-          <X
-            aria-hidden="true"
-            className="h-[18px] w-[18px] shrink-0"
-            strokeWidth={2}
-          />
-        ) : (
-          <MessageCircle
-            aria-hidden="true"
-            className="h-[18px] w-[18px] shrink-0"
-            strokeWidth={1.9}
-          />
-        )}
-        <span className="hidden sm:inline text-[13px] font-semibold tracking-[0.01em] whitespace-nowrap">
-          {open ? 'Close' : 'Contact'}
+        <BrandBadgeGlyph />
+        <span className="hidden sm:inline text-[14.5px] font-bold leading-none tracking-[-0.01em] text-[#111111] whitespace-nowrap">
+          Contact us
         </span>
+        <ChevronUp
+          aria-hidden="true"
+          data-testid="floating-contact-trigger-chevron"
+          className={`hidden sm:inline-block h-4 w-4 shrink-0 text-[#111111] transition-transform duration-200 ${
+            open ? 'rotate-180' : 'rotate-0'
+          }`}
+          strokeWidth={2.2}
+        />
       </button>
     </aside>
   )

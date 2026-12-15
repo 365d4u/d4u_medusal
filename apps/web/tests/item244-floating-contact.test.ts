@@ -211,9 +211,9 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     for (const rel of guardedWidgetFiles) {
       const src = readFileSync(path.join(WEB_ROOT, rel), 'utf8')
       assert.equal(
-        /backdrop-blur/i.test(src),
+        /backdrop-blur|backdrop-filter/i.test(src),
         false,
-        `${rel} must never introduce backdrop-blur`
+        `${rel} must never introduce backdrop-blur or backdrop-filter`
       )
     }
 
@@ -589,9 +589,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const trigger = page.getByTestId('floating-contact-trigger')
     await trigger.waitFor()
 
-    // Collapsed by default
+    // Collapsed by default — M1 white monochrome pill with 365/D4U mark, "Contact us", and upward chevron
     assert.equal(await widget.getAttribute('data-open'), 'false')
     assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
+    assert.match((await trigger.textContent()) ?? '', /Contact us/)
+    const triggerChevron = page.getByTestId('floating-contact-trigger-chevron')
+    assert.match((await triggerChevron.getAttribute('class')) ?? '', /\brotate-0\b/)
 
     const toastBox = await toastCard.boundingBox()
     const collapsedTriggerBox = await trigger.boundingBox()
@@ -607,20 +610,35 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const panel = page.getByTestId('floating-contact-panel')
     await panel.waitFor()
     assert.equal(await widget.getAttribute('data-open'), 'true')
+    assert.match((await triggerChevron.getAttribute('class')) ?? '', /\brotate-180\b/)
+    // Wait for 180deg chevron rotation transition to complete (up ^ -> down v)
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="floating-contact-trigger-chevron"]')
+      if (!el) return false
+      const style = getComputedStyle(el)
+      return style.rotate === '180deg'
+    })
 
-    // Auto-focus moved to close button
+    // Auto-focus moved to first channel row inside panel
     await page.waitForFunction(
       () =>
         document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-close'
+        'floating-contact-channel-sms'
     )
 
-    // Verify all 3 channels + Opt-in link & TCPA disclosure
+    // M1 minimalism guards: bold prompt title, zero top-right X button, zero TCPA disclaimer bar
+    assert.match(
+      (await panel.locator('h2').textContent()) ?? '',
+      /How would you like to reach us\?/
+    )
+    assert.equal(await page.getByTestId('floating-contact-close').count(), 0)
+    assert.equal(await page.getByTestId('floating-contact-tcpa-notice').count(), 0)
+
+    // Verify all 3 channels + minimal centered Opt-in link
     const smsLink = page.getByTestId('floating-contact-channel-sms')
     const waLink = page.getByTestId('floating-contact-channel-whatsapp')
     const callLink = page.getByTestId('floating-contact-channel-phone')
     const consentLink = page.getByTestId('floating-contact-sms-consent')
-    const tcpaNotice = page.getByTestId('floating-contact-tcpa-notice')
 
     assert.equal(await smsLink.getAttribute('href'), 'sms:+12139299329')
     assert.match((await smsLink.textContent()) ?? '', /iMessage \/ SMS/)
@@ -632,27 +650,27 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.match((await waLink.textContent()) ?? '', /\+1 \(617\) 309-7363/)
 
     assert.equal(await callLink.getAttribute('href'), 'tel:+16173097891')
-    assert.match((await callLink.textContent()) ?? '', /Call Us/)
+    assert.match((await callLink.textContent()) ?? '', /Call us/)
     assert.match((await callLink.textContent()) ?? '', /\+1 \(617\) 309-7891/)
 
     assert.equal(await consentLink.getAttribute('href'), '/sms-consent')
-    assert.match((await consentLink.textContent()) ?? '', /SMS Opt-In & Consent/)
-    assert.equal(
-      (await tcpaNotice.textContent())?.trim(),
-      'Message & data rates may apply. Reply STOP to opt out, HELP for help.'
-    )
+    assert.equal((await consentLink.textContent())?.trim(), 'SMS Opt-in & Consent')
 
-    // Zero backdrop-blur verified in live computed styles
-    const backdropFilters = await page.evaluate(() => {
+    // Zero backdrop-blur & solid white surfaces verified in live computed styles
+    const computedVisuals = await page.evaluate(() => {
       const p = document.querySelector('[data-testid="floating-contact-panel"]')
       const b = document.querySelector('[data-testid="floating-contact-trigger"]')
       return {
-        panel: p ? getComputedStyle(p).backdropFilter : 'missing',
-        trigger: b ? getComputedStyle(b).backdropFilter : 'missing',
+        panelBackdrop: p ? getComputedStyle(p).backdropFilter : 'missing',
+        triggerBackdrop: b ? getComputedStyle(b).backdropFilter : 'missing',
+        panelBg: p ? getComputedStyle(p).backgroundColor : 'missing',
+        triggerBg: b ? getComputedStyle(b).backgroundColor : 'missing',
       }
     })
-    assert.equal(backdropFilters.panel, 'none')
-    assert.equal(backdropFilters.trigger, 'none')
+    assert.equal(computedVisuals.panelBackdrop, 'none')
+    assert.equal(computedVisuals.triggerBackdrop, 'none')
+    assert.equal(computedVisuals.panelBg, 'rgb(255, 255, 255)')
+    assert.equal(computedVisuals.triggerBg, 'rgb(255, 255, 255)')
 
     // Zero coordinate overlap between expanded contact card & bottom-left DailyShipmentsToast
     const panelBox = await panel.boundingBox()
@@ -709,7 +727,21 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         'floating-contact-trigger'
     )
 
-    // Clicking SMS Opt-In & Consent navigates to /sms-consent and collapses widget
+    // Clicking trigger pill while expanded closes panel and restores focus
+    await trigger.click()
+    await panel.waitFor()
+    await trigger.click()
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-trigger'
+    )
+
+    // Clicking SMS Opt-in & Consent navigates to /sms-consent and collapses widget
     await trigger.click()
     await panel.waitFor()
     await Promise.all([
@@ -812,6 +844,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const toastBox = await toastCard.boundingBox()
       const triggerBox = await trigger.boundingBox()
       assert.ok(toastBox && triggerBox)
+      // Mobile trigger (<640px) is a compact 48x48 white circle
+      assert.equal(Math.round(triggerBox.width), 48)
+      assert.equal(Math.round(triggerBox.height), 48)
       assert.equal(
         boxesIntersect(triggerBox, toastBox),
         false,
@@ -836,6 +871,15 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         panelBox.y >= 0,
         `Mobile ${vp.width}x${vp.height} expanded panel top (${panelBox.y}) must remain inside viewport`
       )
+      if (process.env.ITEM244_MOBILE_SCREENSHOT_PATH && vp.width === 390) {
+        await mkdir(path.dirname(process.env.ITEM244_MOBILE_SCREENSHOT_PATH), {
+          recursive: true,
+        })
+        await page.screenshot({
+          path: process.env.ITEM244_MOBILE_SCREENSHOT_PATH,
+          fullPage: false,
+        })
+      }
       if (process.env.ITEM244_LOG_COORDS === '1') {
         console.log(
           `[ITEM244_COORDS] mobile ${vp.width}x${vp.height} /`,
@@ -846,7 +890,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     }
   })
 
-  it('P1-1: keeps panel header close button and SMS channel inside viewport & scrollable on 640x360 landscape /shop', async (t) => {
+  it('P1-1: keeps trigger close control, panel header, and all 3 channels + Opt-in reachable & scrollable on 640x360 landscape /shop', async (t) => {
     const page = await openPage(t, { width: 640, height: 360 }, { mobile: true })
     await page.goto('/shop')
 
@@ -857,24 +901,24 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
     await trigger.click()
     const panel = page.getByTestId('floating-contact-panel')
-    const closeBtn = page.getByTestId('floating-contact-close')
     const smsLink = page.getByTestId('floating-contact-channel-sms')
+    const callLink = page.getByTestId('floating-contact-channel-phone')
     const consentLink = page.getByTestId('floating-contact-sms-consent')
     const scrollBody = page.getByTestId('floating-contact-body')
     await panel.waitFor()
 
-    // Focus lands on visible close button inside viewport
+    // Focus lands on visible SMS channel inside viewport
     await page.waitForFunction(
       () =>
         document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-close'
+        'floating-contact-channel-sms'
     )
 
     const panelBox = await panel.boundingBox()
-    const closeBox = await closeBtn.boundingBox()
+    const triggerBox = await trigger.boundingBox()
     const smsBox = await smsLink.boundingBox()
     const filterBox = await filterBtn.boundingBox()
-    assert.ok(panelBox && closeBox && smsBox && filterBox)
+    assert.ok(panelBox && triggerBox && smsBox && filterBox)
 
     assert.ok(panelBox.y >= 0, `Landscape panel top (${panelBox.y}) must be >= 0`)
     assert.ok(
@@ -882,8 +926,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       `Landscape panel bottom (${panelBox.y + panelBox.height}) must be <= 360`
     )
     assert.ok(
-      closeBox.y >= 0 && closeBox.y + closeBox.height <= 360,
-      `Landscape close button ${JSON.stringify(closeBox)} must be fully within 640x360 viewport`
+      triggerBox.y >= 0 && triggerBox.y + triggerBox.height <= 360,
+      `Landscape trigger close control ${JSON.stringify(triggerBox)} must be fully within 640x360 viewport`
     )
     assert.ok(
       smsBox.y >= 0 && smsBox.y + smsBox.height <= 360,
@@ -894,32 +938,37 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       false,
       'Landscape /shop expanded panel must not overlap Filter & Sort pill'
     )
+    assert.equal(
+      boxesIntersect(triggerBox, filterBox),
+      false,
+      'Landscape /shop trigger close control must not overlap Filter & Sort pill'
+    )
 
-    // Verify center of Close and SMS are genuinely hittable by touch/pointer (not clipped offscreen)
+    // Verify center of Trigger (close entry) and SMS are genuinely hittable by touch/pointer (not clipped offscreen)
     const hitCheck = await page.evaluate(() => {
-      const closeEl = document.querySelector('[data-testid="floating-contact-close"]')
+      const triggerEl = document.querySelector('[data-testid="floating-contact-trigger"]')
       const smsEl = document.querySelector('[data-testid="floating-contact-channel-sms"]')
-      if (!closeEl || !smsEl) return null
-      const cr = closeEl.getBoundingClientRect()
+      if (!triggerEl || !smsEl) return null
+      const tr = triggerEl.getBoundingClientRect()
       const sr = smsEl.getBoundingClientRect()
-      const closeHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2)
+      const triggerHit = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2)
       const smsHit = document.elementFromPoint(sr.left + sr.width / 2, sr.top + sr.height / 2)
       return {
-        closeHittable: Boolean(closeHit && closeEl.contains(closeHit)),
+        triggerHittable: Boolean(triggerHit && triggerEl.contains(triggerHit)),
         smsHittable: Boolean(smsHit && smsEl.contains(smsHit)),
       }
     })
-    assert.deepEqual(hitCheck, { closeHittable: true, smsHittable: true })
+    assert.deepEqual(hitCheck, { triggerHittable: true, smsHittable: true })
 
-    // Verify keyboard Tab moves focus from close button to SMS link inside viewport
+    // Verify keyboard Tab moves focus from SMS link to WhatsApp link inside viewport
     await page.keyboard.press('Tab')
     await page.waitForFunction(
       () =>
         document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-channel-sms'
+        'floating-contact-channel-whatsapp'
     )
 
-    // Verify internal vertical scrolling reaches Opt-In link cleanly while keeping close button pinned
+    // Verify internal vertical scrolling reaches Call us + Opt-in link cleanly while keeping trigger close control reachable
     const scrollMetrics = await scrollBody.evaluate((el) => {
       const canScroll = el.scrollHeight > el.clientHeight
       el.scrollTop = el.scrollHeight
@@ -928,22 +977,34 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(scrollMetrics.canScroll, true)
     assert.ok(scrollMetrics.scrollTop > 0)
 
+    const callBox = await callLink.boundingBox()
     const consentBox = await consentLink.boundingBox()
-    const pinnedCloseBox = await closeBtn.boundingBox()
-    assert.ok(consentBox && pinnedCloseBox)
+    const pinnedTriggerBox = await trigger.boundingBox()
+    assert.ok(callBox && consentBox && pinnedTriggerBox)
     assert.ok(
-      consentBox.y >= 0 && consentBox.y + consentBox.height <= 360,
-      `Scrolled Opt-In link ${JSON.stringify(consentBox)} must fit inside 640x360 viewport`
+      callBox.y >= 0 && callBox.y + callBox.height <= 360,
+      `Scrolled Call us channel ${JSON.stringify(callBox)} must fit inside 640x360 viewport`
     )
     assert.ok(
-      pinnedCloseBox.y >= 0 && pinnedCloseBox.y + pinnedCloseBox.height <= 360,
-      'Header close button must remain pinned visible after scrolling panel body'
+      consentBox.y >= 0 && consentBox.y + consentBox.height <= 360,
+      `Scrolled Opt-in link ${JSON.stringify(consentBox)} must fit inside 640x360 viewport`
+    )
+    assert.ok(
+      pinnedTriggerBox.y >= 0 && pinnedTriggerBox.y + pinnedTriggerBox.height <= 360,
+      'Bottom trigger close control must remain visible after scrolling panel body'
+    )
+
+    // Clicking trigger closes panel immediately on short landscape viewport
+    await trigger.click()
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="floating-contact-panel"]') === null
     )
 
     if (process.env.ITEM244_LOG_COORDS === '1') {
       console.log(
         '[ITEM244_COORDS] landscape 640x360 /shop',
-        JSON.stringify({ panelBox, closeBox, smsBox, consentBox, filterBox })
+        JSON.stringify({ panelBox, triggerBox, smsBox, callBox, consentBox, filterBox })
       )
     }
     await assertZeroOverflow(page, 'landscape 640x360 /shop')
