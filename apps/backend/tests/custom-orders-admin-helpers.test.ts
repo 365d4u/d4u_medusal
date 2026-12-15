@@ -1,6 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  applyDraftReferencePricingSuggestion,
+  buildProductPricingFormState,
+  formatCentsForPricingInput,
+  resolveDraftReferencePricingSuggestion,
+  validateAndBuildProductPricingPayload,
+} from '../src/admin/lib/custom-product-pricing'
+import {
   CustomOrderApiError,
   buildCustomerLookupQuery,
   buildPaymentCardSharePath,
@@ -877,4 +884,251 @@ test('findOpenPaymentCardAcrossPages paginates beyond 100 open cards, safely ski
   )
   assert.deepEqual(visitedOffsets4, [0])
   assert.equal(abortedRes, null)
+})
+
+test('validateAndBuildProductPricingPayload covers all 4 quote combinations, standard reset, exact cents, and error bounds', () => {
+  // 1. Range + deposit + note with fractional cents
+  const rangeRes = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '100',
+      estimated_min_major: '950.50',
+      estimated_max_major: '1,500',
+      estimated_price_note: '  Final quote depends on stone size & gold karat  ',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(rangeRes.valid, true)
+  assert.deepEqual(rangeRes.payload, {
+    pricing_mode: 'custom_quote',
+    currency_code: 'usd',
+    deposit_cents: 10000,
+    estimated_total_min_cents: 95050,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: 'Final quote depends on stone size & gold karat',
+    self_serve_deposit_enabled: false,
+  })
+  assert.equal(rangeRes.display?.kind, 'range')
+  assert.equal(rangeRes.display?.primary_label, 'Est. $950.50 – $1,500')
+  assert.equal(rangeRes.display?.deposit_label, 'Start with $100 Deposit')
+
+  // 2. Single estimate via min-only, max-only, or equal values
+  for (const [minVal, maxVal] of [
+    ['1200', ''],
+    ['', '1200'],
+    ['1200', '1200'],
+  ]) {
+    const singleRes = validateAndBuildProductPricingPayload(
+      {
+        pricing_mode: 'custom_quote',
+        currency_code: 'usd',
+        deposit_major: '',
+        estimated_min_major: minVal,
+        estimated_max_major: maxVal,
+        estimated_price_note: '',
+        self_serve_deposit_enabled: false,
+      },
+      'en'
+    )
+    assert.equal(singleRes.valid, true)
+    assert.equal(singleRes.payload?.estimated_total_min_cents, 120000)
+    assert.equal(singleRes.payload?.estimated_total_max_cents, 120000)
+    assert.equal(singleRes.display?.kind, 'single')
+    assert.equal(singleRes.display?.primary_label, 'Est. $1,200')
+  }
+
+  // 3. Deposit-only & quote-only
+  const depOnly = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '50',
+      estimated_min_major: '',
+      estimated_max_major: '',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(depOnly.valid, true)
+  assert.equal(depOnly.display?.kind, 'deposit_only')
+  assert.equal(depOnly.display?.card_secondary_label, 'Start with $50 deposit')
+
+  const quoteOnly = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '',
+      estimated_min_major: '',
+      estimated_max_major: '',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(quoteOnly.valid, true)
+  assert.equal(quoteOnly.display?.kind, 'quote_only')
+  assert.equal(quoteOnly.display?.primary_label, 'Custom Quote')
+
+  // 4. Switching back to standard clears custom quote fields & forces self_serve_deposit_enabled=false
+  const stdRes = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'standard',
+      currency_code: 'usd',
+      deposit_major: '100',
+      estimated_min_major: '950',
+      estimated_max_major: '1500',
+      estimated_price_note: 'old note',
+      self_serve_deposit_enabled: true,
+    },
+    'en'
+  )
+  assert.equal(stdRes.valid, true)
+  assert.equal(stdRes.display, null)
+  assert.deepEqual(stdRes.payload, {
+    pricing_mode: 'standard',
+    currency_code: 'usd',
+    deposit_cents: null,
+    estimated_total_min_cents: null,
+    estimated_total_max_cents: null,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  })
+
+  // 5. Validation failures: negative, min > max, deposit > min, note > 240 Unicode code points
+  const negRes = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '-10',
+      estimated_min_major: '0',
+      estimated_max_major: 'abc',
+      estimated_price_note: '💎'.repeat(241),
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(negRes.valid, false)
+  assert.ok(negRes.errors.deposit)
+  assert.ok(negRes.errors.estimated_min)
+  assert.ok(negRes.errors.estimated_max)
+  assert.ok(negRes.errors.note)
+
+  const minGtMax = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '100',
+      estimated_min_major: '1500',
+      estimated_max_major: '950',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(minGtMax.valid, false)
+  assert.ok(minGtMax.errors.range)
+
+  const depGtMin = validateAndBuildProductPricingPayload(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '500',
+      estimated_min_major: '400',
+      estimated_max_major: '800',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(depGtMin.valid, false)
+  assert.ok(depGtMin.errors.deposit_exceeds_min)
+
+  // Formatting cents back to editable strings
+  assert.equal(formatCentsForPricingInput(10000), '100')
+  assert.equal(formatCentsForPricingInput(95050), '950.50')
+  assert.equal(formatCentsForPricingInput(null), '')
+  const built = buildProductPricingFormState(rangeRes.payload!)
+  assert.equal(built.deposit_major, '100')
+  assert.equal(built.estimated_min_major, '950.50')
+  assert.equal(built.estimated_max_major, '1500')
+})
+
+test('resolveDraftReferencePricingSuggestion and applyDraftReferencePricingSuggestion preserve manual staff edits', () => {
+  const singleSuggestion = resolveDraftReferencePricingSuggestion({
+    pricing_mode: 'custom_quote',
+    currency_code: 'usd',
+    deposit_cents: 15000,
+    estimated_total_min_cents: 120000,
+    estimated_total_max_cents: 120000,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  })
+  assert.equal(singleSuggestion.singleEstimateCents, 120000)
+  assert.equal(singleSuggestion.rangeMinCents, null)
+
+  const appliedSingle = applyDraftReferencePricingSuggestion(
+    {
+      depositValue: '',
+      depositTouched: false,
+      productTotalValue: '',
+      productTotalTouched: false,
+    },
+    singleSuggestion
+  )
+  assert.deepEqual(appliedSingle, {
+    nextDepositValue: '150.00',
+    depositAutoFilled: true,
+    nextProductTotalValue: '1200.00',
+    productTotalAutoFilled: true,
+  })
+
+  // Switching to a range product while untouched updates deposit and clears guessed single total
+  const rangeSuggestion = resolveDraftReferencePricingSuggestion({
+    pricing_mode: 'custom_quote',
+    currency_code: 'usd',
+    deposit_cents: 10000,
+    estimated_total_min_cents: 95000,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: 'Depends on gold karat',
+    self_serve_deposit_enabled: false,
+  })
+  assert.equal(rangeSuggestion.singleEstimateCents, null)
+  assert.equal(rangeSuggestion.rangeMinCents, 95000)
+  assert.equal(rangeSuggestion.rangeMaxCents, 150000)
+
+  const switchedUntouched = applyDraftReferencePricingSuggestion(
+    {
+      depositValue: '150.00',
+      depositTouched: false,
+      productTotalValue: '1200.00',
+      productTotalTouched: false,
+    },
+    rangeSuggestion
+  )
+  assert.deepEqual(switchedUntouched, {
+    nextDepositValue: '100.00',
+    depositAutoFilled: true,
+    nextProductTotalValue: '',
+    productTotalAutoFilled: false,
+  })
+
+  // Staff manual edits are never clobbered when switching reference products
+  const switchedManual = applyDraftReferencePricingSuggestion(
+    {
+      depositValue: '250.00',
+      depositTouched: true,
+      productTotalValue: '1880.00',
+      productTotalTouched: true,
+    },
+    singleSuggestion
+  )
+  assert.deepEqual(switchedManual, {
+    nextDepositValue: '250.00',
+    depositAutoFilled: false,
+    nextProductTotalValue: '1880.00',
+    productTotalAutoFilled: false,
+  })
 })
