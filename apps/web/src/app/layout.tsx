@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { CartProvider } from '@/components/cart/CartProvider'
 import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
+import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   fetchNavCategoryTree,
   fetchTopAnnouncements,
@@ -15,6 +16,13 @@ export const metadata: Metadata = {
   description:
     'Custom fine jewelry crafted to order — VVS moissanite & 14K/18K gold chains, custom pendants, signature designs, and insured worldwide delivery.',
   referrer: 'strict-origin-when-cross-origin',
+  icons: {
+    icon: [
+      { url: '/favicon.ico', type: 'image/x-icon', sizes: '32x32 48x48' },
+      { url: SITE_BRAND_ASSETS.favicon, type: 'image/x-icon', sizes: '16x16 32x32 48x48' },
+    ],
+    apple: { url: SITE_BRAND_ASSETS.appleTouchIcon, type: 'image/png', sizes: '180x180' },
+  },
 }
 
 export default async function RootLayout({

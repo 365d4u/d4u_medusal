@@ -10,10 +10,12 @@ const cdn = 'https://img.3654u.top/c365'
 const ui = `${cdn}/site-assets`
 
 describe('Item 225: fixed storefront assets', () => {
-  it('uses all 21 distinct CDN objects, including the shared image fallback', () => {
+  it('uses all 23 distinct CDN objects, including the shared image fallback', () => {
     assert.deepEqual(SITE_BRAND_ASSETS, {
       logoDark: `${cdn}/brand/logo-365d4u-dark.png`,
       logoLight: `${cdn}/brand/logo-365d4u-light.png`,
+      favicon: `${cdn}/brand/favicon.ico`,
+      appleTouchIcon: `${cdn}/brand/apple-touch-icon.png`,
     })
     assert.equal(PLACEHOLDER_JEWELRY_IMAGE, `${ui}/placeholders/jewelry-placeholder.svg`)
     const urls = [
@@ -23,8 +25,32 @@ describe('Item 225: fixed storefront assets', () => {
       ...Object.values(SITE_UI_ASSETS.paymentBadges),
       ...Object.values(SITE_UI_ASSETS.live),
     ]
-    assert.equal(new Set(urls).size, 21)
+    assert.equal(new Set(urls).size, 23)
     for (const url of urls) assert.equal(toSafeImageUrl(url), url)
+  })
+
+  it('serves a multi-size favicon with embedded PNG frames', () => {
+    const ico = readFileSync(new URL('../src/app/favicon.ico', import.meta.url))
+    assert.equal(ico.subarray(0, 4).toString('hex'), '00000100')
+    assert.equal(ico.readUInt16LE(4), 3)
+    for (const [index, size] of [16, 32, 48].entries()) {
+      const entry = 6 + index * 16
+      assert.equal(ico[entry], size)
+      assert.equal(ico[entry + 1], size)
+      const offset = ico.readUInt32LE(entry + 12)
+      const length = ico.readUInt32LE(entry + 8)
+      const png = ico.subarray(offset, offset + length)
+      assert.equal(png.length, length)
+      assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      assert.equal(png.readUInt32BE(16), size)
+      assert.equal(png.readUInt32BE(20), size)
+    }
+  })
+
+  it('declares local and CDN icons in the root layout', () => {
+    const layout = read('app/layout.tsx')
+    assert.match(layout, /icons:\s*\{\s*icon:\s*\[[^\]]*'\/favicon\.ico'[^\]]*SITE_BRAND_ASSETS\.favicon/)
+    assert.match(layout, /apple:\s*\{\s*url: SITE_BRAND_ASSETS\.appleTouchIcon/)
   })
 
   it('normalizes a trusted CDN override and rejects origins outside the media allowlist', async () => {
