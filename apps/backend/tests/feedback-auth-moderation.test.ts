@@ -35,7 +35,8 @@ async function call(handler: (req:any,res:any)=>unknown, req:object) {
   return res
 }
 
-test('POST middleware accepts customer bearer and session only, including both video actions',async()=>{
+test('only feedback permits an optional customer, and all non-newsletter submissions still require login',async t=>{
+  const {reads,connects} = await fixture(t)
   const jwtSecret = 'feedback-test-only'
   const scope = {resolve:()=>({projectConfig:{http:{jwtSecret}},debug(){}})}
   const actor = customer('c1')
@@ -46,8 +47,18 @@ test('POST middleware accepts customer bearer and session only, including both v
     for (const authorization of [undefined,'Bearer invalid','Bearer '+sign({...actor,exp:1},jwtSecret),
       'Bearer '+sign({actor_type:'user',actor_id:'staff'},jwtSecret)]) {
       const res = response()
-      await authenticate({headers:{authorization},scope},res,()=>assert.fail('unexpected next'))
-      assert.equal(res.code,401)
+      const req = {headers:{authorization},scope}
+      let passed = false
+      await authenticate(req,res,()=>{ passed=true })
+      if (path==='/store/feedback') {
+        assert.ok(passed)
+        for (const body of [review,question,{type:'invalid'},{}]) {
+          assert.equal((await call(feedback,{...req,body})).code,401)
+        }
+      } else {
+        assert.equal(passed,false)
+        assert.equal(res.code,401)
+      }
     }
     for (const input of [{headers:{authorization:'Bearer '+sign(actor,jwtSecret)}},{session:{auth_context:actor}}]) {
       const req:any = {...input,scope}
@@ -56,7 +67,13 @@ test('POST middleware accepts customer bearer and session only, including both v
       assert.ok(passed)
       assert.equal(req.auth_context.actor_id,'c1')
     }
+    const mfa = response()
+    await authenticate({headers:{authorization:'Bearer '+sign({...actor,mfa_enabled:true},jwtSecret)},scope},
+      mfa,()=>assert.fail('incomplete MFA'))
+    assert.equal(mfa.code,401)
   }
+  assert.equal(reads.mock.callCount(),0)
+  assert.equal(connects.mock.callCount(),0)
 })
 
 async function fixture(t: TestContext) {
@@ -92,13 +109,13 @@ const list = async (section:string)=>(await call(legacy,{
   scope:{resolve:()=>({})},
 })).data
 
-test('handlers reject anonymous or non-customer writes before accessing DB, files or R2',async t=>{
+test('handlers reject anonymous or non-customer review and media writes before accessing DB, files or R2',async t=>{
   const {reads,connects} = await fixture(t)
   const send = t.mock.method(S3Client.prototype,'send',async()=>assert.fail('R2 access'))
   const resolve = t.mock.fn(()=>assert.fail('file module access'))
   for (const auth_context of [undefined,customer(''),{actor_type:'user',actor_id:'staff'}]) {
     const req = {auth_context,scope:{resolve}}
-    for (const body of [review,question,{type:'newsletter'}]) {
+    for (const body of [review,question,{type:'invalid'},{},{type:['newsletter']},undefined]) {
       assert.equal((await call(feedback,{...req,body})).code,401)
     }
     assert.equal((await call(upload,{...req,body:image})).code,401)
@@ -112,6 +129,8 @@ test('handlers reject anonymous or non-customer writes before accessing DB, file
 test('customer must be active with a usable email and either a supplied or account name',async t=>{
   const {connects} = await fixture(t)
   for (const id of ['gone','missing']) assert.equal((await submit(review,id)).code,401)
+  assert.equal((await submit({type:'invalid'},'gone')).code,401)
+  assert.equal((await submit({},'missing')).code,401)
   assert.equal((await submit({...review,email:'victim@example.com'},'bad')).code,400)
   assert.equal((await submit(review,'c2')).code,400)
   assert.equal(connects.mock.callCount(),0)
@@ -163,11 +182,35 @@ test('private identity survives admin approval, only approved rows and ratings r
   assert.deepEqual(await reviewBuckets(db,['42']),[{product_id:'42',rating:4,n:1}])
 })
 
-test('the shared newsletter route also uses the signed-in customer email',async t=>{
-  const {pg} = await fixture(t)
-  assert.equal((await submit({type:'newsletter',email:'victim@example.com'},'c2')).code,200)
-  const {rows} = await pg.query("SELECT payload->>'email' AS email FROM d4u_content_record WHERE key LIKE 'newsletter:%'")
-  assert.deepEqual(rows,[{email:'other@example.com'}])
+test('guest newsletter subscriptions use normalized form email and a separate 10 per IP quota',async t=>{
+  const {pg,reads,connects} = await fixture(t)
+  const subscribe = (email:unknown,ip='192.0.2.20',auth_context?:ReturnType<typeof customer>)=>
+    call(feedback,{body:{type:'newsletter',email},headers:{},socket:{remoteAddress:ip},auth_context})
+  const first = await subscribe('  Guest@Example.com ')
+  assert.equal(first.code,200)
+  assert.deepEqual(first.data,{success:true})
+  for (let i=1;i<10;i++) assert.equal((await subscribe('guest@example.com')).code,200)
+  const blocked = await subscribe('blocked@example.com')
+  assert.equal(blocked.code,429)
+  const retry = Number(blocked.headers['Retry-After'])
+  assert.ok(retry>0 && retry<=600)
+  assert.equal(reads.mock.callCount(),10)
+  for (const email of [undefined,'invalid','a@@example.com',['guest@example.com']]) {
+    assert.equal((await subscribe(email,'192.0.2.21')).code,400)
+  }
+  assert.equal((await subscribe('another@example.com','192.0.2.21')).code,200)
+  assert.equal(connects.mock.callCount(),0)
+  const {rows} = await pg.query("SELECT payload->>'email' AS email FROM d4u_content_record ORDER BY email")
+  assert.deepEqual(rows,[{email:'another@example.com'},{email:'guest@example.com'}])
+
+  // Even a signed-in subscription must neither use the account email nor charge feedback quota.
+  await pg.exec("INSERT INTO customer VALUES ('subscriber','owner@example.com','Tester',null,null)")
+  for (let i=0;i<10;i++) {
+    assert.equal((await subscribe('selected@example.com','192.0.2.22',customer('subscriber'))).code,200)
+  }
+  assert.equal((await pg.query("SELECT key FROM d4u_content_record WHERE payload->>'email'='selected@example.com'")).rows.length,1)
+  for (let i=0;i<5;i++) assert.equal((await submit(review,'subscriber')).code,200)
+  assert.equal((await submit(review,'subscriber')).code,429)
 })
 
 test('settings are independent and both sections enforce defaults and custom blocked words',async t=>{

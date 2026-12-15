@@ -1,28 +1,37 @@
-import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import type { MedusaStoreRequest, MedusaResponse } from '@medusajs/framework/http'
 import { randomUUID } from 'node:crypto'
 import { database, sha256 } from '../../../modules/payment-shared/security'
-import { feedbackActor } from '../../../lib/feedback-access'
+import { allowNewsletter, feedbackActor } from '../../../lib/feedback-access'
 import { validReviewMedia } from '../../../lib/media-storage'
 import { bad, contentRecord, reviewOptions } from '../../../lib/store-management'
 
-export async function POST(req: AuthenticatedMedusaRequest, res: MedusaResponse) {
+export async function POST(req: MedusaStoreRequest, res: MedusaResponse) {
+  const body = (req.body ?? {}) as Record<string,unknown>
+  if (body.type === 'newsletter') {
+    if (!await allowNewsletter(req,res)) return
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return res.status(400).json({ message: 'Please enter a valid email address.' })
+    }
+    await database(process.env.DATABASE_URL!).query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
+      VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,
+      ['newsletter_'+randomUUID(),'newsletter:'+sha256(email),
+        JSON.stringify({email,subscribed_at:new Date().toISOString(),source:'storefront'})])
+    return res.json({success:true})
+  }
+
   const actorId = await feedbackActor(req,res,'feedback')
   if (!actorId) return
-  const body = (req.body ?? {}) as Record<string,unknown>
-  if (typeof body.type !== 'string' || !['review','product_review','newsletter'].includes(body.type)) {
-    return res.status(400).json({ message: 'Unsupported form.' })
-  }
   const db = database(process.env.DATABASE_URL!)
   const {rows:[customer]} = await db.query(
     'SELECT email,first_name,last_name FROM customer WHERE id=$1 AND deleted_at IS NULL',[actorId])
   if (!customer) return res.status(401).json({ message: 'Please sign in again.' })
+  if (body.type !== 'review' && body.type !== 'product_review') {
+    return res.status(400).json({ message: 'Unsupported form.' })
+  }
   const email = customer.email?.trim().toLowerCase()
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ message: 'A valid email address is required on your account.' })
-  }
-  if (body.type === 'newsletter') {
-    await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,['newsletter_'+randomUUID(),'newsletter:'+sha256(email),JSON.stringify({email,subscribed_at:new Date().toISOString(),source:'storefront'})])
-    return res.json({success:true})
   }
   const product = body.type === 'product_review'
   const supplied = typeof body.name === 'string' ? body.name.trim() : ''

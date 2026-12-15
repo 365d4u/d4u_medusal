@@ -1,11 +1,28 @@
-import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import type { MedusaRequest, MedusaStoreRequest, MedusaResponse } from '@medusajs/framework/http'
 import { AccountError } from '../modules/customer-account/errors'
-import { requestLimiter } from './account-rate-limit'
+import { accountIp, requestLimiter } from './account-rate-limit'
 
 const limit = requestLimiter()
+const newsletterLimit = requestLimiter()
 const tenMinutes = 10 * 60_000
 
-export async function feedbackActor(req: AuthenticatedMedusaRequest, res: MedusaResponse,
+function rateLimited(error: unknown, res: MedusaResponse) {
+  if (!(error instanceof AccountError) || error.status !== 429) throw error
+  res.setHeader('Retry-After',String(error.retryAfter))
+  res.status(429).json({ code: error.code, message: 'Too many submissions. Please wait and try again.' })
+}
+
+export async function allowNewsletter(req: MedusaRequest, res: MedusaResponse) {
+  try {
+    await newsletterLimit([['newsletter:'+accountIp(req),10,tenMinutes]])
+    return true
+  } catch (error) {
+    rateLimited(error,res)
+    return false
+  }
+}
+
+export async function feedbackActor(req: Pick<MedusaStoreRequest,'auth_context'>, res: MedusaResponse,
   action: 'feedback' | 'media' | 'video-complete') {
   const actor = req.auth_context
   if (actor?.actor_type !== 'customer' || !actor.actor_id?.trim()) {
@@ -23,8 +40,6 @@ export async function feedbackActor(req: AuthenticatedMedusaRequest, res: Medusa
     }
     return id
   } catch (error) {
-    if (!(error instanceof AccountError) || error.status !== 429) throw error
-    res.setHeader('Retry-After',String(error.retryAfter))
-    res.status(429).json({ code: error.code, message: 'Too many submissions. Please wait and try again.' })
+    rateLimited(error,res)
   }
 }

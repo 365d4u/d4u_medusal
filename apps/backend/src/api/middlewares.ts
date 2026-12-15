@@ -77,7 +77,8 @@ export default defineMiddlewares({ routes: [
   { matcher: '/wp-json/cus365d/v1/*', bodyParser: {sizeLimit:'256kb'}, middlewares: [express.urlencoded({extended:false,limit:'256kb'})] },
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
   { matcher: '/store/feedback', method: 'POST', middlewares: [
-    authenticate('customer',['bearer','session']), validateAccountAccess(),
+    // Only newsletter subscriptions may proceed without a customer in the handler.
+    authenticate('customer',['bearer','session'],{ allowUnauthenticated:true, requireMfa:true }), validateAccountAccess(),
   ] },
   { matcher: '/store/review-media', method: 'POST', bodyParser: false, middlewares: [
     authenticate('customer',['bearer','session']), validateAccountAccess(),
