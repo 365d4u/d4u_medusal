@@ -7,6 +7,7 @@ import {
   type BffRuntimeOptions,
 } from './bff-auth.ts'
 import { hydrateWishlistProducts } from './catalog-api.ts'
+import { normalizeFavoritesCount } from './format.ts'
 
 /**
  * `GET /account/api/wishlist`:
@@ -66,7 +67,7 @@ export async function handleWishlistGet(
 /**
  * `POST /account/api/wishlist`:
  * Strict same-origin CSRF + JSON allowlist accepting either:
- * - `{ product_id: string, action?: "save" | "remove" | "toggle" }`
+ * - `{ product_id: string, action?: "save" | "add" | "remove" | "toggle" }`
  * - `{ action: "share" }` (create 7-day share link `{ token, expires_at }`)
  */
 export async function handleWishlistPost(
@@ -114,7 +115,12 @@ export async function handleWishlistPost(
     if (!validId.ok) return validId.response
 
     if (hasAction) {
-      if (action !== 'save' && action !== 'remove' && action !== 'toggle') {
+      if (
+        action !== 'save' &&
+        action !== 'add' &&
+        action !== 'remove' &&
+        action !== 'toggle'
+      ) {
         return jsonBffResponse(
           { code: 'INVALID_INPUT', message: 'Unsupported wishlist action.' },
           { status: 400 }
@@ -133,7 +139,22 @@ export async function handleWishlistPost(
     ...options,
   })
 
-  return jsonBffResponse(result.body, {
+  const responseBody =
+    hasProductId &&
+    result.status >= 200 &&
+    result.status < 300 &&
+    result.body &&
+    typeof result.body === 'object' &&
+    !Array.isArray(result.body)
+      ? {
+          ...result.body,
+          favorites_count: normalizeFavoritesCount(
+            (result.body as Record<string, unknown>).favorites_count
+          ),
+        }
+      : result.body
+
+  return jsonBffResponse(responseBody, {
     status: result.status,
     setCookies: result.setCookies,
     extraHeaders: result.retryAfter

@@ -324,6 +324,7 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
           sale: null,
           ratingAvg: null,
           reviewCount: 0,
+          favoritesCount: 0,
           isFlashSale: false,
           flashEndTs: null,
           flashRemaining: null,

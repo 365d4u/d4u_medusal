@@ -4,6 +4,7 @@ import {
   parseStoreCustomProductPricing,
   type StoreCustomProductPricing,
 } from './custom-product-pricing.ts'
+import { normalizeFavoritesCount } from './format.ts'
 import {
   decodeHtmlEntities,
   toSafeImageUrl,
@@ -125,6 +126,7 @@ export interface CatalogProductCard {
   sale: CatalogProductSale | null
   ratingAvg: number | null
   reviewCount: number
+  favoritesCount: number
   isFlashSale: boolean
   flashEndTs: number | null
   flashRemaining: number | null
@@ -546,6 +548,7 @@ export function projectProductCard(
       ? Math.round(ratingAvgRaw * 10) / 10
       : null
   const reviewCount = parsePositiveInt(rec.review_count) ?? 0
+  const favoritesCount = normalizeFavoritesCount(rec.favorites_count)
 
   const badge = extractProductBadge(rec.tags, {
     isFlashSale,
@@ -585,6 +588,7 @@ export function projectProductCard(
     sale,
     ratingAvg,
     reviewCount,
+    favoritesCount,
     isFlashSale,
     flashEndTs,
     flashRemaining,

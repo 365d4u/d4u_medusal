@@ -28,11 +28,20 @@ import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import {
+  beginInFlightWishlistMutation,
   clearPendingWishlistIntent,
+  endInFlightWishlistMutation,
   executePdpWishlistClick,
+  getWishlistSessionEpoch,
+  invalidateWishlistSessionState,
+  isWishlistSessionEpochCurrent,
+  peekPendingWishlistIntent,
+  readWishlistProductState,
   replayPendingWishlistSave,
   resolvePdpWishlistClickAction,
   savePendingWishlistIntent,
+  subscribeWishlistProductState,
+  writeConfirmedWishlistState,
 } from '@/lib/account-api'
 import {
   formatPdpQuestionAnchorLabel,
@@ -59,8 +68,13 @@ import {
   stepSlideIndex,
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
-import { StoreApiError } from '@/lib/store-api'
-import { parseMajorToCents } from '@/lib/format'
+import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
+import {
+  formatFavoritesAriaLabel,
+  formatFavoritesCount,
+  normalizeFavoritesCount,
+  parseMajorToCents,
+} from '@/lib/format'
 import {
   trackAddToWishlist,
   trackLead,
@@ -145,6 +159,24 @@ function clampSwipeDragOffset(dx: number, containerWidth: number): number {
   return Math.max(-maxDrag, Math.min(maxDrag, dx))
 }
 
+function isSameProductPathname(expectedHandle: string): boolean {
+  if (typeof window === 'undefined') return true
+  const rawPathname = window.location?.pathname
+  if (typeof rawPathname !== 'string' || !rawPathname) return true
+  const normalizedCurrent = rawPathname.replace(/\/+$/, '')
+  const expectedEncoded = `/product/${encodeURIComponent(expectedHandle)}`
+  let decodedCurrent = normalizedCurrent
+  try {
+    decodedCurrent = decodeURIComponent(normalizedCurrent)
+  } catch {
+    // Keep raw pathname if malformed percent-encoding appears
+  }
+  return (
+    normalizedCurrent === expectedEncoded ||
+    decodedCurrent === `/product/${expectedHandle}`
+  )
+}
+
 export function ProductDetailClient({
   product,
   discussionCount = 0,
@@ -183,10 +215,96 @@ export function ProductDetailClient({
 
   // Wishlist state (strictly no customer auth session probe on public PDP mount)
   const [savedInWishlist, setSavedInWishlist] = useState(false)
+  const [favoritesCount, setFavoritesCount] = useState<number>(() =>
+    normalizeFavoritesCount(product.favoritesCount)
+  )
   const [wishlistBusy, setWishlistBusy] = useState(false)
   const [wishlistMessage, setWishlistMessage] = useState<string | null>(null)
   const [pendingUrlFlag, setPendingUrlFlag] = useState(wishlistPending)
   const resumedIntentRef = useRef(false)
+  const wishlistInFlightRef = useRef(false)
+  const isMountedRef = useRef(true)
+  const activeProductRef = useRef({
+    id: product.id,
+    handle: product.handle,
+    favoritesCount: product.favoritesCount,
+  })
+  activeProductRef.current = {
+    id: product.id,
+    handle: product.handle,
+    favoritesCount: product.favoritesCount,
+  }
+
+  const isStillActiveProduct = useCallback(
+    (targetProductId: string, targetHandle: string): boolean => {
+      return (
+        isMountedRef.current &&
+        activeProductRef.current.id === targetProductId &&
+        activeProductRef.current.handle === targetHandle &&
+        isSameProductPathname(targetHandle)
+      )
+    },
+    []
+  )
+
+  const syncProductWishlistFromStore = useCallback(
+    (targetProductId: string, fallbackFavoritesCount: number) => {
+      if (!isMountedRef.current || activeProductRef.current.id !== targetProductId) {
+        return
+      }
+      const snapshot = readWishlistProductState(targetProductId)
+      if (snapshot.inFlight) {
+        wishlistInFlightRef.current = true
+        setWishlistBusy(true)
+        setSavedInWishlist(snapshot.inFlight.pendingSaved)
+        setFavoritesCount(snapshot.inFlight.pendingCount)
+        return
+      }
+      wishlistInFlightRef.current = false
+      setWishlistBusy(false)
+      if (snapshot.confirmed) {
+        setSavedInWishlist(snapshot.confirmed.saved)
+        setFavoritesCount(snapshot.confirmed.favoritesCount)
+        return
+      }
+      setSavedInWishlist(false)
+      setFavoritesCount(normalizeFavoritesCount(fallbackFavoritesCount))
+    },
+    []
+  )
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    resumedIntentRef.current = false
+    setWishlistMessage(null)
+    syncProductWishlistFromStore(product.id, product.favoritesCount)
+    return subscribeWishlistProductState(product.id, () => {
+      syncProductWishlistFromStore(
+        product.id,
+        activeProductRef.current.favoritesCount
+      )
+    })
+  }, [product.id, product.favoritesCount, syncProductWishlistFromStore])
+
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      invalidateWishlistSessionState()
+      if (!isMountedRef.current) return
+      wishlistInFlightRef.current = false
+      setWishlistBusy(false)
+      setSavedInWishlist(false)
+      setFavoritesCount(
+        normalizeFavoritesCount(activeProductRef.current.favoritesCount)
+      )
+      setWishlistMessage(null)
+    })
+  }, [])
 
   useEffect(() => {
     setPendingUrlFlag(wishlistPending)
@@ -268,14 +386,50 @@ export function ProductDetailClient({
   useEffect(() => {
     if (resumedIntentRef.current) return
     if (!wishlistPending) return
+    const requestProductId = product.id
+    const requestHandle = product.handle
+    if (readWishlistProductState(requestProductId).inFlight) return
+    const reqEpoch = getWishlistSessionEpoch()
     resumedIntentRef.current = true
+    wishlistInFlightRef.current = true
     setWishlistBusy(true)
+    const hasPendingIntent = Boolean(peekPendingWishlistIntent(requestProductId))
+    if (hasPendingIntent) {
+      const currentSnapshot = readWishlistProductState(requestProductId)
+      const baseCount =
+        currentSnapshot.confirmed?.favoritesCount ??
+        normalizeFavoritesCount(activeProductRef.current.favoritesCount)
+      beginInFlightWishlistMutation(requestProductId, {
+        pendingSaved: true,
+        pendingCount: currentSnapshot.confirmed?.saved ? baseCount : baseCount + 1,
+        reqEpoch,
+      })
+    }
     void (async () => {
       try {
         const res = await replayPendingWishlistSave(product.id)
-        if (!res.replayed) return
+        if (!isWishlistSessionEpochCurrent(reqEpoch)) {
+          return
+        }
+        if (!res.replayed) {
+          endInFlightWishlistMutation(requestProductId, reqEpoch)
+          return
+        }
         if (res.ok) {
+          const resolvedCount = normalizeFavoritesCount(res.favoritesCount)
+          const written = writeConfirmedWishlistState(
+            requestProductId,
+            {
+              saved: res.saved,
+              favoritesCount: resolvedCount,
+            },
+            reqEpoch
+          )
+          if (!written || !isStillActiveProduct(requestProductId, requestHandle)) {
+            return
+          }
           setSavedInWishlist(res.saved)
+          setFavoritesCount(resolvedCount)
           setPendingUrlFlag(false)
           setWishlistMessage('Saved to your 365D4U wishlist.')
           if (res.saved) {
@@ -283,8 +437,8 @@ export function ProductDetailClient({
               ? parseMajorToCents(selectedVariant.price, { allowZero: true })
               : null
             trackAddToWishlist?.({
-              productId: product.id,
-              handle: product.handle,
+              productId: requestProductId,
+              handle: requestHandle,
               title: product.title,
               variantId: selectedVariant?.id ?? null,
               sku: selectedVariant?.sku ?? null,
@@ -303,9 +457,17 @@ export function ProductDetailClient({
                 'USD',
             })
           }
-          router.replace(`/product/${encodeURIComponent(product.handle)}`, {
+          router.replace(`/product/${encodeURIComponent(requestHandle)}`, {
             scroll: false,
           })
+          return
+        }
+        if (res.error instanceof StoreApiError && res.error.status === 401) {
+          invalidateWishlistSessionState()
+        } else {
+          endInFlightWishlistMutation(requestProductId, reqEpoch)
+        }
+        if (!isStillActiveProduct(requestProductId, requestHandle)) {
           return
         }
         resumedIntentRef.current = false
@@ -317,10 +479,19 @@ export function ProductDetailClient({
           )
         }
       } finally {
-        setWishlistBusy(false)
+        if (isWishlistSessionEpochCurrent(reqEpoch)) {
+          endInFlightWishlistMutation(requestProductId, reqEpoch)
+        }
+        if (
+          isStillActiveProduct(requestProductId, requestHandle) &&
+          !readWishlistProductState(requestProductId).inFlight
+        ) {
+          wishlistInFlightRef.current = false
+          setWishlistBusy(false)
+        }
       }
     })()
-  }, [product.id, product.handle, router, wishlistPending])
+  }, [product.id, product.handle, router, wishlistPending, isStillActiveProduct])
 
   const handleOptionSelect = (optionId: string, value: string) => {
     const candidateSelection = { ...selection, [optionId]: value }
@@ -344,34 +515,89 @@ export function ProductDetailClient({
   }
 
   const handleWishlistClick = async () => {
-    if (wishlistBusy) return
+    if (
+      wishlistInFlightRef.current ||
+      wishlistBusy ||
+      readWishlistProductState(product.id).inFlight
+    ) {
+      return
+    }
+    const requestProductId = product.id
+    const requestHandle = product.handle
+    const reqEpoch = getWishlistSessionEpoch()
+    wishlistInFlightRef.current = true
     const { action: clickAction } = resolvePdpWishlistClickAction({
-      productId: product.id,
+      productId: requestProductId,
       savedInWishlist,
       wishlistPending: pendingUrlFlag,
     })
+    const previousSaved = savedInWishlist
+    const previousCount = favoritesCount
+    const optimisticSaved = clickAction !== 'remove'
+    const optimisticCount = optimisticSaved
+      ? previousCount + 1
+      : Math.max(0, previousCount - 1)
+
+    beginInFlightWishlistMutation(requestProductId, {
+      pendingSaved: optimisticSaved,
+      pendingCount: optimisticCount,
+      reqEpoch,
+    })
     setWishlistBusy(true)
     setWishlistMessage(null)
+    setSavedInWishlist(optimisticSaved)
+    setFavoritesCount(optimisticCount)
+
     try {
       const outcome = await executePdpWishlistClick({
-        productId: product.id,
-        savedInWishlist,
+        productId: requestProductId,
+        savedInWishlist: previousSaved,
         wishlistPending: pendingUrlFlag,
       })
+      if (!isWishlistSessionEpochCurrent(reqEpoch)) {
+        return
+      }
       if (outcome.action === 'save' && !outcome.saved) {
+        endInFlightWishlistMutation(requestProductId, reqEpoch)
+        if (!isStillActiveProduct(requestProductId, requestHandle)) {
+          return
+        }
+        setSavedInWishlist(previousSaved)
+        setFavoritesCount(previousCount)
         setWishlistMessage(
           'Unable to save this piece right now. Please tap the heart icon to try again.'
         )
         return
       }
+      const resolvedCount =
+        typeof outcome.favoritesCount === 'number'
+          ? normalizeFavoritesCount(outcome.favoritesCount)
+          : outcome.saved === previousSaved
+            ? previousCount
+            : outcome.saved
+              ? previousCount + 1
+              : Math.max(0, previousCount - 1)
+
+      const written = writeConfirmedWishlistState(
+        requestProductId,
+        {
+          saved: outcome.saved,
+          favoritesCount: resolvedCount,
+        },
+        reqEpoch
+      )
+      if (!written || !isStillActiveProduct(requestProductId, requestHandle)) {
+        return
+      }
       setSavedInWishlist(outcome.saved)
+      setFavoritesCount(resolvedCount)
       if (outcome.saved) {
         const parsedPrice = selectedVariant?.price
           ? parseMajorToCents(selectedVariant.price, { allowZero: true })
           : null
         trackAddToWishlist?.({
-          productId: product.id,
-          handle: product.handle,
+          productId: requestProductId,
+          handle: requestHandle,
           title: product.title,
           variantId: selectedVariant?.id ?? null,
           sku: selectedVariant?.sku ?? null,
@@ -392,7 +618,7 @@ export function ProductDetailClient({
       }
       if (outcome.shouldStripPendingUrl) {
         setPendingUrlFlag(false)
-        router.replace(`/product/${encodeURIComponent(product.handle)}`, {
+        router.replace(`/product/${encodeURIComponent(requestHandle)}`, {
           scroll: false,
         })
       }
@@ -400,19 +626,32 @@ export function ProductDetailClient({
         outcome.saved ? 'Saved to your wishlist.' : 'Removed from your wishlist.'
       )
     } catch (err) {
+      if (!isWishlistSessionEpochCurrent(reqEpoch)) {
+        return
+      }
+      if (err instanceof StoreApiError && err.status === 401) {
+        invalidateWishlistSessionState()
+      } else {
+        endInFlightWishlistMutation(requestProductId, reqEpoch)
+      }
+      if (!isStillActiveProduct(requestProductId, requestHandle)) {
+        return
+      }
+      setSavedInWishlist(previousSaved)
+      setFavoritesCount(previousCount)
       if (err instanceof StoreApiError && err.status === 401) {
         if (clickAction === 'remove') {
-          clearPendingWishlistIntent(product.id)
-          const returnTo = `/product/${encodeURIComponent(product.handle)}`
+          clearPendingWishlistIntent(requestProductId)
+          const returnTo = `/product/${encodeURIComponent(requestHandle)}`
           setWishlistMessage(
             'Your session expired. Please sign in again to remove this piece from your wishlist.'
           )
           router.push(`/account/login?next=${encodeURIComponent(returnTo)}&reason=expired`)
           return
         }
-        const returnTo = `/product/${encodeURIComponent(product.handle)}?wishlist=pending`
+        const returnTo = `/product/${encodeURIComponent(requestHandle)}?wishlist=pending`
         savePendingWishlistIntent({
-          productId: product.id,
+          productId: requestProductId,
           returnTo,
         })
         router.push(`/account/login?next=${encodeURIComponent(returnTo)}`)
@@ -424,7 +663,16 @@ export function ProductDetailClient({
           : 'Unable to update wishlist right now. Please try again.'
       )
     } finally {
-      setWishlistBusy(false)
+      if (isWishlistSessionEpochCurrent(reqEpoch)) {
+        endInFlightWishlistMutation(requestProductId, reqEpoch)
+      }
+      if (
+        isStillActiveProduct(requestProductId, requestHandle) &&
+        !readWishlistProductState(requestProductId).inFlight
+      ) {
+        wishlistInFlightRef.current = false
+        setWishlistBusy(false)
+      }
     }
   }
 
@@ -1069,23 +1317,49 @@ export function ProductDetailClient({
           .join(' · ')
       : '365D4U ATELIER'
 
+  const hasFavoritesCount = favoritesCount > 0
+  const wishlistAriaLabel = hasFavoritesCount
+    ? `${savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'} (${formatFavoritesAriaLabel(favoritesCount)})`
+    : savedInWishlist
+      ? 'Remove from wishlist'
+      : 'Save to wishlist'
+
   const wishlistButton = (
     <button
       type="button"
+      data-testid="pdp-wishlist-button"
+      data-pdp-wishlist="true"
+      data-saved={savedInWishlist ? 'true' : 'false'}
       onClick={handleWishlistClick}
       disabled={wishlistBusy}
-      aria-label={savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'}
+      aria-label={wishlistAriaLabel}
       aria-pressed={savedInWishlist}
-      className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+      className={`inline-flex h-12 min-w-12 shrink-0 items-center justify-center rounded-full border bg-white transition-colors duration-150 cursor-pointer disabled:opacity-50 ${
+        hasFavoritesCount ? 'px-3.5 sm:px-4 gap-1.5' : 'w-12'
+      } ${
         savedInWishlist
-          ? 'border-[#111111] bg-[#111111] text-white'
-          : 'border-[#e5e2dc] bg-white text-[#111111] hover:border-[#111111]'
+          ? 'border-[#0B0B0B] text-[#0B0B0B]'
+          : 'border-[#E5E5E5] text-[#0B0B0B] hover:border-[#0B0B0B]'
       }`}
     >
       <Heart
-        className={`h-[18px] w-[18px] ${savedInWishlist ? 'fill-current' : ''}`}
+        aria-hidden="true"
+        className={`h-[18px] w-[18px] shrink-0 transition-colors ${
+          savedInWishlist ? 'fill-[#C81E1E] text-[#C81E1E]' : 'text-[#0B0B0B]'
+        }`}
         strokeWidth={1.75}
       />
+      {hasFavoritesCount ? (
+        <span
+          data-testid="pdp-favorites-count"
+          data-pdp-favorites-count={favoritesCount}
+          className={`text-[13px] leading-none tabular-nums whitespace-nowrap ${
+            savedInWishlist ? 'font-semibold text-[#0B0B0B]' : 'font-medium text-[#525252]'
+          }`}
+        >
+          {formatFavoritesCount(favoritesCount)}
+        </span>
+      ) : null}
     </button>
   )
 
@@ -1497,9 +1771,9 @@ export function ProductDetailClient({
                     pageType: 'pdp_custom',
                   })
                 }
-                className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
               >
-                <span>Request a Custom Quote</span>
+                <span className="truncate">Request a Custom Quote</span>
               </Link>
               {wishlistButton}
             </div>
@@ -1918,6 +2192,7 @@ export function ProductDetailClient({
           })
         }
         savedInWishlist={savedInWishlist}
+        favoritesCount={favoritesCount}
         wishlistBusy={wishlistBusy}
         onWishlistClick={() => void handleWishlistClick()}
       />

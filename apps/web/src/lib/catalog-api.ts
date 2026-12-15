@@ -8,6 +8,7 @@ import {
   parseStoreCustomProductPricing,
   type StoreCustomProductPricing,
 } from './custom-product-pricing.ts'
+import { normalizeFavoritesCount } from './format.ts'
 import {
   decodeHtmlEntities,
   toSafeImageUrl,
@@ -190,6 +191,7 @@ export interface ProductDetailView {
   isSemiCustom: boolean
   isFlashSale: boolean
   saleLabel: string | null
+  favoritesCount: number
   currencyCode: string
   minPrice: string | null
   maxPrice: string | null
@@ -1870,6 +1872,10 @@ export function projectProductDetail(
         .filter((b): b is StructuredContentBlock => b !== null)
   const specificationBlocks = sanitizeLegacyHtmlToBlocks(legacy?.specifications)
 
+  const favoritesCount = normalizeFavoritesCount(
+    prod.favorites_count ?? legacy?.favorites_count
+  )
+
   return {
     id,
     legacyId,
@@ -1896,6 +1902,7 @@ export function projectProductDetail(
     isSemiCustom,
     isFlashSale,
     saleLabel: isFlashSale ? 'Flash Offer' : null,
+    favoritesCount,
     currencyCode,
     minPrice,
     maxPrice,
@@ -2188,6 +2195,7 @@ export function projectCanonicalProductDetail(
 
   const descriptionBlocks = sanitizeLegacyHtmlToBlocks(prod.description)
   const specificationBlocks = sanitizeLegacyHtmlToBlocks(prod.specifications)
+  const favoritesCount = normalizeFavoritesCount(prod.favorites_count)
 
   return {
     id,
@@ -2209,6 +2217,7 @@ export function projectCanonicalProductDetail(
     isSemiCustom,
     isFlashSale,
     saleLabel,
+    favoritesCount,
     currencyCode,
     minPrice,
     maxPrice,
@@ -2812,6 +2821,9 @@ export function projectHydratedWishlistProduct(
     is_semi: Boolean(legacy?.is_semi) || categories.includes('semi-custom'),
     requires_quote: requiresQuote,
     custom_pricing: requiresQuote ? (rec.custom_pricing ?? null) : null,
+    favorites_count: normalizeFavoritesCount(
+      rec.favorites_count ?? legacy?.favorites_count
+    ),
     in_stock: minPrice !== null,
   })
 }
