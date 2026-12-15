@@ -14,8 +14,25 @@ export interface DailyShipmentItem {
   media: DailyShipmentMediaItem[]
 }
 
+export type DailyShipmentFilter = 'all' | 'video'
+
 export interface DailyShipmentsPayload {
   items: DailyShipmentItem[]
+}
+
+export interface TimelineApiPayload {
+  items: DailyShipmentItem[]
+  page: number
+  limit: number
+  total: number
+  totalAll: number
+  totalVideoCount: number
+  totalPages: number
+  hasMore: boolean
+  filter: DailyShipmentFilter
+  query: string
+  anchorItem: DailyShipmentItem | null
+  anchorPage: number | null
 }
 
 export interface DailyShipmentDateGroup {
@@ -31,6 +48,11 @@ export interface DailyShipmentsStorageLike {
 }
 
 export const DAILY_SHIPMENTS_API_PATH = '/shop/api/daily-shipments'
+export const TIMELINE_API_PATH = '/api/timeline'
+export const DEFAULT_TIMELINE_PAGE_SIZE = 24
+export const MAX_TIMELINE_PAGE_SIZE = 60
+export const MAX_TIMELINE_PAGE_NUMBER = 10_000
+export const MAX_TIMELINE_QUERY_LENGTH = 120
 export const DAILY_SHIPMENTS_CACHE_TTL_MS = 60_000
 export const DAILY_SHIPMENTS_NEGATIVE_CACHE_TTL_MS = 15_000
 export const DAILY_SHIPMENTS_COLLAPSE_TTL_MS = 3 * 60 * 60 * 1000 // 3 hours
@@ -38,6 +60,8 @@ export const DAILY_SHIPMENTS_COLLAPSED_UNTIL_KEY =
   'd4u_daily_shipments_collapsed_until'
 export const DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS = 2500
 export const DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS = 9000
+export const DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS = 6000
+export const DAILY_SHIPMENTS_MOBILE_BREAKPOINT_PX = 768
 export const MAX_SHIPMENT_ANCHOR_LENGTH = 80
 
 const RESERVED_ANCHORS = new Set([
@@ -46,6 +70,7 @@ const RESERVED_ANCHORS = new Set([
 ])
 
 const SILENT_ROUTE_PREFIXES = [
+  '/product',
   '/pay',
   '/payit',
   '/checkout',
@@ -54,7 +79,14 @@ const SILENT_ROUTE_PREFIXES = [
   '/timeline',
 ] as const
 
-const LIFTED_ROUTE_PREFIXES = ['/product'] as const
+const LISTING_ROUTE_PREFIXES = [
+  '/shop',
+  '/product-category',
+  '/ready-to-ship',
+  '/full-custom',
+  '/semi-custom',
+  '/search',
+] as const
 
 /**
  * Generates a URL-safe anchor identifier for `/timeline#<anchorId>`.
@@ -62,7 +94,7 @@ const LIFTED_ROUTE_PREFIXES = ['/product'] as const
 export function toShipmentAnchorId(rawId: string, fallbackIndex = 0): string {
   const withoutPrefix = rawId
     .trim()
-    .replace(/^order\s*#?\s*/i, '')
+    .replace(/^order(?:\s+#?|\s*#)\s*/i, '')
     .replace(/^#+/, '')
   const sanitized = withoutPrefix
     .replace(/[^A-Za-z0-9_-]+/g, '-')
@@ -184,7 +216,9 @@ export function filterDailyShipments(
   options: { filter: 'all' | 'video'; query: string }
 ): DailyShipmentItem[] {
   const rawQuery = options.query.trim().toLowerCase()
-  const normalizedQuery = rawQuery.replace(/^order\s*#?\s*/i, '').replace(/^#+/, '')
+  const normalizedQuery = rawQuery
+    .replace(/^order(?:\s+#?|\s*#)\s*/i, '')
+    .replace(/^#+/, '')
 
   return items.filter((item) => {
     if (options.filter === 'video' && !item.hasVideo) {
@@ -220,39 +254,68 @@ function matchesRoutePrefix(normalizedPath: string, prefix: string): boolean {
 }
 
 /**
- * Returns `true` on checkout, payment, cart, account, and `/timeline` routes
- * where the global floating daily-shipments toast MUST remain completely silent
- * (no render and zero API fetches).
+ * Returns `true` on storefront catalog listing routes that render a bottom
+ * floating `Filter & Sort` button (hidden on mobile `< 768px`, and auto-collapsed
+ * into a compact pill on desktop after 6 seconds so product prices stay unobstructed).
  */
-export function isDailyShipmentsToastSilentPath(
+export function isDailyShipmentsToastListingPath(
   pathname: string | null | undefined
 ): boolean {
   const normalized = normalizePathname(pathname)
-  if (!normalized) return true
-  return SILENT_ROUTE_PREFIXES.some((prefix) =>
+  if (!normalized) return false
+  return LISTING_ROUTE_PREFIXES.some((prefix) =>
     matchesRoutePrefix(normalized, prefix)
   )
 }
 
 /**
- * Returns `true` on routes that may display a sticky bottom action bar (e.g. PDP)
- * so the floating toast automatically lifts to avoid overlapping it.
+ * Returns `true` on routes where the global floating daily-shipments toast
+ * MUST remain completely silent (no render and zero API fetches):
+ * - All viewports: `/product/*`, `/pay*`, `/payit*`, `/checkout*`, `/cart*`,
+ *   `/account*`, and `/timeline*`.
+ * - Mobile (`< 768px`): catalog listing routes with bottom floating `Filter & Sort`
+ *   (`/shop`, `/product-category/*`, `/ready-to-ship`, `/full-custom`, `/semi-custom`, `/search`).
  */
-export function isDailyShipmentsToastLiftedPath(
-  pathname: string | null | undefined
+export function isDailyShipmentsToastSilentPath(
+  pathname: string | null | undefined,
+  options: { isMobile?: boolean } = {}
 ): boolean {
   const normalized = normalizePathname(pathname)
-  if (!normalized) return false
-  return LIFTED_ROUTE_PREFIXES.some((prefix) =>
-    matchesRoutePrefix(normalized, prefix)
-  )
+  if (!normalized) return true
+  if (
+    SILENT_ROUTE_PREFIXES.some((prefix) =>
+      matchesRoutePrefix(normalized, prefix)
+    )
+  ) {
+    return true
+  }
+  if (options.isMobile && isDailyShipmentsToastListingPath(normalized)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Retained for compatibility; PDP routes (`/product/*`) are now fully silent
+ * across desktop and mobile viewports so the toast never overlaps gallery thumbnails,
+ * Q&A actions, or sticky purchase bars.
+ */
+export function isDailyShipmentsToastLiftedPath(
+  _pathname: string | null | undefined
+): boolean {
+  return false
 }
 
 export function getSafeBrowserStorage(): DailyShipmentsStorageLike | null {
+  if (typeof window === 'undefined') return null
   try {
-    return typeof window === 'undefined' ? null : window.localStorage
+    return window.localStorage
   } catch {
-    return null
+    try {
+      return window.sessionStorage
+    } catch {
+      return null
+    }
   }
 }
 

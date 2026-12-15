@@ -11,9 +11,11 @@ import { promisify } from 'node:util'
 import { chromium, type Browser, type Page } from 'playwright'
 import {
   DAILY_SHIPMENTS_API_PATH,
+  DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS,
   DAILY_SHIPMENTS_UPSTREAM_PATH,
   DAILY_SHIPMENTS_COLLAPSED_UNTIL_KEY,
   DAILY_SHIPMENTS_COLLAPSE_TTL_MS,
+  TIMELINE_API_PATH,
   fetchDailyShipments,
   filterDailyShipments,
   findShipmentByHash,
@@ -23,6 +25,7 @@ import {
   groupShipmentsByDate,
   handleDailyShipmentsQuery,
   isDailyShipmentsToastLiftedPath,
+  isDailyShipmentsToastListingPath,
   isDailyShipmentsToastSilentPath,
   maskShipmentEmail,
   parseFeishuDailyShipments,
@@ -578,8 +581,10 @@ describe('Item 188: Floating toast silent paths, 3h collapse memory & UI guardra
     writeDailyShipmentsCollapsed(storage, false)
   })
 
-  it('enforces strict silent routes on checkout/payment/cart/account/timeline', () => {
+  it('enforces strict silent routes on PDP/checkout/payment/cart/account/timeline and mobile listing routes', () => {
     const silentPaths = [
+      '/product',
+      '/product/custom-cuban-chain',
       '/pay',
       '/pay/',
       '/pay/inv_4abp.secret',
@@ -603,14 +608,18 @@ describe('Item 188: Floating toast silent paths, 3h collapse memory & UI guardra
       assert.equal(
         isDailyShipmentsToastSilentPath(route),
         true,
-        `Expected ${String(route)} to be silent`
+        `Expected ${String(route)} to be silent on desktop`
+      )
+      assert.equal(
+        isDailyShipmentsToastSilentPath(route, { isMobile: true }),
+        true,
+        `Expected ${String(route)} to be silent on mobile`
       )
     }
 
     const activePaths = [
       '/',
       '/shop',
-      '/product/custom-cuban-chain',
       '/product-category/chain',
       '/customer-says',
       '/about',
@@ -620,11 +629,15 @@ describe('Item 188: Floating toast silent paths, 3h collapse memory & UI guardra
       assert.equal(
         isDailyShipmentsToastSilentPath(route),
         false,
-        `Expected ${route} to allow toast`
+        `Expected ${route} to allow toast on desktop`
       )
     }
 
-    assert.equal(isDailyShipmentsToastLiftedPath('/product/cuban-chain'), true)
+    assert.equal(isDailyShipmentsToastSilentPath('/shop', { isMobile: true }), true)
+    assert.equal(isDailyShipmentsToastSilentPath('/product-category/chain', { isMobile: true }), true)
+    assert.equal(isDailyShipmentsToastListingPath('/shop'), true)
+    assert.equal(isDailyShipmentsToastListingPath('/'), false)
+    assert.equal(isDailyShipmentsToastLiftedPath('/product/cuban-chain'), false)
     assert.equal(isDailyShipmentsToastLiftedPath('/'), false)
     assert.equal(isDailyShipmentsToastLiftedPath('/shop'), false)
   })
@@ -673,6 +686,7 @@ describe('Item 188: Floating toast silent paths, 3h collapse memory & UI guardra
       'src/lib/daily-shipments.ts',
       'src/lib/daily-shipments-shared.ts',
       'src/app/shop/api/daily-shipments/route.ts',
+      'src/app/api/timeline/route.ts',
       'src/app/timeline/page.tsx',
       'src/components/timeline/TimelinePageClient.tsx',
       'src/components/storefront/DailyShipmentsToast.tsx',
@@ -737,44 +751,82 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
   let workspace: string | undefined
   let next: ChildProcess | undefined
   let origin: string
+  let next65: ChildProcess | undefined
+  let origin65: string
 
-  before(async () => {
-    medusa.listen(0, host)
-    await once(medusa, 'listening')
-    const address = medusa.address()
-    assert.ok(address && typeof address !== 'string')
-    const backend = 'http://' + host + ':' + address.port
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      NODE_ENV: 'production',
-      NEXT_TELEMETRY_DISABLED: '1',
-      APP_ORIGIN: 'http://' + host,
-      NEXT_PUBLIC_SITE_URL: 'http://' + host,
-      MEDUSA_BACKEND_URL: backend,
-      NEXT_PUBLIC_MEDUSA_BACKEND_URL: backend,
-      MEDUSA_PUBLISHABLE_KEY: TEST_ENV.MEDUSA_PUBLISHABLE_KEY,
-      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: TEST_ENV.MEDUSA_PUBLISHABLE_KEY,
-      STOREFRONT_COOKIE_SECRET: 'local-item188-browser-tests-cookie-secret-only',
-      GOOGLE_OAUTH_CLIENT_ID: '',
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: '',
+  const total65Orders = 65
+  const base65NowMs = Date.UTC(2026, 11, 15, 16, 0, 0)
+  const valid65ImgBase = 'https://media.example.invalid/item231'
+  const synthetic65Records = Array.from({ length: total65Orders }, (_, idx) => {
+    const num = String(idx + 1).padStart(3, '0')
+    const hasVideo = (idx + 1) % 5 === 0
+    return {
+      record_id: `rec_item231_${num}`,
+      fields: {
+        产品编号: [{ text: `ORDER-${num}` }],
+        邮箱: { value: [{ text: `buyer${num}@secret-domain.test` }] },
+        时间: base65NowMs - (idx + 1) * 3_600_000,
+        每日出货素材: [
+          { type: 'image', media_url: `${valid65ImgBase}/order-${num}.jpg` },
+          ...(hasVideo
+            ? [{ type: 'video', media_url: `${valid65ImgBase}/order-${num}.mp4` }]
+            : []),
+        ],
+      },
     }
-    const cli = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
-    // Match item186's isolated builds. Never replace a developer's .next in npm test.
-    let cwd = WEB_ROOT
-    if (process.env.ITEM188_USE_BUILD !== '1') {
-      workspace = await mkdtemp(path.join(WEB_ROOT, '.item188-'))
-      cwd = path.join(workspace, 'apps/web')
-      await mkdir(cwd, { recursive: true })
-      await symlink(path.resolve(WEB_ROOT, '../../packages'), path.join(workspace, 'packages'), 'dir')
-      for (const file of ['src', 'public', 'package.json', 'next.config.ts', 'postcss.config.mjs', 'tsconfig.json']) {
-        await cp(path.join(WEB_ROOT, file), path.join(cwd, file), { recursive: true })
-      }
-      await promisify(execFile)(process.execPath, [cli, 'build'], { cwd, env })
+  })
+  const medusa65 = createServer((req, res) => {
+    const url = req.url ?? '/'
+    if (url === DAILY_SHIPMENTS_UPSTREAM_PATH) {
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ data: { data: { items: synthetic65Records } } }))
+      return
     }
+    if (url.startsWith('/store/products')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          products: [
+            {
+              id: 'prod_item231_1',
+              handle: 'test-chain',
+              title: '2mm Custom Name Tennis Chain',
+              description: 'Hand-set custom tennis chain.',
+              thumbnail: `${valid65ImgBase}/pdp-1.jpg`,
+              images: [{ id: 'img_1', url: `${valid65ImgBase}/pdp-1.jpg` }],
+              variants: [
+                {
+                  id: 'var_item231_1',
+                  title: 'S925 Silver',
+                  sku: 'WP-231001',
+                  calculated_price: {
+                    calculated_amount: 290,
+                    original_amount: 290,
+                    currency_code: 'usd',
+                  },
+                },
+              ],
+              options: [{ id: 'opt_1', title: 'Material', values: [{ value: 'S925 Silver' }] }],
+              metadata: {},
+            },
+          ],
+          count: 1,
+        })
+      )
+      return
+    }
+    if (url.startsWith('/store/product-categories')) {
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ product_categories: [], count: 0 }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({}))
+  })
 
+  async function startNextServer(cli: string, cwd: string, env: NodeJS.ProcessEnv) {
     const server = spawn(process.execPath, [cli, 'start', '-H', host, '-p', '0'], { cwd, env })
-    next = server
-    origin = await new Promise<string>((resolve, reject) => {
+    const serverOrigin = await new Promise<string>((resolve, reject) => {
       let log = ''
       const fail = () => { clearTimeout(timeout); reject(new Error(log)) }
       const timeout = setTimeout(fail, 20_000)
@@ -790,21 +842,79 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         }
       })
     })
+    return { server, serverOrigin }
+  }
+
+  before(async () => {
+    medusa.listen(0, host)
+    medusa65.listen(0, host)
+    await Promise.all([once(medusa, 'listening'), once(medusa65, 'listening')])
+    const address = medusa.address()
+    const address65 = medusa65.address()
+    assert.ok(address && typeof address !== 'string')
+    assert.ok(address65 && typeof address65 !== 'string')
+    const backend = 'http://' + host + ':' + address.port
+    const backend65 = 'http://' + host + ':' + address65.port
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      NEXT_TELEMETRY_DISABLED: '1',
+      APP_ORIGIN: 'http://' + host,
+      NEXT_PUBLIC_SITE_URL: 'http://' + host,
+      MEDUSA_BACKEND_URL: backend,
+      NEXT_PUBLIC_MEDUSA_BACKEND_URL: backend,
+      MEDUSA_PUBLISHABLE_KEY: TEST_ENV.MEDUSA_PUBLISHABLE_KEY,
+      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: TEST_ENV.MEDUSA_PUBLISHABLE_KEY,
+      STOREFRONT_COOKIE_SECRET: 'local-item188-browser-tests-cookie-secret-only',
+      GOOGLE_OAUTH_CLIENT_ID: '',
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: '',
+    }
+    const env65: NodeJS.ProcessEnv = {
+      ...env,
+      MEDUSA_BACKEND_URL: backend65,
+      NEXT_PUBLIC_MEDUSA_BACKEND_URL: backend65,
+    }
+    const cli = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
+    // Match item186's isolated builds. Never replace a developer's .next in npm test.
+    let cwd = WEB_ROOT
+    if (process.env.ITEM188_USE_BUILD !== '1') {
+      workspace = await mkdtemp(path.join(WEB_ROOT, '.item188-'))
+      cwd = path.join(workspace, 'apps/web')
+      await mkdir(cwd, { recursive: true })
+      await symlink(path.resolve(WEB_ROOT, '../../packages'), path.join(workspace, 'packages'), 'dir')
+      for (const file of ['src', 'public', 'package.json', 'next.config.ts', 'postcss.config.mjs', 'tsconfig.json']) {
+        await cp(path.join(WEB_ROOT, file), path.join(cwd, file), { recursive: true })
+      }
+      await promisify(execFile)(process.execPath, [cli, 'build'], { cwd, env })
+    }
+
+    const [started1, started65] = await Promise.all([
+      startNextServer(cli, cwd, env),
+      startNextServer(cli, cwd, env65),
+    ])
+    next = started1.server
+    origin = started1.serverOrigin
+    next65 = started65.server
+    origin65 = started65.serverOrigin
     browser = await chromium.launch()
     clip = await makeClip(browser)
   })
 
   after(async () => {
     await browser?.close()
-    if (next?.pid && next.exitCode === null && next.signalCode === null) {
-      const stopped = once(next, 'exit')
-      next.kill('SIGTERM')
-      const force = setTimeout(() => next?.kill('SIGKILL'), 5000)
-      await stopped
-      clearTimeout(force)
+    for (const proc of [next, next65]) {
+      if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
+        const stopped = once(proc, 'exit')
+        proc.kill('SIGTERM')
+        const force = setTimeout(() => proc.kill('SIGKILL'), 5000)
+        await stopped
+        clearTimeout(force)
+      }
     }
     medusa.closeAllConnections()
     medusa.close()
+    medusa65.closeAllConnections()
+    medusa65.close()
     if (workspace) await rm(workspace, { recursive: true, force: true })
   })
 
@@ -852,10 +962,11 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     assert.deepEqual(blurred, [])
   }
 
-  it('exposes no private markers in BFF JSON, SSR including embedded Flight, or standalone RSC', async t => {
+  it('exposes no private markers in BFF JSON, /api/timeline, SSR including embedded Flight, or standalone RSC', async t => {
     const { page } = await openPage(t)
     for (const [url, type, rsc] of [
       [DAILY_SHIPMENTS_API_PATH, 'application/json', false],
+      [TIMELINE_API_PATH, 'application/json', false],
       ['/timeline', 'text/html', false],
       ['/timeline', 'text/x-component', true],
     ] as const) {
@@ -865,7 +976,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       const text = await res.text()
       assertNoPrivateData(text)
       if (type === 'text/html') assert.match(text, /self\.__next_f\.push/)
-      if (type === 'application/json') assert.equal(JSON.parse(text).items.length, productionRecords.length)
+      if (url === DAILY_SHIPMENTS_API_PATH) assert.equal(JSON.parse(text).items.length, productionRecords.length)
+      if (url === TIMELINE_API_PATH) assert.equal(JSON.parse(text).total, productionRecords.length)
     }
   })
 
@@ -1044,5 +1156,292 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     await time.getByText('Yesterday', { exact: false }).waitFor()
     assert.match(await label.innerText(), /Yesterday/i)
     assert.equal(calls.length, 0)
+  })
+
+  async function open65Page(
+    t: TestContext,
+    options: { mobile?: boolean; useFakeClock?: boolean } = {}
+  ) {
+    const mobile = options.mobile ?? false
+    const page = await browser.newPage({
+      baseURL: origin65,
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      isMobile: mobile,
+      hasTouch: mobile,
+    })
+    page.setDefaultTimeout(7000)
+    const toastApiCalls: string[] = []
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === DAILY_SHIPMENTS_API_PATH) {
+        toastApiCalls.push(req.url())
+      }
+    })
+    t.after(async () => {
+      await page.close()
+      assert.deepEqual(pageErrors, [])
+    })
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin === origin65) {
+        if (url.pathname === '/account/api/cart') return route.fulfill({ json: { cart: null } })
+        return route.continue()
+      }
+      if (url.pathname.endsWith('.mp4')) {
+        return route.fulfill({ status: 200, contentType: 'video/mp4', body: Buffer.alloc(0) })
+      }
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"/>',
+      })
+    })
+    if (options.useFakeClock) {
+      await page.clock.install({ time: new Date(base65NowMs) })
+    }
+    return { page, toastApiCalls }
+  }
+
+  it('Item 231: hides toast on mobile listing pages (zero Filter & Sort overlap), hides on PDP/private routes, and auto-collapses desktop listing toast after 6s', async t => {
+    const mobileSession = await open65Page(t, { mobile: true, useFakeClock: true })
+    const mPage = mobileSession.page
+
+    for (const route of ['/shop', '/search?q=cuban']) {
+      await mPage.goto(route)
+      await mPage.clock.fastForward(4000)
+      assert.ok(await mPage.locator('[data-waterfall-floating-filter="true"]').isVisible())
+      assert.equal(await mPage.getByTestId('daily-shipments-toast-root').count(), 0)
+    }
+    for (const route of ['/product/test-chain', '/cart', '/checkout', '/account/login']) {
+      await mPage.goto(route)
+      await mPage.clock.fastForward(4000)
+      assert.equal(await mPage.getByTestId('daily-shipments-toast-root').count(), 0)
+    }
+    assert.equal(mobileSession.toastApiCalls.length, 0)
+
+    const homeFetched = mPage.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
+    await mPage.goto('/')
+    await homeFetched
+    await mPage.clock.fastForward(2600)
+    const mCard = mPage.getByTestId('daily-shipments-toast-card')
+    await mCard.waitFor()
+    const mBox = await mCard.boundingBox()
+    assert.ok(mBox && mBox.width <= 265 && mBox.x >= 0 && mBox.x + mBox.width <= 390)
+    await mPage.getByTestId('daily-shipments-toast-close').click()
+    await mPage.getByTestId('daily-shipments-toast-pill').waitFor()
+    assert.equal(new URL(mPage.url()).pathname, '/')
+    await checkLayout(mPage)
+
+    const desktopSession = await open65Page(t, { mobile: false, useFakeClock: true })
+    const dPage = desktopSession.page
+    for (const route of ['/product/test-chain', '/cart', '/checkout', '/account/login']) {
+      await dPage.goto(route)
+      await dPage.clock.fastForward(4000)
+      assert.equal(await dPage.getByTestId('daily-shipments-toast-root').count(), 0)
+    }
+    assert.equal(desktopSession.toastApiCalls.length, 0)
+
+    const shopFetched = dPage.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
+    await dPage.goto('/shop')
+    await shopFetched
+    await dPage.clock.fastForward(2600)
+    await dPage.getByTestId('daily-shipments-toast-card').waitFor()
+    await dPage.clock.fastForward(DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS + 200)
+    const pill = dPage.getByTestId('daily-shipments-toast-pill')
+    await pill.waitFor()
+    assert.equal(await dPage.getByTestId('daily-shipments-toast-card').count(), 0)
+    const pillBox = await pill.boundingBox()
+    assert.ok(pillBox && pillBox.height <= 40)
+    await pill.click()
+    await dPage.getByTestId('daily-shipments-toast-card').waitFor()
+  })
+
+  it('Item 231: uses strict sibling close button (never navigates to /timeline), supports Esc, and fades out over footer', async t => {
+    const { page } = await open65Page(t, { mobile: false, useFakeClock: true })
+    const fetched = page.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
+    await page.goto('/')
+    await fetched
+    await page.clock.fastForward(2600)
+
+    const card = page.getByTestId('daily-shipments-toast-card')
+    const link = page.getByTestId('daily-shipments-toast-link')
+    const closeBtn = page.getByTestId('daily-shipments-toast-close')
+    await card.waitFor()
+
+    const domCheck = await page.evaluate(() => {
+      const a = document.querySelector('[data-testid="daily-shipments-toast-link"]')
+      const btn = document.querySelector('[data-testid="daily-shipments-toast-close"]')
+      if (!a || !btn) return null
+      return { buttonInsideLink: a.contains(btn), sameParent: a.parentElement === btn.parentElement }
+    })
+    assert.deepEqual(domCheck, { buttonInsideLink: false, sameParent: true })
+
+    const linkBox = await link.boundingBox()
+    const closeBox = await closeBtn.boundingBox()
+    assert.ok(linkBox && closeBox)
+    assert.ok(linkBox.x + linkBox.width <= closeBox.x + 1)
+    assert.ok(closeBox.width >= 28 && closeBox.height >= 28)
+
+    await closeBtn.click()
+    await page.getByTestId('daily-shipments-toast-pill').waitFor()
+    assert.equal(new URL(page.url()).pathname, '/')
+
+    await page.getByTestId('daily-shipments-toast-pill').click()
+    await card.waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByTestId('daily-shipments-toast-pill').waitFor()
+    assert.equal(new URL(page.url()).pathname, '/')
+
+    await page.getByTestId('daily-shipments-toast-pill').click()
+    await card.waitFor()
+    await page.goto('/about')
+    await page.clock.fastForward(2600)
+    await card.waitFor()
+    const root = page.getByTestId('daily-shipments-toast-root')
+    assert.equal(await root.getAttribute('data-footer-hidden'), 'false')
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="daily-shipments-toast-root"]')
+          ?.getAttribute('data-footer-hidden') === 'true'
+    )
+    const hiddenStyle = await root.evaluate((el) => getComputedStyle(el).pointerEvents)
+    assert.equal(hiddenStyle, 'none')
+
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="daily-shipments-toast-root"]')
+          ?.getAttribute('data-footer-hidden') === 'false'
+    )
+    await checkLayout(page)
+  })
+
+  it('Item 231: paginates /timeline to <=24 orders, loads more with retry, searches full 65-order archive, resolves deep anchors, and leaks zero emails', async t => {
+    const { page } = await open65Page(t, { mobile: false })
+    const assertZeroBuyerLeaks = (text: string) =>
+      assert.equal(/buyer\d{3}@secret-domain\.test/i.test(text), false)
+
+    const ssrRes = await page.request.get(origin65 + '/timeline')
+    assert.equal(ssrRes.status(), 200)
+    const ssrHtml = await ssrRes.text()
+    assertZeroBuyerLeaks(ssrHtml)
+    assert.equal(ssrHtml.includes('ORDER-001'), true)
+    assert.equal(ssrHtml.includes('ORDER-024'), true)
+    assert.equal(ssrHtml.includes('ORDER-060'), false)
+
+    const rscRes = await page.request.get(origin65 + '/timeline', { headers: { RSC: '1' } })
+    assert.equal(rscRes.status(), 200)
+    const rscText = await rscRes.text()
+    assertZeroBuyerLeaks(rscText)
+    assert.equal(rscText.includes('ORDER-060'), false)
+
+    const apiRes = await page.request.get(origin65 + TIMELINE_API_PATH + '?page=2&limit=24')
+    assert.equal(apiRes.status(), 200)
+    assertZeroBuyerLeaks(await apiRes.text())
+
+    await page.goto('/timeline')
+    await page.getByTestId('timeline-entry').first().waitFor()
+    assert.equal(await page.getByTestId('timeline-entry').count(), 24)
+    assert.equal(
+      await page.getByTestId('timeline-pagination-status').innerText(),
+      'Showing 24 of 65 completed orders'
+    )
+    await checkLayout(page)
+
+    await page.getByTestId('timeline-load-more').click()
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="timeline-entry"]').length === 48
+    )
+    assert.equal(await page.locator('[data-order-id="ORDER-001"]').count(), 1)
+    assert.equal(await page.locator('[data-order-id="ORDER-048"]').count(), 1)
+    assert.equal(
+      await page.getByTestId('timeline-pagination-status').innerText(),
+      'Showing 48 of 65 completed orders'
+    )
+
+    let failOnce = true
+    await page.route(`**${TIMELINE_API_PATH}*`, async (route) => {
+      const u = new URL(route.request().url())
+      if (u.searchParams.get('page') === '3' && failOnce) {
+        failOnce = false
+        return route.fulfill({ status: 503, body: 'temporary error' })
+      }
+      return route.continue()
+    })
+    await page.getByTestId('timeline-load-more').click()
+    await page.getByTestId('timeline-load-more-error').waitFor()
+    assert.equal(await page.getByTestId('timeline-entry').count(), 48)
+    await page.getByTestId('timeline-load-more-retry').click()
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="timeline-entry"]').length === 65
+    )
+    assert.equal(await page.getByTestId('timeline-load-more').count(), 0)
+    await page.getByTestId('timeline-all-loaded').waitFor()
+    await page.unroute(`**${TIMELINE_API_PATH}*`)
+
+    await page.goto('/timeline?page=2')
+    await page.getByTestId('timeline-entry').first().waitFor()
+    assert.equal(await page.getByTestId('timeline-entry').count(), 24)
+    assert.equal(await page.locator('[data-order-id="ORDER-025"]').count(), 1)
+    assert.equal(await page.locator('[data-order-id="ORDER-001"]').count(), 0)
+    assert.equal(
+      await page.getByTestId('timeline-pagination-status').innerText(),
+      'Showing 25–48 of 65 completed orders'
+    )
+    await page.getByTestId('timeline-back-to-latest').waitFor()
+
+    // Full-catalog search + stale response race guard
+    await page.goto('/timeline')
+    assert.equal(await page.getByTestId('timeline-entry').count(), 24)
+    let releaseSlowQuery!: () => void
+    const slowQueryStarted = new Promise<void>((resolve) => {
+      void page.route(`**${TIMELINE_API_PATH}*`, async (route) => {
+        const u = new URL(route.request().url())
+        if (u.searchParams.get('q') === 'ORDER-010') {
+          resolve()
+          await new Promise<void>((r) => { releaseSlowQuery = r })
+        }
+        await route.continue()
+      })
+    })
+    await page.getByTestId('timeline-search-input').fill('ORDER-010')
+    await slowQueryStarted
+    await page.getByTestId('timeline-search-input').fill('ORDER-055')
+    await page.locator('[data-order-id="ORDER-055"]').waitFor()
+    releaseSlowQuery()
+    await page.waitForTimeout(150)
+    assert.equal(await page.locator('[data-order-id="ORDER-055"]').count(), 1)
+    assert.equal(await page.locator('[data-order-id="ORDER-010"]').count(), 0)
+    assert.equal(await page.getByTestId('timeline-entry').count(), 1)
+    await page.unroute(`**${TIMELINE_API_PATH}*`)
+
+    await page.getByTestId('timeline-search-clear').click()
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="timeline-entry"]').length === 24
+    )
+
+    // Global With Video filter spans all 65 orders (13 total videos including ORDER-055)
+    await page.getByTestId('timeline-filter-video').click()
+    await page.locator('[data-order-id="ORDER-055"]').waitFor()
+    assert.equal(await page.getByTestId('timeline-entry').count(), 13)
+    await page.getByTestId('timeline-filter-all').click()
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="timeline-entry"]').length === 24
+    )
+
+    // Deep anchor `/timeline#ORDER-055` resolves item #55 outside page 1, highlights & opens lightbox
+    await page.goto('/timeline#ORDER-055')
+    const deepTarget = page.locator('[data-shipment-anchor="ORDER-055"][data-highlighted="true"]')
+    await deepTarget.waitFor()
+    assert.equal(await page.locator('#ORDER-055').count(), 1)
+    await deepTarget.getByTestId('timeline-media-thumb').first().click()
+    await page.getByTestId('timeline-lightbox').waitFor()
+    assert.equal(await page.getByTestId('timeline-lightbox-order').innerText(), 'Order #ORDER-055')
+    await page.keyboard.press('Escape')
+    await page.getByTestId('timeline-lightbox').waitFor({ state: 'detached' })
   })
 })

@@ -4,11 +4,19 @@ import { resolveStorefrontUpstreamConfig } from './storefront-api.ts'
 import {
   DAILY_SHIPMENTS_CACHE_TTL_MS,
   DAILY_SHIPMENTS_NEGATIVE_CACHE_TTL_MS,
+  DEFAULT_TIMELINE_PAGE_SIZE,
   MAX_SHIPMENT_ANCHOR_LENGTH,
+  MAX_TIMELINE_PAGE_NUMBER,
+  MAX_TIMELINE_PAGE_SIZE,
+  MAX_TIMELINE_QUERY_LENGTH,
+  filterDailyShipments,
+  findShipmentByHash,
   toShipmentAnchorId,
+  type DailyShipmentFilter,
   type DailyShipmentItem,
   type DailyShipmentMediaItem,
   type DailyShipmentsPayload,
+  type TimelineApiPayload,
 } from './daily-shipments-shared.ts'
 
 // Client components import the shared module directly so parsing and hashing stay server-side.
@@ -473,6 +481,116 @@ export async function fetchDailyShipments(
   return promise
 }
 
+export interface TimelineQueryInput {
+  page?: string | number | null
+  limit?: string | number | null
+  filter?: string | null
+  q?: string | null
+  anchor?: string | null
+}
+
+function parseTimelinePositiveInt(
+  raw: string | number | null | undefined,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  let value: number
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw)) return fallback
+    value = raw
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!/^\d+$/.test(trimmed)) return fallback
+    value = Number.parseInt(trimmed, 10)
+  } else {
+    return fallback
+  }
+  if (!Number.isFinite(value) || value < min) return fallback
+  return Math.min(value, max)
+}
+
+function parseTimelineFilter(raw: string | null | undefined): DailyShipmentFilter {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'video'
+    ? 'video'
+    : 'all'
+}
+
+function parseTimelineQueryText(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return ''
+  return raw.trim().slice(0, MAX_TIMELINE_QUERY_LENGTH)
+}
+
+/**
+ * Paginates, filters, searches, and resolves deep anchors over already-sanitized
+ * shipment items so `/timeline` initial SSR and `GET /api/timeline` share one
+ * deterministic, zero-PII-leak contract.
+ */
+export function queryDailyShipmentsPage(
+  allItems: readonly DailyShipmentItem[],
+  input: TimelineQueryInput = {}
+): TimelineApiPayload {
+  const limit = parseTimelinePositiveInt(
+    input.limit,
+    DEFAULT_TIMELINE_PAGE_SIZE,
+    1,
+    MAX_TIMELINE_PAGE_SIZE
+  )
+  const requestedPage = parseTimelinePositiveInt(
+    input.page,
+    1,
+    1,
+    MAX_TIMELINE_PAGE_NUMBER
+  )
+  const filter = parseTimelineFilter(input.filter)
+  const query = parseTimelineQueryText(input.q)
+  const anchor = parseTimelineQueryText(input.anchor)
+
+  const totalAll = allItems.length
+  const totalVideoCount = allItems.reduce(
+    (count, item) => (item.hasVideo ? count + 1 : count),
+    0
+  )
+
+  const filtered =
+    filter === 'all' && !query
+      ? allItems
+      : filterDailyShipments(allItems, { filter, query })
+
+  const total = filtered.length
+  const totalPages = Math.max(1, Math.ceil(total / limit))
+  const page = Math.min(requestedPage, totalPages)
+  const start = (page - 1) * limit
+  const items = filtered.slice(start, start + limit)
+  const hasMore = start + items.length < total
+
+  let anchorItem: DailyShipmentItem | null = null
+  let anchorPage: number | null = null
+  if (anchor) {
+    const matched = findShipmentByHash(allItems, anchor)
+    if (matched) {
+      anchorItem = matched
+      const idx = allItems.indexOf(matched)
+      anchorPage = idx >= 0 ? Math.floor(idx / limit) + 1 : null
+    }
+  }
+
+  return {
+    items,
+    page,
+    limit,
+    total,
+    totalAll,
+    totalVideoCount,
+    totalPages,
+    hasMore,
+    filter,
+    query,
+    anchorItem,
+    anchorPage,
+  }
+}
+
 /**
  * Read-only public BFF handler for `GET /shop/api/daily-shipments`.
  * Intentionally ignores incoming Cookie / Authorization headers and returns
@@ -484,6 +602,35 @@ export async function handleDailyShipmentsQuery(
 ): Promise<Response> {
   const items = await fetchDailyShipments(options)
   const payload: DailyShipmentsPayload = { items }
+
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=180',
+    },
+  })
+}
+
+/**
+ * Read-only paginated/search/anchor public API handler for `GET /api/timeline`.
+ * Intentionally ignores incoming Cookie / Authorization headers and serves strictly
+ * server-masked records from the same sanitized Feishu shipment cache.
+ */
+export async function handleTimelineApiQuery(
+  request: Request,
+  options: FetchDailyShipmentsOptions = {}
+): Promise<Response> {
+  const url = new URL(request.url, 'http://localhost')
+  const allItems = await fetchDailyShipments(options)
+  const payload = queryDailyShipmentsPage(allItems, {
+    page: url.searchParams.get('page'),
+    limit: url.searchParams.get('limit'),
+    filter: url.searchParams.get('filter'),
+    q: url.searchParams.get('q'),
+    anchor: url.searchParams.get('anchor'),
+  })
 
   return new Response(JSON.stringify(payload), {
     status: 200,
