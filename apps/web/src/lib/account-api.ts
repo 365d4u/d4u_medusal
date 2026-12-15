@@ -1426,7 +1426,7 @@ export function resolvePdpWishlistClickAction(params: {
   if (params.savedInWishlist) {
     return { action: 'remove', isPendingSaveRetry: false }
   }
-  return { action: 'toggle', isPendingSaveRetry: false }
+  return { action: 'save', isPendingSaveRetry: false }
 }
 
 export interface ConfirmedWishlistProductState {
@@ -1434,7 +1434,24 @@ export interface ConfirmedWishlistProductState {
   favoritesCount: number
 }
 
+export interface InFlightWishlistProductState {
+  pendingSaved: boolean
+  pendingCount: number
+}
+
+export interface WishlistProductStoreSnapshot {
+  confirmed: ConfirmedWishlistProductState | null
+  inFlight: InFlightWishlistProductState | null
+}
+
+interface InternalInFlightWishlistEntry extends InFlightWishlistProductState {
+  epoch: number
+}
+
 const confirmedWishlistStateByProduct = new Map<string, ConfirmedWishlistProductState>()
+const inFlightWishlistStateByProduct = new Map<string, InternalInFlightWishlistEntry>()
+const wishlistListenersByProduct = new Map<string, Set<() => void>>()
+let wishlistSessionEpoch = 0
 let cachedSessionSyncToken: string | null = null
 
 function readSessionSyncToken(): string | null {
@@ -1446,41 +1463,172 @@ function readSessionSyncToken(): string | null {
   }
 }
 
-function syncWishlistCacheSessionToken(): void {
+function notifyWishlistProductListeners(productId: string): void {
+  const listeners = wishlistListenersByProduct.get(productId)
+  if (!listeners || listeners.size === 0) return
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch {
+      // Isolate listener exceptions
+    }
+  }
+}
+
+function notifyAllWishlistListeners(): void {
+  for (const productId of [...wishlistListenersByProduct.keys()]) {
+    notifyWishlistProductListeners(productId)
+  }
+}
+
+function syncWishlistSessionEpoch(): number {
   const currentToken = readSessionSyncToken()
   if (currentToken !== cachedSessionSyncToken) {
-    confirmedWishlistStateByProduct.clear()
     cachedSessionSyncToken = currentToken
+    wishlistSessionEpoch += 1
+    confirmedWishlistStateByProduct.clear()
+    inFlightWishlistStateByProduct.clear()
+    notifyAllWishlistListeners()
   }
+  return wishlistSessionEpoch
+}
+
+export function getWishlistSessionEpoch(): number {
+  return syncWishlistSessionEpoch()
+}
+
+export function isWishlistSessionEpochCurrent(reqEpoch: number): boolean {
+  return syncWishlistSessionEpoch() === reqEpoch
+}
+
+export function invalidateWishlistSessionState(): void {
+  cachedSessionSyncToken = readSessionSyncToken()
+  wishlistSessionEpoch += 1
+  confirmedWishlistStateByProduct.clear()
+  inFlightWishlistStateByProduct.clear()
+  notifyAllWishlistListeners()
+}
+
+export function clearConfirmedWishlistState(): void {
+  invalidateWishlistSessionState()
 }
 
 export function readConfirmedWishlistState(
   productId: string
 ): ConfirmedWishlistProductState | null {
   if (typeof window === 'undefined') return null
-  syncWishlistCacheSessionToken()
+  syncWishlistSessionEpoch()
   const key = productId.trim()
   if (!key) return null
   return confirmedWishlistStateByProduct.get(key) ?? null
 }
 
-export function writeConfirmedWishlistState(
+export function readWishlistProductState(
+  productId: string
+): WishlistProductStoreSnapshot {
+  if (typeof window === 'undefined') {
+    return { confirmed: null, inFlight: null }
+  }
+  syncWishlistSessionEpoch()
+  const key = productId.trim()
+  if (!key) {
+    return { confirmed: null, inFlight: null }
+  }
+  const confirmed = confirmedWishlistStateByProduct.get(key) ?? null
+  const inFlightEntry = inFlightWishlistStateByProduct.get(key)
+  return {
+    confirmed,
+    inFlight: inFlightEntry
+      ? {
+          pendingSaved: inFlightEntry.pendingSaved,
+          pendingCount: inFlightEntry.pendingCount,
+        }
+      : null,
+  }
+}
+
+export function beginInFlightWishlistMutation(
   productId: string,
-  state: ConfirmedWishlistProductState
+  params: {
+    pendingSaved: boolean
+    pendingCount: number
+    reqEpoch: number
+  }
+): boolean {
+  if (typeof window === 'undefined') return false
+  if (syncWishlistSessionEpoch() !== params.reqEpoch) {
+    return false
+  }
+  const key = productId.trim()
+  if (!key) return false
+  inFlightWishlistStateByProduct.set(key, {
+    pendingSaved: Boolean(params.pendingSaved),
+    pendingCount: normalizeFavoritesCount(params.pendingCount),
+    epoch: params.reqEpoch,
+  })
+  notifyWishlistProductListeners(key)
+  return true
+}
+
+export function endInFlightWishlistMutation(
+  productId: string,
+  reqEpoch: number
 ): void {
   if (typeof window === 'undefined') return
-  syncWishlistCacheSessionToken()
+  syncWishlistSessionEpoch()
   const key = productId.trim()
   if (!key) return
+  const existing = inFlightWishlistStateByProduct.get(key)
+  if (!existing || existing.epoch !== reqEpoch) return
+  inFlightWishlistStateByProduct.delete(key)
+  notifyWishlistProductListeners(key)
+}
+
+export function writeConfirmedWishlistState(
+  productId: string,
+  state: ConfirmedWishlistProductState,
+  reqEpoch?: number
+): boolean {
+  if (typeof window === 'undefined') return false
+  const currentEpoch = syncWishlistSessionEpoch()
+  if (reqEpoch !== undefined && reqEpoch !== currentEpoch) {
+    return false
+  }
+  const key = productId.trim()
+  if (!key) return false
+  const existingInFlight = inFlightWishlistStateByProduct.get(key)
+  if (existingInFlight && (reqEpoch === undefined || existingInFlight.epoch === reqEpoch)) {
+    inFlightWishlistStateByProduct.delete(key)
+  }
   confirmedWishlistStateByProduct.set(key, {
     saved: Boolean(state.saved),
     favoritesCount: normalizeFavoritesCount(state.favoritesCount),
   })
+  notifyWishlistProductListeners(key)
+  return true
 }
 
-export function clearConfirmedWishlistState(): void {
-  confirmedWishlistStateByProduct.clear()
-  cachedSessionSyncToken = readSessionSyncToken()
+export function subscribeWishlistProductState(
+  productId: string,
+  listener: () => void
+): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const key = productId.trim()
+  if (!key) return () => {}
+  let set = wishlistListenersByProduct.get(key)
+  if (!set) {
+    set = new Set()
+    wishlistListenersByProduct.set(key, set)
+  }
+  set.add(listener)
+  return () => {
+    const current = wishlistListenersByProduct.get(key)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) {
+      wishlistListenersByProduct.delete(key)
+    }
+  }
 }
 
 function extractAuthoritativeFavoritesCount(

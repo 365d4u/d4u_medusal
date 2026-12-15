@@ -8,9 +8,11 @@ import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { ProductCard } from '@/components/storefront/ProductCard'
 import {
-  clearConfirmedWishlistState,
   createAccountWishlistShare,
   fetchAccountWishlist,
+  getWishlistSessionEpoch,
+  invalidateWishlistSessionState,
+  isWishlistSessionEpochCurrent,
   updateAccountWishlist,
   writeConfirmedWishlistState,
   type AccountWishlistResponse,
@@ -42,9 +44,12 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
     }
   }, [])
 
-  const handleUnauthorized = (err: unknown): boolean => {
+  const handleUnauthorized = (err: unknown, shouldRedirect = true): boolean => {
     if (err instanceof StoreApiError && err.status === 401) {
-      router.replace(WISHLIST_LOGIN_REDIRECT)
+      invalidateWishlistSessionState()
+      if (shouldRedirect) {
+        router.replace(WISHLIST_LOGIN_REDIRECT)
+      }
       return true
     }
     return false
@@ -65,11 +70,10 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
         if (!active || !mountedRef.current || activeCustomerIdRef.current !== ctx.customer.id) return
         setProducts(Array.isArray(res.products) ? res.products : [])
       } catch (err) {
-        if (!active || !mountedRef.current || activeCustomerIdRef.current !== ctx.customer.id) return
-        if (err instanceof StoreApiError && err.status === 401) {
-          router.replace(WISHLIST_LOGIN_REDIRECT)
-          return
-        }
+        const isCurrent =
+          active && mountedRef.current && activeCustomerIdRef.current === ctx.customer.id
+        if (handleUnauthorized(err, isCurrent)) return
+        if (!isCurrent) return
         setError('Unable to load your saved items right now. Please refresh.')
       } finally {
         if (active && mountedRef.current && activeCustomerIdRef.current === ctx.customer.id) setLoading(false)
@@ -83,23 +87,30 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
   const handleRemove = async (productId: string) => {
     if (removingId) return
     const requestCustomerId = activeCustomerIdRef.current
+    const reqEpoch = getWishlistSessionEpoch()
     setRemovingId(productId)
     setError(null)
     try {
       const res = await updateAccountWishlist(productId, 'remove')
-      writeConfirmedWishlistState(productId, {
-        saved: false,
-        favoritesCount: normalizeFavoritesCount(res.favorites_count),
-      })
+      if (!isWishlistSessionEpochCurrent(reqEpoch)) {
+        return
+      }
+      writeConfirmedWishlistState(
+        productId,
+        {
+          saved: false,
+          favoritesCount: normalizeFavoritesCount(res.favorites_count),
+        },
+        reqEpoch
+      )
       if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       setProducts((prev) => prev.filter((p) => p.id !== productId))
       setShareUrl(null)
     } catch (err) {
-      if (err instanceof StoreApiError && err.status === 401) {
-        clearConfirmedWishlistState()
-      }
-      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
-      if (handleUnauthorized(err)) return
+      const isCurrent =
+        mountedRef.current && activeCustomerIdRef.current === requestCustomerId
+      if (handleUnauthorized(err, isCurrent)) return
+      if (!isCurrent) return
       setError('Unable to remove item right now. Please try again.')
     } finally {
       if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {
@@ -122,8 +133,10 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
       setShareUrl(`${origin}/share-collection?token=${encodeURIComponent(res.token)}`)
       setShareExpiresAt(new Date(res.expires_at).toISOString())
     } catch (err) {
-      if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
-      if (handleUnauthorized(err)) return
+      const isCurrent =
+        mountedRef.current && activeCustomerIdRef.current === requestCustomerId
+      if (handleUnauthorized(err, isCurrent)) return
+      if (!isCurrent) return
       setError('Unable to create a shareable link right now. Please try again.')
     } finally {
       if (mountedRef.current && activeCustomerIdRef.current === requestCustomerId) {

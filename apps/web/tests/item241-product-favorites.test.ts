@@ -13,6 +13,7 @@ import type { StoreCustomProductPricing } from '../../../packages/contracts/src/
 import {
   executePdpWishlistClick,
   replayPendingWishlistSave,
+  resolvePdpWishlistClickAction,
   savePendingWishlistIntent,
 } from '../src/lib/account-api.ts'
 import {
@@ -480,6 +481,24 @@ describe('Item 241 Wave 2: Favorites DTO, formatter & BFF passthrough', () => {
     assert.equal(errRes.status, 500)
     const errBody = (await errRes.json()) as Record<string, unknown>
     assert.equal('favorites_count' in errBody, false)
+
+    // 4. Ordinary PDP click resolves explicit save/remove (never ambiguous toggle)
+    assert.deepEqual(
+      resolvePdpWishlistClickAction({
+        productId: 'prod_fav_87',
+        savedInWishlist: false,
+        wishlistPending: false,
+      }),
+      { action: 'save', isPendingSaveRetry: false }
+    )
+    assert.deepEqual(
+      resolvePdpWishlistClickAction({
+        productId: 'prod_fav_87',
+        savedInWishlist: true,
+        wishlistPending: false,
+      }),
+      { action: 'remove', isPendingSaveRetry: false }
+    )
   })
 
   it('enforces zero backdrop-blur across all modified Item 241 UI components', () => {
@@ -685,16 +704,49 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
   let wishlistPostCount = 0
   let wishlistDelayMs = 0
   let failNextWishlistPost = false
+  let forceWishlistGetStatus: number | null = null
+  let forceWishlistShareStatus: number | null = null
+  let forceDynamicDetailBaseOnly = false
+  const forceWishlistPostStatusByProduct = new Map<string, number>()
+  const capturedWishlistMutations: Array<{ product_id?: string; action?: string }> = []
+  interface PendingPostGate {
+    markArrived: () => void
+    waitRelease: Promise<void>
+  }
+  const heldWishlistPostByProduct = new Map<string, PendingPostGate>()
+
+  function holdNextWishlistPost(productId: string): {
+    arrived: Promise<void>
+    release: () => void
+  } {
+    let markArrived!: () => void
+    const arrived = new Promise<void>((resolve) => {
+      markArrived = resolve
+    })
+    let release!: () => void
+    const waitRelease = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    heldWishlistPostByProduct.set(productId, { markArrived, waitRelease })
+    return { arrived, release }
+  }
 
   function resetWishlistMockState() {
     savedSet.clear()
     wishlistPostCount = 0
     wishlistDelayMs = 0
     failNextWishlistPost = false
+    forceWishlistGetStatus = null
+    forceWishlistShareStatus = null
+    forceDynamicDetailBaseOnly = false
+    forceWishlistPostStatusByProduct.clear()
+    capturedWishlistMutations.length = 0
+    heldWishlistPostByProduct.clear()
   }
 
   function currentFavoritesCount(productId: string): number {
     const base = baseCountByProduct.get(productId) ?? 0
+    if (forceDynamicDetailBaseOnly) return base
     return base + (savedSet.has(productId) ? 1 : 0)
   }
 
@@ -797,6 +849,55 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
         return
       }
 
+      if (url.pathname === '/store/account/profile' && req.method === 'GET') {
+        const auth = req.headers.authorization ?? ''
+        if (!auth.startsWith('Bearer at_fav_valid')) {
+          res.statusCode = 401
+          res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
+          return
+        }
+        res.end(
+          JSON.stringify({
+            id: 'cus_fav_1',
+            email: 'collector@365d4u.test',
+            first_name: 'Aria',
+            last_name: 'Chen',
+            phone: null,
+            has_password: true,
+            linked_providers: [],
+            active_session_count: 1,
+            custom_orders_summary: {
+              active_count: 0,
+              pending_review_count: 0,
+              unpaid_balances_by_currency: [],
+            },
+          })
+        )
+        return
+      }
+
+      if (url.pathname === '/store/account/auth/logout' && req.method === 'POST') {
+        res.end(JSON.stringify({ ok: true, revoked_count: 1 }))
+        return
+      }
+
+      if (url.pathname === '/store/account/auth/refresh' && req.method === 'POST') {
+        res.statusCode = 401
+        res.end(JSON.stringify({ code: 'SESSION_REVOKED', message: 'Session expired' }))
+        return
+      }
+
+      if (url.pathname === '/store/customers/me/wishlist' && req.method === 'GET') {
+        const auth = req.headers.authorization ?? ''
+        if (!auth.startsWith('Bearer at_fav_valid') || forceWishlistGetStatus === 401) {
+          res.statusCode = 401
+          res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
+          return
+        }
+        res.end(JSON.stringify({ ids: [...savedSet] }))
+        return
+      }
+
       if (url.pathname === '/store/customers/me/wishlist' && req.method === 'POST') {
         const auth = req.headers.authorization ?? ''
         if (!auth.startsWith('Bearer at_fav_valid')) {
@@ -809,6 +910,41 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
           rawBody += chunk
         })
         req.on('end', () => {
+          const parsed = JSON.parse(rawBody || '{}') as {
+            product_id?: string
+            action?: string
+          }
+          capturedWishlistMutations.push(parsed)
+
+          if (parsed.action === 'share' && !parsed.product_id) {
+            if (forceWishlistShareStatus === 401) {
+              res.statusCode = 401
+              res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
+              return
+            }
+            res.end(
+              JSON.stringify({
+                token: '22222222-2222-4222-8222-222222222222',
+                expires_at: Date.now() + 7 * 24 * 60 * 60 * 1000,
+              })
+            )
+            return
+          }
+
+          const pid = parsed.product_id ?? ''
+          const forcedStatus = forceWishlistPostStatusByProduct.get(pid)
+          if (forcedStatus) {
+            forceWishlistPostStatusByProduct.delete(pid)
+            res.statusCode = forcedStatus
+            res.end(
+              JSON.stringify({
+                code: forcedStatus === 401 ? 'UNAUTHORIZED' : 'ERROR',
+                message: forcedStatus === 401 ? 'Unauthorized' : 'Forced error',
+              })
+            )
+            return
+          }
+
           const respond = () => {
             wishlistPostCount += 1
             if (failNextWishlistPost) {
@@ -817,11 +953,6 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
               res.end(JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Upstream failure' }))
               return
             }
-            const parsed = JSON.parse(rawBody || '{}') as {
-              product_id?: string
-              action?: string
-            }
-            const pid = parsed.product_id ?? ''
             const act = parsed.action ?? 'toggle'
             if (act === 'save' || act === 'add') {
               savedSet.add(pid)
@@ -832,14 +963,24 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
               else savedSet.add(pid)
             }
             const saved = savedSet.has(pid)
+            const count = (baseCountByProduct.get(pid) ?? 0) + (saved ? 1 : 0)
             res.end(
               JSON.stringify({
                 ids: [...savedSet],
                 saved,
-                favorites_count: currentFavoritesCount(pid),
+                favorites_count: count,
               })
             )
           }
+
+          const held = heldWishlistPostByProduct.get(pid)
+          if (held) {
+            heldWishlistPostByProduct.delete(pid)
+            held.markArrived()
+            void held.waitRelease.then(() => respond())
+            return
+          }
+
           if (wishlistDelayMs > 0) {
             setTimeout(respond, wishlistDelayMs)
           } else {
@@ -1616,5 +1757,291 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       return btn?.getAttribute('data-saved') === 'true' && cnt?.textContent?.trim() === '88'
     })
     await assertLayoutHygiene(p, 'PDP SPA cache & stale replay guard')
+  })
+
+  it('closes all P1-2 timing boundaries: cross-tab logout & B-401 reject stale A writes, /account/wishlist GET & share 401 clear cache, and rapid A->B->A shares in-flight state without toggle drift', async () => {
+    const ctx = await browser!.newContext({
+      baseURL: origin,
+      viewport: { width: 1440, height: 900 },
+    })
+    const installMediaRoute = async (target: Page) => {
+      target.setDefaultTimeout(10000)
+      await target.route('**/*', (route) => {
+        const url = route.request().url()
+        if (url.startsWith(origin)) {
+          void route.continue()
+          return
+        }
+        if (url.includes('img.365d4u.com') || url.includes('img.3654u.top')) {
+          void route.fulfill({
+            status: 200,
+            contentType: 'image/svg+xml',
+            body: MOCK_JEWELRY_SVG,
+          })
+          return
+        }
+        void route.abort()
+      })
+    }
+
+    try {
+      const p = await ctx.newPage()
+      await installMediaRoute(p)
+      const authCookies = [
+        {
+          name: ACCESS_COOKIE_NAME,
+          value: 'at_fav_valid_r3',
+          url: origin,
+          httpOnly: true,
+        },
+        {
+          name: REFRESH_COOKIE_NAME,
+          value: 'rt_fav_valid_r3',
+          url: origin,
+          httpOnly: true,
+        },
+      ]
+      await ctx.addCookies(authCookies)
+
+      // --- 1a. Held A response + cross-tab sign-out -> releasing A MUST NOT re-write 88 / saved ---
+      await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+      const btnA = p.locator('[data-testid="pdp-wishlist-button"]').first()
+      const countA = p.locator('[data-testid="pdp-favorites-count"]').first()
+      await btnA.waitFor({ state: 'visible' })
+      assert.equal((await countA.textContent())?.trim(), '87')
+
+      const gateCrossTab = holdNextWishlistPost('prod_fav_custom_87')
+      await btnA.click()
+      await gateCrossTab.arrived
+      assert.equal((await countA.textContent())?.trim(), '88')
+
+      // Second tab signs out via real /account/wishlist Sign Out button (broadcasts cross-tab session change)
+      const tab2 = await ctx.newPage()
+      await installMediaRoute(tab2)
+      await tab2.goto(`${origin}/account/wishlist`, { waitUntil: 'networkidle' })
+      const signOutBtn = tab2.locator('button:visible', { hasText: /Sign out/i }).first()
+      await signOutBtn.waitFor({ state: 'visible' })
+      await Promise.all([
+        tab2.waitForURL(/\/account\/login/),
+        signOutBtn.click(),
+      ])
+      await tab2.close()
+
+      // Tab 1 must immediately reset to 87 / unsaved
+      await p.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+        const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+        return (
+          btn?.getAttribute('data-saved') === 'false' &&
+          cnt?.textContent?.trim() === '87' &&
+          !(btn as HTMLButtonElement | null)?.disabled
+        )
+      })
+
+      // Release delayed 200 response for A (and keep SSR detail at base 87 to prove cache stays clean)
+      forceDynamicDetailBaseOnly = true
+      gateCrossTab.release()
+      await p.waitForTimeout(300)
+
+      assert.equal(await btnA.getAttribute('data-saved'), 'false')
+      assert.equal((await countA.textContent())?.trim(), '87')
+
+      // Navigating A -> /shop -> B -> Back to A must still show 87 / unsaved
+      await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+      await p.waitForURL(/\/shop$/)
+      await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
+      await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
+      await p.goBack()
+      await p.waitForURL(/\/shop$/)
+      await p.goBack()
+      await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+      await p.locator('[data-testid="pdp-wishlist-button"]').first().waitFor({ state: 'visible' })
+      assert.equal(await btnA.getAttribute('data-saved'), 'false')
+      assert.equal((await countA.textContent())?.trim(), '87')
+
+      // --- 1b. Held A response + B returns 401 -> releasing A MUST NOT pollute A cache ---
+      resetWishlistMockState()
+      await ctx.addCookies(authCookies)
+      await p.goto('/shop', { waitUntil: 'networkidle' })
+      await p.locator('[data-waterfall-card="prod_fav_custom_87"]').first().click()
+      await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+      await btnA.waitFor({ state: 'visible' })
+
+      const gateB401 = holdNextWishlistPost('prod_fav_custom_87')
+      await btnA.click()
+      await gateB401.arrived
+
+      // Navigate to B and trigger 401 on B's wishlist click
+      await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+      await p.waitForURL(/\/shop$/)
+      await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
+      await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
+      forceWishlistPostStatusByProduct.set('prod_fav_standard_248', 401)
+      await Promise.all([
+        p.waitForURL(/\/account\/login\?next=/),
+        p.locator('[data-testid="pdp-wishlist-button"]').first().click(),
+      ])
+
+      // Now release A's old 200 response -> must be dropped due to bumped sessionEpoch
+      forceDynamicDetailBaseOnly = true
+      gateB401.release()
+      await p.waitForTimeout(300)
+
+      await p.goBack()
+      await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
+      await p.goBack()
+      await p.waitForURL(/\/shop$/)
+      await p.goBack()
+      await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+      await btnA.waitFor({ state: 'visible' })
+      assert.equal(await btnA.getAttribute('data-saved'), 'false')
+      assert.equal((await countA.textContent())?.trim(), '87')
+
+      // --- 2a & 2b. /account/wishlist GET 401 and Share POST 401 both clear A's confirmed cache ---
+      for (const mode of ['get_401', 'share_401'] as const) {
+        resetWishlistMockState()
+        await ctx.addCookies(authCookies)
+        await p.goto('/shop', { waitUntil: 'networkidle' })
+        await p.locator('[data-waterfall-card="prod_fav_custom_87"]').first().click()
+        await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+        await btnA.waitFor({ state: 'visible' })
+        await btnA.click()
+        await p.waitForFunction(() => {
+          const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+          const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+          return (
+            btn?.getAttribute('data-saved') === 'true' &&
+            cnt?.textContent?.trim() === '88' &&
+            !(btn as HTMLButtonElement | null)?.disabled
+          )
+        })
+
+        if (mode === 'get_401') {
+          forceWishlistGetStatus = 401
+        } else {
+          forceWishlistShareStatus = 401
+        }
+
+        // SPA navigate to /account/wishlist via site header Account link -> Saved Items tab
+        await p.locator('header a[href="/account"]:visible').first().click()
+        await p.waitForURL(/\/account$/)
+        const wishlistNav = p.locator('a[href="/account/wishlist"]:visible').first()
+        await wishlistNav.waitFor({ state: 'visible' })
+
+        if (mode === 'get_401') {
+          await Promise.all([
+            p.waitForURL(/\/account\/login\?next=%2Faccount%2Fwishlist/),
+            wishlistNav.click(),
+          ])
+        } else {
+          await wishlistNav.click()
+          await p.waitForURL(/\/account\/wishlist$/)
+          const shareBtn = p.locator('button', { hasText: /Share Collection/i }).first()
+          await shareBtn.waitFor({ state: 'visible' })
+          await Promise.all([
+            p.waitForURL(/\/account\/login\?next=%2Faccount%2Fwishlist/),
+            shareBtn.click(),
+          ])
+        }
+
+        // Return to A via pure SPA history navigation (zero full-page reload) -> confirmed cache MUST be cleared
+        forceDynamicDetailBaseOnly = true
+        await p.goBack()
+        await p.waitForURL(/\/account$/)
+        await p.goBack()
+        await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+        await btnA.waitFor({ state: 'visible' })
+        assert.equal(
+          await btnA.getAttribute('data-saved'),
+          'false',
+          `${mode}: returning to A via SPA must show cleared unsaved state`
+        )
+        assert.equal((await countA.textContent())?.trim(), '87')
+      }
+
+      // --- 3. Rapid A (held) -> B -> immediately back to A -> release A -> live refresh to 88/saved + explicit action ---
+      resetWishlistMockState()
+      await ctx.addCookies(authCookies)
+      await p.goto('/shop', { waitUntil: 'networkidle' })
+      await p.locator('[data-waterfall-card="prod_fav_custom_87"]').first().click()
+      await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+      await btnA.waitFor({ state: 'visible' })
+      assert.equal((await countA.textContent())?.trim(), '87')
+
+      const gateRapid = holdNextWishlistPost('prod_fav_custom_87')
+      await btnA.click()
+      await gateRapid.arrived
+      // Explicit action: 'save' must have been sent (never ambiguous 'toggle')
+      assert.deepEqual(capturedWishlistMutations.at(-1), {
+        product_id: 'prod_fav_custom_87',
+        action: 'save',
+      })
+
+      // While A is still in flight, switch to B, then IMMEDIATELY come back to A
+      await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+      await p.waitForURL(/\/shop$/)
+      await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
+      await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
+      await p.locator('[data-testid="pdp-wishlist-button"]').first().waitFor({ state: 'visible' })
+
+      await p.goBack()
+      await p.waitForURL(/\/shop$/)
+      await p.goBack()
+      await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+      await btnA.waitFor({ state: 'visible' })
+
+      // Newly mounted A must IMMEDIATELY reflect shared in-flight state (88, saved, disabled)
+      await p.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="pdp-wishlist-button"]') as HTMLButtonElement | null
+        const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+        return (
+          btn?.getAttribute('data-saved') === 'true' &&
+          cnt?.textContent?.trim() === '88' &&
+          btn?.disabled === true
+        )
+      })
+
+      // Now release A's response -> newly mounted A must settle to enabled 88 / saved on both main & sticky bar
+      gateRapid.release()
+      await p.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="pdp-wishlist-button"]') as HTMLButtonElement | null
+        const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+        return (
+          btn?.getAttribute('data-saved') === 'true' &&
+          cnt?.textContent?.trim() === '88' &&
+          btn?.disabled === false
+        )
+      })
+
+      await p.evaluate(() => window.scrollTo(0, 950))
+      const stickyBar = p.locator('[data-pdp-sticky-bar="true"]')
+      await p.waitForFunction(() => {
+        const el = document.querySelector('[data-pdp-sticky-bar="true"]')
+        return el?.getAttribute('data-pdp-sticky-visible') === 'true'
+      })
+      const stickyWishlist = stickyBar.locator('button[aria-label*="wishlist"]').first()
+      assert.equal(await stickyWishlist.getAttribute('aria-pressed'), 'true')
+      assert.equal((await stickyWishlist.textContent())?.trim(), '88')
+
+      // Subsequent click sends explicit 'remove' and cleanly reverts to 87 / unsaved
+      await p.evaluate(() => window.scrollTo(0, 0))
+      await btnA.click()
+      await p.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="pdp-wishlist-button"]') as HTMLButtonElement | null
+        const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+        return (
+          btn?.getAttribute('data-saved') === 'false' &&
+          cnt?.textContent?.trim() === '87' &&
+          btn?.disabled === false
+        )
+      })
+      assert.deepEqual(capturedWishlistMutations.at(-1), {
+        product_id: 'prod_fav_custom_87',
+        action: 'remove',
+      })
+      assert.equal(savedSet.has('prod_fav_custom_87'), false)
+    } finally {
+      await ctx.close()
+    }
   })
 })
