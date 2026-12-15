@@ -25,6 +25,7 @@ import type {
 } from '@/lib/catalog-api'
 import { resolveReviewDisplayTitle } from '@/lib/customer-says'
 import {
+  resolveSessionAccountKey,
   resolveSessionPrefill,
   type FeedbackAuthState,
   type FeedbackSubmissionReceipt,
@@ -116,13 +117,17 @@ export function CustomerReviewsClient({
   const [submittedReceipt, setSubmittedReceipt] =
     useState<FeedbackSubmissionReceipt | null>(null)
 
-  // Lazy signed-in customer check (fetched ONLY on user modal open, invalidated on session change)
+  // Lazy signed-in customer check (fetched ONLY on user modal open, invalidated on session change or 401)
   const [authState, setAuthState] = useState<FeedbackAuthState>('idle')
+  const [sessionAccountKey, setSessionAccountKey] = useState<string | null>(null)
   const [sessionPrefill, setSessionPrefill] =
     useState<SessionPrefillResult | null>(null)
   const [sessionEpoch, setSessionEpoch] = useState(0)
   const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
   const sessionGenerationRef = useRef(0)
+  const staleAfter401Ref = useRef(false)
+  const isModalOpenRef = useRef(false)
+  isModalOpenRef.current = writeOpen
   const writeTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const reviewLifecycleKey = `customer-says:${pageData.currentPage}:${activeRating ?? 'all'}:${activeSort}:${writeSeq}`
@@ -134,16 +139,6 @@ export function CustomerReviewsClient({
     rating: activeRating,
     sort: activeSort,
   })
-
-  useEffect(() => {
-    return subscribeSessionChanges(() => {
-      sessionGenerationRef.current += 1
-      sessionFetchStateRef.current = 'idle'
-      setAuthState('idle')
-      setSessionPrefill(null)
-      setSessionEpoch((prev) => prev + 1)
-    })
-  }, [])
 
   const requestSessionLazily = useCallback((force = false) => {
     if (
@@ -160,10 +155,13 @@ export function CustomerReviewsClient({
       .then((session) => {
         if (sessionGenerationRef.current !== generation) return
         sessionFetchStateRef.current = 'loaded'
+        staleAfter401Ref.current = false
         if (session.authenticated && session.customer) {
+          setSessionAccountKey(resolveSessionAccountKey(session))
           setSessionPrefill(resolveSessionPrefill(session))
           setAuthState('authenticated')
         } else {
+          setSessionAccountKey(null)
           setSessionPrefill(null)
           setAuthState('unauthenticated')
         }
@@ -171,10 +169,41 @@ export function CustomerReviewsClient({
       .catch(() => {
         if (sessionGenerationRef.current !== generation) return
         sessionFetchStateRef.current = 'idle'
+        setSessionAccountKey(null)
         setSessionPrefill(null)
         setAuthState('error')
       })
   }, [])
+
+  const handleSessionExpired = useCallback(() => {
+    sessionGenerationRef.current += 1
+    sessionFetchStateRef.current = 'idle'
+    staleAfter401Ref.current = true
+    setSessionAccountKey(null)
+    setSessionPrefill(null)
+  }, [])
+
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      sessionGenerationRef.current += 1
+      sessionFetchStateRef.current = 'idle'
+      staleAfter401Ref.current = false
+      setSessionAccountKey(null)
+      setSessionPrefill(null)
+      setSessionEpoch((prev) => prev + 1)
+      if (isModalOpenRef.current) {
+        requestSessionLazily(true)
+      } else {
+        setAuthState('idle')
+      }
+    })
+  }, [requestSessionLazily])
+
+  useEffect(() => {
+    if (writeOpen && authState === 'idle') {
+      requestSessionLazily(true)
+    }
+  }, [writeOpen, authState, requestSessionLazily])
 
   const openWriteReviewModal = () => {
     setSubmittedReceipt(null)
@@ -464,12 +493,18 @@ export function CustomerReviewsClient({
           setWriteOpen(open)
           if (!open) {
             setWriteSeq((prev) => prev + 1)
+            if (staleAfter401Ref.current) {
+              staleAfter401Ref.current = false
+              setAuthState('idle')
+            }
           }
         }}
         lifecycleKey={reviewLifecycleKey}
         sessionEpoch={sessionEpoch}
         authState={authState}
+        accountKey={sessionAccountKey}
         onRetryAuth={() => requestSessionLazily(true)}
+        onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         prefill={sessionPrefill}
         returnFocusRef={writeTriggerRef}

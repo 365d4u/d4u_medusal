@@ -1168,10 +1168,10 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     await section.waitFor({ state: 'visible' })
     await section.locator('[data-pdp-tab="qa"]').click()
 
-    // Paginate from Page 1 -> Page 2 via Older link
+    // Paginate from Page 1 -> Page 2 via Older link and wait for Page 2 RSC commit
     await section.locator('a', { hasText: 'Older →' }).click()
     await p.waitForURL((u) => u.searchParams.get('discussion_page') === '2')
-    await section.waitFor({ state: 'visible' })
+    await section.locator('text=Page 2 of 2').waitFor({ state: 'visible' })
 
     // On Page 2, switch to Reviews, open Write a Review, fill draft & start in-flight POST
     await section.locator('[data-pdp-tab="reviews"]').click()
@@ -1185,8 +1185,9 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     // Navigate back to Page 1 while the Page 2 review POST is still in flight
     await p.goBack()
     await p.waitForURL((u) => !u.searchParams.get('discussion_page'))
-    await section.waitFor({ state: 'visible' })
     await p.locator('[data-pdp-write-review-modal="true"]').waitFor({ state: 'hidden' })
+    await section.locator('[data-pdp-tab="qa"]').click()
+    await section.locator('text=Page 1 of 2').waitFor({ state: 'visible' })
 
     // Modal must be closed on Page 1
     assert.equal(await p.locator('[data-pdp-write-review-modal="true"]').isVisible(), false)

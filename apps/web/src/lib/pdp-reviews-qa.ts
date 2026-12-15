@@ -1,5 +1,6 @@
 import type { PublicStoreReview } from './catalog-api.ts'
 import { hasReviewMojibake } from './customer-says.ts'
+import { toSafeImageUrl, toSafeVideoUrl } from './media-url.ts'
 
 export const PDP_INTERACTION_TAB_EVENT = 'd4u:pdp-interaction-tab'
 export const DEFAULT_PDP_CURATED_REVIEW_LIMIT = 6
@@ -32,6 +33,244 @@ export interface FeedbackSubmissionReceipt {
   requiresApproval: boolean
   title: string
   notice: string
+}
+
+export interface SavedFeedbackAttachment {
+  type: 'image' | 'video'
+  url: string
+}
+
+export interface SavedFeedbackDraft {
+  version: 1
+  kind: 'review' | 'qa'
+  accountKey: string
+  savedAt: number
+  productId?: string
+  replyTarget?: { id: string; name: string } | null
+  rating?: number
+  name: string
+  content: string
+  attachments: SavedFeedbackAttachment[]
+}
+
+const FEEDBACK_DRAFT_STORAGE_PREFIX = 'd4u:feedback-draft:v1'
+const FEEDBACK_DRAFT_MAX_AGE_MS = 2 * 60 * 60 * 1000 // 2 hours
+
+/**
+ * Extracts a stable, account-scoped identifier from a verified `/account/api/auth/session`
+ * payload so saved re-auth drafts are strictly bound to the originating customer account.
+ */
+export function resolveSessionAccountKey(
+  session: {
+    authenticated?: boolean
+    customer?: {
+      id?: string | null
+      email?: string | null
+    } | null
+  } | null
+): string | null {
+  if (!session?.authenticated || !session.customer) return null
+  const id = typeof session.customer.id === 'string' ? session.customer.id.trim() : ''
+  if (id) return `id:${id}`
+  const email =
+    typeof session.customer.email === 'string'
+      ? session.customer.email.trim().toLowerCase()
+      : ''
+  if (email) return `email:${email}`
+  return null
+}
+
+export function buildFeedbackDraftStorageKey(
+  kind: 'review' | 'qa',
+  productId?: string
+): string {
+  if (kind === 'qa') {
+    const cleanId = typeof productId === 'string' ? productId.trim() : ''
+    return `${FEEDBACK_DRAFT_STORAGE_PREFIX}:qa:${cleanId || 'default'}`
+  }
+  return `${FEEDBACK_DRAFT_STORAGE_PREFIX}:review`
+}
+
+function getBrowserSessionStorage(
+  explicit?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  if (explicit !== undefined) return explicit
+  if (typeof window === 'undefined') return null
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+export function clearSavedFeedbackDraft(
+  kind: 'review' | 'qa',
+  productId?: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+): void {
+  const store = getBrowserSessionStorage(storage)
+  if (!store) return
+  try {
+    store.removeItem(buildFeedbackDraftStorageKey(kind, productId))
+  } catch {
+    // Ignore storage errors in restricted browsing contexts.
+  }
+}
+
+export function saveFeedbackDraft(
+  draft: Omit<SavedFeedbackDraft, 'version' | 'savedAt'> & { savedAt?: number },
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+): boolean {
+  const store = getBrowserSessionStorage(storage)
+  if (!store || !draft.accountKey.trim()) return false
+  const hasPayload =
+    draft.content.trim().length > 0 ||
+    draft.attachments.length > 0 ||
+    (draft.kind === 'review' &&
+      typeof draft.rating === 'number' &&
+      draft.rating !== 5)
+  if (!hasPayload) return false
+
+  const payload: SavedFeedbackDraft = {
+    version: 1,
+    kind: draft.kind,
+    accountKey: draft.accountKey.trim(),
+    savedAt: typeof draft.savedAt === 'number' ? draft.savedAt : Date.now(),
+    ...(draft.productId ? { productId: draft.productId.trim() } : {}),
+    ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
+    ...(typeof draft.rating === 'number' ? { rating: draft.rating } : {}),
+    name: draft.name.slice(0, 100),
+    content: draft.content.slice(0, 5000),
+    attachments: draft.attachments.slice(0, draft.kind === 'qa' ? 20 : 5),
+  }
+
+  try {
+    store.setItem(
+      buildFeedbackDraftStorageKey(draft.kind, draft.productId),
+      JSON.stringify(payload)
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Restores a 401-saved feedback draft strictly for the matching signed-in account.
+ * Automatically clears the draft from sessionStorage when expired, malformed, or
+ * accessed by a different signed-in account (preventing cross-account draft leakage).
+ */
+export function readFeedbackDraftForAccount(
+  options: {
+    kind: 'review' | 'qa'
+    productId?: string
+    accountKey: string | null | undefined
+    nowMs?: number
+  },
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+): SavedFeedbackDraft | null {
+  const store = getBrowserSessionStorage(storage)
+  const cleanAccountKey = options.accountKey?.trim() || ''
+  if (!store || !cleanAccountKey) return null
+
+  const storageKey = buildFeedbackDraftStorageKey(options.kind, options.productId)
+  let raw: string | null = null
+  try {
+    raw = store.getItem(storageKey)
+  } catch {
+    return null
+  }
+  if (!raw) return null
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    clearSavedFeedbackDraft(options.kind, options.productId, store)
+    return null
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    clearSavedFeedbackDraft(options.kind, options.productId, store)
+    return null
+  }
+
+  const rec = parsed as Record<string, unknown>
+  const nowMs = options.nowMs ?? Date.now()
+  const savedAt = typeof rec.savedAt === 'number' ? rec.savedAt : 0
+  const draftAccountKey =
+    typeof rec.accountKey === 'string' ? rec.accountKey.trim() : ''
+
+  if (
+    rec.version !== 1 ||
+    rec.kind !== options.kind ||
+    !draftAccountKey ||
+    !Number.isFinite(savedAt) ||
+    nowMs - savedAt > FEEDBACK_DRAFT_MAX_AGE_MS ||
+    savedAt - nowMs > 60_000
+  ) {
+    clearSavedFeedbackDraft(options.kind, options.productId, store)
+    return null
+  }
+
+  // Different customer signed in -> purge previous user's draft immediately.
+  if (draftAccountKey !== cleanAccountKey) {
+    clearSavedFeedbackDraft(options.kind, options.productId, store)
+    return null
+  }
+
+  const maxAttachments = options.kind === 'qa' ? 20 : 5
+  const rawAttachments = Array.isArray(rec.attachments) ? rec.attachments : []
+  const attachments: SavedFeedbackAttachment[] = []
+  for (const item of rawAttachments) {
+    if (attachments.length >= maxAttachments) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const att = item as Record<string, unknown>
+    if (att.type === 'image') {
+      const safe = toSafeImageUrl(att.url)
+      if (safe) attachments.push({ type: 'image', url: safe })
+    } else if (att.type === 'video') {
+      const safe = toSafeVideoUrl(att.url)
+      if (safe) attachments.push({ type: 'video', url: safe })
+    }
+  }
+
+  let replyTarget: { id: string; name: string } | null = null
+  if (
+    options.kind === 'qa' &&
+    rec.replyTarget &&
+    typeof rec.replyTarget === 'object' &&
+    !Array.isArray(rec.replyTarget)
+  ) {
+    const rt = rec.replyTarget as Record<string, unknown>
+    const rtId = typeof rt.id === 'string' ? rt.id.trim() : ''
+    const rtName = typeof rt.name === 'string' ? rt.name.trim() : ''
+    if (rtId && rtName) {
+      replyTarget = { id: rtId.slice(0, 120), name: rtName.slice(0, 100) }
+    }
+  }
+
+  const rating =
+    options.kind === 'review' &&
+    typeof rec.rating === 'number' &&
+    Number.isInteger(rec.rating) &&
+    rec.rating >= 1 &&
+    rec.rating <= 5
+      ? rec.rating
+      : undefined
+
+  return {
+    version: 1,
+    kind: options.kind,
+    accountKey: draftAccountKey,
+    savedAt,
+    ...(options.productId ? { productId: options.productId.trim() } : {}),
+    ...(replyTarget ? { replyTarget } : {}),
+    ...(rating !== undefined ? { rating } : {}),
+    name: typeof rec.name === 'string' ? rec.name.slice(0, 100) : '',
+    content: typeof rec.content === 'string' ? rec.content.slice(0, 5000) : '',
+    attachments,
+  }
 }
 
 /**

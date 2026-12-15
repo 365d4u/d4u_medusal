@@ -4,6 +4,7 @@ import {
   buildForwardedClientHeaders,
   createRequestAuthContext,
   executeAuthenticatedMedusa,
+  isJwtAccessTokenExpired,
   isSecureCookieRequest,
   isSessionAuth401,
   jsonBffResponse,
@@ -341,25 +342,37 @@ async function forwardFeedbackSubmission(
   })
 
   if (result.status >= 200 && result.status < 300) {
-    const rawStatus = result.body.status
-    const requiresApproval =
-      typeof result.body.requires_approval === 'boolean'
-        ? result.body.requires_approval
-        : rawStatus !== 'approved'
-    const status: 'pending' | 'approved' =
-      rawStatus === 'approved' && !requiresApproval ? 'approved' : 'pending'
+    const reviewId =
+      typeof result.body.review_id === 'string'
+        ? result.body.review_id.trim()
+        : ''
+    if (result.body.success !== true || !reviewId) {
+      return jsonBffResponse(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: 'Unable to confirm your submission right now. Please try again.',
+        },
+        { status: 502, setCookies: result.setCookies }
+      )
+    }
+
+    const isExplicitlyApproved =
+      result.body.status === 'approved' &&
+      result.body.requires_approval === false
+    const requiresApproval = !isExplicitlyApproved
+    const status: 'pending' | 'approved' = isExplicitlyApproved
+      ? 'approved'
+      : 'pending'
 
     return jsonBffResponse(
       {
         success: true,
-        review_id:
-          typeof result.body.review_id === 'string' ? result.body.review_id : null,
+        review_id: reviewId,
         status,
         requires_approval: requiresApproval,
-        message:
-          status === 'pending' || requiresApproval
-            ? 'Thank you! Your submission has been received and is pending moderation.'
-            : 'Thank you! Your submission has been published.',
+        message: isExplicitlyApproved
+          ? 'Thank you! Your submission has been published.'
+          : 'Thank you! Your submission has been received and is pending moderation.',
       },
       { status: 200, setCookies: result.setCookies }
     )
@@ -749,7 +762,14 @@ export async function handleReviewMediaUpload(
     return null
   }
 
-  if (!authContext.accessToken && authContext.refreshToken && !authContext.didRefresh) {
+  const accessTokenExpired =
+    Boolean(authContext.accessToken) &&
+    isJwtAccessTokenExpired(authContext.accessToken, nowFn())
+
+  if (
+    (!authContext.accessToken || accessTokenExpired) &&
+    !authContext.didRefresh
+  ) {
     const refreshFailure = await performRefresh()
     if (refreshFailure) return refreshFailure
   }

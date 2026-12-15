@@ -36,6 +36,7 @@ import {
   formatStoreReviewsTabCount,
   PDP_INTERACTION_TAB_EVENT,
   resolveInitialPdpInteractionTab,
+  resolveSessionAccountKey,
   resolveSessionPrefill,
   selectCuratedStoreReviews,
   type FeedbackAuthState,
@@ -197,13 +198,17 @@ export function ProductDiscussionClient({
   const [reviewSuccessReceipt, setReviewSuccessReceipt] =
     useState<FeedbackSubmissionReceipt | null>(null)
 
-  // Lazy signed-in customer session check (fetched ONLY on user modal open, invalidated on session change)
+  // Lazy signed-in customer session check (fetched ONLY on user modal open, invalidated on session change or 401)
   const [authState, setAuthState] = useState<FeedbackAuthState>('idle')
+  const [sessionAccountKey, setSessionAccountKey] = useState<string | null>(null)
   const [sessionPrefill, setSessionPrefill] =
     useState<SessionPrefillResult | null>(null)
   const [sessionEpoch, setSessionEpoch] = useState(0)
   const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
   const sessionGenerationRef = useRef(0)
+  const staleAfter401Ref = useRef(false)
+  const isModalOpenRef = useRef(false)
+  isModalOpenRef.current = qaModalOpen || writeReviewOpen
 
   const sectionRef = useRef<HTMLElement | null>(null)
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null)
@@ -239,17 +244,6 @@ export function ProductDiscussionClient({
     }
   }, [])
 
-  // Subscribe to global account session changes (login / logout / switch)
-  useEffect(() => {
-    return subscribeSessionChanges(() => {
-      sessionGenerationRef.current += 1
-      sessionFetchStateRef.current = 'idle'
-      setAuthState('idle')
-      setSessionPrefill(null)
-      setSessionEpoch((prev) => prev + 1)
-    })
-  }, [])
-
   const requestSessionLazily = useCallback((force = false) => {
     if (
       !force &&
@@ -265,10 +259,13 @@ export function ProductDiscussionClient({
       .then((session) => {
         if (sessionGenerationRef.current !== generation) return
         sessionFetchStateRef.current = 'loaded'
+        staleAfter401Ref.current = false
         if (session.authenticated && session.customer) {
+          setSessionAccountKey(resolveSessionAccountKey(session))
           setSessionPrefill(resolveSessionPrefill(session))
           setAuthState('authenticated')
         } else {
+          setSessionAccountKey(null)
           setSessionPrefill(null)
           setAuthState('unauthenticated')
         }
@@ -277,10 +274,43 @@ export function ProductDiscussionClient({
         // Allow retry on the next modal open or explicit retry click
         if (sessionGenerationRef.current !== generation) return
         sessionFetchStateRef.current = 'idle'
+        setSessionAccountKey(null)
         setSessionPrefill(null)
         setAuthState('error')
       })
   }, [])
+
+  const handleSessionExpired = useCallback(() => {
+    sessionGenerationRef.current += 1
+    sessionFetchStateRef.current = 'idle'
+    staleAfter401Ref.current = true
+    setSessionAccountKey(null)
+    setSessionPrefill(null)
+  }, [])
+
+  // Subscribe to global account session changes (login / logout / switch across tabs)
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      sessionGenerationRef.current += 1
+      sessionFetchStateRef.current = 'idle'
+      staleAfter401Ref.current = false
+      setSessionAccountKey(null)
+      setSessionPrefill(null)
+      setSessionEpoch((prev) => prev + 1)
+      if (isModalOpenRef.current) {
+        requestSessionLazily(true)
+      } else {
+        setAuthState('idle')
+      }
+    })
+  }, [requestSessionLazily])
+
+  // Guarantee an open modal never stalls in idle state without an active session verification
+  useEffect(() => {
+    if ((qaModalOpen || writeReviewOpen) && authState === 'idle') {
+      requestSessionLazily(true)
+    }
+  }, [qaModalOpen, writeReviewOpen, authState, requestSessionLazily])
 
   // Reset both Q&A and Store Review modals/drafts/in-flight requests when product or Q&A page changes
   useEffect(() => {
@@ -1200,12 +1230,18 @@ export function ProductDiscussionClient({
           if (!open) {
             setReplyTarget(null)
             setQaModalSeq((prev) => prev + 1)
+            if (staleAfter401Ref.current) {
+              staleAfter401Ref.current = false
+              setAuthState('idle')
+            }
           }
         }}
         lifecycleKey={qaLifecycleKey}
         sessionEpoch={sessionEpoch}
         authState={authState}
+        accountKey={sessionAccountKey}
         onRetryAuth={() => requestSessionLazily(true)}
+        onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         productId={productId}
         replyTarget={replyTarget}
@@ -1229,12 +1265,18 @@ export function ProductDiscussionClient({
           setWriteReviewOpen(open)
           if (!open) {
             setWriteReviewSeq((prev) => prev + 1)
+            if (staleAfter401Ref.current) {
+              staleAfter401Ref.current = false
+              setAuthState('idle')
+            }
           }
         }}
         lifecycleKey={reviewLifecycleKey}
         sessionEpoch={sessionEpoch}
         authState={authState}
+        accountKey={sessionAccountKey}
         onRetryAuth={() => requestSessionLazily(true)}
+        onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         prefill={sessionPrefill}
         returnFocusRef={reviewTriggerRef}

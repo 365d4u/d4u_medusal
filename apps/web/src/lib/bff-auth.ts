@@ -161,6 +161,35 @@ export function isValidDeviceId(value: string | null | undefined): value is stri
   return typeof value === 'string' && VALID_DEVICE_ID_PATTERN.test(value)
 }
 
+/**
+ * Inspects a JWT access token's `exp` claim (without signature verification, which
+ * remains authoritative on the backend) to detect locally expired JWTs before
+ * dispatching upstream business requests. Opaque or malformed tokens return `false`.
+ */
+export function isJwtAccessTokenExpired(
+  token: string | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (typeof token !== 'string') return false
+  const parts = token.trim().split('.')
+  if (parts.length !== 3 || !parts[1]) return false
+  try {
+    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8')
+    const payload = JSON.parse(payloadJson) as Record<string, unknown>
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp)
+    ) {
+      return false
+    }
+    return payload.exp * 1000 <= nowMs
+  } catch {
+    return false
+  }
+}
+
 interface UpstreamJsonResponse {
   status: number
   ok: boolean
@@ -1399,7 +1428,14 @@ export async function executeAuthenticatedMedusa(
     return null
   }
 
-  if (!authContext.accessToken && authContext.refreshToken && !authContext.didRefresh) {
+  const accessTokenExpired =
+    Boolean(authContext.accessToken) &&
+    isJwtAccessTokenExpired(authContext.accessToken, nowFn())
+
+  if (
+    (!authContext.accessToken || accessTokenExpired) &&
+    !authContext.didRefresh
+  ) {
     const failure = await performRefresh()
     if (failure) return failure
   }

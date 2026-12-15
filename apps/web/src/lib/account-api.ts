@@ -311,11 +311,14 @@ const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
 ])
 
 const ALLOWED_EXACT_STOREFRONT_PATHS = new Set(['/cart', '/shop', '/customer-says'])
+const MAX_ACCOUNT_NEXT_PATH_LENGTH = 256
 
 function isAllowedCustomerSaysSearch(searchParams: URLSearchParams): boolean {
   const allowedKeys = new Set(['page', 'rating', 'sort'])
+  const seenKeys = new Set<string>()
   for (const [key, value] of searchParams.entries()) {
-    if (!allowedKeys.has(key)) return false
+    if (!allowedKeys.has(key) || seenKeys.has(key)) return false
+    seenKeys.add(key)
     if (key === 'page' && !/^[1-9]\d{0,4}$/.test(value)) return false
     if (key === 'rating' && !/^[1-5]$/.test(value)) return false
     if (
@@ -398,6 +401,7 @@ export function sanitizeAccountNextPath(
   const trimmed = raw.trim()
   if (
     !trimmed ||
+    trimmed.length > MAX_ACCOUNT_NEXT_PATH_LENGTH ||
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
     trimmed.includes('\\') ||

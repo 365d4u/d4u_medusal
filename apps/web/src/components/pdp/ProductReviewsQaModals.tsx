@@ -30,9 +30,12 @@ import type { PublicMediaAttachment } from '@/lib/catalog-api'
 import { trackLead } from '@/lib/tracking'
 import {
   buildFeedbackLoginHref,
+  clearSavedFeedbackDraft,
   mapFeedbackSubmissionError,
   mapMediaUploadError,
+  readFeedbackDraftForAccount,
   resolveFeedbackSubmissionReceipt,
+  saveFeedbackDraft,
   validateQaSubmission,
   validateStoreReviewSubmission,
   type FeedbackAuthState,
@@ -240,7 +243,13 @@ function PendingModerationReceiptPanel({
   )
 }
 
-function SessionExpiredInlineAlert({ loginHref }: { loginHref: string }) {
+function SessionExpiredInlineAlert({
+  loginHref,
+  onBeforeSignIn,
+}: {
+  loginHref: string
+  onBeforeSignIn?: () => void
+}) {
   return (
     <div
       role="alert"
@@ -248,11 +257,12 @@ function SessionExpiredInlineAlert({ loginHref }: { loginHref: string }) {
       className="rounded-xl border border-[#0B0B0B] bg-[#F6F6F6] px-4 py-3.5 space-y-2.5"
     >
       <p className="m-0 text-[13px] font-medium leading-[1.55] text-[#0B0B0B]">
-        Your session has expired. Your draft is still here — please sign in again to submit.
+        Your session has expired. Your draft is saved — please sign in again to continue.
       </p>
       <Link
         href={loginHref}
         prefetch={false}
+        onClick={onBeforeSignIn}
         data-feedback-reauth-cta="true"
         className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-1.5 text-[12.5px] font-medium text-white no-underline hover:bg-[#262626] transition-colors"
       >
@@ -268,7 +278,9 @@ export interface AskQuestionModalProps {
   lifecycleKey: string
   sessionEpoch: number
   authState: FeedbackAuthState
+  accountKey: string | null
   onRetryAuth: () => void
+  onSessionExpired?: () => void
   loginFallbackPath: string
   productId: string
   replyTarget: { id: string; name: string } | null
@@ -283,7 +295,9 @@ export function AskQuestionModal({
   lifecycleKey,
   sessionEpoch,
   authState,
+  accountKey,
   onRetryAuth,
+  onSessionExpired,
   loginFallbackPath,
   productId,
   replyTarget,
@@ -294,6 +308,11 @@ export function AskQuestionModal({
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
   const [attachments, setAttachments] = useState<UploadedReviewMedia[]>([])
+  const [restoredReplyTarget, setRestoredReplyTarget] = useState<{
+    id: string
+    name: string
+  } | null>(null)
+  const [draftRestored, setDraftRestored] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -305,11 +324,48 @@ export function AskQuestionModal({
   const submitAbortRef = useRef<AbortController | null>(null)
   const nameDirtyRef = useRef(false)
   const lastSessionEpochRef = useRef(sessionEpoch)
+  const lastAccountKeyRef = useRef<string | null>(accountKey)
+  const restoredDraftForOpenRef = useRef(false)
+
+  if (accountKey) {
+    lastAccountKeyRef.current = accountKey
+  }
+
+  const effectiveReplyTarget = replyTarget ?? restoredReplyTarget
 
   const loginHref = useMemo(
     () => (open ? buildFeedbackLoginHref(loginFallbackPath) : `/account/login?next=${encodeURIComponent(loginFallbackPath)}`),
     [open, loginFallbackPath]
   )
+
+  const persistDraftForReauth = (override?: {
+    name?: string
+    content?: string
+    attachments?: UploadedReviewMedia[]
+    replyTarget?: { id: string; name: string } | null
+  }) => {
+    const key = accountKey || lastAccountKeyRef.current
+    if (!key) return
+    saveFeedbackDraft({
+      kind: 'qa',
+      accountKey: key,
+      productId,
+      replyTarget:
+        override && 'replyTarget' in override
+          ? override.replyTarget ?? null
+          : effectiveReplyTarget,
+      name: override?.name ?? name,
+      content: override?.content ?? content,
+      attachments: override?.attachments ?? attachments,
+    })
+  }
+
+  const handleModalOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && !sessionExpired && draftRestored) {
+      clearSavedFeedbackDraft('qa', productId)
+    }
+    onOpenChange(nextOpen)
+  }
 
   // Isolate every open / target / product / page lifecycle cleanly
   useEffect(() => {
@@ -317,9 +373,12 @@ export function AskQuestionModal({
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
     nameDirtyRef.current = false
+    restoredDraftForOpenRef.current = false
     setName('')
     setContent('')
     setAttachments([])
+    setRestoredReplyTarget(null)
+    setDraftRestored(false)
     setUploading(false)
     setSubmitting(false)
     setError(null)
@@ -333,6 +392,36 @@ export function AskQuestionModal({
     lastSessionEpochRef.current = sessionEpoch
     if (!nameDirtyRef.current) setName('')
   }, [sessionEpoch])
+
+  // Restore same-account 401 draft from sessionStorage (and purge any different-account draft)
+  useEffect(() => {
+    if (!open || authState !== 'authenticated' || !accountKey) return
+    if (restoredDraftForOpenRef.current) return
+    restoredDraftForOpenRef.current = true
+
+    const saved = readFeedbackDraftForAccount({
+      kind: 'qa',
+      productId,
+      accountKey,
+    })
+    if (!saved) return
+    if (replyTarget && saved.replyTarget?.id !== replyTarget.id) return
+
+    if (saved.name.trim()) {
+      nameDirtyRef.current = true
+      setName(saved.name)
+    }
+    if (saved.content) {
+      setContent(saved.content)
+    }
+    if (saved.attachments.length > 0) {
+      setAttachments(saved.attachments)
+    }
+    if (!replyTarget && saved.replyTarget) {
+      setRestoredReplyTarget(saved.replyTarget)
+    }
+    setDraftRestored(true)
+  }, [open, lifecycleKey, authState, accountKey, productId, replyTarget])
 
   // Apply signed-in prefill only into untouched, empty fields
   useEffect(() => {
@@ -378,18 +467,22 @@ export function AskQuestionModal({
     setUploading(true)
 
     const failures: string[] = []
+    let latestAttachments = [...attachments]
     try {
       for (const file of files.slice(0, remaining)) {
         if (activeSeqRef.current !== requestSeq) return
         try {
           const res = await uploadReviewMediaFile(file)
           if (activeSeqRef.current !== requestSeq) return
-          setAttachments((prev) => [...prev, res])
+          latestAttachments = [...latestAttachments, res]
+          setAttachments(latestAttachments)
         } catch (err) {
           if (activeSeqRef.current !== requestSeq) return
           if (err instanceof ReviewMediaUploadError && err.status === 401) {
+            persistDraftForReauth({ attachments: latestAttachments })
             setSessionExpired(true)
             setError(null)
+            onSessionExpired?.()
             return
           }
           const label = file.name.trim() || 'Selected file'
@@ -427,7 +520,7 @@ export function AskQuestionModal({
     const requestSeq = activeSeqRef.current
     const capturedLifecycleKey = lifecycleKey
     const capturedProductId = productId
-    const capturedReplyTarget = replyTarget
+    const capturedReplyTarget = effectiveReplyTarget
     const controller = new AbortController()
     submitAbortRef.current?.abort()
     submitAbortRef.current = controller
@@ -461,14 +554,19 @@ export function AskQuestionModal({
       if (activeSeqRef.current !== requestSeq) return
 
       if (res.status === 401) {
+        persistDraftForReauth({ replyTarget: capturedReplyTarget })
         setSessionExpired(true)
+        onSessionExpired?.()
         return
       }
 
-      if (!res.ok || !body?.success) {
+      if (!res.ok || body?.success !== true) {
         setError(mapFeedbackSubmissionError(body?.code, res.status, 'qa'))
         return
       }
+
+      clearSavedFeedbackDraft('qa', capturedProductId)
+      setDraftRestored(false)
 
       if (!capturedReplyTarget) {
         trackLead({
@@ -487,6 +585,7 @@ export function AskQuestionModal({
       activeSeqRef.current += 1
       setContent('')
       setAttachments([])
+      setRestoredReplyTarget(null)
       if (receipt.status === 'pending' || receipt.requiresApproval) {
         setPendingReceipt(receipt)
       }
@@ -501,13 +600,15 @@ export function AskQuestionModal({
     }
   }
 
-  const title = replyTarget ? `Reply to ${replyTarget.name}` : 'Ask a Question'
-  const description = replyTarget
+  const title = effectiveReplyTarget
+    ? `Reply to ${effectiveReplyTarget.name}`
+    : 'Ask a Question'
+  const description = effectiveReplyTarget
     ? 'Share an answer or follow-up note with the studio thread.'
     : 'Ask our jewelers about sizing, chain pairings, solid gold upgrades, or custom engraving.'
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={handleModalOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay
           data-pdp-modal-overlay="qa"
@@ -552,14 +653,14 @@ export function AskQuestionModal({
           {pendingReceipt ? (
             <PendingModerationReceiptPanel
               receipt={pendingReceipt}
-              onDone={() => onOpenChange(false)}
+              onDone={() => handleModalOpenChange(false)}
             />
           ) : authState !== 'authenticated' ? (
             <FeedbackAuthGatePanel
               authState={authState}
               kind="qa"
               loginHref={loginHref}
-              onCancel={() => onOpenChange(false)}
+              onCancel={() => handleModalOpenChange(false)}
               onRetryAuth={onRetryAuth}
             />
           ) : (
@@ -567,6 +668,15 @@ export function AskQuestionModal({
               onSubmit={handleSubmit}
               className="overflow-y-auto px-6 py-5 space-y-4"
             >
+              {draftRestored ? (
+                <p
+                  data-feedback-draft-restored="true"
+                  className="m-0 rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2 text-[12.5px] font-medium text-[#0B0B0B]"
+                >
+                  Your unsent draft has been restored.
+                </p>
+              ) : null}
+
               <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
                 <span className="font-medium text-[#0B0B0B]">
                   {displayIdentity
@@ -612,7 +722,7 @@ export function AskQuestionModal({
                   htmlFor="pdp-qa-content"
                   className="block text-[12.5px] font-medium text-[#0B0B0B] mb-1.5"
                 >
-                  {replyTarget ? 'Your Reply *' : 'Your Question *'}
+                  {effectiveReplyTarget ? 'Your Reply *' : 'Your Question *'}
                 </label>
                 <textarea
                   id="pdp-qa-content"
@@ -623,7 +733,7 @@ export function AskQuestionModal({
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                   placeholder={
-                    replyTarget
+                    effectiveReplyTarget
                       ? 'Write your reply...'
                       : 'Ask about stone clarity, sizing, solid gold upgrades, or shipping timing...'
                   }
@@ -689,7 +799,10 @@ export function AskQuestionModal({
               </div>
 
               {sessionExpired ? (
-                <SessionExpiredInlineAlert loginHref={loginHref} />
+                <SessionExpiredInlineAlert
+                  loginHref={loginHref}
+                  onBeforeSignIn={() => persistDraftForReauth()}
+                />
               ) : null}
 
               {error ? (
@@ -701,7 +814,7 @@ export function AskQuestionModal({
               <div className="flex items-center justify-end gap-2.5 border-t border-[#E5E5E5] pt-4">
                 <button
                   type="button"
-                  onClick={() => onOpenChange(false)}
+                  onClick={() => handleModalOpenChange(false)}
                   className="rounded-full border border-[#E5E5E5] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer"
                 >
                   Cancel
@@ -713,7 +826,7 @@ export function AskQuestionModal({
                 >
                   {submitting
                     ? 'Posting...'
-                    : replyTarget
+                    : effectiveReplyTarget
                       ? 'Post Reply'
                       : 'Post Question'}
                 </button>
@@ -732,7 +845,9 @@ export interface WriteStoreReviewModalProps {
   lifecycleKey: string
   sessionEpoch: number
   authState: FeedbackAuthState
+  accountKey: string | null
   onRetryAuth: () => void
+  onSessionExpired?: () => void
   loginFallbackPath: string
   prefill: SessionPrefillResult | null
   returnFocusRef?: RefObject<HTMLElement | null>
@@ -745,7 +860,9 @@ export function WriteStoreReviewModal({
   lifecycleKey,
   sessionEpoch,
   authState,
+  accountKey,
   onRetryAuth,
+  onSessionExpired,
   loginFallbackPath,
   prefill,
   returnFocusRef,
@@ -755,6 +872,7 @@ export function WriteStoreReviewModal({
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
   const [attachments, setAttachments] = useState<UploadedReviewMedia[]>([])
+  const [draftRestored, setDraftRestored] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -766,11 +884,42 @@ export function WriteStoreReviewModal({
   const submitAbortRef = useRef<AbortController | null>(null)
   const nameDirtyRef = useRef(false)
   const lastSessionEpochRef = useRef(sessionEpoch)
+  const lastAccountKeyRef = useRef<string | null>(accountKey)
+  const restoredDraftForOpenRef = useRef(false)
+
+  if (accountKey) {
+    lastAccountKeyRef.current = accountKey
+  }
 
   const loginHref = useMemo(
     () => (open ? buildFeedbackLoginHref(loginFallbackPath) : `/account/login?next=${encodeURIComponent(loginFallbackPath)}`),
     [open, loginFallbackPath]
   )
+
+  const persistDraftForReauth = (override?: {
+    rating?: number
+    name?: string
+    content?: string
+    attachments?: UploadedReviewMedia[]
+  }) => {
+    const key = accountKey || lastAccountKeyRef.current
+    if (!key) return
+    saveFeedbackDraft({
+      kind: 'review',
+      accountKey: key,
+      rating: override?.rating ?? rating,
+      name: override?.name ?? name,
+      content: override?.content ?? content,
+      attachments: override?.attachments ?? attachments,
+    })
+  }
+
+  const handleModalOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && !sessionExpired && draftRestored) {
+      clearSavedFeedbackDraft('review')
+    }
+    onOpenChange(nextOpen)
+  }
 
   // Isolate every modal open lifecycle cleanly
   useEffect(() => {
@@ -778,10 +927,12 @@ export function WriteStoreReviewModal({
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
     nameDirtyRef.current = false
+    restoredDraftForOpenRef.current = false
     setRating(5)
     setName('')
     setContent('')
     setAttachments([])
+    setDraftRestored(false)
     setUploading(false)
     setSubmitting(false)
     setError(null)
@@ -795,6 +946,34 @@ export function WriteStoreReviewModal({
     lastSessionEpochRef.current = sessionEpoch
     if (!nameDirtyRef.current) setName('')
   }, [sessionEpoch])
+
+  // Restore same-account 401 draft from sessionStorage (and purge any different-account draft)
+  useEffect(() => {
+    if (!open || authState !== 'authenticated' || !accountKey) return
+    if (restoredDraftForOpenRef.current) return
+    restoredDraftForOpenRef.current = true
+
+    const saved = readFeedbackDraftForAccount({
+      kind: 'review',
+      accountKey,
+    })
+    if (!saved) return
+
+    if (typeof saved.rating === 'number') {
+      setRating(saved.rating)
+    }
+    if (saved.name.trim()) {
+      nameDirtyRef.current = true
+      setName(saved.name)
+    }
+    if (saved.content) {
+      setContent(saved.content)
+    }
+    if (saved.attachments.length > 0) {
+      setAttachments(saved.attachments)
+    }
+    setDraftRestored(true)
+  }, [open, lifecycleKey, authState, accountKey])
 
   // Apply signed-in prefill only into untouched, empty fields
   useEffect(() => {
@@ -839,18 +1018,22 @@ export function WriteStoreReviewModal({
     setUploading(true)
 
     const failures: string[] = []
+    let latestAttachments = [...attachments]
     try {
       for (const file of files.slice(0, remaining)) {
         if (activeSeqRef.current !== requestSeq) return
         try {
           const res = await uploadReviewMediaFile(file)
           if (activeSeqRef.current !== requestSeq) return
-          setAttachments((prev) => [...prev, res])
+          latestAttachments = [...latestAttachments, res]
+          setAttachments(latestAttachments)
         } catch (err) {
           if (activeSeqRef.current !== requestSeq) return
           if (err instanceof ReviewMediaUploadError && err.status === 401) {
+            persistDraftForReauth({ attachments: latestAttachments })
             setSessionExpired(true)
             setError(null)
+            onSessionExpired?.()
             return
           }
           const label = file.name.trim() || 'Selected file'
@@ -920,14 +1103,19 @@ export function WriteStoreReviewModal({
       if (activeSeqRef.current !== requestSeq) return
 
       if (res.status === 401) {
+        persistDraftForReauth()
         setSessionExpired(true)
+        onSessionExpired?.()
         return
       }
 
-      if (!res.ok || !body?.success) {
+      if (!res.ok || body?.success !== true) {
         setError(mapFeedbackSubmissionError(body?.code, res.status, 'review'))
         return
       }
+
+      clearSavedFeedbackDraft('review')
+      setDraftRestored(false)
 
       const receipt = resolveFeedbackSubmissionReceipt(body, 'review')
 
@@ -950,7 +1138,7 @@ export function WriteStoreReviewModal({
   }
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={handleModalOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay
           data-pdp-modal-overlay="write-review"
@@ -995,14 +1183,14 @@ export function WriteStoreReviewModal({
           {pendingReceipt ? (
             <PendingModerationReceiptPanel
               receipt={pendingReceipt}
-              onDone={() => onOpenChange(false)}
+              onDone={() => handleModalOpenChange(false)}
             />
           ) : authState !== 'authenticated' ? (
             <FeedbackAuthGatePanel
               authState={authState}
               kind="review"
               loginHref={loginHref}
-              onCancel={() => onOpenChange(false)}
+              onCancel={() => handleModalOpenChange(false)}
               onRetryAuth={onRetryAuth}
             />
           ) : (
@@ -1010,6 +1198,15 @@ export function WriteStoreReviewModal({
               onSubmit={handleSubmit}
               className="overflow-y-auto px-6 py-5 space-y-4"
             >
+              {draftRestored ? (
+                <p
+                  data-feedback-draft-restored="true"
+                  className="m-0 rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2 text-[12.5px] font-medium text-[#0B0B0B]"
+                >
+                  Your unsent draft has been restored.
+                </p>
+              ) : null}
+
               <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
                 <span className="font-medium text-[#0B0B0B]">
                   {displayIdentity
@@ -1160,7 +1357,10 @@ export function WriteStoreReviewModal({
               </div>
 
               {sessionExpired ? (
-                <SessionExpiredInlineAlert loginHref={loginHref} />
+                <SessionExpiredInlineAlert
+                  loginHref={loginHref}
+                  onBeforeSignIn={() => persistDraftForReauth()}
+                />
               ) : null}
 
               {error ? (
@@ -1172,7 +1372,7 @@ export function WriteStoreReviewModal({
               <div className="flex items-center justify-end gap-2.5 border-t border-[#E5E5E5] pt-4">
                 <button
                   type="button"
-                  onClick={() => onOpenChange(false)}
+                  onClick={() => handleModalOpenChange(false)}
                   className="rounded-full border border-[#E5E5E5] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer"
                 >
                   Cancel
