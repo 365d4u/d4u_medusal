@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Loader2,
   PenLine,
   Play,
   X,
@@ -18,20 +19,26 @@ import {
   WriteStoreReviewModal,
   type SolidMediaLightboxState,
 } from '@/components/pdp/ProductReviewsQaModals'
-import { fetchAccountSession } from '@/lib/account-api'
 import type {
   PublicReviewsPage,
   PublicStoreReview,
 } from '@/lib/catalog-api'
 import { resolveReviewDisplayTitle } from '@/lib/customer-says'
 import {
-  resolveSessionAccountKey,
-  resolveSessionPrefill,
+  invalidateFeedbackSessionCache,
+  probeFeedbackSession,
+  readFeedbackSessionSnapshot,
+  subscribeSessionChangesWithCache,
+} from '@/lib/feedback-auth-session'
+import {
+  buildFeedbackLoginHref,
+  parseFeedbackReturnIntent,
+  stripFeedbackIntentParamsFromUrl,
   type FeedbackAuthState,
   type FeedbackSubmissionReceipt,
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
-import { subscribeSessionChanges } from '@/lib/store-api'
+import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export interface CustomerReviewsClientProps {
   pageData: PublicReviewsPage
@@ -117,14 +124,21 @@ export function CustomerReviewsClient({
   const [submittedReceipt, setSubmittedReceipt] =
     useState<FeedbackSubmissionReceipt | null>(null)
 
-  // Lazy signed-in customer check (fetched ONLY on user modal open, invalidated on session change or 401)
+  // Shared lazy auth check: unauthenticated clicks redirect directly to /account/login (zero modal)
   const [authState, setAuthState] = useState<FeedbackAuthState>('idle')
   const [sessionAccountKey, setSessionAccountKey] = useState<string | null>(null)
   const [sessionPrefill, setSessionPrefill] =
     useState<SessionPrefillResult | null>(null)
   const [sessionEpoch, setSessionEpoch] = useState(0)
-  const sessionFetchStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
-  const sessionGenerationRef = useRef(0)
+  const [checkingAuth, setCheckingAuth] = useState(false)
+  const [authProbeError, setAuthProbeError] = useState<{
+    message: string
+    loginHref: string
+  } | null>(null)
+
+  const mountedRef = useRef(true)
+  const actionSeqRef = useRef(0)
+  const openModalVerifySeqRef = useRef(0)
   const staleAfter401Ref = useRef(false)
   const isModalOpenRef = useRef(false)
   isModalOpenRef.current = writeOpen
@@ -140,76 +154,165 @@ export function CustomerReviewsClient({
     sort: activeSort,
   })
 
-  const requestSessionLazily = useCallback((force = false) => {
-    if (
-      !force &&
-      (sessionFetchStateRef.current === 'loaded' ||
-        sessionFetchStateRef.current === 'loading')
-    ) {
-      return
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
     }
-    sessionFetchStateRef.current = 'loading'
+  }, [])
+
+  const redirectToLoginForReview = useCallback(() => {
+    const loginHref = buildFeedbackLoginHref(loginFallbackPath, {
+      type: 'review',
+    })
+    if (typeof navigateRespectingPrivacyBoundary === 'function') {
+      navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))
+    } else {
+      router.push(loginHref)
+    }
+  }, [loginFallbackPath, router])
+
+  const openAuthenticatedReviewModal = useCallback(
+    (accountKey: string | null, prefill: SessionPrefillResult | null) => {
+      staleAfter401Ref.current = false
+      setSessionAccountKey(accountKey)
+      setSessionPrefill(prefill)
+      setAuthState('authenticated')
+      setSubmittedReceipt(null)
+      setAuthProbeError(null)
+      setWriteSeq((prev) => prev + 1)
+      setWriteOpen(true)
+    },
+    []
+  )
+
+  const reverifyOpenModalSession = useCallback((force = true) => {
+    const verifySeq = ++openModalVerifySeqRef.current
     setAuthState('loading')
-    const generation = sessionGenerationRef.current
-    void fetchAccountSession()
-      .then((session) => {
-        if (sessionGenerationRef.current !== generation) return
-        sessionFetchStateRef.current = 'loaded'
-        staleAfter401Ref.current = false
-        if (session.authenticated && session.customer) {
-          setSessionAccountKey(resolveSessionAccountKey(session))
-          setSessionPrefill(resolveSessionPrefill(session))
-          setAuthState('authenticated')
-        } else {
-          setSessionAccountKey(null)
-          setSessionPrefill(null)
-          setAuthState('unauthenticated')
-        }
-      })
-      .catch(() => {
-        if (sessionGenerationRef.current !== generation) return
-        sessionFetchStateRef.current = 'idle'
+    void probeFeedbackSession({ force }).then((result) => {
+      if (!mountedRef.current || openModalVerifySeqRef.current !== verifySeq) return
+      if (result.status === 'stale') return
+      staleAfter401Ref.current = false
+      if (result.status === 'authenticated') {
+        setSessionAccountKey(result.accountKey)
+        setSessionPrefill(result.prefill)
+        setAuthState('authenticated')
+      } else if (result.status === 'unauthenticated') {
+        setSessionAccountKey(null)
+        setSessionPrefill(null)
+        setAuthState('unauthenticated')
+      } else {
         setSessionAccountKey(null)
         setSessionPrefill(null)
         setAuthState('error')
-      })
+      }
+    })
   }, [])
 
   const handleSessionExpired = useCallback(() => {
-    sessionGenerationRef.current += 1
-    sessionFetchStateRef.current = 'idle'
+    openModalVerifySeqRef.current += 1
+    actionSeqRef.current += 1
+    invalidateFeedbackSessionCache()
     staleAfter401Ref.current = true
     setSessionAccountKey(null)
     setSessionPrefill(null)
   }, [])
 
   useEffect(() => {
-    return subscribeSessionChanges(() => {
-      sessionGenerationRef.current += 1
-      sessionFetchStateRef.current = 'idle'
+    return subscribeSessionChangesWithCache(() => {
+      openModalVerifySeqRef.current += 1
+      actionSeqRef.current += 1
       staleAfter401Ref.current = false
+      setCheckingAuth(false)
+      setAuthProbeError(null)
       setSessionAccountKey(null)
       setSessionPrefill(null)
       setSessionEpoch((prev) => prev + 1)
       if (isModalOpenRef.current) {
-        requestSessionLazily(true)
+        reverifyOpenModalSession(true)
       } else {
         setAuthState('idle')
       }
     })
-  }, [requestSessionLazily])
+  }, [reverifyOpenModalSession])
 
   useEffect(() => {
     if (writeOpen && authState === 'idle') {
-      requestSessionLazily(true)
+      reverifyOpenModalSession(true)
     }
-  }, [writeOpen, authState, requestSessionLazily])
+  }, [writeOpen, authState, reverifyOpenModalSession])
+
+  // Auto-open Write a Review modal after returning from `/account/login?next=/customer-says?...&open=review`
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const parsed = parseFeedbackReturnIntent(window.location.search, 'customer-says')
+    if (!parsed.hasIntentParams) return
+
+    const stripIntentUrl = () => {
+      const cleaned = stripFeedbackIntentParamsFromUrl(window.location.href)
+      if (cleaned) {
+        window.history.replaceState(window.history.state, '', cleaned)
+      }
+    }
+
+    if (!parsed.intent) {
+      stripIntentUrl()
+      return
+    }
+
+    let cancelled = false
+    void probeFeedbackSession().then((result) => {
+      if (cancelled || !mountedRef.current) return
+      if (result.status === 'stale') return
+      stripIntentUrl()
+      if (result.status === 'authenticated') {
+        openAuthenticatedReviewModal(result.accountKey, result.prefill)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [loginFallbackPath, openAuthenticatedReviewModal])
 
   const openWriteReviewModal = () => {
-    setSubmittedReceipt(null)
-    setWriteSeq((prev) => prev + 1)
-    setWriteOpen(true)
-    requestSessionLazily()
+    if (checkingAuth) return
+    setAuthProbeError(null)
+
+    const cached = readFeedbackSessionSnapshot()
+    if (cached.status === 'unauthenticated') {
+      redirectToLoginForReview()
+      return
+    }
+    if (cached.status === 'authenticated') {
+      openAuthenticatedReviewModal(cached.accountKey, cached.prefill)
+      return
+    }
+
+    const actionSeq = ++actionSeqRef.current
+    setCheckingAuth(true)
+    void probeFeedbackSession()
+      .then((result) => {
+        if (!mountedRef.current || actionSeqRef.current !== actionSeq) return
+        if (result.status === 'authenticated') {
+          openAuthenticatedReviewModal(result.accountKey, result.prefill)
+        } else if (result.status === 'unauthenticated') {
+          redirectToLoginForReview()
+        } else if (result.status === 'error') {
+          setAuthProbeError({
+            message:
+              'Unable to verify your sign-in status right now. Please try again, or sign in to continue.',
+            loginHref: buildFeedbackLoginHref(loginFallbackPath, {
+              type: 'review',
+            }),
+          })
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && actionSeqRef.current === actionSeq) {
+          setCheckingAuth(false)
+        }
+      })
   }
 
   const openReviewLightbox = (review: PublicStoreReview, startIndex: number) => {
@@ -251,6 +354,42 @@ export function CustomerReviewsClient({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+      ) : null}
+
+      {!writeOpen && authProbeError ? (
+        <div
+          role="alert"
+          data-feedback-auth-probe-error="true"
+          className="rounded-xl border border-[#0B0B0B] bg-[#F6F6F6] px-4 py-3.5 text-[13px] text-[#0B0B0B] flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="font-medium">{authProbeError.message}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openWriteReviewModal}
+              data-feedback-auth-probe-retry="true"
+              className="rounded-full bg-[#0B0B0B] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+            >
+              Try Again
+            </button>
+            <Link
+              href={authProbeError.loginHref}
+              prefetch={false}
+              data-feedback-auth-probe-login="true"
+              className="rounded-full border border-[#0B0B0B] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F0F0F0] transition-colors"
+            >
+              Sign In
+            </Link>
+            <button
+              type="button"
+              onClick={() => setAuthProbeError(null)}
+              aria-label="Dismiss sign-in status error"
+              className="text-[#0B0B0B] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -307,11 +446,18 @@ export function CustomerReviewsClient({
           <button
             ref={writeTriggerRef}
             type="button"
+            disabled={checkingAuth}
+            aria-busy={checkingAuth}
             onClick={openWriteReviewModal}
             data-customer-says-write-review-trigger="true"
-            className="inline-flex items-center gap-2 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13.5px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
+            data-feedback-auth-checking={checkingAuth ? 'true' : undefined}
+            className="inline-flex items-center gap-2 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer"
           >
-            <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+            {checkingAuth ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+            ) : (
+              <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+            )}
             <span>Write a Review</span>
           </button>
         </div>
@@ -495,6 +641,7 @@ export function CustomerReviewsClient({
             setWriteSeq((prev) => prev + 1)
             if (staleAfter401Ref.current) {
               staleAfter401Ref.current = false
+              invalidateFeedbackSessionCache()
               setAuthState('idle')
             }
           }
@@ -503,7 +650,7 @@ export function CustomerReviewsClient({
         sessionEpoch={sessionEpoch}
         authState={authState}
         accountKey={sessionAccountKey}
-        onRetryAuth={() => requestSessionLazily(true)}
+        onRetryAuth={() => reverifyOpenModalSession(true)}
         onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         prefill={sessionPrefill}

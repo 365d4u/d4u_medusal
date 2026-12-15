@@ -1,4 +1,8 @@
-import type { PublicStoreReview } from './catalog-api.ts'
+import { sanitizeAccountNextPath } from './account-api.ts'
+import type {
+  ProductDiscussionComment,
+  PublicStoreReview,
+} from './catalog-api.ts'
 import { hasReviewMojibake } from './customer-says.ts'
 import { toSafeImageUrl, toSafeVideoUrl } from './media-url.ts'
 
@@ -273,23 +277,240 @@ export function readFeedbackDraftForAccount(
   }
 }
 
-/**
- * Builds the `/account/login?next=...` redirect target for feedback/Q&A auth gates,
- * preserving the shopper's current pathname and query string safely.
- */
-export function buildFeedbackLoginHref(fallbackPath: string): string {
-  const safeFallback =
-    fallbackPath.startsWith('/') && !fallbackPath.startsWith('//')
-      ? fallbackPath
-      : '/customer-says'
-  let target = safeFallback
-  if (typeof window !== 'undefined') {
-    const candidate = `${window.location.pathname}${window.location.search}`
-    if (candidate.startsWith('/') && !candidate.startsWith('//')) {
-      target = candidate
+export type FeedbackReturnIntent =
+  | { type: 'review' }
+  | { type: 'question' }
+  | { type: 'reply'; replyTo: string }
+
+export const FEEDBACK_REPLY_TO_PATTERN = /^[A-Za-z0-9_-]{1,120}$/
+const SAFE_PDP_RETURN_PATH_PATTERN = /^\/product\/[A-Za-z0-9._-]{1,160}$/
+
+function formatPathWithParams(pathname: string, params: URLSearchParams): string {
+  const qs = params.toString()
+  return qs ? `${pathname}?${qs}` : pathname
+}
+
+function extractSafeBaseFeedbackParams(
+  pathname: string,
+  searchParams: URLSearchParams
+): URLSearchParams {
+  const clean = new URLSearchParams()
+  const seen = new Set<string>()
+  if (pathname === '/customer-says') {
+    for (const [key, value] of searchParams.entries()) {
+      if (seen.has(key)) continue
+      if (key === 'page' && /^[1-9]\d{0,4}$/.test(value)) {
+        seen.add(key)
+        clean.set(key, value)
+      } else if (key === 'rating' && /^[1-5]$/.test(value)) {
+        seen.add(key)
+        clean.set(key, value)
+      } else if (
+        key === 'sort' &&
+        (value === 'date_desc' || value === 'rating_desc' || value === 'rating_asc')
+      ) {
+        seen.add(key)
+        clean.set(key, value)
+      }
+    }
+    return clean
+  }
+  if (SAFE_PDP_RETURN_PATH_PATTERN.test(pathname)) {
+    for (const [key, value] of searchParams.entries()) {
+      if (seen.has(key)) continue
+      if (key === 'discussion_page' && /^[1-9]\d{0,4}$/.test(value)) {
+        seen.add(key)
+        clean.set(key, value)
+      }
     }
   }
-  return `/account/login?next=${encodeURIComponent(target)}`
+  return clean
+}
+
+/**
+ * Builds the `/account/login?next=...` redirect target for feedback/Q&A flows,
+ * preserving allowlisted page filters plus an optional return intent (`open=review`,
+ * `open=question`, or `open=reply&replyTo=<id>`). Every returned `next` path is
+ * validated through `sanitizeAccountNextPath` (<=256 chars, unique keys, zero open redirects).
+ */
+export function buildFeedbackLoginHref(
+  fallbackPath: string,
+  intent?: FeedbackReturnIntent | null,
+  currentHrefOverride?: string | null
+): string {
+  const safeFallback = sanitizeAccountNextPath(fallbackPath, '/customer-says')
+  let rawCandidate = safeFallback
+  if (typeof currentHrefOverride === 'string') {
+    if (currentHrefOverride.startsWith('/') && !currentHrefOverride.startsWith('//')) {
+      rawCandidate = currentHrefOverride
+    }
+  } else if (typeof window !== 'undefined') {
+    const winCandidate = `${window.location.pathname}${window.location.search}`
+    if (winCandidate.startsWith('/') && !winCandidate.startsWith('//')) {
+      rawCandidate = winCandidate
+    }
+  }
+
+  let pathname = '/customer-says'
+  let baseParams = new URLSearchParams()
+  const parseBase = (candidate: string): boolean => {
+    try {
+      const parsed = new URL(candidate, 'https://account.local')
+      if (parsed.origin !== 'https://account.local') return false
+      if (
+        parsed.pathname !== '/customer-says' &&
+        !SAFE_PDP_RETURN_PATH_PATTERN.test(parsed.pathname)
+      ) {
+        return false
+      }
+      pathname = parsed.pathname
+      baseParams = extractSafeBaseFeedbackParams(parsed.pathname, parsed.searchParams)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  if (!parseBase(rawCandidate)) {
+    parseBase(safeFallback)
+  }
+
+  const candidates: string[] = []
+  const pushWithIntent = (
+    paramsSource: URLSearchParams,
+    extra: ReadonlyArray<readonly [string, string]>
+  ) => {
+    const nextParams = new URLSearchParams(paramsSource.toString())
+    for (const [k, v] of extra) {
+      nextParams.set(k, v)
+    }
+    candidates.push(formatPathWithParams(pathname, nextParams))
+  }
+
+  if (intent) {
+    if (intent.type === 'review') {
+      pushWithIntent(baseParams, [['open', 'review']])
+      pushWithIntent(new URLSearchParams(), [['open', 'review']])
+    } else if (SAFE_PDP_RETURN_PATH_PATTERN.test(pathname)) {
+      if (intent.type === 'reply') {
+        const cleanReplyTo = intent.replyTo.trim()
+        if (FEEDBACK_REPLY_TO_PATTERN.test(cleanReplyTo)) {
+          pushWithIntent(baseParams, [
+            ['open', 'reply'],
+            ['replyTo', cleanReplyTo],
+          ])
+          pushWithIntent(new URLSearchParams(), [
+            ['open', 'reply'],
+            ['replyTo', cleanReplyTo],
+          ])
+        }
+        pushWithIntent(baseParams, [['open', 'question']])
+        pushWithIntent(new URLSearchParams(), [['open', 'question']])
+      } else {
+        pushWithIntent(baseParams, [['open', 'question']])
+        pushWithIntent(new URLSearchParams(), [['open', 'question']])
+      }
+    }
+  }
+
+  candidates.push(formatPathWithParams(pathname, baseParams))
+  candidates.push(pathname)
+  candidates.push(safeFallback)
+
+  let resolvedTarget = '/customer-says'
+  for (const candidate of candidates) {
+    const sanitized = sanitizeAccountNextPath(candidate, '')
+    if (sanitized) {
+      resolvedTarget = sanitized
+      break
+    }
+  }
+
+  return `/account/login?next=${encodeURIComponent(resolvedTarget)}`
+}
+
+/**
+ * Parses one-time feedback auto-open query parameters (`open`, `replyTo`) after login return.
+ */
+export function parseFeedbackReturnIntent(
+  search: string | null | undefined,
+  scope: 'customer-says' | 'pdp'
+): {
+  hasIntentParams: boolean
+  intent: FeedbackReturnIntent | null
+} {
+  if (typeof search !== 'string' || !search.trim()) {
+    return { hasIntentParams: false, intent: null }
+  }
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+  const hasIntentParams = params.has('open') || params.has('replyTo')
+  if (!hasIntentParams) {
+    return { hasIntentParams: false, intent: null }
+  }
+
+  const openVal = params.get('open')?.trim() ?? ''
+  if (scope === 'customer-says') {
+    return {
+      hasIntentParams: true,
+      intent: openVal === 'review' ? { type: 'review' } : null,
+    }
+  }
+
+  if (openVal === 'review') {
+    return { hasIntentParams: true, intent: { type: 'review' } }
+  }
+  if (openVal === 'question') {
+    return { hasIntentParams: true, intent: { type: 'question' } }
+  }
+  if (openVal === 'reply') {
+    const replyTo = params.get('replyTo')?.trim() ?? ''
+    if (FEEDBACK_REPLY_TO_PATTERN.test(replyTo)) {
+      return { hasIntentParams: true, intent: { type: 'reply', replyTo } }
+    }
+  }
+  return { hasIntentParams: true, intent: null }
+}
+
+/**
+ * Removes temporary `open` and `replyTo` feedback return-intent parameters from a URL
+ * while preserving all other query parameters (`rating`, `sort`, `page`, `discussion_page`)
+ * and any hash fragment. Returns `null` when neither parameter is present.
+ */
+export function stripFeedbackIntentParamsFromUrl(currentHref: string): string | null {
+  if (!currentHref) return null
+  try {
+    const parsed = new URL(currentHref, 'https://account.local')
+    if (!parsed.searchParams.has('open') && !parsed.searchParams.has('replyTo')) {
+      return null
+    }
+    parsed.searchParams.delete('open')
+    parsed.searchParams.delete('replyTo')
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Recursively locates a discussion comment or nested reply by ID for auto-opening
+ * a Reply modal after login return.
+ */
+export function findDiscussionCommentById(
+  threads: ReadonlyArray<ProductDiscussionComment>,
+  targetId: string
+): { id: string; name: string } | null {
+  const cleanTarget = targetId.trim()
+  if (!cleanTarget) return null
+  for (const comment of threads) {
+    if (comment.id === cleanTarget) {
+      return { id: comment.id, name: comment.reviewerName }
+    }
+    if (comment.children.length > 0) {
+      const nested = findDiscussionCommentById(comment.children, cleanTarget)
+      if (nested) return nested
+    }
+  }
+  return null
 }
 
 /**
