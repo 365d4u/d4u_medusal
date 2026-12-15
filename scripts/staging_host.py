@@ -415,14 +415,29 @@ def restart(service, legacy=False):
             time.sleep(2)
 
 
+# Load the heavy providers before the checkout loader's 800 ms database probe.
+# Keep the warm module cache and preflight pool in the CLI's own Node process.
+BACKEND_WARMUP = (
+    "(async () => {"
+    " require('./src/modules/r2-file');"
+    " require('./src/modules/paypal');"
+    " require('./src/modules/oceanpayment');"
+    " require('@medusajs/framework');"
+    " await require('./src/lib/runtime-preflight').runtimePreflight();"
+    " })()"
+)
+
+
 def unit(app, cwd, node):
     path = f'Environment=PATH={node}:/usr/bin:/bin'
     if app == 'backend':
+        # With node -e the first argument is argv[1], just as in a direct CLI invocation.
+        start = BACKEND_WARMUP + ".then(() => require(process.argv[1]), () => process.exit(1))"
         return f"""[Service]
 WorkingDirectory={cwd}/.medusa/server
 {path}
 ExecStart=
-ExecStart={node}/node {cwd}/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port 9055
+ExecStart={node}/node --max-semi-space-size=64 -e "{start}" {cwd}/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port 9055
 """
     return f"""[Unit]
 Description=365D Medusa Web (test)
@@ -465,6 +480,9 @@ def build(app, release, node, archive, settings):
         atomic(cwd / '.env.production.local', data.encode(), owner=identity())
     npm = node + '/npm'
     stage('npm-ci')
+    if app == 'backend':
+        # Backend tsc also checks tests that import Playwright from the release root.
+        app_command(node, folder, npm, 'ci', '--ignore-scripts', '--include=dev', '--no-audit', '--no-fund')
     app_command(node, cwd, npm, 'ci', '--include=dev', '--no-audit', '--no-fund')
     if app == 'backend':
         stage('check-shared')
@@ -478,8 +496,8 @@ def build(app, release, node, archive, settings):
                 all((server / 'src' / (entry + '.js')).is_file() for entry in WOO_ENTRIES))
         stage('runtime-preflight')
         app_command(node, server, node + '/node', '-e',
-                    "require('./src/lib/runtime-preflight').runtimePreflight().then("
-                    "()=>process.exit(0),()=>process.exit(1))", settings=settings, timeout=45)
+                    BACKEND_WARMUP + ".then(() => process.exit(0), () => process.exit(1))",
+                    settings=settings, timeout=45)
     else:
         require((cwd / '.next/BUILD_ID').stat().st_size > 0)
     return cwd

@@ -101,13 +101,15 @@ def iam_settings(path):
 
 
 def package(app, ref):
-    paths = ['apps/' + app]
+    host.require(app in ('backend', 'web'))
+    paths = ['apps/' + app, 'packages/contracts']
     if app == 'backend':
-        paths.extend(['packages/contracts', 'packages/customization-core'])
+        paths.extend(['package.json', 'package-lock.json', 'packages/customization-core'])
     sha = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
                                   cwd=ROOT, stderr=subprocess.DEVNULL, text=True).strip()
-    archive = subprocess.check_output(['git', 'archive', '--format=tar.gz', sha, '--', *paths,
-                                       ':(exclude,glob)**/.env*'], cwd=ROOT, stderr=subprocess.DEVNULL)
+    excludes = [':(exclude,glob)**/' + pattern for pattern in ('.env*', '.env*/**', '.medusa/**', '.next/**')]
+    archive = subprocess.check_output(['git', 'archive', '--format=tar.gz', sha, '--', *paths, *excludes],
+                                      cwd=ROOT, stderr=subprocess.DEVNULL)
     validate_archive(app, paths, archive)
     return sha, archive
 
@@ -121,12 +123,15 @@ def validate_archive(app, paths, archive):
             if member.isfile():
                 host.require(any(path.is_relative_to(p) for p in paths)
                              and not set(path.parts).intersection({'.git', '.medusa', '.next', 'node_modules', '.private'})
-                             and not path.name.startswith('.env') and path.suffix not in ('.key', '.pem', '.log'))
+                             and not any(part.startswith('.env') for part in path.parts)
+                             and path.suffix not in ('.key', '.pem', '.log'))
                 files.add(path.as_posix())
     host.require(all(f'apps/{app}/{name}' in files for name in ('package.json', 'package-lock.json')))
+    host.require('packages/contracts/src/index.ts' in files)
     if app == 'backend':
+        host.require({'package.json', 'package-lock.json', 'packages/customization-core/src/index.ts'} <= files)
         for pkg in ('contracts', 'customization-core'):
-            host.require(f'packages/{pkg}/src/index.ts' in files and f'apps/backend/src/shared/{pkg}/index.ts' in files)
+            host.require(f'apps/backend/src/shared/{pkg}/index.ts' in files)
         host.require(all('apps/backend/src/' + p + '.ts' in files for p in host.WOO_ENTRIES),
                      'Woo Mobile is missing from the selected commit')
 
