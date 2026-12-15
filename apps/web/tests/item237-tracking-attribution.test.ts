@@ -26,6 +26,7 @@ import {
   AID_COOKIE_NAME,
   ATTR_COOKIE_MAX_AGE_SECONDS,
   ATTR_COOKIE_NAME,
+  BIND_COOKIE_NAME,
   MAX_ATTR_COOKIE_ENCODED_BYTES,
   bindCustomerAttributionOnAuth,
   captureAttribution,
@@ -2139,7 +2140,10 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
     const baseNow = Date.now()
     for (let idx = 0; idx < rawInputs.length; idx++) {
       const sample = rawInputs[idx]
-      const cStore = createMemoryCookieStore({ secure: true, initial: { [AID_COOKIE_NAME]: anonymousId } })
+      const cStore = createMemoryCookieStore({
+        secure: true,
+        initial: { [AID_COOKIE_NAME]: anonymousId, [BIND_COOKIE_NAME]: anonymousId },
+      })
       captureAttribution({
         pathname: '/shop',
         search: `?utm_source=ig&utm_content=${encodeURIComponent(sample)}`,

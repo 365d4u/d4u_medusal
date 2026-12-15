@@ -7,6 +7,7 @@ import { SiteHeader } from '@/components/layout/SiteHeader'
 import { DailyShipmentsToast } from '@/components/storefront/DailyShipmentsToast'
 import { isStandaloneAuthPath } from '@/lib/login-showcase'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
+import { isSensitivePrivacyRoute } from '@/lib/tracking'
 
 export interface StorefrontChromeProps {
   announcement?: TopAnnouncement
@@ -28,10 +29,11 @@ export function StorefrontChrome({
   children,
 }: StorefrontChromeProps) {
   const pathname = usePathname()
+  const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
 
   if (isStandaloneAuthPath(pathname)) {
     return (
-      <main id="main-content" className="min-h-dvh flex-1 flex flex-col">
+      <main id="main-content" className="min-h-dvh flex-1 flex flex-col" data-clarity-mask="true">
         {children}
       </main>
     )
@@ -44,7 +46,12 @@ export function StorefrontChrome({
         announcements={announcements}
         navItems={navItems}
       />
-      <div className="flex-1 flex flex-col">{children}</div>
+      <div
+        className="flex-1 flex flex-col"
+        {...(maskSensitiveRoute ? { 'data-clarity-mask': 'true' } : {})}
+      >
+        {children}
+      </div>
       <DailyShipmentsToast />
       <SiteFooter />
     </>

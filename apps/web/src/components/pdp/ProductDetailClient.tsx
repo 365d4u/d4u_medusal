@@ -76,6 +76,7 @@ import {
   parseMajorToCents,
 } from '@/lib/format'
 import {
+  navigateRespectingPrivacyBoundary,
   trackAddToWishlist,
   trackLead,
   trackViewItem,
@@ -646,7 +647,12 @@ export function ProductDetailClient({
           setWishlistMessage(
             'Your session expired. Please sign in again to remove this piece from your wishlist.'
           )
-          router.push(`/account/login?next=${encodeURIComponent(returnTo)}&reason=expired`)
+          const expiredLoginHref = `/account/login?next=${encodeURIComponent(returnTo)}&reason=expired`
+          if (typeof navigateRespectingPrivacyBoundary === 'function') {
+            navigateRespectingPrivacyBoundary(expiredLoginHref, (href) => router.push(href))
+          } else {
+            router.push(expiredLoginHref)
+          }
           return
         }
         const returnTo = `/product/${encodeURIComponent(requestHandle)}?wishlist=pending`
@@ -654,7 +660,12 @@ export function ProductDetailClient({
           productId: requestProductId,
           returnTo,
         })
-        router.push(`/account/login?next=${encodeURIComponent(returnTo)}`)
+        const loginHref = `/account/login?next=${encodeURIComponent(returnTo)}`
+        if (typeof navigateRespectingPrivacyBoundary === 'function') {
+          navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))
+        } else {
+          router.push(loginHref)
+        }
         return
       }
       setWishlistMessage(

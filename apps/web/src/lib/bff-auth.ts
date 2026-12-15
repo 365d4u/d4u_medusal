@@ -5,6 +5,7 @@ import {
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
 } from './bounded-json.ts'
+import { parseAnonymousId } from './tracking/attribution.ts'
 
 export {
   readBoundedJson,
@@ -1608,6 +1609,18 @@ export async function handlePublicAuthIssue(
   const parsedBody = await readAllowedJsonBody(request, allowedKeys)
   if (!parsedBody.ok) return parsedBody.response
 
+  // Non-blocking optional attribution anonymous_id passthrough (P2-A11): validates
+  // with the shared contract `trackingId` parser and drops malformed values cleanly
+  // rather than disrupting customer login/registration.
+  if ('anonymous_id' in parsedBody.body) {
+    const validAnon = parseAnonymousId(parsedBody.body.anonymous_id)
+    if (validAnon) {
+      parsedBody.body.anonymous_id = validAnon
+    } else {
+      delete parsedBody.body.anonymous_id
+    }
+  }
+
   const fetchImpl = runtime.fetchImpl ?? fetch
   const nowFn = runtime.nowMs ?? Date.now
   const secure = isSecureCookieRequest(request, runtime.env)
@@ -1719,6 +1732,7 @@ export const GOOGLE_AUTH_ALLOWED_FIELDS = [
   'challenge_token',
   'code',
   'device_label',
+  'anonymous_id',
 ] as const
 
 /**
@@ -1780,6 +1794,18 @@ export async function handlePublicAuthForward(
 
   const parsedBody = await readAllowedJsonBody(request, allowedKeys)
   if (!parsedBody.ok) return parsedBody.response
+
+  // Non-blocking optional attribution anonymous_id passthrough (P2-A11): validates
+  // with the shared contract `trackingId` parser and drops malformed values cleanly
+  // rather than disrupting customer login/registration.
+  if ('anonymous_id' in parsedBody.body) {
+    const validAnon = parseAnonymousId(parsedBody.body.anonymous_id)
+    if (validAnon) {
+      parsedBody.body.anonymous_id = validAnon
+    } else {
+      delete parsedBody.body.anonymous_id
+    }
+  }
 
   const fetchImpl = runtime.fetchImpl ?? fetch
   const { backendUrl, publishableKey } = configResult.config

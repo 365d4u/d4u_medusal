@@ -5,15 +5,23 @@ import {
   utf8ByteLength,
 } from './attribution.ts'
 import {
+  CLARITY_CSP_ALLOWLIST,
+  createClarityAdapter,
+  isValidClarityProjectId,
+} from './clarity.ts'
+import {
+  GA4_CSP_ALLOWLIST,
+  createGa4Adapter,
+  isValidGa4MeasurementId,
+} from './ga4.ts'
+import {
   ALLOWED_STORE_METADATA_KEYS,
   RESERVED_SERVER_EVENT_ID_PREFIXES,
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
   trackingId,
   trackingText,
-  type ClarityAdapterConfig,
   type DispatchedWebEvent,
-  type Ga4AdapterConfig,
   type MetaPixelAdapterConfig,
   type PostHogAdapterConfig,
   type StoreAttributionSnapshot,
@@ -49,6 +57,9 @@ export interface PublicTrackingEnvSnapshot {
   zernioEnabled: string | undefined
   zernioEndpoint: string | undefined
   zernioKey: string | undefined
+  ga4MeasurementId: string | undefined
+  ga4DebugMode: string | undefined
+  clarityProjectId: string | undefined
 }
 
 /**
@@ -66,6 +77,9 @@ export function readPublicTrackingEnv(
       zernioEnabled: env.NEXT_PUBLIC_ZERNIO_WEB_ENABLED,
       zernioEndpoint: env.NEXT_PUBLIC_ZERNIO_WEB_ENDPOINT,
       zernioKey: env.NEXT_PUBLIC_ZERNIO_WEB_KEY,
+      ga4MeasurementId: env.NEXT_PUBLIC_GA4_MEASUREMENT_ID,
+      ga4DebugMode: env.NEXT_PUBLIC_GA4_DEBUG_MODE,
+      clarityProjectId: env.NEXT_PUBLIC_CLARITY_PROJECT_ID,
     }
   }
   return {
@@ -86,6 +100,18 @@ export function readPublicTrackingEnv(
         : undefined,
     zernioKey:
       typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_ZERNIO_WEB_KEY : undefined,
+    ga4MeasurementId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
+        : undefined,
+    ga4DebugMode:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_GA4_DEBUG_MODE
+        : undefined,
+    clarityProjectId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID
+        : undefined,
   }
 }
 
@@ -447,19 +473,56 @@ export function createZernioWebAdapter(
   }
 }
 
-// --- Reserved Pluggable Adapter Factories (Zero-Modification Extension Slots) ---
-// Future waves can plug GA4, Meta Pixel, Microsoft Clarity, or PostHog into the
-// unified `track()` dispatcher without touching any business page or component.
+// --- Incremental Edge CSP Allowlist Contract for Direct GA4 + Clarity (P1-A8 / P2-A8) ---
+// Global base CSP (`'self'`, R2 CDN, PayPal, Oceanpayment, Google Sign-In) is managed
+// at the edge (Nginx / Cloudflare). These helpers export ONLY this project's
+// intentionally narrowed least-privilege incremental origins for GA4 (omitting broad
+// `*.google.com`; merge in edge base CSP if Google Signals or regional probing is
+// enabled) and Microsoft Clarity so disabled adapters add ZERO third-party origins.
+export interface AnalyticsCspDirectives {
+  scriptSrc: readonly string[]
+  connectSrc: readonly string[]
+  imgSrc: readonly string[]
+}
 
-export function createGa4Adapter(config: Ga4AdapterConfig = {}): WebTrackingAdapter {
+export const ANALYTICS_CSP_DIRECTIVES: AnalyticsCspDirectives = {
+  scriptSrc: [...GA4_CSP_ALLOWLIST.scriptSrc, ...CLARITY_CSP_ALLOWLIST.scriptSrc],
+  connectSrc: [...GA4_CSP_ALLOWLIST.connectSrc, ...CLARITY_CSP_ALLOWLIST.connectSrc],
+  imgSrc: [...GA4_CSP_ALLOWLIST.imgSrc, ...CLARITY_CSP_ALLOWLIST.imgSrc],
+}
+
+export const ANALYTICS_CSP_ALLOWLIST = ANALYTICS_CSP_DIRECTIVES
+
+export function buildAnalyticsCspDirectives(
+  env?: Record<string, string | undefined>
+): AnalyticsCspDirectives {
+  const snap = readPublicTrackingEnv(env)
+  const ga4On = isValidGa4MeasurementId(snap.ga4MeasurementId)
+  const clarityOn = isValidClarityProjectId(snap.clarityProjectId)
+
+  const dedupe = (list: string[]) => Array.from(new Set(list))
   return {
-    name: 'ga4',
-    isEnabled: () => Boolean(config.enabled && config.measurementId),
-    track(_event: DispatchedWebEvent): void {
-      // Reserved plugin slot for future GA4 client delivery.
-    },
+    scriptSrc: dedupe([
+      ...(ga4On ? GA4_CSP_ALLOWLIST.scriptSrc : []),
+      ...(clarityOn ? CLARITY_CSP_ALLOWLIST.scriptSrc : []),
+    ]),
+    connectSrc: dedupe([
+      ...(ga4On ? GA4_CSP_ALLOWLIST.connectSrc : []),
+      ...(clarityOn ? CLARITY_CSP_ALLOWLIST.connectSrc : []),
+    ]),
+    imgSrc: dedupe([
+      ...(ga4On ? GA4_CSP_ALLOWLIST.imgSrc : []),
+      ...(clarityOn ? CLARITY_CSP_ALLOWLIST.imgSrc : []),
+    ]),
   }
 }
+
+// --- Direct GA4 & Microsoft Clarity Adapters (Zero Zernio Dependency) ---
+export { createGa4Adapter, createClarityAdapter }
+
+// --- Reserved Pluggable Adapter Factories (Zero-Modification Extension Slots) ---
+// Future waves can plug Meta Pixel or PostHog into the unified `track()` dispatcher
+// without touching any business page or component.
 
 export function createMetaPixelAdapter(
   config: MetaPixelAdapterConfig = {}
@@ -469,18 +532,6 @@ export function createMetaPixelAdapter(
     isEnabled: () => Boolean(config.enabled && config.pixelId),
     track(_event: DispatchedWebEvent): void {
       // Reserved plugin slot for future Meta Pixel client delivery.
-    },
-  }
-}
-
-export function createClarityAdapter(
-  config: ClarityAdapterConfig = {}
-): WebTrackingAdapter {
-  return {
-    name: 'clarity',
-    isEnabled: () => Boolean(config.enabled && config.projectId),
-    track(_event: DispatchedWebEvent): void {
-      // Reserved plugin slot for future Microsoft Clarity client delivery.
     },
   }
 }

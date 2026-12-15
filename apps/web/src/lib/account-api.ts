@@ -19,7 +19,9 @@ import {
 } from './store-api.ts'
 import {
   bindCustomerAttributionOnAuth,
+  getBindableAnonymousIdForAuth,
   markCustomerAttributionLoggedOut,
+  parseAnonymousId,
 } from './tracking/attribution.ts'
 import { normalizeFavoritesCount } from './format.ts'
 
@@ -674,6 +676,25 @@ function onAccountAuthSuccess(
   })
 }
 
+/**
+ * Resolves the optional `anonymous_id` for OTP/Google auth passthrough (P1-A5):
+ * - Always re-checks the current non-isolated bindable session snapshot (including
+ *   the cross-tab `_d4u_attr_iso` logout isolation cookie).
+ * - Never allows an explicit stale `anonymous_id` argument to bypass post-logout
+ *   isolation or send a different user's identifier.
+ */
+function resolveOptionalAuthAnonymousId(explicit?: string): string | undefined {
+  const bindable = getBindableAnonymousIdForAuth()
+  if (!bindable) {
+    return undefined
+  }
+  if (explicit !== undefined) {
+    const parsed = parseAnonymousId(explicit)
+    return parsed && parsed === bindable ? bindable : undefined
+  }
+  return bindable
+}
+
 export async function verifyAccountOtp(
   payload: {
     email: string
@@ -681,16 +702,19 @@ export async function verifyAccountOtp(
     first_name?: string
     last_name?: string
     device_label?: string
+    anonymous_id?: string
   },
   fetchImpl?: typeof fetch
 ): Promise<AccountAuthSuccessResponse> {
   const deviceLabel = payload.device_label ?? getClientDeviceLabel()
+  const anonymousId = resolveOptionalAuthAnonymousId(payload.anonymous_id)
   const body: Record<string, unknown> = {
     email: normalizeAccountEmail(payload.email),
     code: normalizeOtpCode(payload.code),
     ...(payload.first_name?.trim() ? { first_name: payload.first_name.trim() } : {}),
     ...(payload.last_name?.trim() ? { last_name: payload.last_name.trim() } : {}),
     ...(deviceLabel ? { device_label: deviceLabel } : {}),
+    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
   }
   const result = await bffRequest<AccountAuthSuccessResponse>(
     '/account/api/auth/otp/verify',
@@ -758,17 +782,20 @@ export async function loginWithGoogleIdToken(
     challenge_token?: string
     code?: string
     device_label?: string
+    anonymous_id?: string
   },
   fetchImpl?: typeof fetch
 ): Promise<AccountAuthSuccessResponse> {
   const deviceLabel = payload.device_label ?? getClientDeviceLabel()
   const cleanCode = payload.code ? normalizeOtpCode(payload.code) : ''
   const cleanChallengeToken = payload.challenge_token?.trim() || ''
+  const anonymousId = resolveOptionalAuthAnonymousId(payload.anonymous_id)
   const body: Record<string, unknown> = {
     id_token: payload.id_token,
     ...(cleanChallengeToken ? { challenge_token: cleanChallengeToken } : {}),
     ...(cleanCode ? { code: cleanCode } : {}),
     ...(deviceLabel ? { device_label: deviceLabel } : {}),
+    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
   }
   const result = await bffRequest<AccountAuthSuccessResponse>(
     '/account/api/auth/google',

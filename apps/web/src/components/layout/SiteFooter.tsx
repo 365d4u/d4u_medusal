@@ -153,7 +153,9 @@ export function SiteFooter() {
             Subscribe to get new arrivals, member exclusives, and special offers.
           </p>
 
-          <NewsletterForm variant="dark" />
+          <div data-clarity-mask="true">
+            <NewsletterForm variant="dark" />
+          </div>
 
           <div className="mt-[14px] flex flex-wrap lg:flex-nowrap gap-[8px] lg:gap-[10px]">
             {SOCIAL_CHANNELS.map((channel) => (

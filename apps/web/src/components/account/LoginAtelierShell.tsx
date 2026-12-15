@@ -62,6 +62,7 @@ export function LoginAtelierShell({
     <section
       data-login-split="true"
       data-login-standalone="true"
+      data-clarity-mask="true"
       className="relative w-full min-h-dvh bg-white grid grid-cols-1 grid-rows-[auto_1fr] lg:grid-cols-[52fr_48fr] lg:grid-rows-1"
     >
       {/* Context-aware Back Link: top-right on mobile obsidian bar AND top-right on desktop white panel */}

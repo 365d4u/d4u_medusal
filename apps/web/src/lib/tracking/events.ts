@@ -132,6 +132,10 @@ export function inferStorefrontPageType(pathname: string): string {
     return 'payment_card'
   }
   if (clean === '/contact') return 'contact'
+  if (clean === '/timeline' || clean.startsWith('/timeline/')) return 'timeline'
+  if (clean === '/share-collection' || clean.startsWith('/share-collection/')) {
+    return 'share_collection'
+  }
   if (clean.startsWith('/account')) return 'account'
   return 'content'
 }

@@ -8,6 +8,7 @@ const ALLOWED_FIELDS = [
   'first_name',
   'last_name',
   'device_label',
+  'anonymous_id',
 ] as const
 
 export async function POST(request: Request): Promise<Response> {

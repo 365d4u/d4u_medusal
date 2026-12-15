@@ -378,7 +378,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   if (loading || verifyingSession || signingOut) {
     return (
-      <PageContainer>
+      <PageContainer maskSensitiveContent>
         <div className="flex flex-col lg:flex-row gap-8">
           <div className="hidden lg:block w-[240px] shrink-0 space-y-3">
             <div className="h-20 rounded-xl bg-[#F7F7F7] border border-[#E5E5E5] animate-pulse" />
@@ -413,7 +413,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   if (sessionError && !customer) {
     return (
-      <PageContainer width="narrow">
+      <PageContainer width="narrow" maskSensitiveContent>
         <Alert
           variant="danger"
           title="Unable to verify your session"
@@ -438,7 +438,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   if (!customer) {
     return (
-      <PageContainer width="narrow">
+      <PageContainer width="narrow" maskSensitiveContent>
         <Card padding="lg" className="text-center space-y-3">
           <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
           <p className="text-xs text-[#595959]">Redirecting to sign in…</p>
@@ -452,7 +452,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
   const pendingReviews = customer.custom_orders_summary?.pending_review_count ?? 0
 
   return (
-    <PageContainer>
+    <PageContainer maskSensitiveContent>
       {/* Mobile Header + Horizontal Scrollable Tab Bar */}
       <div className="lg:hidden mb-6 space-y-4">
         <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3">

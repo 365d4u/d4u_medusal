@@ -14,18 +14,28 @@ import {
 
 export const AID_COOKIE_NAME = '_d4u_aid'
 export const ATTR_COOKIE_NAME = '_d4u_attr'
+export const ATTR_ISO_COOKIE_NAME = '_d4u_attr_iso'
+export const BIND_COOKIE_NAME = '_d4u_bind'
 
 export const AID_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60 // 400 days
 export const ATTR_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days
+export const ATTR_ISO_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days
+export const BIND_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days (aligned with _d4u_attr)
 
 export const MAX_ATTR_COOKIE_ENCODED_BYTES = 3200
 const INITIAL_TOUCH_HEADROOM_TARGET_BYTES = 2400
-const SAFE_ANONYMOUS_ID_PATTERN = /^[\w.:-]{8,128}$/
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f-\x9f]/g
 const UNICODE_DASH_PATTERN = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g
 const UNICODE_SPACE_PATTERN = /[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g
 const PRIVATE_PAGE_PATTERN =
   /\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+const SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN =
+  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/?(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
+const SENSITIVE_EMBEDDED_KV_PATTERN =
+  /(?:^|[?&#\s/])(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge|next|redirect|returnTo)\s*[:=]/i
+const SENSITIVE_EMAIL_PATTERN = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/
+const SENSITIVE_SECRET_PATTERN =
+  /(?:sk|rk)_(?:live|test)_|\bbearer\s+[A-Za-z0-9._-]{12,}/i
 const PRIVATE_PAY_LINK_PATTERN =
   /(?:https?:\/\/[^\s]*|\/)(?:pay|payit|checkout\/order-pay|payment-cards|invoices|share-collection)(?:\/[^\s]*)?/gi
 
@@ -303,6 +313,65 @@ export function scrubFreeTextPrivacy(raw: string): string {
   return cleaned.replace(/\s+/g, ' ').trim()
 }
 
+function decodeTrackingValueSafely(raw: string): string | null {
+  let current = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!current.includes('%')) break
+    try {
+      const next = decodeURIComponent(current)
+      if (next === current) break
+      current = next
+    } catch {
+      return null
+    }
+  }
+  return current
+}
+
+/**
+ * Shared sensitive-value detector reused by BOTH GA4 (whitelisted query params &
+ * `search_term`) and Microsoft Clarity (URL query values, referrers, navigation targets).
+ *
+ * Detects (after iterative URL decoding, failing closed on malformed encoding):
+ * - Private/sensitive paths with OR without a leading slash (e.g. `account/custom-orders/...`,
+ *   `/account/login?code=synthetic`, `/pay/review-placeholder`, `share-collection`),
+ * - Sensitive key/value fragments (`nonce=`, `challenge=`, `code=`, `token=`, `key=`,
+ *   `email=`, `phone=`, `secret=`, `password=`, `auth=`, `session=`, `next=`, `redirect=`),
+ * - Emails, API secrets/bearer tokens, and North American/international phone numbers.
+ */
+export function isSensitiveTrackingValue(rawValue: string | null | undefined): boolean {
+  if (typeof rawValue !== 'string') return false
+  if (!rawValue.trim()) return false
+
+  const decoded = decodeTrackingValueSafely(rawValue)
+  if (decoded === null) return true
+
+  const normalized = decoded
+    .replace(CONTROL_CHAR_PATTERN, '')
+    .replace(UNICODE_DASH_PATTERN, '-')
+    .replace(UNICODE_SPACE_PATTERN, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return false
+
+  if (
+    normalized.includes('@') ||
+    SENSITIVE_EMAIL_PATTERN.test(normalized) ||
+    SENSITIVE_SECRET_PATTERN.test(normalized) ||
+    SENSITIVE_EMBEDDED_KV_PATTERN.test(normalized) ||
+    SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN.test(normalized)
+  ) {
+    return true
+  }
+
+  const scrubbed = scrubFreeTextPrivacy(normalized)
+  if (!scrubbed || scrubbed !== normalized) {
+    return true
+  }
+
+  return false
+}
+
 /**
  * Sanitizes a free-text field using privacy scrubbing (phone numbers, private links)
  * and Wave 1 R2's shared `trackingText` validator.
@@ -496,16 +565,25 @@ export function generateAnonymousId(): string {
   return `${rand()}-${rand().slice(0, 4)}-4${rand().slice(1, 4)}-a${rand().slice(1, 4)}-${rand()}${rand().slice(0, 4)}`
 }
 
-export function isValidAnonymousId(value: unknown): value is string {
-  if (typeof value !== 'string' || !SAFE_ANONYMOUS_ID_PATTERN.test(value)) {
-    return false
-  }
+/**
+ * Unified anonymous_id parser aligned 1:1 with the shared contract `trackingId` (P2-A11).
+ * Passes the raw value directly to `trackingId` without pre-trimming so raw length > 200
+ * (e.g. 200 chars + space) and control characters (e.g. leading `\t`) are rejected identically
+ * to Lane B's contract parser.
+ */
+export function parseAnonymousId(value: unknown): string | null {
   try {
-    trackingId(value)
-    return true
+    return trackingId(value)
   } catch {
-    return false
+    return null
   }
+}
+
+/**
+ * Checks whether a persisted/normalized anonymous_id is already canonical (`parseAnonymousId(v) === v`).
+ */
+export function isValidAnonymousId(value: unknown): value is string {
+  return typeof value === 'string' && parseAnonymousId(value) === value
 }
 
 export function parseDocumentCookies(cookieHeader: string): Record<string, string> {
@@ -1068,6 +1146,18 @@ export function captureAttribution(
   const cookieRead = safeReadCookieHeader(adapter)
   const parsedCookies = cookieRead.ok ? parseDocumentCookies(cookieRead.header) : {}
 
+  // P1-A5 (R3): Distinguish brand-new first-time ID generation from a lingering 400-day
+  // `_d4u_aid=X` whose 90-day `_d4u_bind` has expired or been revoked on logout.
+  const preExistingCookieAid =
+    cookieRead.ok && isValidAnonymousId(parsedCookies[AID_COOKIE_NAME])
+      ? parsedCookies[AID_COOKIE_NAME]
+      : undefined
+  const preExistingBindAid =
+    cookieRead.ok && isValidAnonymousId(parsedCookies[BIND_COOKIE_NAME])
+      ? parsedCookies[BIND_COOKIE_NAME]
+      : undefined
+  const hasUnboundPreExistingAid = Boolean(preExistingCookieAid && !preExistingBindAid)
+
   // P2-6: Pass original `input?.cookies` (never a fresh temporary adapter object) so default
   // browser path consistently shares `defaultDocMemoryState` across calls.
   let anonymousId = ensureAnonymousId(input?.cookies) ?? undefined
@@ -1087,12 +1177,21 @@ export function captureAttribution(
     nowIso: input?.nowIso,
   })
 
-  const { next, changed } = mergeFirstPartyAttribution(existingAttr, {
+  const { next, changed: mergeChanged } = mergeFirstPartyAttribution(existingAttr, {
     ...incoming,
     isHistoryTraversal: input?.isHistoryTraversal,
     previousQuerySignalKey: memState.lastCanonicalQuerySignalKey,
   })
 
+  const isCrossTabIsolated = parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
+  const isPostLogoutNewCampaign =
+    (customerSessionState.isolatedFromPreviousCustomer ||
+      isCrossTabIsolated ||
+      hasUnboundPreExistingAid) &&
+    incoming.hasCampaignSignal &&
+    !input?.isHistoryTraversal
+
+  const changed = mergeChanged || isPostLogoutNewCampaign
   let effectiveAttr = next
 
   if (changed) {
@@ -1104,24 +1203,39 @@ export function captureAttribution(
       memState.lastCanonicalQuerySignalKey = incomingQueryKey
     }
 
-    // P1-1 / P1-2: If a previous customer logged out (isolating the old session) and a brand-new
-    // campaign signal C arrives, rotate to a fresh anonymous_id and record C/C as the active
-    // bindable session snapshot for auto-session sync, customer B binding, cart sync & events.
-    if (
-      customerSessionState.isolatedFromPreviousCustomer &&
-      incoming.hasCampaignSignal &&
-      !input?.isHistoryTraversal
-    ) {
+    // P1-1 / P1-2 / P1-A5: If a previous customer logged out (in this tab OR another tab via
+    // `_d4u_attr_iso=1` or revoked `_d4u_bind`) and a brand-new campaign signal C arrives,
+    // rotate to a fresh anonymous_id, write fresh 90-day `_d4u_bind`, clear `_d4u_attr_iso`,
+    // and record C/C as the active bindable session snapshot.
+    if (isPostLogoutNewCampaign) {
       const freshAid = generateAnonymousId()
       anonymousId = freshAid
       memState.anonymousId = freshAid
+      const isSecure = safeIsSecureContext(adapter)
       safeWriteCookie(
         adapter,
         serializeFirstPartyCookie(AID_COOKIE_NAME, freshAid, {
           maxAgeSeconds: AID_COOKIE_MAX_AGE_SECONDS,
-          secure: safeIsSecureContext(adapter),
+          secure: isSecure,
         })
       )
+      safeWriteCookie(
+        adapter,
+        serializeFirstPartyCookie(BIND_COOKIE_NAME, freshAid, {
+          maxAgeSeconds: BIND_COOKIE_MAX_AGE_SECONDS,
+          secure: isSecure,
+        })
+      )
+      safeWriteCookie(
+        adapter,
+        serializeFirstPartyCookie(ATTR_ISO_COOKIE_NAME, '', {
+          maxAgeSeconds: 0,
+          secure: isSecure,
+        })
+      )
+      parsedCookies[AID_COOKIE_NAME] = freshAid
+      parsedCookies[BIND_COOKIE_NAME] = freshAid
+      delete parsedCookies[ATTR_ISO_COOKIE_NAME]
       customerSessionState.postLogoutSnapshot = {
         anonymous_id: freshAid,
         first_touch: incoming.touch,
@@ -1178,7 +1292,32 @@ export function captureAttribution(
     }
   }
 
-  const snapshot = resolveActiveSessionSnapshot(anonymousId, effectiveAttr, parsedCookies)
+  // Maintain 90-day positive bindable session cookie `_d4u_bind` ONLY when this visit
+  // freshly minted a brand-new anonymous_id (never re-authorize a lingering unbound
+  // 400-day `_d4u_aid=X` on a plain non-campaign page visit like `/shop`!).
+  if (
+    anonymousId &&
+    !hasUnboundPreExistingAid &&
+    !isCrossTabIsolated &&
+    !(customerSessionState.isolatedFromPreviousCustomer && !customerSessionState.postLogoutSnapshot) &&
+    parsedCookies[BIND_COOKIE_NAME] !== anonymousId
+  ) {
+    safeWriteCookie(
+      adapter,
+      serializeFirstPartyCookie(BIND_COOKIE_NAME, anonymousId, {
+        maxAgeSeconds: BIND_COOKIE_MAX_AGE_SECONDS,
+        secure: safeIsSecureContext(adapter),
+      })
+    )
+    parsedCookies[BIND_COOKIE_NAME] = anonymousId
+  }
+
+  const snapshot = resolveActiveSessionSnapshot(
+    anonymousId,
+    effectiveAttr,
+    parsedCookies,
+    cookieRead.ok
+  )
 
   return {
     snapshot,
@@ -1219,12 +1358,61 @@ function enrichLastTouchWithClickCookies(
  *   (`freshAid` + `first_touch = C, last_touch = C`) across ALL callers while device
  *   history cookie `_d4u_attr` continues preserving immutable device `first_touch`.
  */
+function isCrossTabIsolatedByCookie(parsedCookies: Record<string, string>): boolean {
+  return parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
+}
+
+function readCrossTabIsolationCookie(cookies?: CookieStoreAdapter): boolean {
+  const adapter = cookies ?? createBrowserCookieAdapter()
+  if (!adapter) return false
+  const read = safeReadCookieHeader(adapter)
+  if (!read.ok) return false
+  return isCrossTabIsolatedByCookie(parseDocumentCookies(read.header))
+}
+
 function resolveActiveSessionSnapshot(
   anonymousId: string | undefined,
   persisted: PersistedAttrPayload,
-  parsedCookies: Record<string, string>
+  parsedCookies: Record<string, string>,
+  cookieReadOk = true
 ): StoreAttributionSnapshot {
   hydrateCustomerIsolationFromSession()
+  // P1-A5: Cross-tab shared isolation cookie takes immediate precedence over any
+  // stale in-memory/sessionStorage state in new or already-open second tabs.
+  if (isCrossTabIsolatedByCookie(parsedCookies)) {
+    customerSessionState.postLogoutSnapshot = null
+    return {}
+  }
+
+  const sharedBindAid = isValidAnonymousId(parsedCookies[BIND_COOKIE_NAME])
+    ? parsedCookies[BIND_COOKIE_NAME]
+    : undefined
+
+  if (cookieReadOk) {
+    // If another tab rotated `_d4u_bind` to a newer ID (or revoked `_d4u_bind` on logout),
+    // local `postLogoutSnapshot` is stale and MUST NEVER shadow the shared state.
+    if (customerSessionState.postLogoutSnapshot) {
+      const localPostAid = customerSessionState.postLogoutSnapshot.anonymous_id
+      if (sharedBindAid && localPostAid && sharedBindAid !== localPostAid) {
+        customerSessionState.postLogoutSnapshot = null
+        persistCustomerIsolationToSession()
+        return {}
+      }
+      if (!sharedBindAid && parsedCookies[AID_COOKIE_NAME]) {
+        customerSessionState.postLogoutSnapshot = null
+        persistCustomerIsolationToSession()
+        return {}
+      }
+    }
+
+    // 90-day `_d4u_bind` expired or was revoked while 400-day `_d4u_aid` remained:
+    // NEVER revive old `_d4u_aid` as bindable even if `/shop` wrote a fresh landing_page.
+    if (!sharedBindAid && parsedCookies[AID_COOKIE_NAME]) {
+      customerSessionState.postLogoutSnapshot = null
+      return {}
+    }
+  }
+
   if (
     customerSessionState.isolatedFromPreviousCustomer &&
     !customerSessionState.postLogoutSnapshot
@@ -1267,7 +1455,81 @@ export function getAttributionSnapshot(
       : undefined
 
   const { payload: persisted } = readActiveAttrPayload(read, parsedCookies, memState)
-  return resolveActiveSessionSnapshot(anonymousId, persisted, parsedCookies)
+  return resolveActiveSessionSnapshot(anonymousId, persisted, parsedCookies, read.ok)
+}
+
+/**
+ * Strictly fail-closed resolver for optional `anonymous_id` passthrough on OTP &
+ * Google login (P1-A5):
+ * - Requires a readable shared cookie jar (`read.ok === true`); NEVER falls back to
+ *   hot in-memory state when cookie reads throw.
+ * - Requires `_d4u_attr_iso !== '1'` AND a live 90-day `_d4u_bind` authority cookie
+ *   (so expired 90-day isolation/attribution cookies with a lingering 400-day `_d4u_aid`
+ *   can NEVER revive a previous customer's identifier).
+ * - Requires local tab snapshot (`postLogoutSnapshot` / `memState.anonymousId`) and
+ *   shared `_d4u_aid` (when present) to match `_d4u_bind`; on any cross-tab rotation
+ *   mismatch, invalidates stale local state and omits `anonymous_id` cleanly.
+ */
+export function getBindableAnonymousIdForAuth(
+  cookies?: CookieStoreAdapter
+): string | undefined {
+  try {
+    const adapter = cookies ?? createBrowserCookieAdapter()
+    if (!adapter) return undefined
+
+    const read = safeReadCookieHeader(adapter)
+    if (!read.ok) {
+      return undefined
+    }
+
+    const parsedCookies = parseDocumentCookies(read.header)
+    hydrateCustomerIsolationFromSession()
+
+    if (isCrossTabIsolatedByCookie(parsedCookies)) {
+      customerSessionState.postLogoutSnapshot = null
+      return undefined
+    }
+
+    if (
+      customerSessionState.isolatedFromPreviousCustomer &&
+      !customerSessionState.postLogoutSnapshot
+    ) {
+      return undefined
+    }
+
+    const bindAid = parsedCookies[BIND_COOKIE_NAME]
+    if (!isValidAnonymousId(bindAid)) {
+      customerSessionState.postLogoutSnapshot = null
+      return undefined
+    }
+
+    const cookieAid = parsedCookies[AID_COOKIE_NAME]
+    if (cookieAid && cookieAid !== bindAid) {
+      return undefined
+    }
+
+    // Detect cross-tab rotation mismatch against local tab state (e.g. Tab A held X
+    // while Tab B logged out and rotated shared `_d4u_bind` to Y).
+    const memState = getMemoryStateForAdapter(cookies)
+    if (
+      customerSessionState.postLogoutSnapshot?.anonymous_id &&
+      customerSessionState.postLogoutSnapshot.anonymous_id !== bindAid
+    ) {
+      customerSessionState.postLogoutSnapshot = null
+      memState.anonymousId = null
+      persistCustomerIsolationToSession()
+      return undefined
+    }
+
+    if (memState.anonymousId && memState.anonymousId !== bindAid) {
+      memState.anonymousId = null
+      return undefined
+    }
+
+    return bindAid
+  } catch {
+    return undefined
+  }
 }
 
 function readSyncedFingerprint(targetKey: string): string | null {
@@ -1331,11 +1593,16 @@ function invalidateCustomerTargetCache(customerId: string): void {
 
 /**
  * Marks the current customer session ended (logout).
- * Isolates the previous customer's consumed device snapshot so a subsequent
- * customer logging in on the same device WITHOUT a fresh ad arrival will NEVER
- * inherit the previous customer's ad attribution (P1-2).
+ * Isolates the previous customer's consumed device snapshot across ALL tabs
+ * (in-memory + sessionStorage + cross-tab first-party `_d4u_attr_iso=1` cookie)
+ * while preserving immutable device `first_touch` in `_d4u_attr`, so a subsequent
+ * customer logging in on the same device (even in a brand-new or existing second tab)
+ * WITHOUT a fresh ad arrival will NEVER inherit the previous customer's `anonymous_id`
+ * or ad attribution (P1-2 / P1-A5).
  */
-export function markCustomerAttributionLoggedOut(): void {
+export function markCustomerAttributionLoggedOut(
+  cookies?: CookieStoreAdapter
+): void {
   hydrateCustomerIsolationFromSession()
   if (customerSessionState.activeCustomerId) {
     invalidateCustomerTargetCache(customerSessionState.activeCustomerId)
@@ -1343,7 +1610,27 @@ export function markCustomerAttributionLoggedOut(): void {
   customerSessionState.activeCustomerId = null
   customerSessionState.isolatedFromPreviousCustomer = true
   customerSessionState.postLogoutSnapshot = null
+  defaultDocMemoryState.anonymousId = null
   persistCustomerIsolationToSession()
+
+  const adapter = cookies ?? createBrowserCookieAdapter()
+  if (adapter) {
+    const isSecure = safeIsSecureContext(adapter)
+    safeWriteCookie(
+      adapter,
+      serializeFirstPartyCookie(BIND_COOKIE_NAME, '', {
+        maxAgeSeconds: 0,
+        secure: isSecure,
+      })
+    )
+    safeWriteCookie(
+      adapter,
+      serializeFirstPartyCookie(ATTR_ISO_COOKIE_NAME, '1', {
+        maxAgeSeconds: ATTR_ISO_COOKIE_MAX_AGE_SECONDS,
+        secure: isSecure,
+      })
+    )
+  }
 }
 
 /**
@@ -1416,10 +1703,51 @@ export async function bindCustomerAttributionOnAuth(
     customerSessionState.isolatedFromPreviousCustomer = true
   }
 
-  // If isolated from a previous customer and NO fresh campaign arrived since, do NOT re-bind old ad!
+  // P1-A5: Verify live shared cookie state before customer attribution bind:
+  // fail closed on cookie read error, active isolation, revoked/expired `_d4u_bind`,
+  // or cross-tab rotation mismatch against local `postLogoutSnapshot`.
+  const bindAdapter = options.cookies ?? createBrowserCookieAdapter()
+  if (bindAdapter) {
+    const bindCookieRead = safeReadCookieHeader(bindAdapter)
+    if (!bindCookieRead.ok) {
+      customerSessionState.activeCustomerId = cleanId
+      persistCustomerIsolationToSession()
+      return null
+    }
+    const parsedBindCookies = parseDocumentCookies(bindCookieRead.header)
+    const sharedBindAid = isValidAnonymousId(parsedBindCookies[BIND_COOKIE_NAME])
+      ? parsedBindCookies[BIND_COOKIE_NAME]
+      : undefined
+    if (isCrossTabIsolatedByCookie(parsedBindCookies)) {
+      customerSessionState.postLogoutSnapshot = null
+      customerSessionState.activeCustomerId = cleanId
+      persistCustomerIsolationToSession()
+      return null
+    }
+    if (
+      customerSessionState.postLogoutSnapshot?.anonymous_id &&
+      sharedBindAid &&
+      customerSessionState.postLogoutSnapshot.anonymous_id !== sharedBindAid
+    ) {
+      customerSessionState.postLogoutSnapshot = null
+      customerSessionState.activeCustomerId = cleanId
+      persistCustomerIsolationToSession()
+      return null
+    }
+    if (!sharedBindAid && parsedBindCookies[AID_COOKIE_NAME]) {
+      customerSessionState.postLogoutSnapshot = null
+      customerSessionState.activeCustomerId = cleanId
+      persistCustomerIsolationToSession()
+      return null
+    }
+  }
+
+  // If isolated from a previous customer (in this tab or across tabs via `_d4u_attr_iso=1`)
+  // and NO fresh campaign arrived since, do NOT re-bind old ad!
   if (
-    customerSessionState.isolatedFromPreviousCustomer &&
-    !customerSessionState.postLogoutSnapshot
+    readCrossTabIsolationCookie(options.cookies) ||
+    (customerSessionState.isolatedFromPreviousCustomer &&
+      !customerSessionState.postLogoutSnapshot)
   ) {
     customerSessionState.activeCustomerId = cleanId
     persistCustomerIsolationToSession()
@@ -1571,13 +1899,14 @@ export async function syncAttributionToBackend(
     if (!fetchImpl) return null
 
     hydrateCustomerIsolationFromSession()
-    // P1-1: During post-logout account-switch isolation (before any fresh campaign C arrives),
+    // P1-1 / P1-A5: During post-logout account-switch isolation (same-tab or cross-tab cookie),
     // never sync the previous customer's consumed anonymous_id or A/A attribution to session,
     // customer, or cart targets.
     if (
       !options.snapshot &&
-      customerSessionState.isolatedFromPreviousCustomer &&
-      !customerSessionState.postLogoutSnapshot
+      (readCrossTabIsolationCookie(options.cookies) ||
+        (customerSessionState.isolatedFromPreviousCustomer &&
+          !customerSessionState.postLogoutSnapshot))
     ) {
       return null
     }
