@@ -78,7 +78,7 @@ test('custom workflows publish each posted allocation and refund once and preser
   assert.equal(results[3].payload_json.metadata.original_event_id,results[1].event_id)
 })
 
-test('one combined card credits each tranche to its own locked order source, including customer fallback',async t=>{
+test('one combined card view joins both receipts while each order keeps its own locked source',async t=>{
   const {pg,draft,card,settle} = await trackedFixture(t)
   const customer = {entity_type:'customer' as const,entity_id:'cus_a',customer_id:'cus_a'}
   const first = {utm_source:'meta',fbclid:'fb_a'}
@@ -95,9 +95,17 @@ test('one combined card credits each tranche to its own locked order source, inc
   await mergeAttribution(pg,customer,{last_touch:{utm_source:'later_visit'}})
   const issued = await card([{custom_order_id:a.id,amount_cents:12345},{custom_order_id:b.id,amount_cents:6789}],
     {attribution:{first_touch:{utm_source:'payer'},last_touch:{fbclid:'payer_click'}}})
+  const call = http(pg)
+  const body = {event_name:'payment_card_viewed',event_id:'card_view',source:'web',metadata:{payment_card_id:issued.card_no}}
+  assert.deepEqual(await call(storeEvent,{body}),{status:202,data:{event_id:'card_view',queued:true}})
+  for (const metadata of [{card_token:issued.access_token},{payment_card_id:issued.access_token},{payment_card_no:issued.access_token}])
+    assert.equal((await call(storeEvent,{body:{...body,event_id:'private',metadata}})).status,400)
   const receipt = await settle(issued.access_token,'combined')
   await settle(issued.access_token,'combined')
-  const results = await rows(pg)
+  const [view,...results] = await rows(pg)
+  assert.equal(view.event_name,'payment_card_viewed')
+  assert.deepEqual(view.payload_json.metadata,{payment_card_id:issued.id,payment_card_no:issued.card_no})
+  assert.ok(!JSON.stringify([view,...results]).includes(issued.access_token))
   assert.equal(results.length,2)
   assert.equal(receipt.total_charged_cents,19134)
   assert.equal(results.reduce((sum,r)=>sum+r.payload_json.value_cents,0),receipt.total_charged_cents)
@@ -113,7 +121,8 @@ test('one combined card credits each tranche to its own locked order source, inc
     assert.equal(Number(row.value_cents),expected.amount)
     const {metadata,items,attribution:source} = row.payload_json
     assert.equal(metadata.custom_order_id,expected.order.id)
-    assert.equal(metadata.payment_card_id,issued.id)
+    assert.equal(metadata.payment_card_id,view.payload_json.metadata.payment_card_id)
+    assert.equal(metadata.payment_card_no,view.payload_json.metadata.payment_card_no)
     assert.equal(items[0].sku,expected.sku)
     assert.equal(items[0].price_cents,expected.amount)
     assert.equal(source.crm_contact_id,expected.crm)
@@ -158,6 +167,20 @@ test('OTP and Google record only first registration after successful session iss
   }
 })
 
+test('a failed session copy still issues credentials and attempts the registration projection',async t=>{
+  const {pg} = await fixture() // Deliberately missing the tracking schema.
+  t.after(()=>pg.close())
+  const f = await accountFixture(pg,'local-only')
+  const warn = t.mock.method(console,'warn',()=>{})
+  let posted!: (id:string)=>void
+  const projected = new Promise<string>(resolve=>{posted=resolve})
+  const service = accountService({...f.deps,onRegistered:async id=>posted(id)})
+  const session = await service.google({id_token:'first',anonymous_id:'private_visitor'})
+  assert.ok(session.access_token)
+  assert.equal(await projected,session.customer.id)
+  assert.deepEqual(warn.mock.calls.map(c=>c.arguments),[['Registration attribution inheritance failed']])
+})
+
 test('cart inheritance, terminal native captures, invoice payments and successful refunds are idempotent',async t=>{
   const pg = await setup(t)
   const first = {utm_source:'original',gclid:'abc'}
@@ -172,18 +195,24 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   payment.captured_at='2026-12-01'
   await projectNativeOrder(pg,{...order,currency_code:'eur'})
   assert.equal((await rows(pg)).length,0)
+  const invoiceId = 'order_invoice'
+  const view = {event_id:'invoice_view',event_name:'payment_card_viewed',source:'app',metadata:{payment_card_id:invoiceId}}
+  assert.deepEqual(await http(pg)(storeEvent,{body:view}),{status:202,data:{event_id:view.event_id,queued:true}})
   for (let i=0;i<2;i++) {
     await projectNativeOrder(pg,order,'cart')
-    await projectNativeOrder(pg,{...order,id:'invoice',metadata:{is_invoice:true},
+    await projectNativeOrder(pg,{...order,id:invoiceId,metadata:{is_invoice:true},
       payment_collections:[{payments:[{...payment,id:'inv',refunds:[]}]}]})
     await projectNativeOrder(pg,{...order,id:'anchor',metadata:{custom_order_id:'custom'}})
   }
-  const results = await rows(pg)
+  const [viewed,...results] = await rows(pg)
   assert.deepEqual(results.map(r=>r.event_id),['std_pay_pay','ref_succeeded','inv_pay_inv'])
   assert.equal(results[0].payload_json.value_cents,3010)
   assert.equal(results[0].payload_json.items[0].price_cents,1505)
   assert.equal(results[1].payload_json.metadata.original_event_id,'std_pay_pay')
   assert.equal(results[2].payment_stage,'invoice_full')
+  assert.deepEqual(viewed.payload_json.metadata,view.metadata)
+  assert.deepEqual(results[2].payload_json.metadata,{order_id:invoiceId,payment_card_id:invoiceId})
+  assert.deepEqual(results[0].payload_json.metadata,{order_id:order.id})
 })
 
 function http(db: TrackingDatabase) {
@@ -197,6 +226,15 @@ function http(db: TrackingDatabase) {
     return {status,data}
   }
 }
+
+test('card lookup outages keep the original view and never expose lookup details',async t=>{
+  const pg = await setup(t) // No customization table.
+  const warn = t.mock.method(console,'warn',()=>{})
+  const body = {event_id:'view',source:'app',event_name:'payment_card_viewed',metadata:{payment_card_id:'PC-123'}}
+  assert.deepEqual(await http(pg)(storeEvent,{body}),{status:202,data:{event_id:'view',queued:true}})
+  assert.deepEqual((await rows(pg))[0].payload_json.metadata,body.metadata)
+  assert.deepEqual(warn.mock.calls.map(c=>c.arguments),[['Payment card tracking lookup failed']])
+})
 
 test('Store rejects forged conversions, protected targets and reserved keys. Admin permissions, preview, replay and filters use persisted data',async t=>{
   const pg = await setup(t)

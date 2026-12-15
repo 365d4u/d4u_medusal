@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 jest.setTimeout(60000)
 const env: Record<string,string> = {ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false',
-  ANALYTICS_STORE_OUTBOX_EVENTS:'lead',PAID_NOTIFICATIONS_ENABLED:'false',STAFF_ACCESS_ENABLED:'true'}
+  ANALYTICS_STORE_OUTBOX_EVENTS:'lead,payment_card_viewed',PAID_NOTIFICATIONS_ENABLED:'false',STAFF_ACCESS_ENABLED:'true'}
 medusaIntegrationTestRunner({
   env,
   testSuite:({api,getContainer,dbConfig})=>{
@@ -26,8 +26,27 @@ medusaIntegrationTestRunner({
         expect(response.data.code).toEqual('INVALID_TRACKING_INPUT')
       }
       expect((await api.post('/store/tracking/events',body,options)).data).toEqual({event_id:body.event_id,queued:true})
+      const cardNo = 'PC-20261215-ABCD'
+      await db.query(`INSERT INTO d4u_custom_payment_card
+        (id,card_no,access_token,customer_id,customer_email,currency_code,total_amount_cents,raw_total_amount_cents,
+          ocean_over_limit,items_json,created_by_staff_id)
+        VALUES ('cc_private',$1,'private-token','cus_test','buyer@example.test','usd',100,'{}',false,'[]','staff')`,[cardNo])
+      const views = [
+        {event_id:'legacy',metadata:{payment_card_id:cardNo}},
+        {event_id:'explicit',metadata:{payment_card_no:cardNo}},
+        {event_id:'absent',metadata:{payment_card_id:'PC-20261215-NONE'}},
+      ]
+      for (const view of views) {
+        const response = await api.post('/store/tracking/events',{...body,...view,event_name:'payment_card_viewed'},options)
+        expect(response.status).toBe(202)
+        expect(response.data).toEqual({event_id:view.event_id,queued:true})
+        const {rows:[row]} = await db.query('SELECT payload_json FROM d4u_tracking_outbox_event WHERE event_id=$1',[view.event_id])
+        expect(row.payload_json.metadata).toEqual(view.event_id==='absent' ? view.metadata :
+          {payment_card_id:'cc_private',payment_card_no:cardNo})
+        expect(JSON.stringify(row)).not.toContain('private-token')
+      }
       // Both endpoints share the same IP budget. Rejected events count too.
-      for (let used=SERVER_TRACKING_EVENTS.length+1;used<60;used++) {
+      for (let used=SERVER_TRACKING_EVENTS.length+1+views.length;used<60;used++) {
         expect((await api.post('/store/tracking/events',{...body,event_name:'page_view'},options)).status).toBe(202)
       }
       for (const endpoint of ['attribution','events']) {

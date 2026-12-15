@@ -1,4 +1,5 @@
 import { isSimpleEmail } from './custom-order'
+import { trackingId } from './tracking'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -115,6 +116,11 @@ const wishlistAction: Parser<WishlistAction> = (v, f) =>
 const phone = string(40, /^[+0-9(). xX#-]+$/)
 const name = string(100, /^[\p{L}\p{M} .’'‐‑-]+$/u)
 const deviceFields = { device_label: string(120), device_id: string(128) }
+// Optional analytics must never invalidate an otherwise valid sign-in.
+function anonymousId(value: unknown) {
+  try { return trackingId(value) }
+  catch { return undefined }
+}
 const nullable = <T>(parse: Parser<T>): Parser<T | null> => (value, field) => value === null ? null : parse(value,field)
 const countries = new Set(('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW').split(' '))
 const country: Parser<string> = (v, f) => typeof v === 'string' && countries.has(v) ? v : invalid(f)
@@ -136,7 +142,8 @@ function object<R extends Schema, O extends Schema>(required: R, optional: O, no
     const input = value as Record<string, unknown>
     for (const key of keys) {
       if (!Object.prototype.hasOwnProperty.call(rules, key)) invalid('field')
-      output[key] = rules[key](input[key], key)
+      const parsed = rules[key](input[key], key)
+      if (parsed !== undefined) output[key] = parsed
     }
     for (const key of Object.keys(required)) if (!Object.prototype.hasOwnProperty.call(output,key)) invalid(key)
     return output as Fields<R> & Partial<Fields<O>>
@@ -151,7 +158,7 @@ const addressOptional = { ...profile, address_name: string(100), company: string
 
 export const accountInput = {
   requestOtp: object(identity, { purpose }),
-  verifyOtp: object({ ...identity, code }, { ...names, ...deviceFields }),
+  verifyOtp: object({ ...identity, code }, { ...names, ...deviceFields, anonymous_id: anonymousId }),
   login: object({ ...identity, password }, { ...deviceFields }),
   reset: object({ ...identity, code, new_password: accountNewPassword }, { ...deviceFields }),
   googleChallenge: object({}, {}),
@@ -161,7 +168,7 @@ export const accountInput = {
    * On 409, resubmit the identical id_token + challenge_token with the six-digit
    * login OTP in code before the original challenge expires. Single use on success.
    */
-  google: object({ id_token: string(16384) }, { ...deviceFields, code, challenge_token: string(43, /^[A-Za-z0-9_-]{43}$/) }),
+  google: object({ id_token: string(16384) }, { ...deviceFields, anonymous_id: anonymousId, code, challenge_token: string(43, /^[A-Za-z0-9_-]{43}$/) }),
   wishlist: object({ product_id: string(128, /^[A-Za-z0-9_-]+$/) }, { action: wishlistAction }),
   wishlistShare: object({ action: string(5, /^share$/) }, {}),
   refresh: object({ refresh_token: token }, { device_id: deviceFields.device_id }),

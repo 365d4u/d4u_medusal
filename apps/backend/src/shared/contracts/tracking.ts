@@ -1,4 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import { isUnifiedInvoiceToken } from './invoice-token'
+
 export const STORE_TRACKING_EVENTS = [
   'page_view','view_item','search','add_to_wishlist','lead','add_to_cart','begin_checkout','payment_card_viewed',
 ] as const
@@ -62,7 +64,7 @@ export interface StoreTrackingEventRequest {
   event_time?: string | number
   items?: TrackingItem[]
   attribution?: StoreAttributionSnapshot
-  metadata?: Partial<Record<'product_id'|'variant_id'|'payment_card_id'|'page_type'|'search_term',string>>
+  metadata?: Partial<Record<'product_id'|'variant_id'|'payment_card_id'|'payment_card_no'|'page_type'|'search_term',string>>
 }
 export interface StoreTrackingEventResponse { event_id: string; queued: boolean }
 export interface TrackingPage { limit: number; offset: number }
@@ -201,6 +203,12 @@ export function trackingId(value: unknown) {
   if (!/^[\w.:-]+$/.test(id)) invalid('identifier')
   return id
 }
+// Never treat a private checkout link or its bearer token as a public reference.
+function cardReference(value: unknown) {
+  const id = trackingId(value)
+  if (id.length > 128 || /^[A-Za-z0-9_-]{43}$/.test(id) || isUnifiedInvoiceToken(id)) invalid('card reference')
+  return id
+}
 export function trackingUnixSeconds(time: string | number): number {
   const seconds = typeof time === 'number' ? time :
     typeof time === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(time) ? Math.floor(Date.parse(time)/1000) : NaN
@@ -290,12 +298,13 @@ export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref)_/i.test(event_id)) invalid('reserved event_id')
   const items = input.items ?? []
   if (!Array.isArray(items) || items.length > 100) invalid('items')
-  const metadata = trackingObject(input.metadata ?? {},['product_id','variant_id','payment_card_id','page_type','search_term'])
+  const metadata = trackingObject(input.metadata ?? {},['product_id','variant_id','payment_card_id','payment_card_no','page_type','search_term'])
   return {event_id,event_name,source:trackingOption(input.source,['web','app'] as const),
     event_time:storeEventTime(input.event_time),
     order_type:null,payment_stage:null,currency:null,value_cents:null,
     attribution:parseAttributionSnapshot(input.attribution ?? {}),
-    metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,trackingText(val,128)])),
+    metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,
+      key==='payment_card_id' || key==='payment_card_no' ? cardReference(val) : trackingText(val,128)])),
     items:items.map(raw=>{
       const item = trackingObject(raw,['item_id','sku','quantity','price_cents'])
       return {item_id:trackingId(item.item_id),quantity:trackingInteger(item.quantity,1,100000),

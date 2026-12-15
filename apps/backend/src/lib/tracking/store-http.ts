@@ -1,6 +1,6 @@
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
-import TrackingService, { attribution, snapshot, type TrackingTarget } from '../../modules/tracking/service'
+import TrackingService, { attribution, sessionSource, snapshot, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 import { accountIp, requestLimiter } from '../account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 
@@ -44,11 +44,11 @@ export const storeAttribution = store(async (req,res,actor)=>{
     if (customer_id!==actor) return res.status(actor ? 403 : 401).json({code:'CUSTOMER_MISMATCH'})
     target = {entity_type:'customer',entity_id:actor,customer_id:actor}
   } else {
-    target = {entity_type:'session',entity_id:input.anonymous_id!}
+    target = {entity_type:'session',entity_id:input.anonymous_id!,customer_id:actor}
   }
   const service = req.scope.resolve<TrackingService>('tracking')
   const session = target.entity_type!=='session' && input.anonymous_id
-    ? await attribution(service.db,'session',input.anonymous_id) : undefined
+    ? await sessionSource(service.db,input.anonymous_id,actor) : undefined
   const record = await service.merge(target,session ? {
     ...input,first_touch:session.first_touch_json ?? input.first_touch,
     last_touch:input.last_touch ?? session.last_touch_json,
@@ -56,6 +56,20 @@ export const storeAttribution = store(async (req,res,actor)=>{
   } : input)
   return res.json({entity_type:target.entity_type,entity_id:target.entity_id,source_locked:record.source_locked})
 })
+
+async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,string>) {
+  // Older clients put the public number in payment_card_id. Invoice IDs are already stable.
+  const number = metadata.payment_card_no ?? metadata.payment_card_id
+  if (!number || number.startsWith('order_')) return
+  try {
+    const {rows:[card]} = await db.query<{id:string;card_no:string}>(
+      'SELECT id,card_no FROM d4u_custom_payment_card WHERE card_no=$1 AND deleted_at IS NULL LIMIT 1',[number])
+    if (card) {
+      metadata.payment_card_id = card.id
+      metadata.payment_card_no = card.card_no
+    }
+  } catch { console.warn('Payment card tracking lookup failed') }
+}
 
 export const storeEvent = store(async (req,res,actor)=>{
   const event = parseStoreTrackingEvent(req.body)
@@ -67,7 +81,7 @@ export const storeEvent = store(async (req,res,actor)=>{
     const target: TrackingTarget = actor ? {entity_type:'customer',entity_id:actor,customer_id:actor}
       : {entity_type:'session',entity_id:event.attribution.anonymous_id ?? event.event_id}
     const prior = await attribution(service.db,target.entity_type,target.entity_id)
-    if (prior) {
+    if (prior && (!prior.customer_id || prior.customer_id===actor)) {
       const saved = snapshot(prior)
       event.attribution = prior.crm_contact_id ? saved : {...event.attribution,
         first_touch:saved.first_touch ?? event.attribution.first_touch,
@@ -75,6 +89,7 @@ export const storeEvent = store(async (req,res,actor)=>{
         anonymous_id:saved.anonymous_id ?? event.attribution.anonymous_id,
         zernio_visitor_id:saved.zernio_visitor_id ?? event.attribution.zernio_visitor_id}
     }
+    if (event.event_name==='payment_card_viewed') await resolveViewedCard(service.db,event.metadata)
     queued = await service.enqueue(target,event)
   }
   res.status(202).json({event_id:event.event_id,queued})

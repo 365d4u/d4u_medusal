@@ -2,6 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { accountEmail, accountInput, accountNewPassword } from '../src/account'
 
+test('only registration-capable sign-ins accept an optional, best-effort anonymous ID',()=>{
+  for (const [parse,body] of [[accountInput.google,{id_token:'signed'}],
+    [accountInput.verifyOtp,{email:'a@b.test',code:'001234'}]] as const) {
+    assert.deepEqual(parse({...body,anonymous_id:'  visitor-1_2.3  '}),{...body,anonymous_id:'visitor-1_2.3'})
+    for (const anonymous_id of [null,undefined,false,123,[],{},'','a b','a@b.test','a/b','x'.repeat(201)])
+      assert.deepEqual(parse({...body,anonymous_id}),body)
+    assert.throws(()=>parse({...body,customer_id:'other'}))
+  }
+  assert.throws(()=>accountInput.login({email:'a@b.test',password:'password',anonymous_id:'visitor'}))
+})
+
 test('GIS uses an opaque challenge and an optional login OTP. Wishlist changes are explicit', () => {
   assert.deepEqual(accountInput.googleChallenge({}),{})
   assert.throws(() => accountInput.googleChallenge({nonce:'custom'}))
