@@ -1,4 +1,4 @@
-import { scrubFreeTextPrivacy } from './attribution.ts'
+import { isSensitiveTrackingValue } from './attribution.ts'
 import type {
   ClarityAdapterConfig,
   DispatchedWebEvent,
@@ -42,13 +42,6 @@ const SENSITIVE_PRIVACY_ROUTE_PATTERN =
 
 const SENSITIVE_QUERY_KEY_PATTERN =
   /(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge)/i
-const EMBEDDED_SENSITIVE_KV_PATTERN =
-  /(?:^|[?&#\s])(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge)\s*=/i
-const EMBEDDED_PRIVATE_PATH_PATTERN =
-  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
-const EMAIL_LIKE_PATTERN = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/
-const SECRET_LIKE_PATTERN =
-  /(?:sk|rk)_(?:live|test)_|\bbearer\s+[A-Za-z0-9._-]{12,}/i
 
 const SENSITIVE_PAGE_TYPES = new Set([
   'payment_card',
@@ -136,62 +129,15 @@ export function isSensitivePrivacyRoute(pathname: string | null | undefined): bo
   return SENSITIVE_PRIVACY_ROUTE_PATTERN.test(normalized)
 }
 
-function decodeQueryValueSafely(raw: string): string | null {
-  let current = raw
-  for (let pass = 0; pass < 2; pass += 1) {
-    if (!current.includes('%')) break
-    try {
-      const next = decodeURIComponent(current)
-      if (next === current) break
-      current = next
-    } catch {
-      return null
-    }
-  }
-  return current
-}
-
 /**
- * Returns true if a query parameter value or path fragment contains:
- * - an email address or secret/token pattern,
- * - a bare or nested decoded private path (even without `?`, e.g. `/pay/review-placeholder`),
- * - an embedded sensitive `key=value` pair (e.g. `code=`, `token=`, `email=`),
- * - a North American / international phone number or private pay link (via `scrubFreeTextPrivacy`),
- * - or malformed percent-encoding (fail-closed).
+ * Delegates to the shared sensitive-value detector (`isSensitiveTrackingValue`)
+ * used across BOTH Clarity and GA4, covering private paths with or without leading
+ * slashes (`account/custom-orders/...`, `/pay/...`), sensitive key/value fragments
+ * (`nonce=`, `challenge=`, `code=`, `token=`, `key=`, `email=`), emails, phones,
+ * secrets, and malformed percent-encodings (fail-closed).
  */
 export function isSensitiveQueryValue(rawValue: string | null | undefined): boolean {
-  if (typeof rawValue !== 'string') return false
-  if (!rawValue.trim()) return false
-
-  const decoded = decodeQueryValueSafely(rawValue)
-  if (decoded === null) return true
-
-  const normalized = decoded
-    .replace(/[\x00-\x1f\x7f-\x9f]/g, '')
-    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
-    .replace(/[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!normalized) return false
-
-  if (
-    normalized.includes('@') ||
-    EMAIL_LIKE_PATTERN.test(normalized) ||
-    SECRET_LIKE_PATTERN.test(normalized) ||
-    EMBEDDED_SENSITIVE_KV_PATTERN.test(normalized) ||
-    isSensitivePrivacyRoute(normalized) ||
-    EMBEDDED_PRIVATE_PATH_PATTERN.test(normalized)
-  ) {
-    return true
-  }
-
-  // Detect phone numbers & private payment links using the shared first-party scrubber.
-  const scrubbed = scrubFreeTextPrivacy(normalized)
-  if (!scrubbed || scrubbed !== normalized) {
-    return true
-  }
-
-  return false
+  return isSensitiveTrackingValue(rawValue)
 }
 
 /**

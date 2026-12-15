@@ -1,4 +1,7 @@
-import { scrubFreeTextPrivacy } from './attribution.ts'
+import {
+  isSensitiveTrackingValue,
+  scrubFreeTextPrivacy,
+} from './attribution.ts'
 import type {
   DispatchedWebEvent,
   Ga4AdapterConfig,
@@ -9,15 +12,16 @@ import type {
 export const GA4_SCRIPT_ORIGIN = 'https://www.googletagmanager.com'
 
 /**
- * Incremental CSP origins required by Google Analytics 4 (gtag.js) without Ads
- * personalization / Google Signals (per Google Tag Platform CSP guide:
- * https://developers.google.com/tag-platform/security/guides/csp#google_analytics).
+ * Intentionally narrowed, least-privilege incremental CSP origins for direct
+ * Google Analytics 4 (`gtag.js`) delivery.
  *
- * NOTE: This is an APPLICATION INCREMENTAL allowlist only — merge it into the
- * edge (Nginx / Cloudflare) full base CSP alongside first-party `'self'`, R2
- * media origins, Google Sign-In, PayPal, and Oceanpayment. Because Google
- * Signals / Ads remarketing are not enabled here, `*.google.com` and
- * `*.doubleclick.net` are intentionally omitted.
+ * NOTE (P2-A8): This is an APPLICATION INCREMENTAL allowlist only — merge it
+ * into the edge (Nginx / Cloudflare) full base CSP alongside `'self'`, R2 CDN,
+ * Google Sign-In, PayPal, and Oceanpayment. Broad `*.google.com` (listed in
+ * Google's general CSP guide for regional endpoints / Google Signals) is
+ * intentionally omitted here by least-privilege; if Google Signals or specific
+ * regional probing is enabled in production, add only the verified origin(s) in
+ * the edge base CSP and validate the merged policy in staging.
  */
 export const GA4_CSP_ALLOWLIST = {
   scriptSrc: ['https://www.googletagmanager.com'],
@@ -276,6 +280,7 @@ function decodeQueryValueSafely(raw: string): string | null {
 }
 
 function containsSensitiveQueryPayload(rawValue: string): boolean {
+  if (isSensitiveTrackingValue(rawValue)) return true
   const decoded = decodeQueryValueSafely(rawValue)
   if (decoded === null) return true
   const collapsed = decoded
@@ -291,10 +296,6 @@ function containsSensitiveQueryPayload(rawValue: string): boolean {
     EMBEDDED_SENSITIVE_KV_PATTERN.test(collapsed) ||
     EMBEDDED_PRIVATE_PATH_PATTERN.test(collapsed)
   ) {
-    return true
-  }
-  const scrubbed = scrubFreeTextPrivacy(collapsed)
-  if (!scrubbed || scrubbed !== collapsed) {
     return true
   }
   return false
@@ -777,9 +778,19 @@ export function mapWebEventToGa4(
     }
 
     case 'search': {
+      const rawTerm =
+        typeof event.metadata.search_term === 'string'
+          ? event.metadata.search_term
+          : typeof event.properties.search_term === 'string'
+            ? event.properties.search_term
+            : undefined
+      // P1-A3: Screen search_term with the same shared sensitive-value detector
+      // used by Clarity and GA4 query allowlists (private paths, nonce/challenge/code/token,
+      // emails, phones). Retain 1 `search` event with `search_term_redacted: true` when sensitive.
       const searchTerm =
-        sanitizeGa4Text(event.metadata.search_term, 120) ??
-        sanitizeGa4Text(event.properties.search_term, 120)
+        rawTerm && !isSensitiveTrackingValue(rawTerm)
+          ? sanitizeGa4Text(rawTerm, 120)
+          : undefined
       return {
         name: 'search',
         params: {

@@ -475,9 +475,10 @@ export function createZernioWebAdapter(
 
 // --- Incremental Edge CSP Allowlist Contract for Direct GA4 + Clarity (P1-A8 / P2-A8) ---
 // Global base CSP (`'self'`, R2 CDN, PayPal, Oceanpayment, Google Sign-In) is managed
-// at the edge (Nginx / Cloudflare). These helpers export ONLY the incremental origins
-// required by GA4 (non-Ads / non-Google-Signals) and Microsoft Clarity so disabled
-// adapters add ZERO third-party origins to the edge policy.
+// at the edge (Nginx / Cloudflare). These helpers export ONLY this project's
+// intentionally narrowed least-privilege incremental origins for GA4 (omitting broad
+// `*.google.com`; merge in edge base CSP if Google Signals or regional probing is
+// enabled) and Microsoft Clarity so disabled adapters add ZERO third-party origins.
 export interface AnalyticsCspDirectives {
   scriptSrc: readonly string[]
   connectSrc: readonly string[]

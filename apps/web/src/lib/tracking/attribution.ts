@@ -29,6 +29,13 @@ const UNICODE_DASH_PATTERN = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g
 const UNICODE_SPACE_PATTERN = /[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g
 const PRIVATE_PAGE_PATTERN =
   /\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+const SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN =
+  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/?(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
+const SENSITIVE_EMBEDDED_KV_PATTERN =
+  /(?:^|[?&#\s/])(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge|next|redirect|returnTo)\s*[:=]/i
+const SENSITIVE_EMAIL_PATTERN = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/
+const SENSITIVE_SECRET_PATTERN =
+  /(?:sk|rk)_(?:live|test)_|\bbearer\s+[A-Za-z0-9._-]{12,}/i
 const PRIVATE_PAY_LINK_PATTERN =
   /(?:https?:\/\/[^\s]*|\/)(?:pay|payit|checkout\/order-pay|payment-cards|invoices|share-collection)(?:\/[^\s]*)?/gi
 
@@ -304,6 +311,65 @@ export function scrubFreeTextPrivacy(raw: string): string {
   })
 
   return cleaned.replace(/\s+/g, ' ').trim()
+}
+
+function decodeTrackingValueSafely(raw: string): string | null {
+  let current = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!current.includes('%')) break
+    try {
+      const next = decodeURIComponent(current)
+      if (next === current) break
+      current = next
+    } catch {
+      return null
+    }
+  }
+  return current
+}
+
+/**
+ * Shared sensitive-value detector reused by BOTH GA4 (whitelisted query params &
+ * `search_term`) and Microsoft Clarity (URL query values, referrers, navigation targets).
+ *
+ * Detects (after iterative URL decoding, failing closed on malformed encoding):
+ * - Private/sensitive paths with OR without a leading slash (e.g. `account/custom-orders/...`,
+ *   `/account/login?code=synthetic`, `/pay/review-placeholder`, `share-collection`),
+ * - Sensitive key/value fragments (`nonce=`, `challenge=`, `code=`, `token=`, `key=`,
+ *   `email=`, `phone=`, `secret=`, `password=`, `auth=`, `session=`, `next=`, `redirect=`),
+ * - Emails, API secrets/bearer tokens, and North American/international phone numbers.
+ */
+export function isSensitiveTrackingValue(rawValue: string | null | undefined): boolean {
+  if (typeof rawValue !== 'string') return false
+  if (!rawValue.trim()) return false
+
+  const decoded = decodeTrackingValueSafely(rawValue)
+  if (decoded === null) return true
+
+  const normalized = decoded
+    .replace(CONTROL_CHAR_PATTERN, '')
+    .replace(UNICODE_DASH_PATTERN, '-')
+    .replace(UNICODE_SPACE_PATTERN, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return false
+
+  if (
+    normalized.includes('@') ||
+    SENSITIVE_EMAIL_PATTERN.test(normalized) ||
+    SENSITIVE_SECRET_PATTERN.test(normalized) ||
+    SENSITIVE_EMBEDDED_KV_PATTERN.test(normalized) ||
+    SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN.test(normalized)
+  ) {
+    return true
+  }
+
+  const scrubbed = scrubFreeTextPrivacy(normalized)
+  if (!scrubbed || scrubbed !== normalized) {
+    return true
+  }
+
+  return false
 }
 
 /**
@@ -1080,6 +1146,18 @@ export function captureAttribution(
   const cookieRead = safeReadCookieHeader(adapter)
   const parsedCookies = cookieRead.ok ? parseDocumentCookies(cookieRead.header) : {}
 
+  // P1-A5 (R3): Distinguish brand-new first-time ID generation from a lingering 400-day
+  // `_d4u_aid=X` whose 90-day `_d4u_bind` has expired or been revoked on logout.
+  const preExistingCookieAid =
+    cookieRead.ok && isValidAnonymousId(parsedCookies[AID_COOKIE_NAME])
+      ? parsedCookies[AID_COOKIE_NAME]
+      : undefined
+  const preExistingBindAid =
+    cookieRead.ok && isValidAnonymousId(parsedCookies[BIND_COOKIE_NAME])
+      ? parsedCookies[BIND_COOKIE_NAME]
+      : undefined
+  const hasUnboundPreExistingAid = Boolean(preExistingCookieAid && !preExistingBindAid)
+
   // P2-6: Pass original `input?.cookies` (never a fresh temporary adapter object) so default
   // browser path consistently shares `defaultDocMemoryState` across calls.
   let anonymousId = ensureAnonymousId(input?.cookies) ?? undefined
@@ -1107,7 +1185,9 @@ export function captureAttribution(
 
   const isCrossTabIsolated = parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
   const isPostLogoutNewCampaign =
-    (customerSessionState.isolatedFromPreviousCustomer || isCrossTabIsolated) &&
+    (customerSessionState.isolatedFromPreviousCustomer ||
+      isCrossTabIsolated ||
+      hasUnboundPreExistingAid) &&
     incoming.hasCampaignSignal &&
     !input?.isHistoryTraversal
 
@@ -1212,9 +1292,12 @@ export function captureAttribution(
     }
   }
 
-  // Maintain 90-day positive bindable session cookie `_d4u_bind` for non-isolated sessions.
+  // Maintain 90-day positive bindable session cookie `_d4u_bind` ONLY when this visit
+  // freshly minted a brand-new anonymous_id (never re-authorize a lingering unbound
+  // 400-day `_d4u_aid=X` on a plain non-campaign page visit like `/shop`!).
   if (
     anonymousId &&
+    !hasUnboundPreExistingAid &&
     !isCrossTabIsolated &&
     !(customerSessionState.isolatedFromPreviousCustomer && !customerSessionState.postLogoutSnapshot) &&
     parsedCookies[BIND_COOKIE_NAME] !== anonymousId
@@ -1322,13 +1405,10 @@ function resolveActiveSessionSnapshot(
       }
     }
 
-    // 90-day attribution & bind cookies expired while 400-day `_d4u_aid` remained:
-    // treat old `_d4u_aid` as non-bindable so an expired post-logout session cannot revive.
-    if (
-      !sharedBindAid &&
-      parsedCookies[AID_COOKIE_NAME] &&
-      !parsedCookies[ATTR_COOKIE_NAME]
-    ) {
+    // 90-day `_d4u_bind` expired or was revoked while 400-day `_d4u_aid` remained:
+    // NEVER revive old `_d4u_aid` as bindable even if `/shop` wrote a fresh landing_page.
+    if (!sharedBindAid && parsedCookies[AID_COOKIE_NAME]) {
+      customerSessionState.postLogoutSnapshot = null
       return {}
     }
   }
@@ -1654,7 +1734,8 @@ export async function bindCustomerAttributionOnAuth(
       persistCustomerIsolationToSession()
       return null
     }
-    if (!sharedBindAid && parsedBindCookies[AID_COOKIE_NAME] && !parsedBindCookies[ATTR_COOKIE_NAME]) {
+    if (!sharedBindAid && parsedBindCookies[AID_COOKIE_NAME]) {
+      customerSessionState.postLogoutSnapshot = null
       customerSessionState.activeCustomerId = cleanId
       persistCustomerIsolationToSession()
       return null

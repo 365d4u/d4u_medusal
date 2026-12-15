@@ -37,6 +37,7 @@ import {
   centsToGa4Amount,
   consumePendingSearchNavigation,
   createClarityAdapter,
+  createDocumentNavigationState,
   createGa4Adapter,
   enforcePrivacyNavigationBoundary,
   getBindableAnonymousIdForAuth,
@@ -48,12 +49,14 @@ import {
   isSensitiveNavigationTarget,
   isSensitivePrivacyRoute,
   isSensitiveQueryValue,
+  isSensitiveTrackingValue,
   isValidAnonymousId,
   isValidClarityProjectId,
   isValidGa4MeasurementId,
   mapWebEventToGa4,
   navigateRespectingPrivacyBoundary,
   parseAnonymousId,
+  processDocumentNavigation,
   readPublicTrackingEnv,
   resetAttributionSyncCacheForTests,
   resetClarityRuntimeForTests,
@@ -604,6 +607,59 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     assert.equal(badUtmSerialized.includes('account'), false)
     assert.equal(badUtmSerialized.includes('%2Faccount'), false)
     assert.equal(badUtmSerialized.includes('202-555-0142'), false)
+
+    // P1-A3 (R3): Relative private path without leading slash (`account/custom-orders/demo-order`),
+    // `nonce=synthetic`, and GA4 `search_term` with `/account/login?code=synthetic`
+    assert.equal(isSensitiveTrackingValue('account/custom-orders/demo-order'), true)
+    assert.equal(isSensitiveTrackingValue('nonce=synthetic'), true)
+    assert.equal(isSensitiveTrackingValue('challenge=synthetic'), true)
+    assert.equal(isSensitiveTrackingValue('/account/login?code=synthetic'), true)
+    assert.equal(isSensitiveTrackingValue('cuban chain'), false)
+
+    const relAccountBrowser = createFakeBrowserEnv(
+      'https://www.365d4u.com/about?utm_content=account%2Fcustom-orders%2Fdemo-order&utm_campaign=nonce%3Dsynthetic',
+      'About | 365D4U'
+    )
+    resetGa4RuntimeForTests(relAccountBrowser.win)
+    setTrackingAdaptersForTests([
+      createGa4Adapter(
+        { measurementId: 'G-RELACC1' },
+        { getWindow: () => relAccountBrowser.win, getDocument: () => relAccountBrowser.doc }
+      ),
+    ])
+    trackPageView({ pathname: '/about', navigationId: 'p1_a3_r3_rel' })
+    trackLead({ leadType: 'newsletter', channel: 'email' })
+    const relSerialized = JSON.stringify(relAccountBrowser.readDataLayerCalls())
+    assert.equal(relSerialized.includes('account'), false)
+    assert.equal(relSerialized.includes('custom-orders'), false)
+    assert.equal(relSerialized.includes('demo-order'), false)
+    assert.equal(relSerialized.includes('nonce'), false)
+    assert.equal(relSerialized.includes('synthetic'), false)
+
+    const sensitiveSearchTermBrowser = createFakeBrowserEnv(
+      'https://www.365d4u.com/search?q=%2Faccount%2Flogin%3Fcode%3Dsynthetic',
+      'Search: /account/login?code=synthetic | 365D4U'
+    )
+    resetGa4RuntimeForTests(sensitiveSearchTermBrowser.win)
+    setTrackingAdaptersForTests([
+      createGa4Adapter(
+        { measurementId: 'G-SRCHSEC1' },
+        { getWindow: () => sensitiveSearchTermBrowser.win, getDocument: () => sensitiveSearchTermBrowser.doc }
+      ),
+    ])
+    trackPageView({ pathname: '/search', navigationId: 'p1_a3_r3_search_pv' })
+    trackSearch({ query: '/account/login?code=synthetic', pageType: 'search_results' })
+    const sensSearchCalls = sensitiveSearchTermBrowser.readDataLayerCalls()
+    const sensSearchEvents = sensSearchCalls.filter((c) => c[0] === 'event' && c[1] === 'search')
+    assert.equal(sensSearchEvents.length, 1)
+    const sensSearchParams = sensSearchEvents[0][2] as Record<string, unknown>
+    assert.equal('search_term' in sensSearchParams, false)
+    assert.equal(sensSearchParams.search_term_redacted, true)
+    assert.equal(sensSearchParams.page_title, 'Search')
+    const sensSearchSerialized = JSON.stringify(sensSearchCalls)
+    assert.equal(sensSearchSerialized.includes('account'), false)
+    assert.equal(sensSearchSerialized.includes('synthetic'), false)
+    assert.equal(sensSearchSerialized.includes('%2Faccount'), false)
 
     assert.equal(
       sanitizeGa4PageLocation('https://www.365d4u.com/shop?category=chains/cuban').page_location,
@@ -1605,8 +1661,9 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
       installBrowser({ throwStorage: false })
 
-      // 3d. P1-A5 R2 Scenario 3 (90-day attribution, isolation & bind cookies expire while 400-day `_d4u_aid` remains):
-      // Even if caller explicitly passes lingering `_d4u_aid=X`, OTP & Google MUST omit it!
+      // 3d. P1-A5 R3 Scenarios (90-day attribution, isolation & bind cookies expire while 400-day `_d4u_aid=X` remains):
+      // Verify ALL 4 rows across OTP, Google, AND post-login attribution sync:
+      // (1) Direct login after 90d expiry -> omit X, 0 bind sync
       resetAttributionSyncCacheForTests()
       sessionStore.clear()
       memCookies.jar.clear()
@@ -1616,16 +1673,99 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       calls.length = 0
       await verifyAccountOtp(
         { email: 'expired90@example.com', code: '121212', anonymous_id: staleAidX },
-        makeAuthFetch('cus_exp90')
+        makeAuthFetch('cus_exp90_1')
       )
+      await new Promise((r) => setTimeout(r, 10))
       assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
 
       calls.length = 0
       await loginWithGoogleIdToken(
-        { id_token: 'tok_exp90', anonymous_id: staleAidX },
-        makeAuthFetch('cus_exp90')
+        { id_token: 'tok_exp90_1', anonymous_id: staleAidX },
+        makeAuthFetch('cus_exp90_1b')
       )
+      await new Promise((r) => setTimeout(r, 10))
       assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
+
+      // (2) Visit plain `/shop` (no new campaign) via real `processDocumentNavigation`, then implicit OTP & Google login ->
+      // MUST NOT re-mint `_d4u_bind` for old X; OTP, Google, & post-login sync MUST omit X!
+      resetAttributionSyncCacheForTests()
+      sessionStore.clear()
+      memCookies.jar.clear()
+      memCookies.jar.set(AID_COOKIE_NAME, staleAidX)
+      processDocumentNavigation(
+        { pathname: '/shop', search: '', origin: 'https://www.365d4u.com' },
+        createDocumentNavigationState()
+      )
+      assert.equal(memCookies.jar.has(BIND_COOKIE_NAME), false, 'Plain /shop visit MUST NOT re-grant _d4u_bind for expired X')
+      assert.equal(getBindableAnonymousIdForAuth(), undefined)
+
+      calls.length = 0
+      await verifyAccountOtp({ email: 'exp90_shop@example.com', code: '131313' }, makeAuthFetch('cus_exp90_2'))
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
+
+      calls.length = 0
+      await loginWithGoogleIdToken({ id_token: 'tok_exp90_2' }, makeAuthFetch('cus_exp90_2b'))
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
+
+      // (3) Visit plain `/shop` via `processDocumentNavigation`, then explicit `anonymous_id: X` -> MUST still omit X!
+      calls.length = 0
+      await verifyAccountOtp(
+        { email: 'exp90_shop_exp@example.com', code: '141414', anonymous_id: staleAidX },
+        makeAuthFetch('cus_exp90_3')
+      )
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body, false)
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
+
+      calls.length = 0
+      await loginWithGoogleIdToken(
+        { id_token: 'tok_exp90_3', anonymous_id: staleAidX },
+        makeAuthFetch('cus_exp90_3b')
+      )
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal('anonymous_id' in calls.find((c) => c.url === '/account/api/auth/google')!.body, false)
+      assert.equal(calls.filter((c) => c.url === '/account/api/tracking/attribution').length, 0)
+
+      // (4) Visit `/shop?utm_source=new` via `processDocumentNavigation` -> rotates to fresh Y !== X,
+      // writes `_d4u_aid=Y` and `_d4u_bind=Y`; OTP, Google, AND post-login attribution sync ALL use fresh Y (NEVER old X)!
+      resetAttributionSyncCacheForTests()
+      sessionStore.clear()
+      memCookies.jar.clear()
+      memCookies.jar.set(AID_COOKIE_NAME, staleAidX)
+      processDocumentNavigation(
+        {
+          pathname: '/shop',
+          search: '?utm_source=new',
+          origin: 'https://www.365d4u.com',
+          fetchImpl: makeAuthFetch('session_new'),
+        },
+        createDocumentNavigationState()
+      )
+      const freshAidY = memCookies.jar.get(BIND_COOKIE_NAME)
+      assert.ok(freshAidY, 'New campaign arrival must mint fresh _d4u_bind=Y')
+      assert.notEqual(freshAidY, staleAidX, 'Fresh Y MUST differ from expired old X')
+      assert.equal(memCookies.jar.get(AID_COOKIE_NAME), freshAidY, '_d4u_aid must rotate to fresh Y')
+      assert.equal(getBindableAnonymousIdForAuth(), freshAidY)
+
+      calls.length = 0
+      await verifyAccountOtp({ email: 'exp90_new@example.com', code: '151515' }, makeAuthFetch('cus_exp90_4'))
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(calls.find((c) => c.url === '/account/api/auth/otp/verify')!.body.anonymous_id, freshAidY)
+      const sync4 = calls.find((c) => c.url === '/account/api/tracking/attribution')
+      assert.ok(sync4)
+      assert.equal(sync4.body.anonymous_id, freshAidY)
+      assert.notEqual(sync4.body.anonymous_id, staleAidX)
+
+      calls.length = 0
+      await loginWithGoogleIdToken({ id_token: 'tok_exp90_4' }, makeAuthFetch('cus_exp90_4'))
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(calls.find((c) => c.url === '/account/api/auth/google')!.body.anonymous_id, freshAidY)
     } finally {
       if (origWindow) Object.defineProperty(globalThis, 'window', origWindow)
       else delete (globalThis as Record<string, unknown>).window
@@ -1724,8 +1864,9 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     }
   })
 
-  it('P1-A8 + P2-A8 + P1-A4: validates exact incremental edge CSP contract (aligned with Google non-ads GA4 & Microsoft Clarity docs), next.config.ts security headers, and GA4 Enhanced Measurement rollout docs', async () => {
-    // 1. Exact incremental official GA4 (non-Ads / non-Google-Signals) & Clarity CSP origins
+  it('P1-A8 + P2-A8 + P1-A4: validates intentionally narrowed incremental edge CSP contract (omitting broad *.google.com by least-privilege), next.config.ts security headers, and GA4 Enhanced Measurement rollout docs', async () => {
+    // 1. Intentionally narrowed least-privilege incremental GA4 & Clarity CSP origins
+    // (broad `*.google.com` is omitted here and only added in edge base CSP if Signals/regional probing is enabled)
     assert.deepEqual(GA4_CSP_ALLOWLIST, {
       scriptSrc: ['https://www.googletagmanager.com'],
       connectSrc: [
