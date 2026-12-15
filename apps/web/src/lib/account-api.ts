@@ -605,13 +605,20 @@ interface BffFetchOptions {
   body?: Record<string, unknown>
   headers?: Record<string, string>
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }
 
 async function bffRequest<T>(
   path: string,
   options: BffFetchOptions = {}
 ): Promise<T> {
-  const { method = 'GET', body, headers: extraHeaders, fetchImpl = fetch } = options
+  const {
+    method = 'GET',
+    body,
+    headers: extraHeaders,
+    fetchImpl = fetch,
+    signal,
+  } = options
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(method === 'POST' || method === 'PATCH'
@@ -625,6 +632,7 @@ async function bffRequest<T>(
     headers,
     credentials: 'same-origin',
     cache: 'no-store',
+    ...(signal ? { signal } : {}),
     ...(method === 'POST' || method === 'PATCH'
       ? { body: JSON.stringify(body ?? {}) }
       : {}),
@@ -699,11 +707,13 @@ function getClientDeviceLabel(): string | undefined {
 // --- BFF Auth Endpoints ---
 
 export async function fetchAccountSession(
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  options?: { signal?: AbortSignal }
 ): Promise<AccountSessionResponse> {
   return bffRequest<AccountSessionResponse>('/account/api/auth/session', {
     method: 'GET',
     fetchImpl,
+    signal: options?.signal,
   })
 }
 

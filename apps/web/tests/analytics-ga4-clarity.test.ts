@@ -1485,7 +1485,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       /data-pdp-write-review-modal="true"[^>]*data-clarity-mask="true"[\s\S]*<form[^>]*data-clarity-mask="true"[\s\S]*id="pdp-review-content"/
     )
 
-    // Item 247: feedback direct-login transitions MUST route through navigateRespectingPrivacyBoundary
+    // Item 247 (P2-4): feedback direct-login transitions MUST directly invoke navigateRespectingPrivacyBoundary with zero fallback router.push bypass
     for (const relPath of [
       'src/components/pdp/ProductDiscussionClient.tsx',
       'src/components/reviews/CustomerReviewsClient.tsx',
@@ -1493,8 +1493,13 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       const src = readFileSync(join(WEB_ROOT, relPath), 'utf8')
       assert.match(
         src,
-        /navigateRespectingPrivacyBoundary/,
-        `${relPath} must use navigateRespectingPrivacyBoundary for /account/login redirects`
+        /navigateRespectingPrivacyBoundary\(\s*loginHref\s*,\s*\(\s*href\s*\)\s*=>\s*router\.push\(\s*href\s*\)\s*\)/,
+        `${relPath} must directly call navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))`
+      )
+      assert.equal(
+        /typeof\s+navigateRespectingPrivacyBoundary/.test(src),
+        false,
+        `${relPath} must not keep a redundant typeof navigateRespectingPrivacyBoundary fallback branch`
       )
     }
 

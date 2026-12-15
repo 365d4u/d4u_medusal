@@ -110,6 +110,8 @@ function GoldStars({ rating }: { rating: number | null }) {
   )
 }
 
+const REDIRECT_LOCK_FALLBACK_MS = 4_000
+
 export function CustomerReviewsClient({
   pageData,
   activeRating,
@@ -131,14 +133,19 @@ export function CustomerReviewsClient({
     useState<SessionPrefillResult | null>(null)
   const [sessionEpoch, setSessionEpoch] = useState(0)
   const [checkingAuth, setCheckingAuth] = useState(false)
+  const [redirecting, setRedirecting] = useState(false)
   const [authProbeError, setAuthProbeError] = useState<{
     message: string
     loginHref: string
   } | null>(null)
 
+  const triggerBusy = checkingAuth || redirecting
+
   const mountedRef = useRef(true)
   const actionSeqRef = useRef(0)
   const openModalVerifySeqRef = useRef(0)
+  const redirectingRef = useRef(false)
+  const redirectResetTimerRef = useRef<number | null>(null)
   const staleAfter401Ref = useRef(false)
   const isModalOpenRef = useRef(false)
   isModalOpenRef.current = writeOpen
@@ -154,26 +161,75 @@ export function CustomerReviewsClient({
     sort: activeSort,
   })
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
+  const clearRedirectLock = useCallback(() => {
+    if (redirectResetTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(redirectResetTimerRef.current)
+      redirectResetTimerRef.current = null
+    }
+    redirectingRef.current = false
+    setRedirecting(false)
+  }, [])
+
+  const stripCurrentIntentUrl = useCallback(() => {
+    if (typeof window === 'undefined') return
+    const cleaned = stripFeedbackIntentParamsFromUrl(window.location.href)
+    if (cleaned) {
+      window.history.replaceState(window.history.state, '', cleaned)
     }
   }, [])
 
+  useEffect(() => {
+    mountedRef.current = true
+    const handleRelease = () => {
+      clearRedirectLock()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handleRelease)
+      window.addEventListener('popstate', handleRelease)
+    }
+    return () => {
+      mountedRef.current = false
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pageshow', handleRelease)
+        window.removeEventListener('popstate', handleRelease)
+      }
+      if (redirectResetTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(redirectResetTimerRef.current)
+        redirectResetTimerRef.current = null
+      }
+      redirectingRef.current = false
+    }
+  }, [clearRedirectLock])
+
   const redirectToLoginForReview = useCallback(() => {
+    if (redirectingRef.current) return
+    redirectingRef.current = true
+    setRedirecting(true)
+    if (typeof window !== 'undefined') {
+      if (redirectResetTimerRef.current !== null) {
+        window.clearTimeout(redirectResetTimerRef.current)
+      }
+      redirectResetTimerRef.current = window.setTimeout(() => {
+        redirectResetTimerRef.current = null
+        redirectingRef.current = false
+        if (mountedRef.current) {
+          setRedirecting(false)
+        }
+      }, REDIRECT_LOCK_FALLBACK_MS)
+    }
     const loginHref = buildFeedbackLoginHref(loginFallbackPath, {
       type: 'review',
     })
-    if (typeof navigateRespectingPrivacyBoundary === 'function') {
+    try {
       navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))
-    } else {
-      router.push(loginHref)
+    } catch {
+      clearRedirectLock()
     }
-  }, [loginFallbackPath, router])
+  }, [clearRedirectLock, loginFallbackPath, router])
 
   const openAuthenticatedReviewModal = useCallback(
     (accountKey: string | null, prefill: SessionPrefillResult | null) => {
+      clearRedirectLock()
       staleAfter401Ref.current = false
       setSessionAccountKey(accountKey)
       setSessionPrefill(prefill)
@@ -183,7 +239,7 @@ export function CustomerReviewsClient({
       setWriteSeq((prev) => prev + 1)
       setWriteOpen(true)
     },
-    []
+    [clearRedirectLock]
   )
 
   const reverifyOpenModalSession = useCallback((force = true) => {
@@ -222,6 +278,7 @@ export function CustomerReviewsClient({
     return subscribeSessionChangesWithCache(() => {
       openModalVerifySeqRef.current += 1
       actionSeqRef.current += 1
+      clearRedirectLock()
       staleAfter401Ref.current = false
       setCheckingAuth(false)
       setAuthProbeError(null)
@@ -234,7 +291,7 @@ export function CustomerReviewsClient({
         setAuthState('idle')
       }
     })
-  }, [reverifyOpenModalSession])
+  }, [clearRedirectLock, reverifyOpenModalSession])
 
   useEffect(() => {
     if (writeOpen && authState === 'idle') {
@@ -248,7 +305,21 @@ export function CustomerReviewsClient({
     const parsed = parseFeedbackReturnIntent(window.location.search, 'customer-says')
     if (!parsed.hasIntentParams) return
 
-    const stripIntentUrl = () => {
+    const capturedPathname = window.location.pathname
+    const initialParams = new URLSearchParams(window.location.search)
+    const capturedOpen = initialParams.get('open')
+    const capturedReplyTo = initialParams.get('replyTo')
+
+    const stripCapturedIntentIfMatching = () => {
+      if (typeof window === 'undefined') return
+      if (window.location.pathname !== capturedPathname) return
+      const currentParams = new URLSearchParams(window.location.search)
+      if (
+        currentParams.get('open') !== capturedOpen ||
+        currentParams.get('replyTo') !== capturedReplyTo
+      ) {
+        return
+      }
       const cleaned = stripFeedbackIntentParamsFromUrl(window.location.href)
       if (cleaned) {
         window.history.replaceState(window.history.state, '', cleaned)
@@ -256,15 +327,20 @@ export function CustomerReviewsClient({
     }
 
     if (!parsed.intent) {
-      stripIntentUrl()
+      stripCapturedIntentIfMatching()
       return
     }
 
+    const intentSeq = ++actionSeqRef.current
     let cancelled = false
     void probeFeedbackSession().then((result) => {
       if (cancelled || !mountedRef.current) return
-      if (result.status === 'stale') return
-      stripIntentUrl()
+      if (result.status === 'stale') {
+        stripCapturedIntentIfMatching()
+        return
+      }
+      stripCapturedIntentIfMatching()
+      if (actionSeqRef.current !== intentSeq) return
       if (result.status === 'authenticated') {
         openAuthenticatedReviewModal(result.accountKey, result.prefill)
       }
@@ -276,7 +352,9 @@ export function CustomerReviewsClient({
   }, [loginFallbackPath, openAuthenticatedReviewModal])
 
   const openWriteReviewModal = () => {
-    if (checkingAuth) return
+    if (checkingAuth || redirectingRef.current) return
+    const actionSeq = ++actionSeqRef.current
+    stripCurrentIntentUrl()
     setAuthProbeError(null)
 
     const cached = readFeedbackSessionSnapshot()
@@ -289,7 +367,6 @@ export function CustomerReviewsClient({
       return
     }
 
-    const actionSeq = ++actionSeqRef.current
     setCheckingAuth(true)
     void probeFeedbackSession()
       .then((result) => {
@@ -446,14 +523,14 @@ export function CustomerReviewsClient({
           <button
             ref={writeTriggerRef}
             type="button"
-            disabled={checkingAuth}
-            aria-busy={checkingAuth}
+            disabled={triggerBusy}
+            aria-busy={triggerBusy}
             onClick={openWriteReviewModal}
             data-customer-says-write-review-trigger="true"
             data-feedback-auth-checking={checkingAuth ? 'true' : undefined}
             className="inline-flex items-center gap-2 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer"
           >
-            {checkingAuth ? (
+            {triggerBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
             ) : (
               <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />

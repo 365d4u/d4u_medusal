@@ -6,6 +6,8 @@ import {
 } from './pdp-reviews-qa.ts'
 import { subscribeSessionChanges } from './store-api.ts'
 
+export const DEFAULT_FEEDBACK_SESSION_PROBE_TIMEOUT_MS = 8_000
+
 export interface FeedbackSessionSnapshot {
   status: 'idle' | 'authenticated' | 'unauthenticated'
   accountKey: string | null
@@ -39,6 +41,12 @@ export type FeedbackSessionProbeResult =
       generation: number
     }
 
+interface ActiveProbeSlot {
+  generation: number
+  promise: Promise<FeedbackSessionProbeResult>
+  abort: (reason: 'stale' | 'timeout') => void
+}
+
 let snapshot: FeedbackSessionSnapshot = {
   status: 'idle',
   accountKey: null,
@@ -46,20 +54,20 @@ let snapshot: FeedbackSessionSnapshot = {
   generation: 0,
 }
 
-let inFlightPromise: Promise<FeedbackSessionProbeResult> | null = null
-let inFlightGeneration = -1
+let activeProbe: ActiveProbeSlot | null = null
 let unsubscribeGlobalSession: (() => void) | null = null
 const sessionChangeListeners = new Set<() => void>()
 
 function resetSnapshotToIdle(): void {
+  const prevProbe = activeProbe
+  activeProbe = null
   snapshot = {
     status: 'idle',
     accountKey: null,
     prefill: null,
     generation: snapshot.generation + 1,
   }
-  inFlightPromise = null
-  inFlightGeneration = -1
+  prevProbe?.abort('stale')
 }
 
 function ensureSessionChangeSubscription(): void {
@@ -108,12 +116,17 @@ export function subscribeSessionChangesWithCache(listener: () => void): () => vo
 
 /**
  * Resolves customer sign-in state for feedback actions using the shared in-memory
- * cache first, deduplicating concurrent probes via single-flight promise reuse.
- * Transient errors are never cached so subsequent clicks immediately retry.
+ * cache first, deduplicating concurrent probes via single-flight promise reuse with
+ * a bounded overall AbortController timeout (default 8000ms).
+ *
+ * When a probe times out, the underlying fetch is aborted immediately, the single-flight
+ * slot is released, the generation advances so late responses can never pollute state,
+ * and callers receive `{ status: 'error' }` so buttons unlock and allow immediate retry.
  */
 export function probeFeedbackSession(options?: {
   force?: boolean
   fetchImpl?: typeof fetch
+  timeoutMs?: number
 }): Promise<FeedbackSessionProbeResult> {
   ensureSessionChangeSubscription()
   const force = Boolean(options?.force)
@@ -135,23 +148,108 @@ export function probeFeedbackSession(options?: {
         generation: snapshot.generation,
       })
     }
-    if (inFlightPromise && inFlightGeneration === snapshot.generation) {
-      return inFlightPromise
+    if (activeProbe && activeProbe.generation === snapshot.generation) {
+      return activeProbe.promise
     }
   } else {
     resetSnapshotToIdle()
   }
 
+  const rawTimeout = options?.timeoutMs
+  const timeoutMs =
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? rawTimeout
+      : DEFAULT_FEEDBACK_SESSION_PROBE_TIMEOUT_MS
+
   const probeGen = snapshot.generation
-  const pending = fetchAccountSession(options?.fetchImpl)
-    .then((session): FeedbackSessionProbeResult => {
-      if (snapshot.generation !== probeGen) {
-        return {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+
+  let slot: ActiveProbeSlot | null = null
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  const releaseSlot = () => {
+    if (activeProbe === slot) {
+      activeProbe = null
+    }
+  }
+
+  let resolvePromise!: (result: FeedbackSessionProbeResult) => void
+  const promise = new Promise<FeedbackSessionProbeResult>((resolve) => {
+    resolvePromise = resolve
+  })
+
+  const finish = (result: FeedbackSessionProbeResult) => {
+    if (settled) return
+    settled = true
+    clearTimer()
+    releaseSlot()
+    resolvePromise(result)
+  }
+
+  const abortProbe = (reason: 'stale' | 'timeout') => {
+    if (settled) return
+    if (reason === 'timeout') {
+      if (snapshot.generation === probeGen) {
+        snapshot = {
+          status: 'idle',
+          accountKey: null,
+          prefill: null,
+          generation: snapshot.generation + 1,
+        }
+      }
+      finish({
+        status: 'error',
+        accountKey: null,
+        prefill: null,
+        generation: probeGen,
+      })
+    } else {
+      finish({
+        status: 'stale',
+        accountKey: null,
+        prefill: null,
+        generation: snapshot.generation,
+      })
+    }
+    try {
+      controller?.abort()
+    } catch {
+      // Ignore abort errors in restricted runtimes.
+    }
+  }
+
+  slot = {
+    generation: probeGen,
+    promise,
+    abort: abortProbe,
+  }
+  activeProbe = slot
+
+  timer = setTimeout(() => {
+    abortProbe('timeout')
+  }, timeoutMs)
+
+  void fetchAccountSession(
+    options?.fetchImpl,
+    controller ? { signal: controller.signal } : undefined
+  )
+    .then((session) => {
+      if (settled || snapshot.generation !== probeGen) {
+        finish({
           status: 'stale',
           accountKey: null,
           prefill: null,
           generation: snapshot.generation,
-        }
+        })
+        return
       }
       if (session.authenticated && session.customer) {
         const accountKey = resolveSessionAccountKey(session)
@@ -162,12 +260,13 @@ export function probeFeedbackSession(options?: {
           prefill,
           generation: probeGen,
         }
-        return {
+        finish({
           status: 'authenticated',
           accountKey,
           prefill,
           generation: probeGen,
-        }
+        })
+        return
       }
       snapshot = {
         status: 'unauthenticated',
@@ -175,21 +274,22 @@ export function probeFeedbackSession(options?: {
         prefill: null,
         generation: probeGen,
       }
-      return {
+      finish({
         status: 'unauthenticated',
         accountKey: null,
         prefill: null,
         generation: probeGen,
-      }
+      })
     })
-    .catch((): FeedbackSessionProbeResult => {
-      if (snapshot.generation !== probeGen) {
-        return {
+    .catch(() => {
+      if (settled || snapshot.generation !== probeGen) {
+        finish({
           status: 'stale',
           accountKey: null,
           prefill: null,
           generation: snapshot.generation,
-        }
+        })
+        return
       }
       snapshot = {
         status: 'idle',
@@ -197,35 +297,28 @@ export function probeFeedbackSession(options?: {
         prefill: null,
         generation: probeGen,
       }
-      return {
+      finish({
         status: 'error',
         accountKey: null,
         prefill: null,
         generation: probeGen,
-      }
-    })
-    .finally(() => {
-      if (inFlightGeneration === probeGen) {
-        inFlightPromise = null
-        inFlightGeneration = -1
-      }
+      })
     })
 
-  inFlightPromise = pending
-  inFlightGeneration = probeGen
-  return pending
+  return promise
 }
 
 export function resetFeedbackSessionCacheForTests(): void {
   unsubscribeGlobalSession?.()
   unsubscribeGlobalSession = null
   sessionChangeListeners.clear()
+  const prevProbe = activeProbe
+  activeProbe = null
   snapshot = {
     status: 'idle',
     accountKey: null,
     prefill: null,
     generation: 0,
   }
-  inFlightPromise = null
-  inFlightGeneration = -1
+  prevProbe?.abort('stale')
 }

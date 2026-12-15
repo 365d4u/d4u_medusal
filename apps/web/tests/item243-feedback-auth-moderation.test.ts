@@ -40,6 +40,7 @@ import {
   handleReviewVideoUpload,
   handleStoreReviewSubmit,
 } from '../src/lib/shop-feedback-bff.ts'
+import { SESSION_CHANGE_EVENT } from '../src/lib/store-api.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
@@ -922,6 +923,55 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     assert.deepEqual(r4.prefill, { name: 'Vera Lin', email: 'v@example.com' })
     assert.equal(calls, 3)
 
+    // 5. P1-2: Overall AbortController timeout aborts fetch, releases slot, allows immediate retry, and ignores late old responses
+    resetFeedbackSessionCacheForTests()
+    let capturedSignal: AbortSignal | undefined
+    let releaseLateResponse!: () => void
+    const lateGate = new Promise<void>((resolve) => {
+      releaseLateResponse = resolve
+    })
+    let timeoutCalls = 0
+    const hungIgnoringAbortFetch: typeof fetch = async (_url, init) => {
+      timeoutCalls += 1
+      capturedSignal = init?.signal ?? undefined
+      await lateGate
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          customer: { id: 'cust_stale', email: 'stale@example.com', first_name: 'Stale' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const timedOut = await probeFeedbackSession({
+      fetchImpl: hungIgnoringAbortFetch,
+      timeoutMs: 35,
+    })
+    assert.equal(timedOut.status, 'error')
+    assert.equal(capturedSignal?.aborted, true, 'Timeout must abort underlying AbortController')
+    assert.equal(readFeedbackSessionSnapshot().status, 'idle')
+
+    // Slot is released -> next probe immediately launches a fresh request
+    const retried = await probeFeedbackSession({
+      timeoutMs: 1000,
+      fetchImpl: async () => {
+        timeoutCalls += 1
+        return new Response(JSON.stringify({ authenticated: false, customer: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      },
+    })
+    assert.equal(retried.status, 'unauthenticated')
+    assert.equal(timeoutCalls, 2)
+
+    // Late resolution from the timed-out request must NEVER overwrite the newer cache snapshot
+    releaseLateResponse()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(readFeedbackSessionSnapshot().status, 'unauthenticated')
+    assert.equal(readFeedbackSessionSnapshot().accountKey, null)
+
     resetFeedbackSessionCacheForTests()
   })
 })
@@ -974,7 +1024,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
   }
 
   const BASE_DISCUSSION = {
-    total: 1,
+    total: 2,
     current_page: 1,
     max_pages: 1,
     reviews: [
@@ -986,7 +1036,18 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         content: 'Does the 12mm chain come with a double-lock box clasp?',
         review_date: '2026-10-10 10:00:00',
         media: [],
-        children: [],
+        children: [
+          {
+            id: 'qa_nested',
+            product_id: PRODUCT_ID,
+            parent_id: 'qa_existing_1',
+            reviewer_name: 'Taylor',
+            content: 'Yes, it ships with our custom double-lock box clasp and side safeties.',
+            review_date: '2026-10-11 10:00:00',
+            media: [],
+            children: [],
+          },
+        ],
       },
     ],
   }
@@ -1457,13 +1518,20 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
         assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
 
-        // 3. Go back to PDP (in-memory auth cache already knows guest) -> Ask a Question -> instant 0-modal redirect
+        // 3. Go back to PDP (in-memory auth cache already knows guest) -> Ask a Question -> instant 0-modal redirect with 0 PDP session probes
         await page.goBack()
         await section.waitFor({ state: 'visible' })
-        let sessionRequestsOnCachedClick = 0
+        let pdpSessionRequestsOnCachedClick = 0
         await page.unroute('**/account/api/auth/session')
         await page.route('**/account/api/auth/session', async (route) => {
-          sessionRequestsOnCachedClick += 1
+          const referer = route.request().headers()['referer'] ?? ''
+          try {
+            if (new URL(referer).pathname === `/product/${PRODUCT_HANDLE}`) {
+              pdpSessionRequestsOnCachedClick += 1
+            }
+          } catch {
+            // Ignore malformed/absent referer
+          }
           await route.continue()
         })
 
@@ -1476,9 +1544,13 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         )
         assert.equal(await page.locator('[data-pdp-qa-modal="true"]').count(), 0)
         assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
-        // Note: /account/login itself probes /account/api/auth/session on mount; PDP click did not stall on modal
+        assert.equal(
+          pdpSessionRequestsOnCachedClick,
+          0,
+          'Cached guest click on PDP Ask a Question must emit 0 session probes from PDP'
+        )
 
-        // 4. Go back to PDP -> Reply on Chris M.'s question -> 0 modal -> direct redirect with ?open=reply&replyTo=qa_existing_1
+        // 4. Go back to PDP -> Reply on Chris M.'s question -> 0 modal -> direct redirect with ?open=reply&replyTo=qa_existing_1 (still 0 PDP probes)
         await page.goBack()
         await section.waitFor({ state: 'visible' })
         await section.locator('[data-pdp-tab="qa"]').click()
@@ -1491,7 +1563,11 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         )
         assert.equal(await page.locator('[data-pdp-qa-modal="true"]').count(), 0)
         assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
-        assert.ok(sessionRequestsOnCachedClick >= 0)
+        assert.equal(
+          pdpSessionRequestsOnCachedClick,
+          0,
+          'Cached guest click on PDP Reply must emit 0 session probes from PDP'
+        )
 
         // 5. Direct unauthenticated visit to URLs carrying ?open=... silently strips params with 0 modal and 0 redirect loop
         await page.goto('/customer-says?rating=5&open=review', { waitUntil: 'load' })
@@ -1768,8 +1844,19 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       )
       assert.equal(await page.locator('#pdp-review-content').inputValue(), draftText)
 
-      // 3. P1-2 + Item 247: Closing & re-clicking after 401 MUST re-probe session and redirect straight to /account/login (zero modal)
-      const probesBeforeReopen = profileProbeCount
+      // 3. P1-2 + Item 247: Closing & re-clicking after 401 MUST re-probe session (strictly 1 request from /customer-says) and redirect straight to /account/login (zero modal)
+      let customerSaysSessionProbesAfter401 = 0
+      await page.route('**/account/api/auth/session', async (route) => {
+        const referer = route.request().headers()['referer'] ?? ''
+        try {
+          if (new URL(referer).pathname === '/customer-says') {
+            customerSaysSessionProbesAfter401 += 1
+          }
+        } catch {
+          // Ignore absent referer
+        }
+        await route.continue()
+      })
       await page.keyboard.press('Escape')
       await page.locator('[data-pdp-write-review-modal="true"]').waitFor({ state: 'hidden' })
 
@@ -1780,11 +1867,13 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
           u.pathname === '/account/login' &&
           u.searchParams.get('next') === '/customer-says?rating=5&open=review'
       )
+      await page.unroute('**/account/api/auth/session')
       assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
       assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
-      assert.ok(
-        profileProbeCount >= probesBeforeReopen,
-        'Re-clicking after 401 must re-verify session instead of reusing stale authenticated state'
+      assert.equal(
+        customerSaysSessionProbesAfter401,
+        1,
+        'Re-clicking after 401 must issue exactly 1 fresh /account/api/auth/session probe from /customer-says'
       )
 
       // 4. P1-1 + Item 247: Sign in as SAME account on real /account/login -> return to /customer-says?rating=5 -> modal AUTO-OPENS with draft restored & URL cleaned!
@@ -2023,6 +2112,426 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       assert.equal(remainingStoredDraft, null, 'Old account sessionStorage draft must be cleared on account switch')
     } finally {
       await context.close()
+    }
+  })
+
+  it('Item 247 R2 (P1-1): PDP enforces a single mutually exclusive modal when manual click races a delayed ?open= return intent (both reverse directions, single Esc returns to page)', async () => {
+    // Direction 1: ?open=question delayed -> switch to Reviews tab & click Write a Review -> ONLY "Write a Store Review" opens, 1 Esc closes all
+    {
+      const session = await createIsolatedPage({ width: 1440, height: 900 })
+      try {
+        const { page } = session
+        await page.goto('/customer-says', { waitUntil: 'load' })
+        await page.evaluate(async () => {
+          await fetch('/account/api/auth/password/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ email: 'marcus@example.com', password: 'Password123' }),
+          })
+        })
+
+        const barrier = { release: null as (() => void) | null }
+        let sessionRequests = 0
+        await page.route('**/account/api/auth/session', async (route) => {
+          sessionRequests += 1
+          await new Promise<void>((resolve) => {
+            barrier.release = resolve
+          })
+          await route.continue()
+        })
+
+        await page.goto(
+          `/product/${PRODUCT_HANDLE}?discussion_page=1&open=question#questions-discussion`,
+          { waitUntil: 'load' }
+        )
+        const section = page.locator('main [data-pdp-reviews-qa-section="true"]')
+        await section.waitFor({ state: 'visible' })
+        await page.waitForFunction(() => true)
+
+        await section.locator('[data-pdp-tab="reviews"]').click()
+        await section.locator('[data-pdp-write-review-trigger="true"]').click()
+
+        // URL open=question should already be stripped while preserving discussion_page & hash
+        await page.waitForFunction(
+          () =>
+            window.location.search === '?discussion_page=1' &&
+            window.location.hash === '#questions-discussion'
+        )
+
+        barrier.release?.()
+        await page.locator('[data-pdp-write-review-modal="true"] #pdp-review-content').waitFor({ state: 'visible' })
+        await page.waitForTimeout(150)
+
+        assert.equal(sessionRequests, 1, 'Auto-open and manual click should reuse one single-flight probe')
+        assert.equal(await page.locator('[role="dialog"]').count(), 1, 'Must render strictly 1 dialog in DOM')
+        assert.equal(
+          ((await page.locator('[role="dialog"] h2').textContent()) ?? '').trim(),
+          'Write a Store Review'
+        )
+
+        await page.keyboard.press('Escape')
+        await page.locator('[role="dialog"]').waitFor({ state: 'hidden' })
+        assert.equal(await page.locator('[role="dialog"]').count(), 0, 'Single Esc must return cleanly to page')
+        assert.deepEqual(session.pageErrors, [])
+      } finally {
+        await session.close()
+      }
+    }
+
+    // Direction 2: ?open=review delayed -> switch to Q&A tab & click nested Reply (Taylor) -> ONLY "Reply to Taylor" opens, 1 Esc closes all
+    {
+      const session = await createIsolatedPage({ width: 1440, height: 900 })
+      try {
+        const { page } = session
+        await page.goto('/customer-says', { waitUntil: 'load' })
+        await page.evaluate(async () => {
+          await fetch('/account/api/auth/password/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ email: 'marcus@example.com', password: 'Password123' }),
+          })
+        })
+
+        const barrier = { release: null as (() => void) | null }
+        let sessionRequests = 0
+        await page.route('**/account/api/auth/session', async (route) => {
+          sessionRequests += 1
+          await new Promise<void>((resolve) => {
+            barrier.release = resolve
+          })
+          await route.continue()
+        })
+
+        await page.goto(`/product/${PRODUCT_HANDLE}?open=review`, { waitUntil: 'load' })
+        const section = page.locator('main [data-pdp-reviews-qa-section="true"]')
+        await section.waitFor({ state: 'visible' })
+
+        await section.locator('[data-pdp-tab="qa"]').click()
+        await section.locator('[data-pdp-qa-reply-id="qa_nested"]').click()
+        await page.waitForFunction(() => window.location.search === '')
+
+        barrier.release?.()
+        await page.locator('[data-pdp-qa-modal="true"] #pdp-qa-content').waitFor({ state: 'visible' })
+        await page.waitForTimeout(150)
+
+        assert.equal(sessionRequests, 1)
+        assert.equal(await page.locator('[role="dialog"]').count(), 1, 'Must render strictly 1 dialog in DOM')
+        assert.equal(
+          ((await page.locator('[role="dialog"] h2').textContent()) ?? '').trim(),
+          'Reply to Taylor'
+        )
+
+        await page.keyboard.press('Escape')
+        await page.locator('[role="dialog"]').waitFor({ state: 'hidden' })
+        assert.equal(await page.locator('[role="dialog"]').count(), 0, 'Single Esc must return cleanly to page')
+        assert.deepEqual(session.pageErrors, [])
+      } finally {
+        await session.close()
+      }
+    }
+  })
+
+  it('Item 247 R2 (P2-1 + P2-2): deduplicates cached-guest double-clicks to 1 login request across all 4 entries and cleans temporary URL params when intent probe turns stale', async () => {
+    const session = await createIsolatedPage({ width: 1440, height: 900 })
+    try {
+      const { page } = session
+
+      // --- Part A (P2-1): Cached guest double-click across all 4 entry points emits strictly 1 /account/login navigation request ---
+      // Seed shared cache as guest via direct ?open=review visit on /customer-says
+      await page.goto('/customer-says?open=review', { waitUntil: 'load' })
+      await page.waitForFunction(
+        () => window.location.pathname === '/customer-says' && window.location.search === ''
+      )
+
+      let loginNavRequests = 0
+      let sourceSessionProbes = 0
+      await page.route('**/account/login**', async (route) => {
+        const req = route.request()
+        const isNavOrRsc =
+          req.isNavigationRequest() ||
+          req.headers()['rsc'] === '1' ||
+          new URL(req.url()).searchParams.has('_rsc')
+        if (isNavOrRsc) {
+          loginNavRequests += 1
+          await new Promise((r) => setTimeout(r, 450))
+        }
+        await route.continue()
+      })
+      await page.route('**/account/api/auth/session', async (route) => {
+        const referer = route.request().headers()['referer'] ?? ''
+        try {
+          const refPath = new URL(referer).pathname
+          if (refPath === '/customer-says' || refPath === `/product/${PRODUCT_HANDLE}`) {
+            sourceSessionProbes += 1
+          }
+        } catch {
+          // Ignore absent referer
+        }
+        await route.continue()
+      })
+
+      // 1. /customer-says Write a Review double-click
+      const csBtn = page.locator('[data-customer-says-write-review-trigger="true"]')
+      await csBtn.evaluate((el) => {
+        ;(el as HTMLButtonElement).click()
+        ;(el as HTMLButtonElement).click()
+      })
+      await page.waitForURL(
+        (u) =>
+          u.pathname === '/account/login' &&
+          u.searchParams.get('next') === '/customer-says?open=review'
+      )
+      assert.equal(loginNavRequests, 1, '/customer-says cached double-click must emit strictly 1 login nav request')
+      assert.equal(sourceSessionProbes, 0)
+
+      // 2. Navigate via SPA to PDP (use goBack + link or fresh seed on PDP)
+      await page.goto(`/product/${PRODUCT_HANDLE}?open=review`, { waitUntil: 'load' })
+      const section = page.locator('main [data-pdp-reviews-qa-section="true"]')
+      await section.waitFor({ state: 'visible' })
+      await page.waitForFunction(() => window.location.search === '')
+      sourceSessionProbes = 0
+
+      // 2a. PDP Write a Review double-click
+      loginNavRequests = 0
+      sourceSessionProbes = 0
+      await section.locator('[data-pdp-write-review-trigger="true"]').evaluate((el) => {
+        ;(el as HTMLButtonElement).click()
+        ;(el as HTMLButtonElement).click()
+      })
+      await page.waitForURL(
+        (u) =>
+          u.pathname === '/account/login' &&
+          u.searchParams.get('next') === `/product/${PRODUCT_HANDLE}?open=review`
+      )
+      await page.locator('#account-email').waitFor({ state: 'visible' })
+      assert.equal(loginNavRequests, 1, 'PDP Write a Review cached double-click must emit strictly 1 login nav request')
+      assert.equal(sourceSessionProbes, 0)
+
+      // 2b. PDP Ask a Question double-click (back to PDP retains in-memory guest cache)
+      await page.goBack()
+      await section.waitFor({ state: 'visible' })
+      await section.locator('[data-pdp-tab="qa"]').click()
+      loginNavRequests = 0
+      sourceSessionProbes = 0
+      await section.locator('[data-pdp-ask-question-trigger="true"]').evaluate((el) => {
+        ;(el as HTMLButtonElement).click()
+        ;(el as HTMLButtonElement).click()
+      })
+      await page.waitForURL(
+        (u) =>
+          u.pathname === '/account/login' &&
+          u.searchParams.get('next') === `/product/${PRODUCT_HANDLE}?open=question`
+      )
+      await page.locator('#account-email').waitFor({ state: 'visible' })
+      assert.equal(loginNavRequests, 1, 'PDP Ask a Question cached double-click must emit strictly 1 login nav request')
+      assert.equal(sourceSessionProbes, 0)
+
+      // 2c. PDP nested Reply double-click
+      await page.goBack()
+      await section.waitFor({ state: 'visible' })
+      await section.locator('[data-pdp-tab="qa"]').click()
+      loginNavRequests = 0
+      sourceSessionProbes = 0
+      await section.locator('[data-pdp-qa-reply-id="qa_nested"]').evaluate((el) => {
+        ;(el as HTMLButtonElement).click()
+        ;(el as HTMLButtonElement).click()
+      })
+      await page.waitForURL(
+        (u) =>
+          u.pathname === '/account/login' &&
+          u.searchParams.get('next') === `/product/${PRODUCT_HANDLE}?open=reply&replyTo=qa_nested`
+      )
+      await page.locator('#account-email').waitFor({ state: 'visible' })
+      assert.equal(loginNavRequests, 1, 'PDP Reply cached double-click must emit strictly 1 login nav request')
+      assert.equal(sourceSessionProbes, 0)
+
+      await page.unroute('**/account/login**')
+      await page.unroute('**/account/api/auth/session')
+
+      // --- Part B (P2-2): Delayed intent probe invalidated by SESSION_CHANGE_EVENT (stale) still strips open/replyTo while preserving filters, pagination, and hash ---
+      for (const caseCfg of [
+        {
+          url: '/customer-says?rating=5&sort=rating_desc&page=2&open=review#reviews-top',
+          expectedPath: '/customer-says',
+          expectedSearch: '?rating=5&sort=rating_desc&page=2',
+          expectedHash: '#reviews-top',
+        },
+        {
+          url: `/product/${PRODUCT_HANDLE}?discussion_page=1&open=reply&replyTo=qa_nested#questions-discussion`,
+          expectedPath: `/product/${PRODUCT_HANDLE}`,
+          expectedSearch: '?discussion_page=1',
+          expectedHash: '#questions-discussion',
+        },
+      ]) {
+        const staleBarrier = { release: null as (() => void) | null }
+        let probeSeen = false
+        await page.route('**/account/api/auth/session', async (route) => {
+          probeSeen = true
+          await new Promise<void>((resolve) => {
+            staleBarrier.release = resolve
+          })
+          await route
+            .fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ authenticated: false, customer: null }),
+            })
+            .catch(() => {})
+        })
+
+        await page.goto(caseCfg.url, { waitUntil: 'load' })
+        await page.waitForFunction(() => true)
+        // Wait until the delayed intent probe has actually been issued
+        for (let i = 0; i < 40 && !probeSeen; i += 1) {
+          await page.waitForTimeout(25)
+        }
+        assert.equal(probeSeen, true, `Expected delayed session probe on ${caseCfg.url}`)
+
+        await page.evaluate((evName) => {
+          window.dispatchEvent(
+            new CustomEvent(evName, { detail: { senderId: 'stale-test', eventId: `evt-${Date.now()}` } })
+          )
+        }, SESSION_CHANGE_EVENT)
+
+        staleBarrier.release?.()
+        await page.waitForFunction(
+          (exp) =>
+            window.location.pathname === exp.expectedPath &&
+            window.location.search === exp.expectedSearch &&
+            window.location.hash === exp.expectedHash,
+          caseCfg
+        )
+        assert.equal(await page.locator('[role="dialog"]').count(), 0)
+        await page.unroute('**/account/api/auth/session')
+      }
+
+      assert.deepEqual(session.pageErrors, [])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('Item 247 R2 (P1-2): hung session probe aborts after overall timeout, unlocks button on both same-page and cross-page SPA navigation, and succeeds on retry', async () => {
+    // 1. Same-page hang on /customer-says -> real timeout unlocks button & shows inline retry -> retry redirects to /account/login
+    {
+      const session = await createIsolatedPage({ width: 1440, height: 900 })
+      const releaseHangs: Array<() => void> = []
+      try {
+        const { page } = session
+        let attempt = 0
+        await page.route('**/account/api/auth/session', async (route) => {
+          attempt += 1
+          if (attempt === 1) {
+            await new Promise<void>((resolve) => {
+              releaseHangs.push(resolve)
+            })
+            await route.abort('aborted').catch(() => {})
+            return
+          }
+          await route.continue()
+        })
+
+        await page.goto('/customer-says?rating=5', { waitUntil: 'load' })
+        const btn = page.locator('[data-customer-says-write-review-trigger="true"]')
+        await btn.click()
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-customer-says-write-review-trigger="true"]')
+              ?.getAttribute('aria-busy') === 'true'
+        )
+        assert.equal(await page.locator('[role="dialog"]').count(), 0)
+
+        // Wait for the real 8000ms AbortController timeout to release the slot & button
+        await page
+          .locator('[data-feedback-auth-probe-error="true"]')
+          .waitFor({ state: 'visible', timeout: 13000 })
+        assert.equal(await btn.isDisabled(), false)
+        assert.equal(await btn.getAttribute('aria-busy'), 'false')
+        assert.equal(await page.locator('[role="dialog"]').count(), 0)
+
+        // Retry succeeds immediately and redirects to /account/login?next=...
+        await page.locator('[data-feedback-auth-probe-retry="true"]').click()
+        await page.waitForURL(
+          (u) =>
+            u.pathname === '/account/login' &&
+            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
+        )
+        assert.ok(attempt >= 2)
+        assert.deepEqual(session.pageErrors, [])
+      } finally {
+        for (const fn of releaseHangs) fn()
+        await session.close()
+      }
+    }
+
+    // 2. Cross-page hang: PDP probe hangs -> SPA link to /customer-says -> click Write a Review -> timeout unlocks & retry redirects to /customer-says login target
+    {
+      const session = await createIsolatedPage({ width: 1440, height: 900 })
+      const releaseHangs: Array<() => void> = []
+      try {
+        const { page } = session
+        let sourceAttempts = 0
+        await page.route('**/account/api/auth/session', async (route) => {
+          const referer = route.request().headers()['referer'] ?? ''
+          const isSourcePage =
+            referer.includes(`/product/${PRODUCT_HANDLE}`) || referer.includes('/customer-says')
+          if (isSourcePage) {
+            sourceAttempts += 1
+            if (sourceAttempts === 1) {
+              await new Promise<void>((resolve) => {
+                releaseHangs.push(resolve)
+              })
+              await route.abort('aborted').catch(() => {})
+              return
+            }
+          }
+          await route.continue()
+        })
+
+        await page.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+        const section = page.locator('main [data-pdp-reviews-qa-section="true"]')
+        await section.waitFor({ state: 'visible' })
+        await section.locator('[data-pdp-write-review-trigger="true"]').click()
+
+        // Navigate SPA to /customer-says while PDP's probe is still hanging
+        await section.locator('a[href="/customer-says"]').first().click()
+        await page.waitForURL((u) => u.pathname === '/customer-says')
+
+        const csBtn = page.locator('[data-customer-says-write-review-trigger="true"]')
+        await csBtn.waitFor({ state: 'visible' })
+        await csBtn.click()
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-customer-says-write-review-trigger="true"]')
+              ?.getAttribute('aria-busy') === 'true'
+        )
+
+        // Shared probe times out cleanly instead of hanging forever
+        await page
+          .locator('[data-feedback-auth-probe-error="true"]')
+          .waitFor({ state: 'visible', timeout: 13000 })
+        assert.equal(await csBtn.isDisabled(), false)
+        assert.equal(await csBtn.getAttribute('aria-busy'), 'false')
+        assert.equal(sourceAttempts, 1)
+
+        // Retry on /customer-says initiates a fresh probe and redirects straight to /account/login?next=%2Fcustomer-says%3Fopen%3Dreview
+        await csBtn.click()
+        await page.waitForURL(
+          (u) =>
+            u.pathname === '/account/login' &&
+            u.searchParams.get('next') === '/customer-says?open=review'
+        )
+        assert.equal(sourceAttempts, 2)
+        assert.equal(await page.locator('[role="dialog"]').count(), 0)
+        assert.deepEqual(session.pageErrors, [])
+      } finally {
+        for (const fn of releaseHangs) fn()
+        await session.close()
+      }
     }
   })
 })
