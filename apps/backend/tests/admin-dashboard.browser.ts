@@ -956,20 +956,21 @@ test('profile IAM workspace card wraps long values on 390x844 mobile and aligns 
     const card = document.querySelector('[data-testid="profile-iam-apps-widget"]') as HTMLElement
     const nameEl = card.querySelector('[data-testid="profile-iam-display-name"]') as HTMLElement
     const emailEl = card.querySelector('[data-testid="profile-iam-email"]') as HTMLElement
-    const textRight = (el: HTMLElement) => {
+    // Inline the callback so tsx does not inject a Node-only __name helper into page.evaluate.
+    const [nameTextRight,emailTextRight] = [nameEl,emailEl].map(el => {
       const range = document.createRange()
       range.selectNodeContents(el)
       return Math.max(...Array.from(range.getClientRects(), r => r.right), el.getBoundingClientRect().right)
-    }
+    })
     const cardRect = card.getBoundingClientRect()
     return {
       viewportWidth: window.innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
       cardRight: cardRect.right,
       nameElRight: nameEl.getBoundingClientRect().right,
-      nameTextRight: textRight(nameEl),
+      nameTextRight,
       emailElRight: emailEl.getBoundingClientRect().right,
-      emailTextRight: textRight(emailEl),
+      emailTextRight,
     }
   })
 

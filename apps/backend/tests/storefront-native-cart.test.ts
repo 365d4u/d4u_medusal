@@ -1,3 +1,6 @@
+import { upsertProductSpec } from '../src/modules/customization/product-specs'
+import { GET as storeProduct } from '../src/api/store/products/[id]/route'
+import { readMigrationProducts, runCustomProductPricingMigration } from '../src/scripts/migrate-custom-product-pricing'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -79,6 +82,29 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 native addToCartWorkflow, lin
     options:[{title:'Size',values:['7','8']}],
     variants:['7','8'].map(size=>({title:'Size '+size,options:{Size:size},manage_inventory:false,prices:[{currency_code:'usd',amount:10}]})),
   }]}})
+  await t.test('Medusa USD graph and catalog use dollars, migration only removes native deposit prices',async()=>{
+    const {result:custom} = await createProductsWorkflow(container).run({input:{products:[50,100,750].map(amount=>({
+      title:'Bespoke '+amount,status:ProductStatus.PUBLISHED,shipping_profile_id:profile.id,sales_channels:[{id:channel.id}],
+      metadata:{legacy:{category_slugs:['high-custom']}},options:[{title:'Size',values:['7']}],
+      variants:[{title:'Default',options:{Size:'7'},manage_inventory:false,prices:[{currency_code:'usd',amount}]}],
+    }))}})
+    const products = await readMigrationProducts(pool,container)
+    const pricing = container.resolve(Modules.PRICING)
+    const amounts = products.flatMap(p=>p.prices.map(price=>Number(price.amount))).sort((a,b)=>a-b)
+    assert.deepEqual(amounts,[50,100,750])
+    const {rows} = await pool.query(`SELECT l.price_set_id FROM product_variant_price_set l
+      JOIN product_variant v ON v.id=l.variant_id WHERE v.product_id=ANY($1::text[])`,[custom.map(p=>p.id)])
+    const computed = await pricing.calculatePrices({id:rows.map(r=>r.price_set_id)},{context:{currency_code:'usd',region_id:region.id}})
+    assert.deepEqual(computed.map(c=>Number(c.calculated_amount)).sort((a,b)=>a-b),amounts)
+    const result = await runCustomProductPricingMigration({products,pricing,db:pool,apply:true})
+    assert.equal(result.counts.removed_prices,2)
+    assert.deepEqual((await pool.query('SELECT deposit_cents FROM d4u_custom_product_spec ORDER BY 1')).rows.map(r=>r.deposit_cents),[5000,10000])
+    const again = await readMigrationProducts(pool,container)
+    assert.deepEqual(again.flatMap(p=>p.prices.map(price=>Number(price.amount))),[750])
+    assert.equal((await pricing.listPriceSets({id:rows.map(r=>r.price_set_id)})).length,3)
+    assert.equal((await container.resolve(Modules.PRODUCT).listProductVariants({product_id:custom.map(p=>p.id)})).length,3)
+    assert.equal((await runCustomProductPricingMigration({products:again,pricing,db:pool,apply:true})).counts.inserted,0)
+  })
   const [ring,other] = product.variants!
   const create = async (quantity:number, member=false) => (await createCartWorkflow(container).run({input:{
     region_id:region.id,sales_channel_id:channel.id,...(member && {customer_id:customer.id}),
@@ -94,6 +120,23 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 native addToCartWorkflow, lin
     await handler(req,res)
     return res
   }
+  await t.test('an explicit quote stops a native retail SKU with no category or legacy metadata',async()=>{
+    const input = {product_id:product.id,updated_by:'editor'}
+    await upsertProductSpec(pool,{...input,pricing_mode:'custom_quote',deposit_cents:5000})
+    const response = await call(add,member.id,'line-items',{variant_id:ring.id,quantity:1})
+    assert.deepEqual([response.code,response.body.code],[409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'])
+    const detail = async()=>{
+      const req:any = {scope:container.createScope(),params:{id:product.id},queryConfig:{fields:['title','variants.id','variants.price_set.prices.*']}}
+      const res:any = {json(body){this.body=body}}
+      await storeProduct(req,res)
+      return res.body.product
+    }
+    const quote = await detail()
+    assert.equal(quote.custom_pricing.deposit_cents,5000)
+    assert.equal(quote.variants[0].price_set,undefined)
+    await upsertProductSpec(pool,{...input,pricing_mode:'standard'})
+    assert.equal((await detail()).custom_pricing,null)
+  })
   const blocker = await pool.connect()
   try {
     async function waitFor(condition:string) {

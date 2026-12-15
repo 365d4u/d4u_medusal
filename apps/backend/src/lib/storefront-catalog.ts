@@ -1,3 +1,4 @@
+import { listProductSpecsByProductIds } from '../modules/customization/product-specs'
 import { Modules } from '@medusajs/framework/utils'
 import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework/types'
 import type { Pool } from 'pg'
@@ -6,7 +7,7 @@ import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, Ca
 import { managementDb } from './store-management'
 import { catalogCardVideo } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
-import { catalogOffer, priceAmount, quoteOnlyProduct, standardVariant } from './storefront-pricing'
+import { catalogOffer, priceAmount, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
 const majorPrice = new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:20})
 type Region = { id: string; currency_code: string }
@@ -96,6 +97,7 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
   const pool = available.length ? available : priced
   const first = pool[0]
   const offer = available.find(v=>v.offer?.active)?.offer
+  const requires_quote = p.product_spec ? quoteOnlyProduct(p) : !hasStandardPrice
   const thumbnail = p.thumbnail ?? null
   if (detail) entry.variants = priced.map(({v,price,original,offer,availableIn})=>({
     id:v.id,title:v.title,sku:v.sku,options:v.options.map(o=>({option_id:o.option_id,value:o.value})),
@@ -109,7 +111,7 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
     currency_code:currency, from_price:first ? majorPrice.format(first.price) : null,
     compare_at_price:first?.original != null && first.original > first.price ? majorPrice.format(first.original) : null,
     has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:entry.ready,
-    requires_quote:!hasStandardPrice, in_stock:available.length > 0,
+    requires_quote, custom_pricing:requires_quote ? publicQuotePricing(p.product_spec) : null, in_stock:available.length > 0,
     sale:saleView(offer),
     rating_avg:entry.rating,review_count:entry.reviewCount,category_handles:entry.handles,created_at:entry.createdAt,
   }
@@ -245,6 +247,11 @@ async function pricePage(db: Pool, entries: Candidate[], region: Region, input: 
   return {count,page:selectPage([...first,...contenders],input).page}
 }
 
+async function attachProductSpecs(db: Pool, entries: Candidate[]) {
+  const specs = await listProductSpecsByProductIds(db, entries.map(e=>e.id))
+  for (const entry of entries) entry.product.product_spec = specs.get(entry.id)
+}
+
 async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery): Promise<CatalogProductsResponse | null> {
   const db = managementDb()
   const [region,headers] = await Promise.all([
@@ -255,9 +262,12 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   const now = Date.now()
   let entries = headers.map(p=>candidate({...p,region_id:region.id}))
   if (input.feed === 'fresh') entries = entries.filter(fresh)
-  if (saleFeed(input)) entries = await saleCandidates(db,entries,input.feed === 'live',region.currency_code,now)
   const rankByRating = input.feed !== 'fresh' && input.sort === 'rating'
   const globalPrice = !input.feed && (input.sort === 'price' || input.sort === 'price-desc')
+  // Price ranking and campaign eligibility depend on the override before pagination.
+  const globalPricing = globalPrice || saleFeed(input)
+  if (globalPricing) await attachProductSpecs(db,entries)
+  if (saleFeed(input)) entries = await saleCandidates(db,entries,input.feed === 'live',region.currency_code,now)
   const load = (rows: Candidate[])=>hydrate(scope,db,rows,channels,region,now)
   if (rankByRating) await loadRatings(db,entries)
   if (saleFeed(input)) await load(entries)
@@ -265,7 +275,7 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   const [images] = await Promise.all([
     hoverImages(db,page.map(e=>e.id)),
     rankByRating ? undefined : loadRatings(db,page),
-    globalPrice || saleFeed(input) ? undefined : load(page),
+    globalPricing ? undefined : attachProductSpecs(db,page).then(()=>load(page)),
   ])
   const products = page.map(e=>({...e.card!,hover_image:images.get(e.id) ?? null,rating_avg:e.rating,review_count:e.reviewCount}))
   return {count,limit:input.limit,offset:input.offset,products}
@@ -277,7 +287,7 @@ export class CatalogPricesChanged extends Error {}
 // version (including inserts, hard deletes and rule/list edits) on both sides
 // of the read. A max(updated_at) stamp would miss overlapping transactions.
 async function pricingRevision(db: Pool) {
-  const tables = ['price','price_list','price_rule','price_list_rule','price_preference','price_set','product_variant_price_set']
+  const tables = ['d4u_custom_product_spec','price','price_list','price_rule','price_list_rule','price_preference','price_set','product_variant_price_set']
   const columns = tables.map(table=>`(SELECT md5(string_agg(ctid::text||':'||xmin::text,',' ORDER BY ctid)) FROM ${table})`)
   const {rows:[row]} = await db.query(`SELECT ARRAY[${columns.join(',')}] AS revision`)
   return JSON.stringify(row.revision)
@@ -301,6 +311,6 @@ export async function detailCard(scope: MedusaContainer, db: Pool, header: any, 
   // selects the first non-empty, non-cover URL before gallery normalization.
   const entry = candidate({...header,region_id:region.id,images:header.images.map(url=>({url}))})
   await Promise.all([loadRatings(db,[entry]),
-    hydrateBatch(scope,db,[entry],channels,region,Date.now(),true)])
+    attachProductSpecs(db,[entry]).then(()=>hydrateBatch(scope,db,[entry],channels,region,Date.now(),true))])
   return {...entry.card!,rating_avg:entry.rating,review_count:entry.reviewCount,variants:entry.variants}
 }

@@ -95,6 +95,13 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(!grant?.enabled)return false
   if(grant.super_admin)return true
   const clean=path.split('?')[0].replace(/\/+$/,'')
+  if (/^\/admin\/custom-orders\/product-specs(?:\/[^/]+)?$/.test(clean)) {
+    const products = grant.pages.includes('products')
+    const custom = grant.pages.includes('custom-orders')
+    if (method==='GET') return products || custom
+    return method==='PUT' && clean.startsWith('/admin/custom-orders/product-specs/') &&
+      (products || (custom && grant.custom_order_role==='admin'))
+  }
   if (method==='GET' && /^\/admin\/order-center\/orders(?:\/[^/]+)?$/.test(clean))
     return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
   if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))

@@ -1,3 +1,4 @@
+import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
 import { Migration20261213000000 as V11 } from '../src/modules/storefront-checkout/migrations/Migration20261213000000'
 import type { AccountWork } from '../src/modules/customer-account/database'
 import { PGlite } from '@electric-sql/pglite'
@@ -11,6 +12,7 @@ export const importedHighCustomSku = {
 }
 
 export async function migrateV9(db: Connection, direction: 'up'|'down') {
+  if (direction === 'up') for (const sql of productSpecSchema) await db.query(sql)
   return migrateCheckout(db,direction,V9)
 }
 

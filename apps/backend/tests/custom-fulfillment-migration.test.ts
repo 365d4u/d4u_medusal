@@ -7,6 +7,7 @@ import { Migration20261210091500 } from '../src/modules/customization/migrations
 import { Migration20261210153000 } from '../src/modules/customization/migrations/Migration20261210153000'
 import { Migration20261213030000 } from '../src/modules/customization/migrations/Migration20261213030000'
 import { Migration20261214030000 } from '../src/modules/customization/migrations/Migration20261214030000'
+import { Migration20261215081443 } from '../src/modules/customization/migrations/Migration20261215081443'
 import { customizationCatalog, verifyCheckoutCatalog } from './checkout-catalog'
 import { PGlite } from '@electric-sql/pglite'
 import { Client } from 'pg'
@@ -93,6 +94,8 @@ async function verifyMigrations(db: Connection) {
   await apply(Migration20261214030000,'down')
   await apply(Migration20261214030000,'up')
   assert.equal((await db.query('SELECT settlement_sequence FROM d4u_order_settlement')).rows[0].settlement_sequence,2)
+  await apply(Migration20261215081443,'up')
+  await apply(Migration20261215081443,'up')
   await verifyCheckoutCatalog(db)
 }
 

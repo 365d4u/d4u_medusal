@@ -1,5 +1,6 @@
+import { getProductSpecByProductId } from '../../modules/customization/product-specs'
 import { bindCrmCustomer, crmAudit, resolveCrmCustomer } from '../../modules/customization/crm'
-import { assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
+import { assertCurrencyCode, normalizeCustomProductPricingInput, assertCreateCustomOrderDraftRequest, assertPhysicalJewelryAnchor, assertRefineCustomOrderSpecsRequest, assertReviewArtifactRequest,
   assertSubmitArtifactRequest, assertCancelCustomOrderRequest, type ReviseCustomQuoteRequest } from '../../shared/contracts'
 import { evaluateAutoReleases, evaluateOrderProgress, applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
 import { anchorColumns, assertMutable, conflict, CustomizationError, expireUnissuedOrderIntents, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
@@ -27,18 +28,26 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
     const template = rows.rows[0] ?? notFound()
     const policy = { ...template.stages_json, policy_id: template.code, name: template.name, mode: template.mode,
       lock_final_shipment_full_payment: template.lock_final_shipment_full_payment }
+    // Suggestions come from the resolved physical product, never the caller's metadata.
+    // A range still needs a staff quote. No estimate authorizes a payment or a stage release.
+    const spec = await getProductSpecByProductId(tx,anchor.physical_product_id)
+    const pricing = spec?.pricing_mode === 'custom_quote' && spec.currency_code === assertCurrencyCode(body.currency_code)
+      ? normalizeCustomProductPricingInput(spec) : null
+    const single = pricing && pricing.estimated_total_min_cents === pricing.estimated_total_max_cents
+      ? pricing.estimated_total_min_cents : null
     const draft = assertCreateCustomOrderDraftRequest({ origin_channel: 'crm_draft', created_by_staff_id: employee.id,
       customer_email: customer.email, customer_id: customer.id, title: body.title ?? 'Custom jewelry',
-      currency_code: body.currency_code, estimated_product_total_cents: body.estimated_product_total_cents ?? body.product_total_cents,
+      currency_code: body.currency_code, estimated_product_total_cents: body.estimated_product_total_cents ?? body.product_total_cents ?? single,
       shipping_fee_cents: body.shipping_fee_cents, physical_anchor: anchor, threshold_policy: policy,
       specs: body.specs ?? body.spec_json, note: body.note, custom_stage_thresholds_cents: body.custom_stage_thresholds_cents })
     computeStageThresholds(draft.estimated_product_total_cents, draft.shipping_fee_cents, draft.threshold_policy, draft.custom_stage_thresholds_cents)
-    return insert<CustomOrder>(tx, 'order', { ...audit, id: newId('co'), order_no: newId('CO'), title: draft.title, customer_id: customer.id,
+    const order = await insert<CustomOrder>(tx, 'order', { ...audit, id: newId('co'), order_no: newId('CO'), title: draft.title, customer_id: customer.id,
       customer_email: draft.customer_email, ...anchorColumns(draft.physical_anchor), currency_code: draft.currency_code,
       product_total_cents: draft.estimated_product_total_cents, shipping_fee_cents: draft.shipping_fee_cents,
       threshold_policy_code: template.code, threshold_policy_snapshot_json: draft.threshold_policy,
       custom_stage_thresholds_json: draft.custom_stage_thresholds_cents ?? null, bundle_group_no: body.bundle_group_no ?? null,
       spec_json: { ...draft.specs, note: draft.note }, staff_id: employee.id })
+    return pricing ? {...order, custom_pricing:pricing, intended_deposit_cents:pricing.deposit_cents} : order
   })
 }
 export async function updateCustomOrderSpec(rt: CustomizationRuntime, { id, actor, body }: Command) {

@@ -1,6 +1,6 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { CartMergeSummary } from '../../shared/contracts'
-import { highCustomProducts } from '../../lib/storefront-categories'
+import { checkoutPricing } from '../../lib/storefront-categories'
 import type { Connection } from '../customization/store'
 import { checkoutVariants } from './cart'
 import { CheckoutError } from './database'
@@ -43,7 +43,7 @@ export async function planCartMerge(db: Connection, scope: MedusaContainer, memb
   if (!ids.length) return {summary, changes:[], hasMemberItems:false}
   const {variants,stock,managed} = await checkoutVariants(scope,member,ids)
   const products = [...new Set([...variants.values()].map(v=>v.product_id!))]
-  const bespoke = await highCustomProducts(db,products)
+  const pricing = await checkoutPricing(db,products)
   const holds = await saleHoldUsage(db,products)
   const productUsage = new Map<string,number>()
   const variantUsage = new Map<string,number>()
@@ -61,7 +61,7 @@ export async function planCartMerge(db: Connection, scope: MedusaContainer, memb
     try {
       const price = (variant as {calculated_price?:{calculated_amount?:unknown}}).calculated_price
       offer = checkStandardItem({variant,quantity:requested,unit_price:price?.calculated_amount,
-        product:{...variant.product,is_high_custom:bespoke.has(productId)}},member.currency_code)
+        product:{...variant.product,...pricing.get(productId)}},member.currency_code)
     } catch (err) {
       if (!(err instanceof CheckoutError)) throw err
       if (err.code==='SALE_QUOTA_EXHAUSTED') summary.clamped_items.push({

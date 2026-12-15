@@ -1,4 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import { normalizeCustomProductPricingInput, type StoreCustomProductPricing } from './custom-product-pricing'
+
 export type CatalogSort = 'menu_order' | 'popularity' | 'rating' | 'date' | 'price' | 'price-desc'
 export interface CatalogProductsQuery {
   ids?: string[]
@@ -31,6 +33,8 @@ export interface CatalogProductCard {
   has_price_range: boolean
   is_ready_to_ship: boolean
   requires_quote: boolean
+  /** Null for standard items. Quotes always carry public pricing, even without an estimate. */
+  custom_pricing: StoreCustomProductPricing | null
   in_stock: boolean
   sale: { active: boolean; label?: string; ends_at?: string; remaining?: number; is_live?: boolean } | null
   rating_avg: number | null
@@ -269,7 +273,12 @@ export function catalogVideoDimensions(width: unknown, height: unknown) {
 
 export function parseCatalogProductCard(value: unknown): CatalogProductCard {
   const r = record(value,['id','sales_channel_id','region_id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
-    'video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
+    'video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','custom_pricing','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
+  const requires_quote = bool(r.requires_quote,'requires_quote')
+  const custom_pricing = r.custom_pricing == null
+    ? requires_quote ? normalizeCustomProductPricingInput({pricing_mode:'custom_quote'}) : null
+    : normalizeCustomProductPricingInput(r.custom_pricing)
+  if (custom_pricing && (!requires_quote || custom_pricing.pricing_mode !== 'custom_quote')) invalid('custom_pricing')
   const video_url = r.video_url == null ? null : storefrontHttpsUrl(r.video_url)?.href ?? invalid('video_url')
   let sale: CatalogProductCard['sale'] = null
   if (r.sale !== null) {
@@ -291,7 +300,7 @@ export function parseCatalogProductCard(value: unknown): CatalogProductCard {
     video_url,...catalogVideoDimensions(video_url && r.video_width,video_url && r.video_height),
     from_price:r.from_price===null?null:major(r.from_price,'from_price'),compare_at_price:r.compare_at_price===null?null:major(r.compare_at_price,'compare_at_price'),
     has_price_range:bool(r.has_price_range,'has_price_range'),is_ready_to_ship:bool(r.is_ready_to_ship,'is_ready_to_ship'),
-    requires_quote:bool(r.requires_quote,'requires_quote'),in_stock:bool(r.in_stock,'in_stock'),sale,rating_avg:rating,
+    requires_quote,custom_pricing,in_stock:bool(r.in_stock,'in_stock'),sale,rating_avg:rating,
     review_count:integer(r.review_count,'review_count',0,Number.MAX_SAFE_INTEGER),category_handles:handles.map(v=>responseText(v,'category_handles')),
     created_at:timestamp(r.created_at,'created_at')}
 }
