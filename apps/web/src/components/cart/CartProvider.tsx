@@ -30,10 +30,13 @@ import {
   type StorefrontCartView,
 } from '@/lib/cart-api'
 import { StoreApiError, subscribeCartSync, subscribeSessionChanges } from '@/lib/store-api'
+import { parseMajorToCents } from '@/lib/format'
+import { syncAttributionToBackend, trackAddToCart } from '@/lib/tracking'
 import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
   cart: StorefrontCartView | null
+  cartConfirmedSeq?: number
   itemCount: number
   loading: boolean
   mutating: boolean
@@ -73,6 +76,7 @@ const CartContext = createContext<CartContextValue | null>(null)
 export function CartProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const [cart, setCart] = useState<StorefrontCartView | null>(null)
+  const [cartConfirmedSeq, setCartConfirmedSeq] = useState(0)
   const [loading, setLoading] = useState(false)
   const [mutating, setMutating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -112,6 +116,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
     next => {
       beginCartWrite()
       setCart(next)
+      if (next) {
+        setCartConfirmedSeq(prev => prev + 1)
+      }
       setError(null)
       hydratedRef.current = true
     }
@@ -145,6 +152,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const res = await fetchCart()
       if (!current()) return null
       setCart(res.cart)
+      if (res.cart) {
+        setCartConfirmedSeq(prev => prev + 1)
+      }
       setError(null)
       return res.cart
     } catch (err) {
@@ -227,14 +237,42 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, [beginCartWrite, getSessionEpoch, handleCartError, refreshCart, setCartDirect])
 
-  const addItem = useCallback<CartContextValue['addItem']>((variantId, quantity, options) =>
-    mutate('add', () => addCartItem({
-      variant_id: variantId,
-      quantity,
-      attribution: readBrowserAttribution(),
-      sales_channel_id: options?.salesChannelId ?? undefined,
-      product_handle: options?.productHandle ?? undefined,
-    })), [mutate])
+  const addItem = useCallback<CartContextValue['addItem']>(
+    async (variantId, quantity, options) => {
+      const result = await mutate('add', () =>
+        addCartItem({
+          variant_id: variantId,
+          quantity,
+          attribution: readBrowserAttribution(),
+          sales_channel_id: options?.salesChannelId ?? undefined,
+          product_handle: options?.productHandle ?? undefined,
+        })
+      )
+      if (result.ok) {
+        const addedLine = result.cart.items.find(
+          (item) => item.variant_id === variantId
+        )
+        const parsedUnitPrice = addedLine?.unit_price
+          ? parseMajorToCents(addedLine.unit_price, { allowZero: true })
+          : null
+        void syncAttributionToBackend?.({ cartId: result.cart.id })
+        trackAddToCart?.({
+          cartId: result.cart.id,
+          productId: addedLine?.product_id ?? null,
+          variantId,
+          sku: addedLine?.variant_sku ?? null,
+          quantity,
+          unitPriceCents:
+            parsedUnitPrice !== null && parsedUnitPrice >= 0
+              ? parsedUnitPrice
+              : null,
+          currency: result.cart.currency_code,
+        })
+      }
+      return result
+    },
+    [mutate]
+  )
 
   const updateItemQuantity = useCallback<CartContextValue['updateItemQuantity']>((lineId, quantity) =>
     mutate('update', () => updateCartItemQuantity(lineId, quantity)), [mutate])
@@ -250,6 +288,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const value = useMemo<CartContextValue>(
     () => ({
       cart,
+      cartConfirmedSeq,
       itemCount,
       loading,
       mutating,
@@ -272,6 +311,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }),
     [
       cart,
+      cartConfirmedSeq,
       itemCount,
       loading,
       mutating,

@@ -45,6 +45,7 @@ import {
   StoreApiError,
   subscribeSessionChanges,
 } from '@/lib/store-api'
+import { trackPaymentCardViewed } from '@/lib/tracking'
 
 interface InvoiceCheckoutClientProps {
   token: string
@@ -111,6 +112,7 @@ export function InvoiceCheckoutClient({
   const activeRef = useRef<Operation | null>(null)
   const terminalRef = useRef(false)
   const formHydratedRef = useRef(false)
+  const trackedInvoiceIdRef = useRef<string | null>(null)
   const [pendingReturnNotice, setPendingReturnNotice] = useState<string | null>(null)
   const [applePaySupported, setApplePaySupported] = useState(false)
   const [email, setEmail] = useState('')
@@ -147,6 +149,25 @@ export function InvoiceCheckoutClient({
     oceanSession.formSnapshot === formSnapshot
       ? oceanSession
       : null
+
+  useEffect(() => {
+    if (!invoice || !invoice.id) return
+    if (trackedInvoiceIdRef.current === invoice.id) return
+    trackedInvoiceIdRef.current = invoice.id
+
+    // Read-only telemetry: NEVER overwrite CRM source_locked attribution and NEVER send invoice email/token.
+    trackPaymentCardViewed?.({
+      kind: 'invoice',
+      cardRef: invoice.id,
+      amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+      currency: invoice.currency_code,
+      items: invoice.items.map((item, idx) => ({
+        item_id: `${invoice.id}_item_${idx + 1}`,
+        quantity: Math.max(1, Math.floor(item.quantity || 1)),
+        price_cents: Math.max(0, Math.round(item.unit_price * 100)),
+      })),
+    })
+  }, [invoice])
 
   // The ref acquires the lock synchronously, even before React paints disabled
   // controls. Only the owner can publish a snapshot or release the lock.

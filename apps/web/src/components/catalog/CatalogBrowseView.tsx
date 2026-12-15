@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { X } from 'lucide-react'
+import { CatalogSearchTracker } from '@/components/tracking/CatalogSearchTracker'
 import { CategoryWaterfallGrid } from './CategoryWaterfallGrid'
 import { WaterfallFloatingFilterClient } from './WaterfallFloatingFilterClient'
 import { CatalogToolbarClient } from './CatalogControlsClient'
@@ -118,6 +119,12 @@ export function CatalogBrowseView({
     <main id="main-content" className="w-full bg-white text-[#111111]">
       <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-24 sm:pt-6 sm:pb-28">
         {/* Breadcrumb */}
+        {params.q ? (
+          <CatalogSearchTracker
+            query={params.q}
+            pageType={basePath === '/shop' ? 'shop_search' : 'search_results'}
+          />
+        ) : null}
         <nav aria-label="Breadcrumb" className="mb-3.5 sm:mb-4">
           <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
             {breadcrumbs.map((crumb, idx) => {

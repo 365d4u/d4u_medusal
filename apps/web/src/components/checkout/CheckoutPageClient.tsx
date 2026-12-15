@@ -56,6 +56,7 @@ import {
 } from '@/lib/cart-api'
 import { COUNTRY_OPTIONS } from '@/lib/countries'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
+import { syncAttributionToBackend, trackBeginCheckout } from '@/lib/tracking'
 import {
   notifyCartSynced,
   StoreApiError,
@@ -164,6 +165,7 @@ export function CheckoutPageClient() {
   const searchParams = useSearchParams()
   const {
     cart,
+    cartConfirmedSeq = 0,
     loading: cartLoading,
     mutating: cartMutating,
     refreshCart,
@@ -221,13 +223,85 @@ export function CheckoutPageClient() {
     text: string
   } | null>(null)
 
+  const [confirmedGuestCartKey, setConfirmedGuestCartKey] = useState<string | null>(null)
+  const [accountIdentityState, setAccountIdentityState] = useState<
+    'unknown' | 'guest' | 'signed_in'
+  >('unknown')
+  const [cartBindSuccessKey, setCartBindSuccessKey] = useState<string | null>(null)
+  const identityVersionRef = useRef(0)
+  const [identityCycle, setIdentityCycle] = useState(0)
+  const identityCycleRef = useRef(0)
+  identityCycleRef.current = identityCycle
+  const latestCartConfirmedSeqRef = useRef(cartConfirmedSeq)
+  latestCartConfirmedSeqRef.current = cartConfirmedSeq
+  const mountCartConfirmedSeqRef = useRef(cartConfirmedSeq)
+  const beginCheckoutTrackedCycleRef = useRef<number | null>(null)
+
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const identityVersionRef = useRef(0)
-  const [identityCycle, setIdentityCycle] = useState(0)
+
+  const emitBeginCheckoutOnce = useCallback(
+    (activeCart: StorefrontCartView | null, cycle: number) => {
+      if (!activeCart || !activeCart.id || activeCart.items.length === 0) return
+      if (beginCheckoutTrackedCycleRef.current === cycle) return
+      beginCheckoutTrackedCycleRef.current = cycle
+
+      void syncAttributionToBackend?.({ cartId: activeCart.id })
+
+      const items = activeCart.items.map((item) => {
+        const unitCents = parseMajorToCents(item.unit_price, { allowZero: true })
+        return {
+          item_id: item.variant_id || item.id,
+          quantity: Math.max(1, item.quantity),
+          ...(item.variant_sku ? { sku: item.variant_sku } : {}),
+          ...(unitCents !== null && unitCents >= 0 ? { price_cents: unitCents } : {}),
+        }
+      })
+      const totalCents = parseMajorToCents(activeCart.total, { allowZero: true })
+      trackBeginCheckout?.({
+        cartId: activeCart.id,
+        items,
+        totalCents: totalCents !== null && totalCents >= 0 ? totalCents : null,
+        currency: activeCart.currency_code,
+      })
+    },
+    []
+  )
+
+  // P2-8: Observe subsequent confirmed cart reads/updates (e.g., recovery after a 503
+  // mount refreshCart()) so guest telemetry fires once on the fresh server cart snapshot.
+  useEffect(() => {
+    if (cartConfirmedSeq > mountCartConfirmedSeqRef.current && cart?.id) {
+      mountCartConfirmedSeqRef.current = cartConfirmedSeq
+      setConfirmedGuestCartKey(`${identityCycle}:${cart.id}`)
+    }
+  }, [cartConfirmedSeq, cart?.id, identityCycle])
+
+  // P2-8: Emit begin_checkout ONLY once the active cart is confirmed for either
+  // a verified guest (whose checkout cart read succeeded, never a stale pre-503 cache)
+  // or a verified signed-in customer whose account cart bind succeeded.
+  // Account 503, cart refresh 503, ownership conflicts, or transient bind failures defer
+  // telemetry cleanly without blocking the checkout UI or locking in a stale cart.
+  useEffect(() => {
+    if (!cart || !cart.id || cart.items.length === 0) return
+    const readyForTelemetry =
+      (accountIdentityState === 'guest' &&
+        confirmedGuestCartKey === `${identityCycle}:${cart.id}`) ||
+      (accountIdentityState === 'signed_in' &&
+        cartBindSuccessKey === `${identityCycle}:${cart.id}`)
+    if (!readyForTelemetry) return
+    emitBeginCheckoutOnce(cart, identityCycle)
+  }, [
+    accountIdentityState,
+    confirmedGuestCartKey,
+    cartBindSuccessKey,
+    identityCycle,
+    cart,
+    emitBeginCheckoutOnce,
+  ])
   const sessionChanged = useCallback(
     (epoch: number, identityVersion?: number) =>
       !mountedRef.current ||
@@ -269,6 +343,11 @@ export function CheckoutPageClient() {
     identityVersionRef.current += 1
     shippingLoadSeqRef.current += 1
     setSignedIn(false)
+    setAccountIdentityState('unknown')
+    setConfirmedGuestCartKey(null)
+    setCartBindSuccessKey(null)
+    mountCartConfirmedSeqRef.current = latestCartConfirmedSeqRef.current
+    beginCheckoutTrackedCycleRef.current = null
     setSavedAddresses([])
     setSaveAddressToAccount(false)
     setAccountTransientError(null)
@@ -367,8 +446,24 @@ export function CheckoutPageClient() {
   // could clear the freshly restored member cart cookie. Post-bind cart updates arrive via CartProvider's
   // authoritative notifyCartSynced() listener.
   useEffect(() => {
-    void refreshCart()
-  }, [refreshCart])
+    let active = true
+    const identityVersion = identityVersionRef.current
+    const epoch = getSessionEpoch()
+    void Promise.resolve(refreshCart()).then((freshCart) => {
+      if (
+        !active ||
+        !mountedRef.current ||
+        identityVersionRef.current !== identityVersion ||
+        getSessionEpoch() !== epoch
+      ) {
+        return
+      }
+      if (freshCart && freshCart.id) {
+        setConfirmedGuestCartKey(`${identityCycleRef.current}:${freshCart.id}`)
+      }
+    })
+    return () => { active = false }
+  }, [refreshCart, getSessionEpoch])
 
   // Identity-scoped account address load (initial mount + every cross-tab session change),
   // strictly guarded by identity version & session epoch.
@@ -376,6 +471,8 @@ export function CheckoutPageClient() {
     let cancelled = false
     const identityVersion = identityVersionRef.current
     const epoch = getSessionEpoch()
+    setAccountIdentityState('unknown')
+    setCartBindSuccessKey(null)
     const isStale = () =>
       cancelled ||
       !mountedRef.current ||
@@ -387,6 +484,7 @@ export function CheckoutPageClient() {
         const addrRes = await fetchAccountAddresses()
         if (isStale()) return
         setSignedIn(true)
+        setAccountIdentityState('signed_in')
         setSessionRevokedBanner(false)
         setAccountTransientError(null)
         setSavedAddresses(addrRes.addresses ?? [])
@@ -395,23 +493,27 @@ export function CheckoutPageClient() {
         if (err instanceof StoreApiError) {
           if (err.status === 401 && err.code === 'SESSION_REVOKED') {
             // Revoked account session: NEVER silently demote to guest — prompt reauthentication!
+            setAccountIdentityState('unknown')
             handleSessionRevoked()
             return
           }
           if (err.status === 401) {
             // Genuine unauthenticated guest
             setSignedIn(false)
+            setAccountIdentityState('guest')
             setSavedAddresses([])
             return
           }
           if (err.status >= 500) {
             // Transient upstream error — do NOT silently claim guest status
+            setAccountIdentityState('unknown')
             setAccountTransientError(
               'Unable to load saved account addresses right now. You can continue below or refresh.'
             )
             return
           }
         }
+        setAccountIdentityState('unknown')
         setAccountTransientError(
           'Unable to verify account status right now. You can refresh or continue below.'
         )
@@ -512,8 +614,10 @@ export function CheckoutPageClient() {
       try {
         const bound = await bindCartToAccount()
         if (cancelled || sessionChanged(epoch, identityVersion)) return
-        autoBoundCartIdRef.current = bound.cart?.id ?? targetCartId
+        const resolvedCartId = bound.cart?.id ?? targetCartId
+        autoBoundCartIdRef.current = resolvedCartId
         setCartDirect(bound.cart, epoch)
+        setCartBindSuccessKey(`${identityCycle}:${resolvedCartId}`)
         notifyCartSynced()
       } catch (err) {
         if (cancelled || sessionChanged(epoch, identityVersion)) return
@@ -529,7 +633,8 @@ export function CheckoutPageClient() {
             return
           }
         }
-        // Transient 5xx / network error: leave autoBoundCartIdRef unset so retry is permitted
+        // Transient 5xx / network error: leave autoBoundCartIdRef and cartBindSuccessKey unset
+        // so payment-time retry can bind and emit begin_checkout on the final merged cart (P2-8).
       } finally {
         if (!cancelled && autoBindInFlightCartIdRef.current === targetCartId) {
           autoBindInFlightCartIdRef.current = null
@@ -540,7 +645,7 @@ export function CheckoutPageClient() {
       cancelled = true
       autoBindInFlightCartIdRef.current = null
     }
-  }, [signedIn, cart?.id, cart?.cart_revision, beginCartWrite, sessionChanged, setCartDirect, handleSessionRevoked])
+  }, [signedIn, cart?.id, cart?.cart_revision, identityCycle, beginCartWrite, sessionChanged, setCartDirect, handleSessionRevoked])
 
   // Populate address form cleanly whenever cart identity changes (never carry over a prior account's fields)
   useEffect(() => {
@@ -833,10 +938,13 @@ export function CheckoutPageClient() {
       if (signedIn && autoBoundCartIdRef.current !== cart.id) {
         const bound = await bindCartToAccount()
         if (sessionChanged(epoch, identityVersion)) return
-        autoBoundCartIdRef.current = bound.cart?.id ?? cart.id
+        const resolvedCartId = bound.cart?.id ?? cart.id
+        autoBoundCartIdRef.current = resolvedCartId
         setCartDirect(bound.cart, epoch)
+        setCartBindSuccessKey(`${identityCycle}:${resolvedCartId}`)
         notifyCartSynced()
         if (!bound.cart) return
+        emitBeginCheckoutOnce(bound.cart, identityCycle)
         activeCartRevision = bound.cart.cart_revision
       }
 

@@ -1,0 +1,183 @@
+import {
+  SERVER_TRACKING_EVENTS,
+  STORE_TRACKING_EVENTS,
+  TOUCH_LIMITS,
+  TrackingInputError,
+  parseAttributionSnapshot,
+  parseAttributionTouch,
+  parseStoreTrackingAttribution,
+  parseStoreTrackingEvent,
+  trackingAdIdentifier,
+  trackingId,
+  trackingIsoTime,
+  trackingText,
+  type AttributionSnapshot,
+  type AttributionTouch,
+  type StandardTrackingEventName,
+  type StoreAttributionSnapshot,
+  type StoreTrackingAttributionRequest,
+  type StoreTrackingAttributionResponse,
+  type StoreTrackingEventRequest,
+  type StoreTrackingEventResponse,
+  type TrackingItem,
+} from '../../../../../packages/contracts/src/tracking.ts'
+
+export {
+  SERVER_TRACKING_EVENTS,
+  STORE_TRACKING_EVENTS,
+  TOUCH_LIMITS,
+  TrackingInputError,
+  parseAttributionSnapshot,
+  parseAttributionTouch,
+  parseStoreTrackingAttribution,
+  parseStoreTrackingEvent,
+  trackingAdIdentifier,
+  trackingId,
+  trackingIsoTime,
+  trackingText,
+  type AttributionSnapshot,
+  type AttributionTouch,
+  type StandardTrackingEventName,
+  type StoreAttributionSnapshot,
+  type StoreTrackingAttributionRequest,
+  type StoreTrackingAttributionResponse,
+  type StoreTrackingEventRequest,
+  type StoreTrackingEventResponse,
+  type TrackingItem,
+}
+
+export type StoreTrackingEventName = (typeof STORE_TRACKING_EVENTS)[number]
+export type ServerTrackingEventName = (typeof SERVER_TRACKING_EVENTS)[number]
+export type StoreEventMetadata = NonNullable<StoreTrackingEventRequest['metadata']>
+
+export const RESERVED_SERVER_EVENT_ID_PREFIXES = [
+  'std_pay_',
+  'cst_pay_',
+  'inv_pay_',
+  'cust_reg_',
+  'ref_',
+] as const
+
+export const ALLOWED_STORE_METADATA_KEYS = [
+  'product_id',
+  'variant_id',
+  'payment_card_id',
+  'page_type',
+  'search_term',
+] as const
+
+export type AllowedStoreMetadataKey = (typeof ALLOWED_STORE_METADATA_KEYS)[number]
+
+export const AD_IDENTIFIER_TOUCH_KEYS = [
+  'ad_id',
+  'adset_id',
+  'campaign_id',
+  'fbclid',
+  'gclid',
+  'gbraid',
+  'wbraid',
+  'ttclid',
+  'fbp',
+  'fbc',
+  'ttp',
+] as const
+
+export type AdIdentifierTouchKey = (typeof AD_IDENTIFIER_TOUCH_KEYS)[number]
+
+export type TrackingPropertyValue = string | number | boolean | null | undefined
+
+export interface TrackEventInput {
+  event_name: StoreTrackingEventName
+  event_id?: string
+  event_time?: string
+  items?: TrackingItem[]
+  attribution?: StoreAttributionSnapshot
+  /**
+   * When true (enforced automatically for `payment_card_viewed` and `/pay/*` views),
+   * skips reading/merging the device's `_d4u_aid` / `_d4u_attr` cookies and delivers
+   * an explicitly empty attribution object `{}` to every adapter so third-party payers
+   * never contaminate payment card telemetry.
+   */
+  isolated_attribution?: boolean
+  /**
+   * Strict Wave 1 Store API metadata keys accepted by POST /store/tracking/events.
+   */
+  metadata?: StoreEventMetadata
+  /**
+   * Rich client-side properties delivered to DebugConsoleAdapter and future
+   * pluggable browser adapters (GA4 / Meta Pixel / Clarity / PostHog).
+   * Never forwarded raw to Medusa /store/tracking/events.
+   */
+  properties?: Record<string, TrackingPropertyValue>
+  /**
+   * Optional indicative client-side currency/value for browser adapters.
+   * Never sent as authoritative revenue to Medusa /store/tracking/events.
+   */
+  currency?: string
+  value_cents?: number
+  /**
+   * Optional short-window deduplication key to prevent accidental double fires.
+   */
+  dedup_key?: string
+  dedup_window_ms?: number
+}
+
+export interface DispatchedWebEvent {
+  event_id: string
+  event_name: StoreTrackingEventName
+  event_time: string
+  source: 'web'
+  items: TrackingItem[]
+  attribution: StoreAttributionSnapshot
+  metadata: StoreEventMetadata
+  properties: Record<string, string | number | boolean>
+  currency?: string
+  value_cents?: number
+}
+
+export type BuiltinWebTrackingAdapterName =
+  | 'first_party_store'
+  | 'debug_console'
+  | 'zernio_web'
+  | 'ga4'
+  | 'meta_pixel'
+  | 'clarity'
+  | 'posthog'
+
+export type WebTrackingAdapterName =
+  | BuiltinWebTrackingAdapterName
+  | (string & {})
+
+export interface WebTrackingAdapter {
+  readonly name: WebTrackingAdapterName
+  isEnabled(): boolean
+  track(event: DispatchedWebEvent): void | Promise<void>
+}
+
+export interface Ga4AdapterConfig {
+  enabled?: boolean
+  measurementId?: string
+}
+
+export interface MetaPixelAdapterConfig {
+  enabled?: boolean
+  pixelId?: string
+}
+
+export interface ClarityAdapterConfig {
+  enabled?: boolean
+  projectId?: string
+}
+
+export interface PostHogAdapterConfig {
+  enabled?: boolean
+  apiKey?: string
+  apiHost?: string
+}
+
+export interface ZernioWebAdapterConfig {
+  enabled?: boolean
+  endpoint?: string
+  publicKey?: string
+  fetchImpl?: typeof fetch
+}

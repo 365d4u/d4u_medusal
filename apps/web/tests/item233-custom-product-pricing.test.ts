@@ -1079,6 +1079,12 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
         return
       }
 
+      if (url.pathname === '/store/tracking/events' && req.method === 'POST') {
+        res.statusCode = 202
+        res.end(JSON.stringify({ event_id: 'mock_evt', queued: false }))
+        return
+      }
+
       res.statusCode = 404
       res.end(JSON.stringify({ message: 'Not found' }))
     })

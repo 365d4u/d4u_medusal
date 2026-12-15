@@ -21,6 +21,7 @@ import {
   type UploadedReviewMedia,
 } from '@/components/reviews/MediaUploadHelper'
 import type { PublicMediaAttachment } from '@/lib/catalog-api'
+import { trackLead } from '@/lib/tracking'
 import {
   mapFeedbackSubmissionError,
   mapMediaUploadError,
@@ -255,6 +256,15 @@ export function AskQuestionModal({
       if (!res.ok || !body?.success) {
         setError(mapFeedbackSubmissionError(body?.code, res.status, 'qa'))
         return
+      }
+
+      if (!capturedReplyTarget) {
+        trackLead({
+          leadType: 'product_question',
+          channel: 'qa_modal',
+          productId: capturedProductId,
+          pageType: 'pdp',
+        })
       }
 
       const notice = body.requires_approval

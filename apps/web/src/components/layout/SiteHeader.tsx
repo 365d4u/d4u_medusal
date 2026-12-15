@@ -23,6 +23,7 @@ import {
 import { useCart } from '@/components/cart/CartProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { Drawer } from '@/components/ui/Drawer'
+import { trackLead, trackSearch } from '@/lib/tracking'
 import {
   ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
@@ -306,6 +307,12 @@ export function SiteHeader({
     const trimmed = searchQuery.trim()
     setSearchOpen(false)
     if (trimmed) {
+      trackSearch({
+        query: trimmed,
+        pageType: 'header_search',
+        fromFormSubmit: true,
+        targetPath: '/search',
+      })
       router.push(`/search?q=${encodeURIComponent(trimmed)}`)
     } else {
       router.push('/shop')
@@ -553,6 +560,13 @@ export function SiteHeader({
                     <div className="flex items-center gap-[8px] rounded-[8px] border border-[#e5e7eb] bg-white p-[10px] shadow-[0_10px_20px_rgba(0,0,0,0.15)]">
                       <a
                         href="mailto:support@custom365d.com"
+                        onClick={() =>
+                          trackLead({
+                            leadType: 'contact_channel',
+                            channel: 'email',
+                            pageType: 'header_contact',
+                          })
+                        }
                         title="Mail"
                         aria-label="Email support"
                         className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
@@ -576,6 +590,13 @@ export function SiteHeader({
                       </a>
                       <a
                         href="sms:+16173097363"
+                        onClick={() =>
+                          trackLead({
+                            leadType: 'contact_channel',
+                            channel: 'sms',
+                            pageType: 'header_contact',
+                          })
+                        }
                         title="SMS"
                         aria-label="Send SMS"
                         className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
@@ -592,6 +613,13 @@ export function SiteHeader({
                       </a>
                       <a
                         href="tel:+16173097891"
+                        onClick={() =>
+                          trackLead({
+                            leadType: 'contact_channel',
+                            channel: 'phone',
+                            pageType: 'header_contact',
+                          })
+                        }
                         title="Call us"
                         aria-label="Call support"
                         className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
@@ -948,6 +976,7 @@ export function SiteHeader({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                maxLength={120}
                 placeholder="Search Cuban chains, custom pendants, rings..."
                 autoFocus
                 className="w-full rounded-full border border-[#d4d4d4] bg-[#f8f8f8] pl-11 pr-4 py-3 text-sm text-[#111] placeholder:text-[#8c8c8c] focus:border-[#111] focus:bg-white focus:outline-none transition-colors"
@@ -971,6 +1000,12 @@ export function SiteHeader({
                 type="button"
                 onClick={() => {
                   setSearchOpen(false)
+                  trackSearch({
+                    query: term,
+                    pageType: 'header_quick_search',
+                    fromFormSubmit: true,
+                    targetPath: '/search',
+                  })
                   router.push(`/search?q=${encodeURIComponent(term)}`)
                 }}
                 className="rounded-full border border-[#e5e5e5] bg-white px-3 py-1 text-xs font-medium text-[#333] hover:border-[#111] hover:text-[#111] transition-colors cursor-pointer"

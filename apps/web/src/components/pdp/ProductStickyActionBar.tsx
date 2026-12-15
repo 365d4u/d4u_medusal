@@ -45,6 +45,7 @@ export interface ProductStickyActionBarProps {
   onAddToBag: () => void
   onEditOptions: () => void
   onAskAtelier: () => void
+  onCustomQuoteClick?: () => void
   savedInWishlist: boolean
   wishlistBusy: boolean
   onWishlistClick: () => void
@@ -67,6 +68,7 @@ export function ProductStickyActionBar({
   onAddToBag,
   onEditOptions,
   onAskAtelier,
+  onCustomQuoteClick,
   savedInWishlist,
   wishlistBusy,
   onWishlistClick,
@@ -541,6 +543,7 @@ export function ProductStickyActionBar({
           {action.kind === 'custom_quote' ? (
             <Link
               href="/contact"
+              onClick={onCustomQuoteClick}
               tabIndex={tabIndex}
               data-pdp-sticky-cta="true"
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
@@ -688,6 +691,7 @@ export function ProductStickyActionBar({
           {action.kind === 'custom_quote' ? (
             <Link
               href="/contact"
+              onClick={onCustomQuoteClick}
               tabIndex={tabIndex}
               data-pdp-sticky-cta-mobile="true"
               className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
