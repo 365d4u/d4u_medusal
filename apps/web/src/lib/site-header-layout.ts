@@ -20,14 +20,24 @@ export const ANNOUNCEMENT_ROTATE_INTERVAL_MS = 5000
  */
 export const HEADER_HEIGHT_CSS_VAR = '--d4u-header-height'
 
+/** Compact luxury white main-navigation bar heights (px) for mobile (< lg) and desktop (>= lg). */
+export const HEADER_MAIN_NAV_HEIGHT_MOBILE_PX = 56
+export const HEADER_MAIN_NAV_HEIGHT_DESKTOP_PX = 68
+
+/** Responsive SSR fallback values for `--d4u-header-height` (announcement bar + main nav + 1px border). */
+export const HEADER_HEIGHT_SSR_FALLBACK_PX = {
+  mobile: 90,
+  desktop: 105,
+} as const
+
 /**
  * Viewport-height scroll safety classes for the desktop Mega-Menu panel.
- * Dynamically tracks `--d4u-header-height` (SSR fallback 158px) so the panel
+ * Dynamically tracks `--d4u-header-height` (SSR fallback 105px) so the panel
  * stays cleanly inside the viewport whether the announcement strip is visible
  * or hidden and regardless of wrapping height.
  */
 export const MEGA_MENU_SCROLL_CLASSES =
-  'max-h-[calc(100dvh-var(--d4u-header-height,158px)-12px)] overflow-y-auto overscroll-contain'
+  'max-h-[calc(100dvh-var(--d4u-header-height,105px)-12px)] overflow-y-auto overscroll-contain'
 
 /**
  * Normalizes `SiteHeader` announcement props without injecting stale hardcoded fallback copy.

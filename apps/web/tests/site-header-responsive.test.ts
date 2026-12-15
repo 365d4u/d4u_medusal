@@ -6,6 +6,9 @@ import {
   ANNOUNCEMENT_ROTATE_INTERVAL_MS,
   DESKTOP_NAV_MIN_WIDTH,
   HEADER_HEIGHT_CSS_VAR,
+  HEADER_HEIGHT_SSR_FALLBACK_PX,
+  HEADER_MAIN_NAV_HEIGHT_DESKTOP_PX,
+  HEADER_MAIN_NAV_HEIGHT_MOBILE_PX,
   MEGA_MENU_MIN_COLUMN_WIDTH_PX,
   MEGA_MENU_SCROLL_CLASSES,
   getMegaMenuColumnCountAtWidth,
@@ -127,7 +130,7 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
     assert.equal(HEADER_HEIGHT_CSS_VAR, '--d4u-header-height')
     assert.match(
       MEGA_MENU_SCROLL_CLASSES,
-      /max-h-\[calc\(100dvh-var\(--d4u-header-height,158px\)-12px\)\]/
+      /max-h-\[calc\(100dvh-var\(--d4u-header-height,105px\)-12px\)\]/
     )
 
     // Explicit empty announcements array must hide the bar (never inject stale fallback copy)
@@ -219,11 +222,45 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
     assert.equal(headerSource.includes('backdrop-blur'), false)
 
     // CSS defines responsive SSR fallback values for --d4u-header-height and replaces legacy bounce keyframes
-    assert.match(cssSource, /--d4u-header-height:\s*108px;/)
-    assert.match(cssSource, /@media\s*\(min-width:\s*1024px\)\s*\{[\s\S]*?--d4u-header-height:\s*126px;/)
-    assert.match(cssSource, /@media\s*\(min-width:\s*1280px\)\s*\{[\s\S]*?--d4u-header-height:\s*158px;/)
+    assert.match(cssSource, /--d4u-header-height:\s*90px;/)
+    assert.match(cssSource, /@media\s*\(min-width:\s*1024px\)\s*\{[\s\S]*?--d4u-header-height:\s*105px;/)
+    assert.match(cssSource, /@media\s*\(min-width:\s*1280px\)\s*\{[\s\S]*?--d4u-header-height:\s*105px;/)
     assert.equal(cssSource.includes('d4u-header-ad-enter'), false)
     assert.ok(cssSource.includes('.d4u-announcement-swap'))
     assert.match(cssSource, /prefers-reduced-motion:\s*reduce/)
+  })
+
+  it('Item 230: locks compact luxury header proportions (68px desktop / 56px mobile), symmetric nav grid, and refined utility icons', () => {
+    assert.equal(HEADER_MAIN_NAV_HEIGHT_MOBILE_PX, 56)
+    assert.equal(HEADER_MAIN_NAV_HEIGHT_DESKTOP_PX, 68)
+    assert.deepEqual(HEADER_HEIGHT_SSR_FALLBACK_PX, {
+      mobile: 90,
+      desktop: 105,
+    })
+
+    const webRoot = path.resolve(import.meta.dirname, '..')
+    const headerSource = readFileSync(
+      path.join(webRoot, 'src/components/layout/SiteHeader.tsx'),
+      'utf8'
+    )
+
+    // Compact heights & symmetric 3-column desktop grid for exact nav centering
+    assert.ok(headerSource.includes('h-[56px] lg:h-[68px]'))
+    assert.ok(headerSource.includes('lg:grid-cols-[176px_1fr_176px]'))
+    assert.ok(headerSource.includes('h-[34px] lg:h-[38px] xl:h-[40px]'))
+
+    // Legacy bloated logo box and tall desktop nav row padding removed
+    assert.equal(headerSource.includes('xl:h-[80px]'), false)
+    assert.equal(headerSource.includes('xl:py-[20px]'), false)
+    assert.equal(headerSource.includes('lg:h-[64px]'), false)
+    assert.equal(headerSource.includes('lg:py-[12px]'), false)
+    assert.equal(headerSource.includes('xl:py-[16px]'), false)
+
+    // Refined primary nav typography & uniform circular icon hit targets with 1.65 stroke weight
+    assert.ok(headerSource.includes('text-[14.5px] font-medium tracking-[0.01em]'))
+    assert.ok(headerSource.includes('gap-6 xl:gap-9'))
+    assert.ok(headerSource.includes('inline-flex h-9 w-9 items-center justify-center rounded-full'))
+    assert.ok(headerSource.includes('strokeWidth={1.65}'))
+    assert.equal(headerSource.includes('backdrop-blur'), false)
   })
 })

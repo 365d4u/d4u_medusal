@@ -720,6 +720,7 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
 
     const viewports = [
       { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
       { width: 1024, height: 800 },
     ]
 
@@ -789,11 +790,11 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
               `Expected computed --d4u-header-height to match ceil(header.height) (${scenario.label}, ${viewport.width}x${viewport.height})`
             )
             assert.ok(
-              scrollMetrics.tocTop >= scrollMetrics.headerBottom + 16,
+              scrollMetrics.tocTop >= scrollMetrics.headerBottom + 18,
               `TOC sidebar occluded (${scenario.label}, ${viewport.width}x${viewport.height}): tocTop=${scrollMetrics.tocTop.toFixed(1)}, headerBottom=${scrollMetrics.headerBottom.toFixed(1)}`
             )
             assert.ok(
-              scrollMetrics.tocHeadingTop >= scrollMetrics.headerBottom + 16,
+              scrollMetrics.tocHeadingTop >= scrollMetrics.headerBottom + 18,
               `"On This Page" heading occluded (${scenario.label}, ${viewport.width}x${viewport.height}): headingTop=${scrollMetrics.tocHeadingTop.toFixed(1)}, headerBottom=${scrollMetrics.headerBottom.toFixed(1)}`
             )
             assert.ok(
@@ -839,7 +840,7 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
               `Anchor section occluded (${scenario.label}, ${viewport.width}x${viewport.height}): sectionTop=${anchorMetrics.sectionTop.toFixed(1)}, headerBottom=${anchorMetrics.headerBottom.toFixed(1)}`
             )
 
-            // Verify live ResizeObserver sync when shrinking viewport from xl (1440px) to lg (1024px)
+            // Verify live ResizeObserver sync across desktop lg (1024px) and compact tablet/mobile (768px < lg)
             if (viewport.width === 1440) {
               await page.setViewportSize({ width: 1024, height: 800 })
               await page.waitForFunction(() => {
@@ -852,7 +853,7 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
                     .trim() === expected
                 )
               })
-              const resizedMetrics = await page.evaluate(() => {
+              const resizedLgMetrics = await page.evaluate(() => {
                 const headerRect = document.querySelector('header')!.getBoundingClientRect()
                 const tocRect = document
                   .querySelector('aside[aria-label="Table of contents"]')!
@@ -866,15 +867,48 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
                     .trim(),
                 }
               })
+              assert.equal(resizedLgMetrics.cssVar, `${resizedLgMetrics.headerHeightCeil}px`)
               assert.ok(
-                resizedMetrics.headerHeightCeil < scrollMetrics.headerHeightCeil,
-                `Expected lg header (${resizedMetrics.headerHeightCeil}px) to be shorter than xl header (${scrollMetrics.headerHeightCeil}px)`
+                resizedLgMetrics.tocTop >= resizedLgMetrics.headerBottom + 18,
+                `Resized lg TOC occluded: tocTop=${resizedLgMetrics.tocTop.toFixed(1)}, headerBottom=${resizedLgMetrics.headerBottom.toFixed(1)}`
               )
-              assert.equal(resizedMetrics.cssVar, `${resizedMetrics.headerHeightCeil}px`)
+
+              // Shrink below lg (768px): main nav switches from 68px to 56px and ResizeObserver updates --d4u-header-height live
+              await page.setViewportSize({ width: 768, height: 800 })
+              await page.waitForFunction(
+                (desktopHeight) => {
+                  const header = document.querySelector('header')
+                  if (!header) return false
+                  const currentHeight = Math.ceil(header.getBoundingClientRect().height)
+                  const cssVar = document.documentElement.style
+                    .getPropertyValue('--d4u-header-height')
+                    .trim()
+                  return currentHeight < desktopHeight && cssVar === `${currentHeight}px`
+                },
+                scrollMetrics.headerHeightCeil
+              )
+              const resizedCompactMetrics = await page.evaluate(() => {
+                const headerRect = document.querySelector('header')!.getBoundingClientRect()
+                const mainNavRect = document
+                  .querySelector('[data-testid="header-main-nav"]')!
+                  .getBoundingClientRect()
+                return {
+                  headerHeightCeil: Math.ceil(headerRect.height),
+                  mainNavHeight: mainNavRect.height,
+                  cssVar: document.documentElement.style
+                    .getPropertyValue('--d4u-header-height')
+                    .trim(),
+                }
+              })
               assert.ok(
-                resizedMetrics.tocTop >= resizedMetrics.headerBottom + 16,
-                `Resized lg TOC occluded: tocTop=${resizedMetrics.tocTop.toFixed(1)}, headerBottom=${resizedMetrics.headerBottom.toFixed(1)}`
+                resizedCompactMetrics.headerHeightCeil < scrollMetrics.headerHeightCeil,
+                `Expected compact (< lg) header (${resizedCompactMetrics.headerHeightCeil}px) to be shorter than desktop header (${scrollMetrics.headerHeightCeil}px)`
               )
+              assert.ok(
+                Math.abs(resizedCompactMetrics.mainNavHeight - 56) <= 1,
+                `Expected compact (< lg) main nav height ~56px, got ${resizedCompactMetrics.mainNavHeight}px`
+              )
+              assert.equal(resizedCompactMetrics.cssVar, `${resizedCompactMetrics.headerHeightCeil}px`)
             }
 
             assert.deepEqual(errors, [])
@@ -884,5 +918,145 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
         }
       })
     }
+  })
+
+  it('Item 230: enforces 68px desktop / 56px mobile header proportions, exact nav centering, zero overflow, and zero backdrop-blur', async () => {
+    const conciseAd: RawTopAd[] = [
+      {
+        text: 'Free Insured Express Shipping Over $299',
+        link_url: '/shop?sale=flash',
+      },
+    ]
+
+    await withScenario(conciseAd, async (origin) => {
+      // Desktop 1440x900 and 1280x800
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 1280, height: 800 },
+      ]) {
+        const { page, errors } = await openPage(origin, viewport)
+        try {
+          await page.goto('/shipping-policy', { waitUntil: 'networkidle' })
+          await page.getByTestId('header-main-nav').waitFor({ state: 'visible' })
+          await page.locator('aside[aria-label="Table of contents"]').waitFor({ state: 'visible' })
+
+          await page.evaluate(() => {
+            window.scrollTo({ top: 600, behavior: 'instant' })
+          })
+          await page.waitForTimeout(80)
+
+          const metrics = await page.evaluate(() => {
+            const header = document.querySelector('header')!
+            const mainNav = document.querySelector('[data-testid="header-main-nav"]')!
+            const primaryNav = document.querySelector('nav[aria-label="Primary"]')!
+            const primaryList = primaryNav.querySelector('ul')!
+            const tocAside = document.querySelector('aside[aria-label="Table of contents"]')!
+            const tocHeading = tocAside.querySelector('h2')!
+
+            const headerRect = header.getBoundingClientRect()
+            const mainNavRect = mainNav.getBoundingClientRect()
+            const navRect = primaryNav.getBoundingClientRect()
+            const listRect = primaryList.getBoundingClientRect()
+            const tocRect = tocAside.getBoundingClientRect()
+            const tocHeadingRect = tocHeading.getBoundingClientRect()
+
+            const viewportCenter = window.innerWidth / 2
+            const navCenter = navRect.left + navRect.width / 2
+            const listCenter = listRect.left + listRect.width / 2
+
+            return {
+              mainNavHeight: mainNavRect.height,
+              headerHeight: headerRect.height,
+              headerBottom: headerRect.bottom,
+              navCenterDelta: Math.abs(navCenter - viewportCenter),
+              listCenterDelta: Math.abs(listCenter - viewportCenter),
+              tocGap: tocRect.top - headerRect.bottom,
+              tocHeadingGap: tocHeadingRect.top - headerRect.bottom,
+              headerBackdrop: getComputedStyle(header).backdropFilter,
+              mainNavBackdrop: getComputedStyle(mainNav).backdropFilter,
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }
+          })
+
+          assert.ok(
+            Math.abs(metrics.mainNavHeight - 68) <= 1,
+            `Expected desktop (${viewport.width}x${viewport.height}) white main nav height 68px (±1px), got ${metrics.mainNavHeight}px`
+          )
+          assert.ok(
+            metrics.headerHeight <= 108,
+            `Expected desktop (${viewport.width}x${viewport.height}) total sticky header <= 108px, got ${metrics.headerHeight}px`
+          )
+          assert.ok(
+            metrics.navCenterDelta <= 4,
+            `Expected desktop (${viewport.width}x${viewport.height}) <nav> center within 4px of viewport center, got ${metrics.navCenterDelta.toFixed(2)}px`
+          )
+          assert.ok(
+            metrics.listCenterDelta <= 4,
+            `Expected desktop (${viewport.width}x${viewport.height}) nav <ul> center within 4px of viewport center, got ${metrics.listCenterDelta.toFixed(2)}px`
+          )
+          assert.ok(
+            metrics.tocGap >= 18,
+            `Expected /shipping-policy ON THIS PAGE sidebar >= 18px below sticky header at ${viewport.width}x${viewport.height}, got ${metrics.tocGap.toFixed(1)}px`
+          )
+          assert.ok(
+            metrics.tocHeadingGap >= 18,
+            `Expected /shipping-policy ON THIS PAGE heading >= 18px below sticky header at ${viewport.width}x${viewport.height}, got ${metrics.tocHeadingGap.toFixed(1)}px`
+          )
+          assert.equal(metrics.headerBackdrop, 'none')
+          assert.equal(metrics.mainNavBackdrop, 'none')
+          assert.ok(
+            metrics.overflow <= 0,
+            `Expected 0 horizontal overflow at ${viewport.width}x${viewport.height}, got ${metrics.overflow}`
+          )
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+
+      // Mobile 390x844
+      {
+        const { page, errors } = await openPage(origin, { width: 390, height: 844 })
+        try {
+          await page.goto('/shipping-policy', { waitUntil: 'networkidle' })
+          await page.getByTestId('header-main-nav').waitFor({ state: 'visible' })
+
+          const mobileMetrics = await page.evaluate(() => {
+            const header = document.querySelector('header')!
+            const mainNav = document.querySelector('[data-testid="header-main-nav"]')!
+            const bar = document.querySelector('[data-testid="top-announcement-bar"]')!
+            const headerRect = header.getBoundingClientRect()
+            const mainNavRect = mainNav.getBoundingClientRect()
+            return {
+              mainNavHeight: mainNavRect.height,
+              headerHeight: headerRect.height,
+              headerBackdrop: getComputedStyle(header).backdropFilter,
+              mainNavBackdrop: getComputedStyle(mainNav).backdropFilter,
+              barBackdrop: getComputedStyle(bar).backdropFilter,
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }
+          })
+
+          assert.ok(
+            Math.abs(mobileMetrics.mainNavHeight - 56) <= 1,
+            `Expected mobile 390x844 white main nav height 56px (±1px), got ${mobileMetrics.mainNavHeight}px`
+          )
+          assert.ok(
+            mobileMetrics.headerHeight <= 94,
+            `Expected mobile 390x844 total sticky header <= 94px, got ${mobileMetrics.headerHeight}px`
+          )
+          assert.equal(mobileMetrics.headerBackdrop, 'none')
+          assert.equal(mobileMetrics.mainNavBackdrop, 'none')
+          assert.equal(mobileMetrics.barBackdrop, 'none')
+          assert.ok(
+            mobileMetrics.overflow <= 0,
+            `Expected 0 horizontal overflow at mobile 390x844, got ${mobileMetrics.overflow}`
+          )
+          assert.deepEqual(errors, [])
+        } finally {
+          await page.close()
+        }
+      }
+    })
   })
 })
