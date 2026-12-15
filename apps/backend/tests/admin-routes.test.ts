@@ -46,14 +46,17 @@ test('Admin uses native Dashboard routes and widgets without Vite overrides', ()
     'src/admin/routes/settings/store-settings/page.tsx',
     'src/admin/routes/settings/email-log/page.tsx',
     'src/admin/routes/settings/staff-access/page.tsx',
+    'src/admin/routes/tracking/page.tsx',
+    'src/admin/components/tracking/TrackingWorkbench.tsx',
+    'src/admin/components/tracking/TrackingOverviewSection.tsx',
   ]) {
-    assert.doesNotMatch(source(file), /StaffSessionBar|staff-session-bar/, file)
+    assert.doesNotMatch(source(file), /StaffSessionBar|staff-session-bar|AdminLanguageSwitch/, file)
   }
 })
 
 test('business routes guard child components, move config pages to settings, and give main entries dedicated icons', () => {
   for (const route of [
-    'order-center', 'custom-orders', 'settings/staff-access', 'settings/store-settings',
+    'order-center', 'custom-orders', 'tracking', 'settings/staff-access', 'settings/store-settings',
     'reviews', 'product-reviews', 'settings/email-log', 'staff-home', 'legacy-orders',
   ]) {
     assert.match(page(route), /<StaffBoundary>\s*(?:<\w+[^>]*\/>|\{null\})\s*<\/StaffBoundary>/, route)
@@ -61,6 +64,7 @@ test('business routes guard child components, move config pages to settings, and
   for (const [route, labelKey, iconName] of [
     ['order-center', 'd4u.nav.orderCenter', 'ShoppingBag'],
     ['custom-orders', 'd4u.nav.customOrders', 'Sparkles'],
+    ['tracking', 'd4u.nav.tracking', 'ChartActivity'],
     ['reviews', 'd4u.nav.reviews', 'Star'],
     ['product-reviews', 'd4u.nav.productReviews', 'ChatBubbleLeftRight'],
   ]) {

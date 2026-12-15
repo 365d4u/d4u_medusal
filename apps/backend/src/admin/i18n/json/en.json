@@ -36,7 +36,8 @@
       "storeSettings": "Store Settings",
       "reviews": "Store Reviews",
       "productReviews": "Product Comments",
-      "emailLog": "Email Log"
+      "emailLog": "Email Log",
+      "tracking": "Tracking & Attribution"
     },
     "common": {
       "refresh": "Refresh",
@@ -2169,6 +2170,320 @@
         "engraving": "Forever 2026",
         "radiant": "2.0ct Radiant Lab Diamond",
         "sideStones": "Hidden halo pavé diamonds"
+      }
+    },
+    "tracking": {
+      "title": "Tracking & First-Party Attribution",
+      "subtitle": "Monitor guarded outbound conversion events, delivery diagnostics, and first-party attribution records.",
+      "role": {
+        "superAdmin": "Super Admin · Full Control",
+        "readOnly": "Read-Only Access",
+        "readOnlyHint": "Viewing in read-only mode. Manual outbox dispatch and event replay require Super Admin privileges."
+      },
+      "tabs": {
+        "events": "Outbound Conversion Events",
+        "attributions": "First-Party Attributions"
+      },
+      "modes": {
+        "dry_run": {
+          "badge": "DRY RUN",
+          "title": "Local Dry-Run Mode (Zero External Network Requests)",
+          "notReadyTitle": "Dry-Run Mode (Configuration Errors — Processing May Fail)",
+          "description": "Safe local mode: zero external network requests are sent to ad platforms. Dispatch only generates scrubbed payload previews and marks events as skipped_dry_run."
+        },
+        "test": {
+          "badge": "TEST (testCode)",
+          "title": "Test Delivery Mode (Tagged with Test Code)",
+          "notReadyTitle": "Test Mode (Channel Not Ready — Delivery Blocked)",
+          "description": "Events are sent to configured ad destinations with testCode attached so live ad reporting and optimization stay isolated."
+        },
+        "production": {
+          "badge": "PRODUCTION",
+          "title": "Production Mode (Live Conversion Delivery Enabled)",
+          "notReadyTitle": "Production Mode (Channel Not Ready — Delivery Blocked)",
+          "description": "Authoritative conversion events can be delivered to external ad platforms. Verify adapters, warnings, and test code settings before manual actions."
+        }
+      },
+      "overview": {
+        "switchLabel": "Delivery Switch:",
+        "readinessLabel": "Channel Status:",
+        "testCodeLabel": "Test Code:",
+        "testCodeConfigured": "Configured",
+        "testCodeMissing": "Not Configured",
+        "adaptersLabel": "Enabled Adapters:",
+        "noEnabledAdapters": "None",
+        "warningsTitle": "Safety & Configuration Warnings",
+        "kpiHeading": "Outbox Status Breakdown ({{total}} total)",
+        "kpiClickHint": "Click a status card to filter outbound events",
+        "successRate24h": "24h Live Delivery Success",
+        "noLiveAttempts": "No live attempts in 24h",
+        "liveAttemptsOnly": "Live attempts only",
+        "filteredTag": "Filtered",
+        "staleBadge": "Stale",
+        "staleModeBadge": "{{mode}} (Stale)",
+        "staleTitle": "Overview Refresh Failed — Displayed Mode Is Stale",
+        "writesPausedHint": "Write actions (Dispatch & Replay) are paused until live overview status is freshly confirmed."
+      },
+      "readiness": {
+        "notReadyBadge": "Not Ready · Will Not Deliver",
+        "dryRunConfigErrorBadge": "Config Error · May Fail",
+        "readyShort": "Ready",
+        "localOnlyShort": "Local Dry Run",
+        "blockedShort": "Not Ready",
+        "dry_run_config_warnings": "Dry-run configuration errors detected below: manual dispatch or replay may fail instead of completing as skipped_dry_run.",
+        "no_adapters": "Channel not ready: no delivery adapters are currently enabled. External delivery will not occur and manual dispatch/replay will not send conversions.",
+        "missing_test_code": "Channel not ready: test mode requires ANALYTICS_ZERNIO_TEST_CODE to be configured before events can be delivered.",
+        "config_warnings": "Channel not ready: configuration warnings below block external delivery until resolved."
+      },
+      "warnings": {
+        "dryRunOnly": "Dry run only. Zero external network delivery will occur.",
+        "productionRealConversions": "Production mode is active and can send real conversion events to ad platforms.",
+        "invalidDestinationIds": "Configuration error: ANALYTICS_ZERNIO_DESTINATION_IDS format is invalid.",
+        "invalidApiBaseUrl": "Configuration error: ANALYTICS_ZERNIO_API_BASE_URL must be a valid HTTPS URL.",
+        "invalidMode": "Configuration error: ANALYTICS_ZERNIO_MODE value is invalid (falling back to dry_run).",
+        "zernioEnabledRequired": "Configuration error: ANALYTICS_ZERNIO_ENABLED must be true for non-dry_run modes.",
+        "missingApiKey": "Configuration error: missing ANALYTICS_ZERNIO_API_KEY.",
+        "missingProfileId": "Configuration error: missing ANALYTICS_ZERNIO_PROFILE_ID.",
+        "missingTestCode": "Configuration error: missing ANALYTICS_ZERNIO_TEST_CODE for test mode.",
+        "productionOriginRequired": "Configuration error: production mode requires NODE_ENV=production and an allowlisted HTTPS storefront origin.",
+        "unknownDiagnostic": "Configuration diagnostic: {{message}}"
+      },
+      "confirmProd": {
+        "dispatchTitle": "Confirm Production Outbox Dispatch",
+        "dispatchDesc": "Current runtime mode is PRODUCTION. Dispatching due outbox events will send real conversions to enabled external ad platforms. Continue?",
+        "dispatchNotReadyDesc": "Current runtime mode is PRODUCTION, but no delivery channel is currently ready (external conversions will not be sent until adapters and configuration are valid). Proceeding still executes under PRODUCTION mode. Continue?",
+        "replayTitle": "Confirm Production Event Replay",
+        "replayDesc": "Current runtime mode is PRODUCTION. Replaying event {{id}} will deliver a real conversion to enabled external ad platforms using the original event_id. Continue?",
+        "replayDryRunDesc": "Current runtime mode is PRODUCTION. Event {{id}} was previously skipped_dry_run and will NOW be delivered as a real conversion to external ad platforms under production config. Continue?",
+        "replayNotReadyDesc": "Current runtime mode is PRODUCTION, but no delivery channel is currently ready. Replaying event {{id}} executes under PRODUCTION mode and may fail or be rejected until adapters and configuration are valid. Continue?",
+        "switchedNotice": "Live check detected that runtime mode changed from {{from}} to PRODUCTION.",
+        "confirmAction": "Confirm Production Execution"
+      },
+      "confirmModeChange": {
+        "title": "Runtime Mode Changed — Confirm Action",
+        "desc": "Live check detected that runtime mode changed from {{from}} to {{to}}. The overview banner has been updated. Continue executing this action under {{to}}?",
+        "descNotReady": "Live check detected that runtime mode changed from {{from}} to {{to}}, and the delivery channel is currently not ready. Continue executing this action?",
+        "confirmAction": "Confirm and Continue"
+      },
+      "statuses": {
+        "pending": "Pending",
+        "sent": "Sent",
+        "partial_failed": "Partial Failed",
+        "failed": "Failed",
+        "skipped_dry_run": "Dry Run Skipped"
+      },
+      "deliveryStatuses": {
+        "sent": "Sent",
+        "partial_failed": "Partial Failed",
+        "failed": "Failed",
+        "skipped_dry_run": "Dry Run Skipped",
+        "not_supported_by_platform": "Not Supported by Platform"
+      },
+      "eventNames": {
+        "page_view": "Page View",
+        "view_item": "View Item",
+        "search": "Search",
+        "add_to_wishlist": "Add to Wishlist",
+        "lead": "Lead",
+        "add_to_cart": "Add to Cart",
+        "begin_checkout": "Begin Checkout",
+        "payment_card_viewed": "Payment Card Viewed",
+        "complete_registration": "Complete Registration",
+        "purchase": "Purchase",
+        "custom_payment_received": "Custom Payment Received",
+        "order_refunded": "Order Refunded"
+      },
+      "orderTypes": {
+        "standard": "Standard Order",
+        "custom": "Custom Order",
+        "invoice": "Invoice"
+      },
+      "paymentStages": {
+        "standard_full": "Standard Full",
+        "custom_deposit": "Custom Deposit",
+        "custom_installment": "Custom Installment",
+        "custom_final": "Custom Final",
+        "invoice_full": "Invoice Full",
+        "refund": "Refund"
+      },
+      "entities": {
+        "cart": "Cart",
+        "order": "Order",
+        "custom_order": "Custom Order",
+        "invoice": "Invoice",
+        "customer": "Customer",
+        "session": "Session"
+      },
+      "adapters": {
+        "zernio": "Zernio",
+        "meta_capi": "Meta CAPI",
+        "google_ads": "Google Ads",
+        "ga4_mp": "GA4 MP"
+      },
+      "sources": {
+        "server": "Server · Authoritative",
+        "web": "Web",
+        "app": "App"
+      },
+      "actions": {
+        "dispatch": "Dispatch Outbox",
+        "dispatching": "Dispatching…",
+        "search": "Search",
+        "reset": "Reset",
+        "inspect": "Details",
+        "replayShort": "Replay",
+        "safeReplay": "Safe Replay (Same event_id)",
+        "replaying": "Replaying…",
+        "copyEventIdAria": "Copy event ID",
+        "copyEntityIdAria": "Copy entity ID"
+      },
+      "pagination": {
+        "totalCount": "{{count}} records",
+        "range": "Showing {{start}}–{{end}} of {{total}}",
+        "offsetCapHint": "Reached maximum server pagination offset (1,000,000); narrow filters to inspect more records."
+      },
+      "events": {
+        "tableTitle": "Outbound Conversion Events",
+        "empty": "No tracking events match the current filters.",
+        "filters": {
+          "status": "Status",
+          "eventName": "Event Name",
+          "orderType": "Order Type",
+          "searchLabel": "Search event_id / entity_id",
+          "searchPlaceholder": "Match event_id or entity_id substring…"
+        },
+        "columns": {
+          "event": "Event & Source",
+          "eventId": "Event ID",
+          "orderStage": "Order / Stage",
+          "amount": "Amount",
+          "status": "Status",
+          "retries": "Retries",
+          "createdAt": "Created",
+          "actions": "Actions"
+        }
+      },
+      "drawer": {
+        "titleFallback": "Conversion Event Details",
+        "replaySafetyHint": "Idempotent replay reuses the exact same event_id to prevent duplicate conversion reporting on ad platforms.",
+        "lastErrorLabel": "Latest Delivery Error",
+        "summaryHeading": "Structured Event Summary",
+        "fields": {
+          "eventName": "Event Name",
+          "amount": "Value",
+          "entity": "Target Entity",
+          "orderStage": "Order Type / Stage",
+          "customerId": "Customer ID",
+          "outboxId": "Outbox Record ID",
+          "retryProgress": "Retry Attempts",
+          "eventTime": "Event Time",
+          "createdAt": "Created At",
+          "dispatchedAt": "Dispatched At",
+          "nextRetryAt": "Next Retry At"
+        },
+        "itemsHeading": "Line Items ({{count}})",
+        "itemCols": {
+          "itemId": "Item ID",
+          "sku": "SKU",
+          "quantity": "Qty",
+          "price": "Unit Price"
+        },
+        "contextHeading": "Attribution & Metadata Context",
+        "firstTouchSubheading": "First Touch",
+        "lastTouchSubheading": "Last Touch",
+        "payloadJsonTitle": "Standard Event Payload JSON",
+        "deliveriesHeading": "Delivery Attempts ({{count}})",
+        "scrubbedHint": "PII fields in previews are SHA-256 hashed / redacted",
+        "noDeliveries": "No delivery attempts recorded for this event yet.",
+        "httpStatusValue": "HTTP {{status}}",
+        "httpStatusNone": "No HTTP",
+        "deliveryErrorLabel": "Delivery Diagnostic Message",
+        "requestSummaryJson": "Scrubbed Request Summary JSON",
+        "responseSummaryJson": "Scrubbed Response Summary JSON"
+      },
+      "attributions": {
+        "tableTitle": "First-Party Attribution Records",
+        "empty": "No attribution records match the current filters.",
+        "crmLockedBadge": "CRM / CS Linked · Locked",
+        "sourceLockedBadge": "Source Locked",
+        "sessionFirstTouchLockedBadge": "Source Locked (First Touch)",
+        "unlockedBadge": "Unlocked",
+        "customerShort": "Customer: {{id}}",
+        "noCustomer": "Guest / Unlinked",
+        "anonShort": "Anon: {{id}}",
+        "firstTouchPrefix": "1st:",
+        "lastTouchPrefix": "Last:",
+        "adSegment": "Ad {{id}}",
+        "adsetSegment": "Ad Set {{id}}",
+        "campaignSegment": "Campaign {{id}}",
+        "filters": {
+          "entityType": "Entity Type",
+          "entityId": "Entity ID",
+          "entityIdPlaceholder": "Exact entity ID…",
+          "adId": "Ad ID",
+          "adIdPlaceholder": "Match first or last ad_id…",
+          "utmSource": "UTM Source",
+          "utmSourcePlaceholder": "Match first or last utm_source…"
+        },
+        "columns": {
+          "entity": "Entity",
+          "identity": "Customer / Anon",
+          "utm": "First / Last UTM",
+          "adHierarchy": "Ad Hierarchy",
+          "clickIds": "Click IDs",
+          "crmLock": "CRM & Source Lock",
+          "updatedAt": "Updated",
+          "actions": "Actions"
+        }
+      },
+      "attributionDrawer": {
+        "title": "First-Party Attribution Details",
+        "crmLockedNotice": "CRM / CS contact is linked to this attribution record, protecting the original source from proxy-payer or later store overwrites.",
+        "sourceLockedNotice": "Source is locked on this record. Attribution updates for this entity are restricted by server lock rules.",
+        "sessionFirstTouchLockedNotice": "Source is locked (first touch preserved, last touch updatable): ordinary sessions and carts retain first-touch attribution while allowing last-touch updates.",
+        "identityHeading": "Identity & Contact Mapping",
+        "fields": {
+          "recordId": "Record ID",
+          "customerId": "Customer ID",
+          "anonymousId": "Anonymous ID",
+          "crmContactId": "CRM Contact ID",
+          "zernioVisitorId": "Zernio Visitor ID",
+          "timestamps": "Created / Updated"
+        },
+        "clickIdsHeading": "Click IDs & First-Party Cookies",
+        "noClickIds": "No click IDs (fbclid / gclid / ttclid / fbp / fbc) recorded.",
+        "firstTouchTitle": "First Touch (first_touch_json)",
+        "lastTouchTitle": "Last Touch (last_touch_json)",
+        "emptyTouch": "No touch data recorded.",
+        "rawJsonToggle": "Raw JSON"
+      },
+      "toasts": {
+        "dispatchSuccess": "Processed {{count}} outbox event(s).",
+        "dispatchZero": "Processed 0 events. Review the overview warnings and adapter readiness above if pending events remain.",
+        "replaySuccess": "Replayed event {{id}} safely with original event_id.",
+        "copiedEventId": "Copied event ID: {{id}}",
+        "copyFailed": "Copy failed. Please select and copy the text manually."
+      },
+      "errors": {
+        "authRequired": "Sign-in session expired (HTTP 401). Please sign in again.",
+        "forbidden": "Access denied (HTTP 403). Your account does not have permission for this action.",
+        "eventNotFound": "Tracking event was not found (HTTP 404).",
+        "eventNotReplayable": "Event cannot be replayed right now (HTTP 409: status ineligible, active lease, or 429 rate-limit backoff in progress).",
+        "invalidInput": "Invalid query or parameter format (HTTP 400). Please check your filters.",
+        "serviceUnavailable": "Tracking service is temporarily unavailable (HTTP 503). Please retry shortly.",
+        "invalidResponse": "Received an unexpected or malformed response from the tracking API. Please retry.",
+        "networkError": "Network request failed. Please check your connection and retry.",
+        "unknownWithDetail": "{{fallback}} ({{detail}})",
+        "loadOverview": "Failed to load tracking overview.",
+        "verifyOverviewBeforeWrite": "Failed to verify live tracking mode before submitting; action canceled for safety.",
+        "loadEvents": "Failed to load tracking events.",
+        "loadEventDetail": "Failed to load tracking event details.",
+        "loadAttributions": "Failed to load attribution records.",
+        "dispatchFailed": "Failed to dispatch tracking outbox.",
+        "replayFailed": "Failed to replay tracking event.",
+        "filterTooLong": "Filter input cannot exceed 200 characters.",
+        "filterInvalidChars": "Filter input cannot contain control characters or email '@' characters.",
+        "filterInvalidId": "Entity ID may only contain letters, digits, dots, colons, hyphens, and underscores."
       }
     }
   }

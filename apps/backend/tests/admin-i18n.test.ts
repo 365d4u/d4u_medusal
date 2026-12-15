@@ -13,6 +13,19 @@ import {
   isZh, setAdminLocale, translateAdmin,
 } from '../src/admin/lib/admin-i18n'
 import { ORDER_FILTER_VALUES, STAFF_ACTION_ORDER } from '../src/admin/lib/order-center-api'
+import {
+  KNOWN_TRACKING_WARNING_KEYS,
+  TRACKING_ADAPTERS,
+  TRACKING_BLOCKED_READINESS_REASONS,
+  TRACKING_DELIVERY_STATUSES,
+  TRACKING_ENTITIES,
+  TRACKING_EVENTS,
+  TRACKING_EVENT_SOURCES,
+  TRACKING_MODES,
+  TRACKING_ORDER_TYPES,
+  TRACKING_PAYMENT_STAGES,
+  TRACKING_STATUSES,
+} from '../src/admin/lib/tracking-api'
 import { VALID_CUSTOM_ORDER_ROLES } from '../src/admin/lib/staff-iam'
 import { EMAIL_DEFAULTS } from '../src/lib/email-management'
 import { WEBSITE_CONTENT } from '../src/lib/store-management'
@@ -139,6 +152,17 @@ test('all Admin literal and dynamic keys, route labels and supplied parameters r
     'd4u.customOrders.eventTypes.': custom('knownEventTypes').map(code => code.replaceAll('.', '_')),
     'd4u.customOrders.conflicts.': custom('KNOWN_CONFLICT_REASONS'),
     'd4u.customOrders.errors.': custom('KNOWN_ERROR_CODES'),
+    'd4u.tracking.modes.': TRACKING_MODES,
+    'd4u.tracking.statuses.': TRACKING_STATUSES,
+    'd4u.tracking.deliveryStatuses.': TRACKING_DELIVERY_STATUSES,
+    'd4u.tracking.eventNames.': TRACKING_EVENTS,
+    'd4u.tracking.orderTypes.': TRACKING_ORDER_TYPES,
+    'd4u.tracking.paymentStages.': TRACKING_PAYMENT_STAGES,
+    'd4u.tracking.entities.': TRACKING_ENTITIES,
+    'd4u.tracking.adapters.': TRACKING_ADAPTERS,
+    'd4u.tracking.sources.': TRACKING_EVENT_SOURCES,
+    'd4u.tracking.warnings.': KNOWN_TRACKING_WARNING_KEYS,
+    'd4u.tracking.readiness.': TRACKING_BLOCKED_READINESS_REASONS,
   }
   const seen = new Set(['d4u.brand.name'])
   const labels = new Set<string>()
