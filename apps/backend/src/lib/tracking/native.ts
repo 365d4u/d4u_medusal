@@ -59,7 +59,8 @@ export async function projectNativeOrder(db: TrackingDatabase, order: NativeOrde
       } catch { /* A free line or an invalid optional SKU must not lose the receipt. */ }
       return line
     })
-    const receipt = {payment_id:payment.id,currency:payment.currency_code,items,metadata:{order_id:order.id},
+    const receipt = {payment_id:payment.id,currency:payment.currency_code,items,
+      metadata:{order_id:order.id,...(invoice && {payment_card_id:order.id})},
       order_type:invoice ? 'invoice' as const : 'standard' as const,
       payment_stage:invoice ? 'invoice_full' as const : 'standard_full' as const}
     // Refunding an old order must not publish a historical purchase.

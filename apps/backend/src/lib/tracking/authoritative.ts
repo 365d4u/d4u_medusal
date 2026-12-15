@@ -58,7 +58,7 @@ export async function recordReceipt(db: TrackingDatabase, target: TrackingTarget
 }
 
 export async function customReceipt(db: TrackingDatabase, order: CustomOrderReference,
-  input: Pick<Receipt,'payment_id'|'payment_stage'|'value_cents'|'time'|'refund_id'> & { card_id?: string | null }) {
+  input: Pick<Receipt,'payment_id'|'payment_stage'|'value_cents'|'time'|'refund_id'> & { card_id?: string | null; card_no?: string }) {
   await customSource(db,order)
   const target = {entity_type:'custom_order' as const,entity_id:order.id,customer_id:order.customer_id}
   let sku: string | undefined
@@ -66,7 +66,8 @@ export async function customReceipt(db: TrackingDatabase, order: CustomOrderRefe
   catch { console.warn('Ignored invalid tracking SKU') }
   return recordReceipt(db,target,{...input,order_type:'custom',currency:order.currency_code,
     items:[{item_id:sku ?? order.id,sku,quantity:1,price_cents:input.value_cents}],
-    metadata:{custom_order_id:order.id,custom_order_no:order.order_no,...(input.card_id && {payment_card_id:input.card_id})}})
+    metadata:{custom_order_id:order.id,custom_order_no:order.order_no,...(input.card_id && {payment_card_id:input.card_id}),
+      ...(input.card_no && {payment_card_no:input.card_no})}})
 }
 
 export async function registration(db: TrackingDatabase, id: string) {

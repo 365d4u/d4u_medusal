@@ -24,7 +24,17 @@ Web 和 App 共用 `packages/contracts/src/tracking.ts`。后端通过 `npm run 
 
 Store 不接受 CRM 联系人或订单目标。员工建草稿和支付卡可提供 `attribution` 及 `crm_contact_id`。未锁定且缺少触达记录的定制单，在建单、发卡或收款时可继承客户的首末触达，保留订单指定的 CRM 联系人。支付卡按所含定制单保留独立来源，付款时用卡片内部 ID 关联，代付人不能改写原来源。
 
+### 首次注册
+
+先用 `POST /store/tracking/attribution` 保存匿名会话。再向 `POST /store/account/auth/otp/verify` 或 `POST /store/account/auth/google` 的请求体传入同一 `anonymous_id`。该字段可选，按 `trackingId` 清洗，缺失或格式不合法时静默忽略。
+
+首次建号并签发会话后，后台先检查匿名会话的归属，再投影 `cust_reg_<customer_id>`。同一条数据库语句只允许未绑定或已属于该客户的会话被认领，并只在客户没有归因记录时复制首末触、访客 ID 和保留的广告标识（含 `utm_*`、`ad_id`、`fbclid`、`gclid`、`fbp`、`fbc`）。已有客户记录无论是否 `source_locked` 均保留。后续登录不会重发注册事件。共享设备切换用户时应更换匿名 ID，其他客户已绑定的会话不能作为继承来源。继承失败仅记录脱敏告警，仍尝试按客户当前归因入队，不影响登录或注册。
+
+### 浏览事件
+
 `POST /store/tracking/events` 接受 `web` 和 `app`。`event_time` 可传带时区的 ISO 时间或 Unix 秒，允许过去 7 天至未来 5 分钟，省略时使用服务端当前时间。使用同一事件 ID 重试。返回 202 和 `{ event_id, queued }`，重复事件及未配置入队的交互返回 `queued=false`。默认入队 `lead`、`add_to_cart`、`begin_checkout`、`payment_card_viewed`。可以用 `ANALYTICS_STORE_OUTBOX_EVENTS` 逗号列表调整，另支持 `page_view`、`view_item`、`search`、`add_to_wishlist`。客户端不能指定成交金额、服务端事件名或保留 ID 前缀。
+
+上报 `payment_card_viewed` 时，定制卡只传公开 `card_no`，优先使用 `metadata.payment_card_no`，也兼容旧客户端的 `metadata.payment_card_id`。服务端按公开卡号只读查询。命中后，浏览事件和同卡每笔 `custom_payment_received` 均以 `metadata.payment_card_id` 保存内部 ID，以 `metadata.payment_card_no` 保存公开卡号。未命中或查询异常时保留原始已校验字段。合法请求的 202 响应不包含查询结果或内部 ID，`queued` 只表示本次是否新入队。不得传入 `card_token`、`access_token` 或私密支付链接。人工账单浏览与 `purchase` 统一使用原生 `order.id` 作为 `metadata.payment_card_id`，实收事件同时保留 `metadata.order_id`。
 
 ```json
 {

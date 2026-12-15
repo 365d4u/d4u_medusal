@@ -52,6 +52,28 @@ export async function attribution(db: TrackingDatabase, type: TrackingEntityType
     'SELECT * FROM d4u_attribution_record WHERE entity_type=$1 AND entity_id=$2',[type,id])).rows[0]
 }
 
+// Serialize competing claims on the session itself, including a browser sync
+// that races the post-registration projection. A different owner gets no row.
+const claimSession = `UPDATE d4u_attribution_record SET customer_id=$2,updated_at=now()
+  WHERE entity_type='session' AND entity_id=$1 AND (customer_id IS NULL OR customer_id=$2)
+  RETURNING *`
+
+export async function sessionSource(db: TrackingDatabase, anonymousId: string, actor?: string) {
+  if (actor) return (await db.query<TrackingAttributionRecord>(claimSession,[anonymousId,actor])).rows[0]
+  const session = await attribution(db,'session',anonymousId)
+  return session?.customer_id ? undefined : session
+}
+
+export async function inheritRegistrationAttribution(db: TrackingDatabase, anonymousId: string, customerId: string) {
+  // Copy raw touches and retained click/cookie columns together. An existing
+  // customer record always wins, including a concurrent insert or a CRM lock.
+  const fields = ['zernio_visitor_id','source_locked',...dimensions].join(',')
+  await db.query(`WITH session_source AS (${claimSession})
+    INSERT INTO d4u_attribution_record (id,entity_type,entity_id,customer_id,anonymous_id,${fields})
+    SELECT $3,'customer',$2,$2,$1,${fields} FROM session_source
+    ON CONFLICT (entity_type,entity_id) DO NOTHING`,[anonymousId,customerId,randomUUID()])
+}
+
 export async function mergeAttribution(db: TrackingDatabase, target: TrackingTarget, input: AttributionSnapshot, lock = false) {
   const f = input.first_touch, l = input.last_touch ?? f
   const json = (touch?: AttributionTouch | null) => touch ? JSON.stringify(touch) : null

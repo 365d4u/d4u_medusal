@@ -1,4 +1,5 @@
 import { bestEffort, registration } from '../../lib/tracking/authoritative'
+import { inheritRegistrationAttribution } from '../tracking/service'
 import { createHmac, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import type { MedusaContainer } from '@medusajs/framework/types'
@@ -28,6 +29,18 @@ export interface AccountDependencies {
 }
 
 export function accountService({ db, native, secret, mailer, google, onRegistered }: AccountDependencies) {
+  function trackRegistration(id: string, anonymousId?: string) {
+    if (!onRegistered) return
+    bestEffort(async ()=>{
+      if (anonymousId) {
+        // Use a separate connection after session issuance. A failed copy must
+        // still allow the registration event to use the existing customer source.
+        try { await db.run(work=>inheritRegistrationAttribution(work,anonymousId,id)) }
+        catch { console.warn('Registration attribution inheritance failed') }
+      }
+      await onRegistered(id)
+    })
+  }
   const drain = (batchSize: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize)
   const scheduleDrain = () => scheduleOutboxDrain(db,drain)
   async function verify<T>(work: AccountWork,email: string,purpose: AccountOtpPurpose,code: string, beforeConsume: (tx: Connection) => Promise<T>) {
@@ -86,7 +99,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
         const session = await work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
-        if (first && onRegistered) bestEffort(()=>onRegistered(customer.id))
+        if (first) trackRegistration(customer.id,input.anonymous_id)
         return session
       })
     },
@@ -155,7 +168,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
             VALUES($1,$2,'google',$3,$4)`, [randomUUID(),id,subject,email])
           return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id))
         })
-        if (!rows.length && first && onRegistered) bestEffort(()=>onRegistered(id))
+        if (!rows.length && first) trackRegistration(id,input.anonymous_id)
         return session
       })
     },

@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite'
 import { Migration20261215100000 } from '../migrations/Migration20261215100000'
-import { mergeAttribution, attribution, snapshot } from '../service'
+import { mergeAttribution, attribution, inheritRegistrationAttribution, snapshot } from '../service'
 
 test('tracking migration is reversible and merges touches without regressing source dimensions',async ()=>{
   const db = new PGlite()
@@ -34,5 +34,37 @@ test('tracking migration is reversible and merges touches without regressing sou
     expect(saved.last_touch_json).toEqual(direct)
     const next = await mergeAttribution(db,target,{last_touch:{fbp:'new',captured_at:'2026-01-06T00:00:00.000Z'}})
     expect(next).toMatchObject({...ids,fbp:'new'})
+  } finally { await db.close() }
+},30000)
+
+test('registration claims one owner and copies retained IDs without replacing any existing customer',async ()=>{
+  const db = new PGlite()
+  try {
+    const migration = new Migration20261215100000(null!,null!)
+    await migration.up()
+    for (const sql of migration.getQueries()) await db.query(String(sql))
+    const session = {entity_type:'session' as const,entity_id:'shared'}
+    const first = {utm_source:'first',captured_at:'2026-01-01T00:00:00.000Z'}
+    const last = {utm_source:'direct',captured_at:'2026-01-03T00:00:00.000Z'}
+    const ids = {fbclid:'click',gclid:'google',fbp:'browser',fbc:'campaign'}
+    await mergeAttribution(db,session,{anonymous_id:'shared',first_touch:first,
+      last_touch:{...ids,captured_at:'2026-01-02T00:00:00.000Z'}})
+    await mergeAttribution(db,session,{last_touch:last})
+    await inheritRegistrationAttribution(db,'shared','owner')
+    await inheritRegistrationAttribution(db,'shared','other')
+    expect((await attribution(db,'session','shared')).customer_id).toBe('owner')
+    expect(await attribution(db,'customer','other')).toBeUndefined()
+    const saved = await attribution(db,'customer','owner')
+    expect(saved).toMatchObject({...ids,anonymous_id:'shared',first_touch_json:first,last_touch_json:last})
+    expect(snapshot(saved).last_touch).toEqual({...last,...ids})
+
+    for (const locked of [false,true]) {
+      const id = locked ? 'locked' : 'unlocked'
+      const existing = await mergeAttribution(db,{entity_type:'customer',entity_id:id,customer_id:id},
+        locked ? {first_touch:{utm_source:'crm'},crm_contact_id:'original'} : {last_touch:{utm_source:'saved'}})
+      await mergeAttribution(db,{...session,entity_id:id,customer_id:id},{anonymous_id:id,first_touch:first})
+      await inheritRegistrationAttribution(db,id,id)
+      expect(await attribution(db,'customer',id)).toEqual(existing)
+    }
   } finally { await db.close() }
 },30000)

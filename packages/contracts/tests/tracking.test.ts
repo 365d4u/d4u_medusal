@@ -4,6 +4,16 @@ import { parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrac
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
 const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
+test('card views accept public numbers and invoice IDs but never private checkout credentials',()=>{
+  const parse = (metadata:unknown)=>parseStoreTrackingEvent({...base,event_name:'payment_card_viewed',metadata})
+  for (const metadata of [{payment_card_no:'PC-20261215-ABCD'},{payment_card_id:'CC_723da321-dbab-4abb-afff-12816cc2a813'},
+    {payment_card_id:'order_01ABC'}]) assert.deepEqual(parse(metadata).metadata,metadata)
+  const token = 'aB9-_'.repeat(8)+'abc'
+  for (const metadata of [{card_token:token},{access_token:token},{payment_card_id:token},{payment_card_no:token},
+    {payment_card_no:'/pay/'+token},{payment_card_id:'inv_12.'+'a'.repeat(24)},{payment_card_no:'x'.repeat(129)}])
+    assert.throws(()=>parse(metadata),TrackingInputError)
+})
+
 test('the eight Store events cannot claim server identities, money, or reserved keys',()=>{
   assert.equal(new Set(TRACKING_EVENTS).size,12)
   for (const event_name of STORE_TRACKING_EVENTS) {

@@ -66,7 +66,8 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   for (const a of plan.allocations) {
     const o = byId.get(a.custom_order_id)!
     const p = paymentInput(o, { ...req, note, paid_at: paidAt, amount_cents: a.allocated_amount_cents, idempotency_key: a.tranche_idempotency_key })
-    receipts.push(await postTranche(tx, o, actor.type === 'card' ? { type: 'card', id: card.id } : actor, p, method, reference, { cardId: card.id, intentId }))
+    receipts.push(await postTranche(tx, o, actor.type === 'card' ? { type: 'card', id: card.id } : actor, p, method, reference,
+      { cardId: card.id, cardNo: card.card_no, intentId }))
   }
   const executedAt = new Date().toISOString()
   const settlement = { settled_total_cents: plan.total_charged_cents,

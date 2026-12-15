@@ -48,7 +48,7 @@ export function paymentInput(o: CustomOrder, b: Row) {
 
 // The caller owns the card (if present) and all affected order locks.
 export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor, p: ReturnType<typeof paymentInput>,
-  method: string, providerPaymentId: string | null, origin: ({ fingerprint: string } | { cardId: string }) & { intentId?: string }) {
+  method: string, providerPaymentId: string | null, origin: ({ fingerprint: string } | { cardId: string; cardNo: string }) & { intentId?: string }) {
   assertMutable(o)
   const cardId = 'cardId' in origin ? origin.cardId : null
   const state = await progressInput(tx, o)
@@ -86,6 +86,7 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
     actor_type: actor.type, actor_id: actor.id, metadata_json: { ...(origin.intentId ? { payment_intent_id: origin.intentId } : {}),
       ...('fingerprint' in origin ? { request_fingerprint: origin.fingerprint } : {}), details: { mode: p.payment_mode, installment: p.installment_metadata, note: p.note }, receipt } })
   tx.afterCommit?.(db=>customReceipt(db,order,{payment_id:trancheId,card_id:cardId,time:paidAt,
+    card_no:'cardNo' in origin ? origin.cardNo : undefined,
     value_cents:p.amount_cents,payment_stage:promoted ? 'custom_deposit' :
       evaluation.is_fully_paid ? 'custom_final' : 'custom_installment'}))
   await tx.eventSink.append(tx, events, cardId ?? undefined)
