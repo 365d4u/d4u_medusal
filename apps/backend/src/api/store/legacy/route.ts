@@ -3,12 +3,17 @@ import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
 import {projectStoreProduct,storePricingById} from '../../../lib/store-product-pricing'
+import {comparePrice,priceAmount} from '../../../lib/storefront-pricing'
 import {managementDb,publicProductReviews,publicReviews} from '../../../lib/store-management'
 import {catalogPresentation,freshDrops,homepageReviews} from '../../../lib/catalog-pricing'
 
 let cachedCatalog: any[] | undefined
 let cachedAt = 0
 let pendingCatalog: Promise<any[]> | undefined
+
+function legacyPrice(value: unknown) {
+  return typeof value === 'number' || (typeof value === 'string' && value.trim()) ? priceAmount(value) : null
+}
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const action = String(req.query.action || "")
@@ -98,8 +103,10 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     }
     catalog.sort((a,b) => average(b) - average(a) || b.id-a.id)
   } else if (sort === 'price' || sort === 'price-desc') {
-    const direction = sort === 'price' ? 1 : -1
-    catalog.sort((a,b) => direction * (Number(a.price) - Number(b.price)) || b.id-a.id)
+    catalog.sort((a,b) => {
+      const x = legacyPrice(a.price), y = legacyPrice(b.price)
+      return comparePrice(x,y,sort === 'price-desc') || (x === null ? 0 : b.id-a.id)
+    })
   } else if (sort === 'popularity') {
     catalog.sort((a,b) => Number(b.total_sales ?? b.favorites_count ?? 0) - Number(a.total_sales ?? a.favorites_count ?? 0) || b.id-a.id)
   } else {

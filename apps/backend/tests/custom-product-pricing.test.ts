@@ -5,7 +5,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { formatCustomProductPricingDisplay as display, normalizeCustomProductPricingInput as normalize } from '../src/shared/contracts'
 import { getProductSpecByProductId, listProductSpecsByProductIds, upsertProductSpec } from '../src/modules/customization/product-specs'
 import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
-import { migrationOptions, runCustomProductPricingMigration } from '../src/scripts/migrate-custom-product-pricing'
+import { migrationOptions, runCustomProductPricingMigration, unchangedNativePrices } from '../src/scripts/migrate-custom-product-pricing'
 import { projectStoreProduct } from '../src/lib/store-product-pricing'
 import { allowsStaffRequest } from '../src/lib/staff-access'
 
@@ -85,6 +85,22 @@ test('live product spec upsert, soft deletion and deduplicated single SQL batche
   await pg.query('UPDATE d4u_custom_product_spec SET deleted_at=now()')
   assert.equal(await getProductSpecByProductId(pg,'p'),null)
   assert.equal((await upsertProductSpec(pg,input)).deposit_cents,10000)
+})
+
+test('migration rechecks live price rules even if the cached rule count is zero',async t=>{
+  const db = new PGlite()
+  t.after(()=>db.close())
+  await db.exec(`CREATE TEMP VIEW product_variant AS
+      SELECT id, id AS product_id, null AS deleted_at FROM (VALUES ('live'),('removed')) AS v(id);
+    CREATE TEMP VIEW product_variant_price_set AS
+      SELECT id AS variant_id, id AS price_set_id, deleted_at FROM product_variant;
+    CREATE TEMP VIEW price AS
+      SELECT id, id AS price_set_id, 50 AS amount, 'usd' AS currency_code, null AS price_list_id,
+        0 AS rules_count, null AS min_quantity, null AS max_quantity, deleted_at FROM product_variant;
+    CREATE TEMP VIEW price_rule AS
+      SELECT id AS price_id, CASE WHEN id='removed' THEN now() END AS deleted_at FROM product_variant`)
+  assert.equal(await unchangedNativePrices(db,'live',['live'],5000),false)
+  assert.equal(await unchangedNativePrices(db,'removed',['removed'],5000),true)
 })
 
 test('dry run, apply, interrupted removal, manual overrides and safe reruns',async t=>{

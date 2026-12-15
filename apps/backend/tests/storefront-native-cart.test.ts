@@ -1,5 +1,9 @@
 import { upsertProductSpec } from '../src/modules/customization/product-specs'
 import { GET as storeProduct } from '../src/api/store/products/[id]/route'
+import { GET as collections } from '../src/api/store/collections/route'
+import { GET as collection } from '../src/api/store/collections/[id]/route'
+import { GET as categories } from '../src/api/store/product-categories/route'
+import { GET as category } from '../src/api/store/product-categories/[id]/route'
 import { readMigrationProducts, runCustomProductPricingMigration } from '../src/scripts/migrate-custom-product-pricing'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -136,6 +140,32 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 native addToCartWorkflow, lin
     assert.equal(quote.variants[0].price_set,undefined)
     await upsertProductSpec(pool,{...input,pricing_mode:'standard'})
     assert.equal((await detail()).custom_pricing,null)
+  })
+  await t.test('native collections and categories hide quoted product and variant prices on expansion',async()=>{
+    const service = container.resolve(Modules.PRODUCT)
+    const group = await service.createProductCollections({title:'Rings'})
+    const section = await service.createProductCategories({name:'Jewelry',is_active:true})
+    const {result:[item]} = await createProductsWorkflow(container).run({input:{products:[{
+      title:'Made to order',status:ProductStatus.PUBLISHED,shipping_profile_id:profile.id,sales_channels:[{id:channel.id}],
+      collection_id:group.id,category_ids:[section.id],metadata:{legacy:{price:100}},
+      options:[{title:'Size',values:['7']}],variants:[{title:'Default',options:{Size:'7'},manage_inventory:false,
+        metadata:{catalog_pricing:{price:100}},prices:[{currency_code:'usd',amount:100}]}],
+    }]}})
+    await upsertProductSpec(pool,{product_id:item.id,pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'editor'})
+    for (const [route,id] of [[collections,group.id],[collection,group.id],[categories,section.id],[category,section.id]] as const) {
+      const fields = ['id','products.metadata','products.variants.metadata','products.variants.prices']
+      const req:any = {scope:container.createScope(),params:{id},filterableFields:{id},queryConfig:{fields,pagination:{skip:0,take:10}}}
+      const res:any = {status(){return this},json(body){this.body=body}}
+      await route(req,res)
+      const body = res.body
+      const row = body.collection ?? body.collections?.[0] ?? body.product_category ?? body.product_categories?.[0]
+      const [quote] = row.products
+      assert.equal(quote.id,item.id)
+      assert.equal(quote.custom_pricing.deposit_cents,5000)
+      assert.equal(quote.metadata.legacy,undefined)
+      assert.equal(quote.variants[0].metadata.catalog_pricing,undefined)
+      assert.equal(quote.variants[0].prices,undefined)
+    }
   })
   const blocker = await pool.connect()
   try {

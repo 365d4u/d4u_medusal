@@ -10,6 +10,12 @@ import { GET } from '../src/api/store/catalog/products/route'
 import { saleVersion } from '../src/lib/storefront-pricing'
 import { GET as contextRoute } from '../src/api/store/catalog/context/route'
 import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/route'
+import { GET as collections } from '../src/api/store/collections/route'
+import { GET as collection } from '../src/api/store/collections/[id]/route'
+import { GET as categories } from '../src/api/store/product-categories/route'
+import { GET as category } from '../src/api/store/product-categories/[id]/route'
+import { GET as legacyRoute } from '../src/api/store/legacy/route'
+import { upsertProductSpec } from '../src/modules/customization/product-specs'
 import { storefrontPostgres } from './storefront-postgres'
 import { importedHighCustomSku } from './storefront-fixture'
 
@@ -156,6 +162,78 @@ async function catalogFixture(t, size: number, real = false) {
   }
   return {pg,reads,scope,get,detail,amounts,queries:query.mock}
 }
+
+test('Store groups batch expanded products and redact quoted rows without changing the native payload',async t=>{
+  const {pg,queries} = await catalogFixture(t,3)
+  await upsertProductSpec(pg,{product_id:'p1',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
+  const native = (id:string)=>({
+    id,metadata:{color:'gold',legacy:{price:100,variants:[{price:100}],nested:{amount:100}}},
+    variants:[{id:'v'+id,metadata:{catalog_pricing:{regular_price:100},size:7},
+      prices:[{amount:100}],calculated_price:{calculated_amount:100},price_set:{prices:[{amount:100}]}}],
+  })
+  const products = [native('p1'),native('p2')]
+  const group = {id:'g',products}
+  for (const [key,route,list] of [
+    ['collections',collections,true],['collection',collection,false],
+    ['product_categories',categories,true],['product_category',category,false],
+  ] as const) await t.test(key,async()=>{
+    const isCategory = key.startsWith('product_categor')
+    const fields = ['id','products.metadata','products.variants.prices','products.variants.metadata']
+    if (isCategory) fields.push('products','products.variants','category_children.products.title')
+    const data = [isCategory ? {...group,category_children:[{id:'child',products:[native('p1')]}]} : group]
+    if (list) data.push({...group,id:'second'})
+    const scope = {resolve:()=>({graph:async input=>{
+      assert.ok(input.context)
+      assert.equal(input.fields.filter(f=>f==='products.id').length,1)
+      if (isCategory) assert.ok(input.fields.includes('category_children.products.id'))
+      return {data,metadata:{count:data.length,skip:0,take:10}}
+    }})}
+    const res:any = {status:()=>res,json:payload=>{res.body=payload}}
+    const before = queries.callCount()
+    await route({scope,params:{id:'g'},filterableFields:{},queryConfig:{fields}} as any,res)
+    const batches = queries.calls.slice(before).filter(c=>c.arguments[0].includes('FROM d4u_custom_product_spec'))
+    assert.equal(batches.length,1)
+    assert.deepEqual(batches[0].arguments[1],[['p1','p2']])
+    if (list) assert.deepEqual([res.body.count,res.body.offset,res.body.limit],[2,0,10])
+    const rows = list ? res.body[key] : [res.body[key]]
+    for (const row of rows) {
+      const [quote,standard] = row.products
+      assert.equal(quote.requires_quote,true)
+      assert.equal(quote.custom_pricing.deposit_cents,5000)
+      assert.equal(quote.custom_pricing.updated_by,undefined)
+      assert.deepEqual(quote.metadata,{color:'gold'})
+      assert.deepEqual(quote.variants[0].metadata,{size:7})
+      assert.doesNotMatch(JSON.stringify(quote),/100|prices|price_set|calculated_price|catalog_pricing|legacy/)
+      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null})
+      if (row.category_children) assert.deepEqual(row.category_children[0].products,[quote])
+    }
+    assert.deepEqual(products,[native('p1'),native('p2')])
+  })
+  const before = queries.callCount()
+  const scope = {resolve:()=>({graph:async ({fields})=>{
+    assert.deepEqual(fields,['id'])
+    return {data:[{id:'g'}]}
+  }})}
+  await collection({scope,params:{id:'g'},queryConfig:{fields:['id']}} as any,
+    {status(){return this},json(body){assert.deepEqual(body,{collection:{id:'g'}})}} as any)
+  assert.equal(queries.callCount(),before)
+})
+
+test('legacy price sorting keeps quote and invalid prices stable at the end in both directions',async t=>{
+  const {pg} = await catalogFixture(t,9)
+  await upsertProductSpec(pg,{product_id:'p2',pricing_mode:'custom_quote',updated_by:'staff'})
+  const items = ['12.50',50,'invalid',0,null,7,'  ','Infinity',false].map((price,i)=>({
+    id:'p'+(i+1),variants:[],metadata:{legacy:{id:i+1,price}},
+  }))
+  const scope = {resolve:()=>({listProducts:async()=>items})}
+  for (const [orderby,priced] of [['price',[4,6,1]],['price-desc',[1,6,4]]] as const) {
+    const res:any = {json:payload=>{res.body=payload}}
+    await legacyRoute({scope,query:{action:'products',orderby}} as any,res)
+    assert.deepEqual(res.body.products.map(p=>p.id),[...priced,2,3,5,7,8,9])
+    assert.equal(res.body.products[3].requires_quote,true)
+    assert.equal(res.body.products[3].price,undefined)
+  }
+})
 
 test('detail derives the exact listing hover URL in its one product read and keeps price sets live',async t=>{
   const {pg,reads,get,detail,amounts} = await catalogFixture(t,4)

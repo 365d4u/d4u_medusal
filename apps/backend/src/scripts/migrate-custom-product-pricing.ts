@@ -117,6 +117,7 @@ export async function unchangedNativePrices(db: Connection, productId: string, i
   const {rows} = await db.query(`SELECT p.id, p.id=ANY($2::text[]) AND p.currency_code='usd'
       AND p.amount*100=$3 AND p.price_list_id IS NULL AND coalesce(p.rules_count,0)=0
       AND p.min_quantity IS NULL AND p.max_quantity IS NULL
+      AND NOT EXISTS (SELECT 1 FROM price_rule pr WHERE pr.price_id = p.id AND pr.deleted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM product_variant_price_set other WHERE other.price_set_id=l.price_set_id
         AND other.variant_id<>v.id AND other.deleted_at IS NULL) AS matches
     FROM product_variant v JOIN product_variant_price_set l ON l.variant_id=v.id AND l.deleted_at IS NULL

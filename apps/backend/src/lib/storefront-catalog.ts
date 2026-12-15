@@ -7,7 +7,7 @@ import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, Ca
 import { managementDb } from './store-management'
 import { catalogCardVideo } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
-import { catalogOffer, priceAmount, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
+import { catalogOffer, comparePrice, priceAmount, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
 const majorPrice = new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:20})
 type Region = { id: string; currency_code: string }
@@ -119,11 +119,6 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
 
 function saleFeed(input: CatalogProductsQuery) {
   return input.feed === 'flash' || input.feed === 'live'
-}
-
-function comparePrice(x: number | null, y: number | null, descending: boolean) {
-  if (x === null || y === null) return Number(x === null)-Number(y === null)
-  return descending ? y-x : x-y
 }
 
 function selectPage(entries: Candidate[], input: CatalogProductsQuery) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseActiveCartQuery,parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
+import { StorefrontInputError,parseActiveCartQuery,parseCatalogProductCard,parseCatalogProductsResponse,parseStorefrontCheckoutCompleteResponse,parseCatalogProductsQuery,parseAttributionV1,parseStorefrontCheckoutAttemptInput,storefrontCartRevisionPayload } from '../src'
 
 test('active cart accepts only a single optional sales channel and never an owner or projection',()=>{
   assert.deepEqual(parseActiveCartQuery({}),{})
@@ -56,7 +56,29 @@ test('batch product IDs strictly validate, bound raw cardinality and return up t
 const legacyCard={id:'p',sales_channel_id:'sc_a',region_id:'reg_a',handle:'h',title:'Title',subtitle:null,thumbnail:null,hover_image:null,currency_code:'usd',
   from_price:'10.00',compare_at_price:null,has_price_range:false,is_ready_to_ship:true,requires_quote:false,
   in_stock:true,sale:null,rating_avg:null,review_count:0,category_handles:[],created_at:'2026-01-01T00:00:00Z'}
-const card={...legacyCard,video_url:null,video_width:null,video_height:null}
+const card={...legacyCard,custom_pricing:null,video_url:null,video_width:null,video_height:null}
+
+test('quote cards default missing or null pricing to a public quote and normalize single estimates',()=>{
+  const quote={...legacyCard,requires_quote:true,from_price:null}
+  const expected={pricing_mode:'custom_quote',currency_code:'usd',deposit_cents:null,estimated_total_min_cents:null,
+    estimated_total_max_cents:null,estimated_price_note:null,self_serve_deposit_enabled:false}
+  assert.deepEqual(parseCatalogProductCard(quote).custom_pricing,expected)
+  assert.deepEqual(parseCatalogProductCard({...quote,custom_pricing:null}).custom_pricing,expected)
+  const custom_pricing={pricing_mode:'custom_quote',estimated_total_max_cents:120000,updated_by:'private'}
+  assert.deepEqual(parseCatalogProductCard({...quote,custom_pricing}).custom_pricing,
+    {...expected,estimated_total_min_cents:120000,estimated_total_max_cents:120000})
+})
+
+test('inconsistent or invalid card pricing always raises a storefront input error',()=>{
+  const quote={pricing_mode:'custom_quote'}
+  for (const input of [
+    {...card,custom_pricing:quote},
+    ...[{},[],false,{pricing_mode:'standard'},{...quote,deposit_cents:0},{...quote,currency_code:'us'},
+      {...quote,estimated_total_min_cents:9,estimated_total_max_cents:8}]
+      .map(custom_pricing=>({...card,requires_quote:true,from_price:null,custom_pricing})),
+  ]) assert.throws(()=>parseCatalogProductCard(input),
+    (error:unknown)=>error instanceof StorefrontInputError && error.message==='Invalid custom_pricing')
+})
 
 test('catalog cards accept legacy responses and expose only complete video dimensions',()=>{
   assert.deepEqual(parseCatalogProductCard(legacyCard),card)

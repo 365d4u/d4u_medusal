@@ -1,5 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { normalizeCustomProductPricingInput, type StoreCustomProductPricing } from './custom-product-pricing'
+import { ContractValidationError } from './errors'
 
 export type CatalogSort = 'menu_order' | 'popularity' | 'rating' | 'date' | 'price' | 'price-desc'
 export interface CatalogProductsQuery {
@@ -271,14 +272,23 @@ export function catalogVideoDimensions(width: unknown, height: unknown) {
     ? {video_width, video_height} : {video_width:null, video_height:null}
 }
 
+function parseCardPricing(value: unknown, requiresQuote: boolean): StoreCustomProductPricing | null {
+  if (value == null && !requiresQuote) return null
+  try {
+    const pricing = normalizeCustomProductPricingInput(value ?? {pricing_mode:'custom_quote'})
+    if (!requiresQuote || pricing.pricing_mode !== 'custom_quote') invalid('custom_pricing')
+    return pricing
+  } catch (error) {
+    if (error instanceof ContractValidationError) invalid('custom_pricing')
+    throw error
+  }
+}
+
 export function parseCatalogProductCard(value: unknown): CatalogProductCard {
   const r = record(value,['id','sales_channel_id','region_id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
     'video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','custom_pricing','in_stock','sale','rating_avg','review_count','category_handles','created_at'])
   const requires_quote = bool(r.requires_quote,'requires_quote')
-  const custom_pricing = r.custom_pricing == null
-    ? requires_quote ? normalizeCustomProductPricingInput({pricing_mode:'custom_quote'}) : null
-    : normalizeCustomProductPricingInput(r.custom_pricing)
-  if (custom_pricing && (!requires_quote || custom_pricing.pricing_mode !== 'custom_quote')) invalid('custom_pricing')
+  const custom_pricing = parseCardPricing(r.custom_pricing,requires_quote)
   const video_url = r.video_url == null ? null : storefrontHttpsUrl(r.video_url)?.href ?? invalid('video_url')
   let sale: CatalogProductCard['sale'] = null
   if (r.sale !== null) {

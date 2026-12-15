@@ -8,6 +8,11 @@ export function priceAmount(value: unknown): number | null {
   return Number.isFinite(amount) && amount >= 0 ? amount : null
 }
 
+export function comparePrice(x: number | null, y: number | null, descending: boolean) {
+  if (x === null || y === null) return Number(x === null)-Number(y === null)
+  return descending ? y-x : x-y
+}
+
 export function legacyHighCustom(product: any) {
   const metadata = product.metadata
   const ready = metadata?.is_ready_to_ship ?? metadata?.legacy?.is_ready_to_ship
