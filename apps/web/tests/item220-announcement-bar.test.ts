@@ -153,10 +153,10 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
       ...process.env,
       NODE_ENV: 'production',
       NEXT_TELEMETRY_DISABLED: '1',
-      MEDUSA_BACKEND_URL: 'http://127.0.0.1:1',
-      NEXT_PUBLIC_MEDUSA_BACKEND_URL: 'http://127.0.0.1:1',
-      MEDUSA_PUBLISHABLE_KEY: '',
-      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: '',
+      MEDUSA_BACKEND_URL: upstreamUrl,
+      NEXT_PUBLIC_MEDUSA_BACKEND_URL: upstreamUrl,
+      MEDUSA_PUBLISHABLE_KEY: 'pk_test_item220',
+      NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_item220',
     }
     await promisify(execFile)(process.execPath, [cli, 'build'], { cwd: appCwd, env: buildEnv })
 
@@ -183,8 +183,9 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
     activeNextProc = undefined
     currentTopAds = topAds
 
-    // Clear Next.js fetch cache so each scenario fetches the active top_ads payload cleanly
+    // Clear Next.js fetch cache & ISR route-cache so each scenario renders live top_ads cleanly on both dynamic and ISR routes
     await rm(path.join(appCwd, '.next/cache/fetch-cache'), { recursive: true, force: true })
+    await rm(path.join(appCwd, '.next/server/route-cache'), { recursive: true, force: true })
 
     const startEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -698,5 +699,190 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
         }
       }
     })
+  })
+
+  it('Item 223: syncs --d4u-header-height live and keeps /shipping-policy TOC sidebar & anchor headings unoccluded with and without announcement bar', async () => {
+    const scenarios: Array<{ label: string; topAds: RawTopAd[] }> = [
+      {
+        label: 'with active sticky announcement bar',
+        topAds: [
+          {
+            text: 'Spring Atelier Event — Free Insured Worldwide Delivery On Orders Over $299',
+            link_url: '/shop?sale=flash',
+          },
+        ],
+      },
+      {
+        label: 'without announcement bar (top_ads: [])',
+        topAds: [],
+      },
+    ]
+
+    const viewports = [
+      { width: 1440, height: 900 },
+      { width: 1024, height: 800 },
+    ]
+
+    for (const scenario of scenarios) {
+      await withScenario(scenario.topAds, async (origin) => {
+        for (const viewport of viewports) {
+          const { page, errors } = await openPage(origin, viewport)
+          try {
+            await page.goto('/shipping-policy', { waitUntil: 'networkidle' })
+            await page.locator('aside[aria-label="Table of contents"]').waitFor({ state: 'visible' })
+
+            if (scenario.topAds.length > 0) {
+              assert.equal(
+                await page.getByTestId('top-announcement-bar').count(),
+                1,
+                `Expected announcement bar visible on /shipping-policy (${scenario.label}, ${viewport.width}x${viewport.height})`
+              )
+            } else {
+              assert.equal(
+                await page.getByTestId('top-announcement-bar').count(),
+                0,
+                `Expected 0 announcement bar nodes on /shipping-policy (${scenario.label}, ${viewport.width}x${viewport.height})`
+              )
+            }
+
+            // Scroll 600px so the sticky TOC sidebar engages against the sticky header
+            await page.evaluate(() => {
+              window.scrollTo({ top: 600, behavior: 'instant' })
+            })
+            await page.waitForTimeout(80)
+
+            const scrollMetrics = await page.evaluate(() => {
+              const header = document.querySelector('header')!
+              const tocAside = document.querySelector('aside[aria-label="Table of contents"]')!
+              const tocHeading = tocAside.querySelector('h2')!
+              const headerRect = header.getBoundingClientRect()
+              const tocRect = tocAside.getBoundingClientRect()
+              const tocHeadingRect = tocHeading.getBoundingClientRect()
+              const inlineCssVar = document.documentElement.style
+                .getPropertyValue('--d4u-header-height')
+                .trim()
+              const computedCssVar = getComputedStyle(document.documentElement)
+                .getPropertyValue('--d4u-header-height')
+                .trim()
+              return {
+                scrollY: window.scrollY,
+                headerHeightCeil: Math.ceil(headerRect.height),
+                headerBottom: headerRect.bottom,
+                tocTop: tocRect.top,
+                tocBottom: tocRect.bottom,
+                tocHeadingTop: tocHeadingRect.top,
+                viewportHeight: window.innerHeight,
+                inlineCssVar,
+                computedCssVar,
+              }
+            })
+
+            assert.ok(scrollMetrics.scrollY >= 500, `Expected page to scroll >= 500px, got ${scrollMetrics.scrollY}`)
+            assert.equal(
+              scrollMetrics.inlineCssVar,
+              `${scrollMetrics.headerHeightCeil}px`,
+              `Expected inline --d4u-header-height to match ceil(header.height) (${scenario.label}, ${viewport.width}x${viewport.height})`
+            )
+            assert.equal(
+              scrollMetrics.computedCssVar,
+              `${scrollMetrics.headerHeightCeil}px`,
+              `Expected computed --d4u-header-height to match ceil(header.height) (${scenario.label}, ${viewport.width}x${viewport.height})`
+            )
+            assert.ok(
+              scrollMetrics.tocTop >= scrollMetrics.headerBottom + 16,
+              `TOC sidebar occluded (${scenario.label}, ${viewport.width}x${viewport.height}): tocTop=${scrollMetrics.tocTop.toFixed(1)}, headerBottom=${scrollMetrics.headerBottom.toFixed(1)}`
+            )
+            assert.ok(
+              scrollMetrics.tocHeadingTop >= scrollMetrics.headerBottom + 16,
+              `"On This Page" heading occluded (${scenario.label}, ${viewport.width}x${viewport.height}): headingTop=${scrollMetrics.tocHeadingTop.toFixed(1)}, headerBottom=${scrollMetrics.headerBottom.toFixed(1)}`
+            )
+            assert.ok(
+              scrollMetrics.tocBottom <= scrollMetrics.viewportHeight,
+              `TOC sidebar bottom (${scrollMetrics.tocBottom.toFixed(1)}) exceeded viewport (${scrollMetrics.viewportHeight})`
+            )
+
+            // Click TOC anchor "United States Shipping Rates" and verify section heading lands cleanly below sticky header
+            await page
+              .locator('aside[aria-label="Table of contents"] a[href="#us-shipping"]')
+              .click()
+
+            // Wait for smooth scroll animation to settle
+            await page.waitForFunction(() => {
+              const header = document.querySelector('header')
+              const target = document.querySelector('#us-shipping h2')
+              if (!header || !target) return false
+              const headerRect = header.getBoundingClientRect()
+              const targetRect = target.getBoundingClientRect()
+              return targetRect.top >= headerRect.bottom + 12 && targetRect.top <= headerRect.bottom + 80
+            })
+
+            const anchorMetrics = await page.evaluate(() => {
+              const header = document.querySelector('header')!
+              const section = document.querySelector('#us-shipping')!
+              const heading = section.querySelector('h2')!
+              const headerRect = header.getBoundingClientRect()
+              const sectionRect = section.getBoundingClientRect()
+              const headingRect = heading.getBoundingClientRect()
+              return {
+                headerBottom: headerRect.bottom,
+                sectionTop: sectionRect.top,
+                headingTop: headingRect.top,
+              }
+            })
+
+            assert.ok(
+              anchorMetrics.headingTop >= anchorMetrics.headerBottom + 12,
+              `Anchor heading occluded (${scenario.label}, ${viewport.width}x${viewport.height}): headingTop=${anchorMetrics.headingTop.toFixed(1)}, headerBottom=${anchorMetrics.headerBottom.toFixed(1)}`
+            )
+            assert.ok(
+              anchorMetrics.sectionTop >= anchorMetrics.headerBottom + 12,
+              `Anchor section occluded (${scenario.label}, ${viewport.width}x${viewport.height}): sectionTop=${anchorMetrics.sectionTop.toFixed(1)}, headerBottom=${anchorMetrics.headerBottom.toFixed(1)}`
+            )
+
+            // Verify live ResizeObserver sync when shrinking viewport from xl (1440px) to lg (1024px)
+            if (viewport.width === 1440) {
+              await page.setViewportSize({ width: 1024, height: 800 })
+              await page.waitForFunction(() => {
+                const header = document.querySelector('header')
+                if (!header) return false
+                const expected = `${Math.ceil(header.getBoundingClientRect().height)}px`
+                return (
+                  document.documentElement.style
+                    .getPropertyValue('--d4u-header-height')
+                    .trim() === expected
+                )
+              })
+              const resizedMetrics = await page.evaluate(() => {
+                const headerRect = document.querySelector('header')!.getBoundingClientRect()
+                const tocRect = document
+                  .querySelector('aside[aria-label="Table of contents"]')!
+                  .getBoundingClientRect()
+                return {
+                  headerHeightCeil: Math.ceil(headerRect.height),
+                  headerBottom: headerRect.bottom,
+                  tocTop: tocRect.top,
+                  cssVar: document.documentElement.style
+                    .getPropertyValue('--d4u-header-height')
+                    .trim(),
+                }
+              })
+              assert.ok(
+                resizedMetrics.headerHeightCeil < scrollMetrics.headerHeightCeil,
+                `Expected lg header (${resizedMetrics.headerHeightCeil}px) to be shorter than xl header (${scrollMetrics.headerHeightCeil}px)`
+              )
+              assert.equal(resizedMetrics.cssVar, `${resizedMetrics.headerHeightCeil}px`)
+              assert.ok(
+                resizedMetrics.tocTop >= resizedMetrics.headerBottom + 16,
+                `Resized lg TOC occluded: tocTop=${resizedMetrics.tocTop.toFixed(1)}, headerBottom=${resizedMetrics.headerBottom.toFixed(1)}`
+              )
+            }
+
+            assert.deepEqual(errors, [])
+          } finally {
+            await page.close()
+          }
+        }
+      })
+    }
   })
 })

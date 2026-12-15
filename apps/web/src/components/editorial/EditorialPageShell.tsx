@@ -170,7 +170,7 @@ export function EditorialPageShell({
             {/* Sticky Desktop TOC Sidebar */}
             <aside
               aria-label="Table of contents"
-              className="hidden lg:block lg:sticky lg:top-[128px] max-h-[calc(100vh-156px)] overflow-y-auto pr-2"
+              className="hidden lg:block lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] max-h-[calc(100dvh-var(--d4u-header-height,158px)-40px)] overflow-y-auto pr-2"
             >
               <div className="rounded-xl border border-[#E5E5E5] bg-[#F8F9FA] p-5">
                 <h2 className="m-0 mb-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">

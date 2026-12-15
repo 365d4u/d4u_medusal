@@ -514,7 +514,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
       {/* Desktop 240px Left Sidebar + Content */}
       <div className="flex flex-col lg:flex-row gap-8 lg:gap-10 items-start">
-        <aside className="hidden lg:flex lg:flex-col w-[240px] shrink-0 sticky top-28 space-y-6">
+        <aside className="hidden lg:flex lg:flex-col w-[240px] shrink-0 sticky top-[calc(var(--d4u-header-height,158px)+20px)] space-y-6">
           <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-4 space-y-3">
             <div className="flex items-center gap-3">
               <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/70">

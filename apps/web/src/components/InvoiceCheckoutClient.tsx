@@ -1445,7 +1445,7 @@ export function InvoiceCheckoutClient({
             </div>
 
             {/* Right Column: Sticky Order Summary */}
-            <aside className="lg:col-span-5 lg:sticky lg:top-28 space-y-5">
+            <aside className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
               <Card padding="md" className="space-y-5">
                 <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-4">
                   <h2 className="text-lg font-bold text-[#0B0B0B]">

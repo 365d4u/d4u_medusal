@@ -1754,7 +1754,7 @@ export function CheckoutPageClient() {
           </div>
 
           {/* Right Sticky Order Summary */}
-          <div className="lg:col-span-5 lg:sticky lg:top-[150px] space-y-4">
+          <div className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-4">
             <Card padding="md" className="space-y-5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="m-0 text-lg font-semibold text-[#111111]">

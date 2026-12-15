@@ -61,6 +61,19 @@
   --d4u-danger-wash: #fef2f2;
   --font-d4u-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-d4u-serif: Georgia, "Times New Roman", serif;
+  --d4u-header-height: 108px;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --d4u-header-height: 126px;
+  }
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --d4u-header-height: 158px;
+  }
 }
 
 @layer base {

@@ -340,7 +340,7 @@ export function TimelinePageClient({
                         data-shipment-anchor={item.anchorId}
                         data-has-video={item.hasVideo ? 'true' : 'false'}
                         data-highlighted={isHighlighted ? 'true' : 'false'}
-                        className="relative mb-4 sm:mb-[18px] last:mb-0 scroll-mt-[120px] sm:scroll-mt-[150px]"
+                        className="relative mb-4 sm:mb-[18px] last:mb-0 scroll-mt-[calc(var(--d4u-header-height,158px)+20px)]"
                       >
                         {/* Solid Obsidian Timeline Node */}
                         <span
