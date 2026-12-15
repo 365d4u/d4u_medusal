@@ -26,7 +26,7 @@ import { POST as ship } from '../src/api/store/carts/[id]/shipping-methods/route
 import { POST as complete } from '../src/api/store/carts/[id]/complete/route'
 import { POST as bind } from '../src/api/store/carts/[id]/customer/route'
 import { database } from '../src/modules/payment-shared/security'
-import { migrateV9 } from './storefront-fixture'
+import { migrateFavorites, migrateV9 } from './storefront-fixture'
 
 // Native module/link migrations need their own database, not a shared schema.
 // Boot a default local Medusa app with no project .env, jobs or external providers.
@@ -72,6 +72,7 @@ async function nativeApp(t: TestContext) {
   const client = await pool.connect()
   try { await migrateV9(client,'up') } finally { client.release() }
   await pool.query('CREATE TABLE d4u_content_record(id text,key text,deleted_at timestamptz)')
+  await migrateFavorites(pool)
   return {container:app.container,pool}
 }
 
@@ -136,6 +137,7 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 native addToCartWorkflow, lin
       return res.body.product
     }
     const quote = await detail()
+    assert.equal(quote.favorites_count,0)
     assert.equal(quote.custom_pricing.deposit_cents,5000)
     assert.equal(quote.variants[0].price_set,undefined)
     await upsertProductSpec(pool,{...input,pricing_mode:'standard'})

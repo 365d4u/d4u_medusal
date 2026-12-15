@@ -1,3 +1,4 @@
+import { Migration20261215133000 as Favorites } from '../src/modules/legacy-content/migrations/Migration20261215133000'
 import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
 import { Migration20261213000000 as V11 } from '../src/modules/storefront-checkout/migrations/Migration20261213000000'
 import type { AccountWork } from '../src/modules/customer-account/database'
@@ -9,6 +10,12 @@ import type { Connection } from '../src/modules/customization/store'
 export const importedHighCustomSku = {
   productId:'prod', variantId:'var', sku:'IMPORTED-14K', title:'Default', price:10,
   productMetadata:{legacy:{is_ready_to_ship:false,category_slugs:['high-custom']}},
+}
+
+export async function migrateFavorites(db: Connection, direction: 'up'|'down' = 'up') {
+  const migration = new Favorites(null!,null!)
+  await migration[direction]()
+  for (const sql of migration.getQueries()) await db.query(String(sql))
 }
 
 export async function migrateV9(db: Connection, direction: 'up'|'down') {

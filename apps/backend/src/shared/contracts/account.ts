@@ -47,15 +47,17 @@ export interface GoogleChallenge {
 export type GoogleChallengeError =
   | { code: 'INVALID_GOOGLE_CHALLENGE' } // 401. Start a new GIS flow.
   | { code: 'GOOGLE_EMAIL_VERIFICATION_REQUIRED' } // 409. Request a login OTP.
-export type WishlistAction = 'toggle' | 'save' | 'remove'
+export type WishlistAction = 'toggle' | 'save' | 'add' | 'remove'
 export interface WishlistUpdate {
   product_id: string
-  /** Omission toggles for older clients. Replay a pending save with 'save'. */
+  /** Omission toggles for older clients. 'save' and 'add' are idempotent synonyms. */
   action?: WishlistAction
 }
 export interface WishlistResult {
   ids: string[]
   saved: boolean
+  /** Authoritative count for the requested product after this change. */
+  favorites_count?: number
 }
 export interface AccountStandardOrderSummary {
   id: string
@@ -110,7 +112,7 @@ const bool: Parser<boolean> = (v, f) => typeof v === 'boolean' ? v : invalid(f)
 const code = string(6, /^\d{6}$/)
 const token = string(128, /^[A-Za-z0-9_-]+$/)
 const wishlistAction: Parser<WishlistAction> = (v, f) =>
-  v === 'toggle' || v === 'save' || v === 'remove' ? v : invalid(f)
+  v === 'toggle' || v === 'save' || v === 'add' || v === 'remove' ? v : invalid(f)
 const phone = string(40, /^[+0-9(). xX#-]+$/)
 const name = string(100, /^[\p{L}\p{M} .’'‐‑-]+$/u)
 const deviceFields = { device_label: string(120), device_id: string(128) }

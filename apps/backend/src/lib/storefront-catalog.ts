@@ -1,4 +1,5 @@
 import { listProductSpecsByProductIds } from '../modules/customization/product-specs'
+import { favoriteCounts, legacyFavorites, popularity } from '../modules/legacy-content/product-favorites'
 import { Modules } from '@medusajs/framework/utils'
 import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework/types'
 import type { Pool } from 'pg'
@@ -27,7 +28,8 @@ function candidate(p: any) {
     product:p, id:String(p.id), createdAt:new Date(p.created_at).toISOString(), handles:handles.sort(),
     ready:(p.metadata?.is_ready_to_ship ?? legacy.is_ready_to_ship) === true,
     rank:finite(legacy.sort ?? p.metadata?.menu_order),
-    popularity:finite(legacy.total_sales ?? p.metadata?.total_sales ?? legacy.favorites_count),
+    sales:legacy.total_sales ?? p.metadata?.total_sales,
+    favorites:legacyFavorites(p.favorites_count ?? legacy.favorites_count),
     reviewIds, reviewCount:0, rating:null as number | null, card:undefined as CatalogProductCard | undefined,
     variants:[] as CatalogProductDetail['variants'],
   }
@@ -113,7 +115,7 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
     has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:entry.ready,
     requires_quote, custom_pricing:requires_quote ? publicQuotePricing(p.product_spec) : null, in_stock:available.length > 0,
     sale:saleView(offer),
-    rating_avg:entry.rating,review_count:entry.reviewCount,category_handles:entry.handles,created_at:entry.createdAt,
+    rating_avg:entry.rating,review_count:entry.reviewCount,favorites_count:entry.favorites,category_handles:entry.handles,created_at:entry.createdAt,
   }
 }
 
@@ -128,7 +130,7 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
     let primary = 0
     if (sort === 'date') primary = b.createdAt.localeCompare(a.createdAt)
     if (sort === 'menu_order') primary = b.rank-a.rank
-    if (sort === 'popularity') primary = b.popularity-a.popularity
+    if (sort === 'popularity') primary = popularity(b.sales,b.favorites)-popularity(a.sales,a.favorites)
     if (sort === 'rating') primary = (b.rating ?? 0)-(a.rating ?? 0)
     if (sort === 'price' || sort === 'price-desc') {
       primary = comparePrice(priceAmount(a.card!.from_price),priceAmount(b.card!.from_price),sort==='price-desc')
@@ -257,6 +259,7 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   const now = Date.now()
   let entries = headers.map(p=>candidate({...p,region_id:region.id}))
   if (input.feed === 'fresh') entries = entries.filter(fresh)
+  const rankByFavorites = input.feed !== 'fresh' && input.sort === 'popularity'
   const rankByRating = input.feed !== 'fresh' && input.sort === 'rating'
   const globalPrice = !input.feed && (input.sort === 'price' || input.sort === 'price-desc')
   // Price ranking and campaign eligibility depend on the override before pagination.
@@ -264,15 +267,23 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   if (globalPricing) await attachProductSpecs(db,entries)
   if (saleFeed(input)) entries = await saleCandidates(db,entries,input.feed === 'live',region.currency_code,now)
   const load = (rows: Candidate[])=>hydrate(scope,db,rows,channels,region,now)
+  // Popularity must rank and display the same snapshot, even across page boundaries.
+  if (rankByFavorites) {
+    const counts = await favoriteCounts(db,entries.map(e=>e.id))
+    for (const entry of entries) entry.favorites = counts.get(entry.id) ?? entry.favorites
+  }
   if (rankByRating) await loadRatings(db,entries)
   if (saleFeed(input)) await load(entries)
   const {count,page} = globalPrice ? await pricePage(db,entries,region,input,load,now) : selectPage(entries,input)
-  const [images] = await Promise.all([
-    hoverImages(db,page.map(e=>e.id)),
+  const ids = page.map(e=>e.id)
+  const [images,counts] = await Promise.all([
+    hoverImages(db,ids),
+    rankByFavorites ? undefined : favoriteCounts(db,ids),
     rankByRating ? undefined : loadRatings(db,page),
     globalPricing ? undefined : attachProductSpecs(db,page).then(()=>load(page)),
   ])
-  const products = page.map(e=>({...e.card!,hover_image:images.get(e.id) ?? null,rating_avg:e.rating,review_count:e.reviewCount}))
+  const products = page.map(e=>({...e.card!,favorites_count:counts?.get(e.id) ?? e.favorites,
+    hover_image:images.get(e.id) ?? null,rating_avg:e.rating,review_count:e.reviewCount}))
   return {count,limit:input.limit,offset:input.offset,products}
 }
 
