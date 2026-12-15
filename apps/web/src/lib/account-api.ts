@@ -5,6 +5,7 @@ import {
   notifySessionChanged,
   parseRetryAfterSeconds,
   sanitizeBillingAddress,
+  SESSION_SYNC_STORAGE_KEY,
   StoreApiError,
   type BillingAddressInput,
   type CaptureIntentResponse,
@@ -20,6 +21,7 @@ import {
   bindCustomerAttributionOnAuth,
   markCustomerAttributionLoggedOut,
 } from './tracking/attribution.ts'
+import { normalizeFavoritesCount } from './format.ts'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -656,6 +658,7 @@ function onAccountAuthSuccess(
   fetchImpl?: typeof fetch
 ): void {
   clearLegacyCustomerSessionStorage()
+  clearConfirmedWishlistState()
   notifySessionChanged()
 
   const customerId =
@@ -817,6 +820,7 @@ export async function logoutAccount(
 
   if (localCleared || ok) {
     clearLegacyCustomerSessionStorage()
+    clearConfirmedWishlistState()
     markCustomerAttributionLoggedOut()
     notifySessionChanged()
   }
@@ -1425,14 +1429,64 @@ export function resolvePdpWishlistClickAction(params: {
   return { action: 'toggle', isPendingSaveRetry: false }
 }
 
+export interface ConfirmedWishlistProductState {
+  saved: boolean
+  favoritesCount: number
+}
+
+const confirmedWishlistStateByProduct = new Map<string, ConfirmedWishlistProductState>()
+let cachedSessionSyncToken: string | null = null
+
+function readSessionSyncToken(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage?.getItem(SESSION_SYNC_STORAGE_KEY) ?? null
+  } catch {
+    return null
+  }
+}
+
+function syncWishlistCacheSessionToken(): void {
+  const currentToken = readSessionSyncToken()
+  if (currentToken !== cachedSessionSyncToken) {
+    confirmedWishlistStateByProduct.clear()
+    cachedSessionSyncToken = currentToken
+  }
+}
+
+export function readConfirmedWishlistState(
+  productId: string
+): ConfirmedWishlistProductState | null {
+  if (typeof window === 'undefined') return null
+  syncWishlistCacheSessionToken()
+  const key = productId.trim()
+  if (!key) return null
+  return confirmedWishlistStateByProduct.get(key) ?? null
+}
+
+export function writeConfirmedWishlistState(
+  productId: string,
+  state: ConfirmedWishlistProductState
+): void {
+  if (typeof window === 'undefined') return
+  syncWishlistCacheSessionToken()
+  const key = productId.trim()
+  if (!key) return
+  confirmedWishlistStateByProduct.set(key, {
+    saved: Boolean(state.saved),
+    favoritesCount: normalizeFavoritesCount(state.favoritesCount),
+  })
+}
+
+export function clearConfirmedWishlistState(): void {
+  confirmedWishlistStateByProduct.clear()
+  cachedSessionSyncToken = readSessionSyncToken()
+}
+
 function extractAuthoritativeFavoritesCount(
   res: Pick<AccountWishlistMutationResponse, 'favorites_count'>
-): number | undefined {
-  return typeof res.favorites_count === 'number' &&
-    Number.isSafeInteger(res.favorites_count) &&
-    res.favorites_count >= 0
-    ? res.favorites_count
-    : undefined
+): number {
+  return normalizeFavoritesCount(res.favorites_count)
 }
 
 export async function executePdpWishlistClick(params: {
@@ -1445,7 +1499,7 @@ export async function executePdpWishlistClick(params: {
   action: WishlistAction
   saved: boolean
   ids: string[]
-  favoritesCount?: number
+  favoritesCount: number
   confirmedSaveClearedIntent: boolean
   shouldStripPendingUrl: boolean
 }> {
@@ -1465,7 +1519,7 @@ export async function executePdpWishlistClick(params: {
         action,
         saved: false,
         ids,
-        ...(favoritesCount !== undefined ? { favoritesCount } : {}),
+        favoritesCount,
         confirmedSaveClearedIntent: false,
         shouldStripPendingUrl: false,
       }
@@ -1475,7 +1529,7 @@ export async function executePdpWishlistClick(params: {
       action,
       saved: true,
       ids,
-      ...(favoritesCount !== undefined ? { favoritesCount } : {}),
+      favoritesCount,
       confirmedSaveClearedIntent: true,
       shouldStripPendingUrl: Boolean(params.wishlistPending),
     }
@@ -1488,7 +1542,7 @@ export async function executePdpWishlistClick(params: {
     action,
     saved: confirmedSaved,
     ids,
-    ...(favoritesCount !== undefined ? { favoritesCount } : {}),
+    favoritesCount,
     confirmedSaveClearedIntent: confirmedSaved,
     shouldStripPendingUrl: confirmedSaved && Boolean(params.wishlistPending),
   }
@@ -1508,7 +1562,7 @@ export async function replayPendingWishlistSave(
   } = {}
 ): Promise<
   | { replayed: false }
-  | { replayed: true; ok: true; ids: string[]; saved: true; favoritesCount?: number }
+  | { replayed: true; ok: true; ids: string[]; saved: true; favoritesCount: number }
   | { replayed: true; ok: false; error: unknown }
 > {
   const intent = peekPendingWishlistIntent(expectedProductId, options.storage)
@@ -1537,7 +1591,7 @@ export async function replayPendingWishlistSave(
       ok: true,
       ids,
       saved: true,
-      ...(favoritesCount !== undefined ? { favoritesCount } : {}),
+      favoritesCount,
     }
   } catch (error) {
     return {

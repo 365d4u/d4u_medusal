@@ -388,6 +388,100 @@ describe('Item 241 Wave 2: Favorites DTO, formatter & BFF passthrough', () => {
     }
   })
 
+  it('normalizes missing or invalid favorites_count to 0 consistently across BFF mutations, normal click, and login replay while leaving share and error payloads untouched', async () => {
+    const authCookie = `${ACCESS_COOKIE_NAME}=at_fav_1; ${REFRESH_COOKIE_NAME}=rt_fav_1`
+
+    // 1. Missing and invalid (-1) favorites_count on successful product write -> normalized to 0
+    for (const upstreamPayload of [
+      { ids: ['prod_fav_87'], saved: true },
+      { ids: ['prod_fav_87'], saved: true, favorites_count: -1 },
+      { ids: ['prod_fav_87'], saved: true, favorites_count: 'invalid' },
+    ]) {
+      const res = await handleWishlistPost(
+        new Request('https://www.365d4u.com/account/api/wishlist', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://www.365d4u.com',
+            'Content-Type': 'application/json',
+            Cookie: authCookie,
+          },
+          body: JSON.stringify({ product_id: 'prod_fav_87', action: 'save' }),
+        }),
+        { env: TEST_ENV, fetchImpl: async () => jsonResp(upstreamPayload, 200) }
+      )
+      assert.equal(res.status, 200)
+      const body = (await res.json()) as Record<string, unknown>
+      assert.equal(body.favorites_count, 0)
+      assert.equal(body.saved, true)
+
+      // Client helpers (normal click vs login replay) behave identically -> favoritesCount === 0
+      const clickOutcome = await executePdpWishlistClick({
+        productId: 'prod_fav_87',
+        savedInWishlist: false,
+        fetchImpl: async () => jsonResp(upstreamPayload, 200),
+      })
+      assert.equal(clickOutcome.saved, true)
+      assert.equal(clickOutcome.favoritesCount, 0)
+
+      const storage = createMemoryStorage()
+      savePendingWishlistIntent(
+        { productId: 'prod_fav_87', returnTo: '/product/lion-medallion?wishlist=pending' },
+        storage
+      )
+      const replayOutcome = await replayPendingWishlistSave('prod_fav_87', {
+        storage,
+        fetchImpl: async () => jsonResp(upstreamPayload, 200),
+      })
+      assert.equal(replayOutcome.replayed, true)
+      assert.equal(replayOutcome.ok, true)
+      if (replayOutcome.replayed && replayOutcome.ok) {
+        assert.equal(replayOutcome.favoritesCount, 0)
+      }
+    }
+
+    // 2. action: "share" remains untouched (no favorites_count injected)
+    const shareRes = await handleWishlistPost(
+      new Request('https://www.365d4u.com/account/api/wishlist', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: authCookie,
+        },
+        body: JSON.stringify({ action: 'share' }),
+      }),
+      {
+        env: TEST_ENV,
+        fetchImpl: async () => jsonResp({ token: 'share_tok_1', expires_at: 1999999999 }, 200),
+      }
+    )
+    assert.equal(shareRes.status, 200)
+    const shareBody = (await shareRes.json()) as Record<string, unknown>
+    assert.deepEqual(shareBody, { token: 'share_tok_1', expires_at: 1999999999 })
+    assert.equal('favorites_count' in shareBody, false)
+
+    // 3. Error responses remain untouched (no favorites_count injected)
+    const errRes = await handleWishlistPost(
+      new Request('https://www.365d4u.com/account/api/wishlist', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+          Cookie: authCookie,
+        },
+        body: JSON.stringify({ product_id: 'prod_fav_87', action: 'save' }),
+      }),
+      {
+        env: TEST_ENV,
+        fetchImpl: async () =>
+          jsonResp({ code: 'INTERNAL_ERROR', message: 'Upstream failure' }, 500),
+      }
+    )
+    assert.equal(errRes.status, 500)
+    const errBody = (await errRes.json()) as Record<string, unknown>
+    assert.equal('favorites_count' in errBody, false)
+  })
+
   it('enforces zero backdrop-blur across all modified Item 241 UI components', () => {
     const files = [
       'src/components/catalog/WaterfallProductCard.tsx',
@@ -499,6 +593,33 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       favorites_count: 248,
       category_handles: ['chains', 'ready-to-ship'],
       created_at: '2026-12-10T00:00:00.000Z',
+    },
+    {
+      id: 'prod_fav_standard_high_ticket',
+      sales_channel_id: 'sc_default',
+      region_id: 'reg_usd',
+      handle: '18k-diamond-cuban-link-from-price',
+      title: '18K Solid Gold VVS Cuban Link',
+      subtitle: 'Signature Design · Custom Lengths Available',
+      thumbnail: 'https://img.365d4u.com/item241-cuban-gold.png',
+      hover_image: null,
+      video_url: null,
+      video_width: null,
+      video_height: null,
+      currency_code: 'usd',
+      from_price: '12500.95',
+      compare_at_price: '18500.99',
+      has_price_range: true,
+      is_ready_to_ship: false,
+      requires_quote: false,
+      custom_pricing: null,
+      in_stock: true,
+      sale: null,
+      rating_avg: 4.9,
+      review_count: 28,
+      favorites_count: 12480,
+      category_handles: ['chains', 'semi-custom'],
+      created_at: '2026-12-09T12:00:00.000Z',
     },
     {
       id: 'prod_fav_zero_custom',
@@ -1049,6 +1170,37 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
               `waterfall footer vertically clipped (${card.getAttribute('data-waterfall-card')}): scrollHeight=${waterfallFooter.scrollHeight} > clientHeight=${waterfallFooter.clientHeight}`
             )
           }
+          const stdPriceRow = card.querySelector<HTMLElement>('[data-card-standard-price-row="true"]')
+          if (stdPriceRow && stdPriceRow.scrollWidth > stdPriceRow.clientWidth) {
+            issues.push(
+              `standard price row truncated (${stdPriceRow.textContent?.trim()}): scrollWidth=${stdPriceRow.scrollWidth} > clientWidth=${stdPriceRow.clientWidth}`
+            )
+          }
+          const stdPrice = card.querySelector<HTMLElement>('[data-card-standard-price="true"]')
+          const stdCompare = card.querySelector<HTMLElement>('[data-card-standard-compare="true"]')
+          const containerRect = (waterfallFooter ?? card).getBoundingClientRect()
+          for (const [label, node] of [
+            ['standard price', stdPrice],
+            ['standard compare-at', stdCompare],
+          ] as const) {
+            if (!node) continue
+            if (node.scrollWidth > node.clientWidth) {
+              issues.push(
+                `${label} truncated (${node.textContent?.trim()}): scrollWidth=${node.scrollWidth} > clientWidth=${node.clientWidth}`
+              )
+            }
+            const rect = node.getBoundingClientRect()
+            if (rect.right > containerRect.right + 0.5) {
+              issues.push(
+                `${label} exceeds card right boundary (${node.textContent?.trim()}): right=${rect.right.toFixed(1)} > containerRight=${containerRect.right.toFixed(1)}`
+              )
+            }
+            if (rect.bottom > containerRect.bottom + 0.5) {
+              issues.push(
+                `${label} exceeds card bottom boundary (${node.textContent?.trim()}): bottom=${rect.bottom.toFixed(1)} > containerBottom=${containerRect.bottom.toFixed(1)}`
+              )
+            }
+          }
         }
         return { count: cards.length, issues }
       }, cardSelector)
@@ -1082,20 +1234,65 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
         waitUntil: 'networkidle',
       })
       await p.locator('[data-card-favorites="true"]').first().waitFor({ state: 'visible' })
-      assert.equal(await p.locator('main a [data-card-favorites="true"]').count(), 3)
+      assert.equal(await p.locator('main a [data-card-favorites="true"]').count(), 4)
       await assertZeroCardOverflow(vp.name, 'main a')
       await assertLayoutHygiene(p, vp.name)
     }
 
-    // 4. Homepage / (EditorialShowcaseCard shelves)
-    await p.setViewportSize({ width: 1440, height: 900 })
-    await p.goto('/', { waitUntil: 'networkidle' })
-    const editorialFavs = p.locator('[data-editorial-card] [data-card-favorites="true"]')
-    await editorialFavs.first().waitFor({ state: 'visible' })
-    const editorialTexts = await editorialFavs.allTextContents()
-    assert.ok(editorialTexts.some((t) => t.trim() === '1,240'))
-    assert.ok(editorialTexts.some((t) => t.trim() === '248'))
-    await assertLayoutHygiene(p, '/ homepage 1440x900')
+    // 4. Homepage / (EditorialShowcaseCard shelves) across 1440x900, 390x844, and 360x800
+    for (const vp of [
+      { width: 1440, height: 900, name: '/ homepage 1440x900' },
+      { width: 390, height: 844, name: '/ homepage 390x844' },
+      { width: 360, height: 800, name: '/ homepage 360x800' },
+    ]) {
+      await p.setViewportSize({ width: vp.width, height: vp.height })
+      await p.goto('/', { waitUntil: 'networkidle' })
+      const editorialFavs = p.locator('[data-editorial-card] [data-card-favorites="true"]')
+      await editorialFavs.first().waitFor({ state: 'visible' })
+      const editorialTexts = await editorialFavs.allTextContents()
+      assert.ok(editorialTexts.some((t) => t.trim() === '1,240'))
+      assert.ok(editorialTexts.some((t) => t.trim() === '12,480'))
+      assert.ok(editorialTexts.some((t) => t.trim() === '248'))
+      const editorialIssues = await p.evaluate(() => {
+        const issues: string[] = []
+        const cards = document.querySelectorAll('[data-editorial-card]')
+        for (const card of cards) {
+          const cardRect = card.getBoundingClientRect()
+          for (const sel of [
+            '[data-card-price-primary="true"]',
+            '[data-card-price-secondary="true"]',
+            '[data-card-favorites="true"]',
+          ]) {
+            const el = card.querySelector<HTMLElement>(sel)
+            if (!el) continue
+            if (el.scrollWidth > el.clientWidth) {
+              issues.push(
+                `${sel} truncated (${el.textContent?.trim()}): scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth}`
+              )
+            }
+            if (el.scrollHeight > el.clientHeight) {
+              issues.push(
+                `${sel} vertically clipped (${el.textContent?.trim()}): scrollHeight=${el.scrollHeight} > clientHeight=${el.clientHeight}`
+              )
+            }
+            const rect = el.getBoundingClientRect()
+            if (rect.right > cardRect.right + 0.5) {
+              issues.push(
+                `${sel} overflows card right edge (${el.textContent?.trim()}): right=${rect.right.toFixed(1)} > cardRight=${cardRect.right.toFixed(1)}`
+              )
+            }
+          }
+        }
+        return { count: cards.length, issues }
+      })
+      assert.ok(editorialIssues.count > 0, `${vp.name}: expected editorial cards`)
+      assert.deepEqual(
+        editorialIssues.issues,
+        [],
+        `${vp.name}: editorial card price/favorites must not truncate`
+      )
+      await assertLayoutHygiene(p, vp.name)
+    }
   })
 
   it('supports real-time PDP wishlist count toggling (87 -> 88 -> 87), rapid-click guard, failure rollback, and unauthenticated 401 safety across 1440px and 390px', async () => {
@@ -1274,5 +1471,150 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       guestBtn.click(),
     ])
     assert.equal(savedSet.has('prod_fav_custom_87'), false)
+  })
+
+  it('preserves confirmed wishlist state across SPA A -> B -> Back to A navigation and ignores late ?wishlist=pending replay after leaving A', async () => {
+    const p = page!
+    await p.context().addCookies([
+      {
+        name: ACCESS_COOKIE_NAME,
+        value: 'at_fav_valid_spa',
+        url: origin,
+        httpOnly: true,
+      },
+      {
+        name: REFRESH_COOKIE_NAME,
+        value: 'rt_fav_valid_spa',
+        url: origin,
+        httpOnly: true,
+      },
+    ])
+
+    // --- Part A (P1-2): SPA navigation A (87 -> 88 saved) -> /shop -> B (248) -> Back -> Back to A ---
+    await p.goto('/shop', { waitUntil: 'networkidle' })
+    await p.locator('[data-waterfall-card="prod_fav_custom_87"]').first().click()
+    await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+
+    const btnA = p.locator('[data-testid="pdp-wishlist-button"]').first()
+    const countA = p.locator('[data-testid="pdp-favorites-count"]').first()
+    await btnA.waitFor({ state: 'visible' })
+    assert.equal((await countA.textContent())?.trim(), '87')
+    assert.equal(await btnA.getAttribute('data-saved'), 'false')
+
+    // Save A: 87 -> 88
+    await btnA.click()
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+      return (
+        btn?.getAttribute('data-saved') === 'true' &&
+        !(btn as HTMLButtonElement | null)?.disabled
+      )
+    })
+    assert.equal((await countA.textContent())?.trim(), '88')
+
+    // SPA navigate to /shop via breadcrumb link, then open B (248)
+    await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+    await p.waitForURL(/\/shop$/)
+    await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
+    await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
+
+    const btnB = p.locator('[data-testid="pdp-wishlist-button"]').first()
+    const countB = p.locator('[data-testid="pdp-favorites-count"]').first()
+    await btnB.waitFor({ state: 'visible' })
+    assert.equal((await countB.textContent())?.trim(), '248')
+    assert.equal(await btnB.getAttribute('data-saved'), 'false')
+
+    // Navigate back to /shop, then back to A (Next.js router cache may serve stale 87 snapshot)
+    await p.goBack()
+    await p.waitForURL(/\/shop$/)
+    await p.goBack()
+    await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+
+    // Both main PDP button AND desktop sticky bar must retain 88 & saved=true
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+      const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+      return btn?.getAttribute('data-saved') === 'true' && cnt?.textContent?.trim() === '88'
+    })
+    await p.evaluate(() => window.scrollTo(0, 950))
+    const stickyBar = p.locator('[data-pdp-sticky-bar="true"]')
+    await p.waitForFunction(() => {
+      const el = document.querySelector('[data-pdp-sticky-bar="true"]')
+      return el?.getAttribute('data-pdp-sticky-visible') === 'true'
+    })
+    const stickyWishlist = stickyBar.locator('button[aria-label*="wishlist"]').first()
+    assert.equal(await stickyWishlist.getAttribute('aria-pressed'), 'true')
+    assert.equal((await stickyWishlist.textContent())?.trim(), '88')
+
+    // Clicking saved button sends explicit remove (88 -> 87) rather than accidental toggle drift
+    await p.evaluate(() => window.scrollTo(0, 0))
+    await btnA.click()
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+      const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+      return (
+        btn?.getAttribute('data-saved') === 'false' &&
+        cnt?.textContent?.trim() === '87' &&
+        !(btn as HTMLButtonElement | null)?.disabled
+      )
+    })
+    assert.equal(savedSet.has('prod_fav_custom_87'), false)
+
+    // --- Part B (P1-3): Delayed ?wishlist=pending replay on A -> navigate back to B must NEVER bounce back to A ---
+    wishlistDelayMs = 1200
+    await p.goto('/product/12mm-emerald-cuban-chain', { waitUntil: 'networkidle' })
+    await p.locator('[data-testid="pdp-favorites-count"]').first().waitFor({ state: 'visible' })
+    assert.equal(
+      (await p.locator('[data-testid="pdp-favorites-count"]').first().textContent())?.trim(),
+      '248'
+    )
+
+    // Seed pending intent for A and navigate within same document to A?wishlist=pending
+    await p.evaluate(() => {
+      window.sessionStorage.setItem(
+        'd4u_pending_wishlist_v1',
+        JSON.stringify({
+          productId: 'prod_fav_custom_87',
+          returnTo: '/product/bespoke-diamond-lion-medallion?wishlist=pending',
+        })
+      )
+    })
+    await p.goto('/product/bespoke-diamond-lion-medallion?wishlist=pending', {
+      waitUntil: 'domcontentloaded',
+    })
+    await p.locator('[data-testid="pdp-wishlist-button"]').first().waitFor({ state: 'visible' })
+
+    // Immediately leave A via SPA breadcrumb -> B while A's 1200ms replay POST is still in flight
+    await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+    await p.waitForURL(/\/shop$/)
+    await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
+    await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
+
+    // Wait well past the 1200ms delayed replay settlement
+    await p.waitForTimeout(1600)
+
+    // Must remain on B (248, unsaved) — NEVER hijacked back to A by stale router.replace!
+    assert.match(p.url(), /\/product\/12mm-emerald-cuban-chain$/)
+    assert.equal(
+      (await p.locator('[data-testid="pdp-favorites-count"]').first().textContent())?.trim(),
+      '248'
+    )
+    assert.equal(
+      await p.locator('[data-testid="pdp-wishlist-button"]').first().getAttribute('data-saved'),
+      'false'
+    )
+    // Meanwhile A's server save succeeded and was cached for future visits to A
+    assert.equal(savedSet.has('prod_fav_custom_87'), true)
+
+    await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+    await p.waitForURL(/\/shop$/)
+    await p.locator('[data-waterfall-card="prod_fav_custom_87"]').first().click()
+    await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+      const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+      return btn?.getAttribute('data-saved') === 'true' && cnt?.textContent?.trim() === '88'
+    })
+    await assertLayoutHygiene(p, 'PDP SPA cache & stale replay guard')
   })
 })

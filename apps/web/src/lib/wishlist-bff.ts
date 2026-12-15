@@ -7,6 +7,7 @@ import {
   type BffRuntimeOptions,
 } from './bff-auth.ts'
 import { hydrateWishlistProducts } from './catalog-api.ts'
+import { normalizeFavoritesCount } from './format.ts'
 
 /**
  * `GET /account/api/wishlist`:
@@ -138,7 +139,22 @@ export async function handleWishlistPost(
     ...options,
   })
 
-  return jsonBffResponse(result.body, {
+  const responseBody =
+    hasProductId &&
+    result.status >= 200 &&
+    result.status < 300 &&
+    result.body &&
+    typeof result.body === 'object' &&
+    !Array.isArray(result.body)
+      ? {
+          ...result.body,
+          favorites_count: normalizeFavoritesCount(
+            (result.body as Record<string, unknown>).favorites_count
+          ),
+        }
+      : result.body
+
+  return jsonBffResponse(responseBody, {
     status: result.status,
     setCookies: result.setCookies,
     extraHeaders: result.retryAfter

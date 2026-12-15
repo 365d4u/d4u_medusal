@@ -224,23 +224,23 @@ export function EditorialShowcaseCard({
         {priceDisplay.kind === 'custom_quote' && priceDisplay.secondaryText ? (
           <div
             data-custom-pricing-kind={priceDisplay.customPricingKind}
-            className="flex flex-col gap-0.5 tabular-nums min-h-[20px]"
+            className="flex flex-col gap-0.5 tabular-nums min-w-0 min-h-[20px]"
           >
             <span
               data-card-price-primary="true"
-              className="text-[13.5px] leading-snug font-semibold text-[#111111] truncate"
+              className="text-[13.5px] leading-[1.3] font-semibold text-[#111111] break-words"
             >
               {priceDisplay.primaryText}
             </span>
             <span
               data-card-price-secondary="true"
-              className="text-[11.5px] leading-snug font-normal text-[#595959] truncate"
+              className="text-[11.5px] leading-[1.3] font-normal text-[#595959] break-words"
             >
               {priceDisplay.secondaryText}
             </span>
           </div>
         ) : (
-          <div className="flex items-baseline gap-2 text-[13.5px] leading-snug tabular-nums min-h-[20px]">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13.5px] leading-snug tabular-nums min-w-0 min-h-[20px]">
             {priceDisplay.kind === 'priced' ? (
               <>
                 <span

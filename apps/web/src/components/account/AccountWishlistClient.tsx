@@ -8,13 +8,15 @@ import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { ProductCard } from '@/components/storefront/ProductCard'
 import {
+  clearConfirmedWishlistState,
   createAccountWishlistShare,
   fetchAccountWishlist,
   updateAccountWishlist,
+  writeConfirmedWishlistState,
   type AccountWishlistResponse,
 } from '@/lib/account-api'
 import { StoreApiError } from '@/lib/store-api'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, normalizeFavoritesCount } from '@/lib/format'
 
 const WISHLIST_LOGIN_REDIRECT = '/account/login?next=%2Faccount%2Fwishlist'
 
@@ -84,11 +86,18 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
     setRemovingId(productId)
     setError(null)
     try {
-      await updateAccountWishlist(productId, 'remove')
+      const res = await updateAccountWishlist(productId, 'remove')
+      writeConfirmedWishlistState(productId, {
+        saved: false,
+        favoritesCount: normalizeFavoritesCount(res.favorites_count),
+      })
       if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       setProducts((prev) => prev.filter((p) => p.id !== productId))
       setShareUrl(null)
     } catch (err) {
+      if (err instanceof StoreApiError && err.status === 401) {
+        clearConfirmedWishlistState()
+      }
       if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
       if (handleUnauthorized(err)) return
       setError('Unable to remove item right now. Please try again.')
