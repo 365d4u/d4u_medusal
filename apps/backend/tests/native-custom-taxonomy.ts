@@ -6,6 +6,7 @@ import type { Pool } from 'pg'
 import { GET as legacy } from '../src/api/store/legacy/route'
 import { LEGACY_CONTENT } from '../src/modules/legacy-content'
 import CustomizationService from '../src/modules/customization/service'
+import type { Connection } from '../src/modules/customization/store'
 import { consolidateCustomCategories } from '../src/scripts/consolidate-custom-categories-and-pricing'
 import { productHeaders } from '../src/lib/storefront-catalog-reads'
 
@@ -66,8 +67,16 @@ export async function nativeCustomTaxonomy(container:MedusaContainer,db:Pool,cha
   assert.equal((await request('products',{category:'semi-custom'})).total,2) // Warm the compatibility cache.
   assert.equal((await prices(custom.id)).length,4)
   assert.equal((await customization.getProductSpecByProductId(custom.id))?.pricing_mode,'standard')
-  const result = await consolidateCustomCategories({...services,apply:true})
+  // Verification must include the new child ID even though this product also has the root.
+  const membershipChecks:string[][] = []
+  const observed:Connection = {query(sql,params) {
+    if (params?.[1] === custom.id && Array.isArray(params[0])) membershipChecks.push(params[0])
+    return db.query(sql,params)
+  }}
+  const result = await consolidateCustomCategories({...services,db:observed,apply:true})
   assert.deepEqual(result.counts,{created_categories:1,updated_products:3,deactivated_categories:3,written_specs:3,removed_prices:4})
+  const [created] = await productService.listProductCategories({handle:'pendant'})
+  assert.ok(membershipChecks.some(ids=>ids.includes(created.id)))
   assert.deepEqual(await categories(custom.id),['high-custom','pendant','unrelated'])
   assert.deepEqual(await categories(onlyDeposit.id),['high-custom','ring'])
   assert.deepEqual(await categories(stock.id),['ready-child'])
@@ -112,6 +121,18 @@ export async function nativeCustomTaxonomy(container:MedusaContainer,db:Pool,cha
   assert.deepEqual(again.counts,zero)
   assert.deepEqual([again.create,again.deactivate],[[],[]])
   assert.deepEqual(await customization.getProductSpecByProductId(custom.id),spec)
+
+  const {result:equalPrice} = await createProductsWorkflow(container).run({input:{products:[
+    item(8,[root.id],[100,100]),item(9,[root.id],[100,100,250]),
+  ]}})
+  const migrated = await consolidateCustomCategories({...services,apply:true})
+  assert.deepEqual(migrated.counts,{...zero,written_specs:2,removed_prices:5})
+  for (const [i,p] of equalPrice.entries()) {
+    const quote = await customization.getProductSpecByProductId(p.id)
+    assert.deepEqual([quote?.deposit_cents,quote?.estimated_total_min_cents,quote?.estimated_total_max_cents],
+      [10000,10000,i === 0 ? 10000 : 25000])
+    assert.deepEqual(await prices(p.id),[])
+  }
 
   const {result:[retry]} = await createProductsWorkflow(container).run({input:{products:[item(6,[root.id],[75])]}})
   await assert.rejects(consolidateCustomCategories({...services,apply:true,

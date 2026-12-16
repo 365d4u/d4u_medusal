@@ -88,7 +88,7 @@ export function customTaxonomy(categories: Category[]) {
     for (const handle of add) {
       const existing = byHandle.get(handle)
       if (!existing) continue
-      if (!custom.has(existing.id) || existing.is_internal)
+      if (!custom.has(existing.id) || lineage(existing).some(a=>a.is_internal))
         throw new Error('Target is not a public Custom category: '+handle)
       if (keep.includes(existing.id)) add.delete(handle)
     }
@@ -136,7 +136,7 @@ type Price = {
   conditional: boolean
 }
 
-async function usdPrices(db: Connection, ids: string[]) {
+export async function usdPrices(db: Connection, ids: string[]) {
   const {rows} = await db.query<Price & {product_id:string}>(`SELECT v.product_id,v.id AS variant_id,v.sku,v.title,
       ARRAY(SELECT val.value FROM product_variant_option vo
         JOIN product_option_value val ON val.id=vo.option_value_id AND val.deleted_at IS NULL
@@ -148,7 +148,8 @@ async function usdPrices(db: Connection, ids: string[]) {
         OR p.max_quantity IS NOT NULL OR EXISTS(SELECT 1 FROM price_rule r
           WHERE r.price_id=p.id AND r.deleted_at IS NULL)) AS conditional
     FROM product_variant v JOIN product_variant_price_set l ON l.variant_id=v.id AND l.deleted_at IS NULL
-    JOIN price p ON p.price_set_id=l.price_set_id AND p.deleted_at IS NULL AND p.currency_code='usd'
+    JOIN price_set ps ON ps.id=l.price_set_id AND ps.deleted_at IS NULL
+    JOIN price p ON p.price_set_id=ps.id AND p.deleted_at IS NULL AND p.currency_code='usd'
     WHERE v.deleted_at IS NULL AND v.product_id=ANY($1::text[]) ORDER BY v.id,p.id`,[ids])
   const byProduct = new Map<string,Price[]>()
   for (const {product_id,...price} of rows) {
@@ -162,6 +163,7 @@ async function usdPrices(db: Connection, ids: string[]) {
 export function quotePricing(prices: Price[]) {
   const deposits = new Set<number>()
   const totals = new Set<number>()
+  let hasNoDepositLabel = false
   for (const price of prices) {
     if (price.shared || price.conditional) return {review:'shared_or_conditional_price'} as const
     // Medusa 2.23.2 stores USD major units. Never round away sub-cent precision.
@@ -169,14 +171,20 @@ export function quotePricing(prices: Price[]) {
     const cents = Math.round(amount * 100)
     if (!Number.isSafeInteger(cents) || cents <= 0 || cents > MAX_ORDER_CENTS || cents/100 !== amount)
       return {review:'invalid_amount'} as const
-    const deposit = [price.title,price.sku,...price.options].some(value=>/deposit/i.test(value ?? ''))
-    if (deposit) deposits.add(cents)
+    const labels = [price.title,price.sku ?? '',...price.options]
+    // Underscores also delimit words in imported SKUs. An explicit "No Deposit"
+    // takes precedence over both substring matching and the low-price fallback.
+    const negated = labels.some(value=>/(?:^|[\W_])(?:no|without|non)[\s_-]+deposit(?:$|[\W_])/i.test(value))
+    hasNoDepositLabel ||= negated
+    if (!negated && labels.some(value=>/deposit/i.test(value))) deposits.add(cents)
     else totals.add(cents)
   }
   if (deposits.size > 1) return {review:'multiple_deposits'} as const
   let [deposit] = deposits
-  if (!deposit && totals.size === 1 && [...totals][0] <= 10000) [deposit] = totals
-  if (deposit) totals.delete(deposit)
+  if (!deposit && totals.size === 1 && [...totals][0] <= 10000 && !hasNoDepositLabel) {
+    [deposit] = totals
+    totals.clear()
+  }
   if (deposit && Math.min(...totals) < deposit) return {review:'total_below_deposit'} as const
   return {spec:{
     pricing_mode:'custom_quote', currency_code:'usd', self_serve_deposit_enabled:false,
@@ -210,6 +218,7 @@ export async function consolidateCustomCategories({db,productService,pricing,cus
     const name = handle.split('-').map(word=>word.charAt(0).toUpperCase()+word.slice(1)).join(' ')
     const category = await productService.createProductCategories({handle,name,parent_category_id:root.id,is_active:true})
     byHandle.set(handle,category)
+    custom.add(category.id)
     counts.created_categories++
   }
 

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
-import { consolidationOptions, customTaxonomy, quotePricing } from '../src/scripts/consolidate-custom-categories-and-pricing'
+import { consolidationOptions, customTaxonomy, quotePricing, usdPrices } from '../src/scripts/consolidate-custom-categories-and-pricing'
+import { GET as legacy } from '../src/api/store/legacy/route'
+import { LEGACY_CONTENT } from '../src/modules/legacy-content'
+import { database } from '../src/modules/payment-shared/security'
 import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
 import { getProductSpecByProductId, upsertProductSpec } from '../src/modules/customization/product-specs'
 
@@ -55,6 +58,13 @@ test('stock descendants and legacy stock flags always take precedence, conflicts
   assert.throws(()=>customTaxonomy([semi]),/high-custom/)
 })
 
+test('a public target beneath an internal ancestor is not a valid destination',()=>{
+  const group = {...category('internal-group',high.id),is_internal:true}
+  const {plan,custom} = customTaxonomy([high,group,category('ring',group.id),category('fullsemi')])
+  assert.ok(custom.has('ring')) // Existing members still need quote protection.
+  assert.throws(()=>plan(product('fullsemi')),/not a public Custom category: ring/)
+})
+
 function price(amount:number|string,title='Default',sku:string|null=null,options:string[]=[]) {
   return {id:'price',variant_id:'v',amount,title,sku,options,shared:false,conditional:false}
 }
@@ -68,6 +78,83 @@ test('USD major amounts preserve the explicit deposit and both limits for mixed 
   assert.deepEqual(quotePricing([price(50,'Deposit'),price(640),price(640)]).spec,
     {...base,deposit_cents:5000,estimated_total_min_cents:64000,estimated_total_max_cents:64000})
 })
+test('an explicit deposit does not erase a full payment at the same amount',()=>{
+  const prices = [price(100,'Deposit'),price(100,'Full Payment')]
+  assert.deepEqual(quotePricing(prices).spec,
+    {...base,deposit_cents:10000,estimated_total_min_cents:10000,estimated_total_max_cents:10000})
+})
+test('a full payment matching the deposit remains the lower end of the estimate',()=>{
+  const prices = [price(100,'First Deposit'),price(100,'Small / Full Payment'),price(250,'Large / Full Payment')]
+  assert.deepEqual(quotePricing(prices).spec,
+    {...base,deposit_cents:10000,estimated_total_min_cents:10000,estimated_total_max_cents:25000})
+})
+test('negated deposit labels in titles, SKUs and options denote full payments',()=>{
+  for (const full of [price(800,'Full Payment (No Deposit)'),price(800,'Full','SKU_WITHOUT_DEPOSIT_XL'),
+    price(800,'Full',null,['non-deposit'])]) {
+    assert.deepEqual(quotePricing([full]).spec,
+      {...base,estimated_total_min_cents:80000,estimated_total_max_cents:80000})
+  }
+  assert.deepEqual(quotePricing([price(80,'No Deposit')]).spec,
+    {...base,estimated_total_min_cents:8000,estimated_total_max_cents:8000})
+})
+
+test('USD reads ignore still-live prices linked to deleted or missing price sets',async t=>{
+  const db = new PGlite()
+  t.after(()=>db.close())
+  await db.exec(`CREATE TEMP VIEW product_variant AS
+      SELECT id,'p' AS product_id,'Full' AS title,null AS sku,null AS deleted_at
+      FROM (VALUES ('live'),('deleted'),('missing')) v(id);
+    CREATE TEMP VIEW product_variant_price_set AS
+      SELECT id AS variant_id,id AS price_set_id,deleted_at FROM product_variant;
+    CREATE TEMP VIEW price_set AS
+      SELECT id,CASE WHEN id='deleted' THEN now() END AS deleted_at FROM product_variant WHERE id<>'missing';
+    CREATE TEMP VIEW price AS
+      SELECT id,id AS price_set_id,'usd' AS currency_code,800 AS amount,null AS price_list_id,
+        0 AS rules_count,null AS min_quantity,null AS max_quantity,deleted_at FROM product_variant;
+    CREATE TEMP VIEW price_rule AS SELECT null AS price_id,null AS deleted_at WHERE false;
+    CREATE TEMP VIEW product_variant_option AS SELECT null AS variant_id,null AS option_value_id WHERE false;
+    CREATE TEMP VIEW product_option_value AS SELECT null AS id,null AS value,null AS deleted_at WHERE false`)
+  assert.deepEqual((await usdPrices(db,['p'])).get('p')?.map(p=>p.id),['live'])
+})
+
+test('legacy product filters and both trees share snapshot IDs and nested URLs when native legacy_id is absent',async t=>{
+  const db = new PGlite()
+  t.after(()=>db.close())
+  const previous = process.env.DATABASE_URL
+  process.env.DATABASE_URL = 'postgres://127.0.0.1/legacy-category-fixture'
+  t.after(()=>{if (previous === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL=previous})
+  t.mock.method(database(process.env.DATABASE_URL),'query',(sql,params)=>db.query(sql,params))
+  await db.exec(productSpecSchema.join(';'))
+  await db.exec(`CREATE TEMP VIEW product AS SELECT 'p' AS id,'published' AS status,null AS deleted_at,null::jsonb AS metadata;
+    CREATE TEMP VIEW product_category AS
+      SELECT id,handle,handle AS name,parent_category_id,1 AS rank,null::jsonb AS metadata,
+        true AS is_active,false AS is_internal,null AS deleted_at
+      FROM (VALUES ('hc','high-custom',null),('pcat_ring','ring','hc')) c(id,handle,parent_category_id);
+    CREATE TEMP VIEW product_category_product AS SELECT 'p' AS product_id,'pcat_ring' AS product_category_id;
+    CREATE TEMP VIEW d4u_product_favorite_stat AS SELECT 'p' AS product_id,0 AS historical_offset,0 AS wishlist_count`)
+  const ring = {slug:'ring',id:37,url:'/product-category/high-custom/ring/'}
+  const content = {listContentRecords:async({key})=>{
+    assert.equal(key,'category_tree_all')
+    return [{payload:[{slug:'high-custom',id:23,children:[ring]}]}]
+  }}
+  const products = {listProducts:async()=>[{id:'p',variants:[],metadata:{legacy:{id:7}}}]}
+  const scope = {resolve:key=>key===LEGACY_CONTENT ? content : products}
+  async function request(action:string,filters:Record<string,string>={}) {
+    const res:any = {json(data){this.body=data}}
+    await legacy({scope,query:{action,...filters}} as any,res)
+    return res.body
+  }
+  const [root] = await request('category_tree_all')
+  assert.deepEqual(await request('category_tree',{slug:'high-custom'}),root.children)
+  assert.deepEqual([root.children[0].id,root.children[0].url],[ring.id,ring.url])
+  for (const category_ids of ['37','23','pcat_ring']) {
+    const feed = await request('products',{category_ids})
+    assert.equal(feed.total,1)
+    const [child] = feed.products[0].categories
+    assert.deepEqual([child.id,child.url,child.parent],[ring.id,ring.url,root.id])
+  }
+})
+
 test('no price, only deposits, repeated low amount, single full amount and undecidable cases',()=>{
   assert.deepEqual(quotePricing([]).spec,base)
   assert.deepEqual(quotePricing([price(100),price(100)]).spec,{...base,deposit_cents:10000})
