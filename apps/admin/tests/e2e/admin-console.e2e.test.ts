@@ -106,7 +106,11 @@ interface MockCustomOrder {
   updated_at: string
 }
 
-function createRealContractMockMedusa() {
+function createRealContractMockMedusa(options: {
+  consoleOrigin: string
+  expectedBffSecret: string
+}) {
+  const { consoleOrigin, expectedBffSecret } = options
   const tokens: Record<
     string,
     { role: 'superadmin' | 'finance' | 'staff' | 'pending' | 'null_grant'; email: string; name: string }
@@ -118,8 +122,79 @@ function createRealContractMockMedusa() {
     tok_null_grant: { role: 'null_grant', email: 'unassigned@365d4u.com', name: 'Unassigned' },
   }
 
+  let nextHandoffSeq = 1
+  let nextIamSidSeq = 1
+  const iamPendingHandoffs = new Map<
+    string,
+    {
+      consoleTx: string
+      returnTo: string
+      role: 'superadmin' | 'finance' | 'staff' | 'pending'
+      email: string
+      displayName: string
+      subject: string
+      avatarUrl: string | null
+    }
+  >()
+  const iamSessions = new Map<
+    string,
+    {
+      role: 'superadmin' | 'finance' | 'staff' | 'pending'
+      email: string
+      name: string
+      subject: string
+      avatarUrl: string | null
+    }
+  >()
+  const revokedIamSids = new Set<string>()
+
   // Test instrumentation hooks
   const state = {
+    iamConfig: {
+      enabled: true,
+      console_iam_enabled: true,
+      password_login_enabled: true,
+      legacy_feishu_enabled: false,
+      start_path: '/auth/staff/iam/start',
+      logout_path: '/auth/staff/iam/logout',
+    },
+    iamConfigFailMode: 'none' as
+      | 'none'
+      | '503'
+      | 'invalid_json'
+      | 'missing_console_iam'
+      | 'non_boolean_console_iam',
+    staffAccessMeStatusOverride: null as null | 403 | 503 | 401,
+    usersMeStatusOverride: null as null | 401,
+    logoutEndSessionUrl: null as string | null,
+    delayPaymentCardsUntilLogout: false,
+    releaseDelayedPaymentCards: null as (() => void) | null,
+    nextIamStartBehavior: 'success' as 'success' | 'access_pending_redirect',
+    nextRefreshMaxAgeMs: null as number | null,
+    capturedIamStartCalls: [] as Array<{
+      client: string | null
+      returnTo: string | null
+      consoleTx: string | null
+    }>,
+    capturedExchangeCalls: [] as Array<{
+      code: string
+      console_tx: string
+      bffSecret: string
+      origin: string
+    }>,
+    capturedIamAdminAuthChecks: [] as Array<{
+      path: string
+      cookie: string
+      authorization: string
+      bffSecret: string
+      origin: string
+    }>,
+    capturedIamLogoutCalls: [] as Array<{
+      cookie: string
+      bffSecret: string
+      origin: string
+    }>,
+    revokedIamSids,
     failAnomaliesWith503: false,
     failContextWith503: false,
     failNextRefundWith503: false,
@@ -1009,21 +1084,151 @@ function createRealContractMockMedusa() {
     const pathname = url.pathname
     const method = (req.method || 'GET').toUpperCase()
     const auth = req.headers.authorization || ''
-    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
-    const actor = tokens[token] || null
+    const cookieHeader = req.headers.cookie || ''
+    const bffSecretHeader = String(req.headers['x-d4u-console-bff-secret'] || '')
+    const originHeader = String(req.headers.origin || '')
 
+    const iamSidMatch = /(?:^|;\s*)d4u_staff_iam_sid=([^;]+)/.exec(cookieHeader)
+    const iamSid = iamSidMatch ? decodeURIComponent(iamSidMatch[1].trim()) : ''
+
+    let extraResponseHeaders: Record<string, string> = {}
     const sendJson = (status: number, data: unknown) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.writeHead(status, { 'Content-Type': 'application/json', ...extraResponseHeaders })
       res.end(JSON.stringify(data))
     }
 
     if (pathname === '/auth/staff/iam/config' && method === 'GET') {
+      if (state.iamConfigFailMode === '503') {
+        return sendJson(503, { code: 'IAM_UNAVAILABLE', message: 'IAM config temporarily down' })
+      }
+      if (state.iamConfigFailMode === 'invalid_json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('not-valid-json{{{')
+        return
+      }
+      if (state.iamConfigFailMode === 'missing_console_iam') {
+        const { console_iam_enabled: _omitted, ...withoutConsoleFlag } = state.iamConfig
+        return sendJson(200, withoutConsoleFlag)
+      }
+      if (state.iamConfigFailMode === 'non_boolean_console_iam') {
+        return sendJson(200, { ...state.iamConfig, console_iam_enabled: 'true' })
+      }
+      return sendJson(200, { ...state.iamConfig })
+    }
+
+    if (pathname === '/mock-idp/end-session' && method === 'GET') {
+      await new Promise(resolve => setTimeout(resolve, 350))
+      res.writeHead(302, {
+        Location: `${consoleOrigin}/login`,
+        'Cache-Control': 'private, no-store',
+      })
+      res.end()
+      return
+    }
+
+    if (pathname === '/auth/staff/iam/start' && method === 'GET') {
+      const client = url.searchParams.get('client')
+      const returnTo = url.searchParams.get('returnTo') || '/'
+      const consoleTx = url.searchParams.get('console_tx') || ''
+      state.capturedIamStartCalls.push({ client, returnTo, consoleTx })
+
+      if (state.nextIamStartBehavior === 'access_pending_redirect') {
+        state.nextIamStartBehavior = 'success'
+        res.writeHead(302, {
+          Location: `${consoleOrigin}/login?iam_error=access_pending`,
+          'Cache-Control': 'private, no-store',
+        })
+        res.end()
+        return
+      }
+
+      if (client !== 'console' || !consoleTx) {
+        res.writeHead(302, {
+          Location: `${consoleOrigin}/login?iam_error=invalid_state`,
+          'Cache-Control': 'private, no-store',
+        })
+        res.end()
+        return
+      }
+
+      const handoffCode = `handoff_${nextHandoffSeq++}`
+      iamPendingHandoffs.set(handoffCode, {
+        consoleTx,
+        returnTo,
+        role: 'superadmin',
+        email: 'wilson.iam@365d4u.com',
+        displayName: 'Wilson IAM',
+        subject: 'sub_iam_wilson',
+        avatarUrl: 'https://s1-imfile.feishucdn.com/mock-wilson.png',
+      })
+      res.writeHead(302, {
+        Location: `${consoleOrigin}/api/auth/iam/callback?code=${encodeURIComponent(handoffCode)}`,
+        'Cache-Control': 'private, no-store',
+      })
+      res.end()
+      return
+    }
+
+    if (pathname === '/auth/staff/iam/console/exchange' && method === 'POST') {
+      const body = await readRequestBody(req)
+      const code = String(body.code || '')
+      const consoleTx = String(body.console_tx || '')
+      state.capturedExchangeCalls.push({
+        code,
+        console_tx: consoleTx,
+        bffSecret: bffSecretHeader,
+        origin: originHeader,
+      })
+
+      if (bffSecretHeader !== expectedBffSecret || originHeader !== consoleOrigin) {
+        return sendJson(401, { code: 'INVALID_BFF_AUTH', message: 'BFF secret or origin mismatch' })
+      }
+
+      const pending = iamPendingHandoffs.get(code)
+      iamPendingHandoffs.delete(code)
+      if (!pending || !consoleTx || pending.consoleTx !== consoleTx) {
+        return sendJson(401, { code: 'INVALID_STATE', message: 'Handoff code or console_tx mismatch' })
+      }
+
+      const sid = `sid_iam_${nextIamSidSeq++}`
+      iamSessions.set(sid, {
+        role: pending.role,
+        email: pending.email,
+        name: pending.displayName,
+        subject: pending.subject,
+        avatarUrl: pending.avatarUrl,
+      })
+
       return sendJson(200, {
-        enabled: true,
-        password_login_enabled: true,
-        legacy_feishu_enabled: false,
-        start_path: '/auth/staff/iam/start',
-        logout_path: '/auth/staff/iam/logout',
+        sid,
+        return_to: pending.returnTo,
+        max_age_ms: 3_600_000,
+      })
+    }
+
+    if (pathname === '/auth/staff/iam/logout' && method === 'POST') {
+      state.capturedIamLogoutCalls.push({
+        cookie: cookieHeader,
+        bffSecret: bffSecretHeader,
+        origin: originHeader,
+      })
+      if (bffSecretHeader !== expectedBffSecret || originHeader !== consoleOrigin) {
+        return sendJson(401, { code: 'INVALID_BFF_AUTH', message: 'BFF secret or origin mismatch' })
+      }
+      if (iamSid) {
+        iamSessions.delete(iamSid)
+        revokedIamSids.add(iamSid)
+      }
+      if (state.releaseDelayedPaymentCards) {
+        const release = state.releaseDelayedPaymentCards
+        state.releaseDelayedPaymentCards = null
+        state.delayPaymentCardsUntilLogout = false
+        setTimeout(() => release(), 20)
+      }
+      return sendJson(200, {
+        ok: true,
+        revoked: true,
+        end_session_url: state.logoutEndSessionUrl,
       })
     }
 
@@ -1053,11 +1258,67 @@ function createRealContractMockMedusa() {
       return sendJson(401, { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' })
     }
 
+    let actor:
+      | {
+          role: 'superadmin' | 'finance' | 'staff' | 'pending' | 'null_grant'
+          email: string
+          name: string
+          viaIam?: boolean
+          subject?: string
+          avatarUrl?: string | null
+        }
+      | null = null
+
+    if (iamSid) {
+      state.capturedIamAdminAuthChecks.push({
+        path: pathname,
+        cookie: cookieHeader,
+        authorization: auth,
+        bffSecret: bffSecretHeader,
+        origin: originHeader,
+      })
+      // Strictly mirror Medusa authenticateStaffIam invariant: Authorization Bearer MUST NOT coexist!
+      if (auth) {
+        return sendJson(401, {
+          code: 'IAM_BEARER_CONFLICT',
+          message: 'Authorization Bearer must not be sent alongside d4u_staff_iam_sid',
+        })
+      }
+      if (bffSecretHeader !== expectedBffSecret || originHeader !== consoleOrigin) {
+        return sendJson(401, { code: 'INVALID_BFF_AUTH', message: 'Invalid BFF headers for IAM session' })
+      }
+      const iamActor = iamSessions.get(iamSid)
+      if (!iamActor) {
+        return sendJson(401, { code: 'UNAUTHORIZED', message: 'IAM session expired or revoked' })
+      }
+      actor = { ...iamActor, viaIam: true }
+      if (state.nextRefreshMaxAgeMs !== null) {
+        extraResponseHeaders = { 'x-d4u-staff-iam-max-age-ms': String(state.nextRefreshMaxAgeMs) }
+        state.nextRefreshMaxAgeMs = null
+      }
+    } else {
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+      actor = tokens[token] || null
+    }
+
     if (!actor) {
       return sendJson(401, { code: 'UNAUTHORIZED', message: 'Unauthorized' })
     }
 
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      if (state.staffAccessMeStatusOverride !== null) {
+        const overrideStatus = state.staffAccessMeStatusOverride
+        state.staffAccessMeStatusOverride = null
+        return sendJson(overrideStatus, {
+          code:
+            overrideStatus === 401
+              ? 'UNAUTHORIZED'
+              : overrideStatus === 403
+                ? 'ADMIN_ACCESS_PENDING'
+                : 'STAFF_ACCESS_UNAVAILABLE',
+          message: `Mock override status ${overrideStatus}`,
+        })
+      }
       if (actor.role === 'pending') {
         return sendJson(403, { code: 'FORBIDDEN', message: 'Pending staff grant' })
       }
@@ -1103,13 +1364,31 @@ function createRealContractMockMedusa() {
           manage_payment_limit: true,
           custom_order_role: 'admin',
         },
-        auth_provider: 'feishu',
-        iam_profile: { subject: 'sub_wilson', display_name: 'Wilson', email: 'wilson@365d4u.com', avatar_url: null },
+        auth_provider: actor.viaIam ? 'feishu' : 'emailpass',
+        iam_profile: actor.viaIam
+          ? {
+              subject: actor.subject || 'sub_iam_wilson',
+              display_name: actor.name,
+              email: actor.email,
+              avatar_url: actor.avatarUrl ?? null,
+            }
+          : {
+              subject: 'sub_wilson',
+              display_name: 'Wilson',
+              email: 'wilson@365d4u.com',
+              avatar_url: null,
+            },
+        applications: [{ key: 'admin-console', name: '365D4U Console' }],
         pages: [],
       })
     }
 
     if (pathname === '/admin/users/me' && method === 'GET') {
+      if (state.usersMeStatusOverride !== null) {
+        const overrideStatus = state.usersMeStatusOverride
+        state.usersMeStatusOverride = null
+        return sendJson(overrideStatus, { code: 'UNAUTHORIZED', message: 'User session rejected' })
+      }
       return sendJson(200, { user: { id: 'usr_1', email: actor.email, first_name: actor.name, last_name: '' } })
     }
 
@@ -1594,6 +1873,15 @@ function createRealContractMockMedusa() {
     }
 
     if (pathname === '/admin/payment-cards' && method === 'GET') {
+      if (state.delayPaymentCardsUntilLogout) {
+        await new Promise<void>(resolve => {
+          state.releaseDelayedPaymentCards = resolve
+        })
+        // Re-check IAM session after logout revoked it -> return 401 late business error!
+        if (iamSid && !iamSessions.has(iamSid)) {
+          return sendJson(401, { code: 'UNAUTHORIZED', message: 'Session revoked during logout' })
+        }
+      }
       const statusFilter = url.searchParams.get('status')
       const limit = Number(url.searchParams.get('limit') || 20)
       const offset = Number(url.searchParams.get('offset') || 0)
@@ -1738,11 +2026,16 @@ function createRealContractMockMedusa() {
   return { server, state }
 }
 
-test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independent Regressions)', async t => {
+test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contracts + All Independent Regressions)', async t => {
   mkdirSync(SCREENSHOT_DIR, { recursive: true })
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
-  const { server: mockServer, state } = createRealContractMockMedusa()
+  const baseUrl = `http://localhost:${adminPort}`
+  const expectedBffSecret = 'e2e-staff-console-bff-secret-264'
+  const { server: mockServer, state } = createRealContractMockMedusa({
+    consoleOrigin: baseUrl,
+    expectedBffSecret,
+  })
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
@@ -1757,13 +2050,15 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
         ...process.env,
         NODE_ENV: 'production',
         MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        NEXT_PUBLIC_MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        STAFF_CONSOLE_ORIGIN: baseUrl,
+        STAFF_CONSOLE_BFF_SECRET: expectedBffSecret,
         NEXT_PUBLIC_MEDUSA_ADMIN_URL: 'http://127.0.0.1:19000/app',
         NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
       },
       stdio: 'pipe',
     })
 
-    const baseUrl = `http://127.0.0.1:${adminPort}`
     await waitForHttp(`${baseUrl}/login`)
 
     const context = await browser.newContext({
@@ -1772,6 +2067,17 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
     })
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
+
+    const expandEmergencyPassword = async (targetPage: typeof page) => {
+      await targetPage.waitForSelector(
+        '[data-testid="login-emergency-password-toggle"], [data-testid="login-form"]'
+      )
+      const toggle = targetPage.locator('[data-testid="login-emergency-password-toggle"]')
+      if ((await toggle.count()) > 0 && (await targetPage.locator('#login-email').count()) === 0) {
+        await toggle.click()
+        await targetPage.waitForSelector('#login-email')
+      }
+    }
 
     const consoleErrors: string[] = []
     const pageErrors: string[] = []
@@ -1800,15 +2106,159 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       )
     }
 
-    await t.test('1. Auth guard, IAM/password-disabled/null-grant, and custom public port 19000', async () => {
+    await t.test('1. Standalone 365D IAM (Feishu) login/refresh/logout loop, CSRF guard, iam_error alerts & emergency fallback', async () => {
+      // 1a. Unauthenticated navigation to /orders redirects to /login?returnTo=%2Forders
       await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
       assert.ok(page.url().includes('/login'))
+      await assertNoOverflowOrBlur('Login Page 1440x900')
 
+      // Primary 365D IAM button routes through console BFF /api/auth/iam/start (NOT native Medusa /app)
+      await page.waitForSelector('[data-testid="login-feishu-iam-link"]')
       const iamHref = await page.locator('[data-testid="login-feishu-iam-link"]').getAttribute('href')
-      assert.ok(
-        iamHref?.startsWith('http://127.0.0.1:19000/auth/staff/iam/start'),
-        `Expected custom public Medusa origin 19000 in IAM href, got ${iamHref}`
+      assert.equal(
+        iamHref,
+        '/api/auth/iam/start?returnTo=%2Forders',
+        `Expected console BFF IAM start href with returnTo=/orders, got ${iamHref}`
       )
+
+      // 1b. password_login_enabled=false completely hides emergency password form
+      state.iamConfig.password_login_enabled = false
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="login-password-hidden-notice"]')
+      assert.equal(await page.locator('[data-testid="login-form"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="login-emergency-password-toggle"]').count(), 0)
+      assert.equal(await page.locator('#login-email').count(), 0)
+      state.iamConfig.password_login_enabled = true
+
+      // 1c. iam_error=access_pending alert renders clear bilingual guidance
+      await page.goto(`${baseUrl}/login?iam_error=access_pending`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="login-access-pending"]')
+      const pendingText = await page.locator('[data-testid="login-access-pending"]').textContent()
+      assert.ok(
+        pendingText?.includes('365D IAM') && pendingText?.includes('超级管理员'),
+        `Expected clear 365D IAM access_pending guidance, got: ${pendingText}`
+      )
+
+      // 1d. Callback with missing/mismatched console_tx is rejected -> /login?iam_error=invalid_state & tx cookie cleared
+      await context.addCookies([
+        {
+          name: 'd4u_console_iam_tx',
+          value: 'stale_wrong_tx',
+          url: baseUrl,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ])
+      await page.goto(`${baseUrl}/api/auth/iam/callback?code=unknown_handoff`, {
+        waitUntil: 'networkidle',
+      })
+      assert.ok(
+        page.url().includes('/login?iam_error=invalid_state'),
+        `Expected invalid_state redirect on bad callback, got ${page.url()}`
+      )
+      await page.waitForSelector('[data-testid="login-iam-error"]')
+      const cookiesAfterBadCb = await context.cookies(baseUrl)
+      assert.equal(
+        cookiesAfterBadCb.find(c => c.name === 'd4u_console_iam_tx'),
+        undefined,
+        'd4u_console_iam_tx MUST be cleared unconditionally after failed callback'
+      )
+
+      // 1e. Full standalone 365D IAM Feishu login loop returning directly to /orders
+      state.capturedIamStartCalls.length = 0
+      state.capturedExchangeCalls.length = 0
+      state.capturedIamAdminAuthChecks.length = 0
+      state.capturedIamLogoutCalls.length = 0
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="login-feishu-iam-link"]')
+      await page.click('[data-testid="login-feishu-iam-link"]')
+      await page.waitForURL(u => u.pathname === '/orders')
+      await page.waitForSelector('[data-testid="orders-table"]')
+
+      // Verify start & console/exchange contract
+      assert.equal(state.capturedIamStartCalls.length, 1)
+      assert.equal(state.capturedIamStartCalls[0].client, 'console')
+      assert.equal(state.capturedIamStartCalls[0].returnTo, '/orders')
+      assert.ok((state.capturedIamStartCalls[0].consoleTx || '').length >= 32)
+
+      assert.equal(state.capturedExchangeCalls.length, 1)
+      assert.equal(state.capturedExchangeCalls[0].console_tx, state.capturedIamStartCalls[0].consoleTx)
+      assert.equal(state.capturedExchangeCalls[0].bffSecret, expectedBffSecret)
+      assert.equal(state.capturedExchangeCalls[0].origin, baseUrl)
+
+      // Verify HttpOnly d4u_staff_iam_sid cookie set & tx/emergency cookies absent
+      const cookiesAfterIamLogin = await context.cookies(baseUrl)
+      const iamSidCookie = cookiesAfterIamLogin.find(c => c.name === 'd4u_staff_iam_sid')
+      assert.ok(iamSidCookie, 'Expected d4u_staff_iam_sid cookie after IAM callback')
+      assert.equal(iamSidCookie.httpOnly, true)
+      assert.equal(iamSidCookie.sameSite, 'Lax')
+      assert.equal(cookiesAfterIamLogin.find(c => c.name === 'd4u_console_iam_tx'), undefined)
+      assert.equal(cookiesAfterIamLogin.find(c => c.name === 'd4u_admin_token'), undefined)
+
+      // Verify /api/admin/* & /api/auth/session forwarded d4u_staff_iam_sid Cookie + BFF secret + Origin and ZERO Authorization Bearer!
+      assert.ok(
+        state.capturedIamAdminAuthChecks.length >= 2,
+        'Expected authenticated IAM upstream calls for session and /api/admin/*'
+      )
+      for (const check of state.capturedIamAdminAuthChecks) {
+        assert.equal(check.authorization, '', `IAM request to ${check.path} MUST NOT send Authorization header`)
+        assert.ok(check.cookie.includes(`d4u_staff_iam_sid=${iamSidCookie.value}`))
+        assert.equal(check.bffSecret, expectedBffSecret)
+        assert.equal(check.origin, baseUrl)
+      }
+
+      // Verify sidebar displays 365D IAM profile (display_name, email, 365D IAM 已认证)
+      await page.waitForSelector('[data-testid="staff-profile-name"]')
+      assert.equal(await page.locator('[data-testid="staff-profile-name"]').textContent(), 'Wilson IAM')
+      assert.equal(await page.locator('[data-testid="staff-profile-email"]').textContent(), 'wilson.iam@365d4u.com')
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').textContent(), '365D IAM 已认证')
+
+      // 1f. Silent TTL refresh via x-d4u-staff-iam-max-age-ms updates browser cookie expiration
+      const prevExpires = iamSidCookie.expires
+      state.nextRefreshMaxAgeMs = 7_200_000 // 2 hours (longer than initial 1 hour)
+      const refreshProbeRes: Response = await fetch(`${baseUrl}/api/admin/custom-orders/context`, {
+        headers: { Cookie: `d4u_staff_iam_sid=${iamSidCookie.value}` },
+      })
+      assert.equal(refreshProbeRes.status, 200)
+      const refreshSetCookie = refreshProbeRes.headers.get('set-cookie') || ''
+      assert.match(
+        refreshSetCookie,
+        /d4u_staff_iam_sid=.*Max-Age=7200/,
+        `Expected refreshed d4u_staff_iam_sid Set-Cookie with Max-Age=7200, got: ${refreshSetCookie}`
+      )
+      assert.ok(prevExpires > 0)
+
+      // 1g. BFF CSRF same-origin enforcement rejects cross-origin POSTs with 403 CSRF_FORBIDDEN
+      for (const endpoint of ['/api/admin/custom-orders', '/api/auth/logout', '/api/auth/login']) {
+        const csrfRes: Response = await fetch(`${baseUrl}${endpoint}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://evil.attacker.example',
+            Cookie: `d4u_staff_iam_sid=${iamSidCookie.value}`,
+          },
+          body: JSON.stringify({}),
+        })
+        assert.equal(csrfRes.status, 403, `Expected 403 CSRF_FORBIDDEN on cross-origin POST ${endpoint}`)
+        const csrfJson = (await csrfRes.json()) as { code?: string }
+        assert.equal(csrfJson.code, 'CSRF_FORBIDDEN')
+      }
+
+      // 1h. Click Sign Out in sidebar -> revokes upstream IAM session via /auth/staff/iam/logout & returns to /login
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.click('[data-testid="staff-logout-btn"]')
+      await page.waitForURL(u => u.pathname === '/login')
+      assert.equal(state.capturedIamLogoutCalls.length, 1)
+      assert.equal(state.capturedIamLogoutCalls[0].bffSecret, expectedBffSecret)
+      assert.equal(state.capturedIamLogoutCalls[0].origin, baseUrl)
+      assert.ok(state.revokedIamSids.has(iamSidCookie.value), 'Upstream IAM session sid must be revoked')
+      const cookiesAfterLogout = await context.cookies(baseUrl)
+      assert.equal(cookiesAfterLogout.find(c => c.name === 'd4u_staff_iam_sid'), undefined)
+
+      // 1i. Emergency password fallback flows: PASSWORD_LOGIN_DISABLED, null-grant pending, and superadmin login
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      assert.ok(page.url().includes('/login'))
+      await expandEmergencyPassword(page)
 
       // PASSWORD_LOGIN_DISABLED distinct alert
       await page.fill('#login-email', 'disabled@365d4u.com')
@@ -1822,11 +2272,12 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       await page.click('[data-testid="login-submit"]')
       await page.waitForSelector('[data-testid="login-access-pending"]')
 
-      // Superadmin login -> honors returnTo=/orders
+      // Superadmin emergency password login -> honors returnTo=/orders & shows 应急密码登录 badge
       await page.fill('#login-email', 'wilson@365d4u.com')
       await page.fill('#login-password', 'secret123')
       await page.click('[data-testid="login-submit"]')
       await page.waitForSelector('[data-testid="orders-table"]')
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').textContent(), '应急密码登录')
 
       const superLink = await page.locator('[data-testid="superadmin-medusa-link"]').getAttribute('href')
       assert.equal(superLink, 'http://127.0.0.1:19000/app')
@@ -2333,6 +2784,7 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       const staffPage = await staffCtx.newPage()
       state.capturedOutboxRoles.length = 0
       await staffPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+      await expandEmergencyPassword(staffPage)
       await staffPage.fill('#login-email', 'ada@365d4u.com')
       await staffPage.fill('#login-password', 'secret123')
       await staffPage.click('[data-testid="login-submit"]')
@@ -2377,6 +2829,7 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       const finCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
       const finPage = await finCtx.newPage()
       await finPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+      await expandEmergencyPassword(finPage)
       await finPage.fill('#login-email', 'fin@365d4u.com')
       await finPage.fill('#login-password', 'secret123')
       await finPage.click('[data-testid="login-submit"]')
@@ -2508,6 +2961,361 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
         `Post-reload direct manual re-entry MUST reuse exact same K1 (${firstKey}), got ${state.capturedRefundKeys[1]}!`
       )
       assert.equal(state.capturedRefundPosts[1].path, '/admin/custom-orders/co_01/refunds')
+    })
+
+    await t.test('10. R2 Codex Regressions: 6-combo IAM matrix (P1-01), config 503/invalid retry (P2-03), session 200/403/503/401 refresh (P2-02) & late-401 logout suppression (P2-01)', async () => {
+      const r2Ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+      const r2Page = await r2Ctx.newPage()
+      r2Page.setDefaultTimeout(10_000)
+
+      try {
+        // 10a. P1-01: All 6 (enabled x console_iam_enabled x password_login_enabled) combinations
+        const matrix: Array<{
+          enabled: boolean
+          console_iam_enabled: boolean
+          password_login_enabled: boolean
+          expectIamButton: boolean
+          expectUnconfiguredAlert: boolean
+          expectExpandedPasswordForm: boolean
+          expectCollapsedPasswordToggle: boolean
+          expectPasswordHiddenNotice: boolean
+          expectNoMethodsAlert: boolean
+        }> = [
+          {
+            enabled: true,
+            console_iam_enabled: false,
+            password_login_enabled: false,
+            expectIamButton: false,
+            expectUnconfiguredAlert: true,
+            expectExpandedPasswordForm: false,
+            expectCollapsedPasswordToggle: false,
+            expectPasswordHiddenNotice: false,
+            expectNoMethodsAlert: true,
+          },
+          {
+            enabled: true,
+            console_iam_enabled: false,
+            password_login_enabled: true,
+            expectIamButton: false,
+            expectUnconfiguredAlert: true,
+            expectExpandedPasswordForm: true,
+            expectCollapsedPasswordToggle: false,
+            expectPasswordHiddenNotice: false,
+            expectNoMethodsAlert: false,
+          },
+          {
+            enabled: false,
+            console_iam_enabled: false,
+            password_login_enabled: false,
+            expectIamButton: false,
+            expectUnconfiguredAlert: false,
+            expectExpandedPasswordForm: false,
+            expectCollapsedPasswordToggle: false,
+            expectPasswordHiddenNotice: false,
+            expectNoMethodsAlert: true,
+          },
+          {
+            enabled: false,
+            console_iam_enabled: false,
+            password_login_enabled: true,
+            expectIamButton: false,
+            expectUnconfiguredAlert: false,
+            expectExpandedPasswordForm: true,
+            expectCollapsedPasswordToggle: false,
+            expectPasswordHiddenNotice: false,
+            expectNoMethodsAlert: false,
+          },
+          {
+            enabled: true,
+            console_iam_enabled: true,
+            password_login_enabled: false,
+            expectIamButton: true,
+            expectUnconfiguredAlert: false,
+            expectExpandedPasswordForm: false,
+            expectCollapsedPasswordToggle: false,
+            expectPasswordHiddenNotice: true,
+            expectNoMethodsAlert: false,
+          },
+          {
+            enabled: true,
+            console_iam_enabled: true,
+            password_login_enabled: true,
+            expectIamButton: true,
+            expectUnconfiguredAlert: false,
+            expectExpandedPasswordForm: false,
+            expectCollapsedPasswordToggle: true,
+            expectPasswordHiddenNotice: false,
+            expectNoMethodsAlert: false,
+          },
+        ]
+
+        state.capturedIamStartCalls.length = 0
+        for (const row of matrix) {
+          state.iamConfig.enabled = row.enabled
+          state.iamConfig.console_iam_enabled = row.console_iam_enabled
+          state.iamConfig.password_login_enabled = row.password_login_enabled
+
+          await r2Page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+          await r2Page.waitForFunction(
+            () => document.querySelectorAll('[data-testid="login-config-loading"]').length === 0
+          )
+
+          const label = `enabled=${row.enabled}, console=${row.console_iam_enabled}, pwd=${row.password_login_enabled}`
+          assert.equal(
+            await r2Page.locator('[data-testid="login-feishu-iam-link"]').count(),
+            row.expectIamButton ? 1 : 0,
+            `[${label}] login-feishu-iam-link count mismatch`
+          )
+          assert.equal(
+            await r2Page.locator('a[href*="/api/auth/iam/start"]').count(),
+            row.expectIamButton ? 1 : 0,
+            `[${label}] /api/auth/iam/start link count mismatch`
+          )
+          assert.equal(
+            await r2Page.locator('[data-testid="login-console-iam-unconfigured"]').count(),
+            row.expectUnconfiguredAlert ? 1 : 0,
+            `[${label}] login-console-iam-unconfigured count mismatch`
+          )
+          if (row.expectUnconfiguredAlert) {
+            const unconfText = await r2Page
+              .locator('[data-testid="login-console-iam-unconfigured"]')
+              .textContent()
+            assert.ok(
+              unconfText?.includes('365D IAM') && unconfText?.includes('超级管理员'),
+              `[${label}] Unconfigured warning must show employee-facing guidance, got: ${unconfText}`
+            )
+            assert.ok(
+              !unconfText?.includes('STAFF_CONSOLE_BFF_SECRET') &&
+                !unconfText?.includes('STAFF_CONSOLE_ORIGIN'),
+              `[${label}] Unconfigured warning must NOT expose internal env var names, got: ${unconfText}`
+            )
+          }
+          assert.equal(
+            await r2Page.locator('[data-testid="login-form"]').count(),
+            row.expectExpandedPasswordForm ? 1 : 0,
+            `[${label}] login-form count mismatch`
+          )
+          assert.equal(
+            await r2Page.locator('[data-testid="login-emergency-password-toggle"]').count(),
+            row.expectCollapsedPasswordToggle ? 1 : 0,
+            `[${label}] login-emergency-password-toggle count mismatch`
+          )
+          assert.equal(
+            await r2Page.locator('[data-testid="login-password-hidden-notice"]').count(),
+            row.expectPasswordHiddenNotice ? 1 : 0,
+            `[${label}] login-password-hidden-notice count mismatch`
+          )
+          assert.equal(
+            await r2Page.locator('[data-testid="login-no-methods-available"]').count(),
+            row.expectNoMethodsAlert ? 1 : 0,
+            `[${label}] login-no-methods-available count mismatch`
+          )
+        }
+        assert.equal(
+          state.capturedIamStartCalls.length,
+          0,
+          'Matrix rendering with console_iam_enabled=false must trigger zero /auth/staff/iam/start requests'
+        )
+
+        // 10b. P2-03: /api/auth/iam-config 503 & invalid JSON never forge password_login_enabled=true; Retry recovers
+        state.iamConfigFailMode = '503'
+        const cfg503Res: Response = await fetch(`${baseUrl}/api/auth/iam-config`)
+        assert.equal(cfg503Res.status, 503)
+        const cfg503Json = (await cfg503Res.json()) as {
+          config_unavailable?: boolean
+          password_login_enabled?: boolean
+          console_iam_enabled?: boolean
+        }
+        assert.equal(cfg503Json.config_unavailable, true)
+        assert.equal(cfg503Json.password_login_enabled, false)
+        assert.equal(cfg503Json.console_iam_enabled, false)
+
+        await r2Page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+        await r2Page.waitForSelector('[data-testid="login-config-unavailable"]')
+        assert.equal(await r2Page.locator('[data-testid="login-form"]').count(), 0)
+        assert.equal(await r2Page.locator('[data-testid="login-feishu-iam-link"]').count(), 0)
+
+        // Invalid JSON, missing console_iam_enabled, and non-boolean console_iam_enabled all return 503 unavailable and never show password form
+        for (const mode of ['invalid_json', 'missing_console_iam', 'non_boolean_console_iam'] as const) {
+          state.iamConfigFailMode = mode
+          const badCfgRes: Response = await fetch(`${baseUrl}/api/auth/iam-config`)
+          assert.equal(badCfgRes.status, 503, `Expected 503 for iamConfigFailMode=${mode}`)
+          const badCfgJson = (await badCfgRes.json()) as {
+            config_unavailable?: boolean
+            password_login_enabled?: boolean
+          }
+          assert.equal(badCfgJson.config_unavailable, true)
+          assert.equal(badCfgJson.password_login_enabled, false)
+
+          await r2Page.click('[data-testid="login-config-retry-btn"]')
+          await r2Page.waitForSelector('[data-testid="login-config-unavailable"]')
+          assert.equal(await r2Page.locator('[data-testid="login-form"]').count(), 0)
+        }
+
+        // Recover config -> Retry restores primary 365D IAM sign-in button
+        state.iamConfigFailMode = 'none'
+        state.iamConfig.enabled = true
+        state.iamConfig.console_iam_enabled = true
+        state.iamConfig.password_login_enabled = true
+        await r2Page.click('[data-testid="login-config-retry-btn"]')
+        await r2Page.waitForSelector('[data-testid="login-feishu-iam-link"]')
+        assert.equal(await r2Page.locator('[data-testid="login-config-unavailable"]').count(), 0)
+
+        // 10c. P2-02: /api/auth/session preserves x-d4u-staff-iam-max-age-ms refresh cookie on 200, 503, 403; omits on no-header; clears on 401
+        await r2Page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+        await r2Page.waitForSelector('[data-testid="login-feishu-iam-link"]')
+        await r2Page.click('[data-testid="login-feishu-iam-link"]')
+        await r2Page.waitForURL(u => u.pathname === '/orders')
+        await r2Page.waitForSelector('[data-testid="orders-table"]')
+
+        const r2Cookies = await r2Ctx.cookies(baseUrl)
+        const r2Sid = r2Cookies.find(c => c.name === 'd4u_staff_iam_sid')?.value
+        assert.ok(r2Sid, 'Expected d4u_staff_iam_sid after IAM login in r2Ctx')
+
+        // 200 with refresh header -> 200 + Max-Age=5400
+        state.nextRefreshMaxAgeMs = 5_400_000
+        const sess200Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sess200Res.status, 200)
+        assert.match(sess200Res.headers.get('set-cookie') || '', /d4u_staff_iam_sid=.*Max-Age=5400/)
+
+        // 503 with refresh header -> 503 + Max-Age=7200 (NEVER drop refresh cookie on 503!)
+        state.staffAccessMeStatusOverride = 503
+        state.nextRefreshMaxAgeMs = 7_200_000
+        const sess503Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sess503Res.status, 503)
+        assert.match(
+          sess503Res.headers.get('set-cookie') || '',
+          /d4u_staff_iam_sid=.*Max-Age=7200/,
+          'Session route MUST sync refreshed d4u_staff_iam_sid cookie even on upstream 503'
+        )
+
+        // 403 with refresh header -> 403 + Max-Age=6600
+        state.staffAccessMeStatusOverride = 403
+        state.nextRefreshMaxAgeMs = 6_600_000
+        const sess403Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sess403Res.status, 403)
+        assert.match(sess403Res.headers.get('set-cookie') || '', /d4u_staff_iam_sid=.*Max-Age=6600/)
+
+        // 200 without refresh header -> 200 + no Set-Cookie
+        state.nextRefreshMaxAgeMs = null
+        const sessNoRefreshRes: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sessNoRefreshRes.status, 200)
+        assert.equal(sessNoRefreshRes.headers.get('set-cookie'), null)
+
+        // 401 with refresh header -> 401 + Max-Age=0 clear (401 clear ALWAYS takes priority)
+        state.staffAccessMeStatusOverride = 401
+        state.nextRefreshMaxAgeMs = 7_200_000
+        const sess401Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sess401Res.status, 401)
+        const sess401SetCookie = sess401Res.headers.get('set-cookie') || ''
+        assert.match(sess401SetCookie, /d4u_staff_iam_sid=;.*Max-Age=0/)
+        assert.doesNotMatch(sess401SetCookie, /Max-Age=7200/)
+
+        // /admin/staff-access/me 200+refresh followed by /admin/users/me 401 -> MUST return 401, authenticated=false, clear cookie, never refresh!
+        state.nextRefreshMaxAgeMs = 7_200_000
+        state.usersMeStatusOverride = 401
+        const sessUsers401Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sessUsers401Res.status, 401)
+        const sessUsers401Json = (await sessUsers401Res.json()) as { authenticated?: boolean }
+        assert.equal(sessUsers401Json.authenticated, false)
+        const sessUsers401SetCookie = sessUsers401Res.headers.get('set-cookie') || ''
+        assert.match(sessUsers401SetCookie, /d4u_staff_iam_sid=;.*Max-Age=0/)
+        assert.doesNotMatch(sessUsers401SetCookie, /Max-Age=7200/)
+
+        // 10d. P2-01: Late business 401 during logout (both non-empty delayed end_session_url and null end_session_url)
+        for (const endSessionUrl of [
+          `http://127.0.0.1:${mockPort}/mock-idp/end-session`,
+          null,
+        ]) {
+          const logoutCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+          const logoutPage = await logoutCtx.newPage()
+          logoutPage.setDefaultTimeout(10_000)
+
+          try {
+            // Log in via IAM and hold /api/admin/payment-cards in flight until logout revokes session
+            state.logoutEndSessionUrl = endSessionUrl
+            state.delayPaymentCardsUntilLogout = true
+            state.releaseDelayedPaymentCards = null
+
+            await logoutPage.goto(`${baseUrl}/orders`, { waitUntil: 'domcontentloaded' })
+            await logoutPage.waitForSelector('[data-testid="login-feishu-iam-link"]')
+            await logoutPage.click('[data-testid="login-feishu-iam-link"]')
+            await logoutPage.waitForURL(u => u.pathname === '/orders')
+            await logoutPage.waitForSelector('[data-testid="orders-table"]')
+
+            // Wait until the held /api/admin/payment-cards request is genuinely in flight on mock backend
+            const waitDeadline = Date.now() + 5000
+            while (!state.releaseDelayedPaymentCards && Date.now() < waitDeadline) {
+              await logoutPage.waitForTimeout(50)
+            }
+            assert.ok(
+              state.releaseDelayedPaymentCards !== null,
+              'Expected held /api/admin/payment-cards request to be in flight before logout'
+            )
+
+            let postLogoutSessionCalls = 0
+            const postLogoutLoginReturnToUrls: string[] = []
+            let trackingLogout = false
+            logoutPage.on('request', req => {
+              if (!trackingLogout) return
+              const u = req.url()
+              if (u.includes('/api/auth/session')) postLogoutSessionCalls++
+              if (u.includes('/login?returnTo=')) postLogoutLoginReturnToUrls.push(u)
+            })
+
+            await logoutPage.click('[data-testid="staff-menu-trigger"]')
+            trackingLogout = true
+            await logoutPage.click('[data-testid="staff-logout-btn"]')
+            await logoutPage.waitForURL(u => u.pathname === '/login')
+            await logoutPage.waitForTimeout(300)
+
+            assert.equal(
+              new URL(logoutPage.url()).search,
+              '',
+              `Logout (${endSessionUrl ? 'end_session_url' : 'local'}) must land cleanly on /login without returnTo, got ${logoutPage.url()}`
+            )
+            assert.equal(
+              postLogoutSessionCalls,
+              0,
+              `Late business 401 during logout (${endSessionUrl ? 'end_session_url' : 'local'}) MUST NOT fire extra /api/auth/session calls`
+            )
+            assert.deepEqual(
+              postLogoutLoginReturnToUrls,
+              [],
+              `Late business 401 during logout (${endSessionUrl ? 'end_session_url' : 'local'}) MUST NOT trigger /login?returnTo=... navigation`
+            )
+          } finally {
+            state.delayPaymentCardsUntilLogout = false
+            state.releaseDelayedPaymentCards?.()
+            state.releaseDelayedPaymentCards = null
+            state.logoutEndSessionUrl = null
+            await logoutCtx.close()
+          }
+        }
+      } finally {
+        state.iamConfigFailMode = 'none'
+        state.staffAccessMeStatusOverride = null
+        state.usersMeStatusOverride = null
+        state.nextRefreshMaxAgeMs = null
+        state.logoutEndSessionUrl = null
+        state.delayPaymentCardsUntilLogout = false
+        state.iamConfig.enabled = true
+        state.iamConfig.console_iam_enabled = true
+        state.iamConfig.password_login_enabled = true
+        await r2Ctx.close()
+      }
     })
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join('; ')}`)

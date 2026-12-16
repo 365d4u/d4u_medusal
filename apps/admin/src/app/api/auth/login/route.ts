@@ -4,12 +4,18 @@ import {
   getPublicMedusaAdminUrl,
   getPublicStorefrontUrl,
 } from '@/lib/bff/config'
-import { buildAuthCookieHeader, shouldSetSecureCookie } from '@/lib/bff/cookies'
+import { buildPasswordLoginCookieHeaders, shouldSetSecureCookie } from '@/lib/bff/cookies'
+import { createCsrfForbiddenResponse, validateCsrfSameOrigin } from '@/lib/bff/csrf'
 import type { StaffGrant, StaffIamProfile, StaffPageDefinition } from '@/lib/admin-types'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: Request) {
+  const csrf = validateCsrfSameOrigin(request)
+  if (!csrf.ok) {
+    return createCsrfForbiddenResponse(csrf.message)
+  }
+
   let body: { email?: unknown; password?: unknown }
   try {
     body = (await request.json()) as { email?: unknown; password?: unknown }
@@ -58,7 +64,7 @@ export async function POST(request: Request) {
         {
           code: 'PASSWORD_LOGIN_DISABLED',
           message:
-            '当前环境已关闭密码登录，请使用飞书 IAM 登录。/ Password login is disabled while Staff IAM is active.',
+            '当前环境已关闭密码登录，请使用 365D IAM（飞书）登录。/ Password login is disabled while Staff IAM is active.',
         },
         { status: 403 }
       )
@@ -136,8 +142,12 @@ export async function POST(request: Request) {
     )
   }
 
-  let userInfo: { id?: string; email?: string | null; first_name?: string | null; last_name?: string | null } | null =
-    { email }
+  let userInfo: {
+    id?: string
+    email?: string | null
+    first_name?: string | null
+    last_name?: string | null
+  } | null = { email }
   try {
     const userRes = await fetch(`${backendUrl}/admin/users/me`, {
       method: 'GET',
@@ -146,7 +156,12 @@ export async function POST(request: Request) {
     })
     if (userRes.ok) {
       const userPayload = (await userRes.json().catch(() => null)) as {
-        user?: { id?: string; email?: string | null; first_name?: string | null; last_name?: string | null }
+        user?: {
+          id?: string
+          email?: string | null
+          first_name?: string | null
+          last_name?: string | null
+        }
       } | null
       if (userPayload?.user) {
         userInfo = userPayload.user
@@ -159,6 +174,7 @@ export async function POST(request: Request) {
   const secure = shouldSetSecureCookie(request.headers, request.url)
   const response = NextResponse.json({
     authenticated: true,
+    auth_mode: 'password_emergency',
     grant: meJson.grant,
     auth_provider: meJson.auth_provider ?? 'emailpass',
     iam_profile: meJson.iam_profile ?? null,
@@ -170,6 +186,9 @@ export async function POST(request: Request) {
     },
   })
   response.headers.set('Cache-Control', 'private, no-store')
-  response.headers.append('Set-Cookie', buildAuthCookieHeader(token, { secure }))
+  // Mutual exclusion: clear d4u_staff_iam_sid & d4u_console_iam_tx when emergency password login succeeds
+  for (const cookie of buildPasswordLoginCookieHeaders(token, { secure })) {
+    response.headers.append('Set-Cookie', cookie)
+  }
   return response
 }
