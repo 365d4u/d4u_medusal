@@ -3,14 +3,19 @@ import type { StaffGrant, StaffRole } from './admin-types'
 export type NavSectionId = 'operations' | 'finance_data' | 'settings'
 
 export interface NavPermissions {
+  hasActiveGrant: boolean
   isSuperAdmin: boolean
   canAccessOrders: boolean
+  canAccessNativeOrders: boolean
   canAccessCustomOrders: boolean
+  canAccessLegacyWp: boolean
+  canAccessLegacyInvoices: boolean
   canAccessLegacyOrders: boolean
   canAccessProducts: boolean
   canAccessCustomers: boolean
   canAccessReviews: boolean
   canAccessFinance: boolean
+  canAdminCustomOrders: boolean
   canAccessAnalytics: boolean
   canAccessSettingsStaff: boolean
   canAccessSettingsStore: boolean
@@ -43,16 +48,21 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
 }
 
 export function resolveNavPermissions(grant: StaffGrant | null | undefined): NavPermissions {
-  if (!grant || !grant.enabled) {
+  if (!grant || grant.enabled !== true) {
     return {
+      hasActiveGrant: false,
       isSuperAdmin: false,
       canAccessOrders: false,
+      canAccessNativeOrders: false,
       canAccessCustomOrders: false,
+      canAccessLegacyWp: false,
+      canAccessLegacyInvoices: false,
       canAccessLegacyOrders: false,
       canAccessProducts: false,
       canAccessCustomers: false,
       canAccessReviews: false,
       canAccessFinance: false,
+      canAdminCustomOrders: false,
       canAccessAnalytics: false,
       canAccessSettingsStaff: false,
       canAccessSettingsStore: false,
@@ -68,24 +78,32 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const pages = new Set(grant.pages || [])
 
   const finance = superAdmin || role === 'finance' || role === 'admin'
+  const adminRole = superAdmin || role === 'admin'
   const analytics = superAdmin || pages.has('tracking')
-  const orders = superAdmin || pages.has('orders') || pages.has('custom-orders') || pages.has('invoices')
+  const nativeOrders = superAdmin || pages.has('orders')
   const customOrders = superAdmin || pages.has('custom-orders')
-  const legacyOrders = superAdmin || pages.has('orders') || pages.has('invoices')
+  const legacyWp = superAdmin || pages.has('orders')
+  const legacyInvoices = superAdmin || pages.has('invoices')
+  const orders = superAdmin || pages.has('orders') || pages.has('custom-orders') || pages.has('invoices')
   const products = superAdmin || pages.has('products')
   const customers = superAdmin || pages.has('customers')
   const reviews = superAdmin || pages.has('reviews') || pages.has('product-reviews')
   const settingsStore = superAdmin || pages.has('store-settings') || pages.has('email-log')
 
   return {
+    hasActiveGrant: true,
     isSuperAdmin: superAdmin,
     canAccessOrders: orders,
+    canAccessNativeOrders: nativeOrders,
     canAccessCustomOrders: customOrders,
-    canAccessLegacyOrders: legacyOrders,
+    canAccessLegacyWp: legacyWp,
+    canAccessLegacyInvoices: legacyInvoices,
+    canAccessLegacyOrders: legacyWp || legacyInvoices,
     canAccessProducts: products,
     canAccessCustomers: customers,
     canAccessReviews: reviews,
     canAccessFinance: finance,
+    canAdminCustomOrders: adminRole,
     canAccessAnalytics: analytics,
     canAccessSettingsStaff: superAdmin,
     canAccessSettingsStore: settingsStore,

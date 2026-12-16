@@ -3,6 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
@@ -10,13 +11,23 @@ import {
   ExternalLink,
   MapPin,
   Package,
+  ShieldAlert,
 } from 'lucide-react'
-import { adminApi } from '@/lib/api-client'
-import type { CustomOrderDetailResponse, OrderCenterDetail } from '@/lib/admin-types'
-import { evaluateStageWatermarks, formatDateTime, formatMoney } from '@/lib/format'
+import { adminApi, AdminApiError } from '@/lib/api-client'
+import type {
+  CustomOrderDetailResponse,
+  NativeMedusaOrderRecord,
+  OrderCenterDetail,
+} from '@/lib/admin-types'
+import {
+  formatDateTime,
+  formatMinorAmount,
+  formatMoney,
+  getStageDisplayLabel,
+  translateBlockingReason,
+} from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
-import { getPublicMedusaAdminUrl } from '@/lib/bff/config'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -42,58 +53,81 @@ export function OrderDetailSheet({
   onOpenChange: (open: boolean) => void
 }) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, publicMedusaAdminUrl } = useStaffSession()
   const [loading, setLoading] = React.useState(false)
   const [customDetail, setCustomDetail] = React.useState<CustomOrderDetailResponse | null>(null)
-  const [standardDetail, setStandardDetail] = React.useState<OrderCenterDetail | null>(null)
+  const [orderCenterDetail, setOrderCenterDetail] = React.useState<OrderCenterDetail | null>(null)
+  const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderRecord | null>(null)
+  const [nativeStatus, setNativeStatus] = React.useState<'idle' | 'loaded' | 'forbidden' | 'error'>(
+    'idle'
+  )
   const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
-    if (!open || !order) return
-    let active = true
+    if (!open || !order) {
+      setCustomDetail(null)
+      setOrderCenterDetail(null)
+      setNativeOrder(null)
+      setNativeStatus('idle')
+      setError(null)
+      return
+    }
+
+    const controller = new AbortController()
     setLoading(true)
     setError(null)
     setCustomDetail(null)
-    setStandardDetail(null)
+    setOrderCenterDetail(null)
+    setNativeOrder(null)
+    setNativeStatus('idle')
 
-    if (order.kind === 'custom') {
-      const targetId = order.customRecord?.id || order.id
-      adminApi
-        .getCustomOrderDetail(targetId)
-        .then(res => {
-          if (active) setCustomDetail(res)
-        })
-        .catch(err => {
-          if (active) setError(err instanceof Error ? err.message : 'Failed to load detail')
-        })
-        .finally(() => {
-          if (active) setLoading(false)
-        })
-    } else {
-      adminApi
-        .getOrderCenterDetail(order.id)
-        .then(res => {
-          if (active) setStandardDetail(res)
-        })
-        .catch(err => {
-          if (active) setError(err instanceof Error ? err.message : 'Failed to load detail')
-        })
-        .finally(() => {
-          if (active) setLoading(false)
-        })
+    const run = async () => {
+      try {
+        if (order.kind === 'custom') {
+          const targetId = order.customRecord?.id || order.id
+          const res = await adminApi.getCustomOrderDetail(targetId, controller.signal)
+          if (!controller.signal.aborted) setCustomDetail(res)
+        } else {
+          const oc = await adminApi.getOrderCenterDetail(order.id, controller.signal)
+          if (controller.signal.aborted) return
+          setOrderCenterDetail(oc)
+
+          if (permissions.canAccessNativeOrders && order.kind === 'standard') {
+            try {
+              const nat = await adminApi.getNativeOrder(order.id, controller.signal)
+              if (!controller.signal.aborted) {
+                setNativeOrder(nat)
+                setNativeStatus('loaded')
+              }
+            } catch (natErr) {
+              if (!controller.signal.aborted) {
+                setNativeStatus(
+                  natErr instanceof AdminApiError && natErr.status === 403 ? 'forbidden' : 'error'
+                )
+              }
+            }
+          } else if (!permissions.canAccessNativeOrders) {
+            setNativeStatus('forbidden')
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : t('加载详情失败', 'Failed to load detail'))
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
     }
 
-    return () => {
-      active = false
-    }
-  }, [open, order])
+    void run()
+    return () => controller.abort()
+  }, [open, order, permissions.canAccessNativeOrders, t])
 
-  const watermarks = React.useMemo(() => {
-    if (!order || order.kind !== 'custom') return []
-    const paid = customDetail?.progress?.total_paid_cents ?? order.paidCents
-    const total = customDetail?.progress?.grand_total_cents ?? order.totalCents
-    return evaluateStageWatermarks(paid, total)
-  }, [order, customDetail])
+  const unpricedLabel = t('待核对', 'Unpriced')
+  const nativeAdminOrderHref =
+    publicMedusaAdminUrl && order
+      ? `${publicMedusaAdminUrl}/orders/${encodeURIComponent(order.id)}`
+      : null
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -104,15 +138,29 @@ export function OrderDetailSheet({
       >
         <SheetHeader>
           <div className="flex items-center gap-2">
-            <SheetTitle className="tabular-nums">{order?.orderNo || '—'}</SheetTitle>
+            <SheetTitle className="tabular-nums">
+              {customDetail?.order.order_no || orderCenterDetail?.order_no || order?.orderNo || '—'}
+            </SheetTitle>
             {order && (
               <Badge variant={order.kind === 'custom' ? 'default' : 'secondary'}>
-                {order.kind === 'custom' ? t('定制单', 'Custom') : t('现货单', 'Standard')}
+                {order.kind === 'custom'
+                  ? t('定制单', 'Custom')
+                  : order.kind === 'invoice'
+                    ? t('老账单', 'Invoice')
+                    : t('现货单', 'Standard')}
               </Badge>
             )}
           </div>
           <SheetDescription>
-            {order ? `${order.customerEmail} · ${formatDateTime(order.createdAt, locale)}` : ''}
+            {order
+              ? `${
+                  customDetail?.order.customer_email ||
+                  nativeOrder?.email ||
+                  nativeOrder?.customer?.email ||
+                  order.customerEmail ||
+                  t('客户邮箱未投影', 'Email not projected')
+                } · ${formatDateTime(order.createdAt, locale)}`
+              : ''}
           </SheetDescription>
         </SheetHeader>
 
@@ -124,83 +172,107 @@ export function OrderDetailSheet({
               <Skeleton className="h-28 w-full rounded-lg" />
             </div>
           ) : error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700">
-              {error}
+            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
-          ) : order?.kind === 'custom' ? (
+          ) : order?.kind === 'custom' && customDetail ? (
             <div className="space-y-4">
-              {/* Payment Pool Card */}
+              {/* Authoritative Payment Pool Card (Net of Refunds) */}
               <div className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {t('总收款进度池', 'Payment Pool')}
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-muted-foreground">
+                    {t('总收款进度池（净额）', 'Net Payment Pool')}
                   </span>
-                  <span className="text-xs font-medium tabular-nums text-foreground">
+                  <span className="font-medium tabular-nums text-foreground">
                     {t('待补差额', 'Remaining')}:{' '}
                     {formatMoney(
-                      customDetail?.progress?.remaining_balance_cents ??
-                        Math.max(0, order.totalCents - order.paidCents),
-                      order.currencyCode
+                      customDetail.progress.remaining_balance_cents,
+                      customDetail.order.currency_code
                     )}
                   </span>
                 </div>
                 <PaymentPoolBar
-                  paidCents={customDetail?.progress?.total_paid_cents ?? order.paidCents}
-                  totalCents={customDetail?.progress?.grand_total_cents ?? order.totalCents}
-                  currencyCode={order.currencyCode}
+                  netMinor={customDetail.progress.total_paid_cents}
+                  totalMinor={customDetail.progress.grand_total_cents}
+                  refundedMinor={customDetail.order.refunded_total_cents}
+                  currencyCode={customDetail.order.currency_code}
+                  minorDigits={2}
+                  unpricedLabel={unpricedLabel}
+                  refundedLabelPrefix={t('已退', 'Refunded')}
                 />
+                <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] tabular-nums text-muted-foreground border-t border-border/70">
+                  <div>
+                    {t('毛收', 'Gross')}:{' '}
+                    <span className="text-foreground font-medium">
+                      {formatMoney(customDetail.order.paid_total_cents, customDetail.order.currency_code)}
+                    </span>
+                  </div>
+                  <div>
+                    {t('已退', 'Refunded')}:{' '}
+                    <span className="text-foreground font-medium">
+                      {formatMoney(customDetail.order.refunded_total_cents, customDetail.order.currency_code)}
+                    </span>
+                  </div>
+                  <div>
+                    {t('净收', 'Net')}:{' '}
+                    <span className="text-foreground font-medium">
+                      {formatMoney(customDetail.progress.total_paid_cents, customDetail.order.currency_code)}
+                    </span>
+                  </div>
+                </div>
               </div>
 
-              {/* 4-Stage Watermark Gate */}
-              <div className="space-y-2.5">
+              {/* Authoritative 4-Stage Watermark Gate (Zero client formula!) */}
+              <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-foreground">
-                  {t('四阶段状态机与水位线', '4-Stage Fulfillment & Watermarks')}
+                  {t('四阶段状态机与后端权威水位线', '4-Stage Fulfillment (Authoritative Thresholds)')}
                 </h4>
-                <div className="space-y-2">
-                  {(customDetail?.progress?.stages?.length
-                    ? customDetail.progress.stages.map(st => ({
-                        stage: st.stage_no,
-                        label: st.label,
-                        thresholdCents: st.unlock_threshold_cents,
-                        shortfallCents: st.shortfall_cents,
-                        unlocked: st.is_already_unlocked,
-                        met: st.is_threshold_met,
-                      }))
-                    : watermarks.map(w => ({
-                        stage: w.stage,
-                        label: locale === 'en' ? w.labelEn : w.labelZh,
-                        thresholdCents: w.thresholdCents,
-                        shortfallCents: w.shortfallCents,
-                        unlocked: order.stageStarted && (order.stage ?? 1) >= w.stage,
-                        met: w.met,
-                      }))
-                  ).map(st => (
+                <div className="space-y-2" data-testid="sheet-authoritative-stages">
+                  {customDetail.progress.stages.map(st => (
                     <div
-                      key={st.stage}
-                      className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs"
+                      key={st.stage_no}
+                      className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs gap-2"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {st.unlocked ? (
+                        {st.is_already_unlocked ? (
                           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                         ) : (
                           <Clock className="h-4 w-4 text-zinc-400 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="font-medium text-foreground truncate">{st.label}</div>
-                          <div className="text-[11px] text-muted-foreground tabular-nums">
-                            {t('水位线', 'Threshold')}: {formatMoney(st.thresholdCents, order.currencyCode)}
+                          <div className="font-medium text-foreground truncate">
+                            {getStageDisplayLabel(st.stage_no, locale)}
                           </div>
+                          <div className="text-[11px] text-muted-foreground tabular-nums">
+                            {t('权威水位线', 'Threshold')}:{' '}
+                            {formatMoney(st.unlock_threshold_cents, customDetail.order.currency_code)}
+                            {st.is_underfunded_after_repricing && (
+                              <span className="text-amber-700 ml-1.5">
+                                ({t('改价后不足', 'Underfunded after repricing')})
+                              </span>
+                            )}
+                          </div>
+                          {!st.is_already_unlocked && st.blocking_reasons.length > 0 && (
+                            <div className="text-[11px] text-amber-700">
+                              {st.blocking_reasons
+                                .map(r => translateBlockingReason(r, locale))
+                                .join(' · ')}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      {st.unlocked ? (
+                      {st.is_already_unlocked ? (
                         <StatusDotPill tone="emerald" label={t('已解锁', 'Unlocked')} />
-                      ) : st.shortfallCents > 0 ? (
+                      ) : st.shortfall_cents > 0 ? (
                         <StatusDotPill
                           tone="amber"
-                          label={`${t('缺口', 'Short')} ${formatMoney(st.shortfallCents, order.currencyCode)}`}
+                          label={`${t('缺口', 'Short')} ${formatMoney(st.shortfall_cents, customDetail.order.currency_code)}`}
                         />
+                      ) : !st.previous_stage_artifact_approved ? (
+                        <StatusDotPill tone="amber" label={t('待前序确认', 'Approval Needed')} />
                       ) : (
-                        <StatusDotPill tone="blue" label={t('水位达标', 'Funded')} />
+                        <StatusDotPill tone="blue" label={t('水位达标', 'Threshold Met')} />
                       )}
                     </div>
                   ))}
@@ -214,39 +286,41 @@ export function OrderDetailSheet({
                 <h4 className="text-xs font-semibold text-foreground">
                   {t('定制规格参数', 'Custom Specifications')}
                 </h4>
-                <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border p-3.5 text-xs">
+                <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border p-3 text-xs">
                   <div>
                     <div className="text-muted-foreground">{t('材质', 'Metal')}</div>
                     <div className="font-medium mt-0.5">
-                      {customDetail?.order.spec_json?.metal_type || order.customRecord?.spec_json?.metal_type || '—'}
+                      {customDetail.order.spec_json?.metal_type || '—'}
                     </div>
                   </div>
                   <div>
                     <div className="text-muted-foreground">{t('主石', 'Main Stone')}</div>
                     <div className="font-medium mt-0.5">
-                      {customDetail?.order.spec_json?.main_stone || order.customRecord?.spec_json?.main_stone || '—'}
+                      {customDetail.order.spec_json?.main_stone || '—'}
                     </div>
                   </div>
                   <div>
                     <div className="text-muted-foreground">{t('尺寸 / 链长', 'Size / Length')}</div>
                     <div className="font-medium mt-0.5">
-                      {customDetail?.order.spec_json?.ring_size_or_dimension ||
-                        order.customRecord?.spec_json?.ring_size_or_dimension ||
-                        '—'}
+                      {customDetail.order.spec_json?.ring_size_or_dimension || '—'}
                     </div>
                   </div>
                   <div>
                     <div className="text-muted-foreground">{t('刻字', 'Engraving')}</div>
                     <div className="font-medium mt-0.5">
-                      {customDetail?.order.spec_json?.engraving_text || '—'}
+                      {customDetail.order.spec_json?.engraving_text || '—'}
                     </div>
                   </div>
                   <div className="col-span-2">
-                    <div className="text-muted-foreground">{t('工艺与跟单备注', 'Notes')}</div>
+                    <div className="text-muted-foreground">{t('工艺说明', 'Craftsmanship Notes')}</div>
                     <div className="font-medium mt-0.5 text-zinc-700">
-                      {customDetail?.order.spec_json?.craftsmanship_notes ||
-                        customDetail?.order.spec_json?.note ||
-                        '—'}
+                      {customDetail.order.spec_json?.craftsmanship_notes || '—'}
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-muted-foreground">{t('跟单备注', 'Staff Note')}</div>
+                    <div className="font-medium mt-0.5 text-zinc-700">
+                      {customDetail.order.spec_json?.note || '—'}
                     </div>
                   </div>
                 </div>
@@ -256,9 +330,9 @@ export function OrderDetailSheet({
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-foreground">
                   {t('交付物与确认状态', 'Deliverables & Approvals')} (
-                  {customDetail?.artifacts?.length ?? 0})
+                  {customDetail.artifacts.length})
                 </h4>
-                {customDetail?.artifacts?.length ? (
+                {customDetail.artifacts.length ? (
                   <div className="space-y-2">
                     {customDetail.artifacts.map(art => (
                       <div
@@ -293,114 +367,199 @@ export function OrderDetailSheet({
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-dashed border-border p-3.5 text-xs text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
                     {t('暂无交付物记录，可前往四阶段履约抽屉上传草图 / 3D / 质检图。', 'No deliverables yet.')}
                   </div>
                 )}
               </div>
             </div>
-          ) : order ? (
-            /* Standard Order Detail */
-            <div className="space-y-5">
-              <div className="rounded-xl border border-border bg-[#fafafa] p-4 space-y-3">
+          ) : orderCenterDetail ? (
+            /* Standard / Invoice Unified Ledger + Native Medusa Details */
+            <div className="space-y-4">
+              {/* Layer 1: Unified Ledger */}
+              <div className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground">{t('实付 / 总价', 'Paid / Total')}</span>
-                  <span className="font-semibold tabular-nums">
-                    {formatMoney(
-                      standardDetail?.amounts?.captured_minor ?? order.paidCents,
-                      order.currencyCode
-                    )}{' '}
-                    /{' '}
-                    {formatMoney(
-                      standardDetail?.amounts?.total_minor ?? order.totalCents,
-                      order.currencyCode
+                  <span className="font-medium text-muted-foreground">
+                    {t('统一账本财务汇总', 'Unified Ledger Financial Summary')}
+                  </span>
+                  <Badge variant="outline">{orderCenterDetail.order_status}</Badge>
+                </div>
+
+                {orderCenterDetail.amounts && orderCenterDetail.minor_digits !== null ? (
+                  <>
+                    <PaymentPoolBar
+                      netMinor={orderCenterDetail.amounts.net_minor}
+                      totalMinor={orderCenterDetail.amounts.total_minor}
+                      refundedMinor={orderCenterDetail.amounts.refunded_minor}
+                      currencyCode={orderCenterDetail.currency_code}
+                      minorDigits={orderCenterDetail.minor_digits}
+                      unpricedLabel={unpricedLabel}
+                      refundedLabelPrefix={t('已退', 'Refunded')}
+                    />
+                    <div className="grid grid-cols-2 gap-2 pt-1.5 text-[11px] tabular-nums text-muted-foreground border-t border-border/70">
+                      <div>
+                        {t('毛收', 'Captured')}:{' '}
+                        <span className="text-foreground font-medium">
+                          {formatMinorAmount(
+                            orderCenterDetail.amounts.captured_minor,
+                            orderCenterDetail.currency_code,
+                            orderCenterDetail.minor_digits
+                          )}
+                        </span>
+                      </div>
+                      <div>
+                        {t('已退', 'Refunded')}:{' '}
+                        <span className="text-foreground font-medium">
+                          {formatMinorAmount(
+                            orderCenterDetail.amounts.refunded_minor,
+                            orderCenterDetail.currency_code,
+                            orderCenterDetail.minor_digits
+                          )}
+                        </span>
+                      </div>
+                      <div>
+                        {t('净收', 'Net')}:{' '}
+                        <span className="text-foreground font-medium">
+                          {formatMinorAmount(
+                            orderCenterDetail.amounts.net_minor,
+                            orderCenterDetail.currency_code,
+                            orderCenterDetail.minor_digits
+                          )}
+                        </span>
+                      </div>
+                      <div>
+                        {t('应收余额', 'Due')}:{' '}
+                        <span className="text-foreground font-medium">
+                          {formatMinorAmount(
+                            orderCenterDetail.amounts.due_minor,
+                            orderCenterDetail.currency_code,
+                            orderCenterDetail.minor_digits
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-xs text-amber-700 font-medium">
+                    {t('该订单金额未定价或缺失精度（待核对）', 'Order amounts unpriced / pending audit')}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                  <Badge variant="outline">
+                    {t('履约', 'Fulfillment')}: {orderCenterDetail.fulfillment_status}
+                  </Badge>
+                  <Badge variant="outline">
+                    {t('支付', 'Payment')}: {orderCenterDetail.payment_status}
+                  </Badge>
+                  {orderCenterDetail.risk_status === 'review' && (
+                    <Badge variant="warning">{t('风控复核', 'Risk Review')}</Badge>
+                  )}
+                </div>
+              </div>
+
+              {/* Layer 2: Native Medusa Order Line Items & Address */}
+              {nativeStatus === 'loaded' && nativeOrder ? (
+                <>
+                  <div className="space-y-2" data-testid="native-order-items">
+                    <h4 className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Package className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{t('商品明细（Medusa 原生订单）', 'Line Items (Medusa Order)')}</span>
+                    </h4>
+                    <div className="rounded-lg border border-border divide-y divide-border text-xs">
+                      {nativeOrder.items?.length ? (
+                        nativeOrder.items.map(item => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between px-3.5 py-2.5"
+                          >
+                            <div>
+                              <div className="font-medium">{item.title}</div>
+                              <div className="text-[11px] text-muted-foreground">
+                                Qty {item.quantity}
+                                {item.variant_sku ? ` · ${item.variant_sku}` : ''}
+                              </div>
+                            </div>
+                            <div className="font-medium tabular-nums">
+                              {formatMoney(
+                                Math.round((item.unit_price || 0) * 100),
+                                nativeOrder.currency_code || orderCenterDetail.currency_code
+                              )}
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="px-3.5 py-3 text-muted-foreground">
+                          {t('原生订单未包含商品行', 'No line items on native order')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2" data-testid="native-order-address">
+                    <h4 className="flex items-center gap-1.5 text-xs font-semibold">
+                      <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{t('收货地址', 'Shipping Address')}</span>
+                    </h4>
+                    <div className="rounded-lg border border-border p-3.5 text-xs text-zinc-700 leading-relaxed">
+                      {nativeOrder.shipping_address ? (
+                        <>
+                          <div className="font-medium text-foreground">
+                            {[
+                              nativeOrder.shipping_address.first_name,
+                              nativeOrder.shipping_address.last_name,
+                            ]
+                              .filter(Boolean)
+                              .join(' ') || '—'}
+                          </div>
+                          <div>{nativeOrder.shipping_address.address_1 || '—'}</div>
+                          {nativeOrder.shipping_address.address_2 && (
+                            <div>{nativeOrder.shipping_address.address_2}</div>
+                          )}
+                          <div>
+                            {[
+                              nativeOrder.shipping_address.city,
+                              nativeOrder.shipping_address.province,
+                              nativeOrder.shipping_address.postal_code,
+                            ]
+                              .filter(Boolean)
+                              .join(', ')}
+                          </div>
+                          <div className="uppercase">
+                            {nativeOrder.shipping_address.country_code || ''}
+                          </div>
+                          {nativeOrder.shipping_address.phone && (
+                            <div className="text-muted-foreground mt-1">
+                              {nativeOrder.shipping_address.phone}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">
+                          {t('该订单未填写收货地址', 'No shipping address on record')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : nativeStatus === 'forbidden' ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 flex items-start gap-2">
+                  <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    {t(
+                      '当前账号未开通 Medusa 原生订单（orders）权限，无法读取客户联系方式、商品明细与收货地址。',
+                      'Your account lacks native Medusa orders permission to view customer address and line items.'
                     )}
                   </span>
                 </div>
-                <PaymentPoolBar
-                  paidCents={standardDetail?.amounts?.captured_minor ?? order.paidCents}
-                  totalCents={standardDetail?.amounts?.total_minor ?? order.totalCents}
-                  currencyCode={order.currencyCode}
-                />
-                <div className="flex items-center justify-between text-xs pt-1">
-                  <span className="text-muted-foreground">{t('履约状态', 'Fulfillment')}</span>
-                  <Badge variant="outline">
-                    {standardDetail?.fulfillment_status || order.status}
-                  </Badge>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <h4 className="flex items-center gap-1.5 text-xs font-semibold">
-                  <Package className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t('商品明细', 'Line Items')}</span>
-                </h4>
-                <div className="rounded-lg border border-border divide-y divide-border text-xs">
-                  {standardDetail?.items?.length ? (
-                    standardDetail.items.map((item, idx) => (
-                      <div key={item.id || idx} className="flex items-center justify-between px-3.5 py-2.5">
-                        <div>
-                          <div className="font-medium">{item.title}</div>
-                          <div className="text-[11px] text-muted-foreground">
-                            Qty {item.quantity}
-                            {item.variant_sku ? ` · ${item.variant_sku}` : ''}
-                          </div>
-                        </div>
-                        <div className="font-medium tabular-nums">
-                          {formatMoney(Math.round((item.unit_price || 0) * 100), order.currencyCode)}
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="px-3.5 py-3">
-                      <div className="font-medium">{order.productTitle}</div>
-                      <div className="text-[11px] text-muted-foreground mt-0.5">
-                        {order.productSubtitle}
-                      </div>
-                    </div>
+              ) : nativeStatus === 'error' ? (
+                <div className="rounded-lg border border-border bg-zinc-50 p-3.5 text-xs text-muted-foreground">
+                  {t(
+                    '未能加载原生订单商品与地址详情，请稍后重试。',
+                    'Unable to load native order line items and address right now.'
                   )}
                 </div>
-              </div>
-
-              <div className="space-y-2">
-                <h4 className="flex items-center gap-1.5 text-xs font-semibold">
-                  <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t('收货地址', 'Shipping Address')}</span>
-                </h4>
-                <div className="rounded-lg border border-border p-3.5 text-xs text-zinc-700 leading-relaxed">
-                  {standardDetail?.shipping_address ? (
-                    <>
-                      <div className="font-medium text-foreground">
-                        {standardDetail.shipping_address.first_name}{' '}
-                        {standardDetail.shipping_address.last_name}
-                      </div>
-                      <div>{standardDetail.shipping_address.address_1}</div>
-                      {standardDetail.shipping_address.address_2 && (
-                        <div>{standardDetail.shipping_address.address_2}</div>
-                      )}
-                      <div>
-                        {[
-                          standardDetail.shipping_address.city,
-                          standardDetail.shipping_address.province,
-                          standardDetail.shipping_address.postal_code,
-                        ]
-                          .filter(Boolean)
-                          .join(', ')}
-                      </div>
-                      <div className="uppercase">{standardDetail.shipping_address.country_code}</div>
-                      {standardDetail.shipping_address.phone && (
-                        <div className="text-muted-foreground mt-1">
-                          {standardDetail.shipping_address.phone}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-muted-foreground">
-                      {t('客户地址已归档至 Medusa 原生订单，可在详情中核对。', 'Shipping address stored on native Medusa order.')}
-                    </span>
-                  )}
-                </div>
-              </div>
+              ) : null}
             </div>
           ) : null}
         </ScrollArea>
@@ -408,16 +567,18 @@ export function OrderDetailSheet({
         <SheetFooter>
           {order?.kind === 'custom' ? (
             <div className="flex w-full items-center justify-between gap-2">
-              <Button variant="outline" size="sm" asChild>
-                <Link
-                  href={`/orders/payment-cards?email=${encodeURIComponent(order.customerEmail)}`}
-                  onClick={() => onOpenChange(false)}
-                >
-                  <CreditCard className="h-3.5 w-3.5" />
-                  <span>{t('打包发收款卡', 'Issue Payment Card')}</span>
-                </Link>
-              </Button>
-              <Button size="sm" asChild className="bg-[#18181b] hover:bg-zinc-800 text-white">
+              {customDetail?.order.customer_email && (
+                <Button variant="outline" size="sm" asChild>
+                  <Link
+                    href={`/orders/payment-cards?email=${encodeURIComponent(customDetail.order.customer_email)}`}
+                    onClick={() => onOpenChange(false)}
+                  >
+                    <CreditCard className="h-3.5 w-3.5" />
+                    <span>{t('打包发收款卡', 'Issue Payment Card')}</span>
+                  </Link>
+                </Button>
+              )}
+              <Button size="sm" asChild className="bg-[#18181b] hover:bg-zinc-800 text-white ml-auto">
                 <Link
                   href={`/orders/custom?orderId=${encodeURIComponent(order.id)}`}
                   onClick={() => onOpenChange(false)}
@@ -432,13 +593,9 @@ export function OrderDetailSheet({
               <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
                 {t('关闭', 'Close')}
               </Button>
-              {permissions.isSuperAdmin && (
+              {permissions.isSuperAdmin && nativeAdminOrderHref && (
                 <Button size="sm" variant="outline" asChild>
-                  <a
-                    href={`${getPublicMedusaAdminUrl()}/orders/${encodeURIComponent(order.id)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                  <a href={nativeAdminOrderHref} target="_blank" rel="noreferrer">
                     <span>{t('在 Medusa 底层查看', 'Open in Medusa Admin')}</span>
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>

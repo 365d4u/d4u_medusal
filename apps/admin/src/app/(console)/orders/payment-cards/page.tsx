@@ -21,17 +21,20 @@ import type {
   AdminPaymentCard,
   AdminProductSummary,
   CustomOrderRecord,
+  PaymentCardEffectiveStatus,
   PaymentCardItemKind,
   WorkbenchContext,
 } from '@/lib/admin-types'
 import {
+  computeNetPaidCents,
+  DEFAULT_CUSTOM_PHYSICAL_SKU,
   formatCentsToInput,
   formatDateTime,
   formatMoney,
   parseMajorToCents,
 } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
-import { getPublicStorefrontUrl } from '@/lib/bff/config'
+import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -59,57 +62,99 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { StatusDotPill } from '@/components/orders/order-visuals'
 
-interface SelectablePayableItem {
+interface PayableOrderItem {
   orderId: string
   orderNo: string
+  customerId: string
+  customerEmail: string
+  currencyCode: string
   title: string
   status: string
   isDraft: boolean
-  paidCents: number
+  netPaidCents: number
+  refundedCents: number
   totalCents: number
-  remainingCents: number
-  selected: boolean
-  amountMajor: string
-  allowDeselect: boolean
-  itemKind: PaymentCardItemKind
+  remainingNetCents: number
 }
 
-function buildShareUrl(card: AdminPaymentCard, storefrontOrigin?: string | null): string | null {
-  if (card.payment_url) return card.payment_url
+const CARDS_PAGE_SIZE = 20
+
+function buildShareTarget(
+  card: AdminPaymentCard,
+  storefrontOrigin?: string | null,
+  publicStorefrontUrl?: string | null
+): { url: string; isRelative: boolean } | null {
+  if (card.payment_url) return { url: card.payment_url, isRelative: false }
   const path =
     card.share_path ||
     (card.access_token ? `/pay/${encodeURIComponent(card.access_token)}` : null)
   if (!path) return null
-  const origin = (storefrontOrigin || getPublicStorefrontUrl()).replace(/\/+$/, '')
-  return path.startsWith('/') ? `${origin}${path}` : path
+  const origin = (storefrontOrigin || publicStorefrontUrl || '').trim().replace(/\/+$/, '')
+  if (origin && path.startsWith('/')) {
+    return { url: `${origin}${path}`, isRelative: false }
+  }
+  return { url: path, isRelative: true }
+}
+
+function getCardStatusBadge(
+  status: PaymentCardEffectiveStatus | string,
+  t: (zh: string, en: string) => string
+): { tone: 'emerald' | 'blue' | 'amber' | 'zinc'; label: string } {
+  switch (status) {
+    case 'open':
+      return { tone: 'emerald', label: t('待支付', 'Open') }
+    case 'processing':
+      return { tone: 'blue', label: t('支付处理中', 'Processing') }
+    case 'paid':
+      return { tone: 'blue', label: t('已支付', 'Paid') }
+    case 'expired':
+      return { tone: 'amber', label: t('已过期', 'Expired') }
+    case 'cancelled':
+      return { tone: 'zinc', label: t('已作废', 'Cancelled') }
+    default:
+      return { tone: 'zinc', label: status }
+  }
 }
 
 function PaymentCardsContent() {
   const searchParams = useSearchParams()
   const { locale, t } = useAdminI18n()
+  const { publicStorefrontUrl } = useStaffSession()
 
+  // Context loading state (P1-11: SKU pending / error retry)
   const [context, setContext] = React.useState<WorkbenchContext | null>(null)
+  const [contextLoading, setContextLoading] = React.useState(true)
+  const [contextError, setContextError] = React.useState<string | null>(null)
 
   // Customer selection
   const [customerInput, setCustomerInput] = React.useState(searchParams.get('email') || '')
   const [customerResults, setCustomerResults] = React.useState<AdminCustomerSummary[]>([])
   const [searchingCustomers, setSearchingCustomers] = React.useState(false)
   const [selectedCustomerEmail, setSelectedCustomerEmail] = React.useState(
-    searchParams.get('email') || ''
+    (searchParams.get('email') || '').trim().toLowerCase()
   )
   const [selectedCustomerId, setSelectedCustomerId] = React.useState<string | undefined>(undefined)
 
-  // Payable items for selected customer
+  // Payable items (P1-10: edits stored per customerKey:orderId, NEVER wiped by language toggle!)
   const [loadingPayables, setLoadingPayables] = React.useState(false)
-  const [payables, setPayables] = React.useState<SelectablePayableItem[]>([])
+  const [payablesError, setPayablesError] = React.useState<string | null>(null)
+  const [payables, setPayables] = React.useState<PayableOrderItem[]>([])
+  const [selectedByKey, setSelectedByKey] = React.useState<Record<string, boolean>>({})
+  const [amountByKey, setAmountByKey] = React.useState<Record<string, string>>({})
+  const [allowDeselect, setAllowDeselect] = React.useState(true)
+
+  // Request sequence guards (P1-10)
+  const customerSeqRef = React.useRef(0)
+  const customerAbortRef = React.useRef<AbortController | null>(null)
+  const specSeqRef = React.useRef(0)
 
   // Reference products & inline draft form
   const [products, setProducts] = React.useState<AdminProductSummary[]>([])
   const [refProductId, setRefProductId] = React.useState<string>('none')
   const [pricingHint, setPricingHint] = React.useState<string | null>(null)
   const [draftTitle, setDraftTitle] = React.useState('')
-  const [draftDepositMajor, setDraftDepositMajor] = React.useState('100.00')
-  const [draftTotalMajor, setDraftTotalMajor] = React.useState('1000.00')
+  const [draftDepositMajor, setDraftDepositMajor] = React.useState('')
+  const [draftTotalMajor, setDraftTotalMajor] = React.useState('')
   const [draftShippingMajor, setDraftShippingMajor] = React.useState('0.00')
   const [draftNote, setDraftNote] = React.useState('')
   const [creatingDraft, setCreatingDraft] = React.useState(false)
@@ -121,100 +166,197 @@ function PaymentCardsContent() {
   const [issuedCard, setIssuedCard] = React.useState<AdminPaymentCard | null>(null)
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
 
-  // History list
+  // History list with real server pagination & per-card cancel locks (P1-08, P2-01)
   const [cardsScope, setCardsScope] = React.useState<'all' | 'customer'>('all')
-  const [cardsStatus, setCardsStatus] = React.useState<'all' | 'open' | 'paid' | 'cancelled' | 'expired'>('all')
+  const [cardsStatus, setCardsStatus] = React.useState<
+    'all' | 'open' | 'paid' | 'cancelled' | 'expired'
+  >('all')
+  const [cardsOffset, setCardsOffset] = React.useState(0)
   const [cards, setCards] = React.useState<AdminPaymentCard[]>([])
+  const [cardsCount, setCardsCount] = React.useState(0)
   const [loadingCards, setLoadingCards] = React.useState(true)
+  const [cardsError, setCardsError] = React.useState<string | null>(null)
+  const [cancellingCardIds, setCancellingCardIds] = React.useState<Set<string>>(new Set())
+
+  const customerKey = selectedCustomerId || selectedCustomerEmail || ''
+  const itemKey = React.useCallback(
+    (orderId: string) => `${customerKey}:${orderId}`,
+    [customerKey]
+  )
+
+  const loadContext = React.useCallback(async () => {
+    setContextLoading(true)
+    setContextError(null)
+    try {
+      const ctx = await adminApi.getCustomContext()
+      setContext(ctx)
+    } catch (err) {
+      setContextError(err instanceof Error ? err.message : 'Failed to load workbench context')
+    } finally {
+      setContextLoading(false)
+    }
+  }, [])
 
   React.useEffect(() => {
-    adminApi
-      .getCustomContext()
-      .then(setContext)
-      .catch(() => {})
+    void loadContext()
     adminApi
       .listProducts({ limit: 30 })
       .then(res => setProducts(res.products || []))
       .catch(() => {})
-  }, [])
+  }, [loadContext])
 
-  const loadCustomerPayables = React.useCallback(async (email: string) => {
-    const clean = email.trim().toLowerCase()
-    if (!clean) {
-      setPayables([])
-      return
-    }
-    setLoadingPayables(true)
-    try {
-      const res = await adminApi.listCustomOrders({ customer_email: clean, limit: 50 })
-      const eligible = (res.orders || []).filter(o => {
-        const total = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
-        const remaining = Math.max(0, total - (o.paid_total_cents || 0))
-        return o.status !== 'cancelled' && o.status !== 'completed' && remaining > 0
-      })
-      setPayables(
-        eligible.map(o => {
-          const total = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
-          const paid = o.paid_total_cents || 0
-          const remaining = Math.max(0, total - paid)
-          const isDraft = o.status === 'draft'
-          const defaultSuggest = isDraft
-            ? Math.min(remaining, Math.max(10000, Math.round(total * 0.1)))
-            : remaining
-          return {
-            orderId: o.id,
-            orderNo: o.order_no,
-            title: o.title,
-            status: o.status,
-            isDraft,
-            paidCents: paid,
-            totalCents: total,
-            remainingCents: remaining,
-            selected: true,
-            amountMajor: formatCentsToInput(defaultSuggest),
-            allowDeselect: true,
-            itemKind: isDraft
-              ? 'new_draft_deposit'
-              : o.current_stage >= 3
-                ? 'active_order_balance'
-                : 'active_order_installment',
+  // P1-10: ZERO dependency on `t` / `locale` so language switching NEVER re-fetches or resets amounts!
+  const loadCustomerPayables = React.useCallback(
+    async (
+      email: string,
+      opts?: { autoSelectOrderId?: string; preferredAmountCents?: number | null }
+    ) => {
+      const clean = email.trim().toLowerCase()
+      customerAbortRef.current?.abort()
+      const seq = ++customerSeqRef.current
+
+      if (!clean) {
+        setPayables([])
+        setPayablesError(null)
+        setLoadingPayables(false)
+        return
+      }
+
+      const controller = new AbortController()
+      customerAbortRef.current = controller
+      setLoadingPayables(true)
+      setPayablesError(null)
+
+      try {
+        const res = await adminApi.listCustomOrders(
+          { customer_email: clean, limit: 100 },
+          controller.signal
+        )
+        if (controller.signal.aborted || seq !== customerSeqRef.current) return
+
+        const eligible: PayableOrderItem[] = (res.orders || [])
+          .map(o => {
+            const totalCents = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
+            const netPaidCents = computeNetPaidCents(o.paid_total_cents, o.refunded_total_cents)
+            const remainingNetCents = Math.max(0, totalCents - netPaidCents)
+            return {
+              orderId: o.id,
+              orderNo: o.order_no,
+              customerId: o.customer_id,
+              customerEmail: o.customer_email,
+              currencyCode: (o.currency_code || 'usd').toLowerCase(),
+              title: o.title,
+              status: o.status,
+              isDraft: o.status === 'draft',
+              netPaidCents,
+              refundedCents: o.refunded_total_cents || 0,
+              totalCents,
+              remainingNetCents,
+            }
+          })
+          .filter(
+            item =>
+              item.status !== 'cancelled' &&
+              item.status !== 'completed' &&
+              item.remainingNetCents > 0
+          )
+
+        const keyPrefix = selectedCustomerId || clean
+        setPayables(eligible)
+
+        // Preserve any previously edited amounts/selections for this customer; initialize defaults only for new rows
+        setSelectedByKey(prev => {
+          const next = { ...prev }
+          for (const item of eligible) {
+            const k = `${keyPrefix}:${item.orderId}`
+            if (opts?.autoSelectOrderId === item.orderId) {
+              next[k] = true
+            } else if (next[k] === undefined) {
+              next[k] = true
+            }
           }
+          return next
         })
-      )
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('无法加载客户待付款项', 'Failed to load payables'))
-    } finally {
-      setLoadingPayables(false)
-    }
-  }, [t])
+
+        setAmountByKey(prev => {
+          const next = { ...prev }
+          for (const item of eligible) {
+            const k = `${keyPrefix}:${item.orderId}`
+            if (
+              opts?.autoSelectOrderId === item.orderId &&
+              opts.preferredAmountCents &&
+              opts.preferredAmountCents > 0
+            ) {
+              next[k] = formatCentsToInput(opts.preferredAmountCents)
+            } else if (next[k] === undefined) {
+              // No hardcoded max($100, 10%) formula: default to exact remaining net balance
+              next[k] = formatCentsToInput(item.remainingNetCents)
+            }
+          }
+          return next
+        })
+      } catch (err) {
+        if (controller.signal.aborted || seq !== customerSeqRef.current) return
+        setPayables([])
+        setPayablesError(err instanceof Error ? err.message : 'Failed to load customer payables')
+      } finally {
+        if (seq === customerSeqRef.current) setLoadingPayables(false)
+      }
+    },
+    [selectedCustomerId]
+  )
 
   React.useEffect(() => {
     if (selectedCustomerEmail) {
       void loadCustomerPayables(selectedCustomerEmail)
     }
+    return () => {
+      customerAbortRef.current?.abort()
+    }
   }, [selectedCustomerEmail, loadCustomerPayables])
 
   const loadCards = React.useCallback(async () => {
     setLoadingCards(true)
+    setCardsError(null)
     try {
       const res = await adminApi.listPaymentCards({
         ...(cardsScope === 'customer' && selectedCustomerEmail
           ? { customer_email: selectedCustomerEmail }
           : {}),
         ...(cardsStatus !== 'all' ? { status: cardsStatus } : {}),
-        limit: 50,
+        limit: CARDS_PAGE_SIZE,
+        offset: cardsOffset,
       })
       setCards(res.payment_cards || [])
-    } catch {
+      setCardsCount(res.count ?? (res.payment_cards || []).length)
+    } catch (err) {
       setCards([])
+      setCardsCount(0)
+      setCardsError(err instanceof Error ? err.message : 'Failed to load payment cards')
     } finally {
       setLoadingCards(false)
     }
-  }, [cardsScope, cardsStatus, selectedCustomerEmail])
+  }, [cardsScope, cardsStatus, cardsOffset, selectedCustomerEmail])
 
   React.useEffect(() => {
     void loadCards()
   }, [loadCards])
+
+  // Switching customer strictly resets stale selections, exemptions, issued card & payables (P1-10)
+  const switchActiveCustomer = (email: string, id?: string) => {
+    const clean = email.trim().toLowerCase()
+    customerAbortRef.current?.abort()
+    customerSeqRef.current += 1
+    setPayables([])
+    setPayablesError(null)
+    setIssuedCard(null)
+    setExemptOcean(false)
+    setSelectedCustomerEmail(clean)
+    setSelectedCustomerId(id)
+    setCustomerInput(clean)
+    setCustomerResults([])
+    setCardsOffset(0)
+  }
 
   const handleSearchCustomers = async () => {
     const q = customerInput.trim()
@@ -222,39 +364,35 @@ function PaymentCardsContent() {
     setSearchingCustomers(true)
     try {
       const res = await adminApi.listCustomers({ q, limit: 8 })
-      setCustomerResults(res.customers || [])
-      if (q.includes('@') && (!res.customers || res.customers.length === 0)) {
-        setSelectedCustomerEmail(q.toLowerCase())
-        setSelectedCustomerId(undefined)
+      const list = res.customers || []
+      setCustomerResults(list)
+      if (q.includes('@') && list.length === 0) {
+        switchActiveCustomer(q, undefined)
       }
     } catch {
       if (q.includes('@')) {
-        setSelectedCustomerEmail(q.toLowerCase())
-        setSelectedCustomerId(undefined)
+        switchActiveCustomer(q, undefined)
       }
     } finally {
       setSearchingCustomers(false)
     }
   }
 
-  const selectCustomer = (c: AdminCustomerSummary) => {
-    setSelectedCustomerEmail(c.email.toLowerCase())
-    setSelectedCustomerId(c.id)
-    setCustomerInput(c.email)
-    setCustomerResults([])
-    setIssuedCard(null)
-  }
-
+  // P1-10: Sequence-guarded product pricing spec lookup; clears stale hints on standard/none
   const handleRefProductChange = async (productId: string) => {
+    const seq = ++specSeqRef.current
     setRefProductId(productId)
     setPricingHint(null)
-    if (productId === 'none') return
+    if (productId === 'none') {
+      return
+    }
     const prod = products.find(p => p.id === productId)
     if (prod && !draftTitle.trim()) {
       setDraftTitle(prod.title)
     }
     try {
       const specRes = await adminApi.getProductPricingSpec(productId)
+      if (seq !== specSeqRef.current) return
       const rp = specRes.resolved_pricing
       if (rp?.pricing_mode === 'custom_quote') {
         if (rp.deposit_cents) {
@@ -265,17 +403,17 @@ function PaymentCardsContent() {
           setDraftTotalMajor(formatCentsToInput(est))
         }
         setPricingHint(
-          t(
-            `已自动带入 Item 233 定制参考定价：建议定金 ${formatMoney(rp.deposit_cents)}，预估区间 ${formatMoney(rp.estimated_total_min_cents)}–${formatMoney(rp.estimated_total_max_cents)}`,
-            `Loaded Item 233 custom pricing: Deposit ${formatMoney(rp.deposit_cents)}, Est. ${formatMoney(rp.estimated_total_min_cents)}–${formatMoney(rp.estimated_total_max_cents)}`
-          )
+          `${formatMoney(rp.deposit_cents, rp.currency_code)} / ${formatMoney(rp.estimated_total_min_cents, rp.currency_code)}–${formatMoney(rp.estimated_total_max_cents, rp.currency_code)}`
         )
+      } else {
+        setPricingHint(null)
       }
     } catch {
-      // Non-fatal fallback
+      if (seq === specSeqRef.current) setPricingHint(null)
     }
   }
 
+  // P1-11: Strict validation of shipping, total & manual deposit; manual deposit takes priority over backend suggestion
   const handleCreateDraft = async (e: React.FormEvent) => {
     e.preventDefault()
     const targetEmail = (selectedCustomerEmail || customerInput).trim().toLowerCase()
@@ -283,48 +421,74 @@ function PaymentCardsContent() {
       toast.error(t('请先选择或输入有效的客户邮箱', 'Select or enter a valid customer email first'))
       return
     }
-    const depositCents = parseMajorToCents(draftDepositMajor)
-    const totalCents = parseMajorToCents(draftTotalMajor)
-    const shippingCents = parseMajorToCents(draftShippingMajor, { allowZero: true }) ?? 0
-    if (!draftTitle.trim() || !depositCents || !totalCents) {
-      toast.error(t('请完善定制标题、首付金额与预估总价', 'Title, deposit, and estimated total are required'))
+    if (!draftTitle.trim()) {
+      toast.error(t('请输入定制项目标题', 'Custom item title is required'))
       return
     }
+    const totalCents = parseMajorToCents(draftTotalMajor)
+    if (totalCents === null) {
+      toast.error(t('请输入合法的预估商品总价', 'Enter a valid estimated product total'))
+      return
+    }
+    const shippingRaw = draftShippingMajor.trim()
+    const shippingCents =
+      shippingRaw === '' ? 0 : parseMajorToCents(shippingRaw, { allowZero: true })
+    if (shippingCents === null) {
+      toast.error(t('预估运费格式不合法，请输入非负金额', 'Invalid shipping fee amount'))
+      return
+    }
+
+    const depositRaw = draftDepositMajor.trim()
+    const manualDepositCents = depositRaw === '' ? null : parseMajorToCents(depositRaw)
+    if (depositRaw !== '' && manualDepositCents === null) {
+      toast.error(t('首付/定金金额格式不合法', 'Invalid deposit amount'))
+      return
+    }
+    if (manualDepositCents !== null && manualDepositCents > totalCents + shippingCents) {
+      toast.error(
+        t('首付/定金金额不能大于商品总价与运费之和', 'Deposit cannot exceed product total + shipping')
+      )
+      return
+    }
+
+    const submitSeq = customerSeqRef.current
     setCreatingDraft(true)
     try {
       const created: CustomOrderRecord & { intended_deposit_cents?: number | null } =
         await adminApi.createCustomDraft({
           customer_email: targetEmail,
-          customer_id: selectedCustomerId,
+          ...(selectedCustomerId ? { customer_id: selectedCustomerId } : {}),
           title: draftTitle.trim(),
           estimated_product_total_cents: totalCents,
           shipping_fee_cents: shippingCents,
-          intended_deposit_cents: depositCents,
-          sku: context?.default_sku || undefined,
+          ...(manualDepositCents !== null ? { intended_deposit_cents: manualDepositCents } : {}),
+          ...(context?.default_sku ? { sku: context.default_sku } : {}),
           specs:
             refProductId !== 'none'
               ? { reference_product_id: refProductId, note: draftNote.trim() || undefined }
-              : { note: draftNote.trim() || undefined },
-          note: draftNote.trim() || undefined,
+              : draftNote.trim()
+                ? { note: draftNote.trim() }
+                : undefined,
+          ...(draftNote.trim() ? { note: draftNote.trim() } : {}),
         })
 
-      setSelectedCustomerEmail(targetEmail)
-      const grandTotal = (created.product_total_cents || totalCents) + (created.shipping_fee_cents || shippingCents)
-      const newItem: SelectablePayableItem = {
-        orderId: created.id,
-        orderNo: created.order_no,
-        title: created.title,
-        status: created.status,
-        isDraft: true,
-        paidCents: created.paid_total_cents || 0,
-        totalCents: grandTotal,
-        remainingCents: Math.max(0, grandTotal - (created.paid_total_cents || 0)),
-        selected: true,
-        amountMajor: formatCentsToInput(created.intended_deposit_cents ?? depositCents),
-        allowDeselect: true,
-        itemKind: 'new_draft_deposit',
+      if (submitSeq !== customerSeqRef.current) {
+        toast.info(
+          t(
+            `已为 ${created.customer_email} 创建草稿 ${created.order_no}（当前已切换其他客户）`,
+            `Created draft ${created.order_no} for ${created.customer_email}`
+          )
+        )
+        return
       }
-      setPayables(prev => [newItem, ...prev.filter(i => i.orderId !== newItem.orderId)])
+
+      // P1-11: Preserve employee manual deposit first, then backend suggestion, else grand total
+      const preferredChargeCents =
+        manualDepositCents ??
+        created.intended_deposit_cents ??
+        (created.product_total_cents || totalCents) + (created.shipping_fee_cents || shippingCents)
+
+      setSelectedCustomerEmail(created.customer_email.toLowerCase())
       setDraftTitle('')
       setDraftNote('')
       toast.success(
@@ -333,6 +497,10 @@ function PaymentCardsContent() {
           `Created custom draft ${created.order_no} and selected it`
         )
       )
+      await loadCustomerPayables(created.customer_email, {
+        autoSelectOrderId: created.id,
+        preferredAmountCents: preferredChargeCents,
+      })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('创建定制草稿失败', 'Failed to create draft'))
     } finally {
@@ -340,66 +508,110 @@ function PaymentCardsContent() {
     }
   }
 
-  const selectedItems = React.useMemo(() => payables.filter(p => p.selected), [payables])
+  const selectedItems = React.useMemo(
+    () => payables.filter(p => selectedByKey[itemKey(p.orderId)] === true),
+    [payables, selectedByKey, itemKey]
+  )
 
-  const selectedTotalCents = React.useMemo(() => {
-    return selectedItems.reduce((sum, item) => {
-      const cents = parseMajorToCents(item.amountMajor) ?? 0
-      return sum + cents
-    }, 0)
-  }, [selectedItems])
+  const selectedBreakdown = React.useMemo(() => {
+    let totalCents = 0
+    let hasInvalid = false
+    const currencies = new Set<string>()
+    const customerIds = new Set<string>()
 
-  const oceanLimitCents = context?.ocean_policy?.limit_cents ?? 100_000 // $1,000 default
-  const isOverOceanLimit = selectedTotalCents > oceanLimitCents
+    for (const item of selectedItems) {
+      currencies.add(item.currencyCode)
+      if (item.customerId) customerIds.add(item.customerId)
+      const parsed = parseMajorToCents(amountByKey[itemKey(item.orderId)] ?? '')
+      if (parsed === null || parsed > item.remainingNetCents) {
+        hasInvalid = true
+      } else {
+        totalCents += parsed
+      }
+    }
+
+    const currencyMismatch = currencies.size > 1
+    const customerMismatch = customerIds.size > 1
+    const cardCurrency = selectedItems[0]?.currencyCode || 'usd'
+
+    return { totalCents, hasInvalid, currencyMismatch, customerMismatch, cardCurrency }
+  }, [selectedItems, amountByKey, itemKey])
+
+  // P1-12: Exact backend Ocean policy semantics (`enabled && sameCurrency && >= limit_cents`, or currency mismatch)
+  const oceanPolicy = context?.ocean_policy
+  const oceanPolicyEnabled = oceanPolicy?.enabled === true
+  const oceanLimitCents = oceanPolicy?.limit_cents ?? 100_000
+  const oceanPolicyCurrency = (oceanPolicy?.currency_code || 'usd').toLowerCase()
+  const oceanCurrencyMismatch =
+    oceanPolicyEnabled &&
+    selectedBreakdown.totalCents > 0 &&
+    selectedBreakdown.cardCurrency !== oceanPolicyCurrency
+  const isOverOrAtOceanLimit =
+    oceanPolicyEnabled &&
+    selectedBreakdown.totalCents > 0 &&
+    (oceanCurrencyMismatch || selectedBreakdown.totalCents >= oceanLimitCents)
 
   const handleIssueCard = async () => {
-    if (!selectedCustomerEmail) {
-      toast.error(t('请先定位客户邮箱', 'Select a customer first'))
-      return
-    }
+    if (loadingPayables || !selectedCustomerEmail) return
     if (selectedItems.length === 0) {
       toast.error(t('请至少勾选一项待付款项', 'Select at least one payable item'))
       return
     }
-    const builtItems = []
-    for (const item of selectedItems) {
-      const cents = parseMajorToCents(item.amountMajor)
-      if (!cents || cents > item.remainingCents) {
-        toast.error(
-          t(
-            `${item.orderNo} 的收款金额无效或超过剩余待付金额`,
-            `Invalid amount for ${item.orderNo}`
-          )
-        )
-        return
-      }
-      builtItems.push({
+    if (selectedBreakdown.customerMismatch) {
+      toast.error(t('不能跨客户合并生成同一张收款卡片', 'Cannot combine items from different customers'))
+      return
+    }
+    if (selectedBreakdown.currencyMismatch) {
+      toast.error(t('不能跨币种合并生成同一张收款卡片', 'Cannot combine items with different currencies'))
+      return
+    }
+    if (selectedBreakdown.hasInvalid) {
+      toast.error(t('部分勾选项金额无效或超过剩余净应收余额', 'Invalid amount or exceeds remaining net balance'))
+      return
+    }
+
+    // P1-11: Compute item_kind dynamically at submit time based on actual amount vs remaining net balance
+    const builtItems = selectedItems.map(item => {
+      const amountCents = parseMajorToCents(amountByKey[itemKey(item.orderId)] ?? '')!
+      const itemKind: PaymentCardItemKind = item.isDraft
+        ? 'new_draft_deposit'
+        : amountCents === item.remainingNetCents
+          ? 'active_order_balance'
+          : 'active_order_installment'
+      return {
         target_type: (item.isDraft ? 'custom_draft' : 'custom_order') as
           | 'custom_draft'
           | 'custom_order',
         custom_order_id: item.orderId,
-        suggested_amount_cents: cents,
-        item_kind: item.itemKind,
-        allow_customer_deselect: item.allowDeselect,
+        suggested_amount_cents: amountCents,
+        item_kind: itemKind,
+        allow_customer_deselect: allowDeselect,
         label: `${item.orderNo} · ${item.title}`,
-      })
-    }
+      }
+    })
 
     const hours = Math.max(1, Number(expiresHours) || 72)
     const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString()
+    const submitSeq = customerSeqRef.current
+    const firstItem = selectedItems[0]
 
     setIssuingCard(true)
     try {
       const card = await adminApi.createPaymentCard({
-        customer_email: selectedCustomerEmail,
-        customer_id: selectedCustomerId,
-        currency_code: 'usd',
+        customer_email: firstItem.customerEmail || selectedCustomerEmail,
+        ...(firstItem.customerId ? { customer_id: firstItem.customerId } : {}),
+        currency_code: selectedBreakdown.cardCurrency,
         expires_at: expiresAt,
-        request_ocean_limit_exemption: exemptOcean && Boolean(context?.actor.can_exempt_ocean),
+        ...(isOverOrAtOceanLimit && exemptOcean && context?.actor.can_exempt_ocean
+          ? { request_ocean_limit_exemption: true }
+          : {}),
         items: builtItems,
       })
+      if (submitSeq !== customerSeqRef.current) return
       setIssuedCard(card)
+      setExemptOcean(false)
       toast.success(t(`已生成收款卡片 ${card.card_no}`, `Payment card ${card.card_no} issued`))
+      setCardsOffset(0)
       void loadCards()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('生成收款卡片失败', 'Failed to issue card'))
@@ -419,19 +631,36 @@ function PaymentCardsContent() {
     }
   }
 
+  // P2-01: Per-card lock + distinguish cancel succeeded vs refresh failed
   const handleCancelCard = async (card: AdminPaymentCard) => {
+    if (cancellingCardIds.has(card.id)) return
+    setCancellingCardIds(prev => new Set(prev).add(card.id))
+    let cancelledOk = false
     try {
       await adminApi.cancelPaymentCard(card.id)
+      cancelledOk = true
       toast.success(t(`已作废收款卡片 ${card.card_no}`, `Cancelled ${card.card_no}`))
       if (issuedCard?.id === card.id) setIssuedCard(null)
-      void loadCards()
+      await loadCards()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('作废失败', 'Failed to cancel card'))
+      if (cancelledOk) {
+        toast.warning(
+          t('作废已成功，但列表刷新失败，请手动刷新。', 'Cancelled, but list refresh failed.')
+        )
+      } else {
+        toast.error(err instanceof Error ? err.message : t('作废失败', 'Failed to cancel card'))
+      }
+    } finally {
+      setCancellingCardIds(prev => {
+        const next = new Set(prev)
+        next.delete(card.id)
+        return next
+      })
     }
   }
 
-  const issuedShareUrl = issuedCard
-    ? buildShareUrl(issuedCard, context?.storefront_origin)
+  const issuedShare = issuedCard
+    ? buildShareTarget(issuedCard, context?.storefront_origin, publicStorefrontUrl)
     : null
 
   return (
@@ -442,15 +671,15 @@ function PaymentCardsContent() {
         </h1>
         <p className="text-sm text-muted-foreground mt-0.5">
           {t(
-            '选客户 → 同页新建轻量定制草稿（默认挂靠实体合规 SKU）→ 自由混勾多项定金/补款/尾款 → 一键生成 /pay/<token> 结构化收款卡片。',
-            'Select customer, create lightweight drafts inline, bundle multiple payables, and issue structured /pay/<token> cards.'
+            '选客户 → 同页新建轻量定制草稿 → 自由混勾同客户同币种待付项 → 生成结构化 /pay/<token> 收款卡片。',
+            'Select customer, create inline drafts, bundle same-currency payables, and issue structured /pay/<token> cards.'
           )}
         </p>
       </div>
 
       {/* Main Two-Column Composer */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Left 7 Cols: Customer + Payables + Inline Draft */}
+        {/* Left 7 Cols */}
         <div className="space-y-5 xl:col-span-7">
           {/* Step 1: Select Customer */}
           <Card>
@@ -460,8 +689,8 @@ function PaymentCardsContent() {
               </CardTitle>
               <CardDescription className="text-xs">
                 {t(
-                  '搜索 Medusa 客户或直接输入客户邮箱并回车定位该客户名下待付款项。',
-                  'Search Medusa customers or enter an email to load pending drafts and orders.'
+                  '搜索 Medusa 客户或输入邮箱定位待付项；切换客户将立即清空旧选择与豁免状态。',
+                  'Search Medusa customers or enter email; switching customers resets prior selections.'
                 )}
               </CardDescription>
             </CardHeader>
@@ -500,7 +729,7 @@ function PaymentCardsContent() {
                     <button
                       key={c.id}
                       type="button"
-                      onClick={() => selectCustomer(c)}
+                      onClick={() => switchActiveCustomer(c.email, c.id)}
                       data-testid={`customer-option-${c.email}`}
                       className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-white cursor-pointer"
                     >
@@ -538,10 +767,17 @@ function PaymentCardsContent() {
 
           {/* Step 2: Payable Custom Drafts & Orders */}
           <Card>
-            <CardHeader className="pb-3">
+            <CardHeader className="pb-3 flex flex-row items-center justify-between">
               <CardTitle className="text-sm">
                 {t('2. 勾选待付定制草稿与补款项', '2. Select Payable Drafts & Balances')}
               </CardTitle>
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                <Checkbox
+                  checked={allowDeselect}
+                  onCheckedChange={c => setAllowDeselect(c === true)}
+                />
+                <span>{t('允许客户取消勾选单项', 'Allow customer deselect')}</span>
+              </label>
             </CardHeader>
             <CardContent className="space-y-3">
               {loadingPayables ? (
@@ -549,6 +785,22 @@ function PaymentCardsContent() {
                   <Skeleton className="h-14 w-full" />
                   <Skeleton className="h-14 w-full" />
                 </div>
+              ) : payablesError ? (
+                <Alert variant="destructive">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('加载待付款项失败', 'Failed to Load Payables')}</AlertTitle>
+                  <AlertDescription className="flex items-center justify-between gap-2">
+                    <span>{payablesError}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="bg-white"
+                      onClick={() => void loadCustomerPayables(selectedCustomerEmail)}
+                    >
+                      {t('重试', 'Retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
               ) : payables.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
                   {selectedCustomerEmail
@@ -560,65 +812,68 @@ function PaymentCardsContent() {
                 </div>
               ) : (
                 <div className="space-y-2.5" data-testid="payables-list">
-                  {payables.map(item => (
-                    <div
-                      key={item.orderId}
-                      className="rounded-xl border border-border p-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-white"
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <Checkbox
-                          checked={item.selected}
-                          onCheckedChange={checked =>
-                            setPayables(prev =>
-                              prev.map(p =>
-                                p.orderId === item.orderId ? { ...p, selected: checked === true } : p
-                              )
-                            )
-                          }
-                          data-testid={`payable-check-${item.orderNo}`}
-                          className="mt-0.5"
-                        />
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold tabular-nums">
-                              {item.orderNo}
-                            </span>
-                            <Badge variant={item.isDraft ? 'secondary' : 'outline'}>
-                              {item.isDraft ? t('定制草稿', 'Draft') : t('进行中定制单', 'Active')}
-                            </Badge>
-                          </div>
-                          <div className="text-xs font-medium text-foreground truncate">
-                            {item.title}
-                          </div>
-                          <div className="text-[11px] text-muted-foreground tabular-nums">
-                            {t('已付', 'Paid')} {formatMoney(item.paidCents)} /{' '}
-                            {formatMoney(item.totalCents)} · {t('剩余待付', 'Due')}{' '}
-                            {formatMoney(item.remainingCents)}
+                  {payables.map(item => {
+                    const k = itemKey(item.orderId)
+                    const checked = selectedByKey[k] === true
+                    const amountVal = amountByKey[k] ?? ''
+                    return (
+                      <div
+                        key={item.orderId}
+                        className="rounded-xl border border-border p-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-white"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={c =>
+                              setSelectedByKey(prev => ({ ...prev, [k]: c === true }))
+                            }
+                            data-testid={`payable-check-${item.orderNo}`}
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold tabular-nums">
+                                {item.orderNo}
+                              </span>
+                              <Badge variant={item.isDraft ? 'secondary' : 'outline'}>
+                                {item.isDraft ? t('定制草稿', 'Draft') : t('进行中定制单', 'Active')}
+                              </Badge>
+                              <Badge variant="muted" className="uppercase text-[10px]">
+                                {item.currencyCode}
+                              </Badge>
+                            </div>
+                            <div className="text-xs font-medium text-foreground truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground tabular-nums">
+                              {t('净收', 'Net Paid')}{' '}
+                              {formatMoney(item.netPaidCents, item.currencyCode)} /{' '}
+                              {formatMoney(item.totalCents, item.currencyCode)} ·{' '}
+                              {t('剩余净应收', 'Net Due')}{' '}
+                              {formatMoney(item.remainingNetCents, item.currencyCode)}
+                              {item.refundedCents > 0
+                                ? ` · ${t('已退', 'Refunded')} ${formatMoney(item.refundedCents, item.currencyCode)}`
+                                : ''}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0 pl-7 sm:pl-0">
-                        <Label className="text-[11px] text-muted-foreground whitespace-nowrap">
-                          {t('本次收款 (USD)', 'Charge (USD)')}
-                        </Label>
-                        <Input
-                          value={item.amountMajor}
-                          onChange={e =>
-                            setPayables(prev =>
-                              prev.map(p =>
-                                p.orderId === item.orderId
-                                  ? { ...p, amountMajor: e.target.value }
-                                  : p
-                              )
-                            )
-                          }
-                          className="w-28 h-8 text-xs tabular-nums"
-                          data-testid={`payable-amount-${item.orderNo}`}
-                        />
+                        <div className="flex items-center gap-2 shrink-0 pl-7 sm:pl-0">
+                          <Label className="text-[11px] text-muted-foreground whitespace-nowrap">
+                            {t('本次收款', 'Charge')} ({item.currencyCode.toUpperCase()})
+                          </Label>
+                          <Input
+                            value={amountVal}
+                            onChange={e =>
+                              setAmountByKey(prev => ({ ...prev, [k]: e.target.value }))
+                            }
+                            className="w-28 h-8 text-xs tabular-nums"
+                            data-testid={`payable-amount-${item.orderNo}`}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </CardContent>
@@ -632,28 +887,55 @@ function PaymentCardsContent() {
                   <Sparkles className="h-4 w-4 text-foreground" />
                   <span>{t('同页新建轻量定制草稿', 'Create Lightweight Custom Draft Inline')}</span>
                 </CardTitle>
-                <Badge variant="muted" className="font-mono text-[10px]">
-                  SKU: {context?.default_sku || 'D4U-CUSTOM-GENERIC'}
-                </Badge>
+                <div className="flex items-center gap-1.5">
+                  <Badge variant="muted" className="font-mono text-[10px]" data-testid="default-sku-badge">
+                    SKU:{' '}
+                    {contextLoading
+                      ? t('待获取...', 'Loading...')
+                      : context?.default_sku || DEFAULT_CUSTOM_PHYSICAL_SKU}
+                  </Badge>
+                  {contextError && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => void loadContext()}
+                    >
+                      {t('重试', 'Retry')}
+                    </Button>
+                  )}
+                </div>
               </div>
               <CardDescription className="text-xs">
                 {t(
-                  '自动挂靠通用实体 SKU 保障 iOS 结算合规，支持参考商品一键带入 Item 233 建议定金与预估总价。',
+                  '挂靠通用实体 SKU 保障 iOS 结算合规，支持参考商品一键带入 Item 233 建议定金与预估总价。',
                   'Anchored to the physical generic SKU for iOS compliance. Reference products auto-fill Item 233 pricing.'
                 )}
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleCreateDraft} className="space-y-3.5" data-testid="inline-draft-form">
+              <form
+                onSubmit={handleCreateDraft}
+                className="space-y-3.5"
+                data-testid="inline-draft-form"
+              >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <Label>{t('参考定制商品（选填）', 'Reference Product (Optional)')}</Label>
-                    <Select value={refProductId} onValueChange={v => void handleRefProductChange(v)}>
+                    <Select
+                      value={refProductId}
+                      onValueChange={v => void handleRefProductChange(v)}
+                    >
                       <SelectTrigger data-testid="draft-ref-product-select">
-                        <SelectValue placeholder={t('选择参考款自动带价...', 'Select reference product...')} />
+                        <SelectValue
+                          placeholder={t('选择参考款自动带价...', 'Select reference product...')}
+                        />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">{t('不关联参考款（手工填写）', 'None (manual)')}</SelectItem>
+                        <SelectItem value="none">
+                          {t('不关联参考款（手工填写）', 'None (manual)')}
+                        </SelectItem>
                         {products.map(p => (
                           <SelectItem key={p.id} value={p.id}>
                             {p.title}
@@ -675,16 +957,18 @@ function PaymentCardsContent() {
 
                 {pricingHint && (
                   <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-800">
+                    {t('已带入 Item 233 参考定价：', 'Item 233 reference pricing: ')}
                     {pricingHint}
                   </div>
                 )}
 
                 <div className="grid grid-cols-3 gap-3">
                   <div className="space-y-1.5">
-                    <Label>{t('首付 / 定金 (USD) *', 'Deposit (USD) *')}</Label>
+                    <Label>{t('首付 / 定金 (USD)', 'Deposit (USD)')}</Label>
                     <Input
                       value={draftDepositMajor}
                       onChange={e => setDraftDepositMajor(e.target.value)}
+                      placeholder="100.00"
                       className="tabular-nums"
                       data-testid="draft-deposit-input"
                     />
@@ -694,6 +978,7 @@ function PaymentCardsContent() {
                     <Input
                       value={draftTotalMajor}
                       onChange={e => setDraftTotalMajor(e.target.value)}
+                      placeholder="1200.00"
                       className="tabular-nums"
                       data-testid="draft-total-input"
                     />
@@ -704,6 +989,7 @@ function PaymentCardsContent() {
                       value={draftShippingMajor}
                       onChange={e => setDraftShippingMajor(e.target.value)}
                       className="tabular-nums"
+                      data-testid="draft-shipping-input"
                     />
                   </div>
                 </div>
@@ -768,7 +1054,10 @@ function PaymentCardsContent() {
                       {item.orderNo} · {item.title}
                     </span>
                     <span className="font-medium tabular-nums shrink-0">
-                      {formatMoney(parseMajorToCents(item.amountMajor) ?? 0)}
+                      {formatMoney(
+                        parseMajorToCents(amountByKey[itemKey(item.orderId)] ?? '') ?? 0,
+                        item.currencyCode
+                      )}
                     </span>
                   </div>
                 ))}
@@ -781,23 +1070,47 @@ function PaymentCardsContent() {
                     className="text-2xl font-bold tracking-tight tabular-nums text-foreground"
                     data-testid="card-total-amount"
                   >
-                    {formatMoney(selectedTotalCents)}
+                    {selectedBreakdown.currencyMismatch
+                      ? t('多币种冲突', 'Currency Mismatch')
+                      : formatMoney(selectedBreakdown.totalCents, selectedBreakdown.cardCurrency)}
                   </span>
                 </div>
               </div>
 
-              {isOverOceanLimit && (
+              {(selectedBreakdown.currencyMismatch || selectedBreakdown.customerMismatch) && (
+                <Alert variant="destructive">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('无法合并组卡', 'Cannot Combine Selected Items')}</AlertTitle>
+                  <AlertDescription>
+                    {t(
+                      '同一张收款卡片必须属于同一客户且使用相同币种。',
+                      'All items in a payment card must belong to the same customer and currency.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* P1-12: Exact Ocean policy check (enabled && >= limit_cents or currency mismatch) */}
+              {isOverOrAtOceanLimit && (
                 <Alert variant="warning" data-testid="ocean-limit-alert">
                   <AlertTriangle className="h-4 w-4" />
                   <AlertTitle>
-                    {t('超额风控提醒 (> $1,000)', 'Oceanpayment Limit Alert (> $1,000)')}
+                    {t(
+                      `达到或超过 Oceanpayment 限额 (${formatMoney(oceanLimitCents, oceanPolicyCurrency)})`,
+                      `Oceanpayment Limit Reached (≥ ${formatMoney(oceanLimitCents, oceanPolicyCurrency)})`
+                    )}
                   </AlertTitle>
                   <AlertDescription className="space-y-2">
                     <p>
-                      {t(
-                        `当前卡片金额超过信用卡单笔限额 ${formatMoney(oceanLimitCents)}。默认将优先引导客户使用 PayPal / 银行电汇，或分拆多笔支付。`,
-                        `Amount exceeds ${formatMoney(oceanLimitCents)} card limit. Oceanpayment card checkout will be restricted unless exempted.`
-                      )}
+                      {oceanCurrencyMismatch
+                        ? t(
+                            `当前币种与信用卡限额币种 (${oceanPolicyCurrency.toUpperCase()}) 不一致，将默认关闭信用卡通道。`,
+                            `Card currency differs from Ocean limit currency (${oceanPolicyCurrency.toUpperCase()}).`
+                          )
+                        : t(
+                            `当前金额 ≥ ${formatMoney(oceanLimitCents, oceanPolicyCurrency)}（仅严格低于阈值可直接使用信用卡）。默认将优先引导 PayPal / 银行电汇。`,
+                            `Amount is ≥ ${formatMoney(oceanLimitCents, oceanPolicyCurrency)} (strictly below threshold required for normal card checkout).`
+                          )}
                     </p>
                     {context?.actor.can_exempt_ocean && (
                       <label className="flex items-center gap-2 pt-1 text-xs font-medium text-amber-950 cursor-pointer">
@@ -829,7 +1142,15 @@ function PaymentCardsContent() {
               <Button
                 type="button"
                 onClick={() => void handleIssueCard()}
-                disabled={issuingCard || selectedItems.length === 0 || !selectedCustomerEmail}
+                disabled={
+                  issuingCard ||
+                  loadingPayables ||
+                  selectedItems.length === 0 ||
+                  !selectedCustomerEmail ||
+                  selectedBreakdown.hasInvalid ||
+                  selectedBreakdown.currencyMismatch ||
+                  selectedBreakdown.customerMismatch
+                }
                 className="w-full h-10 bg-[#18181b] hover:bg-zinc-800 text-white"
                 data-testid="issue-payment-card-btn"
               >
@@ -841,7 +1162,7 @@ function PaymentCardsContent() {
                 </span>
               </Button>
 
-              {issuedCard && issuedShareUrl && (
+              {issuedCard && issuedShare && (
                 <div
                   className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2.5"
                   data-testid="issued-card-result"
@@ -857,7 +1178,7 @@ function PaymentCardsContent() {
                   <div className="flex items-center gap-2">
                     <Input
                       readOnly
-                      value={issuedShareUrl}
+                      value={issuedShare.url}
                       className="h-8 bg-white font-mono text-xs"
                       data-testid="issued-card-url-input"
                     />
@@ -866,7 +1187,7 @@ function PaymentCardsContent() {
                       size="sm"
                       variant="outline"
                       className="bg-white shrink-0"
-                      onClick={() => void handleCopy(issuedCard.id, issuedShareUrl)}
+                      onClick={() => void handleCopy(issuedCard.id, issuedShare.url)}
                       data-testid="issued-card-copy-btn"
                     >
                       {copiedId === issuedCard.id ? (
@@ -877,6 +1198,14 @@ function PaymentCardsContent() {
                       <span>{t('复制链接', 'Copy')}</span>
                     </Button>
                   </div>
+                  {issuedShare.isRelative && (
+                    <div className="text-[11px] text-amber-800">
+                      {t(
+                        '未配置公开官网域名（storefront_origin / NEXT_PUBLIC_STOREFRONT_URL），当前展示相对路径，请拼接正式官网域名后发送给客户。',
+                        'Public storefront origin is not configured; prepend your storefront domain before sharing.'
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </CardContent>
@@ -884,17 +1213,23 @@ function PaymentCardsContent() {
         </div>
       </div>
 
-      {/* Bottom History List */}
+      {/* Bottom History List (Real pagination + 5 statuses + card vs settled amount) */}
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-3">
           <div>
             <CardTitle className="text-base">{t('收款卡片历史列表', 'Payment Card History')}</CardTitle>
             <CardDescription className="text-xs">
-              {t('支持快速复制有效收款链接或作废未支付卡片。', 'Copy open links or cancel unpaid cards.')}
+              {t('完整展示 5 种状态与开卡/实付金额，支持分页与单卡作废。', 'Shows all 5 statuses and card vs settled totals.')}
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Select value={cardsScope} onValueChange={v => setCardsScope(v as 'all' | 'customer')}>
+            <Select
+              value={cardsScope}
+              onValueChange={v => {
+                setCardsScope(v as 'all' | 'customer')
+                setCardsOffset(0)
+              }}
+            >
               <SelectTrigger className="w-[130px] h-8">
                 <SelectValue />
               </SelectTrigger>
@@ -905,8 +1240,14 @@ function PaymentCardsContent() {
                 </SelectItem>
               </SelectContent>
             </Select>
-            <Select value={cardsStatus} onValueChange={v => setCardsStatus(v as typeof cardsStatus)}>
-              <SelectTrigger className="w-[120px] h-8">
+            <Select
+              value={cardsStatus}
+              onValueChange={v => {
+                setCardsStatus(v as typeof cardsStatus)
+                setCardsOffset(0)
+              }}
+            >
+              <SelectTrigger className="w-[125px] h-8">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -928,6 +1269,13 @@ function PaymentCardsContent() {
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
+          ) : cardsError ? (
+            <div className="p-6 text-center text-xs text-red-700 space-y-2">
+              <div>{cardsError}</div>
+              <Button variant="outline" size="sm" onClick={() => void loadCards()}>
+                {t('重试', 'Retry')}
+              </Button>
+            </div>
           ) : cards.length === 0 ? (
             <div className="p-8 text-center text-xs text-muted-foreground">
               {t('暂无收款卡片记录', 'No payment cards found')}
@@ -939,7 +1287,7 @@ function PaymentCardsContent() {
                   <TableHead>{t('卡片编号', 'Card No')}</TableHead>
                   <TableHead>{t('客户邮箱', 'Customer')}</TableHead>
                   <TableHead>{t('包含项目', 'Items')}</TableHead>
-                  <TableHead>{t('金额', 'Amount')}</TableHead>
+                  <TableHead>{t('开卡 / 实付金额', 'Card / Settled')}</TableHead>
                   <TableHead>{t('状态', 'Status')}</TableHead>
                   <TableHead>{t('过期时间', 'Expires At')}</TableHead>
                   <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
@@ -947,55 +1295,46 @@ function PaymentCardsContent() {
               </TableHeader>
               <TableBody>
                 {cards.map(card => {
-                  const shareUrl =
+                  const share =
                     card.effective_status === 'open'
-                      ? buildShareUrl(card, context?.storefront_origin)
+                      ? buildShareTarget(card, context?.storefront_origin, publicStorefrontUrl)
                       : null
+                  const statusBadge = getCardStatusBadge(card.effective_status, t)
+                  const isCancelling = cancellingCardIds.has(card.id)
                   return (
                     <TableRow key={card.id}>
                       <TableCell className="font-semibold tabular-nums">{card.card_no}</TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {card.customer_email}
                       </TableCell>
-                      <TableCell className="text-xs max-w-[220px] truncate">
+                      <TableCell className="text-xs max-w-[200px] truncate">
                         {card.items?.map(i => i.custom_order_no).join(', ') || '—'}
                       </TableCell>
-                      <TableCell className="font-semibold tabular-nums">
-                        {formatMoney(card.total_amount_cents, card.currency_code)}
+                      <TableCell className="tabular-nums">
+                        <div className="font-semibold text-xs">
+                          {formatMoney(card.total_amount_cents, card.currency_code)}
+                        </div>
+                        {card.settled_total_cents !== null && card.settled_total_cents !== undefined && (
+                          <div className="text-[11px] text-emerald-700">
+                            {t('实付', 'Settled')}:{' '}
+                            {formatMoney(card.settled_total_cents, card.currency_code)}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <StatusDotPill
-                          tone={
-                            card.effective_status === 'open'
-                              ? 'emerald'
-                              : card.effective_status === 'paid'
-                                ? 'blue'
-                                : card.effective_status === 'expired'
-                                  ? 'amber'
-                                  : 'zinc'
-                          }
-                          label={
-                            card.effective_status === 'open'
-                              ? t('待支付', 'Open')
-                              : card.effective_status === 'paid'
-                                ? t('已支付', 'Paid')
-                                : card.effective_status === 'expired'
-                                  ? t('已过期', 'Expired')
-                                  : t('已作废', 'Cancelled')
-                          }
-                        />
+                        <StatusDotPill tone={statusBadge.tone} label={statusBadge.label} />
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground tabular-nums">
                         {formatDateTime(card.expires_at, locale)}
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          {shareUrl && (
+                          {share && (
                             <Button
                               type="button"
                               variant="outline"
                               size="sm"
-                              onClick={() => void handleCopy(card.id, shareUrl)}
+                              onClick={() => void handleCopy(card.id, share.url)}
                             >
                               {copiedId === card.id ? (
                                 <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -1010,12 +1349,13 @@ function PaymentCardsContent() {
                               type="button"
                               variant="outline"
                               size="sm"
+                              disabled={isCancelling}
                               className="text-red-600 hover:text-red-700"
                               onClick={() => void handleCancelCard(card)}
                               data-testid={`cancel-card-${card.card_no}`}
                             >
                               <Ban className="h-3.5 w-3.5" />
-                              <span>{t('作废', 'Void')}</span>
+                              <span>{isCancelling ? t('作废中...', 'Voiding...') : t('作废', 'Void')}</span>
                             </Button>
                           )}
                         </div>
@@ -1026,6 +1366,30 @@ function PaymentCardsContent() {
               </TableBody>
             </Table>
           )}
+
+          <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
+            <span className="tabular-nums">
+              {t(`共 ${cardsCount} 张收款卡片`, `${cardsCount} payment cards`)}
+            </span>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={cardsOffset === 0 || loadingCards}
+                onClick={() => setCardsOffset(Math.max(0, cardsOffset - CARDS_PAGE_SIZE))}
+              >
+                {t('上一页', 'Prev')}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={cardsOffset + CARDS_PAGE_SIZE >= cardsCount || loadingCards}
+                onClick={() => setCardsOffset(cardsOffset + CARDS_PAGE_SIZE)}
+              >
+                {t('下一页', 'Next')}
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
     </div>

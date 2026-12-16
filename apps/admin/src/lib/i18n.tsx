@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { ADMIN_LOCALE_COOKIE_NAME } from './bff/config'
 
 export type AdminLocale = 'zh-CN' | 'en'
 
@@ -15,25 +16,20 @@ interface AdminI18nContextValue {
 
 const AdminI18nContext = React.createContext<AdminI18nContextValue | null>(null)
 
-export function AdminI18nProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocaleState] = React.useState<AdminLocale>('zh-CN')
-
-  React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY)
-      if (saved === 'en' || saved === 'zh-CN') {
-        setLocaleState(saved)
-        document.documentElement.lang = saved
-      }
-    } catch {
-      // Ignore restricted storage environments
-    }
-  }, [])
+export function AdminI18nProvider({
+  initialLocale = 'zh-CN',
+  children,
+}: {
+  initialLocale?: AdminLocale
+  children: React.ReactNode
+}) {
+  const [locale, setLocaleState] = React.useState<AdminLocale>(initialLocale)
 
   const setLocale = React.useCallback((next: AdminLocale) => {
     setLocaleState(next)
     try {
       window.localStorage.setItem(LOCALE_STORAGE_KEY, next)
+      document.cookie = `${ADMIN_LOCALE_COOKIE_NAME}=${encodeURIComponent(next)}; Path=/; Max-Age=31536000; SameSite=Lax`
       document.documentElement.lang = next
     } catch {
       // Ignore storage failures

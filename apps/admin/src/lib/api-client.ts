@@ -4,17 +4,20 @@ import type {
   AdminProductSummary,
   ArtifactKind,
   ArtifactReviewDecision,
+  CombinedPaymentConflict,
   CustomOrderDbStatus,
   CustomOrderDetailResponse,
   CustomOrderRecord,
   CustomOrderSpecs,
   CustomOutboxEventRecord,
+  CustomRefundReceipt,
   CustomRefundRecord,
   FulfillmentStageNo,
   LegacyInvoiceRecord,
-  LegacyWpOrderRecord,
+  LegacyWpOrderRaw,
+  NativeMedusaOrderRecord,
   OrderCenterDetail,
-  OrderCenterSummary,
+  OrderCenterListResponse,
   OutboxDeliveryChannel,
   OutboxStatus,
   PaymentAnomalyRecord,
@@ -26,16 +29,48 @@ import type {
   WorkbenchContext,
 } from './admin-types'
 
+const CODE_MESSAGES: Record<string, string> = {
+  UNAUTHORIZED: '登录会话已过期，请重新登录 / Session expired, please sign in again.',
+  FORBIDDEN: '当前账号无权执行该操作 / You do not have permission for this action.',
+  NOT_FOUND: '未找到对应记录 / Record not found.',
+  PASSWORD_LOGIN_DISABLED: '当前环境已关闭密码登录，请使用飞书 IAM 登录 / Password login is disabled.',
+  ADMIN_ACCESS_PENDING: '当前账号尚未开通运营台权限 / Admin Access Pending.',
+  PAYMENT_CONFLICT: '订单状态或报价提案存在冲突，请刷新后核对 / Payment or quote conflict.',
+  PREVIOUS_STAGE_NOT_APPROVED: '前序阶段交付物尚未确认定稿，无法推进 / Previous stage deliverable must be approved first.',
+  STAGE_GATE_NOT_MET: '未满足阶段推进门槛 / Stage gate threshold not met.',
+  OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写审计理由与审批凭据 / Override audit details required.',
+  FINAL_PAYMENT_REQUIRED_BEFORE_SHIP: '发货前必须全额结清尾款 / Final payment required before shipment.',
+  REFUND_EVIDENCE_REQUIRED: '非网关直连支付必须提供线下退款凭据 / Offline refund reference required.',
+  COMBINED_PAYMENT_CONFLICT: '合并收款卡片包含不可收款或金额冲突项 / Combined payment card conflict.',
+  OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额 / Oceanpayment limit reached.',
+  CONFLICT: '数据版本已更新，请刷新后重试 / Record version conflict, please refresh.',
+  UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
+}
+
 export class AdminApiError extends Error {
   readonly status: number
   readonly code?: string
+  readonly conflicts?: CombinedPaymentConflict[]
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    conflicts?: CombinedPaymentConflict[]
+  ) {
     super(message)
     this.name = 'AdminApiError'
     this.status = status
     this.code = code
+    this.conflicts = conflicts
   }
+}
+
+type UnauthorizedHandler = () => void
+let unauthorizedHandler: UnauthorizedHandler | null = null
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null) {
+  unauthorizedHandler = handler
 }
 
 function qs(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -48,19 +83,44 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
   return s ? `?${s}` : ''
 }
 
+function formatErrorMessage(
+  status: number,
+  code?: string,
+  rawMessage?: string,
+  conflicts?: CombinedPaymentConflict[]
+): string {
+  const conflictSuffix =
+    Array.isArray(conflicts) && conflicts.length > 0
+      ? ` (${conflicts.map(c => c.message || c.reason).join('; ')})`
+      : ''
+  if (rawMessage && rawMessage.trim()) {
+    return `${rawMessage.trim()}${conflictSuffix}`
+  }
+  if (code && CODE_MESSAGES[code]) {
+    return `${CODE_MESSAGES[code]}${conflictSuffix}`
+  }
+  if (code) {
+    return `${code}${conflictSuffix}`
+  }
+  return `Request failed (${status})${conflictSuffix}`
+}
+
 async function requestJson<T>(
   url: string,
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
     body?: Record<string, unknown>
     headers?: Record<string, string>
+    signal?: AbortSignal
+    skipAuthRedirect?: boolean
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, headers = {} } = options
+  const { method = 'GET', body, headers = {}, signal, skipAuthRedirect = false } = options
   const res = await fetch(url, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
+    signal,
     headers: {
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...headers,
@@ -77,12 +137,19 @@ async function requestJson<T>(
     }
   }
   if (!res.ok) {
+    const code = typeof parsed.code === 'string' ? parsed.code : undefined
+    const rawMsg = typeof parsed.message === 'string' ? parsed.message : undefined
+    const conflicts = Array.isArray(parsed.conflicts)
+      ? (parsed.conflicts as CombinedPaymentConflict[])
+      : undefined
+    if (res.status === 401 && !skipAuthRedirect && url.startsWith('/api/admin/')) {
+      unauthorizedHandler?.()
+    }
     throw new AdminApiError(
       res.status,
-      typeof parsed.message === 'string' && parsed.message
-        ? parsed.message
-        : `Request failed (${res.status})`,
-      typeof parsed.code === 'string' ? parsed.code : undefined
+      formatErrorMessage(res.status, code, rawMsg, conflicts),
+      code,
+      conflicts
     )
   }
   return parsed as T
@@ -91,36 +158,40 @@ async function requestJson<T>(
 export const adminApi = {
   // Auth BFF
   getSession(): Promise<StaffSession> {
-    return requestJson<StaffSession>('/api/auth/session')
+    return requestJson<StaffSession>('/api/auth/session', { skipAuthRedirect: true })
   },
   getIamConfig(): Promise<StaffIamPublicConfig> {
-    return requestJson<StaffIamPublicConfig>('/api/auth/iam-config')
+    return requestJson<StaffIamPublicConfig>('/api/auth/iam-config', { skipAuthRedirect: true })
   },
   login(email: string, password: string): Promise<StaffSession> {
     return requestJson<StaffSession>('/api/auth/login', {
       method: 'POST',
       body: { email, password },
+      skipAuthRedirect: true,
     })
   },
-  logout(): Promise<{ ok: boolean }> {
-    return requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
+  logout(): Promise<{ ok: boolean; mode?: string }> {
+    return requestJson('/api/auth/logout', { method: 'POST', skipAuthRedirect: true })
   },
 
   // Custom Orders & Workbench
-  getCustomContext(): Promise<WorkbenchContext> {
-    return requestJson<WorkbenchContext>('/api/admin/custom-orders/context')
+  getCustomContext(signal?: AbortSignal): Promise<WorkbenchContext> {
+    return requestJson<WorkbenchContext>('/api/admin/custom-orders/context', { signal })
   },
-  listCustomOrders(params: {
-    customer_id?: string
-    customer_email?: string
-    status?: CustomOrderDbStatus
-    limit?: number
-    offset?: number
-  } = {}): Promise<{ orders: CustomOrderRecord[]; count: number; limit: number; offset: number }> {
-    return requestJson(`/api/admin/custom-orders${qs(params)}`)
+  listCustomOrders(
+    params: {
+      customer_id?: string
+      customer_email?: string
+      status?: CustomOrderDbStatus
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ orders: CustomOrderRecord[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/custom-orders${qs(params)}`, { signal })
   },
-  getCustomOrderDetail(id: string): Promise<CustomOrderDetailResponse> {
-    return requestJson(`/api/admin/custom-orders/${encodeURIComponent(id)}`)
+  getCustomOrderDetail(id: string, signal?: AbortSignal): Promise<CustomOrderDetailResponse> {
+    return requestJson(`/api/admin/custom-orders/${encodeURIComponent(id)}`, { signal })
   },
   createCustomDraft(body: {
     customer_email: string
@@ -203,7 +274,10 @@ export const adminApi = {
       customer_acknowledged: boolean
       crm_message_ref?: string
     }
-  ): Promise<Record<string, unknown>> {
+  ): Promise<{
+    revision?: { customer_acknowledged?: boolean; revision_no?: number }
+    delta_grand_total_cents?: number
+  }> {
     return requestJson(`/api/admin/custom-orders/${encodeURIComponent(id)}/quote-revisions`, {
       method: 'POST',
       body,
@@ -234,31 +308,54 @@ export const adminApi = {
     })
   },
 
-  // Order Center (Unified Standard + Custom)
-  listOrderCenterOrders(params: {
-    order_kind?: 'standard' | 'custom' | 'invoice'
-    order_status?: string
-    payment_status?: string
-    fulfillment_status?: string
-    q?: string
-    limit?: number
-    offset?: number
-  } = {}): Promise<{ orders: OrderCenterSummary[]; count: number; limit: number; offset: number }> {
-    return requestJson(`/api/admin/order-center/orders${qs(params)}`)
+  // Order Center (Unified Standard + Custom) & Native Medusa Order Detail
+  listOrderCenterOrders(
+    params: {
+      order_kind?: 'standard' | 'custom' | 'invoice'
+      order_status?: string
+      payment_status?: string
+      fulfillment_status?: string
+      q?: string
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<OrderCenterListResponse> {
+    return requestJson(`/api/admin/order-center/orders${qs(params)}`, { signal })
   },
-  getOrderCenterDetail(id: string): Promise<OrderCenterDetail> {
-    return requestJson(`/api/admin/order-center/orders/${encodeURIComponent(id)}`)
+  async getOrderCenterDetail(id: string, signal?: AbortSignal): Promise<OrderCenterDetail> {
+    const res = await requestJson<{ order?: OrderCenterDetail }>(
+      `/api/admin/order-center/orders/${encodeURIComponent(id)}`,
+      { signal }
+    )
+    if (!res?.order || res.order.order_id !== id) {
+      throw new AdminApiError(502, 'Order detail response mismatch', 'INVALID_ORDER_RESPONSE')
+    }
+    return res.order
+  },
+  async getNativeOrder(id: string, signal?: AbortSignal): Promise<NativeMedusaOrderRecord> {
+    const res = await requestJson<{ order?: NativeMedusaOrderRecord }>(
+      `/api/admin/orders/${encodeURIComponent(id)}`,
+      { signal }
+    )
+    if (!res?.order || res.order.id !== id) {
+      throw new AdminApiError(502, 'Native order detail mismatch', 'INVALID_ORDER_RESPONSE')
+    }
+    return res.order
   },
 
   // Payment Cards
-  listPaymentCards(params: {
-    customer_id?: string
-    customer_email?: string
-    status?: 'open' | 'paid' | 'cancelled' | 'expired'
-    limit?: number
-    offset?: number
-  } = {}): Promise<{ payment_cards: AdminPaymentCard[]; count: number; limit: number; offset: number }> {
-    return requestJson(`/api/admin/payment-cards${qs(params)}`)
+  listPaymentCards(
+    params: {
+      customer_id?: string
+      customer_email?: string
+      status?: 'open' | 'paid' | 'cancelled' | 'expired'
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ payment_cards: AdminPaymentCard[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/payment-cards${qs(params)}`, { signal })
   },
   createPaymentCard(body: {
     customer_email: string
@@ -284,65 +381,65 @@ export const adminApi = {
     })
   },
 
-  // Customers & Products (reference lookups for payment cards / drafts)
-  listCustomers(params: { q?: string; limit?: number } = {}): Promise<{
-    customers: AdminCustomerSummary[]
-    count?: number
-  }> {
-    return requestJson(`/api/admin/customers${qs({ q: params.q, limit: params.limit ?? 15 })}`)
+  // Customers & Products
+  listCustomers(
+    params: { q?: string; limit?: number } = {},
+    signal?: AbortSignal
+  ): Promise<{ customers: AdminCustomerSummary[]; count?: number }> {
+    return requestJson(`/api/admin/customers${qs({ q: params.q, limit: params.limit ?? 15 })}`, {
+      signal,
+    })
   },
-  listProducts(params: { q?: string; limit?: number } = {}): Promise<{
-    products: AdminProductSummary[]
-    count?: number
-  }> {
+  listProducts(
+    params: { q?: string; limit?: number } = {},
+    signal?: AbortSignal
+  ): Promise<{ products: AdminProductSummary[]; count?: number }> {
     return requestJson(
       `/api/admin/products${qs({
         q: params.q,
         limit: params.limit ?? 20,
         fields: 'id,title,handle,status,thumbnail',
-      })}`
+      })}`,
+      { signal }
     )
   },
-  getProductPricingSpec(productId: string): Promise<ProductPricingSpecResponse> {
-    return requestJson(`/api/admin/custom-orders/product-specs/${encodeURIComponent(productId)}`)
+  getProductPricingSpec(productId: string, signal?: AbortSignal): Promise<ProductPricingSpecResponse> {
+    return requestJson(`/api/admin/custom-orders/product-specs/${encodeURIComponent(productId)}`, {
+      signal,
+    })
   },
 
   // Legacy Read-Only Archive
-  listLegacyOrders(params: { id?: string; limit?: number; offset?: number } = {}): Promise<{
-    orders: LegacyWpOrderRecord[]
-    count: number
-    limit: number
-    offset: number
-  }> {
-    return requestJson(`/api/admin/legacy-orders${qs(params)}`)
+  listLegacyOrders(
+    params: { id?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<{ orders: LegacyWpOrderRaw[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/legacy-orders${qs(params)}`, { signal })
   },
-  listLegacyInvoices(params: { search?: string; limit?: number; offset?: number } = {}): Promise<{
-    invoices: LegacyInvoiceRecord[]
-    count: number
-    limit: number
-    offset: number
-  }> {
-    return requestJson(`/api/admin/invoices${qs(params)}`)
-  },
-  getLegacyInvoiceDetail(number: string | number): Promise<Record<string, unknown>> {
-    return requestJson(`/api/admin/invoices/${encodeURIComponent(String(number))}`)
+  listLegacyInvoices(
+    params: { search?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<{ invoices: LegacyInvoiceRecord[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/invoices${qs(params)}`, { signal })
   },
 
   // Finance Reconciliation, Refunds, Outbox
-  listPaymentAnomalies(params: { limit?: number; offset?: number } = {}): Promise<{
-    anomalies: PaymentAnomalyRecord[]
-    limit: number
-    offset: number
-  }> {
-    return requestJson(`/api/admin/payment-reconciliation/anomalies${qs(params)}`)
+  listPaymentAnomalies(
+    params: { limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<{ anomalies: PaymentAnomalyRecord[]; limit: number; offset: number }> {
+    return requestJson(`/api/admin/payment-reconciliation/anomalies${qs(params)}`, { signal })
   },
-  listRefunds(params: {
-    status?: RefundStatus
-    custom_order_id?: string
-    limit?: number
-    offset?: number
-  } = {}): Promise<{ refunds: CustomRefundRecord[]; count: number; limit: number; offset: number }> {
-    return requestJson(`/api/admin/custom-orders/refunds${qs(params)}`)
+  listRefunds(
+    params: {
+      status?: RefundStatus
+      custom_order_id?: string
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ refunds: CustomRefundRecord[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/custom-orders/refunds${qs(params)}`, { signal })
   },
   refundCustomOrder(
     orderId: string,
@@ -352,26 +449,31 @@ export const adminApi = {
       amount_cents: number
       reason: string
       offline_reference?: string
+      provider_refund_id?: string
+      after_sales_reference?: string
     }
-  ): Promise<Record<string, unknown>> {
-    return requestJson(`/api/admin/custom-orders/${encodeURIComponent(orderId)}/refunds`, {
-      method: 'POST',
-      body,
-    })
+  ): Promise<CustomRefundReceipt> {
+    return requestJson<CustomRefundReceipt>(
+      `/api/admin/custom-orders/${encodeURIComponent(orderId)}/refunds`,
+      { method: 'POST', body }
+    )
   },
-  closePendingRefund(id: string, body: { reason: string }): Promise<Record<string, unknown>> {
-    return requestJson(`/api/admin/custom-orders/refunds/${encodeURIComponent(id)}/close`, {
-      method: 'POST',
-      body,
-    })
+  closePendingRefund(id: string, body: { reason: string }): Promise<CustomRefundReceipt> {
+    return requestJson<CustomRefundReceipt>(
+      `/api/admin/custom-orders/refunds/${encodeURIComponent(id)}/close`,
+      { method: 'POST', body }
+    )
   },
-  listOutboxEvents(params: {
-    status?: OutboxStatus
-    delivery_channel?: OutboxDeliveryChannel
-    limit?: number
-    offset?: number
-  } = {}): Promise<{ events: CustomOutboxEventRecord[]; count: number; limit: number; offset: number }> {
-    return requestJson(`/api/admin/custom-orders/outbox${qs(params)}`)
+  listOutboxEvents(
+    params: {
+      status?: OutboxStatus
+      delivery_channel?: OutboxDeliveryChannel
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ events: CustomOutboxEventRecord[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/custom-orders/outbox${qs(params)}`, { signal })
   },
   replayOutboxEvent(id: string): Promise<{ id: string; status: string; next_retry_at: string }> {
     return requestJson(`/api/admin/custom-orders/outbox/${encodeURIComponent(id)}/replay`, {

@@ -7,15 +7,18 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldAlert,
 } from 'lucide-react'
-import { adminApi } from '@/lib/api-client'
+import { adminApi, AdminApiError } from '@/lib/api-client'
 import type {
+  CustomOrderDetailResponse,
   CustomOutboxEventRecord,
   CustomRefundRecord,
   OutboxStatus,
   PaymentAnomalyRecord,
   RefundStatus,
+  WorkbenchContext,
 } from '@/lib/admin-types'
 import {
   formatDateTime,
@@ -25,9 +28,10 @@ import {
 } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Dialog,
   DialogContent,
@@ -58,139 +62,413 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusDotPill } from '@/components/orders/order-visuals'
 
+const PAGE_SIZE = 20
+const PENDING_REFUND_KEY_PREFIX = 'd4u_admin_refund_idem_v1:'
+
+interface PersistedRefundIntent {
+  orderId: string
+  trancheId: string
+  amountMajor: string
+  reason: string
+  offlineRef: string
+  idempotencyKey: string
+  lastStatus?: RefundStatus
+  refundNo?: string
+}
+
+function readPendingRefund(orderId: string): PersistedRefundIntent | null {
+  if (typeof window === 'undefined' || !orderId.trim()) return null
+  try {
+    const raw = window.sessionStorage.getItem(`${PENDING_REFUND_KEY_PREFIX}${orderId.trim()}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PersistedRefundIntent>
+    if (parsed?.idempotencyKey && parsed.orderId === orderId.trim()) {
+      return parsed as PersistedRefundIntent
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null
+}
+
+function savePendingRefund(intent: PersistedRefundIntent) {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(
+      `${PENDING_REFUND_KEY_PREFIX}${intent.orderId}`,
+      JSON.stringify(intent)
+    )
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPendingRefund(orderId: string) {
+  if (typeof window === 'undefined' || !orderId.trim()) return
+  try {
+    window.sessionStorage.removeItem(`${PENDING_REFUND_KEY_PREFIX}${orderId.trim()}`)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatAnomalyAmount(
+  amountMinor: number | string | null | undefined,
+  currencyCode: string | null | undefined
+): string {
+  if (amountMinor === null || amountMinor === undefined || amountMinor === '') return '—'
+  const num = typeof amountMinor === 'number' ? amountMinor : Number(amountMinor)
+  if (!Number.isFinite(num)) return '—'
+  return formatMoney(Math.trunc(num), currencyCode || 'usd')
+}
+
 export default function FinanceReconciliationPage() {
   const { locale, t } = useAdminI18n()
   const { permissions, setSidebarCounts } = useStaffSession()
 
-  // Anomalies
+  const [workbenchCtx, setWorkbenchCtx] = React.useState<WorkbenchContext | null>(null)
+  const canAdmin = Boolean(workbenchCtx?.actor.can_admin ?? permissions.canAdminCustomOrders)
+
+  // Anomalies (real pagination + error state — NEVER disguises 503 as empty!)
   const [anomalies, setAnomalies] = React.useState<PaymentAnomalyRecord[]>([])
+  const [anomOffset, setAnomOffset] = React.useState(0)
   const [anomLoading, setAnomLoading] = React.useState(true)
+  const [anomError, setAnomError] = React.useState<string | null>(null)
 
   // Refunds
   const [refunds, setRefunds] = React.useState<CustomRefundRecord[]>([])
+  const [refundsCount, setRefundsCount] = React.useState<number | null>(null)
+  const [refundOffset, setRefundOffset] = React.useState(0)
   const [refundStatus, setRefundStatus] = React.useState<'all' | RefundStatus>('all')
   const [refundLoading, setRefundLoading] = React.useState(true)
+  const [refundError, setRefundError] = React.useState<string | null>(null)
+
+  // Issue Refund Dialog (P1-15: stable idempotency key + order tranche lookup + offline_reference + receipt status)
   const [refundDialogOpen, setRefundDialogOpen] = React.useState(false)
   const [refundOrderId, setRefundOrderId] = React.useState('')
+  const [refundOrderDetail, setRefundOrderDetail] = React.useState<CustomOrderDetailResponse | null>(
+    null
+  )
+  const [loadingRefundOrder, setLoadingRefundOrder] = React.useState(false)
   const [refundTrancheId, setRefundTrancheId] = React.useState('')
   const [refundAmountMajor, setRefundAmountMajor] = React.useState('')
   const [refundReason, setRefundReason] = React.useState('')
+  const [refundOfflineRef, setRefundOfflineRef] = React.useState('')
+  const [refundProviderRef, setRefundProviderRef] = React.useState('')
+  const [refundIdemKey, setRefundIdemKey] = React.useState(() => generateIdempotencyKey('refund'))
+  const [refundKeyLocked, setRefundKeyLocked] = React.useState(false)
+  const [refundReceiptNotice, setRefundReceiptNotice] = React.useState<{
+    tone: 'warning' | 'destructive'
+    title: string
+    message: string
+  } | null>(null)
   const [refundSubmitting, setRefundSubmitting] = React.useState(false)
 
-  // Outbox
+  // Close Pending Refund Confirmation Dialog (P1-16: honest "mark failed / not refunded" semantics)
+  const [closeTarget, setCloseTarget] = React.useState<CustomRefundRecord | null>(null)
+  const [closeReason, setCloseReason] = React.useState('')
+  const [closingRefundIds, setClosingRefundIds] = React.useState<Set<string>>(new Set())
+
+  // Outbox (real pagination + error state + suppressed status + per-row replay lock)
   const [outboxEvents, setOutboxEvents] = React.useState<CustomOutboxEventRecord[]>([])
+  const [outboxCount, setOutboxCount] = React.useState<number | null>(null)
+  const [outboxOffset, setOutboxOffset] = React.useState(0)
   const [outboxStatus, setOutboxStatus] = React.useState<'all' | OutboxStatus>('all')
   const [outboxLoading, setOutboxLoading] = React.useState(true)
-  const [replayingId, setReplayingId] = React.useState<string | null>(null)
+  const [outboxError, setOutboxError] = React.useState<string | null>(null)
+  const [replayingOutboxIds, setReplayingOutboxIds] = React.useState<Set<string>>(new Set())
+
+  React.useEffect(() => {
+    if (!permissions.canAccessFinance) return
+    adminApi
+      .getCustomContext()
+      .then(setWorkbenchCtx)
+      .catch(() => {})
+  }, [permissions.canAccessFinance])
 
   const loadAnomalies = React.useCallback(async () => {
     if (!permissions.canAccessFinance) return
     setAnomLoading(true)
+    setAnomError(null)
     try {
-      const res = await adminApi.listPaymentAnomalies({ limit: 50 })
+      const res = await adminApi.listPaymentAnomalies({ limit: PAGE_SIZE, offset: anomOffset })
       setAnomalies(res.anomalies || [])
-    } catch {
+    } catch (err) {
       setAnomalies([])
+      setAnomError(err instanceof Error ? err.message : 'Failed to load payment anomalies')
     } finally {
       setAnomLoading(false)
     }
-  }, [permissions.canAccessFinance])
+  }, [permissions.canAccessFinance, anomOffset])
 
   const loadRefunds = React.useCallback(async () => {
     if (!permissions.canAccessFinance) return
     setRefundLoading(true)
+    setRefundError(null)
     try {
       const res = await adminApi.listRefunds({
         ...(refundStatus !== 'all' ? { status: refundStatus } : {}),
-        limit: 50,
+        limit: PAGE_SIZE,
+        offset: refundOffset,
       })
       setRefunds(res.refunds || [])
-    } catch {
+      setRefundsCount(res.count ?? 0)
+    } catch (err) {
       setRefunds([])
+      setRefundsCount(null)
+      setRefundError(err instanceof Error ? err.message : 'Failed to load refunds')
     } finally {
       setRefundLoading(false)
     }
-  }, [permissions.canAccessFinance, refundStatus])
+  }, [permissions.canAccessFinance, refundStatus, refundOffset])
 
   const loadOutbox = React.useCallback(async () => {
     if (!permissions.canAccessFinance) return
     setOutboxLoading(true)
+    setOutboxError(null)
     try {
       const res = await adminApi.listOutboxEvents({
         ...(outboxStatus !== 'all' ? { status: outboxStatus } : {}),
-        limit: 50,
+        limit: PAGE_SIZE,
+        offset: outboxOffset,
       })
       setOutboxEvents(res.events || [])
-    } catch {
+      setOutboxCount(res.count ?? 0)
+    } catch (err) {
       setOutboxEvents([])
+      setOutboxCount(null)
+      setOutboxError(err instanceof Error ? err.message : 'Failed to load outbox events')
     } finally {
       setOutboxLoading(false)
     }
-  }, [permissions.canAccessFinance, outboxStatus])
+  }, [permissions.canAccessFinance, outboxStatus, outboxOffset])
 
   React.useEffect(() => {
     if (!permissions.canAccessFinance) return
     void loadAnomalies()
-    void loadRefunds()
-    void loadOutbox()
-  }, [permissions.canAccessFinance, loadAnomalies, loadRefunds, loadOutbox])
+  }, [permissions.canAccessFinance, loadAnomalies])
 
   React.useEffect(() => {
+    if (!permissions.canAccessFinance) return
+    void loadRefunds()
+  }, [permissions.canAccessFinance, loadRefunds])
+
+  React.useEffect(() => {
+    if (!permissions.canAccessFinance) return
+    void loadOutbox()
+  }, [permissions.canAccessFinance, loadOutbox])
+
+  React.useEffect(() => {
+    if (anomError || outboxError) return
     const deadLetters = outboxEvents.filter(e => e.status === 'dead_letter').length
     setSidebarCounts(prev => ({ ...prev, anomalies: anomalies.length + deadLetters }))
-  }, [anomalies.length, outboxEvents, setSidebarCounts])
+  }, [anomalies.length, outboxEvents, anomError, outboxError, setSidebarCounts])
 
+  const handleLoadOrderForRefund = async () => {
+    const cleanId = refundOrderId.trim()
+    if (!cleanId) return
+    setLoadingRefundOrder(true)
+    setRefundOrderDetail(null)
+    try {
+      const detail = await adminApi.getCustomOrderDetail(cleanId)
+      setRefundOrderDetail(detail)
+      const persisted = readPendingRefund(detail.order.id)
+      if (persisted) {
+        setRefundTrancheId(persisted.trancheId)
+        setRefundAmountMajor(persisted.amountMajor)
+        setRefundReason(persisted.reason)
+        setRefundOfflineRef(persisted.offlineRef)
+        setRefundIdemKey(persisted.idempotencyKey)
+        setRefundKeyLocked(true)
+        toast.info(
+          t('已恢复该订单未终结退款的幂等键，可直接原键安全重试。', 'Restored pending idempotency key for safe retry.')
+        )
+      } else {
+        const firstCaptured = detail.payments.find(p => p.status === 'captured')
+        if (firstCaptured) setRefundTrancheId(firstCaptured.id)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('加载定制单流水失败', 'Failed to load order tranches'))
+    } finally {
+      setLoadingRefundOrder(false)
+    }
+  }
+
+  const resetRefundDialogState = () => {
+    if (refundOrderId.trim()) clearPendingRefund(refundOrderId.trim())
+    setRefundOrderId('')
+    setRefundOrderDetail(null)
+    setRefundTrancheId('')
+    setRefundAmountMajor('')
+    setRefundReason('')
+    setRefundOfflineRef('')
+    setRefundProviderRef('')
+    setRefundIdemKey(generateIdempotencyKey('refund'))
+    setRefundKeyLocked(false)
+    setRefundReceiptNotice(null)
+  }
+
+  // P1-15: Stable idempotency key across 503/timeout/pending retries; inspect receipt.status!
   const handleSubmitRefund = async (e: React.FormEvent) => {
     e.preventDefault()
+    setRefundReceiptNotice(null)
+    const targetOrderId = (refundOrderDetail?.order.id || refundOrderId).trim()
     const cents = parseMajorToCents(refundAmountMajor)
-    if (!refundOrderId.trim() || !refundTrancheId.trim() || !cents || !refundReason.trim()) {
-      toast.error(t('请完整填写定制单 ID、支付流水 ID、退款金额与原因', 'Fill all refund fields'))
+    if (!targetOrderId || !refundTrancheId.trim() || !cents || !refundReason.trim()) {
+      toast.error(t('请完整填写定制单 ID、支付流水 ID、退款金额与原因', 'Fill all required refund fields'))
       return
     }
+
+    const intent: PersistedRefundIntent = {
+      orderId: targetOrderId,
+      trancheId: refundTrancheId.trim(),
+      amountMajor: refundAmountMajor.trim(),
+      reason: refundReason.trim(),
+      offlineRef: refundOfflineRef.trim(),
+      idempotencyKey: refundIdemKey,
+    }
+    savePendingRefund(intent)
+    setRefundKeyLocked(true)
     setRefundSubmitting(true)
+
     try {
-      await adminApi.refundCustomOrder(refundOrderId.trim(), {
-        idempotency_key: generateIdempotencyKey('refund'),
+      const receipt = await adminApi.refundCustomOrder(targetOrderId, {
+        idempotency_key: refundIdemKey,
         tranche_id: refundTrancheId.trim(),
         amount_cents: cents,
         reason: refundReason.trim(),
+        ...(refundOfflineRef.trim() ? { offline_reference: refundOfflineRef.trim() } : {}),
+        ...(refundProviderRef.trim() ? { provider_refund_id: refundProviderRef.trim() } : {}),
       })
-      toast.success(t('已发起退款请求并登记幂等记录', 'Refund submitted'))
-      setRefundDialogOpen(false)
-      setRefundOrderId('')
-      setRefundTrancheId('')
-      setRefundAmountMajor('')
-      setRefundReason('')
-      void loadRefunds()
+
+      if (receipt.status === 'succeeded') {
+        clearPendingRefund(targetOrderId)
+        toast.success(
+          t(`退款已完成：${receipt.refund_no}`, `Refund succeeded: ${receipt.refund_no}`)
+        )
+        resetRefundDialogState()
+        setRefundDialogOpen(false)
+        void loadRefunds()
+      } else if (receipt.status === 'pending') {
+        savePendingRefund({ ...intent, lastStatus: 'pending', refundNo: receipt.refund_no })
+        setRefundReceiptNotice({
+          tone: 'warning',
+          title: t(`退款处理中 (${receipt.refund_no})`, `Refund Pending (${receipt.refund_no})`),
+          message: t(
+            '网关尚未返回终态，系统已锁定并保留当前幂等键。请勿新建退款单，稍后使用同一幂等键（或补充 PayPal Refund ID）核对。',
+            'Gateway returned pending. The idempotency key is retained — retry with the same key rather than creating a duplicate refund.'
+          ),
+        })
+        toast.warning(
+          t(`退款 ${receipt.refund_no} 处于 pending 状态，已保留幂等键`, `Refund ${receipt.refund_no} is pending`)
+        )
+        void loadRefunds()
+      } else {
+        clearPendingRefund(targetOrderId)
+        setRefundKeyLocked(false)
+        setRefundIdemKey(generateIdempotencyKey('refund'))
+        const reasonText =
+          receipt.failure_reason || t('网关拒绝本次退款，请检查通道余额或流水状态。', 'Gateway rejected the refund.')
+        setRefundReceiptNotice({
+          tone: 'destructive',
+          title: t(`退款失败 (${receipt.refund_no})`, `Refund Failed (${receipt.refund_no})`),
+          message: reasonText,
+        })
+        toast.error(reasonText)
+        void loadRefunds()
+      }
     } catch (err) {
+      // Keep idempotency key on 5xx / timeout / network / reconciliation required!
+      const keepKey =
+        !(err instanceof AdminApiError) ||
+        err.status >= 500 ||
+        err.status === 408 ||
+        err.status === 429 ||
+        err.code === 'REFUND_RECONCILIATION_REQUIRED'
+
+      if (!keepKey) {
+        clearPendingRefund(targetOrderId)
+        setRefundKeyLocked(false)
+        setRefundIdemKey(generateIdempotencyKey('refund'))
+      } else {
+        setRefundReceiptNotice({
+          tone: 'warning',
+          title: t('请求结果未知，已锁定原幂等键', 'Outcome Unknown — Idempotency Key Preserved'),
+          message: t(
+            `服务端返回暂态错误，当前幂等键 ${refundIdemKey} 已锁定保留。直接点击重试将复用同一幂等键，防止重复扣退。`,
+            `Transient error occurred. Key ${refundIdemKey} is preserved for safe retry without double-refunding.`
+          ),
+        })
+      }
       toast.error(err instanceof Error ? err.message : t('发起退款失败', 'Refund failed'))
     } finally {
       setRefundSubmitting(false)
     }
   }
 
-  const handleClosePendingRefund = async (refund: CustomRefundRecord) => {
+  // P1-16 & P2-01: Honest "confirm NOT refunded -> mark failed" semantics with per-row lock
+  const handleConfirmCloseRefund = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!closeTarget || !canAdmin) return
+    if (!closeReason.trim()) {
+      toast.error(
+        t('必须填写核实渠道未退款的依据与理由', 'Provide verification reason before closing as failed')
+      )
+      return
+    }
+    const target = closeTarget
+    if (closingRefundIds.has(target.id)) return
+    setClosingRefundIds(prev => new Set(prev).add(target.id))
+    let closedOk = false
     try {
-      await adminApi.closePendingRefund(refund.id, {
-        reason: '财务对账核实渠道已完成处理，手动关闭挂起退款单',
-      })
-      toast.success(t(`已核销挂起退款 ${refund.refund_no}`, `Closed ${refund.refund_no}`))
-      void loadRefunds()
+      await adminApi.closePendingRefund(target.id, { reason: closeReason.trim() })
+      closedOk = true
+      toast.success(
+        t(
+          `已将挂起退款 ${target.refund_no} 关闭为失败（failed）并释放挂起额度`,
+          `Closed ${target.refund_no} as failed (not refunded)`
+        )
+      )
+      setCloseTarget(null)
+      setCloseReason('')
+      await loadRefunds()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('操作失败', 'Failed to close refund'))
+      if (closedOk) {
+        toast.warning(t('关闭成功，但刷新退款列表失败，请手动刷新。', 'Closed, but refresh failed.'))
+      } else {
+        toast.error(err instanceof Error ? err.message : t('关闭退款失败', 'Failed to close refund'))
+      }
+    } finally {
+      setClosingRefundIds(prev => {
+        const next = new Set(prev)
+        next.delete(target.id)
+        return next
+      })
     }
   }
 
+  // P1-16 & P2-01: Per-row lock + can_admin gate + separate write/refresh errors
   const handleReplayOutbox = async (ev: CustomOutboxEventRecord) => {
-    setReplayingId(ev.id)
+    if (!canAdmin || replayingOutboxIds.has(ev.id)) return
+    setReplayingOutboxIds(prev => new Set(prev).add(ev.id))
+    let replayedOk = false
     try {
       await adminApi.replayOutboxEvent(ev.id)
+      replayedOk = true
       toast.success(t(`已触发事件 ${ev.event_key} 重试投递`, `Replayed ${ev.event_key}`))
-      void loadOutbox()
+      await loadOutbox()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('重试失败', 'Replay failed'))
+      if (replayedOk) {
+        toast.warning(t('已触发重播，但刷新 Outbox 列表失败。', 'Replayed, but refresh failed.'))
+      } else {
+        toast.error(err instanceof Error ? err.message : t('重试失败', 'Replay failed'))
+      }
     } finally {
-      setReplayingId(null)
+      setReplayingOutboxIds(prev => {
+        const next = new Set(prev)
+        next.delete(ev.id)
+        return next
+      })
     }
   }
 
@@ -224,8 +502,8 @@ export default function FinanceReconciliationPage() {
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
             {t(
-              '集中处理网关异常捕获、定制单原路退款审计，以及 Outbox 异步事件重试。',
-              'Monitor gateway capture anomalies, audit custom order refunds, and replay outbox events.'
+              '集中处理网关异常捕获、定制单幂等退款审计，以及 Outbox 异步事件重试。',
+              'Monitor gateway capture anomalies, audit idempotent custom refunds, and replay outbox events.'
             )}
           </p>
         </div>
@@ -257,13 +535,22 @@ export default function FinanceReconciliationPage() {
       <Tabs defaultValue="anomalies">
         <TabsList>
           <TabsTrigger value="anomalies" data-testid="tab-finance-anomalies">
-            {t(`异常支付监控 (${anomalies.length})`, `Anomalies (${anomalies.length})`)}
+            {t(
+              `异常支付监控 (${anomError ? '!' : anomalies.length})`,
+              `Anomalies (${anomError ? '!' : anomalies.length})`
+            )}
           </TabsTrigger>
           <TabsTrigger value="refunds" data-testid="tab-finance-refunds">
-            {t(`退款记录 (${refunds.length})`, `Refunds (${refunds.length})`)}
+            {t(
+              `退款记录 (${refundsCount !== null ? refundsCount : '—'})`,
+              `Refunds (${refundsCount !== null ? refundsCount : '—'})`
+            )}
           </TabsTrigger>
           <TabsTrigger value="outbox" data-testid="tab-finance-outbox">
-            {t(`Outbox 事件监控 (${outboxEvents.length})`, `Outbox Events (${outboxEvents.length})`)}
+            {t(
+              `Outbox 事件监控 (${outboxCount !== null ? outboxCount : '—'})`,
+              `Outbox Events (${outboxCount !== null ? outboxCount : '—'})`
+            )}
           </TabsTrigger>
         </TabsList>
 
@@ -275,9 +562,27 @@ export default function FinanceReconciliationPage() {
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
               </div>
+            ) : anomError ? (
+              <div className="p-6" data-testid="finance-anomalies-error">
+                <Alert variant="destructive">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('异常支付监控加载失败', 'Failed to Load Anomalies')}</AlertTitle>
+                  <AlertDescription className="flex items-center justify-between gap-2">
+                    <span>{anomError}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="bg-white"
+                      onClick={() => void loadAnomalies()}
+                    >
+                      {t('重试', 'Retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              </div>
             ) : anomalies.length === 0 ? (
               <div className="p-10 text-center text-xs text-muted-foreground">
-                {t('当前无待处理的异常支付或对账缺口。', 'No payment anomalies detected.')}
+                {t('当前页无待处理的异常支付或对账缺口。', 'No payment anomalies on this page.')}
               </div>
             ) : (
               <Table data-testid="finance-anomalies-table">
@@ -314,7 +619,7 @@ export default function FinanceReconciliationPage() {
                         </div>
                       </TableCell>
                       <TableCell className="font-semibold tabular-nums">
-                        {formatMoney(Number(item.amount_minor ?? 0), item.currency_code || 'usd')}
+                        {formatAnomalyAmount(item.amount_minor, item.currency_code)}
                       </TableCell>
                       <TableCell>
                         <StatusDotPill tone="red" label={item.status || 'manual_review'} />
@@ -330,6 +635,30 @@ export default function FinanceReconciliationPage() {
                 </TableBody>
               </Table>
             )}
+
+            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t(`当前偏移 ${anomOffset}，本页 ${anomalies.length} 条`, `Offset ${anomOffset}, ${anomalies.length} rows`)}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={anomOffset === 0 || anomLoading}
+                  onClick={() => setAnomOffset(Math.max(0, anomOffset - PAGE_SIZE))}
+                >
+                  {t('上一页', 'Prev')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={anomalies.length < PAGE_SIZE || anomLoading}
+                  onClick={() => setAnomOffset(anomOffset + PAGE_SIZE)}
+                >
+                  {t('下一页', 'Next')}
+                </Button>
+              </div>
+            </div>
           </div>
         </TabsContent>
 
@@ -337,7 +666,13 @@ export default function FinanceReconciliationPage() {
         <TabsContent value="refunds">
           <div className="rounded-xl border border-border bg-white overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
-              <Select value={refundStatus} onValueChange={v => setRefundStatus(v as typeof refundStatus)}>
+              <Select
+                value={refundStatus}
+                onValueChange={v => {
+                  setRefundStatus(v as typeof refundStatus)
+                  setRefundOffset(0)
+                }}
+              >
                 <SelectTrigger className="w-[150px] h-8">
                   <SelectValue />
                 </SelectTrigger>
@@ -356,6 +691,24 @@ export default function FinanceReconciliationPage() {
             {refundLoading ? (
               <div className="p-5 space-y-2.5">
                 <Skeleton className="h-10 w-full" />
+              </div>
+            ) : refundError ? (
+              <div className="p-6" data-testid="finance-refunds-error">
+                <Alert variant="destructive">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('加载退款列表失败', 'Failed to Load Refunds')}</AlertTitle>
+                  <AlertDescription className="flex items-center justify-between gap-2">
+                    <span>{refundError}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="bg-white"
+                      onClick={() => void loadRefunds()}
+                    >
+                      {t('重试', 'Retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
               </div>
             ) : refunds.length === 0 ? (
               <div className="p-10 text-center text-xs text-muted-foreground">
@@ -404,14 +757,19 @@ export default function FinanceReconciliationPage() {
                         {formatDateTime(r.created_at, locale)}
                       </TableCell>
                       <TableCell className="text-right">
-                        {r.can_admin_close && (
+                        {r.can_admin_close && canAdmin && (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => void handleClosePendingRefund(r)}
+                            disabled={closingRefundIds.has(r.id)}
+                            onClick={() => {
+                              setCloseTarget(r)
+                              setCloseReason('')
+                            }}
+                            data-testid={`close-refund-btn-${r.refund_no}`}
                           >
-                            {t('人工核销', 'Close')}
+                            {t('确认未退款并关闭失败', 'Mark Not Refunded (Failed)')}
                           </Button>
                         )}
                       </TableCell>
@@ -420,15 +778,47 @@ export default function FinanceReconciliationPage() {
                 </TableBody>
               </Table>
             )}
+
+            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {refundsCount !== null
+                  ? t(`共 ${refundsCount} 条退款记录`, `${refundsCount} refund records`)
+                  : '—'}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={refundOffset === 0 || refundLoading}
+                  onClick={() => setRefundOffset(Math.max(0, refundOffset - PAGE_SIZE))}
+                >
+                  {t('上一页', 'Prev')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={refundsCount === null || refundOffset + PAGE_SIZE >= refundsCount || refundLoading}
+                  onClick={() => setRefundOffset(refundOffset + PAGE_SIZE)}
+                >
+                  {t('下一页', 'Next')}
+                </Button>
+              </div>
+            </div>
           </div>
         </TabsContent>
 
-        {/* Tab 3: Outbox */}
+        {/* Tab 3: Outbox (P1-16: suppressed status + canAdmin gate + per-row lock) */}
         <TabsContent value="outbox">
           <div className="rounded-xl border border-border bg-white overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
-              <Select value={outboxStatus} onValueChange={v => setOutboxStatus(v as typeof outboxStatus)}>
-                <SelectTrigger className="w-[160px] h-8">
+              <Select
+                value={outboxStatus}
+                onValueChange={v => {
+                  setOutboxStatus(v as typeof outboxStatus)
+                  setOutboxOffset(0)
+                }}
+              >
+                <SelectTrigger className="w-[175px] h-8">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -436,6 +826,7 @@ export default function FinanceReconciliationPage() {
                   <SelectItem value="dead_letter">{t('死信 (Dead Letter)', 'Dead Letter')}</SelectItem>
                   <SelectItem value="pending">{t('待投递 (Pending)', 'Pending')}</SelectItem>
                   <SelectItem value="delivered">{t('已送达 (Delivered)', 'Delivered')}</SelectItem>
+                  <SelectItem value="suppressed">{t('已抑制 (Suppressed)', 'Suppressed')}</SelectItem>
                 </SelectContent>
               </Select>
               <Button variant="outline" size="sm" onClick={() => void loadOutbox()}>
@@ -446,6 +837,24 @@ export default function FinanceReconciliationPage() {
             {outboxLoading ? (
               <div className="p-5 space-y-2.5">
                 <Skeleton className="h-10 w-full" />
+              </div>
+            ) : outboxError ? (
+              <div className="p-6" data-testid="finance-outbox-error">
+                <Alert variant="destructive">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('加载 Outbox 失败', 'Failed to Load Outbox')}</AlertTitle>
+                  <AlertDescription className="flex items-center justify-between gap-2">
+                    <span>{outboxError}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="bg-white"
+                      onClick={() => void loadOutbox()}
+                    >
+                      {t('重试', 'Retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
               </div>
             ) : outboxEvents.length === 0 ? (
               <div className="p-10 text-center text-xs text-muted-foreground">
@@ -466,7 +875,9 @@ export default function FinanceReconciliationPage() {
                 <TableBody>
                   {outboxEvents.map(ev => {
                     const retryable =
-                      ev.status === 'dead_letter' || (ev.status === 'pending' && ev.attempts > 0)
+                      canAdmin &&
+                      (ev.status === 'dead_letter' || (ev.status === 'pending' && ev.attempts > 0))
+                    const isReplaying = replayingOutboxIds.has(ev.id)
                     return (
                       <TableRow key={ev.id}>
                         <TableCell>
@@ -485,9 +896,15 @@ export default function FinanceReconciliationPage() {
                                 ? 'emerald'
                                 : ev.status === 'dead_letter'
                                   ? 'red'
-                                  : 'blue'
+                                  : ev.status === 'suppressed'
+                                    ? 'zinc'
+                                    : 'blue'
                             }
-                            label={ev.status}
+                            label={
+                              ev.status === 'suppressed'
+                                ? t('已抑制 (suppressed)', 'suppressed')
+                                : ev.status
+                            }
                           />
                         </TableCell>
                         <TableCell className="text-xs tabular-nums">
@@ -502,12 +919,12 @@ export default function FinanceReconciliationPage() {
                               type="button"
                               variant="outline"
                               size="sm"
-                              disabled={replayingId === ev.id}
+                              disabled={isReplaying}
                               onClick={() => void handleReplayOutbox(ev)}
                               data-testid={`replay-outbox-${ev.id}`}
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
-                              <span>{t('重试投递', 'Replay')}</span>
+                              <span>{isReplaying ? t('重播中...', 'Replaying...') : t('重试投递', 'Replay')}</span>
                             </Button>
                           )}
                         </TableCell>
@@ -517,38 +934,131 @@ export default function FinanceReconciliationPage() {
                 </TableBody>
               </Table>
             )}
+
+            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {outboxCount !== null
+                  ? t(`共 ${outboxCount} 条 Outbox 事件`, `${outboxCount} outbox events`)
+                  : '—'}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={outboxOffset === 0 || outboxLoading}
+                  onClick={() => setOutboxOffset(Math.max(0, outboxOffset - PAGE_SIZE))}
+                >
+                  {t('上一页', 'Prev')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={outboxCount === null || outboxOffset + PAGE_SIZE >= outboxCount || outboxLoading}
+                  onClick={() => setOutboxOffset(outboxOffset + PAGE_SIZE)}
+                >
+                  {t('下一页', 'Next')}
+                </Button>
+              </div>
+            </div>
           </div>
         </TabsContent>
       </Tabs>
 
-      {/* Refund Dialog */}
+      {/* Issue Refund Dialog (P1-15) */}
       <Dialog open={refundDialogOpen} onOpenChange={setRefundDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>{t('发起定制单退款', 'Issue Custom Order Refund')}</DialogTitle>
             <DialogDescription>
               {t(
-                '系统自动生成幂等键并记录财务审计留痕，仅支持对已入账支付流水发起原路/登记退款。',
-                'Automatically generates an idempotency key and logs full finance audit trails.'
+                '单次退款意图绑定稳定幂等键（遇 503/pending 重试自动复用同一键）；非网关直连流水需提供线下退款凭据。',
+                'Uses a stable persisted idempotency key per refund intent. Manual/offline payments require an offline_reference.'
               )}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmitRefund} className="space-y-3.5">
+            {refundReceiptNotice && (
+              <Alert variant={refundReceiptNotice.tone} data-testid="refund-receipt-alert">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle>{refundReceiptNotice.title}</AlertTitle>
+                <AlertDescription>{refundReceiptNotice.message}</AlertDescription>
+              </Alert>
+            )}
+
             <div className="space-y-1.5">
-              <Label>{t('定制单 ID *', 'Custom Order ID *')}</Label>
-              <Input
-                value={refundOrderId}
-                onChange={e => setRefundOrderId(e.target.value)}
-                placeholder="co_01..."
-                data-testid="refund-order-id-input"
-              />
+              <Label>{t('定制单 ID / 单号 *', 'Custom Order ID / No *')}</Label>
+              <div className="flex gap-2">
+                <Input
+                  value={refundOrderId}
+                  onChange={e => setRefundOrderId(e.target.value)}
+                  disabled={refundKeyLocked}
+                  placeholder="co_01..."
+                  data-testid="refund-order-id-input"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loadingRefundOrder || !refundOrderId.trim()}
+                  onClick={() => void handleLoadOrderForRefund()}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>{t('查可退流水', 'Load Tranches')}</span>
+                </Button>
+              </div>
             </div>
+
+            {refundOrderDetail && (
+              <div className="rounded-lg border border-border bg-[#fafafa] p-3 space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="font-medium">{refundOrderDetail.order.order_no}</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {t('订单可退上限', 'Order Refundable Cap')}:{' '}
+                    <strong className="text-foreground">
+                      {formatMoney(
+                        refundOrderDetail.order_refundable_cents ??
+                          refundOrderDetail.progress.total_paid_cents,
+                        refundOrderDetail.order.currency_code
+                      )}
+                    </strong>
+                  </span>
+                </div>
+                {refundOrderDetail.payments.length > 0 && (
+                  <div className="space-y-1">
+                    {refundOrderDetail.payments.map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={refundKeyLocked}
+                        onClick={() => setRefundTrancheId(p.id)}
+                        className={`w-full flex justify-between rounded border px-2.5 py-1.5 text-left cursor-pointer ${
+                          refundTrancheId === p.id
+                            ? 'border-[#18181b] bg-white font-medium'
+                            : 'border-border bg-white/60'
+                        }`}
+                      >
+                        <span className="font-mono">{p.id} ({p.provider})</span>
+                        <span className="tabular-nums">
+                          {t('可退', 'Cap')}:{' '}
+                          {formatMoney(
+                            p.effective_refundable_cents ?? p.refundable_cents ?? p.amount_cents,
+                            p.currency_code
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>{t('支付流水 Tranche ID *', 'Tranche ID *')}</Label>
                 <Input
                   value={refundTrancheId}
                   onChange={e => setRefundTrancheId(e.target.value)}
+                  disabled={refundKeyLocked}
                   placeholder="tr_01..."
                   data-testid="refund-tranche-id-input"
                 />
@@ -558,27 +1068,122 @@ export default function FinanceReconciliationPage() {
                 <Input
                   value={refundAmountMajor}
                   onChange={e => setRefundAmountMajor(e.target.value)}
+                  disabled={refundKeyLocked}
                   placeholder="100.00"
                   className="tabular-nums"
                   data-testid="refund-amount-input"
                 />
               </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>
+                  {t('线下退款凭据 (非网关流水必填)', 'Offline Reference (Non-Gateway)')}
+                </Label>
+                <Input
+                  value={refundOfflineRef}
+                  onChange={e => setRefundOfflineRef(e.target.value)}
+                  disabled={refundKeyLocked}
+                  placeholder="WIRE-REF-20261216"
+                  data-testid="refund-offline-ref-input"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>
+                  {t('渠道退款单号（挂起核对选填）', 'Provider Refund ID (Pending Reconcile)')}
+                </Label>
+                <Input
+                  value={refundProviderRef}
+                  onChange={e => setRefundProviderRef(e.target.value)}
+                  placeholder="PP-REF-..."
+                />
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <Label>{t('退款原因（必填审计说明）*', 'Refund Reason *')}</Label>
               <Textarea
                 value={refundReason}
                 onChange={e => setRefundReason(e.target.value)}
+                disabled={refundKeyLocked}
                 placeholder={t('例如：客户方案改轻克重退还差价', 'e.g. Partial refund after quote downgrade')}
                 data-testid="refund-reason-input"
               />
             </div>
+
+            <div className="flex items-center justify-between rounded-lg bg-zinc-50 border border-border px-3 py-2 text-[11px] text-muted-foreground">
+              <span className="font-mono truncate" data-testid="refund-idempotency-key">
+                Key: {refundIdemKey}
+              </span>
+              {refundKeyLocked && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={resetRefundDialogState}
+                  data-testid="refund-reset-key-btn"
+                >
+                  {t('放弃并重置新键', 'Discard & New Key')}
+                </Button>
+              )}
+            </div>
+
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setRefundDialogOpen(false)}>
-                {t('取消', 'Cancel')}
+                {t('关闭', 'Close')}
               </Button>
               <Button type="submit" disabled={refundSubmitting} data-testid="refund-submit-btn">
-                {refundSubmitting ? t('提交中...', 'Submitting...') : t('确认发起退款', 'Submit Refund')}
+                {refundSubmitting
+                  ? t('提交中...', 'Submitting...')
+                  : refundKeyLocked
+                    ? t('复用原幂等键重试', 'Retry with Same Key')
+                    : t('确认发起退款', 'Submit Refund')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Close Pending Refund Confirmation Dialog (P1-16 honest semantics) */}
+      <Dialog open={Boolean(closeTarget)} onOpenChange={open => !open && setCloseTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {t('确认渠道未退款并关闭为失败（failed）', 'Confirm Not Refunded & Mark Failed')}
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                `注意：此操作会将挂起退款单 ${closeTarget?.refund_no || ''} 标记为失败（failed，审计码 MERCHANT_CONFIRMED_NOT_REFUNDED），用于释放未在支付渠道实际发生的挂起退款额度。若渠道实际已退款，请勿执行此操作！`,
+                `WARNING: This marks pending refund ${closeTarget?.refund_no || ''} as FAILED (MERCHANT_CONFIRMED_NOT_REFUNDED). Only confirm if you verified with the PSP that NO money was refunded.`
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmCloseRefund} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <Label>{t('人工核实依据与理由 *', 'Verification Evidence & Reason *')}</Label>
+              <Textarea
+                value={closeReason}
+                onChange={e => setCloseReason(e.target.value)}
+                placeholder={t(
+                  '例如：已在 PayPal 商户后台核实交易 CAP-xxx 无退款记录，确认未发生退款',
+                  'e.g. Verified in PayPal dashboard that capture CAP-xxx has no refund'
+                )}
+                data-testid="close-refund-reason-input"
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCloseTarget(null)}>
+                {t('取消', 'Cancel')}
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={!closeTarget || closingRefundIds.has(closeTarget.id)}
+                data-testid="close-refund-confirm-btn"
+              >
+                {t('确认未退款，关闭为失败', 'Confirm Mark Failed')}
               </Button>
             </DialogFooter>
           </form>

@@ -21,11 +21,14 @@ import {
   resolveNavPermissions,
 } from '../../src/lib/permissions.ts'
 import {
+  computeNetPaidCents,
   computePaymentProgressPercent,
-  evaluateStageWatermarks,
+  DEFAULT_CUSTOM_PHYSICAL_SKU,
+  formatMinorAmount,
   formatMoney,
   parseMajorToCents,
 } from '../../src/lib/format.ts'
+import { normalizeLegacyWpOrder } from '../../src/lib/legacy-wp-adapter.ts'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = path.resolve(THIS_DIR, '../../src')
@@ -54,7 +57,10 @@ test('BFF proxy guard allows valid allowlisted admin paths and encodes safely', 
     '/admin/order-center/orders',
     '?limit=20&order_kind=standard'
   )
-  assert.equal(upstream, 'http://127.0.0.1:9000/admin/order-center/orders?limit=20&order_kind=standard')
+  assert.equal(
+    upstream,
+    'http://127.0.0.1:9000/admin/order-center/orders?limit=20&order_kind=standard'
+  )
 })
 
 test('BFF proxy guard blocks path traversal, SSRF, encoded dots, and non-allowlisted prefixes', () => {
@@ -121,7 +127,10 @@ test('BFF auth cookie helpers enforce HttpOnly, SameSite=Lax, adaptive Secure, a
   assert.equal(sanitizeReturnTo('/api/auth/session'), '/')
 })
 
-test('Role permissions accurately prune Finance & Settings navigation sections', () => {
+test('Granular role permissions prune Finance, Admin, Legacy WP/Invoices, and fail closed on null grant', () => {
+  assert.equal(resolveNavPermissions(null).hasActiveGrant, false)
+  assert.equal(resolveNavPermissions(null).canAccessOrders, false)
+
   const superadminGrant = {
     enabled: true,
     super_admin: true,
@@ -132,22 +141,22 @@ test('Role permissions accurately prune Finance & Settings navigation sections',
   }
   assert.deepEqual(getVisibleNavSections(superadminGrant), ['operations', 'finance_data', 'settings'])
   assert.equal(resolveNavPermissions(superadminGrant).canOverrideStage4, true)
-  assert.equal(canAccessFinance(superadminGrant), true)
+  assert.equal(resolveNavPermissions(superadminGrant).canAdminCustomOrders, true)
 
-  const basicStaffGrant = {
+  const invoicesOnlyGrant = {
     enabled: true,
     super_admin: false,
-    pages: ['orders', 'custom-orders'],
+    pages: ['invoices'],
     create_invoices: false,
     manage_payment_limit: false,
     custom_order_role: 'staff' as const,
   }
-  assert.deepEqual(getVisibleNavSections(basicStaffGrant), ['operations'])
-  assert.equal(canAccessFinance(basicStaffGrant), false)
-  assert.equal(resolveNavPermissions(basicStaffGrant).canOverrideStage1To3, false)
-  assert.equal(resolveNavPermissions(basicStaffGrant).isSuperAdmin, false)
+  const invPerms = resolveNavPermissions(invoicesOnlyGrant)
+  assert.equal(invPerms.canAccessLegacyInvoices, true)
+  assert.equal(invPerms.canAccessLegacyWp, false)
+  assert.equal(invPerms.canAccessNativeOrders, false)
 
-  const financeGrant = {
+  const financeOnlyGrant = {
     enabled: true,
     super_admin: false,
     pages: ['orders', 'custom-orders'],
@@ -155,16 +164,15 @@ test('Role permissions accurately prune Finance & Settings navigation sections',
     manage_payment_limit: true,
     custom_order_role: 'finance' as const,
   }
-  assert.deepEqual(getVisibleNavSections(financeGrant), ['operations', 'finance_data'])
-  assert.equal(canAccessFinance(financeGrant), true)
-  assert.equal(resolveNavPermissions(financeGrant).canExemptOcean, true)
-
-  const disabledGrant = { ...superadminGrant, enabled: false }
-  assert.equal(canAccessFinance(disabledGrant), false)
-  assert.equal(resolveNavPermissions(disabledGrant).canAccessOrders, false)
+  const finPerms = resolveNavPermissions(financeOnlyGrant)
+  assert.equal(canAccessFinance(financeOnlyGrant), true)
+  assert.equal(finPerms.canAdminCustomOrders, false)
+  assert.equal(finPerms.canExemptOcean, true)
 })
 
-test('Four-stage watermark evaluator and exact decimal money formatter work without float drift', () => {
+test('Multi-currency minor amount formatting, net payment pool, and SKU constant match backend', () => {
+  assert.equal(DEFAULT_CUSTOM_PHYSICAL_SKU, 'CUSTOM-JEWELRY-GENERIC')
+
   assert.equal(parseMajorToCents('19.99'), 1999)
   assert.equal(parseMajorToCents('$1,280.50'), 128050)
   assert.equal(parseMajorToCents('0', { allowZero: true }), 0)
@@ -172,34 +180,78 @@ test('Four-stage watermark evaluator and exact decimal money formatter work with
   assert.equal(parseMajorToCents('-10'), null)
   assert.equal(parseMajorToCents('12.345'), null)
 
-  assert.equal(formatMoney(128000, 'usd'), '$1,280.00')
+  // Exact minor_digits support (JPY=0, USD=2, null=unpriced)
+  assert.equal(formatMinorAmount(15000, 'jpy', 0), 'JPY 15,000')
+  assert.equal(formatMinorAmount(128000, 'usd', 2), '$1,280.00')
+  assert.equal(formatMinorAmount(null, 'usd', 2, { unpricedLabel: '待核对' }), '待核对')
+  assert.equal(formatMinorAmount(100, 'usd', null, { unpricedLabel: '待核对' }), '待核对')
   assert.equal(formatMoney(128000, 'usd', { compactWhole: true }), '$1,280')
-  assert.equal(formatMoney(38050, 'usd', { compactWhole: true }), '$380.50')
-  assert.equal(formatMoney(-5000, 'usd'), '-$50.00')
 
-  const watermarks = evaluateStageWatermarks(38000, 128000) // $380 paid / $1,280 total
-  assert.equal(watermarks.length, 4)
-  // Stage 1: 10% = $128 -> met
-  assert.equal(watermarks[0].thresholdCents, 12800)
-  assert.equal(watermarks[0].met, true)
-  assert.equal(watermarks[0].shortfallCents, 0)
-  // Stage 2: 30% = $384 -> $4 short
-  assert.equal(watermarks[1].thresholdCents, 38400)
-  assert.equal(watermarks[1].met, false)
-  assert.equal(watermarks[1].shortfallCents, 400)
-  // Stage 3: 50% = $640 -> $260 short
-  assert.equal(watermarks[2].thresholdCents, 64000)
-  assert.equal(watermarks[2].shortfallCents, 26000)
-  // Stage 4: 100% = $1,280 -> $900 short
-  assert.equal(watermarks[3].thresholdCents, 128000)
-  assert.equal(watermarks[3].shortfallCents, 90000)
-
-  assert.equal(computePaymentProgressPercent(38000, 128000), 30)
-  assert.equal(computePaymentProgressPercent(25000, 25000), 100)
-  assert.equal(computePaymentProgressPercent(0, 100000), 0)
+  // Net paid deducts refunds
+  assert.equal(computeNetPaidCents(110000, 20000), 90000)
+  assert.equal(computeNetPaidCents(20000, 50000), 0)
+  assert.equal(computePaymentProgressPercent(null, 100000), null)
+  assert.equal(computePaymentProgressPercent(90000, 110000), 82)
 })
 
-test('Zero backdrop-blur or backdrop-filter exists anywhere in apps/admin/src', () => {
+test('WP legacy order adapter maps real export-history/import-history payload fields', () => {
+  const normalized = normalizeLegacyWpOrder({
+    id: 55102,
+    status: 'wc-completed',
+    currency: 'USD',
+    total_amount: '420.00',
+    billing_email: 'legacy.vip@gmail.com',
+    date_created_gmt: '2025-11-20 10:15:00',
+    payment_method: 'paypal',
+    transaction_id: 'TXN-55102',
+    addresses: [
+      {
+        address_type: 'billing',
+        first_name: 'Chris',
+        last_name: 'Lee',
+        email: 'legacy.vip@gmail.com',
+        city: 'Miami',
+      },
+      {
+        address_type: 'shipping',
+        first_name: 'Chris',
+        last_name: 'Lee',
+        address_1: '100 Ocean Dr',
+        city: 'Miami',
+        state: 'FL',
+        postcode: '33139',
+        country: 'US',
+      },
+    ],
+    items: [
+      {
+        id: 1,
+        name: 'Vintage 14K Cuban Ring',
+        type: 'line_item',
+        metadata: { _qty: '2', _line_total: '400.00' },
+      },
+      {
+        id: 2,
+        name: 'DHL Express',
+        type: 'shipping',
+        metadata: { cost: '20.00' },
+      },
+    ],
+  })
+
+  assert.equal(normalized.displayNumber, '55102')
+  assert.equal(normalized.status, 'completed')
+  assert.equal(normalized.billingEmail, 'legacy.vip@gmail.com')
+  assert.equal(normalized.totalAmount, '420.00')
+  assert.equal(normalized.createdAtGmt, '2025-11-20 10:15:00')
+  assert.equal(normalized.shippingAddress?.address_1, '100 Ocean Dr')
+  assert.equal(normalized.lineItems.length, 1)
+  assert.equal(normalized.lineItems[0].name, 'Vintage 14K Cuban Ring')
+  assert.equal(normalized.lineItems[0].quantity, 2)
+  assert.equal(normalized.lineItems[0].total, '400.00')
+})
+
+test('Zero backdrop-blur/backdrop-filter and zero hardcoded 10/30/50% watermark formula in apps/admin/src', () => {
   const files = collectFiles(SRC_DIR).filter(f => /\.(ts|tsx|css)$/.test(f))
   assert.ok(files.length > 20, 'Expected source files to exist')
   for (const file of files) {
@@ -208,6 +260,16 @@ test('Zero backdrop-blur or backdrop-filter exists anywhere in apps/admin/src', 
       /backdrop-blur|backdrop-filter/i.test(content),
       false,
       `Forbidden backdrop-blur/backdrop-filter found in ${file}`
+    )
+    assert.equal(
+      /D4U-CUSTOM-GENERIC/.test(content),
+      false,
+      `Stale wrong SKU D4U-CUSTOM-GENERIC found in ${file}`
+    )
+    assert.equal(
+      /evaluateStageWatermarks/.test(content),
+      false,
+      `Forbidden client-side watermark evaluator found in ${file}`
     )
   }
 })

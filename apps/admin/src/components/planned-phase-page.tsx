@@ -4,7 +4,6 @@ import * as React from 'react'
 import { ExternalLink, Layers } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
-import { getPublicMedusaAdminUrl } from '@/lib/bff/config'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -29,8 +28,8 @@ export function PlannedPhasePage({
   capabilitiesEn: string[]
 }) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
-  const nativeUrl = `${getPublicMedusaAdminUrl()}${nativePath}`
+  const { permissions, publicMedusaAdminUrl } = useStaffSession()
+  const nativeUrl = publicMedusaAdminUrl ? `${publicMedusaAdminUrl}${nativePath}` : null
   const items = locale === 'en' ? capabilitiesEn : capabilitiesZh
 
   return (
@@ -41,7 +40,9 @@ export function PlannedPhasePage({
             {t(titleZh, titleEn)}
           </h1>
           <Badge variant="secondary">
-            {phase === 'Phase 2' ? t('第二期迁移', 'Phase 2 Migration') : t('第三期迁移', 'Phase 3 Migration')}
+            {phase === 'Phase 2'
+              ? t('第二期迁移', 'Phase 2 Migration')
+              : t('第三期迁移', 'Phase 3 Migration')}
           </Badge>
         </div>
         <p className="text-sm text-muted-foreground">{t(descriptionZh, descriptionEn)}</p>
@@ -69,7 +70,7 @@ export function PlannedPhasePage({
             ))}
           </ul>
 
-          {permissions.isSuperAdmin && (
+          {permissions.isSuperAdmin && nativeUrl && (
             <div className="pt-2">
               <Button variant="outline" size="sm" asChild>
                 <a href={nativeUrl} target="_blank" rel="noreferrer">

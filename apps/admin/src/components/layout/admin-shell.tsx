@@ -24,7 +24,6 @@ import {
 import { cn } from '@/lib/utils'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
-import { getPublicMedusaAdminUrl } from '@/lib/bff/config'
 import {
   Sidebar,
   SidebarContent,
@@ -88,7 +87,7 @@ function AdminSidebarBody() {
   const router = useRouter()
   const { open, setOpenMobile } = useSidebar()
   const { locale, toggleLocale, t } = useAdminI18n()
-  const { session, permissions, logout, sidebarCounts } = useStaffSession()
+  const { session, permissions, publicMedusaAdminUrl, logout, sidebarCounts } = useStaffSession()
   const [ordersOpen, setOrdersOpen] = React.useState(true)
 
   const navigate = (href: string) => {
@@ -451,9 +450,9 @@ function AdminSidebarBody() {
       </SidebarContent>
 
       <SidebarFooter>
-        {permissions.isSuperAdmin && open && (
+        {permissions.isSuperAdmin && open && publicMedusaAdminUrl && (
           <a
-            href={getPublicMedusaAdminUrl()}
+            href={publicMedusaAdminUrl}
             target="_blank"
             rel="noreferrer"
             data-testid="superadmin-medusa-link"
@@ -667,7 +666,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <span className="flex items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
-                  {t('搜索订单号、客户邮箱...', 'Search order no, email...')}
+                  {t('按单号 / ID 精确检索...', 'Exact order no / ID...')}
                 </span>
               </span>
               <kbd className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">

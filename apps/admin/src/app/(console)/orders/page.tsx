@@ -5,15 +5,16 @@ import { useSearchParams } from 'next/navigation'
 import {
   flexRender,
   getCoreRowModel,
-  getPaginationRowModel,
   useReactTable,
   type ColumnDef,
 } from '@tanstack/react-table'
-import { Download, RefreshCw, Search } from 'lucide-react'
+import { AlertTriangle, Download, RefreshCw, Search } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
-import { formatMoney } from '@/lib/format'
+import type { CustomOrderRecord, OrderTotalBucket } from '@/lib/admin-types'
+import { formatMinorAmount, formatMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -36,7 +37,7 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  normalizeCustomToUnified,
+  formatOrderSourceLabel,
   normalizeOrderCenterToUnified,
   PaymentPoolBar,
   resolveUnifiedOrderBadge,
@@ -48,120 +49,231 @@ import { OrderDetailSheet } from '@/components/orders/order-detail-sheet'
 
 type OrderTab = 'all' | 'custom' | 'standard' | 'due' | 'ready_to_ship'
 
+const PAGE_SIZE = 20
+
 function AllOrdersContent() {
   const searchParams = useSearchParams()
   const { locale, t } = useAdminI18n()
-  const { setSidebarCounts } = useStaffSession()
+  const { permissions, setSidebarCounts } = useStaffSession()
+
+  const [tab, setTab] = React.useState<OrderTab>('all')
+  const [searchInput, setSearchInput] = React.useState(searchParams.get('q') || '')
+  const [submittedQ, setSubmittedQ] = React.useState(searchParams.get('q') || '')
+  const [paymentFilter, setPaymentFilter] = React.useState<string>('all')
+  const [fulfillmentFilter, setFulfillmentFilter] = React.useState<string>('all')
+  const [offset, setOffset] = React.useState(0)
 
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [rows, setRows] = React.useState<UnifiedOrderRow[]>([])
-  const [openCardsSummary, setOpenCardsSummary] = React.useState({ count: 0, pendingCents: 0 })
-  const [tab, setTab] = React.useState<OrderTab>('all')
-  const [search, setSearch] = React.useState(searchParams.get('q') || '')
-  const [stageFilter, setStageFilter] = React.useState<string>('all')
-  const [paymentFilter, setPaymentFilter] = React.useState<string>('all')
+  const [totalCount, setTotalCount] = React.useState(0)
+  const [totalsByCurrency, setTotalsByCurrency] = React.useState<OrderTotalBucket[]>([])
+  const [unpricedCount, setUnpricedCount] = React.useState(0)
+
+  // KPI slices (independent failure isolation)
+  const [kpiCounts, setKpiCounts] = React.useState<{
+    activeCustom: number | null
+    readyStandard: number | null
+    openCards: number | null
+    openCardsCents: number | null
+    kpiError: string | null
+  }>({
+    activeCustom: null,
+    readyStandard: null,
+    openCards: null,
+    openCardsCents: null,
+    kpiError: null,
+  })
 
   const [selectedOrder, setSelectedOrder] = React.useState<UnifiedOrderRow | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
 
+  const reqSeqRef = React.useRef(0)
+
+  // Sync URL ?q=... or ?openId=...
   React.useEffect(() => {
     const q = searchParams.get('q')
-    if (q !== null) setSearch(q)
+    if (q !== null) {
+      setSearchInput(q)
+      setSubmittedQ(q)
+      setOffset(0)
+    }
+    const openId = searchParams.get('openId')
+    if (openId) {
+      setSelectedOrder({
+        id: openId,
+        orderNo: q || openId,
+        kind: 'standard',
+        source: 'storefront',
+        customerEmail: null,
+        repLabel: null,
+        productTitle: null,
+        productSubtitle: null,
+        currencyCode: 'usd',
+        minorDigits: null,
+        totalMinor: null,
+        capturedMinor: null,
+        refundedMinor: null,
+        netMinor: null,
+        dueMinor: null,
+        orderStatus: 'active',
+        paymentStatus: 'settled',
+        refundStatus: 'none',
+        fulfillmentStatus: 'unfulfilled',
+        riskStatus: 'clear',
+        stage: null,
+        stageStarted: false,
+        needsPayment: false,
+        readyToShip: false,
+        createdAt: '',
+      })
+      setSheetOpen(true)
+    }
   }, [searchParams])
 
-  const loadData = React.useCallback(async () => {
-    setLoading(true)
-    const [customRes, standardRes, cardsRes] = await Promise.allSettled([
-      adminApi.listCustomOrders({ limit: 100 }),
-      adminApi.listOrderCenterOrders({ order_kind: 'standard', limit: 100 }),
-      adminApi.listPaymentCards({ status: 'open', limit: 100 }),
+  const loadKpis = React.useCallback(async () => {
+    const [customActiveRes, readyStdRes, openCardsRes] = await Promise.allSettled([
+      permissions.canAccessCustomOrders
+        ? adminApi.listCustomOrders({ status: 'active', limit: 1 })
+        : Promise.resolve(null),
+      adminApi.listOrderCenterOrders({
+        order_kind: 'standard',
+        order_status: 'active',
+        payment_status: 'settled',
+        fulfillment_status: 'unfulfilled',
+        limit: 1,
+      }),
+      permissions.canAccessCustomOrders
+        ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
+        : Promise.resolve(null),
     ])
 
-    const merged: UnifiedOrderRow[] = []
-    let activeCustomCount = 0
-
-    if (customRes.status === 'fulfilled') {
-      const customOrders = customRes.value.orders || []
-      activeCustomCount = customOrders.filter(o => o.status === 'active' || o.status === 'draft').length
-      merged.push(...customOrders.map(normalizeCustomToUnified))
+    const errors: string[] = []
+    let activeCustom: number | null = null
+    if (customActiveRes.status === 'fulfilled' && customActiveRes.value) {
+      activeCustom = customActiveRes.value.count
+    } else if (customActiveRes.status === 'rejected') {
+      errors.push(customActiveRes.reason?.message || 'Custom KPI failed')
     }
 
-    if (standardRes.status === 'fulfilled') {
-      const stdOrders = standardRes.value.orders || []
-      merged.push(...stdOrders.map(normalizeOrderCenterToUnified))
+    let readyStandard: number | null = null
+    if (readyStdRes.status === 'fulfilled') {
+      readyStandard = readyStdRes.value.count
+    } else {
+      errors.push(readyStdRes.reason?.message || 'Standard KPI failed')
     }
 
-    merged.sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
-    setRows(merged)
-
-    let openCardsCount = 0
-    if (cardsRes.status === 'fulfilled') {
-      const cards = cardsRes.value.payment_cards || []
-      openCardsCount = cardsRes.value.count ?? cards.length
-      setOpenCardsSummary({
-        count: openCardsCount,
-        pendingCents: cards.reduce((sum, c) => sum + (c.total_amount_cents || 0), 0),
-      })
+    let openCards: number | null = null
+    let openCardsCents: number | null = null
+    if (openCardsRes.status === 'fulfilled' && openCardsRes.value) {
+      openCards = openCardsRes.value.count
+      const cards = openCardsRes.value.payment_cards || []
+      // Only sum pending total if all open cards fit in this page (same currency assumed USD or noted)
+      openCardsCents =
+        cards.length === openCards
+          ? cards.reduce((s, c) => s + (c.total_amount_cents || 0), 0)
+          : null
+    } else if (openCardsRes.status === 'rejected') {
+      errors.push(openCardsRes.reason?.message || 'Cards KPI failed')
     }
+
+    setKpiCounts({
+      activeCustom,
+      readyStandard,
+      openCards,
+      openCardsCents,
+      kpiError: errors.length > 0 ? errors[0] : null,
+    })
 
     setSidebarCounts(prev => ({
       ...prev,
-      allOrders: merged.length,
-      customOrders: activeCustomCount,
-      openCards: openCardsCount,
+      ...(activeCustom !== null ? { customOrders: activeCustom } : {}),
+      ...(openCards !== null ? { openCards } : {}),
     }))
-    setLoading(false)
-  }, [setSidebarCounts])
+  }, [permissions.canAccessCustomOrders, setSidebarCounts])
+
+  const loadPage = React.useCallback(async () => {
+    const seq = ++reqSeqRef.current
+    setLoading(true)
+    setLoadError(null)
+
+    const orderKindParam =
+      tab === 'custom' ? 'custom' : tab === 'standard' ? 'standard' : undefined
+    const paymentStatusParam =
+      paymentFilter !== 'all'
+        ? paymentFilter
+        : tab === 'due'
+          ? 'partial'
+          : undefined
+    const fulfillmentStatusParam =
+      fulfillmentFilter !== 'all'
+        ? fulfillmentFilter
+        : tab === 'ready_to_ship'
+          ? 'ready_to_ship'
+          : undefined
+
+    try {
+      const [ocRes, customEnrichRes] = await Promise.all([
+        adminApi.listOrderCenterOrders({
+          order_kind: orderKindParam,
+          payment_status: paymentStatusParam,
+          fulfillment_status: fulfillmentStatusParam,
+          q: submittedQ.trim() || undefined,
+          limit: PAGE_SIZE,
+          offset,
+        }),
+        permissions.canAccessCustomOrders
+          ? adminApi.listCustomOrders({ limit: 100 }).catch(() => null)
+          : Promise.resolve(null),
+      ])
+
+      if (seq !== reqSeqRef.current) return
+
+      const customMap = new Map<string, CustomOrderRecord>()
+      for (const co of customEnrichRes?.orders || []) {
+        customMap.set(co.id, co)
+        customMap.set(co.order_no, co)
+      }
+
+      const normalized = (ocRes.orders || []).map(summary => {
+        const match =
+          summary.order_kind === 'custom'
+            ? customMap.get(summary.order_id) || customMap.get(summary.order_no)
+            : undefined
+        return normalizeOrderCenterToUnified(summary, match)
+      })
+
+      setRows(normalized)
+      setTotalCount(ocRes.count ?? normalized.length)
+      setTotalsByCurrency(ocRes.totals || [])
+      setUnpricedCount(ocRes.unpriced_count ?? 0)
+
+      if (
+        tab === 'all' &&
+        !submittedQ.trim() &&
+        paymentFilter === 'all' &&
+        fulfillmentFilter === 'all'
+      ) {
+        setSidebarCounts(prev => ({ ...prev, allOrders: ocRes.count ?? normalized.length }))
+      }
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return
+      setRows([])
+      setTotalCount(0)
+      setTotalsByCurrency([])
+      setLoadError(err instanceof Error ? err.message : 'Failed to load orders')
+    } finally {
+      if (seq === reqSeqRef.current) setLoading(false)
+    }
+  }, [tab, paymentFilter, fulfillmentFilter, submittedQ, offset, permissions.canAccessCustomOrders, setSidebarCounts])
 
   React.useEffect(() => {
-    void loadData()
-  }, [loadData])
+    void loadKpis()
+  }, [loadKpis])
 
-  const counts = React.useMemo(() => {
-    const custom = rows.filter(r => r.kind === 'custom')
-    const standard = rows.filter(r => r.kind === 'standard')
-    const due = rows.filter(r => r.needsPayment)
-    const ready = rows.filter(r => r.readyToShip)
-    const totalPaidCents = rows.reduce((s, r) => s + r.paidCents, 0)
-    const stage2Pending = custom.filter(r => r.stage === 2 && r.status === 'active').length
-    const readyStandard = standard.filter(r => r.readyToShip || r.paidCents >= r.totalCents).length
-    return {
-      all: rows.length,
-      custom: custom.length,
-      standard: standard.length,
-      due: due.length,
-      ready: ready.length,
-      activeCustom: custom.filter(r => r.status === 'active' || r.status === 'draft').length,
-      stage2Pending,
-      readyStandard,
-      totalPaidCents,
-    }
-  }, [rows])
-
-  const filteredRows = React.useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return rows.filter(r => {
-      if (tab === 'custom' && r.kind !== 'custom') return false
-      if (tab === 'standard' && r.kind !== 'standard') return false
-      if (tab === 'due' && !r.needsPayment) return false
-      if (tab === 'ready_to_ship' && !r.readyToShip) return false
-      if (stageFilter !== 'all') {
-        if (r.kind !== 'custom' || String(r.stage) !== stageFilter) return false
-      }
-      if (paymentFilter === 'paid' && !(r.totalCents > 0 && r.paidCents >= r.totalCents)) {
-        return false
-      }
-      if (paymentFilter === 'partial' && !(r.paidCents > 0 && r.paidCents < r.totalCents)) {
-        return false
-      }
-      if (paymentFilter === 'unpaid' && r.paidCents > 0) return false
-      if (q) {
-        const hay = `${r.orderNo} ${r.customerEmail} ${r.productTitle} ${r.repLabel}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
-  }, [rows, tab, stageFilter, paymentFilter, search])
+  React.useEffect(() => {
+    void loadPage()
+  }, [loadPage])
 
   const openDetail = React.useCallback((row: UnifiedOrderRow) => {
     setSelectedOrder(row)
@@ -169,18 +281,36 @@ function AllOrdersContent() {
   }, [])
 
   const exportCsv = () => {
-    const header = ['Order No', 'Kind', 'Customer Email', 'Product', 'Paid (USD)', 'Total (USD)', 'Status']
+    const header = [
+      'Order No',
+      'Kind',
+      'Currency',
+      'Net Paid',
+      'Total',
+      'Refunded',
+      'Order Status',
+      'Payment Status',
+      'Fulfillment Status',
+    ]
     const lines = [
       header.join(','),
-      ...filteredRows.map(r =>
+      ...rows.map(r =>
         [
           r.orderNo,
           r.kind,
-          r.customerEmail,
-          `"${r.productTitle.replace(/"/g, '""')}"`,
-          (r.paidCents / 100).toFixed(2),
-          (r.totalCents / 100).toFixed(2),
-          r.status,
+          r.currencyCode.toUpperCase(),
+          r.netMinor !== null && r.minorDigits !== null
+            ? (r.netMinor / 10 ** r.minorDigits).toFixed(r.minorDigits)
+            : 'UNPRICED',
+          r.totalMinor !== null && r.minorDigits !== null
+            ? (r.totalMinor / 10 ** r.minorDigits).toFixed(r.minorDigits)
+            : 'UNPRICED',
+          r.refundedMinor !== null && r.minorDigits !== null
+            ? (r.refundedMinor / 10 ** r.minorDigits).toFixed(r.minorDigits)
+            : 'UNPRICED',
+          r.orderStatus,
+          r.paymentStatus,
+          r.fulfillmentStatus,
         ].join(',')
       ),
     ]
@@ -188,7 +318,7 @@ function AllOrdersContent() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `365d4u-orders-${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = `365d4u-orders-page-${Math.floor(offset / PAGE_SIZE) + 1}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -197,14 +327,16 @@ function AllOrdersContent() {
     () => [
       {
         id: 'order',
-        header: () => t('订单编号 / 客户', 'Order / Customer'),
+        header: () => t('订单编号 / 来源', 'Order / Source'),
         cell: ({ row }) => {
           const item = row.original
           return (
-            <div className="min-w-[170px]">
+            <div className="min-w-[175px]">
               <div className="font-semibold text-foreground tabular-nums">{item.orderNo}</div>
-              <div className="text-xs text-muted-foreground truncate max-w-[210px]">
-                {item.customerEmail} · {item.kind === 'custom' ? `${t('跟单', 'Rep')}: ${item.repLabel}` : item.repLabel}
+              <div className="text-xs text-muted-foreground truncate max-w-[220px]">
+                {item.customerEmail
+                  ? `${item.customerEmail}${item.repLabel ? ` · ${t('跟单', 'Rep')}: ${item.repLabel}` : ''}`
+                  : formatOrderSourceLabel(item.source, t)}
               </div>
             </div>
           )
@@ -216,47 +348,59 @@ function AllOrdersContent() {
         cell: ({ row }) =>
           row.original.kind === 'custom' ? (
             <Badge variant="default">{t('定制单', 'Custom')}</Badge>
+          ) : row.original.kind === 'invoice' ? (
+            <Badge variant="outline">{t('老账单', 'Invoice')}</Badge>
           ) : (
             <Badge variant="secondary">{t('现货单', 'Standard')}</Badge>
           ),
       },
       {
         id: 'product',
-        header: () => t('商品与参考款', 'Product & Reference'),
+        header: () => t('商品与摘要', 'Item / Summary'),
         cell: ({ row }) => (
-          <div className="min-w-[180px] max-w-[240px]">
-            <div className="font-medium text-foreground truncate">{row.original.productTitle}</div>
+          <div className="min-w-[170px] max-w-[240px]">
+            <div className="font-medium text-foreground truncate">
+              {row.original.productTitle ||
+                (row.original.kind === 'standard'
+                  ? t('详情见原生订单', 'Inspect in detail drawer')
+                  : row.original.orderNo)}
+            </div>
             <div className="text-xs text-muted-foreground truncate">
-              {row.original.productSubtitle}
+              {row.original.productSubtitle || formatOrderSourceLabel(row.original.source, t)}
             </div>
           </div>
         ),
       },
       {
         id: 'fulfillment',
-        header: () => t('四阶段履约进度', '4-Stage Fulfillment'),
+        header: () => t('履约进度', 'Fulfillment'),
         cell: ({ row }) =>
           row.original.kind === 'custom' ? (
             <StageMiniStepper
               stage={row.original.stage}
               stageStarted={row.original.stageStarted}
-              status={row.original.status}
+              orderStatus={row.original.orderStatus}
+              fulfillmentStatus={row.original.fulfillmentStatus}
               locale={locale}
             />
           ) : (
             <span className="text-xs text-muted-foreground whitespace-nowrap">
-              {t('标准现货 · 一次全款', 'Standard · Full Payment')}
+              {t('标准履约', 'Standard')} · {row.original.fulfillmentStatus}
             </span>
           ),
       },
       {
         id: 'payment_pool',
-        header: () => t('收款进度池 (实付/总价)', 'Payment Pool (Paid/Total)'),
+        header: () => t('净收款进度池 (净收/总价)', 'Net Payment Pool'),
         cell: ({ row }) => (
           <PaymentPoolBar
-            paidCents={row.original.paidCents}
-            totalCents={row.original.totalCents}
+            netMinor={row.original.netMinor}
+            totalMinor={row.original.totalMinor}
+            refundedMinor={row.original.refundedMinor}
             currencyCode={row.original.currencyCode}
+            minorDigits={row.original.minorDigits}
+            unpricedLabel={t('待核对', 'Unpriced')}
+            refundedLabelPrefix={t('已退', 'Refunded')}
           />
         ),
       },
@@ -296,17 +440,16 @@ function AllOrdersContent() {
   )
 
   const table = useReactTable({
-    data: filteredRows,
+    data: rows,
     columns,
     getCoreRowModel: getCoreRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-    initialState: { pagination: { pageSize: 10 } },
+    manualPagination: true,
   })
 
-  const pageIndex = table.getState().pagination.pageIndex
-  const pageSize = table.getState().pagination.pageSize
-  const visibleStart = filteredRows.length === 0 ? 0 : pageIndex * pageSize + 1
-  const visibleEnd = Math.min(filteredRows.length, (pageIndex + 1) * pageSize)
+  const visibleStart = totalCount === 0 ? 0 : offset + 1
+  const visibleEnd = Math.min(totalCount, offset + rows.length)
+  const hasPrev = offset > 0
+  const hasNext = offset + PAGE_SIZE < totalCount
 
   return (
     <div className="space-y-5">
@@ -318,24 +461,31 @@ function AllOrdersContent() {
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
             {t(
-              '统一管理现货标品单与非标定制单；点击单号进入对应履约详情，彻底告别多入口切换。',
-              'Manage ready-to-ship and bespoke custom orders in one unified workspace.'
+              '统一管理现货标品单与非标定制单（实时服务端分页、按币种净额汇总）；点击单号查看详情。',
+              'Unified server-paginated ledger for custom & standard orders with net currency totals.'
             )}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={exportCsv}>
+          <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
             <Download className="h-3.5 w-3.5" />
-            <span>{t('导出 CSV', 'Export CSV')}</span>
+            <span>{t('导出本页 CSV', 'Export Page CSV')}</span>
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void loadData()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void loadKpis()
+              void loadPage()
+            }}
+          >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{t('刷新', 'Refresh')}</span>
           </Button>
         </div>
       </div>
 
-      {/* 4 KPI Summary Cards (1:1 with A1) */}
+      {/* 4 KPI Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardContent className="p-5 space-y-1.5">
@@ -344,10 +494,12 @@ function AllOrdersContent() {
               <span>{t('四阶段履约', '4-Stage')}</span>
             </div>
             <div className="text-3xl font-bold tracking-tight tabular-nums">
-              {counts.activeCustom}
+              {kpiCounts.activeCustom !== null ? kpiCounts.activeCustom : '—'}
             </div>
-            <div className="text-xs text-emerald-700 tabular-nums">
-              {t(`${counts.stage2Pending} 单 待传 3D / 确认`, `${counts.stage2Pending} awaiting 3D / approval`)}
+            <div className="text-xs text-muted-foreground">
+              {kpiCounts.activeCustom !== null
+                ? t('实时服务端计数', 'Live server count')
+                : t('统计暂不可用', 'Count unavailable')}
             </div>
           </CardContent>
         </Card>
@@ -355,14 +507,14 @@ function AllOrdersContent() {
         <Card>
           <CardContent className="p-5 space-y-1.5">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('待发货现货单', 'Ready To Ship')}</span>
+              <span>{t('已付待发货现货', 'Paid Unfulfilled')}</span>
               <span>Ready To Ship</span>
             </div>
             <div className="text-3xl font-bold tracking-tight tabular-nums">
-              {counts.readyStandard}
+              {kpiCounts.readyStandard !== null ? kpiCounts.readyStandard : '—'}
             </div>
             <div className="text-xs text-muted-foreground">
-              {t('全部已全款结清', 'Fully paid standard orders')}
+              {t('仅统计未发货且已结清现货单', 'Settled & unfulfilled standard only')}
             </div>
           </CardContent>
         </Card>
@@ -374,13 +526,19 @@ function AllOrdersContent() {
               <span className="font-mono">/pay/&lt;token&gt;</span>
             </div>
             <div className="text-3xl font-bold tracking-tight tabular-nums">
-              {openCardsSummary.count}
+              {kpiCounts.openCards !== null ? kpiCounts.openCards : '—'}
             </div>
             <div className="text-xs text-muted-foreground tabular-nums">
-              {t('合计待收', 'Pending')}{' '}
-              <span className="text-emerald-700 font-medium">
-                {formatMoney(openCardsSummary.pendingCents)}
-              </span>
+              {kpiCounts.openCardsCents !== null ? (
+                <>
+                  {t('合计待收', 'Pending')}{' '}
+                  <span className="text-emerald-700 font-medium">
+                    {formatMoney(kpiCounts.openCardsCents)}
+                  </span>
+                </>
+              ) : (
+                t('详见收款卡片页全量分页', 'See Payment Cards page')
+              )}
             </div>
           </CardContent>
         </Card>
@@ -388,76 +546,148 @@ function AllOrdersContent() {
         <Card>
           <CardContent className="p-5 space-y-1.5">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('实收进度池累计', 'Total Captured Pool')}</span>
-              <span>USD</span>
+              <span>{t('当前筛选净收汇总', 'Filtered Net Totals')}</span>
+              <span>{t('分币种', 'By Currency')}</span>
             </div>
-            <div className="text-3xl font-bold tracking-tight tabular-nums">
-              {formatMoney(counts.totalPaidCents)}
-            </div>
-            <div className="text-xs text-emerald-700 tabular-nums">
-              {t(`共 ${counts.all} 笔实时订单 · 0 异常`, `${counts.all} live orders · 0 errors`)}
-            </div>
+            {totalsByCurrency.length > 0 ? (
+              <div className="space-y-1" data-testid="orders-currency-totals">
+                {totalsByCurrency.slice(0, 2).map(bucket => (
+                  <div
+                    key={bucket.currency_code}
+                    className="text-2xl font-bold tracking-tight tabular-nums leading-tight"
+                  >
+                    {formatMinorAmount(
+                      bucket.net_minor,
+                      bucket.currency_code,
+                      bucket.minor_digits
+                    )}
+                  </div>
+                ))}
+                <div className="text-xs text-muted-foreground tabular-nums">
+                  {t(`共 ${totalCount} 笔匹配`, `${totalCount} matched`)}
+                  {unpricedCount > 0
+                    ? ` · ${t(`${unpricedCount} 笔金额待核对`, `${unpricedCount} unpriced`)}`
+                    : ''}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="text-3xl font-bold tracking-tight tabular-nums">—</div>
+                <div className="text-xs text-muted-foreground">
+                  {loadError
+                    ? t('列表加载失败', 'List load failed')
+                    : t(`当前筛选 ${totalCount} 笔`, `${totalCount} matched`)}
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
       </div>
 
+      {loadError && (
+        <Alert variant="destructive" data-testid="orders-load-error">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>{t('加载订单列表失败', 'Failed to Load Orders')}</AlertTitle>
+          <AlertDescription className="flex items-center justify-between gap-3">
+            <span>{loadError}</span>
+            <Button variant="outline" size="sm" onClick={() => void loadPage()} className="bg-white">
+              {t('重试', 'Retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Filter Toolbar + Table Container */}
       <div className="rounded-xl border border-border bg-white overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-border p-3.5 xl:flex-row xl:items-center xl:justify-between">
-          <Tabs value={tab} onValueChange={v => setTab(v as OrderTab)}>
+          <Tabs
+            value={tab}
+            onValueChange={v => {
+              setTab(v as OrderTab)
+              setOffset(0)
+            }}
+          >
             <TabsList className="flex-wrap h-auto">
               <TabsTrigger value="all" data-testid="tab-orders-all">
-                {t(`全部 (${counts.all})`, `All (${counts.all})`)}
+                {t('全部订单', 'All')}
               </TabsTrigger>
               <TabsTrigger value="custom" data-testid="tab-orders-custom">
-                {t(`定制单 (${counts.custom})`, `Custom (${counts.custom})`)}
+                {t('定制单', 'Custom')}
               </TabsTrigger>
               <TabsTrigger value="standard" data-testid="tab-orders-standard">
-                {t(`现货单 (${counts.standard})`, `Standard (${counts.standard})`)}
+                {t('现货单', 'Standard')}
               </TabsTrigger>
               <TabsTrigger value="due" data-testid="tab-orders-due">
-                {t(`待补款 / 尾款 (${counts.due})`, `Balance Due (${counts.due})`)}
+                {t('部分收款 / 待补款', 'Partial / Due')}
               </TabsTrigger>
               <TabsTrigger value="ready_to_ship" data-testid="tab-orders-ready">
-                {t(`待发货 (${counts.ready})`, `Ready (${counts.ready})`)}
+                {t('待发货', 'Ready To Ship')}
               </TabsTrigger>
             </TabsList>
           </Tabs>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-full sm:w-[220px]">
-              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                placeholder={t('按单号 / 客户 / 跟单员筛选...', 'Filter by order, email...')}
-                className="pl-8 h-9 text-xs"
-                data-testid="orders-search-input"
-              />
-            </div>
+            <form
+              onSubmit={e => {
+                e.preventDefault()
+                setOffset(0)
+                setSubmittedQ(searchInput)
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <div className="relative w-[210px]">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  value={searchInput}
+                  onChange={e => setSearchInput(e.target.value)}
+                  placeholder={t('精确输入单号 / 订单 ID...', 'Exact order no / ID...')}
+                  className="pl-8 h-9 text-xs"
+                  data-testid="orders-search-input"
+                />
+              </div>
+              <Button type="submit" variant="outline" size="sm" className="h-9">
+                {t('检索', 'Search')}
+              </Button>
+            </form>
 
-            <Select value={stageFilter} onValueChange={setStageFilter}>
-              <SelectTrigger className="w-[125px] h-9">
-                <SelectValue placeholder={t('+ 履约阶段', '+ Stage')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('全部履约阶段', 'All Stages')}</SelectItem>
-                <SelectItem value="1">{t('01 平面概念', '01 2D Concept')}</SelectItem>
-                <SelectItem value="2">{t('02 3D 设计', '02 3D CAD')}</SelectItem>
-                <SelectItem value="3">{t('03 工厂生产', '03 Production')}</SelectItem>
-                <SelectItem value="4">{t('04 正式发货', '04 Shipping')}</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Select value={paymentFilter} onValueChange={setPaymentFilter}>
+            <Select
+              value={paymentFilter}
+              onValueChange={v => {
+                setPaymentFilter(v)
+                setOffset(0)
+              }}
+            >
               <SelectTrigger className="w-[125px] h-9">
                 <SelectValue placeholder={t('+ 支付状态', '+ Payment')} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('全部支付状态', 'All Payment')}</SelectItem>
-                <SelectItem value="paid">{t('已全额结清', 'Fully Paid')}</SelectItem>
-                <SelectItem value="partial">{t('部分收款', 'Partial Paid')}</SelectItem>
-                <SelectItem value="unpaid">{t('待付首付', 'Unpaid')}</SelectItem>
+                <SelectItem value="settled">{t('已全额结清', 'Settled')}</SelectItem>
+                <SelectItem value="partial">{t('部分收款', 'Partial')}</SelectItem>
+                <SelectItem value="unpaid">{t('未支付', 'Unpaid')}</SelectItem>
+                <SelectItem value="overpaid">{t('超额收款', 'Overpaid')}</SelectItem>
+                <SelectItem value="review">{t('支付复核', 'Review')}</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={fulfillmentFilter}
+              onValueChange={v => {
+                setFulfillmentFilter(v)
+                setOffset(0)
+              }}
+            >
+              <SelectTrigger className="w-[130px] h-9">
+                <SelectValue placeholder={t('+ 履约状态', '+ Fulfillment')} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('全部履约状态', 'All Fulfillment')}</SelectItem>
+                <SelectItem value="design">{t('设计阶段', 'Design')}</SelectItem>
+                <SelectItem value="production">{t('生产中', 'Production')}</SelectItem>
+                <SelectItem value="ready_to_ship">{t('待发货', 'Ready To Ship')}</SelectItem>
+                <SelectItem value="unfulfilled">{t('未履约', 'Unfulfilled')}</SelectItem>
+                <SelectItem value="shipped">{t('已发货', 'Shipped')}</SelectItem>
+                <SelectItem value="delivered">{t('已送达', 'Delivered')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -470,9 +700,11 @@ function AllOrdersContent() {
             <Skeleton className="h-12 w-full" />
             <Skeleton className="h-12 w-full" />
           </div>
-        ) : filteredRows.length === 0 ? (
+        ) : loadError ? (
+          <div className="p-10 text-center text-xs text-red-700">{loadError}</div>
+        ) : rows.length === 0 ? (
           <div className="p-12 text-center text-sm text-muted-foreground">
-            {t('当前筛选条件下暂无匹配订单。', 'No orders match the current filters.')}
+            {t('当前服务端筛选条件下暂无匹配订单。', 'No orders match the current server query.')}
           </div>
         ) : (
           <Table data-testid="orders-table">
@@ -481,7 +713,9 @@ function AllOrdersContent() {
                 <TableRow key={hg.id}>
                   {hg.headers.map(h => (
                     <TableHead key={h.id}>
-                      {h.isPlaceholder ? null : flexRender(h.column.columnDef.header, h.getContext())}
+                      {h.isPlaceholder
+                        ? null
+                        : flexRender(h.column.columnDef.header, h.getContext())}
                     </TableHead>
                   ))}
                 </TableRow>
@@ -506,28 +740,30 @@ function AllOrdersContent() {
           </Table>
         )}
 
-        {/* Pagination Footer */}
+        {/* Real Server Pagination Footer */}
         <div className="flex flex-col gap-2 border-t border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
-          <div className="tabular-nums">
+          <div className="tabular-nums" data-testid="orders-pagination-summary">
             {t(
-              `显示第 ${visibleStart}–${visibleEnd} 条，共 ${filteredRows.length} 条记录（Medusa Headless /admin/* 实时数据）`,
-              `Showing ${visibleStart}–${visibleEnd} of ${filteredRows.length} orders (Medusa Headless /admin/* live)`
+              `显示第 ${visibleStart}–${visibleEnd} 条，共 ${totalCount} 条服务端记录（每页 ${PAGE_SIZE} 条）`,
+              `Showing ${visibleStart}–${visibleEnd} of ${totalCount} server records (${PAGE_SIZE} / page)`
             )}
           </div>
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => table.previousPage()}
-              disabled={!table.getCanPreviousPage()}
+              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+              disabled={!hasPrev || loading}
+              data-testid="orders-prev-page"
             >
               {t('上一页', 'Previous')}
             </Button>
             <Button
               variant="outline"
               size="sm"
-              onClick={() => table.nextPage()}
-              disabled={!table.getCanNextPage()}
+              onClick={() => setOffset(offset + PAGE_SIZE)}
+              disabled={!hasNext || loading}
+              data-testid="orders-next-page"
             >
               {t('下一页', 'Next')}
             </Button>

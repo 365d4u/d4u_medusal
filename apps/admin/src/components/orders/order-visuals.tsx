@@ -2,21 +2,38 @@
 
 import * as React from 'react'
 import { cn } from '@/lib/utils'
-import { computePaymentProgressPercent, formatMoney } from '@/lib/format'
-import type { CustomOrderRecord, FulfillmentStageNo, OrderCenterSummary } from '@/lib/admin-types'
+import {
+  computeNetPaidCents,
+  computePaymentProgressPercent,
+  formatMinorAmount,
+} from '@/lib/format'
+import type {
+  CustomOrderRecord,
+  FulfillmentStageNo,
+  OrderCenterSummary,
+} from '@/lib/admin-types'
 
 export interface UnifiedOrderRow {
   id: string
   orderNo: string
-  kind: 'custom' | 'standard'
-  customerEmail: string
-  repLabel: string
-  productTitle: string
-  productSubtitle: string
+  kind: 'custom' | 'standard' | 'invoice'
+  source: string
+  customerEmail: string | null
+  repLabel: string | null
+  productTitle: string | null
+  productSubtitle: string | null
   currencyCode: string
-  paidCents: number
-  totalCents: number
-  status: string
+  minorDigits: number | null
+  totalMinor: number | null
+  capturedMinor: number | null
+  refundedMinor: number | null
+  netMinor: number | null
+  dueMinor: number | null
+  orderStatus: string
+  paymentStatus: string
+  refundStatus: string
+  fulfillmentStatus: string
+  riskStatus: string
   stage: FulfillmentStageNo | null
   stageStarted: boolean
   needsPayment: boolean
@@ -27,70 +44,167 @@ export interface UnifiedOrderRow {
 }
 
 export function normalizeCustomToUnified(o: CustomOrderRecord): UnifiedOrderRow {
-  const totalCents = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
-  const paidCents = o.paid_total_cents || 0
+  const totalMinor = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
+  const capturedMinor = o.paid_total_cents || 0
+  const refundedMinor = o.refunded_total_cents || 0
+  const netMinor = computeNetPaidCents(capturedMinor, refundedMinor)
+  const dueMinor = Math.max(0, totalMinor - netMinor)
   const specParts = [
     o.spec_json?.metal_type,
     o.spec_json?.main_stone,
     o.spec_json?.ring_size_or_dimension,
   ].filter(Boolean)
+
+  const paymentStatus =
+    netMinor <= 0 ? 'unpaid' : dueMinor === 0 ? 'settled' : 'partial'
+  const refundStatus =
+    refundedMinor <= 0 ? 'none' : refundedMinor >= capturedMinor ? 'full' : 'partial'
+  const fulfillmentStatus =
+    o.status === 'shipped'
+      ? 'shipped'
+      : o.status === 'completed'
+        ? 'delivered'
+        : o.current_stage === 4 && o.stage_started
+          ? 'ready_to_ship'
+          : o.current_stage === 3 && o.stage_started
+            ? 'production'
+            : 'design'
+
   return {
     id: o.id,
     orderNo: o.order_no,
     kind: 'custom',
-    customerEmail: o.customer_email || '—',
-    repLabel: o.staff_id ? o.staff_id.replace(/^staff_/, '') : 'CS',
-    productTitle: o.title || o.sku,
-    productSubtitle: specParts.length > 0 ? specParts.join(' · ') : o.sku,
+    source: 'customization',
+    customerEmail: o.customer_email || null,
+    repLabel: o.staff_id ? o.staff_id.replace(/^staff_/, '') : null,
+    productTitle: o.title || null,
+    productSubtitle: specParts.length > 0 ? specParts.join(' · ') : o.sku || null,
     currencyCode: o.currency_code || 'usd',
-    paidCents,
-    totalCents,
-    status: o.status,
-    stage: o.current_stage,
+    minorDigits: 2,
+    totalMinor,
+    capturedMinor,
+    refundedMinor,
+    netMinor,
+    dueMinor,
+    orderStatus: o.status,
+    paymentStatus,
+    refundStatus,
+    fulfillmentStatus,
+    riskStatus: 'clear',
+    stage: o.stage_started ? o.current_stage : null,
     stageStarted: o.stage_started,
-    needsPayment: o.status !== 'cancelled' && o.status !== 'completed' && paidCents < totalCents,
-    readyToShip: o.status === 'active' && o.current_stage === 4 && paidCents >= totalCents,
+    needsPayment:
+      o.status !== 'cancelled' && o.status !== 'completed' && dueMinor > 0,
+    readyToShip:
+      o.status === 'active' && o.stage_started && o.current_stage === 4 && dueMinor === 0,
     createdAt: o.created_at,
     customRecord: o,
   }
 }
 
-export function normalizeOrderCenterToUnified(o: OrderCenterSummary): UnifiedOrderRow {
-  const totalCents = o.amounts?.total_minor ?? 0
-  const paidCents = o.amounts?.captured_minor ?? 0
+export function normalizeOrderCenterToUnified(
+  o: OrderCenterSummary,
+  customEnrich?: CustomOrderRecord
+): UnifiedOrderRow {
   const isCustom = o.order_kind === 'custom'
+  const amounts = o.amounts
+  const priced = Boolean(amounts && o.minor_digits !== null && Number.isSafeInteger(o.minor_digits))
+  const totalMinor = priced ? amounts!.total_minor : null
+  const capturedMinor = priced ? amounts!.captured_minor : null
+  const refundedMinor = priced ? amounts!.refunded_minor : null
+  const netMinor = priced ? amounts!.net_minor : null
+  const dueMinor = priced ? amounts!.due_minor : null
+
+  const specParts = customEnrich
+    ? [
+        customEnrich.spec_json?.metal_type,
+        customEnrich.spec_json?.main_stone,
+        customEnrich.spec_json?.ring_size_or_dimension,
+      ].filter(Boolean)
+    : []
+
+  const isClosed = o.order_status === 'cancelled' || o.order_status === 'completed'
+  const isAlreadyShipped = ['shipped', 'delivered', 'fulfilled', 'partially_shipped', 'partially_delivered'].includes(
+    o.fulfillment_status
+  )
+  const readyToShip =
+    !isClosed &&
+    !isAlreadyShipped &&
+    o.order_status === 'active' &&
+    (o.fulfillment_status === 'ready_to_ship' ||
+      (!isCustom &&
+        o.payment_status === 'settled' &&
+        o.fulfillment_status === 'unfulfilled'))
+
   return {
     id: o.order_id,
     orderNo: o.order_no,
-    kind: isCustom ? 'custom' : 'standard',
-    customerEmail: o.customer_email || '—',
-    repLabel: o.staff_name || (o.source === 'storefront' ? '官网自助' : o.source),
-    productTitle: o.title || (isCustom ? `定制单 ${o.order_no}` : `现货订单 ${o.order_no}`),
-    productSubtitle: o.subtitle || (isCustom ? '四阶段定制履约' : 'Ready To Ship'),
+    kind: o.order_kind,
+    source: o.source,
+    customerEmail: customEnrich?.customer_email || null,
+    repLabel: customEnrich?.staff_id ? customEnrich.staff_id.replace(/^staff_/, '') : null,
+    productTitle: customEnrich?.title || null,
+    productSubtitle: specParts.length > 0 ? specParts.join(' · ') : customEnrich?.sku || null,
     currencyCode: o.currency_code || 'usd',
-    paidCents,
-    totalCents,
-    status: o.fulfillment_status || o.order_status,
-    stage: isCustom && o.custom_stage && o.custom_stage >= 1 ? (o.custom_stage as FulfillmentStageNo) : null,
-    stageStarted: Boolean(o.custom_stage && o.custom_stage >= 1),
-    needsPayment: o.payment_status === 'unpaid' || o.payment_status === 'partial',
-    readyToShip:
-      o.fulfillment_status === 'ready_to_ship' ||
-      (!isCustom && o.payment_status === 'settled' && o.fulfillment_status === 'unfulfilled'),
+    minorDigits: o.minor_digits,
+    totalMinor,
+    capturedMinor,
+    refundedMinor,
+    netMinor,
+    dueMinor,
+    orderStatus: o.order_status,
+    paymentStatus: o.payment_status,
+    refundStatus: o.refund_status,
+    fulfillmentStatus: o.fulfillment_status,
+    riskStatus: o.risk_status,
+    stage:
+      isCustom && o.custom_stage && o.custom_stage >= 1
+        ? (o.custom_stage as FulfillmentStageNo)
+        : null,
+    stageStarted: Boolean(isCustom && o.custom_stage && o.custom_stage >= 1),
+    needsPayment:
+      !isClosed &&
+      (o.payment_status === 'unpaid' ||
+        o.payment_status === 'partial' ||
+        (dueMinor !== null && dueMinor > 0)),
+    readyToShip,
     createdAt: o.created_at,
+    customRecord: customEnrich,
     orderCenterRecord: o,
+  }
+}
+
+export function formatOrderSourceLabel(
+  source: string,
+  t: (zh: string, en: string) => string
+): string {
+  switch (source) {
+    case 'storefront':
+      return t('官网自助', 'Storefront')
+    case 'admin_workbench':
+      return t('运营工作台', 'Admin Workbench')
+    case 'crm_inbox':
+      return t('CRM 会话', 'CRM Inbox')
+    case 'customization':
+      return t('定制中心', 'Customization')
+    case 'manual_invoice':
+      return t('历史账单', 'Manual Invoice')
+    default:
+      return source || '—'
   }
 }
 
 export function StageMiniStepper({
   stage,
   stageStarted,
-  status,
+  orderStatus,
+  fulfillmentStatus,
   locale = 'zh-CN',
 }: {
   stage: FulfillmentStageNo | null
   stageStarted: boolean
-  status: string
+  orderStatus: string
+  fulfillmentStatus?: string
   locale?: 'zh-CN' | 'en'
 }) {
   const steps: Array<{ no: FulfillmentStageNo; zh: string; activeZh: string; en: string }> = [
@@ -100,13 +214,25 @@ export function StageMiniStepper({
     { no: 4, zh: '发货', activeZh: '待发货', en: 'Ship' },
   ]
 
-  const current = stage ?? 1
-  const isDoneAll = status === 'shipped' || status === 'completed'
+  if (!stageStarted && orderStatus === 'draft') {
+    return (
+      <span className="inline-flex items-center rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] text-zinc-600 whitespace-nowrap">
+        {locale === 'en' ? 'Draft · Not Started' : '草稿 · 未启动履约'}
+      </span>
+    )
+  }
+
+  const current = stage ?? 0
+  const isDoneAll =
+    orderStatus === 'shipped' ||
+    orderStatus === 'completed' ||
+    fulfillmentStatus === 'shipped' ||
+    fulfillmentStatus === 'delivered'
 
   return (
     <div className="flex items-center gap-1 flex-nowrap whitespace-nowrap">
       {steps.map(step => {
-        const completed = isDoneAll || (stageStarted && step.no < current)
+        const completed = isDoneAll || (stageStarted && current > 0 && step.no < current)
         const active = !isDoneAll && stageStarted && step.no === current
         const label =
           locale === 'en'
@@ -140,25 +266,48 @@ export function StageMiniStepper({
 }
 
 export function PaymentPoolBar({
-  paidCents,
-  totalCents,
+  netMinor,
+  totalMinor,
+  refundedMinor,
   currencyCode = 'usd',
+  minorDigits = 2,
+  unpricedLabel = '待核对',
+  refundedLabelPrefix = '已退',
 }: {
-  paidCents: number
-  totalCents: number
+  netMinor: number | null | undefined
+  totalMinor: number | null | undefined
+  refundedMinor?: number | null
   currencyCode?: string
+  minorDigits?: number | null
+  unpricedLabel?: string
+  refundedLabelPrefix?: string
 }) {
-  const pct = computePaymentProgressPercent(paidCents, totalCents)
-  const fullyPaid = totalCents > 0 && paidCents >= totalCents
+  const pct = computePaymentProgressPercent(netMinor, totalMinor)
+  if (pct === null || minorDigits === null || minorDigits === undefined) {
+    return (
+      <div className="min-w-[140px] max-w-[190px] text-xs text-amber-700 font-medium">
+        {unpricedLabel}
+      </div>
+    )
+  }
+
+  const fullyPaid = totalMinor! > 0 && netMinor! >= totalMinor!
 
   return (
-    <div className="min-w-[140px] max-w-[180px] space-y-1.5">
+    <div className="min-w-[140px] max-w-[190px] space-y-1.5">
       <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
         <span className="font-semibold text-foreground">
-          {formatMoney(paidCents, currencyCode, { compactWhole: true })}
+          {formatMinorAmount(netMinor, currencyCode, minorDigits, {
+            compactWhole: true,
+            unpricedLabel,
+          })}
         </span>
         <span className="text-muted-foreground">
-          / {formatMoney(totalCents, currencyCode, { compactWhole: true })}
+          /{' '}
+          {formatMinorAmount(totalMinor, currencyCode, minorDigits, {
+            compactWhole: true,
+            unpricedLabel,
+          })}
         </span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
@@ -170,6 +319,12 @@ export function PaymentPoolBar({
           style={{ width: `${pct}%` }}
         />
       </div>
+      {typeof refundedMinor === 'number' && refundedMinor > 0 && (
+        <div className="text-[10px] text-amber-700 tabular-nums">
+          {refundedLabelPrefix}{' '}
+          {formatMinorAmount(refundedMinor, currencyCode, minorDigits, { compactWhole: true })}
+        </div>
+      )}
     </div>
   )
 }
@@ -214,33 +369,61 @@ export function resolveUnifiedOrderBadge(
   row: UnifiedOrderRow,
   t: (zh: string, en: string) => string
 ): { tone: 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'; label: string; actionLabel: string } {
-  if (row.status === 'cancelled') {
+  // Always honor order_status terminal / review states first (never overwritten by fulfillment_status)
+  if (row.orderStatus === 'cancelled') {
     return { tone: 'red', label: t('已取消', 'Cancelled'), actionLabel: t('查看详情', 'View') }
   }
-  if (row.status === 'completed' || row.status === 'delivered') {
+  if (row.orderStatus === 'review' || row.riskStatus === 'review' || row.paymentStatus === 'review') {
+    return { tone: 'amber', label: t('待人工复核', 'Needs Review'), actionLabel: t('核查详情', 'Inspect') }
+  }
+  if (row.orderStatus === 'completed' || row.fulfillmentStatus === 'delivered') {
     return { tone: 'emerald', label: t('已完成', 'Completed'), actionLabel: t('查看详情', 'View') }
   }
-  if (row.status === 'shipped') {
+  if (row.orderStatus === 'shipped' || row.fulfillmentStatus === 'shipped') {
     return { tone: 'emerald', label: t('已发货', 'Shipped'), actionLabel: t('查看物流', 'Tracking') }
   }
 
+  // Unpriced / unknown amounts must NEVER be treated as paid
+  if (row.totalMinor === null || row.netMinor === null) {
+    return {
+      tone: 'amber',
+      label: t('金额待核对', 'Amount Unpriced'),
+      actionLabel: t('核查详情', 'Inspect'),
+    }
+  }
+
+  if (row.kind === 'invoice') {
+    return {
+      tone: row.paymentStatus === 'settled' ? 'emerald' : 'amber',
+      label: row.paymentStatus === 'settled' ? t('老账单已付', 'Legacy Paid') : t('老账单未付', 'Legacy Unpaid'),
+      actionLabel: t('查看详情', 'View'),
+    }
+  }
+
   if (row.kind === 'standard') {
-    if (row.readyToShip || row.paidCents >= row.totalCents) {
+    if (row.readyToShip) {
       return {
         tone: 'emerald',
         label: t('已付待发货', 'Paid · Ready'),
-        actionLabel: t('录入单号', 'Add Tracking'),
+        actionLabel: t('查看订单', 'View Order'),
+      }
+    }
+    if (row.paymentStatus === 'settled') {
+      return {
+        tone: 'blue',
+        label: t('已结清 · 履约中', 'Settled · Fulfilling'),
+        actionLabel: t('查看订单', 'View Order'),
       }
     }
     return {
       tone: 'amber',
-      label: t('待支付', 'Unpaid'),
+      label: row.paymentStatus === 'partial' ? t('部分支付', 'Partial Paid') : t('待支付', 'Unpaid'),
       actionLabel: t('查看订单', 'View Order'),
     }
   }
 
   // Custom orders
-  if (row.status === 'draft') {
+  if (row.orderStatus === 'draft') {
     return {
       tone: 'zinc',
       label: t('定制草稿 · 待付首付', 'Draft · Awaiting Deposit'),
@@ -250,8 +433,8 @@ export function resolveUnifiedOrderBadge(
   if (!row.stageStarted) {
     return {
       tone: 'zinc',
-      label: t('首付到账 · 待补规格', 'Deposit Paid · Specs Pending'),
-      actionLabel: t('补录规格', 'Fill Specs'),
+      label: t('已激活 · 待启动阶段', 'Active · Stage Pending'),
+      actionLabel: t('查看履约', 'Fulfill'),
     }
   }
   if (row.stage === 1) {
@@ -285,7 +468,7 @@ export function resolveUnifiedOrderBadge(
     }
     return {
       tone: 'emerald',
-      label: t('尾款结清 · 可发货', 'Paid · Ready to Ship'),
+      label: t('尾款结清 · 待发货', 'Paid · Ready to Ship'),
       actionLabel: t('安排发货', 'Ship Order'),
     }
   }

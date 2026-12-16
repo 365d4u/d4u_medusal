@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server'
-import { getMedusaBackendUrl } from '@/lib/bff/config'
+import {
+  getMedusaBackendUrl,
+  getPublicMedusaAdminUrl,
+  getPublicStorefrontUrl,
+} from '@/lib/bff/config'
 import { buildAuthCookieHeader, shouldSetSecureCookie } from '@/lib/bff/cookies'
 import type { StaffGrant, StaffIamProfile, StaffPageDefinition } from '@/lib/admin-types'
 
@@ -49,6 +53,16 @@ export async function POST(request: Request) {
     | null
 
   if (!authRes.ok || !authJson?.token) {
+    if (authRes.status === 403 && authJson?.code === 'PASSWORD_LOGIN_DISABLED') {
+      return NextResponse.json(
+        {
+          code: 'PASSWORD_LOGIN_DISABLED',
+          message:
+            '当前环境已关闭密码登录，请使用飞书 IAM 登录。/ Password login is disabled while Staff IAM is active.',
+        },
+        { status: 403 }
+      )
+    }
     return NextResponse.json(
       {
         code: authJson?.code || 'INVALID_CREDENTIALS',
@@ -61,7 +75,6 @@ export async function POST(request: Request) {
   const token = authJson.token
   const authHeader = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
 
-  // Verify staff access via /admin/staff-access/me
   let meRes: Response
   try {
     meRes = await fetch(`${backendUrl}/admin/staff-access/me`, {
@@ -111,18 +124,18 @@ export async function POST(request: Request) {
     )
   }
 
-  if (meJson.grant && meJson.grant.enabled === false) {
+  // Explicitly require an active enabled grant (fail-closed when grant is null or disabled)
+  if (!meJson.grant || meJson.grant.enabled !== true) {
     return NextResponse.json(
       {
         code: 'ADMIN_ACCESS_PENDING',
         message:
-          '您的员工权限尚未启用或已被停用，请联系超级管理员。/ Admin Access Pending or disabled.',
+          '您的员工权限尚未分配或未启用，请联系超级管理员开通。/ Admin Access Pending — no active staff grant.',
       },
       { status: 403 }
     )
   }
 
-  // Optional user profile lookup for display name when iam_profile is absent
   let userInfo: { id?: string; email?: string | null; first_name?: string | null; last_name?: string | null } | null =
     { email }
   try {
@@ -146,11 +159,15 @@ export async function POST(request: Request) {
   const secure = shouldSetSecureCookie(request.headers, request.url)
   const response = NextResponse.json({
     authenticated: true,
-    grant: meJson.grant ?? null,
+    grant: meJson.grant,
     auth_provider: meJson.auth_provider ?? 'emailpass',
     iam_profile: meJson.iam_profile ?? null,
     user: userInfo,
     pages: meJson.pages ?? [],
+    public_config: {
+      medusa_admin_url: getPublicMedusaAdminUrl(),
+      storefront_url: getPublicStorefrontUrl(),
+    },
   })
   response.headers.set('Cache-Control', 'private, no-store')
   response.headers.append('Set-Cookie', buildAuthCookieHeader(token, { secure }))

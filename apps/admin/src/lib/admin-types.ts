@@ -37,6 +37,10 @@ export interface StaffSession {
     last_name?: string | null
   } | null
   pages: StaffPageDefinition[]
+  public_config?: {
+    medusa_admin_url: string | null
+    storefront_url: string | null
+  }
 }
 
 export interface StaffIamPublicConfig {
@@ -45,6 +49,8 @@ export interface StaffIamPublicConfig {
   legacy_feishu_enabled: boolean
   start_path: string
   logout_path: string
+  medusa_admin_url?: string | null
+  storefront_url?: string | null
 }
 
 export type FulfillmentStageNo = 1 | 2 | 3 | 4
@@ -65,8 +71,14 @@ export type PaymentCardItemKind =
   | 'active_order_installment'
   | 'active_order_balance'
 export type OutboxDeliveryChannel = 'webhook' | 'amqp' | 'customer_email'
-export type OutboxStatus = 'pending' | 'processing' | 'delivered' | 'dead_letter'
+export type OutboxStatus = 'pending' | 'processing' | 'delivered' | 'dead_letter' | 'suppressed'
 export type RefundStatus = 'pending' | 'succeeded' | 'failed'
+
+export interface CombinedPaymentConflict {
+  custom_order_id?: string
+  reason: string
+  message?: string
+}
 
 export interface WorkbenchActor {
   staff_id: string
@@ -99,17 +111,17 @@ export interface WorkbenchContext {
 }
 
 export interface CustomOrderSpecs {
-  metal_type?: string
-  ring_size_or_dimension?: string
-  main_stone?: string
-  side_stones?: string
-  engraving_text?: string
-  craftsmanship_notes?: string
-  reference_product_id?: string
-  reference_variant_id?: string
-  reference_image_urls?: string[]
-  custom_attributes?: Record<string, string | number | boolean | null>
-  note?: string
+  metal_type?: string | null
+  ring_size_or_dimension?: string | null
+  main_stone?: string | null
+  side_stones?: string | null
+  engraving_text?: string | null
+  craftsmanship_notes?: string | null
+  reference_product_id?: string | null
+  reference_variant_id?: string | null
+  reference_image_urls?: string[] | null
+  custom_attributes?: Record<string, string | number | boolean | null> | null
+  note?: string | null
 }
 
 export interface CustomOrderRecord {
@@ -167,8 +179,15 @@ export interface StageGateStatus {
   shortfall_message: string | null
 }
 
+export interface OrderProgressPolicySnapshot {
+  policy_id?: string
+  allow_stage_override_for_stages?: number[]
+  lock_final_shipment_full_payment?: boolean
+}
+
 export interface OrderProgressEvaluation {
   custom_order_id: string
+  policy?: OrderProgressPolicySnapshot
   total_paid_cents: number
   grand_total_cents: number
   remaining_balance_cents: number
@@ -224,6 +243,10 @@ export interface CustomOrderQuoteRevisionRecord {
   customer_agreed: boolean
   agreed_at: string | null
   actor_staff_id: string
+  snapshot_json?: {
+    voided_at?: string | null
+    crm_message_ref?: string | null
+  } | null
   created_at: string
 }
 
@@ -303,34 +326,40 @@ export interface AdminPaymentCard {
   payment_url?: string
 }
 
+export interface OrderAmounts {
+  total_minor: number
+  captured_minor: number
+  refunded_minor: number
+  net_minor: number
+  due_minor: number
+  overpaid_minor: number
+}
+
+export interface OrderTotalBucket extends OrderAmounts {
+  currency_code: string
+  minor_digits: number
+  count: number
+}
+
 export interface OrderCenterSummary {
   order_id: string
   order_no: string
   order_kind: 'standard' | 'custom' | 'invoice'
   source: string
-  order_status: string
-  payment_status: string
-  refund_status: string
+  order_status: 'active' | 'cancelled' | 'completed' | 'review' | string
+  payment_status: 'unpaid' | 'partial' | 'settled' | 'overpaid' | 'review' | string
+  refund_status: 'none' | 'pending' | 'partial' | 'full' | 'review' | string
   fulfillment_status: string
-  risk_status: string
+  risk_status: 'clear' | 'review' | string
   currency_code: string
   minor_digits: number | null
-  amounts: {
-    total_minor: number
-    captured_minor: number
-    refunded_minor: number
-    net_minor: number
-    due_minor: number
-    overpaid_minor: number
-  } | null
+  amounts: OrderAmounts | null
   custom_stage: 0 | 1 | 2 | 3 | 4 | null
+  allowed_actions?: string[]
+  blocked_actions?: Record<string, string>
   version: string
   created_at: string
   updated_at: string
-  customer_email?: string | null
-  title?: string | null
-  subtitle?: string | null
-  staff_name?: string | null
 }
 
 export interface OrderCenterDetail extends OrderCenterSummary {
@@ -338,6 +367,11 @@ export interface OrderCenterDetail extends OrderCenterSummary {
     custom_order_id: string
     version: number
     quote_revision: number
+    pending_quote?: {
+      revision: number
+      product_minor: number
+      shipping_minor: number
+    }
     product_minor: number
     shipping_minor: number
     stages: Array<{ stage: 1 | 2 | 3 | 4; threshold_minor: number; previous_approved: boolean }>
@@ -347,17 +381,49 @@ export interface OrderCenterDetail extends OrderCenterSummary {
   review_reasons: string[]
   allowed_actions: string[]
   blocked_actions: Record<string, string>
-  items?: Array<{ id?: string; title: string; quantity: number; unit_price: number; variant_sku?: string }>
+}
+
+export interface OrderCenterListResponse {
+  orders: OrderCenterSummary[]
+  count: number
+  limit: number
+  offset: number
+  totals?: OrderTotalBucket[]
+  unpriced_count?: number
+}
+
+export interface NativeMedusaOrderRecord {
+  id: string
+  display_id?: number
+  status?: string
+  email?: string | null
+  currency_code?: string
+  total?: number
+  created_at?: string
+  customer?: {
+    id?: string
+    email?: string | null
+    first_name?: string | null
+    last_name?: string | null
+  } | null
+  items?: Array<{
+    id: string
+    title: string
+    quantity: number
+    unit_price: number
+    variant_sku?: string | null
+    thumbnail?: string | null
+  }>
   shipping_address?: {
-    first_name?: string
-    last_name?: string
-    address_1?: string
-    address_2?: string
-    city?: string
-    province?: string
-    postal_code?: string
-    country_code?: string
-    phone?: string
+    first_name?: string | null
+    last_name?: string | null
+    address_1?: string | null
+    address_2?: string | null
+    city?: string | null
+    province?: string | null
+    postal_code?: string | null
+    country_code?: string | null
+    phone?: string | null
   } | null
 }
 
@@ -374,6 +440,21 @@ export interface PaymentAnomalyRecord {
   note: string | null
   psp_refund_id: string | null
   updated_at: string | null
+}
+
+export interface CustomRefundReceipt {
+  id: string
+  refund_no: string
+  custom_order_id: string | null
+  tranche_id: string | null
+  payment_intent_id: string | null
+  amount_cents: number
+  currency_code: string
+  provider: string
+  provider_refund_id: string | null
+  status: RefundStatus
+  failure_reason: string | null
+  completed_at: string | null
 }
 
 export interface CustomRefundRecord {
@@ -417,42 +498,50 @@ export interface CustomOutboxEventRecord {
   created_at: string
 }
 
-export interface LegacyWpOrderRecord {
+export interface LegacyWpAddressRaw {
+  address_type?: string
+  first_name?: string | null
+  last_name?: string | null
+  company?: string | null
+  address_1?: string | null
+  address_2?: string | null
+  city?: string | null
+  state?: string | null
+  postcode?: string | null
+  country?: string | null
+  email?: string | null
+  phone?: string | null
+}
+
+export interface LegacyWpItemRaw {
+  id?: number | string
+  name?: string
+  title?: string
+  type?: string
+  quantity?: number
+  total?: string | number
+  metadata?: Record<string, string | number | undefined>
+}
+
+export interface LegacyWpOrderRaw {
   id: number | string
   number?: string
   status?: string
-  date_created?: string
-  total?: string | number
   currency?: string
-  billing?: {
-    first_name?: string
-    last_name?: string
-    email?: string
-    phone?: string
-    address_1?: string
-    city?: string
-    state?: string
-    postcode?: string
-    country?: string
-  }
-  shipping?: {
-    first_name?: string
-    last_name?: string
-    address_1?: string
-    city?: string
-    state?: string
-    postcode?: string
-    country?: string
-  }
-  line_items?: Array<{
-    id?: number | string
-    name?: string
-    title?: string
-    quantity?: number
-    total?: string | number
-    sku?: string
-  }>
-  customer_note?: string
+  total_amount?: string | number | null
+  total?: string | number | null
+  tax_amount?: string | number | null
+  billing_email?: string | null
+  date_created_gmt?: string | null
+  date_created?: string | null
+  payment_method?: string | null
+  transaction_id?: string | null
+  customer_note?: string | null
+  addresses?: LegacyWpAddressRaw[]
+  items?: LegacyWpItemRaw[]
+  billing?: LegacyWpAddressRaw
+  shipping?: LegacyWpAddressRaw
+  line_items?: LegacyWpItemRaw[]
 }
 
 export interface LegacyInvoiceRecord {

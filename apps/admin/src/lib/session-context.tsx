@@ -1,10 +1,11 @@
 'use client'
 
 import * as React from 'react'
-import { useRouter } from 'next/navigation'
-import { adminApi, AdminApiError } from './api-client'
+import { usePathname, useRouter } from 'next/navigation'
+import { adminApi, AdminApiError, registerUnauthorizedHandler } from './api-client'
 import type { StaffSession } from './admin-types'
 import { resolveNavPermissions, type NavPermissions } from './permissions'
+import { getPublicMedusaAdminUrl, getPublicStorefrontUrl } from './bff/config'
 
 interface StaffSessionContextValue {
   session: StaffSession | null
@@ -12,6 +13,8 @@ interface StaffSessionContextValue {
   loading: boolean
   pendingAccess: boolean
   error: string | null
+  publicMedusaAdminUrl: string | null
+  publicStorefrontUrl: string | null
   refreshSession: () => Promise<void>
   logout: () => Promise<void>
   sidebarCounts: {
@@ -34,6 +37,7 @@ const StaffSessionContext = React.createContext<StaffSessionContextValue | null>
 
 export function StaffSessionProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter()
+  const pathname = usePathname()
   const [session, setSession] = React.useState<StaffSession | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [pendingAccess, setPendingAccess] = React.useState(false)
@@ -45,18 +49,30 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     anomalies?: number
   }>({})
 
+  const reauthInFlightRef = React.useRef(false)
+
   const refreshSession = React.useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
       const data = await adminApi.getSession()
+      if (!data.authenticated || data.pending_access || !data.grant?.enabled) {
+        setPendingAccess(true)
+        setSession(null)
+        return
+      }
       setSession(data)
-      setPendingAccess(Boolean(data.pending_access))
+      setPendingAccess(false)
     } catch (err) {
       if (err instanceof AdminApiError) {
         if (err.status === 401) {
           setSession(null)
-          router.replace('/login')
+          setSidebarCounts({})
+          const target =
+            pathname && pathname !== '/' && pathname !== '/login'
+              ? `/login?returnTo=${encodeURIComponent(pathname)}`
+              : '/login'
+          router.replace(target)
           return
         }
         if (err.status === 403 || err.code === 'ADMIN_ACCESS_PENDING') {
@@ -71,7 +87,21 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     } finally {
       setLoading(false)
     }
-  }, [router])
+  }, [pathname, router])
+
+  // Global business 401 handler: clear stale data, verify session once, redirect to /login
+  React.useEffect(() => {
+    registerUnauthorizedHandler(() => {
+      if (reauthInFlightRef.current) return
+      reauthInFlightRef.current = true
+      setSession(null)
+      setSidebarCounts({})
+      void refreshSession().finally(() => {
+        reauthInFlightRef.current = false
+      })
+    })
+    return () => registerUnauthorizedHandler(null)
+  }, [refreshSession])
 
   React.useEffect(() => {
     void refreshSession()
@@ -81,9 +111,10 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     try {
       await adminApi.logout()
     } catch {
-      // Ignore network issues during logout
+      // Always clear local UI state
     }
     setSession(null)
+    setSidebarCounts({})
     router.replace('/login')
   }, [router])
 
@@ -91,6 +122,11 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     () => resolveNavPermissions(session?.grant),
     [session?.grant]
   )
+
+  const publicMedusaAdminUrl =
+    session?.public_config?.medusa_admin_url || getPublicMedusaAdminUrl()
+  const publicStorefrontUrl =
+    session?.public_config?.storefront_url || getPublicStorefrontUrl()
 
   return (
     <StaffSessionContext.Provider
@@ -100,6 +136,8 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
         loading,
         pendingAccess,
         error,
+        publicMedusaAdminUrl,
+        publicStorefrontUrl,
         refreshSession,
         logout,
         sidebarCounts,

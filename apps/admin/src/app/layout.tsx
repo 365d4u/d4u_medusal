@@ -1,6 +1,8 @@
 import type { Metadata } from 'next'
+import { cookies } from 'next/headers'
 import './globals.css'
-import { AdminI18nProvider } from '@/lib/i18n'
+import { AdminI18nProvider, type AdminLocale } from '@/lib/i18n'
+import { ADMIN_LOCALE_COOKIE_NAME } from '@/lib/bff/config'
 import { Toaster } from '@/components/ui/sonner'
 
 export const metadata: Metadata = {
@@ -9,11 +11,15 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const cookieStore = await cookies()
+  const rawLocale = cookieStore.get(ADMIN_LOCALE_COOKIE_NAME)?.value
+  const initialLocale: AdminLocale = rawLocale === 'en' ? 'en' : 'zh-CN'
+
   return (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html lang={initialLocale} suppressHydrationWarning>
       <body className="min-h-screen bg-background text-foreground antialiased">
-        <AdminI18nProvider>
+        <AdminI18nProvider initialLocale={initialLocale}>
           {children}
           <Toaster />
         </AdminI18nProvider>

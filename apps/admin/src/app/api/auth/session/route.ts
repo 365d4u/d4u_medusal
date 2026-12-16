@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server'
-import { getMedusaBackendUrl } from '@/lib/bff/config'
+import {
+  getMedusaBackendUrl,
+  getPublicMedusaAdminUrl,
+  getPublicStorefrontUrl,
+} from '@/lib/bff/config'
 import {
   buildClearAuthCookieHeader,
   readAuthTokenFromHeaders,
@@ -75,6 +79,9 @@ export async function GET(request: Request) {
     )
   }
 
+  // Fail closed when grant is null or disabled (unassigned staff account -> Admin Access Pending)
+  const pendingAccess = !meJson.grant || meJson.grant.enabled !== true
+
   let userInfo: {
     id?: string
     email?: string | null
@@ -82,38 +89,43 @@ export async function GET(request: Request) {
     last_name?: string | null
   } | null = null
 
-  try {
-    const userRes = await fetch(`${backendUrl}/admin/users/me`, {
-      method: 'GET',
-      headers: authHeader,
-      cache: 'no-store',
-    })
-    if (userRes.ok) {
-      const userJson = (await userRes.json().catch(() => null)) as {
-        user?: {
-          id?: string
-          email?: string | null
-          first_name?: string | null
-          last_name?: string | null
-        }
-      } | null
-      userInfo = userJson?.user ?? null
+  if (!pendingAccess) {
+    try {
+      const userRes = await fetch(`${backendUrl}/admin/users/me`, {
+        method: 'GET',
+        headers: authHeader,
+        cache: 'no-store',
+      })
+      if (userRes.ok) {
+        const userJson = (await userRes.json().catch(() => null)) as {
+          user?: {
+            id?: string
+            email?: string | null
+            first_name?: string | null
+            last_name?: string | null
+          }
+        } | null
+        userInfo = userJson?.user ?? null
+      }
+    } catch {
+      // Non-blocking fallback
     }
-  } catch {
-    // Non-blocking fallback
   }
-
-  const pendingAccess = meJson.grant ? meJson.grant.enabled === false : false
 
   return NextResponse.json(
     {
       authenticated: !pendingAccess,
       pending_access: pendingAccess,
+      ...(pendingAccess ? { code: 'ADMIN_ACCESS_PENDING' } : {}),
       grant: meJson.grant ?? null,
       auth_provider: meJson.auth_provider ?? null,
       iam_profile: meJson.iam_profile ?? null,
       user: userInfo,
       pages: meJson.pages ?? [],
+      public_config: {
+        medusa_admin_url: getPublicMedusaAdminUrl(),
+        storefront_url: getPublicStorefrontUrl(),
+      },
     },
     { status: pendingAccess ? 403 : 200, headers: { 'Cache-Control': 'private, no-store' } }
   )

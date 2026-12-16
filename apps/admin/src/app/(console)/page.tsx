@@ -28,6 +28,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import {
+  formatOrderSourceLabel,
   normalizeCustomToUnified,
   normalizeOrderCenterToUnified,
   PaymentPoolBar,
@@ -49,133 +50,189 @@ export default function DashboardPage() {
   const { permissions, setSidebarCounts } = useStaffSession()
 
   const [customKpi, setCustomKpi] = React.useState<
-    KpiSlice<{ activeCount: number; stage2Count: number; orders: UnifiedOrderRow[] }>
+    KpiSlice<{ activeCount: number; sampledStage2: number }>
   >({ loading: true, error: null, data: null })
   const [standardKpi, setStandardKpi] = React.useState<
-    KpiSlice<{ pendingCount: number; totalCount: number; orders: UnifiedOrderRow[] }>
+    KpiSlice<{ pendingCount: number; totalCount: number }>
   >({ loading: true, error: null, data: null })
   const [cardsKpi, setCardsKpi] = React.useState<
-    KpiSlice<{ openCount: number; pendingCents: number }>
+    KpiSlice<{ openCount: number; pendingCents: number | null }>
   >({ loading: true, error: null, data: null })
   const [alertsKpi, setAlertsKpi] = React.useState<
-    KpiSlice<{ anomaliesCount: number; deadLetterCount: number }>
+    KpiSlice<{ anomaliesCount: number | null; anomaliesError: string | null; deadLetterCount: number | null; outboxError: string | null }>
   >({ loading: true, error: null, data: null })
+  const [recentSlice, setRecentSlice] = React.useState<KpiSlice<UnifiedOrderRow[]>>({
+    loading: true,
+    error: null,
+    data: null,
+  })
 
   const [selectedOrder, setSelectedOrder] = React.useState<UnifiedOrderRow | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
 
   const loadAll = React.useCallback(async () => {
-    setCustomKpi(prev => ({ ...prev, loading: true, error: null }))
-    setStandardKpi(prev => ({ ...prev, loading: true, error: null }))
-    setCardsKpi(prev => ({ ...prev, loading: true, error: null }))
-    setAlertsKpi(prev => ({ ...prev, loading: true, error: null }))
+    setCustomKpi({ loading: true, error: null, data: null })
+    setStandardKpi({ loading: true, error: null, data: null })
+    setCardsKpi({ loading: true, error: null, data: null })
+    setAlertsKpi({ loading: true, error: null, data: null })
+    setRecentSlice({ loading: true, error: null, data: null })
 
-    const [customRes, orderCenterRes, cardsRes, anomaliesRes, outboxRes] = await Promise.allSettled([
-      adminApi.listCustomOrders({ limit: 50 }),
-      adminApi.listOrderCenterOrders({ order_kind: 'standard', limit: 30 }),
-      adminApi.listPaymentCards({ status: 'open', limit: 50 }),
-      permissions.canAccessFinance
-        ? adminApi.listPaymentAnomalies({ limit: 50 })
-        : Promise.resolve({ anomalies: [], limit: 50, offset: 0 }),
-      adminApi.listOutboxEvents({ status: 'dead_letter', limit: 50 }),
-    ])
+    const [customRes, stdPendingRes, recentOcRes, cardsRes, anomaliesRes, outboxRes] =
+      await Promise.allSettled([
+        permissions.canAccessCustomOrders
+          ? adminApi.listCustomOrders({ status: 'active', limit: 20 })
+          : Promise.resolve(null),
+        adminApi.listOrderCenterOrders({
+          order_kind: 'standard',
+          order_status: 'active',
+          payment_status: 'settled',
+          fulfillment_status: 'unfulfilled',
+          limit: 1,
+        }),
+        adminApi.listOrderCenterOrders({ limit: 8 }),
+        permissions.canAccessCustomOrders
+          ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
+          : Promise.resolve(null),
+        permissions.canAccessFinance
+          ? adminApi.listPaymentAnomalies({ limit: 50 })
+          : Promise.resolve(null),
+        permissions.canAccessCustomOrders
+          ? adminApi.listOutboxEvents({ status: 'dead_letter', limit: 1 })
+          : Promise.resolve(null),
+      ])
 
-    let activeCustomCount = 0
-    let standardCount = 0
-    let openCardCount = 0
-    let anomalyTotal = 0
+    let activeCustomCount: number | undefined
+    let openCardCount: number | undefined
+    let allOrdersCount: number | undefined
+    let anomalyTotal: number | undefined
 
-    if (customRes.status === 'fulfilled') {
+    const customMap = new Map<string, ReturnType<typeof normalizeCustomToUnified>['customRecord']>()
+    if (customRes.status === 'fulfilled' && customRes.value) {
+      activeCustomCount = customRes.value.count
       const list = customRes.value.orders || []
-      const activeList = list.filter(o => o.status === 'active' || o.status === 'draft')
-      activeCustomCount = activeList.length
-      const stage2Count = activeList.filter(o => o.current_stage === 2).length
+      for (const co of list) {
+        customMap.set(co.id, co)
+        customMap.set(co.order_no, co)
+      }
       setCustomKpi({
         loading: false,
         error: null,
         data: {
-          activeCount: activeCustomCount,
-          stage2Count,
-          orders: list.map(normalizeCustomToUnified),
+          activeCount: customRes.value.count,
+          sampledStage2: list.filter(o => o.stage_started && o.current_stage === 2).length,
+        },
+      })
+    } else if (customRes.status === 'rejected') {
+      setCustomKpi({
+        loading: false,
+        error: customRes.reason?.message || 'Custom orders unavailable',
+        data: null,
+      })
+    } else {
+      setCustomKpi({ loading: false, error: null, data: null })
+    }
+
+    if (stdPendingRes.status === 'fulfilled') {
+      setStandardKpi({
+        loading: false,
+        error: null,
+        data: {
+          pendingCount: stdPendingRes.value.count,
+          totalCount: stdPendingRes.value.count,
         },
       })
     } else {
-      setCustomKpi({
+      setStandardKpi({
         loading: false,
-        error: t('定制单统计暂不可用', 'Custom orders unavailable'),
+        error: stdPendingRes.reason?.message || 'Standard orders unavailable',
         data: null,
       })
     }
 
-    if (orderCenterRes.status === 'fulfilled') {
-      const list = (orderCenterRes.value.orders || []).map(normalizeOrderCenterToUnified)
-      standardCount = orderCenterRes.value.count || list.length
-      const pendingCount = list.filter(o => o.readyToShip || o.status === 'unfulfilled').length
-      setStandardKpi({
-        loading: false,
-        error: null,
-        data: { pendingCount, totalCount: standardCount, orders: list },
-      })
+    if (recentOcRes.status === 'fulfilled') {
+      allOrdersCount = recentOcRes.value.count
+      const rows = (recentOcRes.value.orders || []).map(o =>
+        normalizeOrderCenterToUnified(
+          o,
+          o.order_kind === 'custom'
+            ? (customMap.get(o.order_id) || customMap.get(o.order_no))
+            : undefined
+        )
+      )
+      setRecentSlice({ loading: false, error: null, data: rows })
     } else {
-      setStandardKpi({
+      setRecentSlice({
         loading: false,
-        error: t('现货单统计暂不可用', 'Standard orders unavailable'),
+        error: recentOcRes.reason?.message || 'Recent orders unavailable',
         data: null,
       })
     }
 
-    if (cardsRes.status === 'fulfilled') {
+    if (cardsRes.status === 'fulfilled' && cardsRes.value) {
       const cards = cardsRes.value.payment_cards || []
-      openCardCount = cardsRes.value.count ?? cards.length
-      const pendingCents = cards.reduce((sum, c) => sum + (c.total_amount_cents || 0), 0)
-      setCardsKpi({ loading: false, error: null, data: { openCount: openCardCount, pendingCents } })
-    } else {
+      openCardCount = cardsRes.value.count
       setCardsKpi({
         loading: false,
-        error: t('收款卡片数据暂不可用', 'Payment cards unavailable'),
+        error: null,
+        data: {
+          openCount: openCardCount,
+          pendingCents:
+            cards.length === openCardCount
+              ? cards.reduce((s, c) => s + (c.total_amount_cents || 0), 0)
+              : null,
+        },
+      })
+    } else if (cardsRes.status === 'rejected') {
+      setCardsKpi({
+        loading: false,
+        error: cardsRes.reason?.message || 'Payment cards unavailable',
         data: null,
       })
+    } else {
+      setCardsKpi({ loading: false, error: null, data: null })
     }
 
-    const anomOk = anomaliesRes.status === 'fulfilled'
-    const outboxOk = outboxRes.status === 'fulfilled'
-    if (anomOk || outboxOk) {
-      const anomCount = anomOk ? (anomaliesRes.value.anomalies || []).length : 0
-      const deadCount = outboxOk ? outboxRes.value.count ?? (outboxRes.value.events || []).length : 0
-      anomalyTotal = anomCount + deadCount
+    const anomOk = anomaliesRes.status === 'fulfilled' && anomaliesRes.value !== null
+    const outboxOk = outboxRes.status === 'fulfilled' && outboxRes.value !== null
+    const anomaliesError =
+      anomaliesRes.status === 'rejected'
+        ? anomaliesRes.reason?.message || 'Anomalies unavailable'
+        : null
+    const outboxError =
+      outboxRes.status === 'rejected' ? outboxRes.reason?.message || 'Outbox unavailable' : null
+
+    if (anomaliesError && outboxError) {
+      setAlertsKpi({ loading: false, error: anomaliesError, data: null })
+    } else {
+      const anomCount = anomOk ? (anomaliesRes.value!.anomalies || []).length : null
+      const deadCount = outboxOk ? outboxRes.value!.count : null
+      if (anomCount !== null || deadCount !== null) {
+        anomalyTotal = (anomCount ?? 0) + (deadCount ?? 0)
+      }
       setAlertsKpi({
         loading: false,
         error: null,
-        data: { anomaliesCount: anomCount, deadLetterCount: deadCount },
-      })
-    } else {
-      setAlertsKpi({
-        loading: false,
-        error: t('异常监控暂不可用', 'Monitoring unavailable'),
-        data: null,
+        data: {
+          anomaliesCount: anomCount,
+          anomaliesError,
+          deadLetterCount: deadCount,
+          outboxError,
+        },
       })
     }
 
     setSidebarCounts(prev => ({
       ...prev,
-      allOrders:
-        (customRes.status === 'fulfilled' ? customRes.value.count : 0) +
-        (orderCenterRes.status === 'fulfilled' ? orderCenterRes.value.count : 0),
-      customOrders: activeCustomCount,
-      openCards: openCardCount,
-      anomalies: anomalyTotal,
+      ...(allOrdersCount !== undefined ? { allOrders: allOrdersCount } : {}),
+      ...(activeCustomCount !== undefined ? { customOrders: activeCustomCount } : {}),
+      ...(openCardCount !== undefined ? { openCards: openCardCount } : {}),
+      ...(anomalyTotal !== undefined ? { anomalies: anomalyTotal } : {}),
     }))
-  }, [permissions.canAccessFinance, setSidebarCounts, t])
+  }, [permissions.canAccessCustomOrders, permissions.canAccessFinance, setSidebarCounts])
 
   React.useEffect(() => {
     void loadAll()
   }, [loadAll])
-
-  const recentOrders = React.useMemo(() => {
-    const merged = [...(customKpi.data?.orders || []), ...(standardKpi.data?.orders || [])]
-    merged.sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
-    return merged.slice(0, 8)
-  }, [customKpi.data, standardKpi.data])
 
   const openOrder = (row: UnifiedOrderRow) => {
     setSelectedOrder(row)
@@ -184,7 +241,6 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
@@ -203,7 +259,7 @@ export default function DashboardPage() {
         </Button>
       </div>
 
-      {/* 4 KPI Cards */}
+      {/* 4 KPI Cards (strictly honest on failure — never fakes 0!) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card data-testid="kpi-custom-orders">
           <CardContent className="p-5 space-y-2">
@@ -214,19 +270,21 @@ export default function DashboardPage() {
             {customKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : customKpi.error ? (
-              <div className="text-xs text-amber-700 py-2">{customKpi.error}</div>
-            ) : (
+              <div className="text-xs text-red-700 py-1">{customKpi.error}</div>
+            ) : customKpi.data ? (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
-                  {customKpi.data?.activeCount ?? 0}
+                  {customKpi.data.activeCount}
                 </div>
                 <div className="text-xs text-emerald-700 tabular-nums">
                   {t(
-                    `${customKpi.data?.stage2Count ?? 0} 单在 3D 设计 / 待确认阶段`,
-                    `${customKpi.data?.stage2Count ?? 0} in 3D / approval stage`
+                    `最近 20 单中 ${customKpi.data.sampledStage2} 单处于 3D 阶段`,
+                    `${customKpi.data.sampledStage2} of latest 20 in 3D stage`
                   )}
                 </div>
               </>
+            ) : (
+              <div className="text-xs text-muted-foreground py-1">{t('无权限访问', 'No access')}</div>
             )}
           </CardContent>
         </Card>
@@ -234,23 +292,20 @@ export default function DashboardPage() {
         <Card data-testid="kpi-standard-orders">
           <CardContent className="p-5 space-y-2">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('现货待处理单', 'Pending Ready-to-Ship')}</span>
+              <span>{t('已付待发货现货', 'Paid Unfulfilled')}</span>
               <span>Ready To Ship</span>
             </div>
             {standardKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : standardKpi.error ? (
-              <div className="text-xs text-amber-700 py-2">{standardKpi.error}</div>
+              <div className="text-xs text-red-700 py-1">{standardKpi.error}</div>
             ) : (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
-                  {standardKpi.data?.pendingCount ?? 0}
+                  {standardKpi.data?.pendingCount ?? '—'}
                 </div>
-                <div className="text-xs text-muted-foreground tabular-nums">
-                  {t(
-                    `共 ${standardKpi.data?.totalCount ?? 0} 笔现货订单`,
-                    `${standardKpi.data?.totalCount ?? 0} total standard orders`
-                  )}
+                <div className="text-xs text-muted-foreground">
+                  {t('服务端精确统计（已结清且未发货）', 'Exact server count (settled & unfulfilled)')}
                 </div>
               </>
             )}
@@ -266,19 +321,27 @@ export default function DashboardPage() {
             {cardsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : cardsKpi.error ? (
-              <div className="text-xs text-amber-700 py-2">{cardsKpi.error}</div>
-            ) : (
+              <div className="text-xs text-red-700 py-1">{cardsKpi.error}</div>
+            ) : cardsKpi.data ? (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
-                  {cardsKpi.data?.openCount ?? 0}
+                  {cardsKpi.data.openCount}
                 </div>
                 <div className="text-xs text-muted-foreground tabular-nums">
-                  {t('合计待收', 'Pending')}{' '}
-                  <span className="font-medium text-emerald-700">
-                    {formatMoney(cardsKpi.data?.pendingCents ?? 0)}
-                  </span>
+                  {cardsKpi.data.pendingCents !== null ? (
+                    <>
+                      {t('合计待收', 'Pending')}{' '}
+                      <span className="font-medium text-emerald-700">
+                        {formatMoney(cardsKpi.data.pendingCents)}
+                      </span>
+                    </>
+                  ) : (
+                    t('超过 50 张，请前往卡片页核对', '>50 open cards — see Cards page')
+                  )}
                 </div>
               </>
+            ) : (
+              <div className="text-xs text-muted-foreground py-1">{t('无权限访问', 'No access')}</div>
             )}
           </CardContent>
         </Card>
@@ -286,26 +349,35 @@ export default function DashboardPage() {
         <Card data-testid="kpi-alerts">
           <CardContent className="p-5 space-y-2">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('支付异常 / Outbox 关注', 'Anomalies & Outbox')}</span>
+              <span>{t('支付异常 / Outbox 死信', 'Anomalies & Outbox')}</span>
               <span>{t('实时风控', 'Monitor')}</span>
             </div>
             {alertsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : alertsKpi.error ? (
-              <div className="text-xs text-amber-700 py-2">{alertsKpi.error}</div>
-            ) : (
+              <div className="text-xs text-red-700 py-1">{alertsKpi.error}</div>
+            ) : alertsKpi.data ? (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
-                  {(alertsKpi.data?.anomaliesCount ?? 0) + (alertsKpi.data?.deadLetterCount ?? 0)}
+                  {alertsKpi.data.anomaliesError || alertsKpi.data.outboxError
+                    ? '!'
+                    : (alertsKpi.data.anomaliesCount ?? 0) + (alertsKpi.data.deadLetterCount ?? 0)}
                 </div>
                 <div className="text-xs text-muted-foreground tabular-nums">
-                  {t(
-                    `${alertsKpi.data?.anomaliesCount ?? 0} 笔对账异常 · ${alertsKpi.data?.deadLetterCount ?? 0} 条死信`,
-                    `${alertsKpi.data?.anomaliesCount ?? 0} anomalies · ${alertsKpi.data?.deadLetterCount ?? 0} dead-letter`
-                  )}
+                  {alertsKpi.data.anomaliesError
+                    ? t('对账异常接口失败', 'Anomalies API error')
+                    : alertsKpi.data.anomaliesCount !== null
+                      ? t(`首页 ${alertsKpi.data.anomaliesCount} 笔对账异常`, `${alertsKpi.data.anomaliesCount} anomalies`)
+                      : t('无财务权限', 'No finance role')}
+                  {' · '}
+                  {alertsKpi.data.outboxError
+                    ? t('Outbox 失败', 'Outbox error')
+                    : alertsKpi.data.deadLetterCount !== null
+                      ? t(`${alertsKpi.data.deadLetterCount} 条死信`, `${alertsKpi.data.deadLetterCount} dead-letter`)
+                      : '—'}
                 </div>
               </>
-            )}
+            ) : null}
           </CardContent>
         </Card>
       </div>
@@ -391,13 +463,20 @@ export default function DashboardPage() {
           </Button>
         </CardHeader>
         <CardContent className="p-0">
-          {customKpi.loading && standardKpi.loading ? (
+          {recentSlice.loading ? (
             <div className="p-5 space-y-2.5">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
-          ) : recentOrders.length === 0 ? (
+          ) : recentSlice.error ? (
+            <div className="p-6 text-center text-xs text-red-700 space-y-2">
+              <div>{recentSlice.error}</div>
+              <Button variant="outline" size="sm" onClick={() => void loadAll()}>
+                {t('重试', 'Retry')}
+              </Button>
+            </div>
+          ) : !recentSlice.data?.length ? (
             <div className="p-8 text-center text-xs text-muted-foreground">
               {t('暂无订单数据', 'No orders found')}
             </div>
@@ -405,17 +484,17 @@ export default function DashboardPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>{t('订单编号 / 客户', 'Order / Customer')}</TableHead>
+                  <TableHead>{t('订单编号 / 来源', 'Order / Source')}</TableHead>
                   <TableHead>{t('类型', 'Type')}</TableHead>
-                  <TableHead>{t('商品与参考款', 'Product / Reference')}</TableHead>
+                  <TableHead>{t('商品与摘要', 'Summary')}</TableHead>
                   <TableHead>{t('履约进度', 'Fulfillment')}</TableHead>
-                  <TableHead>{t('收款进度池', 'Payment Pool')}</TableHead>
+                  <TableHead>{t('净收款进度池', 'Net Payment Pool')}</TableHead>
                   <TableHead>{t('当前状态', 'Status')}</TableHead>
                   <TableHead className="text-right">{t('操作', 'Action')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {recentOrders.map(row => {
+                {recentSlice.data.map(row => {
                   const badge = resolveUnifiedOrderBadge(row, t)
                   return (
                     <TableRow
@@ -428,7 +507,7 @@ export default function DashboardPage() {
                           {row.orderNo}
                         </div>
                         <div className="text-xs text-muted-foreground truncate max-w-[200px]">
-                          {row.customerEmail}
+                          {row.customerEmail || formatOrderSourceLabel(row.source, t)}
                         </div>
                       </TableCell>
                       <TableCell>
@@ -438,10 +517,10 @@ export default function DashboardPage() {
                       </TableCell>
                       <TableCell>
                         <div className="font-medium text-foreground max-w-[220px] truncate">
-                          {row.productTitle}
+                          {row.productTitle || formatOrderSourceLabel(row.source, t)}
                         </div>
                         <div className="text-xs text-muted-foreground truncate max-w-[220px]">
-                          {row.productSubtitle}
+                          {row.productSubtitle || row.orderNo}
                         </div>
                       </TableCell>
                       <TableCell>
@@ -449,20 +528,25 @@ export default function DashboardPage() {
                           <StageMiniStepper
                             stage={row.stage}
                             stageStarted={row.stageStarted}
-                            status={row.status}
+                            orderStatus={row.orderStatus}
+                            fulfillmentStatus={row.fulfillmentStatus}
                             locale={locale}
                           />
                         ) : (
                           <span className="text-xs text-muted-foreground">
-                            {t('标准现货 · 一次全款', 'Standard · Full Payment')}
+                            {t('标准履约', 'Standard')} · {row.fulfillmentStatus}
                           </span>
                         )}
                       </TableCell>
                       <TableCell>
                         <PaymentPoolBar
-                          paidCents={row.paidCents}
-                          totalCents={row.totalCents}
+                          netMinor={row.netMinor}
+                          totalMinor={row.totalMinor}
+                          refundedMinor={row.refundedMinor}
                           currencyCode={row.currencyCode}
+                          minorDigits={row.minorDigits}
+                          unpricedLabel={t('待核对', 'Unpriced')}
+                          refundedLabelPrefix={t('已退', 'Refunded')}
                         />
                       </TableCell>
                       <TableCell>
@@ -491,15 +575,15 @@ export default function DashboardPage() {
       </Card>
 
       {alertsKpi.data &&
-        alertsKpi.data.anomaliesCount + alertsKpi.data.deadLetterCount > 0 &&
+        ((alertsKpi.data.anomaliesCount ?? 0) > 0 || (alertsKpi.data.deadLetterCount ?? 0) > 0) &&
         permissions.canAccessFinance && (
           <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
               <span>
                 {t(
-                  `当前有 ${alertsKpi.data.anomaliesCount} 笔异常支付和 ${alertsKpi.data.deadLetterCount} 条死信 Outbox 事件需要财务核对。`,
-                  `${alertsKpi.data.anomaliesCount} payment anomalies and ${alertsKpi.data.deadLetterCount} dead-letter outbox events require review.`
+                  `当前有 ${alertsKpi.data.anomaliesCount ?? 0} 笔异常支付和 ${alertsKpi.data.deadLetterCount ?? 0} 条死信 Outbox 事件需要财务核对。`,
+                  `${alertsKpi.data.anomaliesCount ?? 0} payment anomalies and ${alertsKpi.data.deadLetterCount ?? 0} dead-letter outbox events require review.`
                 )}
               </span>
             </div>
