@@ -1,19 +1,39 @@
 import { NextResponse } from 'next/server'
 import { getMedusaBackendUrl } from '@/lib/bff/config'
-import { readAuthTokenFromHeaders } from '@/lib/bff/cookies'
+import { shouldSetSecureCookie } from '@/lib/bff/cookies'
+import { createCsrfForbiddenResponse, validateCsrfSameOrigin } from '@/lib/bff/csrf'
 import { buildUpstreamAdminUrl } from '@/lib/bff/proxy-guard'
+import {
+  appendCookiesToHeaders,
+  buildUpstreamAuthSideEffectCookies,
+  buildUpstreamStaffHeaders,
+  resolveUpstreamStaffAuth,
+} from '@/lib/bff/upstream-auth'
+import {
+  MAX_UPLOAD_FILE_BYTES,
+  MAX_UPLOAD_REQUEST_BYTES,
+  readRequestStreamWithLimit,
+  validateMultipartImageUpload,
+} from '@/lib/upload-validation'
 
 export const dynamic = 'force-dynamic'
 
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 MiB cap for admin image multipart uploads
-
 /**
- * Dedicated multipart/form-data proxy to `${MEDUSA_BACKEND_URL}/admin/uploads`.
- * Kept separate from `/api/admin/[...path]` to preserve zero-conflict isolation.
+ * Hardened multipart/form-data image upload BFF proxy to `${MEDUSA_BACKEND_URL}/admin/uploads`.
+ * - Enforces same-origin CSRF protection
+ * - Integrates unified 365D Staff IAM (`d4u_staff_iam_sid` + `x-d4u-console-bff-secret`) & emergency JWT
+ * - Streams request body with strict byte-limit cancellation (no unbounded memory buffering)
+ * - Validates per-file size, MIME allowlist, and real image Magic Bytes before forwarding
+ * - Propagates IAM session renewal & 401 cookie cleanup on response
  */
 export async function POST(request: Request) {
-  const token = readAuthTokenFromHeaders(request.headers)
-  if (!token) {
+  const csrf = validateCsrfSameOrigin(request)
+  if (!csrf.ok) {
+    return createCsrfForbiddenResponse(csrf.message)
+  }
+
+  const auth = resolveUpstreamStaffAuth(request)
+  if (!auth) {
     return NextResponse.json(
       { code: 'UNAUTHORIZED', message: '未登录或会话已过期 / Authentication required.' },
       { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
@@ -31,6 +51,17 @@ export async function POST(request: Request) {
     )
   }
 
+  const declaredLength = Number(request.headers.get('content-length') || '')
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_UPLOAD_REQUEST_BYTES) {
+    return NextResponse.json(
+      {
+        code: 'UPLOAD_TOO_LARGE',
+        message: '上传请求体超过 25MB 上限 / Upload payload exceeds 25MB limit.',
+      },
+      { status: 413, headers: { 'Cache-Control': 'private, no-store' } }
+    )
+  }
+
   const upstreamUrl = buildUpstreamAdminUrl(getMedusaBackendUrl(), '/admin/uploads', '')
   if (!upstreamUrl) {
     return NextResponse.json(
@@ -39,32 +70,40 @@ export async function POST(request: Request) {
     )
   }
 
-  const bodyBuffer = await request.arrayBuffer()
-  if (bodyBuffer.byteLength === 0) {
+  const streamed = await readRequestStreamWithLimit(request.body, MAX_UPLOAD_REQUEST_BYTES)
+  if (!streamed.ok) {
     return NextResponse.json(
-      { code: 'EMPTY_UPLOAD', message: '请选择要上传的文件 / Upload body is empty.' },
-      { status: 400, headers: { 'Cache-Control': 'private, no-store' } }
-    )
-  }
-  if (bodyBuffer.byteLength > MAX_UPLOAD_BYTES) {
-    return NextResponse.json(
-      { code: 'UPLOAD_TOO_LARGE', message: '上传文件不能超过 25MB / File exceeds 25MB limit.' },
-      { status: 413, headers: { 'Cache-Control': 'private, no-store' } }
+      { code: streamed.code, message: streamed.message },
+      { status: streamed.status, headers: { 'Cache-Control': 'private, no-store' } }
     )
   }
 
-  const forwardHeaders = new Headers()
-  forwardHeaders.set('Authorization', `Bearer ${token}`)
-  forwardHeaders.set('Content-Type', contentType)
-  const accept = request.headers.get('accept')
-  if (accept) forwardHeaders.set('Accept', accept)
+  const validated = await validateMultipartImageUpload(streamed.bytes, contentType, {
+    maxFileBytes: MAX_UPLOAD_FILE_BYTES,
+  })
+  if (!validated.ok) {
+    return NextResponse.json(
+      { code: validated.code, message: validated.message },
+      { status: validated.status, headers: { 'Cache-Control': 'private, no-store' } }
+    )
+  }
+
+  const forwardHeaders = buildUpstreamStaffHeaders(auth, {
+    'Content-Type': contentType,
+    Accept: request.headers.get('accept'),
+  })
+
+  const bodyCopy = streamed.bytes.buffer.slice(
+    streamed.bytes.byteOffset,
+    streamed.bytes.byteOffset + streamed.bytes.byteLength
+  ) as ArrayBuffer
 
   let upstreamRes: Response
   try {
     upstreamRes = await fetch(upstreamUrl, {
       method: 'POST',
       headers: forwardHeaders,
-      body: bodyBuffer,
+      body: bodyCopy,
       cache: 'no-store',
     })
   } catch {
@@ -78,6 +117,12 @@ export async function POST(request: Request) {
   responseHeaders.set('Cache-Control', 'private, no-store')
   const upstreamContentType = upstreamRes.headers.get('content-type')
   if (upstreamContentType) responseHeaders.set('Content-Type', upstreamContentType)
+
+  const secure = shouldSetSecureCookie(request.headers, request.url)
+  appendCookiesToHeaders(
+    responseHeaders,
+    buildUpstreamAuthSideEffectCookies(auth, upstreamRes.status, upstreamRes.headers, { secure })
+  )
 
   const responseBody = await upstreamRes.arrayBuffer()
   return new NextResponse(responseBody, {

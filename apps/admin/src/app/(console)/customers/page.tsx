@@ -130,9 +130,11 @@ export default function CustomersPage() {
             <h1 className="text-xl font-semibold tracking-tight text-foreground">
               {t('客户 360° 档案', 'Customer 360° Directory')}
             </h1>
-            <Badge variant="muted" className="tabular-nums">
-              {totalCount}
-            </Badge>
+            {!loadError && (
+              <Badge variant="muted" className="tabular-nums">
+                {totalCount}
+              </Badge>
+            )}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(

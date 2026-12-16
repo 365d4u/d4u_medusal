@@ -9,6 +9,7 @@ import {
   EyeOff,
   Inbox,
   Loader2,
+  Lock,
   MessageSquare,
   Play,
   RefreshCw,
@@ -20,7 +21,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react'
-import { adminApi } from '@/lib/api-client'
+import { adminApi, AdminApiError } from '@/lib/api-client'
 import type {
   ReviewModerationSettings,
   ReviewSection,
@@ -35,7 +36,7 @@ import {
   buildModerationReviewPayload,
   buildPendingModerationQueue,
   buildProductCommentThreads,
-  isOfficialConciergeReply,
+  isTrustedOfficialDiscussionAuthor,
   OFFICIAL_CONCIERGE_NAME,
 } from '@/lib/phase2-domains'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -65,6 +66,27 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
 const PAGE_SIZE = 25
+const PENDING_PAGE_SIZE = 100
+
+interface ReviewViewSnapshot {
+  status: 'idle' | 'loading' | 'loaded' | 'error'
+  items: StoreReviewRecord[]
+  count: number | null
+  revision: number
+  stale: boolean
+  error: string | null
+}
+
+function emptySnapshot(initialStatus: ReviewViewSnapshot['status'] = 'idle'): ReviewViewSnapshot {
+  return {
+    status: initialStatus,
+    items: [],
+    count: null,
+    revision: 0,
+    stale: false,
+    error: null,
+  }
+}
 
 function statusBadgeVariant(
   status: ReviewStatus | string
@@ -80,6 +102,14 @@ function statusBadgeVariant(
     default:
       return 'muted'
   }
+}
+
+function isRevisionConflictError(err: unknown): boolean {
+  if (err instanceof AdminApiError) {
+    if (err.status === 409) return true
+    if (/changed\.?\s*(refresh|reload)/i.test(err.message)) return true
+  }
+  return false
 }
 
 function StarRating({ rating }: { rating: number }) {
@@ -144,123 +174,241 @@ export default function ReviewsModerationPage() {
     permissions.isSuperAdmin || Boolean(session?.grant?.pages?.includes('reviews'))
   const canProductReviews =
     permissions.isSuperAdmin || Boolean(session?.grant?.pages?.includes('product-reviews'))
+  const canWriteStore = permissions.canWriteStoreReviews
+  const canWriteProduct = permissions.canWriteProductReviews
 
   const [tab, setTab] = React.useState<'pending' | 'store' | 'product'>('pending')
 
-  // Pending Queue state (both sections fetched with status=pending)
-  const [loadingPending, setLoadingPending] = React.useState(true)
-  const [pendingError, setPendingError] = React.useState<string | null>(null)
-  const [pendingStoreReviews, setPendingStoreReviews] = React.useState<StoreReviewRecord[]>([])
-  const [pendingProductReviews, setPendingProductReviews] = React.useState<StoreReviewRecord[]>([])
+  // P0-4: Separate immutable snapshots per view — NEVER borrow a newer revision from another view!
+  const [pendingStoreSnap, setPendingStoreSnap] = React.useState<ReviewViewSnapshot>(() =>
+    emptySnapshot(canStoreReviews ? 'loading' : 'loaded')
+  )
+  const [pendingProdSnap, setPendingProdSnap] = React.useState<ReviewViewSnapshot>(() =>
+    emptySnapshot(canProductReviews ? 'loading' : 'loaded')
+  )
+  const [storeTabSnap, setStoreTabSnap] = React.useState<ReviewViewSnapshot>(() => emptySnapshot())
+  const [prodTabSnap, setProdTabSnap] = React.useState<ReviewViewSnapshot>(() => emptySnapshot())
 
-  // Store Reviews Tab state
+  // Tracks the highest revision observed across views & local queued mutations per section
+  const observedRevisionRef = React.useRef<Record<ReviewSection, number>>({
+    reviews: -1,
+    'product-reviews': -1,
+  })
+  // Tracks the chain of contiguous revisions produced strictly by our own queued mutations
+  const localChainRef = React.useRef<
+    Record<ReviewSection, { baseRevision: number; currentRevision: number; mutatedIds: Set<string> }>
+  >({
+    reviews: { baseRevision: -1, currentRevision: -1, mutatedIds: new Set() },
+    'product-reviews': { baseRevision: -1, currentRevision: -1, mutatedIds: new Set() },
+  })
+  // P1-7: Per-section sequential write queue (different sections still run in parallel!)
+  const sectionWriteQueueRef = React.useRef<Record<ReviewSection, Promise<void>>>({
+    reviews: Promise.resolve(),
+    'product-reviews': Promise.resolve(),
+  })
+
+  // Store Reviews Tab filters
   const [storeStatus, setStoreStatus] = React.useState<string>('all')
   const [storeSearchInput, setStoreSearchInput] = React.useState('')
   const [storeQ, setStoreQ] = React.useState('')
   const [storeOffset, setStoreOffset] = React.useState(0)
-  const [loadingStore, setLoadingStore] = React.useState(false)
-  const [storeError, setStoreError] = React.useState<string | null>(null)
-  const [storeReviews, setStoreReviews] = React.useState<StoreReviewRecord[]>([])
-  const [storeCount, setStoreCount] = React.useState(0)
 
-  // Product Q&A Tab state
+  // Product Q&A Tab filters
   const [prodStatus, setProdStatus] = React.useState<string>('all')
   const [prodFilterIdInput, setProdFilterIdInput] = React.useState('')
   const [prodFilterId, setProdFilterId] = React.useState('')
   const [prodSearchInput, setProdSearchInput] = React.useState('')
   const [prodQ, setProdQ] = React.useState('')
   const [prodOffset, setProdOffset] = React.useState(0)
-  const [loadingProd, setLoadingProd] = React.useState(false)
-  const [prodError, setProdError] = React.useState<string | null>(null)
-  const [productReviews, setProductReviews] = React.useState<StoreReviewRecord[]>([])
-  const [prodCount, setProdCount] = React.useState(0)
 
-  // Optimistic revisions tracked per section (ref always stays fresh for rapid mutations)
-  const revisionRef = React.useRef<Record<ReviewSection, number>>({
-    reviews: 0,
-    'product-reviews': 0,
-  })
+  // Conflict notice banner when a stale row or 409 conflict is intercepted (P0-4)
+  const [conflictBanner, setConflictBanner] = React.useState<string | null>(null)
 
-  // Per-record independent mutation lock (keyed by `${section}:${id}`)
+  // Per-record independent button lock (keyed by `${section}:${id}`)
   const [mutatingKeys, setMutatingKeys] = React.useState<Set<string>>(new Set())
 
-  // Delete confirmation dialog
+  // Delete confirmation dialog (bound to the immutable snapshotRevision of that row!)
   const [deleteTarget, setDeleteTarget] = React.useState<{
     section: ReviewSection
     review: StoreReviewRecord
+    snapshotRevision: number
   } | null>(null)
 
-  // Inline official Concierge reply state
+  // Inline Store Reply state
   const [replyOpenId, setReplyOpenId] = React.useState<string | null>(null)
   const [replyDrafts, setReplyDrafts] = React.useState<Record<string, string>>({})
   const [submittingReplyIds, setSubmittingReplyIds] = React.useState<Set<string>>(new Set())
 
-  // Moderation Policy Settings (require_approval & blocked_words)
-  const [storeSettings, setStoreSettings] = React.useState<ReviewModerationSettings | null>(null)
-  const [productSettings, setProductSettings] = React.useState<ReviewModerationSettings | null>(null)
+  // P2-1 & P2-4: Moderation Policy Settings with explicit loading/error state + raw multiline text!
+  const [storeSettingsState, setStoreSettingsState] = React.useState<{
+    status: 'loading' | 'loaded' | 'error'
+    data: ReviewModerationSettings | null
+    error: string | null
+  }>({ status: canStoreReviews ? 'loading' : 'loaded', data: null, error: null })
+  const [prodSettingsState, setProdSettingsState] = React.useState<{
+    status: 'loading' | 'loaded' | 'error'
+    data: ReviewModerationSettings | null
+    error: string | null
+  }>({ status: canProductReviews ? 'loading' : 'loaded', data: null, error: null })
+
   const [settingsDialogOpen, setSettingsDialogOpen] = React.useState(false)
   const [settingsSection, setSettingsSection] = React.useState<ReviewSection>('reviews')
-  const [settingsDraft, setSettingsDraft] = React.useState<ReviewModerationSettings | null>(null)
+  const [settingsRevision, setSettingsRevision] = React.useState(0)
+  const [settingsRequireApproval, setSettingsRequireApproval] = React.useState(true)
+  const [blockedWordsText, setBlockedWordsText] = React.useState('')
+  const [settingsConflictError, setSettingsConflictError] = React.useState<string | null>(null)
+  const [reloadingSettings, setReloadingSettings] = React.useState(false)
   const [savingSettings, setSavingSettings] = React.useState(false)
+
+  const [loadingMorePending, setLoadingMorePending] = React.useState(false)
 
   const pendingSeqRef = React.useRef(0)
   const storeSeqRef = React.useRef(0)
   const prodSeqRef = React.useRef(0)
 
-  const loadSettings = React.useCallback(async () => {
-    const [sRes, pRes] = await Promise.allSettled([
-      canStoreReviews ? adminApi.getReviewSettings('reviews') : Promise.resolve(null),
-      canProductReviews ? adminApi.getReviewSettings('product-reviews') : Promise.resolve(null),
-    ])
-    if (sRes.status === 'fulfilled' && sRes.value) setStoreSettings(sRes.value)
-    if (pRes.status === 'fulfilled' && pRes.value) setProductSettings(pRes.value)
-  }, [canStoreReviews, canProductReviews])
+  // Whenever ANY view observes a higher revision for `section`, immediately invalidate older views of that section!
+  const recordObservedRevision = React.useCallback(
+    (section: ReviewSection, rev: number, sourceView: 'pending' | 'tab') => {
+      const prevObserved = observedRevisionRef.current[section]
+      if (rev > prevObserved) {
+        observedRevisionRef.current[section] = rev
+        // External revision jump detected -> reset local chain so older views cannot borrow this revision!
+        localChainRef.current[section] = {
+          baseRevision: rev,
+          currentRevision: rev,
+          mutatedIds: new Set(),
+        }
+      }
+      if (section === 'reviews') {
+        if (sourceView !== 'pending') {
+          setPendingStoreSnap(prev =>
+            prev.status === 'loaded' && prev.revision < rev ? { ...prev, stale: true } : prev
+          )
+        }
+        if (sourceView !== 'tab') {
+          setStoreTabSnap(prev =>
+            prev.status === 'loaded' && prev.revision < rev ? { ...prev, stale: true } : prev
+          )
+        }
+      } else {
+        if (sourceView !== 'pending') {
+          setPendingProdSnap(prev =>
+            prev.status === 'loaded' && prev.revision < rev ? { ...prev, stale: true } : prev
+          )
+        }
+        if (sourceView !== 'tab') {
+          setProdTabSnap(prev =>
+            prev.status === 'loaded' && prev.revision < rev ? { ...prev, stale: true } : prev
+          )
+        }
+      }
+    },
+    []
+  )
 
-  const loadPendingQueue = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+  const loadSectionSettings = React.useCallback(async (section: ReviewSection) => {
+    const setter = section === 'reviews' ? setStoreSettingsState : setProdSettingsState
+    setter(prev => ({ ...prev, status: 'loading', error: null }))
+    try {
+      const data = await adminApi.getReviewSettings(section)
+      setter({ status: 'loaded', data, error: null })
+      return data
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load moderation policy'
+      setter({ status: 'error', data: null, error: msg })
+      return null
+    }
+  }, [])
+
+  const loadPendingQueue = React.useCallback(async (): Promise<{ ok: boolean }> => {
     if (!permissions.canAccessReviews) return { ok: true }
     const seq = ++pendingSeqRef.current
-    setLoadingPending(true)
-    setPendingError(null)
+    if (canStoreReviews) {
+      setPendingStoreSnap(prev => ({ ...prev, status: 'loading', error: null }))
+    }
+    if (canProductReviews) {
+      setPendingProdSnap(prev => ({ ...prev, status: 'loading', error: null }))
+    }
 
     const [sRes, pRes] = await Promise.allSettled([
       canStoreReviews
-        ? adminApi.listStoreReviews('reviews', { status: 'pending', limit: 100, offset: 0 })
+        ? adminApi.listStoreReviews('reviews', { status: 'pending', limit: PENDING_PAGE_SIZE, offset: 0 })
         : Promise.resolve(null),
       canProductReviews
-        ? adminApi.listStoreReviews('product-reviews', { status: 'pending', limit: 100, offset: 0 })
+        ? adminApi.listStoreReviews('product-reviews', {
+            status: 'pending',
+            limit: PENDING_PAGE_SIZE,
+            offset: 0,
+          })
         : Promise.resolve(null),
     ])
 
     if (seq !== pendingSeqRef.current) return { ok: true }
 
-    const errors: string[] = []
-    if (sRes.status === 'fulfilled' && sRes.value) {
-      setPendingStoreReviews(sRes.value.reviews || [])
-      revisionRef.current.reviews = sRes.value.revision ?? 0
-    } else if (sRes.status === 'rejected') {
-      errors.push(sRes.reason instanceof Error ? sRes.reason.message : 'Store reviews failed')
+    let allOk = true
+    if (canStoreReviews) {
+      if (sRes.status === 'fulfilled' && sRes.value) {
+        const rev = sRes.value.revision ?? 0
+        setPendingStoreSnap({
+          status: 'loaded',
+          items: sRes.value.reviews || [],
+          count: sRes.value.count ?? (sRes.value.reviews || []).length,
+          revision: rev,
+          stale: false,
+          error: null,
+        })
+        recordObservedRevision('reviews', rev, 'pending')
+      } else {
+        allOk = false
+        setPendingStoreSnap({
+          status: 'error',
+          items: [],
+          count: null,
+          revision: 0,
+          stale: false,
+          error:
+            sRes.status === 'rejected' && sRes.reason instanceof Error
+              ? sRes.reason.message
+              : 'Failed to load pending store reviews',
+        })
+      }
     }
 
-    if (pRes.status === 'fulfilled' && pRes.value) {
-      setPendingProductReviews(pRes.value.reviews || [])
-      revisionRef.current['product-reviews'] = pRes.value.revision ?? 0
-    } else if (pRes.status === 'rejected') {
-      errors.push(pRes.reason instanceof Error ? pRes.reason.message : 'Product comments failed')
+    if (canProductReviews) {
+      if (pRes.status === 'fulfilled' && pRes.value) {
+        const rev = pRes.value.revision ?? 0
+        setPendingProdSnap({
+          status: 'loaded',
+          items: pRes.value.reviews || [],
+          count: pRes.value.count ?? (pRes.value.reviews || []).length,
+          revision: rev,
+          stale: false,
+          error: null,
+        })
+        recordObservedRevision('product-reviews', rev, 'pending')
+      } else {
+        allOk = false
+        setPendingProdSnap({
+          status: 'error',
+          items: [],
+          count: null,
+          revision: 0,
+          stale: false,
+          error:
+            pRes.status === 'rejected' && pRes.reason instanceof Error
+              ? pRes.reason.message
+              : 'Failed to load pending product Q&A',
+        })
+      }
     }
 
-    setLoadingPending(false)
-    if (errors.length > 0) {
-      setPendingError(errors.join(' · '))
-      return { ok: false, error: errors.join(' · ') }
-    }
-    return { ok: true }
-  }, [permissions.canAccessReviews, canStoreReviews, canProductReviews])
+    return { ok: allOk }
+  }, [permissions.canAccessReviews, canStoreReviews, canProductReviews, recordObservedRevision])
 
-  const loadStoreReviews = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+  const loadStoreReviews = React.useCallback(async (): Promise<{ ok: boolean }> => {
     if (!canStoreReviews) return { ok: true }
     const seq = ++storeSeqRef.current
-    setLoadingStore(true)
-    setStoreError(null)
+    setStoreTabSnap(prev => ({ ...prev, status: 'loading', error: null }))
     try {
       const res = await adminApi.listStoreReviews('reviews', {
         status: storeStatus !== 'all' ? storeStatus : undefined,
@@ -269,25 +417,35 @@ export default function ReviewsModerationPage() {
         offset: storeOffset,
       })
       if (seq !== storeSeqRef.current) return { ok: true }
-      setStoreReviews(res.reviews || [])
-      setStoreCount(res.count ?? (res.reviews || []).length)
-      revisionRef.current.reviews = res.revision ?? 0
+      const rev = res.revision ?? 0
+      setStoreTabSnap({
+        status: 'loaded',
+        items: res.reviews || [],
+        count: res.count ?? (res.reviews || []).length,
+        revision: rev,
+        stale: false,
+        error: null,
+      })
+      recordObservedRevision('reviews', rev, 'tab')
       return { ok: true }
     } catch (err) {
-      if (seq !== storeSeqRef.current) return { ok: false, error: 'stale' }
-      const msg = err instanceof Error ? err.message : 'Failed to load store reviews'
-      setStoreError(msg)
-      return { ok: false, error: msg }
-    } finally {
-      if (seq === storeSeqRef.current) setLoadingStore(false)
+      if (seq !== storeSeqRef.current) return { ok: false }
+      setStoreTabSnap({
+        status: 'error',
+        items: [],
+        count: null,
+        revision: 0,
+        stale: false,
+        error: err instanceof Error ? err.message : 'Failed to load store reviews',
+      })
+      return { ok: false }
     }
-  }, [canStoreReviews, storeStatus, storeQ, storeOffset])
+  }, [canStoreReviews, storeStatus, storeQ, storeOffset, recordObservedRevision])
 
-  const loadProductReviews = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+  const loadProductReviews = React.useCallback(async (): Promise<{ ok: boolean }> => {
     if (!canProductReviews) return { ok: true }
     const seq = ++prodSeqRef.current
-    setLoadingProd(true)
-    setProdError(null)
+    setProdTabSnap(prev => ({ ...prev, status: 'loading', error: null }))
     try {
       const res = await adminApi.listStoreReviews('product-reviews', {
         status: prodStatus !== 'all' ? prodStatus : undefined,
@@ -297,46 +455,66 @@ export default function ReviewsModerationPage() {
         offset: prodOffset,
       })
       if (seq !== prodSeqRef.current) return { ok: true }
-      setProductReviews(res.reviews || [])
-      setProdCount(res.count ?? (res.reviews || []).length)
-      revisionRef.current['product-reviews'] = res.revision ?? 0
+      const rev = res.revision ?? 0
+      setProdTabSnap({
+        status: 'loaded',
+        items: res.reviews || [],
+        count: res.count ?? (res.reviews || []).length,
+        revision: rev,
+        stale: false,
+        error: null,
+      })
+      recordObservedRevision('product-reviews', rev, 'tab')
       return { ok: true }
     } catch (err) {
-      if (seq !== prodSeqRef.current) return { ok: false, error: 'stale' }
-      const msg = err instanceof Error ? err.message : 'Failed to load product comments'
-      setProdError(msg)
-      return { ok: false, error: msg }
-    } finally {
-      if (seq === prodSeqRef.current) setLoadingProd(false)
+      if (seq !== prodSeqRef.current) return { ok: false }
+      setProdTabSnap({
+        status: 'error',
+        items: [],
+        count: null,
+        revision: 0,
+        stale: false,
+        error: err instanceof Error ? err.message : 'Failed to load product Q&A',
+      })
+      return { ok: false }
     }
-  }, [canProductReviews, prodStatus, prodFilterId, prodQ, prodOffset])
+  }, [canProductReviews, prodStatus, prodFilterId, prodQ, prodOffset, recordObservedRevision])
 
   React.useEffect(() => {
     if (!permissions.canAccessReviews) return
-    void loadSettings()
+    if (canStoreReviews) void loadSectionSettings('reviews')
+    if (canProductReviews) void loadSectionSettings('product-reviews')
     void loadPendingQueue()
-  }, [permissions.canAccessReviews, loadSettings, loadPendingQueue])
+  }, [permissions.canAccessReviews, canStoreReviews, canProductReviews, loadSectionSettings, loadPendingQueue])
 
+  // P0-4: Switching tabs automatically refreshes stale views immediately!
   React.useEffect(() => {
-    if (tab === 'store' && canStoreReviews) {
+    if (tab === 'pending' && (pendingStoreSnap.stale || pendingProdSnap.stale)) {
+      void loadPendingQueue()
+    } else if (tab === 'store' && canStoreReviews) {
       void loadStoreReviews()
-    }
-  }, [tab, canStoreReviews, loadStoreReviews])
-
-  React.useEffect(() => {
-    if (tab === 'product' && canProductReviews) {
+    } else if (tab === 'product' && canProductReviews) {
       void loadProductReviews()
     }
-  }, [tab, canProductReviews, loadProductReviews])
+  }, [
+    tab,
+    canStoreReviews,
+    canProductReviews,
+    pendingStoreSnap.stale,
+    pendingProdSnap.stale,
+    loadPendingQueue,
+    loadStoreReviews,
+    loadProductReviews,
+  ])
 
   const pendingQueue = React.useMemo(
-    () => buildPendingModerationQueue(pendingStoreReviews, pendingProductReviews),
-    [pendingStoreReviews, pendingProductReviews]
+    () => buildPendingModerationQueue(pendingStoreSnap.items, pendingProdSnap.items),
+    [pendingStoreSnap.items, pendingProdSnap.items]
   )
 
   const productThreads = React.useMemo(
-    () => buildProductCommentThreads(productReviews),
-    [productReviews]
+    () => buildProductCommentThreads(prodTabSnap.items),
+    [prodTabSnap.items]
   )
 
   if (!permissions.canAccessReviews) {
@@ -347,7 +525,7 @@ export default function ReviewsModerationPage() {
           <AlertTitle>{t('无权访问评价与问答审核模块', 'Reviews Moderation Access Required')}</AlertTitle>
           <AlertDescription>
             {t(
-              '当前员工账号未分配「reviews」或「product-reviews」页面权限，请联系超级管理员开通。',
+              '当前员工账号未分配评价或商品问答页面权限，请联系超级管理员开通。',
               'Your staff account does not have "reviews" or "product-reviews" page grants.'
             )}
           </AlertDescription>
@@ -356,59 +534,145 @@ export default function ReviewsModerationPage() {
     )
   }
 
-  const refreshActiveAfterMutation = async (section: ReviewSection): Promise<boolean> => {
+  const refreshSectionViews = async (section: ReviewSection): Promise<boolean> => {
     const tasks: Array<Promise<{ ok: boolean }>> = [loadPendingQueue()]
-    if (tab === 'store' || section === 'reviews') tasks.push(loadStoreReviews())
-    if (tab === 'product' || section === 'product-reviews') tasks.push(loadProductReviews())
+    if (section === 'reviews' && (tab === 'store' || storeTabSnap.status === 'loaded')) {
+      tasks.push(loadStoreReviews())
+    }
+    if (section === 'product-reviews' && (tab === 'product' || prodTabSnap.status === 'loaded')) {
+      tasks.push(loadProductReviews())
+    }
     const results = await Promise.all(tasks)
     return results.every(r => r.ok)
   }
 
+  // P1-7: Enqueue writes strictly per-section so same-section actions serialize cleanly while
+  // different sections (`reviews` vs `product-reviews`) remain parallel!
+  const enqueueSectionWrite = <T,>(section: ReviewSection, task: () => Promise<T>): Promise<T> => {
+    const prev = sectionWriteQueueRef.current[section]
+    const next = prev.catch(() => undefined).then(task)
+    sectionWriteQueueRef.current[section] = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  // P0-4 + P1-7: Bound strictly to the row's immutable `snapshotRevision`!
   const handleModerate = async (
     section: ReviewSection,
     review: StoreReviewRecord,
-    nextStatus: ReviewStatus
+    nextStatus: ReviewStatus,
+    snapshotRevision: number
   ) => {
+    const canWrite = section === 'reviews' ? canWriteStore : canWriteProduct
+    if (!canWrite) return
+
     const lockKey = `${section}:${review.id}`
     if (mutatingKeys.has(lockKey)) return
     setMutatingKeys(prev => new Set(prev).add(lockKey))
+    setConflictBanner(null)
 
     try {
-      const payload = buildModerationReviewPayload(
-        review,
-        nextStatus,
-        section === 'product-reviews'
-      )
-      const res = await adminApi.saveStoreReview(section, {
-        review: payload,
-        revision: revisionRef.current[section],
-      })
-      revisionRef.current[section] = res.revision
+      await enqueueSectionWrite(section, async () => {
+        const observed = observedRevisionRef.current[section]
+        const chain = localChainRef.current[section]
 
-      const actionLabel =
-        nextStatus === 'approved'
-          ? t('已审核通过', 'Approved')
-          : nextStatus === 'spam'
-            ? t('已驳回并隐藏', 'Hidden')
-            : t('已删除移入回收站', 'Moved to trash')
+        // Determine the safe revision to send:
+        // 1. If snapshotRevision === observed, snapshot is 100% current -> use snapshotRevision.
+        // 2. If snapshotRevision < observed, ONLY allow advancing if this exact delta was produced
+        //    strictly by our own queued mutations on OTHER record IDs (never an external edit!).
+        let revisionToSend: number | null = null
+        if (snapshotRevision === observed || observed < 0) {
+          revisionToSend = snapshotRevision
+        } else if (
+          chain.baseRevision === snapshotRevision &&
+          chain.currentRevision === observed &&
+          !chain.mutatedIds.has(review.id)
+        ) {
+          revisionToSend = chain.currentRevision
+        }
 
-      const refreshed = await refreshActiveAfterMutation(section)
-      if (refreshed) {
-        toast.success(actionLabel)
-      } else {
-        toast.warning(
-          t(
-            `${actionLabel}，但列表刷新失败，请点击右上角手动刷新。`,
-            `${actionLabel}, but list refresh failed. Please refresh manually.`
+        if (revisionToSend === null) {
+          // P0-4 HARD INTERCEPT: External revision bump detected — NEVER replay stale row body!
+          const msg = t(
+            `记录「${review.reviewer_name}」所在列表已被更新至新版本，已阻止提交旧快照内容。已为您自动刷新最新数据，请核对后再操作。`,
+            `List for "${review.reviewer_name}" was updated externally; stale snapshot submission blocked. Refreshed latest data — please verify before retrying.`
           )
+          setConflictBanner(msg)
+          toast.warning(msg)
+          await refreshSectionViews(section)
+          return
+        }
+
+        const payload = buildModerationReviewPayload(
+          review,
+          nextStatus,
+          section === 'product-reviews'
+        )
+        const res = await adminApi.saveStoreReview(section, {
+          review: payload,
+          revision: revisionToSend,
+        })
+
+        // Advance local contiguous chain so a queued second click on a DIFFERENT item from the same
+        // fresh snapshot succeeds cleanly without colliding on the old revision!
+        const nextRev = res.revision
+        observedRevisionRef.current[section] = nextRev
+        if (nextRev === revisionToSend + 1) {
+          if (chain.baseRevision === snapshotRevision) {
+            chain.currentRevision = nextRev
+            chain.mutatedIds.add(review.id)
+          } else {
+            localChainRef.current[section] = {
+              baseRevision: snapshotRevision,
+              currentRevision: nextRev,
+              mutatedIds: new Set([review.id]),
+            }
+          }
+        } else {
+          localChainRef.current[section] = {
+            baseRevision: nextRev,
+            currentRevision: nextRev,
+            mutatedIds: new Set(),
+          }
+        }
+
+        const actionLabel =
+          nextStatus === 'approved'
+            ? t('已审核通过', 'Approved')
+            : nextStatus === 'spam'
+              ? t('已驳回并隐藏', 'Hidden')
+              : t('已删除移入回收站', 'Moved to trash')
+
+        const refreshed = await refreshSectionViews(section)
+        if (refreshed) {
+          toast.success(actionLabel)
+        } else {
+          toast.warning(
+            t(
+              `${actionLabel}，但列表刷新失败，请点击手动刷新。`,
+              `${actionLabel}, but list refresh failed. Please refresh manually.`
+            )
+          )
+        }
+      })
+    } catch (err) {
+      if (isRevisionConflictError(err)) {
+        const msg = t(
+          '服务端记录版本已发生变更（409 冲突），已停止写入并自动重新拉取最新内容，请核对后再确认操作。',
+          'Server revision changed (conflict). Write halted and latest content reloaded — please verify before retrying.'
+        )
+        setConflictBanner(msg)
+        toast.warning(msg)
+        await refreshSectionViews(section)
+      } else {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : t('提交审核操作失败，请重试', 'Moderation request failed')
         )
       }
-    } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : t('提交审核操作失败，请重试', 'Moderation request failed')
-      )
     } finally {
       setMutatingKeys(prev => {
         const next = new Set(prev)
@@ -422,51 +686,88 @@ export default function ReviewsModerationPage() {
     if (!deleteTarget) return
     const target = deleteTarget
     setDeleteTarget(null)
-    await handleModerate(target.section, target.review, 'trash')
+    await handleModerate(target.section, target.review, 'trash', target.snapshotRevision)
   }
 
-  const handleOfficialReply = async (parentComment: StoreReviewRecord) => {
+  const handleStoreReply = async (parentComment: StoreReviewRecord, snapshotRevision: number) => {
+    if (!canWriteProduct) return
     const content = (replyDrafts[parentComment.id] || '').trim()
     if (!content) {
-      toast.error(t('请输入官方回复内容', 'Please enter a reply message'))
+      toast.error(t('请输入回复内容', 'Please enter a reply message'))
       return
     }
     if (submittingReplyIds.has(parentComment.id)) return
     setSubmittingReplyIds(prev => new Set(prev).add(parentComment.id))
+    setConflictBanner(null)
 
     try {
-      const res = await adminApi.saveStoreReview('product-reviews', {
-        review: {
-          reviewer_name: OFFICIAL_CONCIERGE_NAME,
-          content,
-          title: '',
-          rating: null,
-          status: 'approved',
-          product_id: parentComment.product_id || '',
-          parent_id: parentComment.id,
-          media: [],
-        },
-        revision: revisionRef.current['product-reviews'],
-      })
-      revisionRef.current['product-reviews'] = res.revision
-      setReplyDrafts(prev => ({ ...prev, [parentComment.id]: '' }))
-      setReplyOpenId(null)
+      await enqueueSectionWrite('product-reviews', async () => {
+        const observed = observedRevisionRef.current['product-reviews']
+        const chain = localChainRef.current['product-reviews']
+        let revisionToSend: number | null = null
+        if (snapshotRevision === observed || observed < 0) {
+          revisionToSend = snapshotRevision
+        } else if (chain.baseRevision === snapshotRevision && chain.currentRevision === observed) {
+          revisionToSend = chain.currentRevision
+        }
 
-      const refreshed = await refreshActiveAfterMutation('product-reviews')
-      if (refreshed) {
-        toast.success(
-          t(`已以 ${OFFICIAL_CONCIERGE_NAME} 官方身份发布回复`, `Published official reply as ${OFFICIAL_CONCIERGE_NAME}`)
-        )
-      } else {
-        toast.warning(
-          t(
-            '官方回复已发布，但列表刷新失败，请手动刷新。',
-            'Official reply published, but list refresh failed.'
+        if (revisionToSend === null) {
+          const msg = t(
+            '商品问答列表已有新版本更新，已为您刷新最新内容，请确认后再次发送回复。',
+            'Product Q&A list was updated externally; refreshed latest threads — please re-confirm.'
           )
-        )
-      }
+          setConflictBanner(msg)
+          toast.warning(msg)
+          await refreshSectionViews('product-reviews')
+          return
+        }
+
+        const res = await adminApi.saveStoreReview('product-reviews', {
+          review: {
+            reviewer_name: OFFICIAL_CONCIERGE_NAME,
+            content,
+            title: '',
+            rating: null,
+            status: 'approved',
+            product_id: parentComment.product_id || '',
+            parent_id: parentComment.id,
+            media: [],
+          },
+          revision: revisionToSend,
+        })
+
+        const nextRev = res.revision
+        observedRevisionRef.current['product-reviews'] = nextRev
+        localChainRef.current['product-reviews'] = {
+          baseRevision: nextRev,
+          currentRevision: nextRev,
+          mutatedIds: new Set(),
+        }
+
+        setReplyDrafts(prev => ({ ...prev, [parentComment.id]: '' }))
+        setReplyOpenId(null)
+
+        const refreshed = await refreshSectionViews('product-reviews')
+        if (refreshed) {
+          toast.success(t('店铺回复已发布', 'Store reply published'))
+        } else {
+          toast.warning(
+            t('店铺回复已发布，但列表刷新失败，请手动刷新。', 'Store reply published, but list refresh failed.')
+          )
+        }
+      })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('发布官方回复失败', 'Failed to publish reply'))
+      if (isRevisionConflictError(err)) {
+        const msg = t(
+          '问答列表版本发生冲突，已保留您的草稿并重新加载最新问答，请核对后重发。',
+          'Revision conflict while replying — your draft was preserved and latest Q&A reloaded.'
+        )
+        setConflictBanner(msg)
+        toast.warning(msg)
+        await refreshSectionViews('product-reviews')
+      } else {
+        toast.error(err instanceof Error ? err.message : t('发布回复失败', 'Failed to publish reply'))
+      }
     } finally {
       setSubmittingReplyIds(prev => {
         const next = new Set(prev)
@@ -476,94 +777,279 @@ export default function ReviewsModerationPage() {
     }
   }
 
+  // P2-2: Load more pending items if count > loaded
+  const handleLoadMorePending = async () => {
+    if (loadingMorePending) return
+    setLoadingMorePending(true)
+    try {
+      if (
+        canStoreReviews &&
+        pendingStoreSnap.status === 'loaded' &&
+        pendingStoreSnap.count !== null &&
+        pendingStoreSnap.items.length < pendingStoreSnap.count
+      ) {
+        const res = await adminApi.listStoreReviews('reviews', {
+          status: 'pending',
+          limit: PENDING_PAGE_SIZE,
+          offset: pendingStoreSnap.items.length,
+        })
+        setPendingStoreSnap(prev => {
+          const seen = new Set(prev.items.map(r => r.id))
+          return {
+            ...prev,
+            items: [...prev.items, ...(res.reviews || []).filter(r => !seen.has(r.id))],
+            count: res.count ?? prev.count,
+            revision: res.revision ?? prev.revision,
+          }
+        })
+      }
+      if (
+        canProductReviews &&
+        pendingProdSnap.status === 'loaded' &&
+        pendingProdSnap.count !== null &&
+        pendingProdSnap.items.length < pendingProdSnap.count
+      ) {
+        const res = await adminApi.listStoreReviews('product-reviews', {
+          status: 'pending',
+          limit: PENDING_PAGE_SIZE,
+          offset: pendingProdSnap.items.length,
+        })
+        setPendingProdSnap(prev => {
+          const seen = new Set(prev.items.map(r => r.id))
+          return {
+            ...prev,
+            items: [...prev.items, ...(res.reviews || []).filter(r => !seen.has(r.id))],
+            count: res.count ?? prev.count,
+            revision: res.revision ?? prev.revision,
+          }
+        })
+      }
+    } finally {
+      setLoadingMorePending(false)
+    }
+  }
+
+  // P2-4 & P1-7: Settings dialog with raw multiline string editing + 409 conflict draft preservation
   const openSettingsDialog = (section: ReviewSection) => {
-    const current = section === 'reviews' ? storeSettings : productSettings
+    const current = section === 'reviews' ? storeSettingsState.data : prodSettingsState.data
     setSettingsSection(section)
-    setSettingsDraft(
-      current
-        ? { ...current, blocked_words: [...(current.blocked_words || [])] }
-        : { revision: 0, require_approval: true, blocked_words: [] }
-    )
+    setSettingsRevision(current?.revision ?? 0)
+    setSettingsRequireApproval(current ? current.require_approval : true)
+    setBlockedWordsText(Array.isArray(current?.blocked_words) ? current.blocked_words.join('\n') : '')
+    setSettingsConflictError(null)
     setSettingsDialogOpen(true)
   }
 
-  const handleSaveSettings = async () => {
-    if (!settingsDraft || savingSettings) return
-    setSavingSettings(true)
+  const handleReloadLatestSettings = async (keepDraft: boolean) => {
+    setReloadingSettings(true)
     try {
-      const saved = await adminApi.saveReviewSettings(settingsSection, settingsDraft)
-      if (settingsSection === 'reviews') setStoreSettings(saved)
-      else setProductSettings(saved)
+      const latest = await loadSectionSettings(settingsSection)
+      if (latest) {
+        setSettingsRevision(latest.revision)
+        if (!keepDraft) {
+          setSettingsRequireApproval(latest.require_approval)
+          setBlockedWordsText((latest.blocked_words || []).join('\n'))
+        }
+        setSettingsConflictError(null)
+        toast.info(
+          keepDraft
+            ? t('已同步最新策略版本号，您的屏蔽词草稿已保留，可直接重新保存。', 'Synced latest policy revision while preserving your draft.')
+            : t('已加载服务端最新审核策略。', 'Loaded latest server moderation policy.')
+        )
+      }
+    } finally {
+      setReloadingSettings(false)
+    }
+  }
+
+  const handleSaveSettings = async () => {
+    const canWrite = settingsSection === 'reviews' ? canWriteStore : canWriteProduct
+    if (!canWrite || savingSettings) return
+    setSavingSettings(true)
+    setSettingsConflictError(null)
+    try {
+      // P2-4: Normalize raw multiline text ONLY on save!
+      const normalizedWords = [
+        ...new Set(
+          blockedWordsText
+            .split(/\r?\n/)
+            .map(w => w.trim().toLowerCase())
+            .filter(Boolean)
+        ),
+      ]
+      const saved = await adminApi.saveReviewSettings(settingsSection, {
+        revision: settingsRevision,
+        require_approval: settingsRequireApproval,
+        blocked_words: normalizedWords,
+      })
+      if (settingsSection === 'reviews') {
+        setStoreSettingsState({ status: 'loaded', data: saved, error: null })
+      } else {
+        setProdSettingsState({ status: 'loaded', data: saved, error: null })
+      }
       setSettingsDialogOpen(false)
       toast.success(t('审核策略设置已保存', 'Moderation policy saved'))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('保存审核设置失败', 'Failed to save policy'))
+      if (isRevisionConflictError(err)) {
+        // P1-7: Preserve user's edited blockedWordsText draft and offer explicit reload!
+        setSettingsConflictError(
+          t(
+            '服务端审核策略已被他人更新（版本冲突）。您的屏蔽词编辑草稿已完整保留，请点击下方按钮同步最新策略后再保存。',
+            'Moderation policy changed on server (revision conflict). Your draft is preserved — reload latest policy before saving.'
+          )
+        )
+      } else {
+        toast.error(err instanceof Error ? err.message : t('保存审核设置失败', 'Failed to save policy'))
+      }
     } finally {
       setSavingSettings(false)
     }
   }
 
+  const pendingHasError =
+    (canStoreReviews && pendingStoreSnap.status === 'error') ||
+    (canProductReviews && pendingProdSnap.status === 'error')
+  const pendingLoading =
+    (canStoreReviews && pendingStoreSnap.status === 'loading') ||
+    (canProductReviews && pendingProdSnap.status === 'loading')
+  const pendingTotalCount =
+    (canStoreReviews ? pendingStoreSnap.count ?? 0 : 0) +
+    (canProductReviews ? pendingProdSnap.count ?? 0 : 0)
+  const pendingHasMore =
+    (canStoreReviews &&
+      pendingStoreSnap.count !== null &&
+      pendingStoreSnap.items.length < pendingStoreSnap.count) ||
+    (canProductReviews &&
+      pendingProdSnap.count !== null &&
+      pendingProdSnap.items.length < pendingProdSnap.count)
+
+  const readOnlyAll = !canWriteStore && !canWriteProduct
+
   return (
     <div className="space-y-5">
-      {/* Page Header + Moderation Policy Status Bar */}
+      {/* Page Header + Moderation Policy Status Bar (P2-1: explicit error chip with Retry) */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">
               {t('评价与问答审核', 'Reviews & Q&A Moderation')}
             </h1>
-            {pendingQueue.length > 0 && (
+            {!pendingHasError && pendingTotalCount > 0 && (
               <Badge variant="warning" className="tabular-nums" data-testid="pending-queue-badge">
-                {t(`${pendingQueue.length} 条待审`, `${pendingQueue.length} Pending`)}
+                {t(`${pendingTotalCount} 条待审`, `${pendingTotalCount} Pending`)}
               </Badge>
             )}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(
-              '统一审核店铺星级评价与商品问答，优先清理待审队列并以 365D4U Concierge 官方身份快速回复客户。',
-              'Moderate storefront reviews and product Q&A, clear the pending queue first, and reply as 365D4U Concierge.'
+              '统一审核店铺星级评价与商品问答，优先清理待审队列并回复买家提问。',
+              'Moderate storefront reviews and product Q&A, clear the pending queue first, and answer buyer questions.'
             )}
           </p>
         </div>
 
-        {/* Moderation Policy Status Chips */}
         <div className="flex flex-wrap items-center gap-2" data-testid="moderation-policy-bar">
-          {canStoreReviews && storeSettings && (
-            <button
-              type="button"
-              onClick={() => openSettingsDialog('reviews')}
-              data-testid="store-policy-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
-              <span>{t('店铺评价', 'Store')}:</span>
-              <Badge variant={storeSettings.require_approval ? 'info' : 'warning'} className="text-[10px] px-1.5 py-0">
-                {storeSettings.require_approval
-                  ? t('先审后发', 'Approval Required')
-                  : t('直接公开', 'Auto-Publish')}
-              </Badge>
-              <Settings2 className="h-3 w-3 text-muted-foreground ml-0.5" />
-            </button>
-          )}
-          {canProductReviews && productSettings && (
-            <button
-              type="button"
-              onClick={() => openSettingsDialog('product-reviews')}
-              data-testid="product-policy-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
-              <span>{t('商品问答', 'Q&A')}:</span>
-              <Badge variant={productSettings.require_approval ? 'info' : 'warning'} className="text-[10px] px-1.5 py-0">
-                {productSettings.require_approval
-                  ? t('先审后发', 'Approval Required')
-                  : t('直接公开', 'Auto-Publish')}
-              </Badge>
-              <Settings2 className="h-3 w-3 text-muted-foreground ml-0.5" />
-            </button>
-          )}
+          {canStoreReviews &&
+            (storeSettingsState.status === 'error' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void loadSectionSettings('reviews')}
+                data-testid="store-policy-error-btn"
+                className="border-red-200 text-red-700 hover:bg-red-50"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {t('店铺策略加载失败 · 重试', 'Store Policy Failed · Retry')}
+              </Button>
+            ) : storeSettingsState.status === 'loaded' && storeSettingsState.data ? (
+              <button
+                type="button"
+                onClick={() => openSettingsDialog('reviews')}
+                data-testid="store-policy-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                <span>{t('店铺评价', 'Store')}:</span>
+                <Badge
+                  variant={storeSettingsState.data.require_approval ? 'info' : 'warning'}
+                  className="text-[10px] px-1.5 py-0"
+                >
+                  {storeSettingsState.data.require_approval
+                    ? t('先审后发', 'Approval Required')
+                    : t('直接公开', 'Auto-Publish')}
+                </Badge>
+                <Settings2 className="h-3 w-3 text-muted-foreground ml-0.5" />
+              </button>
+            ) : (
+              <Skeleton className="h-8 w-36" />
+            ))}
+
+          {canProductReviews &&
+            (prodSettingsState.status === 'error' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void loadSectionSettings('product-reviews')}
+                data-testid="product-policy-error-btn"
+                className="border-red-200 text-red-700 hover:bg-red-50"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {t('问答策略加载失败 · 重试', 'Q&A Policy Failed · Retry')}
+              </Button>
+            ) : prodSettingsState.status === 'loaded' && prodSettingsState.data ? (
+              <button
+                type="button"
+                onClick={() => openSettingsDialog('product-reviews')}
+                data-testid="product-policy-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                <span>{t('商品问答', 'Q&A')}:</span>
+                <Badge
+                  variant={prodSettingsState.data.require_approval ? 'info' : 'warning'}
+                  className="text-[10px] px-1.5 py-0"
+                >
+                  {prodSettingsState.data.require_approval
+                    ? t('先审后发', 'Approval Required')
+                    : t('直接公开', 'Auto-Publish')}
+                </Badge>
+                <Settings2 className="h-3 w-3 text-muted-foreground ml-0.5" />
+              </button>
+            ) : (
+              <Skeleton className="h-8 w-36" />
+            ))}
         </div>
       </div>
+
+      {/* P1-3: Clear read-only notice for non-superadmin staff */}
+      {readOnlyAll && (
+        <Alert variant="warning" data-testid="reviews-readonly-alert">
+          <Lock className="h-4 w-4" />
+          <AlertTitle>{t('当前为只读查看模式', 'Read-Only Moderation View')}</AlertTitle>
+          <AlertDescription>
+            {t(
+              '当前员工账号具备评价与问答查看权限，审核通过、隐藏、删除、回复及修改策略操作需超级管理员权限。',
+              'Your account has read access; approving, hiding, deleting, replying, and updating moderation policies require superadmin.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* P0-4: Explicit conflict banner when stale snapshot or 409 detected */}
+      {conflictBanner && (
+        <Alert variant="warning" data-testid="review-conflict-alert">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>{t('检测到内容版本变更，已阻止旧快照覆盖', 'Revision Conflict — Stale Write Blocked')}</AlertTitle>
+          <AlertDescription className="mt-1 flex items-center justify-between gap-2">
+            <span>{conflictBanner}</span>
+            <Button type="button" size="sm" variant="outline" onClick={() => setConflictBanner(null)}>
+              {t('知道了', 'Dismiss')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Main Tabs */}
       <Tabs value={tab} onValueChange={v => setTab(v as 'pending' | 'store' | 'product')}>
@@ -571,12 +1057,14 @@ export default function ReviewsModerationPage() {
           <TabsTrigger value="pending" data-testid="tab-pending-queue">
             <Inbox className="mr-1.5 h-3.5 w-3.5" />
             {t('待审队列（优先）', 'Pending Queue')}
-            <Badge
-              variant={pendingQueue.length > 0 ? 'warning' : 'muted'}
-              className="ml-2 px-1.5 py-0 text-[10px] tabular-nums"
-            >
-              {pendingQueue.length}
-            </Badge>
+            {!pendingHasError && (
+              <Badge
+                variant={pendingTotalCount > 0 ? 'warning' : 'muted'}
+                className="ml-2 px-1.5 py-0 text-[10px] tabular-nums"
+              >
+                {pendingTotalCount}
+              </Badge>
+            )}
           </TabsTrigger>
           <TabsTrigger value="store" disabled={!canStoreReviews} data-testid="tab-store-reviews">
             <Star className="mr-1.5 h-3.5 w-3.5" />
@@ -593,7 +1081,7 @@ export default function ReviewsModerationPage() {
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">
               {t(
-                '合并展示全部待审状态的店铺星级评价与商品问答，按提交时间倒序排列。',
+                '合并展示待审状态的店铺星级评价与商品问答，按提交时间倒序排列。',
                 'Combined pending store reviews and product Q&A sorted newest first.'
               )}
             </span>
@@ -601,21 +1089,23 @@ export default function ReviewsModerationPage() {
               type="button"
               size="sm"
               variant="outline"
-              disabled={loadingPending}
+              disabled={pendingLoading}
               onClick={() => void loadPendingQueue()}
               data-testid="pending-refresh-btn"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingPending ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${pendingLoading ? 'animate-spin' : ''}`} />
               {t('刷新队列', 'Refresh Queue')}
             </Button>
           </div>
 
-          {pendingError && (
+          {pendingHasError && (
             <Alert variant="destructive" data-testid="pending-load-error">
               <AlertTriangle className="h-4 w-4" />
-              <AlertTitle>{t('待审队列加载失败', 'Failed to load pending queue')}</AlertTitle>
+              <AlertTitle>{t('部分待审队列加载失败', 'Pending Queue Load Failed')}</AlertTitle>
               <AlertDescription className="mt-2 flex items-center justify-between gap-2">
-                <span>{pendingError}</span>
+                <span>
+                  {[pendingStoreSnap.error, pendingProdSnap.error].filter(Boolean).join(' · ')}
+                </span>
                 <Button size="sm" variant="outline" onClick={() => void loadPendingQueue()}>
                   <RefreshCw className="h-3.5 w-3.5" />
                   {t('重试', 'Retry')}
@@ -624,12 +1114,12 @@ export default function ReviewsModerationPage() {
             </Alert>
           )}
 
-          {loadingPending && pendingQueue.length === 0 ? (
+          {pendingLoading && pendingQueue.length === 0 ? (
             <div className="space-y-3">
               <Skeleton className="h-28 w-full" />
               <Skeleton className="h-28 w-full" />
             </div>
-          ) : !pendingError && pendingQueue.length === 0 ? (
+          ) : !pendingHasError && pendingQueue.length === 0 ? (
             <Card>
               <CardContent className="flex flex-col items-center justify-center gap-2 py-14 text-center">
                 <CheckCircle2 className="h-8 w-8 text-emerald-600" />
@@ -641,12 +1131,16 @@ export default function ReviewsModerationPage() {
                 </p>
               </CardContent>
             </Card>
-          ) : (
+          ) : pendingQueue.length > 0 ? (
             <div className="space-y-3" data-testid="pending-queue-list">
               {pendingQueue.map(item => {
                 const { review, source, key } = item
                 const locked = mutatingKeys.has(key)
                 const isProduct = source === 'product-reviews'
+                const canWriteItem = isProduct ? canWriteProduct : canWriteStore
+                const snapshotRev = isProduct ? pendingProdSnap.revision : pendingStoreSnap.revision
+                const isStale = isProduct ? pendingProdSnap.stale : pendingStoreSnap.stale
+
                 return (
                   <Card key={key} data-testid={`pending-item-${review.id}`}>
                     <CardContent className="p-4">
@@ -659,6 +1153,11 @@ export default function ReviewsModerationPage() {
                             <Badge variant="warning">
                               {translateReviewStatus(review.status, locale)}
                             </Badge>
+                            {isStale && (
+                              <Badge variant="destructive" className="text-[10px]">
+                                {t('内容已更新 · 刷新中', 'Stale · Refreshing')}
+                              </Badge>
+                            )}
                             {review.rating ? <StarRating rating={review.rating} /> : null}
                             <span className="text-xs font-semibold text-foreground">
                               {review.reviewer_name}
@@ -679,62 +1178,87 @@ export default function ReviewsModerationPage() {
                           </div>
 
                           {review.title && (
-                            <div className="text-sm font-semibold text-foreground">
-                              {review.title}
-                            </div>
+                            <div className="text-sm font-semibold text-foreground">{review.title}</div>
                           )}
-                          {/* Never translate customer original content */}
                           <p className="text-sm text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
                             {review.content}
                           </p>
                           <MediaAttachments media={review.media} />
                         </div>
 
-                        <div className="flex shrink-0 flex-wrap items-center gap-2 md:flex-col md:items-stretch">
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={locked}
-                            onClick={() => void handleModerate(source, review, 'approved')}
-                            data-testid={`pending-approve-${review.id}`}
-                          >
-                            {locked ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                            )}
-                            {t('审核通过', 'Approve')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={locked}
-                            onClick={() => void handleModerate(source, review, 'spam')}
-                            data-testid={`pending-hide-${review.id}`}
-                          >
-                            <EyeOff className="h-3.5 w-3.5" />
-                            {t('驳回/隐藏', 'Reject / Hide')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            disabled={locked}
-                            onClick={() => setDeleteTarget({ section: source, review })}
-                            data-testid={`pending-delete-${review.id}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {t('删除', 'Delete')}
-                          </Button>
-                        </div>
+                        {canWriteItem && (
+                          <div className="flex shrink-0 flex-wrap items-center gap-2 md:flex-col md:items-stretch">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={locked}
+                              onClick={() => void handleModerate(source, review, 'approved', snapshotRev)}
+                              data-testid={`pending-approve-${review.id}`}
+                            >
+                              {locked ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              )}
+                              {t('审核通过', 'Approve')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={locked}
+                              onClick={() => void handleModerate(source, review, 'spam', snapshotRev)}
+                              data-testid={`pending-hide-${review.id}`}
+                            >
+                              <EyeOff className="h-3.5 w-3.5" />
+                              {t('驳回/隐藏', 'Reject / Hide')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={locked}
+                              onClick={() =>
+                                setDeleteTarget({
+                                  section: source,
+                                  review,
+                                  snapshotRevision: snapshotRev,
+                                })
+                              }
+                              data-testid={`pending-delete-${review.id}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {t('删除', 'Delete')}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </CardContent>
                   </Card>
                 )
               })}
+
+              {pendingHasMore && (
+                <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-4 py-2.5 text-xs text-muted-foreground">
+                  <span className="tabular-nums">
+                    {t(
+                      `当前展示 ${pendingQueue.length} / 共 ${pendingTotalCount} 条待审`,
+                      `Showing ${pendingQueue.length} of ${pendingTotalCount} pending`
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingMorePending}
+                    onClick={() => void handleLoadMorePending()}
+                  >
+                    {t('加载更多待审', 'Load More Pending')}
+                  </Button>
+                </div>
+              )}
             </div>
-          )}
+          ) : null}
         </TabsContent>
 
         {/* TAB 2: STORE STAR REVIEWS */}
@@ -785,34 +1309,35 @@ export default function ReviewsModerationPage() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={loadingStore}
+                  disabled={storeTabSnap.status === 'loading'}
                   onClick={() => void loadStoreReviews()}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingStore ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${storeTabSnap.status === 'loading' ? 'animate-spin' : ''}`}
+                  />
                   {t('刷新', 'Refresh')}
                 </Button>
               </form>
             </CardContent>
           </Card>
 
-          {storeError && (
-            <Alert variant="destructive">
+          {storeTabSnap.status === 'error' ? (
+            <Alert variant="destructive" data-testid="store-reviews-error">
               <AlertTriangle className="h-4 w-4" />
               <AlertDescription className="flex items-center justify-between gap-2">
-                <span>{storeError}</span>
+                <span>{storeTabSnap.error}</span>
                 <Button size="sm" variant="outline" onClick={() => void loadStoreReviews()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
                   {t('重试', 'Retry')}
                 </Button>
               </AlertDescription>
             </Alert>
-          )}
-
-          {loadingStore && storeReviews.length === 0 ? (
+          ) : storeTabSnap.status === 'loading' && storeTabSnap.items.length === 0 ? (
             <div className="space-y-3">
               <Skeleton className="h-24 w-full" />
               <Skeleton className="h-24 w-full" />
             </div>
-          ) : storeReviews.length === 0 ? (
+          ) : storeTabSnap.items.length === 0 ? (
             <Card>
               <CardContent className="p-12 text-center text-sm text-muted-foreground">
                 {t('暂无匹配的店铺星级评价', 'No matching store reviews')}
@@ -820,7 +1345,7 @@ export default function ReviewsModerationPage() {
             </Card>
           ) : (
             <div className="space-y-3" data-testid="store-reviews-list">
-              {storeReviews.map(r => {
+              {storeTabSnap.items.map(r => {
                 const lockKey = `reviews:${r.id}`
                 const locked = mutatingKeys.has(lockKey)
                 return (
@@ -853,50 +1378,62 @@ export default function ReviewsModerationPage() {
                         <MediaAttachments media={r.media} />
                       </div>
 
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                        {r.status !== 'approved' && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={locked}
-                            onClick={() => void handleModerate('reviews', r, 'approved')}
-                            data-testid={`store-approve-${r.id}`}
-                          >
-                            {locked ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                            )}
-                            {t('通过', 'Approve')}
-                          </Button>
-                        )}
-                        {r.status !== 'spam' && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={locked}
-                            onClick={() => void handleModerate('reviews', r, 'spam')}
-                            data-testid={`store-hide-${r.id}`}
-                          >
-                            <EyeOff className="h-3.5 w-3.5" />
-                            {t('隐藏', 'Hide')}
-                          </Button>
-                        )}
-                        {r.status !== 'trash' && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            disabled={locked}
-                            onClick={() => setDeleteTarget({ section: 'reviews', review: r })}
-                            data-testid={`store-delete-${r.id}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {t('删除', 'Delete')}
-                          </Button>
-                        )}
-                      </div>
+                      {canWriteStore && (
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {r.status !== 'approved' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={locked}
+                              onClick={() =>
+                                void handleModerate('reviews', r, 'approved', storeTabSnap.revision)
+                              }
+                              data-testid={`store-approve-${r.id}`}
+                            >
+                              {locked ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              )}
+                              {t('通过', 'Approve')}
+                            </Button>
+                          )}
+                          {r.status !== 'spam' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={locked}
+                              onClick={() =>
+                                void handleModerate('reviews', r, 'spam', storeTabSnap.revision)
+                              }
+                              data-testid={`store-hide-${r.id}`}
+                            >
+                              <EyeOff className="h-3.5 w-3.5" />
+                              {t('隐藏', 'Hide')}
+                            </Button>
+                          )}
+                          {r.status !== 'trash' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={locked}
+                              onClick={() =>
+                                setDeleteTarget({
+                                  section: 'reviews',
+                                  review: r,
+                                  snapshotRevision: storeTabSnap.revision,
+                                })
+                              }
+                              data-testid={`store-delete-${r.id}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {t('删除', 'Delete')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </CardContent>
                   </Card>
                 )
@@ -905,31 +1442,33 @@ export default function ReviewsModerationPage() {
           )}
 
           {/* Store Pagination */}
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span className="tabular-nums">
-              {t(`共 ${storeCount} 条店铺评价`, `${storeCount} store reviews`)}
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={storeOffset === 0 || loadingStore}
-                onClick={() => setStoreOffset(Math.max(0, storeOffset - PAGE_SIZE))}
-              >
-                {t('上一页', 'Previous')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={storeOffset + PAGE_SIZE >= storeCount || loadingStore}
-                onClick={() => setStoreOffset(storeOffset + PAGE_SIZE)}
-              >
-                {t('下一页', 'Next')}
-              </Button>
+          {storeTabSnap.status === 'loaded' && (
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t(`共 ${storeTabSnap.count ?? 0} 条店铺评价`, `${storeTabSnap.count ?? 0} store reviews`)}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={storeOffset === 0}
+                  onClick={() => setStoreOffset(Math.max(0, storeOffset - PAGE_SIZE))}
+                >
+                  {t('上一页', 'Previous')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={storeOffset + PAGE_SIZE >= (storeTabSnap.count ?? 0)}
+                  onClick={() => setStoreOffset(storeOffset + PAGE_SIZE)}
+                >
+                  {t('下一页', 'Next')}
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
         </TabsContent>
 
         {/* TAB 3: PRODUCT Q&A AND COMMENTS */}
@@ -990,29 +1529,30 @@ export default function ReviewsModerationPage() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={loadingProd}
+                  disabled={prodTabSnap.status === 'loading'}
                   onClick={() => void loadProductReviews()}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingProd ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${prodTabSnap.status === 'loading' ? 'animate-spin' : ''}`}
+                  />
                   {t('刷新', 'Refresh')}
                 </Button>
               </form>
             </CardContent>
           </Card>
 
-          {prodError && (
-            <Alert variant="destructive">
+          {prodTabSnap.status === 'error' ? (
+            <Alert variant="destructive" data-testid="product-qa-error">
               <AlertTriangle className="h-4 w-4" />
               <AlertDescription className="flex items-center justify-between gap-2">
-                <span>{prodError}</span>
+                <span>{prodTabSnap.error}</span>
                 <Button size="sm" variant="outline" onClick={() => void loadProductReviews()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
                   {t('重试', 'Retry')}
                 </Button>
               </AlertDescription>
             </Alert>
-          )}
-
-          {loadingProd && productThreads.length === 0 ? (
+          ) : prodTabSnap.status === 'loading' && productThreads.length === 0 ? (
             <div className="space-y-3">
               <Skeleton className="h-28 w-full" />
               <Skeleton className="h-28 w-full" />
@@ -1025,15 +1565,32 @@ export default function ReviewsModerationPage() {
             </Card>
           ) : (
             <div className="space-y-4" data-testid="product-qa-threads">
-              {productThreads.map(({ root, replies }) => {
+              {productThreads.map(({ root, replies, missingParentId }) => {
                 const rootLockKey = `product-reviews:${root.id}`
                 const rootLocked = mutatingKeys.has(rootLockKey)
                 const isReplying = replyOpenId === root.id
                 const submittingReply = submittingReplyIds.has(root.id)
+                const rootTrustedOfficial = isTrustedOfficialDiscussionAuthor(root)
 
                 return (
                   <Card key={root.id} data-testid={`product-thread-${root.id}`}>
                     <CardContent className="p-4 space-y-3">
+                      {/* P2-2: Explicit parent reference banner when cross-page reply's parent is not on this page */}
+                      {missingParentId && (
+                        <div
+                          className="flex items-center gap-1.5 rounded-md border border-dashed border-border bg-zinc-50 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                          data-testid={`cross-page-parent-ref-${root.id}`}
+                        >
+                          <CornerDownRight className="h-3 w-3 shrink-0" />
+                          <span>
+                            {t(
+                              `回复评论 #${missingParentId}（父评论不在当前页）`,
+                              `Reply to comment #${missingParentId} (parent on another page)`
+                            )}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Root Comment / Question */}
                       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                         <div className="min-w-0 flex-1 space-y-1.5">
@@ -1041,6 +1598,15 @@ export default function ReviewsModerationPage() {
                             <Badge variant={statusBadgeVariant(root.status)}>
                               {translateReviewStatus(root.status, locale)}
                             </Badge>
+                            {rootTrustedOfficial && (
+                              <Badge
+                                variant="default"
+                                className="text-[10px] px-1.5 py-0"
+                                data-testid={`official-badge-${root.id}`}
+                              >
+                                {t('官方认证', 'Official')}
+                              </Badge>
+                            )}
                             {root.product_id && (
                               <Badge variant="outline" className="font-mono text-[10px]">
                                 {t('商品', 'Product')}: {root.product_id}
@@ -1063,77 +1629,97 @@ export default function ReviewsModerationPage() {
                           <MediaAttachments media={root.media} />
                         </div>
 
-                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => setReplyOpenId(isReplying ? null : root.id)}
-                            data-testid={`open-reply-btn-${root.id}`}
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            {t('官方回复', 'Official Reply')}
-                          </Button>
-                          {root.status !== 'approved' && (
+                        {canWriteProduct && (
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                             <Button
                               type="button"
                               size="sm"
-                              disabled={rootLocked}
-                              onClick={() => void handleModerate('product-reviews', root, 'approved')}
-                              data-testid={`qa-approve-${root.id}`}
+                              variant="secondary"
+                              onClick={() => setReplyOpenId(isReplying ? null : root.id)}
+                              data-testid={`open-reply-btn-${root.id}`}
                             >
-                              {rootLocked ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                              )}
-                              {t('通过', 'Approve')}
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              {t('店铺回复', 'Store Reply')}
                             </Button>
-                          )}
-                          {root.status !== 'spam' && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={rootLocked}
-                              onClick={() => void handleModerate('product-reviews', root, 'spam')}
-                              data-testid={`qa-hide-${root.id}`}
-                            >
-                              <EyeOff className="h-3.5 w-3.5" />
-                              {t('隐藏', 'Hide')}
-                            </Button>
-                          )}
-                          {root.status !== 'trash' && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              disabled={rootLocked}
-                              onClick={() =>
-                                setDeleteTarget({ section: 'product-reviews', review: root })
-                              }
-                              data-testid={`qa-delete-${root.id}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              {t('删除', 'Delete')}
-                            </Button>
-                          )}
-                        </div>
+                            {root.status !== 'approved' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={rootLocked}
+                                onClick={() =>
+                                  void handleModerate(
+                                    'product-reviews',
+                                    root,
+                                    'approved',
+                                    prodTabSnap.revision
+                                  )
+                                }
+                                data-testid={`qa-approve-${root.id}`}
+                              >
+                                {rootLocked ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                )}
+                                {t('通过', 'Approve')}
+                              </Button>
+                            )}
+                            {root.status !== 'spam' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={rootLocked}
+                                onClick={() =>
+                                  void handleModerate(
+                                    'product-reviews',
+                                    root,
+                                    'spam',
+                                    prodTabSnap.revision
+                                  )
+                                }
+                                data-testid={`qa-hide-${root.id}`}
+                              >
+                                <EyeOff className="h-3.5 w-3.5" />
+                                {t('隐藏', 'Hide')}
+                              </Button>
+                            )}
+                            {root.status !== 'trash' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={rootLocked}
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    section: 'product-reviews',
+                                    review: root,
+                                    snapshotRevision: prodTabSnap.revision,
+                                  })
+                                }
+                                data-testid={`qa-delete-${root.id}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {t('删除', 'Delete')}
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
-                      {/* Nested Replies */}
+                      {/* Nested Replies (P1-8 strict official badge + P2-2 reply Hide action) */}
                       {replies.length > 0 && (
                         <div className="ml-4 border-l-2 border-zinc-200 pl-4 space-y-2.5">
                           {replies.map(reply => {
                             const repLockKey = `product-reviews:${reply.id}`
                             const repLocked = mutatingKeys.has(repLockKey)
-                            const official = isOfficialConciergeReply(reply)
+                            const trustedOfficial = isTrustedOfficialDiscussionAuthor(reply)
                             return (
                               <div
                                 key={reply.id}
                                 data-testid={`product-reply-${reply.id}`}
                                 className={
-                                  official
+                                  trustedOfficial
                                     ? 'rounded-lg border border-zinc-300 bg-zinc-50 p-3 space-y-1.5'
                                     : 'rounded-lg border border-border bg-white p-3 space-y-1.5'
                                 }
@@ -1144,9 +1730,13 @@ export default function ReviewsModerationPage() {
                                     <span className="text-xs font-semibold text-foreground">
                                       {reply.reviewer_name}
                                     </span>
-                                    {official && (
-                                      <Badge variant="default" className="text-[10px] px-1.5 py-0">
-                                        {t('官方客服', 'Official')}
+                                    {trustedOfficial && (
+                                      <Badge
+                                        variant="default"
+                                        className="text-[10px] px-1.5 py-0"
+                                        data-testid={`official-badge-${reply.id}`}
+                                      >
+                                        {t('官方认证', 'Official')}
                                       </Badge>
                                     )}
                                     <Badge
@@ -1160,39 +1750,67 @@ export default function ReviewsModerationPage() {
                                     </span>
                                   </div>
 
-                                  <div className="flex items-center gap-1">
-                                    {reply.status !== 'approved' && (
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-7 px-2 text-xs"
-                                        disabled={repLocked}
-                                        onClick={() =>
-                                          void handleModerate('product-reviews', reply, 'approved')
-                                        }
-                                      >
-                                        {t('通过', 'Approve')}
-                                      </Button>
-                                    )}
-                                    {reply.status !== 'trash' && (
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        className="h-7 px-2 text-xs text-red-600 hover:text-red-700"
-                                        disabled={repLocked}
-                                        onClick={() =>
-                                          setDeleteTarget({
-                                            section: 'product-reviews',
-                                            review: reply,
-                                          })
-                                        }
-                                      >
-                                        {t('删除', 'Delete')}
-                                      </Button>
-                                    )}
-                                  </div>
+                                  {canWriteProduct && (
+                                    <div className="flex items-center gap-1">
+                                      {reply.status !== 'approved' && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-7 px-2 text-xs"
+                                          disabled={repLocked}
+                                          onClick={() =>
+                                            void handleModerate(
+                                              'product-reviews',
+                                              reply,
+                                              'approved',
+                                              prodTabSnap.revision
+                                            )
+                                          }
+                                        >
+                                          {t('通过', 'Approve')}
+                                        </Button>
+                                      )}
+                                      {reply.status !== 'spam' && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-7 px-2 text-xs"
+                                          disabled={repLocked}
+                                          data-testid={`qa-reply-hide-${reply.id}`}
+                                          onClick={() =>
+                                            void handleModerate(
+                                              'product-reviews',
+                                              reply,
+                                              'spam',
+                                              prodTabSnap.revision
+                                            )
+                                          }
+                                        >
+                                          {t('隐藏', 'Hide')}
+                                        </Button>
+                                      )}
+                                      {reply.status !== 'trash' && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-7 px-2 text-xs text-red-600 hover:text-red-700"
+                                          disabled={repLocked}
+                                          onClick={() =>
+                                            setDeleteTarget({
+                                              section: 'product-reviews',
+                                              review: reply,
+                                              snapshotRevision: prodTabSnap.revision,
+                                            })
+                                          }
+                                        >
+                                          {t('删除', 'Delete')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                                 <p className="text-xs text-zinc-700 whitespace-pre-wrap break-words leading-relaxed pl-5">
                                   {reply.content}
@@ -1203,20 +1821,20 @@ export default function ReviewsModerationPage() {
                         </div>
                       )}
 
-                      {/* Official 365D4U Concierge Quick Reply Form */}
-                      {isReplying && (
+                      {/* Store Quick Reply Form (P1-8 honest wording) */}
+                      {isReplying && canWriteProduct && (
                         <div
                           className="ml-4 rounded-lg border border-zinc-300 bg-zinc-50 p-3.5 space-y-2.5"
                           data-testid={`concierge-reply-form-${root.id}`}
                         >
-                          <div className="flex items-center gap-2">
-                            <Badge variant="default" className="text-[10px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="outline" className="text-[10px]">
                               {OFFICIAL_CONCIERGE_NAME}
                             </Badge>
                             <span className="text-xs text-muted-foreground">
                               {t(
-                                '将以官方顾问身份回复此条提问并自动设为已通过公开展示',
-                                'Replies as official concierge and publishes immediately'
+                                '以店铺客服名义回复此提问并立即公开（商城「官方认证」标需后端显式角色标记）',
+                                'Publishes immediately as a store reply (storefront Official badge requires explicit backend author_role)'
                               )}
                             </span>
                           </div>
@@ -1227,8 +1845,8 @@ export default function ReviewsModerationPage() {
                               setReplyDrafts(prev => ({ ...prev, [root.id]: e.target.value }))
                             }
                             placeholder={t(
-                              '输入官方解答（例如材质、工期、定制尺寸说明）...',
-                              'Enter official reply (e.g. metal options, lead time, sizing)...'
+                              '输入店铺回复（例如材质、工期、定制尺寸说明）...',
+                              'Enter store reply (e.g. metal options, lead time, sizing)...'
                             )}
                             data-testid={`concierge-reply-input-${root.id}`}
                           />
@@ -1245,7 +1863,7 @@ export default function ReviewsModerationPage() {
                               type="button"
                               size="sm"
                               disabled={submittingReply}
-                              onClick={() => void handleOfficialReply(root)}
+                              onClick={() => void handleStoreReply(root, prodTabSnap.revision)}
                               data-testid={`concierge-reply-submit-${root.id}`}
                             >
                               {submittingReply ? (
@@ -1253,7 +1871,7 @@ export default function ReviewsModerationPage() {
                               ) : (
                                 <Send className="h-3.5 w-3.5" />
                               )}
-                              {t('发送官方回复', 'Send Official Reply')}
+                              {t('发送回复', 'Send Reply')}
                             </Button>
                           </div>
                         </div>
@@ -1266,31 +1884,33 @@ export default function ReviewsModerationPage() {
           )}
 
           {/* Product Q&A Pagination */}
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span className="tabular-nums">
-              {t(`共 ${prodCount} 条商品问答/评论`, `${prodCount} product comments`)}
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={prodOffset === 0 || loadingProd}
-                onClick={() => setProdOffset(Math.max(0, prodOffset - PAGE_SIZE))}
-              >
-                {t('上一页', 'Previous')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={prodOffset + PAGE_SIZE >= prodCount || loadingProd}
-                onClick={() => setProdOffset(prodOffset + PAGE_SIZE)}
-              >
-                {t('下一页', 'Next')}
-              </Button>
+          {prodTabSnap.status === 'loaded' && (
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t(`共 ${prodTabSnap.count ?? 0} 条商品问答/评论`, `${prodTabSnap.count ?? 0} product comments`)}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={prodOffset === 0}
+                  onClick={() => setProdOffset(Math.max(0, prodOffset - PAGE_SIZE))}
+                >
+                  {t('上一页', 'Previous')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={prodOffset + PAGE_SIZE >= (prodTabSnap.count ?? 0)}
+                  onClick={() => setProdOffset(prodOffset + PAGE_SIZE)}
+                >
+                  {t('下一页', 'Next')}
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
         </TabsContent>
       </Tabs>
 
@@ -1301,16 +1921,14 @@ export default function ReviewsModerationPage() {
             <DialogTitle>{t('确认删除该条记录？', 'Confirm Deletion?')}</DialogTitle>
             <DialogDescription>
               {t(
-                '该条评价/问答将被标记为「已删除（trash）」并从前台彻底隐藏，操作可审计追溯。',
+                '该条评价/问答将被移入回收站并从前台隐藏，操作可审计追溯。',
                 'This entry will be marked as trashed and hidden from the storefront.'
               )}
             </DialogDescription>
           </DialogHeader>
           {deleteTarget && (
             <div className="rounded-md border border-border bg-zinc-50 p-3 text-xs space-y-1">
-              <div className="font-semibold text-foreground">
-                {deleteTarget.review.reviewer_name}
-              </div>
+              <div className="font-semibold text-foreground">{deleteTarget.review.reviewer_name}</div>
               <div className="text-muted-foreground line-clamp-3">
                 {deleteTarget.review.content}
               </div>
@@ -1332,7 +1950,7 @@ export default function ReviewsModerationPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Moderation Policy Settings Dialog */}
+      {/* Moderation Policy Settings Dialog (P1-7 409 conflict draft preservation + P2-4 raw multiline text) */}
       <Dialog open={settingsDialogOpen} onOpenChange={setSettingsDialogOpen}>
         <DialogContent data-testid="review-settings-dialog">
           <DialogHeader>
@@ -1349,67 +1967,97 @@ export default function ReviewsModerationPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {settingsDraft && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
-                <div>
-                  <Label htmlFor="settings-require-approval" className="cursor-pointer">
-                    {t('开启先审后发 (require_approval)', 'Require Approval Before Publishing')}
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    {t('建议开启，所有买家新评价先进入待审队列。', 'Recommended: hold new buyer submissions in Pending.')}
-                  </p>
+          {settingsConflictError && (
+            <Alert variant="warning" data-testid="review-settings-conflict-alert">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="space-y-2">
+                <p>{settingsConflictError}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={reloadingSettings}
+                    onClick={() => void handleReloadLatestSettings(true)}
+                    data-testid="reload-review-settings-keep-draft-btn"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${reloadingSettings ? 'animate-spin' : ''}`} />
+                    {t('同步最新版本（保留草稿）', 'Sync Version (Keep Draft)')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={reloadingSettings}
+                    onClick={() => void handleReloadLatestSettings(false)}
+                    data-testid="reload-review-settings-btn"
+                  >
+                    {t('重新加载最新策略', 'Reload Latest Policy')}
+                  </Button>
                 </div>
-                <Switch
-                  id="settings-require-approval"
-                  data-testid="settings-require-approval-switch"
-                  checked={settingsDraft.require_approval}
-                  onCheckedChange={val =>
-                    setSettingsDraft(prev => (prev ? { ...prev, require_approval: val } : prev))
-                  }
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="settings-blocked-words">
-                  {t('屏蔽词列表（每行一个）', 'Blocked Words (one per line)')}
-                </Label>
-                <Textarea
-                  id="settings-blocked-words"
-                  rows={5}
-                  className="font-mono text-xs"
-                  value={settingsDraft.blocked_words.join('\n')}
-                  onChange={e =>
-                    setSettingsDraft(prev =>
-                      prev
-                        ? {
-                            ...prev,
-                            blocked_words: e.target.value
-                              .split('\n')
-                              .map(w => w.trim())
-                              .filter(Boolean),
-                          }
-                        : prev
-                    )
-                  }
-                />
-              </div>
-            </div>
+              </AlertDescription>
+            </Alert>
           )}
+
+          {!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) && (
+            <Alert variant="warning">
+              <Lock className="h-4 w-4" />
+              <AlertDescription>
+                {t('当前账号仅可查看审核策略，修改需超级管理员权限。', 'Read-only policy view; saving requires superadmin.')}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
+              <div>
+                <Label htmlFor="settings-require-approval" className="cursor-pointer">
+                  {t('开启先审后发', 'Require Approval Before Publishing')}
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {t('建议开启，所有买家新评价先进入待审队列。', 'Recommended: hold new buyer submissions in Pending.')}
+                </p>
+              </div>
+              <Switch
+                id="settings-require-approval"
+                data-testid="settings-require-approval-switch"
+                disabled={!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) || savingSettings}
+                checked={settingsRequireApproval}
+                onCheckedChange={setSettingsRequireApproval}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-blocked-words">
+                {t('屏蔽词列表（每行一个）', 'Blocked Words (one per line)')}
+              </Label>
+              <Textarea
+                id="settings-blocked-words"
+                data-testid="settings-blocked-words-input"
+                rows={5}
+                className="font-mono text-xs"
+                disabled={!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) || savingSettings}
+                value={blockedWordsText}
+                onChange={e => setBlockedWordsText(e.target.value)}
+              />
+            </div>
+          </div>
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setSettingsDialogOpen(false)}>
-              {t('取消', 'Cancel')}
+              {t('关闭', 'Close')}
             </Button>
-            <Button
-              type="button"
-              disabled={savingSettings}
-              onClick={() => void handleSaveSettings()}
-              data-testid="save-review-settings-btn"
-            >
-              {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t('保存策略', 'Save Policy')}
-            </Button>
+            {(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) && (
+              <Button
+                type="button"
+                disabled={savingSettings}
+                onClick={() => void handleSaveSettings()}
+                data-testid="save-review-settings-btn"
+              >
+                {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {t('保存策略', 'Save Policy')}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

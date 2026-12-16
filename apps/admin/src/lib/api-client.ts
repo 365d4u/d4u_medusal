@@ -83,10 +83,20 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
   unauthorizedHandler = handler
 }
 
-function qs(params: Record<string, string | number | boolean | undefined | null>): string {
+function qs(
+  params: Record<string, string | number | boolean | string[] | undefined | null>
+): string {
   const sp = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === '') continue
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        if (item !== undefined && item !== null && item !== '') {
+          sp.append(k, String(item))
+        }
+      }
+      continue
+    }
     sp.set(k, String(v))
   }
   const s = sp.toString()
@@ -444,7 +454,7 @@ export const adminApi = {
         customer_id: params.customer_id,
         limit: params.limit ?? 20,
         offset: params.offset,
-        fields: params.fields,
+        fields: params.fields ?? 'id,display_id,status,total,currency_code,created_at',
       })}`,
       { signal }
     )
@@ -453,7 +463,7 @@ export const adminApi = {
   listProducts(
     params: {
       q?: string
-      status?: string
+      status?: string | string[]
       category_id?: string
       limit?: number
       offset?: number
@@ -461,16 +471,21 @@ export const adminApi = {
     } = {},
     signal?: AbortSignal
   ): Promise<{ products: AdminProductSummary[]; count?: number; limit?: number; offset?: number }> {
+    const statusArray = Array.isArray(params.status)
+      ? params.status.filter(Boolean)
+      : params.status
+        ? [params.status]
+        : undefined
     return requestJson(
       `/api/admin/products${qs({
         q: params.q,
-        status: params.status,
+        'status[]': statusArray,
         category_id: params.category_id,
         limit: params.limit ?? 20,
         offset: params.offset,
         fields:
           params.fields ??
-          'id,title,subtitle,handle,status,thumbnail,*categories,*tags,*variants,*variants.prices,created_at,updated_at',
+          'id,title,subtitle,handle,status,thumbnail,*categories,*tags,*variants,*variants.prices,+metadata,created_at,updated_at',
       })}`,
       { signal }
     )

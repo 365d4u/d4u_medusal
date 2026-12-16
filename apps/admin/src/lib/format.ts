@@ -106,11 +106,15 @@ export function parseMajorToCents(
 ): number | null {
   const { allowZero = false, maxCents = MAX_AMOUNT_CENTS } = options
   if (typeof raw !== 'string') return null
-  const cleaned = raw.trim().replace(/^\$\s*/, '').replace(/,/g, '').trim()
+  const cleaned = raw.trim().replace(/^\$\s*/, '').trim()
   if (!cleaned) return null
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const ungroupedMatch = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const groupedMatch = ungroupedMatch
+    ? null
+    : /^([1-9]\d{0,2}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const match = ungroupedMatch ?? groupedMatch
   if (!match) return null
-  const whole = match[1]
+  const whole = match[1].replace(/,/g, '')
   const frac = (match[2] ?? '').padEnd(2, '0')
   if (whole.length > 15) return null
   const cents = Number(whole) * 100 + Number(frac)
@@ -232,25 +236,32 @@ export function translateBlockingReason(reason: string, locale: 'zh-CN' | 'en' =
 }
 
 export function translateOrderStatus(status: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  const key = status.toLowerCase()
   const zh: Record<string, string> = {
     draft: '草稿',
+    pending: '待处理',
     active: '进行中',
+    requires_action: '需人工处理',
     shipped: '已发货',
     completed: '已完成',
+    archived: '已归档',
     cancelled: '已取消',
     canceled: '已取消',
     review: '待复核',
   }
   const en: Record<string, string> = {
     draft: 'Draft',
+    pending: 'Pending',
     active: 'Active',
+    requires_action: 'Requires Action',
     shipped: 'Shipped',
     completed: 'Completed',
+    archived: 'Archived',
     cancelled: 'Cancelled',
     canceled: 'Cancelled',
     review: 'Review',
   }
-  return (locale === 'en' ? en[status] : zh[status]) ?? status
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
 }
 
 export function translatePaymentStatus(status: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {

@@ -623,6 +623,10 @@ export interface AdminProductVariantPrice {
   id?: string
   amount: number
   currency_code: string
+  min_quantity?: number | null
+  max_quantity?: number | null
+  price_list_id?: string | null
+  rules?: Record<string, unknown> | null
 }
 
 export interface AdminProductVariant {
@@ -756,6 +760,8 @@ export interface StoreReviewRecord {
   review_date: string
   media?: StoreReviewMedia[]
   helpful_count?: number
+  is_official?: boolean
+  author_role?: string | null
 }
 
 export interface ReviewListResponse {

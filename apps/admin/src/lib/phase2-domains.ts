@@ -1,5 +1,8 @@
 import type {
   AdminProductCategory,
+  AdminProductSummary,
+  AdminProductVariant,
+  AdminProductVariantPrice,
   CustomProductPricingDisplay,
   CustomProductPricingMode,
   ProductAttributesRecord,
@@ -7,7 +10,7 @@ import type {
   StoreCustomProductPricing,
   StoreReviewRecord,
 } from './admin-types'
-import { formatMoney, MAX_AMOUNT_CENTS, parseMajorToCents } from './format'
+import { formatMinorAmount, formatMoney, MAX_AMOUNT_CENTS, parseMajorToCents } from './format'
 
 export const MAX_ESTIMATED_PRICE_NOTE_LENGTH = 240
 export const MAX_ORDER_CENTS = MAX_AMOUNT_CENTS
@@ -411,6 +414,7 @@ export function buildPendingModerationQueue(
 export interface ProductCommentThread {
   root: StoreReviewRecord
   replies: StoreReviewRecord[]
+  missingParentId?: string
 }
 
 export function buildProductCommentThreads(
@@ -420,14 +424,16 @@ export function buildProductCommentThreads(
   for (const c of comments) byId.set(c.id, c)
 
   const repliesByRoot = new Map<string, StoreReviewRecord[]>()
-  const roots: StoreReviewRecord[] = []
+  const roots: Array<{ record: StoreReviewRecord; missingParentId?: string }> = []
 
   for (const c of comments) {
     const parentId = c.parent_id?.trim() || ''
-    if (!parentId || !byId.has(parentId) || parentId === c.id) {
-      roots.push(c)
+    if (!parentId || parentId === c.id) {
+      roots.push({ record: c })
+    } else if (!byId.has(parentId)) {
+      // Cross-page reply whose parent is not on this page: preserve parent reference explicitly!
+      roots.push({ record: c, missingParentId: parentId })
     } else {
-      // Walk up to top-most visible ancestor in this page to avoid dropping nested replies
       let ancestorId = parentId
       const seen = new Set<string>([c.id])
       while (ancestorId) {
@@ -444,20 +450,213 @@ export function buildProductCommentThreads(
     }
   }
 
-  return roots.map(root => ({
-    root,
-    replies: (repliesByRoot.get(root.id) || []).sort((a, b) =>
+  return roots.map(({ record, missingParentId }) => ({
+    root: record,
+    replies: (repliesByRoot.get(record.id) || []).sort((a, b) =>
       String(a.review_date || '').localeCompare(String(b.review_date || ''))
     ),
+    ...(missingParentId ? { missingParentId } : {}),
   }))
 }
 
-export function isOfficialConciergeReply(review: Pick<StoreReviewRecord, 'reviewer_name' | 'parent_id'>): boolean {
-  const name = (review.reviewer_name || '').trim().toLowerCase()
-  return Boolean(
-    review.parent_id &&
-      (name === OFFICIAL_CONCIERGE_NAME.toLowerCase() || name === '365d4u store' || name.includes('concierge'))
-  )
+const LEGACY_WP_OFFICIAL_AUTHOR_NAMES: ReadonlySet<string> = new Set([
+  'customer service',
+  '365d4u',
+  'custom365d',
+])
+
+/**
+ * Strictly mirrors `apps/web/src/lib/catalog-api.ts` `isTrustedOfficialDiscussionAuthor`:
+ * Trusted ONLY when backend sets `is_official === true` / `author_role === 'official'`,
+ * OR historical WooCommerce import (`id.startsWith('wp-comment-')`) with exact legacy author name.
+ * NEVER infers official status from arbitrary display-name substrings.
+ */
+export function isTrustedOfficialDiscussionAuthor(
+  review: Pick<StoreReviewRecord, 'id' | 'reviewer_name' | 'is_official' | 'author_role'>
+): boolean {
+  if (review.is_official === true) return true
+  if (
+    typeof review.author_role === 'string' &&
+    review.author_role.trim().toLowerCase() === 'official'
+  ) {
+    return true
+  }
+  if (
+    typeof review.id === 'string' &&
+    review.id.startsWith('wp-comment-') &&
+    typeof review.reviewer_name === 'string'
+  ) {
+    return LEGACY_WP_OFFICIAL_AUTHOR_NAMES.has(review.reviewer_name.trim().toLowerCase())
+  }
+  return false
+}
+
+// ---------------------------------------------------------------------------
+// P0-1: Lossless Variant Base USD Price Detection & Replacement Payload Builder
+// ---------------------------------------------------------------------------
+
+const ZERO_DECIMAL_CURRENCIES = new Set(['jpy', 'krw', 'vnd', 'clp', 'twd', 'bif', 'gnf'])
+const THREE_DECIMAL_CURRENCIES = new Set(['bhd', 'jod', 'kwd', 'omr', 'tnd'])
+
+export function getCurrencyMinorDigits(currencyCode: string): number {
+  const code = currencyCode.trim().toLowerCase()
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3
+  return 2
+}
+
+/**
+ * Formats a Medusa native order total (major units) with exact currency precision.
+ * P1-4: When `currency_code` is missing or empty, NEVER guess USD!
+ */
+export function formatNativeOrderMajorAmount(
+  total: number | null | undefined,
+  currencyCode: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (total === null || total === undefined || !Number.isFinite(total)) return '—'
+  const cleanCode = typeof currencyCode === 'string' ? currencyCode.trim().toLowerCase() : ''
+  if (!cleanCode) {
+    const formattedNum = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: Number.isInteger(total) ? 0 : 2,
+      maximumFractionDigits: 3,
+    }).format(total)
+    return locale === 'en' ? `${formattedNum} (Missing currency)` : `${formattedNum}（缺失币种）`
+  }
+  const digits = getCurrencyMinorDigits(cleanCode)
+  const minor = Math.round(total * 10 ** digits)
+  return formatMinorAmount(minor, cleanCode, digits)
+}
+
+export function isPlainBaseUsdPrice(price: AdminProductVariantPrice): boolean {
+  if ((price.currency_code || '').trim().toLowerCase() !== 'usd') return false
+  if (price.price_list_id !== undefined && price.price_list_id !== null) return false
+  if (price.min_quantity !== undefined && price.min_quantity !== null) return false
+  if (price.max_quantity !== undefined && price.max_quantity !== null) return false
+  if (price.rules && typeof price.rules === 'object' && Object.keys(price.rules).length > 0) {
+    return false
+  }
+  return true
+}
+
+export type EditableVariantBaseUsdResolution =
+  | { kind: 'found'; price: AdminProductVariantPrice; index: number }
+  | { kind: 'ambiguous'; matchCount: number }
+  | { kind: 'no_base_usd'; existingPrices: AdminProductVariantPrice[] }
+
+export function resolveEditableVariantBaseUsdPrice(
+  variant: Pick<AdminProductVariant, 'prices'>
+): EditableVariantBaseUsdResolution {
+  const prices = Array.isArray(variant.prices) ? variant.prices : []
+  const matches: Array<{ price: AdminProductVariantPrice; index: number }> = []
+  prices.forEach((price, index) => {
+    if (isPlainBaseUsdPrice(price)) {
+      matches.push({ price, index })
+    }
+  })
+
+  if (matches.length === 1) {
+    return { kind: 'found', price: matches[0].price, index: matches[0].index }
+  }
+  if (matches.length > 1) {
+    return { kind: 'ambiguous', matchCount: matches.length }
+  }
+  return { kind: 'no_base_usd', existingPrices: prices }
+}
+
+function serializePreservedVariantPrice(
+  price: AdminProductVariantPrice,
+  overrideAmount?: number
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    currency_code: price.currency_code.trim().toLowerCase(),
+    amount: overrideAmount !== undefined ? overrideAmount : price.amount,
+  }
+  if (price.id) out.id = price.id
+  if (price.min_quantity !== undefined && price.min_quantity !== null) {
+    out.min_quantity = price.min_quantity
+  }
+  if (price.max_quantity !== undefined && price.max_quantity !== null) {
+    out.max_quantity = price.max_quantity
+  }
+  if (price.rules && typeof price.rules === 'object' && Object.keys(price.rules).length > 0) {
+    out.rules = price.rules
+  }
+  return out
+}
+
+export type VariantPricePayloadBuildResult =
+  | { ok: true; prices: Array<Record<string, unknown>> }
+  | { ok: false; reason: 'no_base_usd' | 'ambiguous' | 'price_list_present' }
+
+/**
+ * P0-1: Builds a lossless `prices[]` replacement payload for `POST /admin/products/:id/variants/:vid`.
+ * Preserves ALL unedited base prices (EUR, JPY, regional USD with rules, tiered quantity prices)
+ * including their `id`, `min_quantity`, `max_quantity`, and `rules`, and updates ONLY the uniquely
+ * identified plain base USD price while preserving its `id`.
+ */
+export function buildVariantPriceUpdatePayload(
+  variant: Pick<AdminProductVariant, 'prices'>,
+  newUsdMajorAmount: number
+): VariantPricePayloadBuildResult {
+  const resolution = resolveEditableVariantBaseUsdPrice(variant)
+  if (resolution.kind === 'ambiguous') {
+    return { ok: false, reason: 'ambiguous' }
+  }
+  if (resolution.kind === 'no_base_usd') {
+    return { ok: false, reason: 'no_base_usd' }
+  }
+
+  const allPrices = Array.isArray(variant.prices) ? variant.prices : []
+  // Exclude price-list overrides from base-price replacement payload; keep all base prices intact
+  const basePrices: Array<Record<string, unknown>> = []
+  allPrices.forEach((p, idx) => {
+    if (p.price_list_id !== undefined && p.price_list_id !== null) return
+    if (idx === resolution.index) {
+      basePrices.push(serializePreservedVariantPrice(p, newUsdMajorAmount))
+    } else {
+      basePrices.push(serializePreservedVariantPrice(p))
+    }
+  })
+
+  return { ok: true, prices: basePrices }
+}
+
+export function formatVariantPriceSummary(
+  price: AdminProductVariantPrice,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  const base = formatNativeOrderMajorAmount(price.amount, price.currency_code, locale)
+  const tags: string[] = []
+  if (price.min_quantity != null || price.max_quantity != null) {
+    tags.push(
+      locale === 'en'
+        ? `qty ${price.min_quantity ?? 1}–${price.max_quantity ?? '∞'}`
+        : `阶梯 ${price.min_quantity ?? 1}–${price.max_quantity ?? '∞'}`
+    )
+  }
+  if (price.rules && Object.keys(price.rules).length > 0) {
+    tags.push(locale === 'en' ? 'Rule' : '规则价')
+  }
+  return tags.length > 0 ? `${base} (${tags.join(', ')})` : base
+}
+
+/**
+ * Detects whether a product without an explicit saved `product_specs` row has metadata/taxonomy
+ * signals suggesting it may use legacy quote-only heuristics (P1-9).
+ */
+export function productHintsCustomQuote(product: Pick<AdminProductSummary, 'metadata' | 'categories' | 'tags'>): boolean {
+  const meta = product.metadata
+  if (meta && typeof meta === 'object') {
+    if ((meta as Record<string, unknown>).requires_quote === true) return true
+    if ((meta as Record<string, unknown>).pricing_mode === 'custom_quote') return true
+    const legacy = (meta as Record<string, unknown>).legacy
+    if (legacy && typeof legacy === 'object') {
+      const l = legacy as Record<string, unknown>
+      if (l.requires_quote === true || l.is_semi === true) return true
+    }
+  }
+  return false
 }
 
 export function buildModerationReviewPayload(
