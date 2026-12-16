@@ -46,7 +46,8 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
     links: [
       { label: 'Shop', href: '/shop' },
       { label: 'Custom', href: '/full-custom' },
-      { label: 'Signature Designs', href: '/semi-custom' },
+      { label: 'Ready To Ship', href: '/ready-to-ship' },
+      { label: 'Woman', href: '/shop?tag=woman' },
       { label: 'My Custom Orders', href: '/account/custom-orders' },
     ],
   },

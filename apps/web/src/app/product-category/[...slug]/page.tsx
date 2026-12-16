@@ -8,6 +8,7 @@ import {
   parseShopSearchParams,
   resolveCategoryRoute,
 } from '@/lib/catalog-api'
+import { appendPreservedQueryParams } from '@/lib/custom-taxonomy-map'
 
 export const dynamic = 'force-dynamic'
 
@@ -60,7 +61,9 @@ export default async function ProductCategoryPage({
   const resolution = resolveCategoryRoute(slug, categoryIndex)
 
   if (resolution.kind === 'redirect') {
-    permanentRedirect(resolution.destination)
+    permanentRedirect(
+      appendPreservedQueryParams(resolution.destination, rawSearchParams)
+    )
   }
   if (resolution.kind === 'not_found') {
     notFound()

@@ -25,7 +25,9 @@ import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import type { ProductOptionGroup } from '@/lib/catalog-api'
 import {
   notifyContactMenuOpened,
+  shouldSuppressAccidentalChannelClick,
   subscribeContactMenuOpened,
+  type FloatingContactGuardState,
 } from '@/lib/floating-contact-bus'
 import {
   formatFavoritesAriaLabel,
@@ -63,6 +65,7 @@ export interface ProductStickyActionBarProps {
   onAddToBag: () => void
   onEditOptions: () => void
   onAskAtelier: () => void
+  customQuoteCtaLabel?: string
   onCustomQuoteClick?: () => void
   savedInWishlist: boolean
   favoritesCount?: number
@@ -88,6 +91,7 @@ export function ProductStickyActionBar({
   onAddToBag,
   onEditOptions,
   onAskAtelier,
+  customQuoteCtaLabel,
   onCustomQuoteClick,
   savedInWishlist,
   favoritesCount = 0,
@@ -107,6 +111,7 @@ export function ProductStickyActionBar({
   const desktopQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
   const mobileQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
   const activeQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const quoteOpenGuardRef = useRef<FloatingContactGuardState | null>(null)
 
   const variantSummary = formatStickyVariantSummary(selectedOptions, 44)
   const mobileVariantSummary = formatStickyVariantSummary(selectedOptions, 26)
@@ -127,6 +132,7 @@ export function ProductStickyActionBar({
 
   const closeQuoteMenu = useCallback((restoreFocus: boolean) => {
     setQuoteMenuOpen(false)
+    quoteOpenGuardRef.current = null
     const trigger = activeQuoteTriggerRef.current
     if (restoreFocus && trigger) {
       requestAnimationFrame(() => {
@@ -250,14 +256,66 @@ export function ProductStickyActionBar({
   ) => {
     setOptionsOpen(false)
     activeQuoteTriggerRef.current = event.currentTarget
+    const pointerType =
+      typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
+        ? (event.nativeEvent as PointerEvent).pointerType
+        : ''
     if (quoteMenuOpen) {
+      if (
+        shouldSuppressAccidentalChannelClick(quoteOpenGuardRef.current, {
+          now: performance.now(),
+          detail: event.detail,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          pointerType,
+        })
+      ) {
+        event.preventDefault()
+        return
+      }
       closeQuoteMenu(true)
       return
     }
+    const isPointerOpen =
+      event.detail > 0 ||
+      pointerType === 'mouse' ||
+      pointerType === 'touch' ||
+      pointerType === 'pen'
+    quoteOpenGuardRef.current = isPointerOpen
+      ? {
+          openedAt: performance.now(),
+          x: event.clientX,
+          y: event.clientY,
+        }
+      : null
     onCustomQuoteClick?.()
     notifyContactMenuOpened('pdp_sticky_custom_quote_cta')
     setQuoteMenuOpen(true)
   }
+
+  const handleQuotePanelClickCapture = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('a')) return
+      const pointerType =
+        typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
+          ? (event.nativeEvent as PointerEvent).pointerType
+          : ''
+      if (
+        shouldSuppressAccidentalChannelClick(quoteOpenGuardRef.current, {
+          now: performance.now(),
+          detail: event.detail,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          pointerType,
+        })
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    },
+    []
+  )
 
   const handleJumpToPhotos = () => {
     setOptionsOpen(false)
@@ -297,6 +355,7 @@ export function ProductStickyActionBar({
               testIdPrefix="pdp-sticky-quote"
               placement="top"
               tabIndex={tabIndex}
+              onClickCapture={handleQuotePanelClickCapture}
               onChannelSelect={() => closeQuoteMenu(false)}
               onNavigateLinkClick={() => closeQuoteMenu(false)}
               className="pointer-events-auto w-[320px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-92px)]"
@@ -688,7 +747,7 @@ export function ProductStickyActionBar({
               data-pdp-sticky-cta="true"
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
-              <span>{action.desktopLabel}</span>
+              <span>{customQuoteCtaLabel ?? action.desktopLabel}</span>
             </button>
           ) : action.kind === 'unavailable' ? (
             <button
@@ -787,9 +846,22 @@ export function ProductStickyActionBar({
             ) : priceState.kind === 'custom_quote' ? (
               <span
                 data-pdp-sticky-price-mobile="true"
-                className="text-[14.5px] font-semibold leading-[1.2] text-[#111111] truncate"
+                className="block text-[14px] font-semibold leading-[1.25] text-[#111111]"
               >
-                {priceState.label}
+                {priceState.label.includes(' – ') ? (
+                  <>
+                    <span className="inline-block whitespace-nowrap">
+                      {priceState.label.split(' – ')[0]} –
+                    </span>{' '}
+                    <span className="inline-block whitespace-nowrap">
+                      {priceState.label.split(' – ').slice(1).join(' – ')}
+                    </span>
+                  </>
+                ) : (
+                  <span className="inline-block whitespace-nowrap">
+                    {priceState.label}
+                  </span>
+                )}
               </span>
             ) : (
               <span
@@ -836,7 +908,7 @@ export function ProductStickyActionBar({
             priceState.customPricingDisplay?.deposit_amount_label ? (
             <p
               data-pdp-sticky-deposit-mobile="true"
-              className="m-0 mt-0.5 text-[11.5px] leading-[1.3] text-[#595959] truncate tabular-nums"
+              className="m-0 mt-0.5 text-[11.5px] leading-[1.3] text-[#595959] break-words tabular-nums"
             >
               {priceState.customPricingDisplay.card_secondary_label}
             </p>
@@ -860,7 +932,7 @@ export function ProductStickyActionBar({
               data-pdp-sticky-cta-mobile="true"
               className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
-              {action.mobileLabel}
+              {customQuoteCtaLabel ?? action.mobileLabel}
             </button>
           ) : action.kind === 'unavailable' ? (
             <button

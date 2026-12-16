@@ -999,9 +999,10 @@ describe('Step 2B-2b: Real Wishlist BFF, Share Collection, Next Path Security & 
         if (url.includes('/store/product-categories')) {
           return new Response(
             JSON.stringify({
-              count: 1,
+              count: 2,
               product_categories: [
-                { id: 'pcat_1', name: 'Signature Designs', handle: 'semi-custom', parent_category_id: null, rank: 0 },
+                { id: 'pcat_0', name: 'Custom', handle: 'high-custom', parent_category_id: null, rank: 0 },
+                { id: 'pcat_1', name: 'Signature Designs', handle: 'semi-custom', parent_category_id: null, rank: 1 },
               ],
             }),
             { status: 200 }
@@ -1022,7 +1023,8 @@ describe('Step 2B-2b: Real Wishlist BFF, Share Collection, Next Path Security & 
       },
     })
     const onlineUrls = new Set(onlineEntries.map((e) => e.url))
-    assert.ok(onlineUrls.has('https://www.365d4u.com/product-category/semi-custom'))
+    assert.ok(onlineUrls.has('https://www.365d4u.com/product-category/high-custom'))
+    assert.equal(onlineUrls.has('https://www.365d4u.com/product-category/semi-custom'), false)
     assert.ok(onlineUrls.has('https://www.365d4u.com/product/iced-cuban-chain'))
   })
 })

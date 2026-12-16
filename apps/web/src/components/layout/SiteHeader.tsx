@@ -41,7 +41,7 @@ import {
   resolveHeaderAnnouncements,
 } from '@/lib/site-header-layout'
 import {
-  DEFAULT_NAV_MENU,
+  sanitizeNavMenuItems,
   type NavMenuItem,
   type NavSubItem,
   type TopAnnouncement,
@@ -146,7 +146,7 @@ export function SiteHeader({
   const hasMultipleAds = adsList.length > 1
   const isAdPaused = isAdHovered || isAdFocused
 
-  const menuItems = navItems && navItems.length > 0 ? navItems : DEFAULT_NAV_MENU
+  const menuItems = sanitizeNavMenuItems(navItems)
 
   const activeMenu =
     activeMenuKey !== null
@@ -496,7 +496,7 @@ export function SiteHeader({
               </Link>
             </div>
 
-            {/* Desktop Center: Single-row 4-item Primary Navigation (lg >= 1024px) */}
+            {/* Desktop Center: Single-row 3-item Primary Navigation (Custom · Ready To Ship · Woman) */}
             <nav
               aria-label="Primary"
               className="hidden lg:flex h-full min-w-0 items-center justify-center"
@@ -756,7 +756,7 @@ export function SiteHeader({
                           onClick={closeMenuImmediately}
                           className="mt-1 inline-flex w-fit items-center gap-1.5 text-[13px] font-medium text-[#111111] border-b border-[#111111] pb-0.5 hover:opacity-70 transition-opacity no-underline"
                         >
-                          <span>View All {activeMenu.name}</span>
+                          <span>Shop All {activeMenu.name}</span>
                           <span aria-hidden="true">→</span>
                         </Link>
                       ) : null}
@@ -795,7 +795,7 @@ export function SiteHeader({
                           onClick={closeMenuImmediately}
                           className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#111111] hover:opacity-70 transition-opacity no-underline whitespace-nowrap shrink-0"
                         >
-                          <span>View All {activeMenu.name}</span>
+                          <span>Shop All {activeMenu.name}</span>
                           <span aria-hidden="true">→</span>
                         </Link>
                       ) : null}

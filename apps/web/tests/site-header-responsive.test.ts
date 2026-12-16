@@ -77,9 +77,9 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
     assert.equal(getMegaMenuColumnCountAtWidth(6, 1280), 6)
     assert.equal(getMegaMenuColumnCountAtWidth(6, 1440), 6)
 
-    // Subtitles defined for main collections, null fallback for unknown keys
+    // Subtitles defined for main collections, null fallback for retired/unknown keys
     assert.ok(getMegaMenuSubtitle('full-custom'))
-    assert.ok(getMegaMenuSubtitle('semi-custom'))
+    assert.equal(getMegaMenuSubtitle('semi-custom'), null)
     assert.ok(getMegaMenuSubtitle('ready-to-ship'))
     assert.equal(getMegaMenuSubtitle('unknown-key'), null)
   })
@@ -158,7 +158,7 @@ describe('Item 138: SiteHeader & Mega-Menu responsive layout invariants', () => 
         },
       }),
       [
-        { text: 'Flash Drop', href: '/product-category/semi-custom' },
+        { text: 'Flash Drop', href: '/product-category/high-custom' },
         { text: 'Plain Notice', href: null },
         { text: 'Unsafe Link', href: null },
       ]

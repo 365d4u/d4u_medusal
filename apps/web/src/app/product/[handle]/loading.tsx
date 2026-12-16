@@ -41,6 +41,24 @@ export default function ProductDetailLoading() {
 
       {/* Proposal C Main Container */}
       <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-20 sm:pt-7">
+        {/* No-JS native fallback link visible immediately outside streamed hidden chunks */}
+        <noscript>
+          <div className="mb-6 rounded-2xl border border-[#e5e2dc] bg-[#f7f6f3] px-5 py-4 text-[14px] text-[#111111]">
+            <p className="m-0 font-semibold">
+              JavaScript is disabled in your browser.
+            </p>
+            <p className="m-0 mt-1 text-[#55524d]">
+              Reach our 365D4U concierge directly for custom quotes, sizing, or order assistance:{' '}
+              <a
+                href="/contact"
+                data-testid="pdp-nojs-contact-fallback"
+                className="font-semibold text-[#111111] underline underline-offset-4"
+              >
+                Contact 365D4U for a custom quote
+              </a>
+            </p>
+          </div>
+        </noscript>
         <ProductHeroSkeleton />
         <ProductPoliciesSkeleton />
       </div>

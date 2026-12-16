@@ -71,7 +71,6 @@ export function resolveHeaderAnnouncements(
 
 const MEGA_MENU_SUBTITLES: Record<string, string> = {
   'full-custom': 'Bespoke fine jewelry crafted to your exact specification',
-  'semi-custom': 'Atelier signature silhouettes personalized to order',
   'ready-to-ship': 'In-stock favorites with insured express dispatch',
 }
 

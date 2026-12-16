@@ -4,6 +4,12 @@ import {
   parseStoreCustomProductPricing,
   type StoreCustomProductPricing,
 } from './custom-product-pricing.ts'
+import {
+  CANONICAL_CUSTOM_TOP_CATEGORY_SLUGS,
+  isLegacyRetiredCategoryHandle,
+  lookupLegacyCustomCategoryPath,
+  resolveStaticCanonicalCustomSegments,
+} from './custom-taxonomy-map.ts'
 import { normalizeFavoritesCount } from './format.ts'
 import {
   decodeHtmlEntities,
@@ -195,13 +201,34 @@ interface StorefrontUpstreamConfig {
   publishableKey: string
 }
 
-export const DEFAULT_NAV_MENU: NavMenuItem[] = [
-  { key: 'full-custom', name: 'Custom', href: '/full-custom', children: [] },
-  {
-    key: 'semi-custom',
-    name: 'Signature Designs',
-    href: '/semi-custom',
+export const CANONICAL_CUSTOM_NAV_CATEGORIES: ReadonlyArray<{
+  slug: string
+  name: string
+}> = [
+  { slug: 'pendant', name: 'Pendant' },
+  { slug: 'chain', name: 'Chain' },
+  { slug: 'ring', name: 'Ring' },
+  { slug: 'bracelet', name: 'Bracelet' },
+  { slug: 'earrings', name: 'Earrings' },
+  { slug: 'grillz', name: 'Grillz' },
+  { slug: 'watch', name: 'Watch' },
+  { slug: 'glasses', name: 'Glasses' },
+]
+
+export const CANONICAL_CUSTOM_NAV_CHILDREN: NavSubItem[] =
+  CANONICAL_CUSTOM_NAV_CATEGORIES.map((cat) => ({
+    name: cat.name,
+    slug: cat.slug,
+    href: `/full-custom?type=${encodeURIComponent(cat.slug)}`,
     children: [],
+  }))
+
+export const DEFAULT_NAV_MENU: NavMenuItem[] = [
+  {
+    key: 'full-custom',
+    name: 'Custom',
+    href: '/full-custom',
+    children: CANONICAL_CUSTOM_NAV_CHILDREN,
   },
   {
     key: 'ready-to-ship',
@@ -217,6 +244,270 @@ export const DEFAULT_NAV_MENU: NavMenuItem[] = [
     children: [],
   },
 ]
+
+const DIRTY_NAV_NAME_PATTERN =
+  /\b(?:signature\s+designs?|semi[-\s]?custom|fullsemi)\b/i
+
+function isDirtyNavName(rawName: string): boolean {
+  const clean = rawName.trim()
+  if (!clean) return true
+  return DIRTY_NAV_NAME_PATTERN.test(clean)
+}
+
+function cleanNavDisplayName(rawName: string): string {
+  return rawName
+    .replace(/\s*\(?\s*personalized\s*\)?\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isDirtyNavHref(href: string): boolean {
+  const lower = href.trim().toLowerCase()
+  return (
+    lower.includes('/semi-custom') ||
+    lower.includes('/fullsemi') ||
+    lower.includes('-personalized') ||
+    /[?&](?:category|type|subtype)=(?:semi-custom|fullsemi|big-pointer|[^&]*-personalized)(?:&|$)/i.test(
+      lower
+    )
+  )
+}
+
+function isDirtyNavEntry(entry: {
+  slug?: string
+  name?: string
+  href?: string
+}): boolean {
+  if (entry.slug && isLegacyRetiredCategoryHandle(entry.slug)) return true
+  if (entry.name && isDirtyNavName(entry.name)) return true
+  if (entry.href && isDirtyNavHref(entry.href)) return true
+  return false
+}
+
+const CANONICAL_CUSTOM_NAME_BY_SLUG = new Map(
+  CANONICAL_CUSTOM_NAV_CATEGORIES.map((c) => [c.slug, c.name])
+)
+const CANONICAL_CUSTOM_ORDER_BY_SLUG = new Map(
+  CANONICAL_CUSTOM_NAV_CATEGORIES.map((c, idx) => [c.slug, idx])
+)
+
+function sanitizeCustomChildrenList(rawChildren: NavSubItem[]): NavSubItem[] {
+  const childMap = new Map<
+    string,
+    {
+      name: string
+      slug: string
+      href: string
+      grandChildrenMap: Map<string, { name: string; slug: string; href: string }>
+    }
+  >()
+
+  const ensureChild = (slug: string, fallbackName: string) => {
+    let entry = childMap.get(slug)
+    if (!entry) {
+      entry = {
+        name: CANONICAL_CUSTOM_NAME_BY_SLUG.get(slug) ?? fallbackName,
+        slug,
+        href: `/full-custom?type=${encodeURIComponent(slug)}`,
+        grandChildrenMap: new Map(),
+      }
+      childMap.set(slug, entry)
+    }
+    return entry
+  }
+
+  for (const child of rawChildren) {
+    const rawSlug = (child.slug ?? '').trim().toLowerCase()
+    const rawName = (child.name ?? '').trim()
+    if (!rawSlug || isDirtyNavName(rawName)) continue
+
+    const mappedPath =
+      lookupLegacyCustomCategoryPath(rawSlug) ??
+      resolveStaticCanonicalCustomSegments(rawSlug)
+
+    let topSlug: string | null = null
+    let leafSlug: string | null = null
+
+    if (mappedPath && mappedPath.length >= 2) {
+      topSlug = mappedPath[1]
+      if (mappedPath.length >= 3) {
+        leafSlug = mappedPath[mappedPath.length - 1]
+      }
+    } else if (
+      !isLegacyRetiredCategoryHandle(rawSlug) &&
+      CANONICAL_CUSTOM_TOP_CATEGORY_SLUGS.has(rawSlug)
+    ) {
+      topSlug = rawSlug
+    }
+
+    if (!topSlug || topSlug === 'high-custom' || !CANONICAL_CUSTOM_NAME_BY_SLUG.has(topSlug)) {
+      continue
+    }
+
+    const entry = ensureChild(topSlug, cleanNavDisplayName(rawName) || topSlug)
+
+    if (leafSlug && leafSlug !== topSlug) {
+      const leafLabel = cleanNavDisplayName(rawName) || leafSlug
+      if (!isDirtyNavName(leafLabel) && !entry.grandChildrenMap.has(leafSlug)) {
+        entry.grandChildrenMap.set(leafSlug, {
+          name: leafLabel,
+          slug: leafSlug,
+          href: `/full-custom?type=${encodeURIComponent(topSlug)}&subtype=${encodeURIComponent(leafSlug)}`,
+        })
+      }
+    }
+
+    for (const gc of child.children ?? []) {
+      const gcRawSlug = (gc.slug ?? '').trim().toLowerCase()
+      const gcRawName = (gc.name ?? '').trim()
+      if (!gcRawSlug || !gcRawName || isDirtyNavName(gcRawName)) continue
+      const gcMapped = lookupLegacyCustomCategoryPath(gcRawSlug)
+      let gcSlug: string | null = null
+      if (gcMapped && gcMapped.length >= 3 && gcMapped[1] === topSlug) {
+        gcSlug = gcMapped[gcMapped.length - 1]
+      } else if (!isLegacyRetiredCategoryHandle(gcRawSlug)) {
+        gcSlug = gcRawSlug
+      }
+      if (!gcSlug || gcSlug === topSlug || gcSlug === 'high-custom') continue
+      const gcLabel = cleanNavDisplayName(gcRawName)
+      if (!gcLabel || isDirtyNavName(gcLabel)) continue
+      if (!entry.grandChildrenMap.has(gcSlug)) {
+        entry.grandChildrenMap.set(gcSlug, {
+          name: gcLabel,
+          slug: gcSlug,
+          href: `/full-custom?type=${encodeURIComponent(topSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
+        })
+      }
+    }
+  }
+
+  for (const cat of CANONICAL_CUSTOM_NAV_CATEGORIES) {
+    ensureChild(cat.slug, cat.name)
+  }
+
+  return Array.from(childMap.values())
+    .sort((a, b) => {
+      const ia = CANONICAL_CUSTOM_ORDER_BY_SLUG.get(a.slug) ?? 999
+      const ib = CANONICAL_CUSTOM_ORDER_BY_SLUG.get(b.slug) ?? 999
+      if (ia !== ib) return ia - ib
+      return a.name.localeCompare(b.name)
+    })
+    .map((entry) => ({
+      name: entry.name,
+      slug: entry.slug,
+      href: entry.href,
+      children: Array.from(entry.grandChildrenMap.values()),
+    }))
+}
+
+function sanitizeReadyToShipChildrenList(rawChildren: NavSubItem[]): NavSubItem[] {
+  const out: NavSubItem[] = []
+  const seenSlugs = new Set<string>()
+  for (const child of rawChildren) {
+    const slug = (child.slug ?? '').trim().toLowerCase()
+    const name = (child.name ?? '').trim()
+    if (!slug || !name || seenSlugs.has(slug)) continue
+    if (isDirtyNavEntry({ slug, name, href: child.href })) continue
+    seenSlugs.add(slug)
+
+    const cleanGrandChildren: NavSubItem['children'] = []
+    const seenGc = new Set<string>()
+    for (const gc of child.children ?? []) {
+      const gcSlug = (gc.slug ?? '').trim().toLowerCase()
+      const gcName = (gc.name ?? '').trim()
+      if (!gcSlug || !gcName || seenGc.has(gcSlug)) continue
+      if (isDirtyNavEntry({ slug: gcSlug, name: gcName, href: gc.href })) continue
+      seenGc.add(gcSlug)
+      cleanGrandChildren.push({
+        name: gcName,
+        slug: gcSlug,
+        href: `/ready-to-ship?type=${encodeURIComponent(slug)}&subtype=${encodeURIComponent(gcSlug)}`,
+      })
+    }
+
+    out.push({
+      name,
+      slug,
+      href: `/ready-to-ship?type=${encodeURIComponent(slug)}`,
+      children: cleanGrandChildren,
+    })
+  }
+  return out
+}
+
+/**
+ * Ensures header navigation always enforces the unified 3-item primary bar in exact order
+ * (`Custom` · `Ready To Ship` · `Woman`), recursively sanitizes dirty children/labels
+ * across every dropdown (including `Ready To Ship`), and never leaks retired
+ * `Signature Designs` / `semi-custom` / `fullsemi` / `*-personalized` entries.
+ */
+export function sanitizeNavMenuItems(items?: NavMenuItem[]): NavMenuItem[] {
+  if (!items || items.length === 0) {
+    return DEFAULT_NAV_MENU
+  }
+
+  let customChildren: NavSubItem[] = []
+  let readyToShipChildren: NavSubItem[] = []
+  let womanItem: NavMenuItem | null = null
+
+  for (const item of items) {
+    const key = (item.key ?? '').trim().toLowerCase()
+    const name = (item.name ?? '').trim()
+    const href = (item.href ?? '').trim().toLowerCase()
+
+    if (
+      key === 'semi-custom' ||
+      key === 'fullsemi' ||
+      isDirtyNavName(name) ||
+      href.startsWith('/semi-custom') ||
+      href.includes('/fullsemi')
+    ) {
+      continue
+    }
+
+    if (key === 'full-custom' || key === 'high-custom') {
+      customChildren = [...customChildren, ...(item.children ?? [])]
+      continue
+    }
+
+    if (key === 'ready-to-ship') {
+      readyToShipChildren = [...readyToShipChildren, ...(item.children ?? [])]
+      continue
+    }
+
+    if (key === 'woman') {
+      womanItem = {
+        key: 'woman',
+        name: 'Woman',
+        href: '/shop?tag=woman',
+        hideShopAll: true,
+        children: [],
+      }
+    }
+  }
+
+  return [
+    {
+      key: 'full-custom',
+      name: 'Custom',
+      href: '/full-custom',
+      children: sanitizeCustomChildrenList(customChildren),
+    },
+    {
+      key: 'ready-to-ship',
+      name: 'Ready To Ship',
+      href: '/ready-to-ship',
+      children: sanitizeReadyToShipChildrenList(readyToShipChildren),
+    },
+    womanItem ?? {
+      key: 'woman',
+      name: 'Woman',
+      href: '/shop?tag=woman',
+      hideShopAll: true,
+      children: [],
+    },
+  ]
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -626,28 +917,27 @@ export function projectTopAnnouncement(raw: unknown): TopAnnouncement {
 }
 
 /**
- * Projects `/store/legacy?action=category_tree_all` into the exact 4-item original header
- * navigation hierarchy (`Custom`, `Signature Designs`, `Ready To Ship`, `Woman`) with
- * Level 1 and Level 2 dropdown children.
+ * Projects `/store/legacy?action=category_tree_all` into the unified 3-item header
+ * navigation hierarchy (`Custom`, `Ready To Ship`, `Woman`).
+ * Merges retired `semi-custom` / `fullsemi` / `*-personalized` / `others-pendant`
+ * into the canonical `Custom` dropdown (`Pendant`, `Chain`, `Ring`, `Bracelet`,
+ * `Earrings`, `Grillz`, `Watch`, `Glasses`) and never emits `Signature Designs`.
  */
 export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
   const list = Array.isArray(raw) ? raw : []
-  const allowed = new Set(['full-custom', 'high-custom', 'semi-custom', 'ready-to-ship'])
-  const alias: Record<string, string> = {
+  const allowed = new Set([
+    'full-custom',
+    'high-custom',
+    'semi-custom',
+    'fullsemi',
+    'ready-to-ship',
+  ])
+  const alias: Record<string, 'full-custom' | 'ready-to-ship'> = {
     'high-custom': 'full-custom',
     'full-custom': 'full-custom',
-    'semi-custom': 'semi-custom',
+    'semi-custom': 'full-custom',
+    fullsemi: 'full-custom',
     'ready-to-ship': 'ready-to-ship',
-  }
-  const titles: Record<string, string> = {
-    'full-custom': 'Custom',
-    'semi-custom': 'Signature Designs',
-    'ready-to-ship': 'Ready To Ship',
-  }
-  const basePaths: Record<string, string> = {
-    'full-custom': '/full-custom',
-    'semi-custom': '/semi-custom',
-    'ready-to-ship': '/ready-to-ship',
   }
 
   const norm = (value: unknown) =>
@@ -665,90 +955,228 @@ export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
     if (u.includes('/high-custom')) return 'high-custom'
     if (u.includes('/full-custom')) return 'full-custom'
     if (u.includes('/semi-custom')) return 'semi-custom'
+    if (u.includes('/fullsemi')) return 'fullsemi'
     if (u.includes('/ready-to-ship')) return 'ready-to-ship'
     return ''
   }
 
-  const seen = new Set<string>()
-  const result: NavMenuItem[] = []
+  const canonicalNameBySlug = new Map(
+    CANONICAL_CUSTOM_NAV_CATEGORIES.map((c) => [c.slug, c.name])
+  )
+  const canonicalOrder = new Map(
+    CANONICAL_CUSTOM_NAV_CATEGORIES.map((c, idx) => [c.slug, idx])
+  )
+
+  const customChildMap = new Map<
+    string,
+    {
+      name: string
+      slug: string
+      href: string
+      grandChildrenMap: Map<string, { name: string; slug: string; href: string }>
+    }
+  >()
+  let readyToShipChildren: NavSubItem[] = []
+  let matchedAnyRoot = false
+
+  const mergeCustomChild = (
+    rawSlug: string,
+    rawName: string,
+    grandChildrenRaw: unknown[]
+  ) => {
+    const cleanRawSlug = rawSlug.trim().toLowerCase()
+    if (!cleanRawSlug || isDirtyNavName(rawName)) return
+
+    const mappedPath =
+      lookupLegacyCustomCategoryPath(cleanRawSlug) ??
+      resolveStaticCanonicalCustomSegments(cleanRawSlug)
+
+    let topSlug: string | null = null
+    let leafSlug: string | null = null
+    if (mappedPath && mappedPath.length >= 2) {
+      topSlug = mappedPath[1]
+      if (mappedPath.length >= 3) {
+        leafSlug = mappedPath[mappedPath.length - 1]
+      }
+    } else if (
+      !isLegacyRetiredCategoryHandle(cleanRawSlug) &&
+      CANONICAL_CUSTOM_TOP_CATEGORY_SLUGS.has(cleanRawSlug)
+    ) {
+      topSlug = cleanRawSlug
+    }
+
+    if (!topSlug || topSlug === 'high-custom' || !canonicalNameBySlug.has(topSlug)) {
+      return
+    }
+
+    const displayName = canonicalNameBySlug.get(topSlug) ?? cleanNavDisplayName(rawName)
+    let entry = customChildMap.get(topSlug)
+    if (!entry) {
+      entry = {
+        name: displayName,
+        slug: topSlug,
+        href: `/full-custom?type=${encodeURIComponent(topSlug)}`,
+        grandChildrenMap: new Map(),
+      }
+      customChildMap.set(topSlug, entry)
+    }
+
+    if (leafSlug && leafSlug !== topSlug) {
+      const leafLabel = cleanNavDisplayName(rawName) || leafSlug
+      if (!isDirtyNavName(leafLabel) && !entry.grandChildrenMap.has(leafSlug)) {
+        entry.grandChildrenMap.set(leafSlug, {
+          name: leafLabel,
+          slug: leafSlug,
+          href: `/full-custom?type=${encodeURIComponent(topSlug)}&subtype=${encodeURIComponent(leafSlug)}`,
+        })
+      }
+    }
+
+    for (const gcItem of grandChildrenRaw.slice(0, 15)) {
+      const gc = asRecord(gcItem)
+      if (!gc) continue
+      const gcRawName = asNonEmptyString(gc.name, 60)
+      const gcRawSlug = typeof gc.slug === 'string' ? gc.slug.trim().toLowerCase() : ''
+      if (!gcRawName || !gcRawSlug || isDirtyNavName(gcRawName)) continue
+      const gcMapped = lookupLegacyCustomCategoryPath(gcRawSlug)
+      let gcSlug: string | null = null
+      if (gcMapped && gcMapped.length >= 3 && gcMapped[1] === topSlug) {
+        gcSlug = gcMapped[gcMapped.length - 1]
+      } else if (!isLegacyRetiredCategoryHandle(gcRawSlug)) {
+        gcSlug = gcRawSlug
+      }
+      if (!gcSlug || gcSlug === topSlug || gcSlug === 'high-custom') continue
+      const gcLabel = cleanNavDisplayName(gcRawName)
+      if (!gcLabel || isDirtyNavName(gcLabel)) continue
+      if (!entry.grandChildrenMap.has(gcSlug)) {
+        entry.grandChildrenMap.set(gcSlug, {
+          name: gcLabel,
+          slug: gcSlug,
+          href: `/full-custom?type=${encodeURIComponent(topSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
+        })
+      }
+    }
+  }
 
   for (const item of list) {
     const rec = asRecord(item)
     if (!rec) continue
     const kRaw = resolveKey(rec)
-    const key = alias[kRaw] ?? ''
-    if (!key || seen.has(key)) continue
-    seen.add(key)
+    const key = alias[kRaw]
+    if (!key) continue
+    matchedAnyRoot = true
 
-    const basePath = basePaths[key]
     const childrenRaw = Array.isArray(rec.children) ? rec.children : []
-    const children: NavSubItem[] = []
 
-    for (const childItem of childrenRaw.slice(0, 12)) {
-      const ch = asRecord(childItem)
-      if (!ch) continue
-      const chName = asNonEmptyString(ch.name, 60)
-      const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
-      if (!chName || !chSlug) continue
-
-      const chHref = `${basePath}?type=${encodeURIComponent(chSlug)}`
-      const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
-      const grandChildren: NavSubItem['children'] = []
-
-      for (const gcItem of grandChildrenRaw.slice(0, 15)) {
-        const gc = asRecord(gcItem)
-        if (!gc) continue
-        const gcName = asNonEmptyString(gc.name, 60)
-        const gcSlug = typeof gc.slug === 'string' ? gc.slug.trim() : ''
-        if (!gcName || !gcSlug) continue
-        grandChildren.push({
-          name: gcName,
-          slug: gcSlug,
-          href: `${basePath}?type=${encodeURIComponent(chSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
-        })
+    if (key === 'full-custom') {
+      if (kRaw === 'fullsemi') {
+        mergeCustomChild('ring', 'Ring', childrenRaw)
+        continue
       }
-
-      children.push({
-        name: chName,
-        slug: chSlug,
-        href: chHref,
-        children: grandChildren,
-      })
+      for (const childItem of childrenRaw.slice(0, 24)) {
+        const ch = asRecord(childItem)
+        if (!ch) continue
+        const chName = asNonEmptyString(ch.name, 60)
+        const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
+        if (!chName || !chSlug) continue
+        const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
+        mergeCustomChild(chSlug, chName, grandChildrenRaw)
+      }
+      continue
     }
 
-    result.push({
-      key,
-      name: titles[key] ?? asNonEmptyString(rec.name, 60) ?? 'Category',
-      href: basePath,
-      children,
-    })
+    if (key === 'ready-to-ship' && readyToShipChildren.length === 0) {
+      const parsedChildren: NavSubItem[] = []
+      for (const childItem of childrenRaw.slice(0, 12)) {
+        const ch = asRecord(childItem)
+        if (!ch) continue
+        const chName = asNonEmptyString(ch.name, 60)
+        const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
+        const chUrl = typeof ch.url === 'string' ? ch.url.trim() : ''
+        if (!chName || !chSlug) continue
+        if (isDirtyNavEntry({ slug: chSlug, name: chName, href: chUrl })) continue
+
+        const chHref = `/ready-to-ship?type=${encodeURIComponent(chSlug)}`
+        const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
+        const grandChildren: NavSubItem['children'] = []
+
+        for (const gcItem of grandChildrenRaw.slice(0, 15)) {
+          const gc = asRecord(gcItem)
+          if (!gc) continue
+          const gcName = asNonEmptyString(gc.name, 60)
+          const gcSlug = typeof gc.slug === 'string' ? gc.slug.trim() : ''
+          const gcUrl = typeof gc.url === 'string' ? gc.url.trim() : ''
+          if (!gcName || !gcSlug) continue
+          if (isDirtyNavEntry({ slug: gcSlug, name: gcName, href: gcUrl })) continue
+          grandChildren.push({
+            name: gcName,
+            slug: gcSlug,
+            href: `/ready-to-ship?type=${encodeURIComponent(chSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
+          })
+        }
+
+        parsedChildren.push({
+          name: chName,
+          slug: chSlug,
+          href: chHref,
+          children: grandChildren,
+        })
+      }
+      readyToShipChildren = sanitizeReadyToShipChildrenList(parsedChildren)
+    }
   }
 
-  const order = ['full-custom', 'semi-custom', 'ready-to-ship']
-  result.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
-
-  if (result.length === 0) {
+  if (!matchedAnyRoot) {
     return DEFAULT_NAV_MENU
   }
 
-  if (!result.some((it) => it.key === 'ready-to-ship')) {
-    result.push({
+  // Ensure all 8 canonical custom categories are available in the Custom dropdown
+  for (const cat of CANONICAL_CUSTOM_NAV_CATEGORIES) {
+    if (!customChildMap.has(cat.slug)) {
+      customChildMap.set(cat.slug, {
+        name: cat.name,
+        slug: cat.slug,
+        href: `/full-custom?type=${encodeURIComponent(cat.slug)}`,
+        grandChildrenMap: new Map(),
+      })
+    }
+  }
+
+  const customChildren: NavSubItem[] = Array.from(customChildMap.values())
+    .sort((a, b) => {
+      const ia = canonicalOrder.get(a.slug) ?? 999
+      const ib = canonicalOrder.get(b.slug) ?? 999
+      if (ia !== ib) return ia - ib
+      return a.name.localeCompare(b.name)
+    })
+    .map((entry) => ({
+      name: entry.name,
+      slug: entry.slug,
+      href: entry.href,
+      children: Array.from(entry.grandChildrenMap.values()),
+    }))
+
+  return [
+    {
+      key: 'full-custom',
+      name: 'Custom',
+      href: '/full-custom',
+      children: customChildren,
+    },
+    {
       key: 'ready-to-ship',
       name: 'Ready To Ship',
       href: '/ready-to-ship',
+      children: readyToShipChildren,
+    },
+    {
+      key: 'woman',
+      name: 'Woman',
+      href: '/shop?tag=woman',
+      hideShopAll: true,
       children: [],
-    })
-  }
-
-  result.push({
-    key: 'woman',
-    name: 'Woman',
-    href: '/shop?tag=woman',
-    hideShopAll: true,
-    children: [],
-  })
-
-  return result
+    },
+  ]
 }
 
 const DEFAULT_HERO_COPY = [
@@ -978,8 +1406,8 @@ const CURATED_CATEGORY_DEFS: ReadonlyArray<{
   {
     handle: 'ring',
     displayName: 'Rings',
-    subtitle: 'Full & Semi-Custom Signets',
-    matchHandles: ['fullsemi', 'ring'],
+    subtitle: 'Bespoke Signets & Iced Bands',
+    matchHandles: ['ring', 'fullsemi'],
     productKeywords: ['ring', 'band', 'signet'],
   },
   {
@@ -990,11 +1418,11 @@ const CURATED_CATEGORY_DEFS: ReadonlyArray<{
     productKeywords: ['earring', 'stud', 'hoop'],
   },
   {
-    handle: 'semi-custom',
-    displayName: 'Signature Designs',
-    subtitle: 'Ready-to-Personalize Icons',
-    matchHandles: ['semi-custom', 'grillz', 'ready-to-ship'],
-    productKeywords: ['custom', 'iced', 'grillz', 'watch'],
+    handle: 'grillz',
+    displayName: 'Grillz & Watches',
+    subtitle: 'Custom Grillz, Watches & Shades',
+    matchHandles: ['grillz', 'watch', 'glasses', 'high-custom', 'ready-to-ship'],
+    productKeywords: ['custom', 'iced', 'grillz', 'watch', 'glasses'],
   },
 ]
 

@@ -16,7 +16,9 @@ export function StructuredBlocksView({
   if (blocks.length === 0) return null
 
   return (
-    <div className={`space-y-3 text-[14px] leading-[1.7] text-[#404040] ${className}`}>
+    <div
+      className={`min-w-0 break-words [overflow-wrap:anywhere] space-y-3 text-[14px] leading-[1.7] text-[#404040] ${className}`}
+    >
       {blocks.map((block, idx) => {
         if (block.type === 'heading' && block.text) {
           return (
