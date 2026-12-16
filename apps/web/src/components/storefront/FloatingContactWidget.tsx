@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { ChevronRight, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
@@ -22,7 +22,7 @@ function BrandBadgeGlyph() {
     <span
       aria-hidden="true"
       data-testid="floating-contact-brand-badge"
-      className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#111111]"
+      className="hidden sm:inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#111111]"
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
@@ -41,24 +41,62 @@ function BrandBadgeGlyph() {
   )
 }
 
+function ChatBubbleDotsGlyph({
+  className,
+  viewBox = '0 0 24 24',
+  testId,
+}: {
+  className: string
+  viewBox?: string
+  testId?: string
+}) {
+  return (
+    <svg
+      viewBox={viewBox}
+      fill="none"
+      aria-hidden="true"
+      data-testid={testId}
+      className={className}
+    >
+      <path
+        d="M12 3.25C6.89 3.25 2.75 6.83 2.75 11.25c0 2.02.87 3.86 2.31 5.27-.19 1.44-.83 2.66-1.57 3.55-.16.19-.01.48.24.44 1.68-.26 3.31-.88 4.46-1.76 1.18.35 2.47.55 3.81.55 5.11 0 9.25-3.58 9.25-8.05S17.11 3.25 12 3.25Z"
+        fill="#FFFFFF"
+      />
+      <circle cx="8.4" cy="11.35" r="1.2" fill="#111111" />
+      <circle cx="12" cy="11.35" r="1.2" fill="#111111" />
+      <circle cx="15.6" cy="11.35" r="1.2" fill="#111111" />
+    </svg>
+  )
+}
+
+function MobileMedallionGlyph({ open }: { open: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="floating-contact-mobile-badge"
+      className="inline-flex sm:hidden h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white"
+    >
+      {open ? (
+        <ChevronDown
+          aria-hidden="true"
+          data-testid="floating-contact-mobile-close-icon"
+          className="h-[19px] w-[19px] shrink-0 text-white"
+          strokeWidth={2.4}
+        />
+      ) : (
+        <ChatBubbleDotsGlyph
+          viewBox="2 2 20 20"
+          testId="floating-contact-mobile-chat-icon"
+          className="h-[20px] w-[20px] shrink-0"
+        />
+      )}
+    </span>
+  )
+}
+
 function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
   if (id === 'sms') {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        aria-hidden="true"
-        className="h-[21px] w-[21px]"
-      >
-        <path
-          d="M12 3.25C6.89 3.25 2.75 6.83 2.75 11.25c0 2.02.87 3.86 2.31 5.27-.19 1.44-.83 2.66-1.57 3.55-.16.19-.01.48.24.44 1.68-.26 3.31-.88 4.46-1.76 1.18.35 2.47.55 3.81.55 5.11 0 9.25-3.58 9.25-8.05S17.11 3.25 12 3.25Z"
-          fill="#FFFFFF"
-        />
-        <circle cx="8.4" cy="11.35" r="1.2" fill="#111111" />
-        <circle cx="12" cy="11.35" r="1.2" fill="#111111" />
-        <circle cx="15.6" cy="11.35" r="1.2" fill="#111111" />
-      </svg>
-    )
+    return <ChatBubbleDotsGlyph className="h-[21px] w-[21px]" />
   }
 
   if (id === 'whatsapp') {
@@ -343,7 +381,7 @@ export function FloatingContactWidget() {
         </div>
       ) : null}
 
-      {/* White Monochrome Trigger Pill (Desktop) / Compact 48x48 White Circle (Mobile) */}
+      {/* White Monochrome Trigger Pill (Desktop >=640px) / S2 48x48 Chat-Bubble Medallion (Mobile <640px) */}
       <button
         ref={triggerRef}
         type="button"
@@ -359,8 +397,9 @@ export function FloatingContactWidget() {
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
-        className="inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.12)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
+        className="inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
       >
+        <MobileMedallionGlyph open={open} />
         <BrandBadgeGlyph />
         <span className="hidden sm:inline text-[14.5px] font-bold leading-none tracking-[-0.01em] text-[#111111] whitespace-nowrap">
           Contact us
