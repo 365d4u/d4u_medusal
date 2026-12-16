@@ -24,12 +24,24 @@ export interface StaffPageDefinition {
   paths?: string[]
 }
 
+export type StaffAuthMode = 'staff_iam' | 'password_emergency'
+
+export interface StaffApplicationEntry {
+  id?: string
+  key?: string
+  name?: string
+  url?: string
+  [key: string]: unknown
+}
+
 export interface StaffSession {
   authenticated: boolean
   pending_access?: boolean
+  auth_mode?: StaffAuthMode | null
   grant: StaffGrant | null
   auth_provider: string | null
   iam_profile: StaffIamProfile | null
+  applications?: StaffApplicationEntry[]
   user?: {
     id?: string
     email?: string | null
@@ -45,12 +57,21 @@ export interface StaffSession {
 
 export interface StaffIamPublicConfig {
   enabled: boolean
+  console_iam_enabled?: boolean
   password_login_enabled: boolean
   legacy_feishu_enabled: boolean
   start_path: string
   logout_path: string
   medusa_admin_url?: string | null
   storefront_url?: string | null
+}
+
+export interface StaffLogoutResponse {
+  ok: boolean
+  auth_mode?: StaffAuthMode | 'none' | null
+  mode?: string
+  upstream_session_revoked?: boolean
+  end_session_url?: string | null
 }
 
 export type FulfillmentStageNo = 1 | 2 | 3 | 4

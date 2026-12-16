@@ -6,6 +6,7 @@ import { adminApi, AdminApiError, registerUnauthorizedHandler } from './api-clie
 import type { StaffSession } from './admin-types'
 import { resolveNavPermissions, type NavPermissions } from './permissions'
 import { getPublicMedusaAdminUrl, getPublicStorefrontUrl } from './bff/config'
+import { isSafeEndSessionUrl } from './bff/cookies'
 
 interface StaffSessionContextValue {
   session: StaffSession | null
@@ -108,13 +109,23 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
   }, [refreshSession])
 
   const logout = React.useCallback(async () => {
+    setLoading(true)
+    setSession(null)
+    setPendingAccess(false)
+    setSidebarCounts({})
+    let endSessionUrl: string | null = null
     try {
-      await adminApi.logout()
+      const res = await adminApi.logout()
+      if (res?.end_session_url && isSafeEndSessionUrl(res.end_session_url)) {
+        endSessionUrl = res.end_session_url
+      }
     } catch {
       // Always clear local UI state
     }
-    setSession(null)
-    setSidebarCounts({})
+    if (endSessionUrl) {
+      window.location.assign(endSessionUrl)
+      return
+    }
     router.replace('/login')
   }, [router])
 

@@ -11,6 +11,7 @@ export const dynamic = 'force-dynamic'
 function buildFallback(): StaffIamPublicConfig {
   return {
     enabled: false,
+    console_iam_enabled: false,
     password_login_enabled: true,
     legacy_feishu_enabled: false,
     start_path: '/auth/staff/iam/start',
@@ -45,6 +46,10 @@ export async function GET() {
 
     const config: StaffIamPublicConfig = {
       enabled: raw.enabled === true,
+      console_iam_enabled:
+        typeof raw.console_iam_enabled === 'boolean'
+          ? raw.console_iam_enabled
+          : raw.enabled === true,
       password_login_enabled: raw.password_login_enabled === true,
       legacy_feishu_enabled: raw.legacy_feishu_enabled === true,
       start_path: safePath(raw.start_path, fallback.start_path),
