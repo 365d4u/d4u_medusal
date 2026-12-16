@@ -81,6 +81,12 @@ function createStrictPhase3MockMedusa() {
       email: 'wilson@365d4u.com',
       name: 'Wilson',
     },
+    tok_superadmin_2: {
+      role: 'superadmin',
+      userId: 'usr_sam_super',
+      email: 'sam.super@365d4u.com',
+      name: 'Sam Super',
+    },
     tok_staff_readonly: {
       role: 'staff_readonly',
       userId: 'usr_ada',
@@ -104,23 +110,32 @@ function createStrictPhase3MockMedusa() {
   const state = {
     // Tracking fault injection hooks
     failNextOverview503: true,
+    forceOverview403: false,
     corruptNextOverviewMissingMode: false,
     delayNextOverviewMs: 0,
     trackingMode: 'production' as 'dry_run' | 'test' | 'production',
     // Staff fault injection hooks
     failNextStaffGet503: false,
     omitAdaGrantInNextGet: false,
+    omitKevinGrantInNextGet: false,
     simulateConcurrentBindOnPreflight: false,
     staffAutomaticMode: false,
+    holdNextStaffGetForUser: null as string | null,
+    heldStaffGetRelease: null as (() => void) | null,
+    heldStaffGetCapturedPromise: null as Promise<void> | null,
+    heldStaffGetCapturedResolve: null as (() => void) | null,
     // Store fault injection hooks
     omitHomepageValueInNextGet: false,
     failConnectionsGet503Count: 0,
     failEmailLog503: false,
     expireNextEmailLog401: false,
     // Request counters / captures
+    overviewGetCount: 0,
+    staffMeGetCount: 0,
     websiteGetCount: 0,
     connectionsGetCount: 0,
-    capturedStaffPosts: [] as Array<Record<string, unknown>>,
+    capturedStaffPosts: [] as Array<{ status: number; body: Record<string, unknown> }>,
+    capturedPaymentPosts: [] as Array<Record<string, unknown>>,
     capturedWebsitePosts: [] as Array<Record<string, unknown>>,
     capturedConnectionsPosts: [] as Array<Record<string, unknown>>,
     capturedDispatchPosts: [] as Array<Record<string, unknown>>,
@@ -187,6 +202,21 @@ function createStrictPhase3MockMedusa() {
         updated_at: '2026-12-15T09:30:00.000Z',
       },
     },
+    {
+      id: 'usr_sam_super',
+      email: 'sam.super@365d4u.com',
+      first_name: 'Sam',
+      last_name: 'Super',
+      grant: {
+        enabled: true,
+        super_admin: true,
+        pages: staffPages.map(p => p.id),
+        create_invoices: true,
+        manage_payment_limit: true,
+        custom_order_role: 'admin',
+        updated_at: '2026-12-16T07:00:00.000Z',
+      },
+    },
   ]
 
   const iamIdentities: Array<{
@@ -226,6 +256,19 @@ function createStrictPhase3MockMedusa() {
       upstream_subject: 'ou_kevin_4419',
       user_id: null,
       last_login_at: '2026-12-16T10:05:00.000Z',
+      grant: null,
+    },
+    {
+      id: 'iam_pending_race',
+      issuer: 'https://iam.365d4u.com',
+      subject: 'iam_sub_race_04',
+      display_name: 'Chloe Race',
+      email: 'chloe.race@365d4u.com',
+      avatar_url: null,
+      upstream_provider: 'feishu',
+      upstream_subject: 'ou_race_7704',
+      user_id: null,
+      last_login_at: '2026-12-16T09:50:00.000Z',
       grant: null,
     },
     {
@@ -510,6 +553,7 @@ function createStrictPhase3MockMedusa() {
       const body = await readJsonBody(req)
       const email = String(body.email || '').toLowerCase()
       if (email === 'wilson@365d4u.com') return sendJson(200, { token: 'tok_superadmin' })
+      if (email === 'sam.super@365d4u.com') return sendJson(200, { token: 'tok_superadmin_2' })
       if (email === 'ada@365d4u.com') return sendJson(200, { token: 'tok_staff_readonly' })
       if (email === 'sam@365d4u.com') return sendJson(200, { token: 'tok_store_readonly' })
       if (email === 'maya@365d4u.com') return sendJson(200, { token: 'tok_email_only' })
@@ -528,6 +572,7 @@ function createStrictPhase3MockMedusa() {
     }
 
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      state.staffMeGetCount++
       if (state.expireNextEmailLog401) {
         return sendJson(401, { code: 'UNAUTHORIZED' })
       }
@@ -583,10 +628,14 @@ function createStrictPhase3MockMedusa() {
 
     // ---- Tracking Endpoints ----
     if (pathname === '/admin/tracking/overview' && method === 'GET') {
+      state.overviewGetCount++
       if (state.delayNextOverviewMs > 0) {
         const ms = state.delayNextOverviewMs
         state.delayNextOverviewMs = 0
         await new Promise(r => setTimeout(r, ms))
+      }
+      if (state.forceOverview403) {
+        return sendJson(403, { code: 'FORBIDDEN', message: 'Tracking analytics temporarily forbidden by policy' })
       }
       if (state.failNextOverview503) {
         state.failNextOverview503 = false
@@ -690,24 +739,49 @@ function createStrictPhase3MockMedusa() {
         }
         return u
       })
+      const projectedIam = iamIdentities.map(identity => {
+        if (state.omitKevinGrantInNextGet && identity.id === 'iam_pending_kevin') {
+          const { grant: _omitted, ...rest } = identity
+          return rest
+        }
+        return structuredClone(identity)
+      })
       state.omitAdaGrantInNextGet = false
-      return sendJson(200, {
+      state.omitKevinGrantInNextGet = false
+      const payload = {
         iam_enabled: true,
-        iam_identities: iamIdentities,
+        iam_identities: projectedIam,
         automatic: state.staffAutomaticMode,
-        users: projectedUsers,
+        users: structuredClone(projectedUsers),
         identities: [],
         pages: staffPages,
         self: actor.userId,
-      })
+      }
+      // P0 dual-context race helper: capture snapshot BEFORE holding response delivery!
+      if (state.holdNextStaffGetForUser && state.holdNextStaffGetForUser === actor.userId) {
+        state.holdNextStaffGetForUser = null
+        state.heldStaffGetCapturedResolve?.()
+        await new Promise<void>(resolve => {
+          state.heldStaffGetRelease = resolve
+        })
+        state.heldStaffGetRelease = null
+      }
+      return sendJson(200, payload)
     }
 
     if (pathname === '/admin/staff-access' && method === 'POST') {
       if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
       if (state.staffAutomaticMode) return sendJson(405, { code: 'NOT_ALLOWED', message: 'Automatic mode' })
       const body = await readJsonBody(req)
-      state.capturedStaffPosts.push(body)
       const bindingId = typeof body.iam_binding_id === 'string' ? body.iam_binding_id : ''
+      const createNewUser = body.create_new_user === true
+      const hasExpectedBinding = Object.prototype.hasOwnProperty.call(body, 'expected_binding_user_id')
+      const expectedBindingUserId =
+        typeof body.expected_binding_user_id === 'string' ? body.expected_binding_user_id : null
+      const hasExpectedGrantAt = Object.prototype.hasOwnProperty.call(body, 'expected_grant_updated_at')
+      const expectedGrantUpdatedAt =
+        typeof body.expected_grant_updated_at === 'string' ? body.expected_grant_updated_at : null
+
       const nextGrant = {
         enabled: body.enabled === true,
         super_admin: body.super_admin === true,
@@ -719,10 +793,38 @@ function createStrictPhase3MockMedusa() {
       }
       const binding = iamIdentities.find(i => i.id === bindingId)
       if (binding) {
-        const assignedUserId = (typeof body.user_id === 'string' && body.user_id) || binding.user_id || `usr_${binding.id}`
+        // P0 Backend transactional CAS enforcement
+        if (createNewUser && binding.user_id !== null) {
+          state.capturedStaffPosts.push({ status: 409, body })
+          return sendJson(409, {
+            code: 'CONFLICT',
+            message: 'IAM identity is already bound to an admin account',
+          })
+        }
+        if (hasExpectedBinding && (binding.user_id ?? null) !== expectedBindingUserId) {
+          state.capturedStaffPosts.push({ status: 409, body })
+          return sendJson(409, {
+            code: 'CONFLICT',
+            message: 'IAM binding changed concurrently',
+          })
+        }
+        const assignedUserId = createNewUser
+          ? `usr_${binding.id}`
+          : (typeof body.user_id === 'string' && body.user_id) || binding.user_id || `usr_${binding.id}`
+        const existingUser = staffUsers.find(u => u.id === assignedUserId)
+        if (
+          !createNewUser &&
+          hasExpectedGrantAt &&
+          (existingUser?.grant?.updated_at ?? null) !== expectedGrantUpdatedAt
+        ) {
+          state.capturedStaffPosts.push({ status: 409, body })
+          return sendJson(409, {
+            code: 'CONFLICT',
+            message: 'Target staff grant changed concurrently',
+          })
+        }
         binding.user_id = assignedUserId
         binding.grant = nextGrant
-        const existingUser = staffUsers.find(u => u.id === assignedUserId)
         if (existingUser) {
           existingUser.grant = nextGrant
         } else {
@@ -734,7 +836,25 @@ function createStrictPhase3MockMedusa() {
             grant: nextGrant,
           })
         }
+        state.capturedStaffPosts.push({ status: 200, body })
         return sendJson(200, { user_id: assignedUserId, grant: nextGrant })
+      }
+      const directUserId = typeof body.user_id === 'string' ? body.user_id : ''
+      const directUser = staffUsers.find(u => u.id === directUserId)
+      if (directUser) {
+        if (
+          hasExpectedGrantAt &&
+          (directUser.grant?.updated_at ?? null) !== expectedGrantUpdatedAt
+        ) {
+          state.capturedStaffPosts.push({ status: 409, body })
+          return sendJson(409, {
+            code: 'CONFLICT',
+            message: 'Target staff grant changed concurrently',
+          })
+        }
+        directUser.grant = nextGrant
+        state.capturedStaffPosts.push({ status: 200, body })
+        return sendJson(200, { user_id: directUser.id, grant: nextGrant })
       }
       return sendJson(400, { message: 'Administrator account not found' })
     }
@@ -772,9 +892,18 @@ function createStrictPhase3MockMedusa() {
     if (pathname === '/admin/store-management/payments' && method === 'POST') {
       if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
       const body = await readJsonBody(req)
+      const methods = body.methods as typeof paymentSettings.methods
+      // Strictly mirror backend `apps/backend/src/lib/store-management.ts:34-36` raw length check (P2)
+      if (
+        !Array.isArray(methods) ||
+        methods.some(m => typeof m.label !== 'string' || !m.label.trim() || m.label.length > 80)
+      ) {
+        return sendJson(400, { code: 'INVALID_DATA', message: 'Invalid payment method.' })
+      }
+      state.capturedPaymentPosts.push(body)
       paymentSettings = {
         ...paymentSettings,
-        methods: (body.methods as typeof paymentSettings.methods) || paymentSettings.methods,
+        methods,
         ocean: (body.ocean as typeof paymentSettings.ocean) || paymentSettings.ocean,
         revision: paymentSettings.revision + 1,
       }
@@ -857,14 +986,14 @@ function createStrictPhase3MockMedusa() {
     return sendJson(404, { code: 'NOT_FOUND', message: `Unhandled mock path ${method} ${pathname}` })
   })
 
-  return { server, state }
+  return { server, state, staffUsers, websiteStore }
 }
 
 test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', async t => {
   mkdirSync(SCREENSHOT_DIR, { recursive: true })
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
-  const { server: mockServer, state } = createStrictPhase3MockMedusa()
+  const { server: mockServer, state, staffUsers, websiteStore } = createStrictPhase3MockMedusa()
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
@@ -1045,9 +1174,42 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.click('[data-testid="staff-save-btn"]')
       await page.waitForSelector('[data-testid="staff-permission-sheet"]', { state: 'detached' })
       assert.equal(state.capturedStaffPosts.length, 1)
-      assert.equal(state.capturedStaffPosts[0].super_admin, false, 'P0-1: payload super_admin must be false')
-      assert.deepEqual(state.capturedStaffPosts[0].pages, ['orders', 'tracking'])
-      assert.equal(state.capturedStaffPosts[0].custom_order_role, 'staff')
+      assert.equal(state.capturedStaffPosts[0].status, 200)
+      assert.equal(state.capturedStaffPosts[0].body.create_new_user, true, 'P0 CAS: iam_create must send create_new_user=true')
+      assert.equal(state.capturedStaffPosts[0].body.expected_binding_user_id, null, 'P0 CAS: iam_create must send expected_binding_user_id=null')
+      assert.equal(state.capturedStaffPosts[0].body.super_admin, false, 'P0-1: payload super_admin must be false')
+      assert.deepEqual(state.capturedStaffPosts[0].body.pages, ['orders', 'tracking'])
+      assert.equal(state.capturedStaffPosts[0].body.custom_order_role, 'staff')
+
+      // P1-A: Preflight returning missing `grant` on iam_create (Kevin) MUST NOT crash page; shows error + Retry!
+      await page.click('[data-testid="iam-edit-btn-iam_pending_kevin"]')
+      await page.waitForSelector('[data-testid="staff-permission-sheet"]')
+      state.omitKevinGrantInNextGet = true
+      await page.click('[data-testid="staff-save-btn"]')
+      await page.waitForSelector('[data-testid="staff-sheet-error"]')
+      await page.waitForSelector('[data-testid="staff-sheet-retry-btn"]')
+      assert.equal(state.capturedStaffPosts.length, 1, 'P1-A: preflight missing Kevin grant must send 0 POST')
+      // Recover via local Retry button inside sheet
+      await page.click('[data-testid="staff-sheet-retry-btn"]')
+      await page.waitForTimeout(200)
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(150)
+
+      // P1-A: Preflight returning missing `grant` on iam_bind (Ada) MUST NOT crash page; shows error + Retry!
+      await page.click('[data-testid="iam-edit-btn-iam_pending_kevin"]')
+      await page.waitForSelector('[data-testid="staff-permission-sheet"]')
+      await page.click('[data-testid="staff-mode-iam-bind"]')
+      await page.click('[data-testid="staff-bind-user-select"]')
+      await page.getByRole('option', { name: /Ada Lin/ }).click()
+      state.omitAdaGrantInNextGet = true
+      await page.click('[data-testid="staff-save-btn"]')
+      await page.waitForSelector('[data-testid="staff-sheet-error"]')
+      await page.waitForSelector('[data-testid="staff-sheet-retry-btn"]')
+      assert.equal(state.capturedStaffPosts.length, 1, 'P1-A: preflight missing Ada grant must send 0 POST')
+      await page.click('[data-testid="staff-sheet-retry-btn"]')
+      await page.waitForTimeout(200)
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(150)
 
       // P0-2: Concurrent bind conflict caught on preflight GET before POST!
       await page.click('[data-testid="iam-edit-btn-iam_pending_kevin"]')
@@ -1058,6 +1220,71 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(state.capturedStaffPosts.length, 1, 'P0-2: concurrent bind conflict must abort POST')
       await page.keyboard.press('Escape')
       await page.waitForTimeout(150)
+
+      // P0 CAS (Dual-Context Interleaved Concurrency):
+      // Wilson clicks Save (iam_create) on `iam_pending_race`; we hold Wilson's preflight GET response
+      // AFTER it read `user_id=null`. Meanwhile Sam Super (Context B) binds `iam_pending_race` to Ada!
+      // When Wilson's preflight releases, Wilson sends `create_new_user: true, expected_binding_user_id: null`;
+      // backend MUST reject with 409 Conflict, Wilson sees 409 error in open sheet, and Ada's grant stays intact!
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const pageB = await contextB.newPage()
+      pageB.setDefaultTimeout(10_000)
+      const pageBErrors: string[] = []
+      pageB.on('pageerror', err => pageBErrors.push(err.message))
+      try {
+        await pageB.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+        const toggleB = pageB.locator('[data-testid="login-emergency-password-toggle"]')
+        if ((await toggleB.count()) > 0 && (await pageB.locator('#login-email').count()) === 0) {
+          await toggleB.click()
+          await pageB.waitForSelector('#login-email')
+        }
+        await pageB.fill('#login-email', 'sam.super@365d4u.com')
+        await pageB.fill('#login-password', 'secret123')
+        await pageB.click('[data-testid="login-submit"]')
+        await pageB.waitForURL(u => !u.pathname.startsWith('/login'))
+        await pageB.goto(`${baseUrl}/settings/staff`, { waitUntil: 'networkidle' })
+
+        // Both superadmins open pending `iam_pending_race`
+        await page.click('[data-testid="iam-edit-btn-iam_pending_race"]')
+        await page.waitForSelector('[data-testid="staff-permission-sheet"]')
+        await pageB.click('[data-testid="iam-edit-btn-iam_pending_race"]')
+        await pageB.waitForSelector('[data-testid="staff-permission-sheet"]')
+
+        // Arm hold on Wilson's preflight GET
+        state.heldStaffGetCapturedPromise = new Promise<void>(resolve => {
+          state.heldStaffGetCapturedResolve = resolve
+        })
+        state.holdNextStaffGetForUser = 'usr_wilson'
+        await page.click('[data-testid="staff-save-btn"]')
+        await state.heldStaffGetCapturedPromise
+
+        // While Wilson's preflight GET is held (already read user_id=null), Sam binds Chloe Race -> Ada!
+        await pageB.click('[data-testid="staff-mode-iam-bind"]')
+        await pageB.click('[data-testid="staff-bind-user-select"]')
+        await pageB.getByRole('option', { name: /Ada Lin/ }).click()
+        await pageB.click('[data-testid="staff-save-btn"]')
+        await pageB.waitForSelector('[data-testid="staff-permission-sheet"]', { state: 'detached' })
+
+        // Release Wilson's stale preflight -> Wilson sends POST with CAS fields -> Backend returns 409!
+        state.heldStaffGetRelease?.()
+        await page.waitForSelector('[data-testid="staff-sheet-error"]')
+        const conflictText = await page.locator('[data-testid="staff-sheet-error"]').innerText()
+        assert.ok(conflictText.includes('409'), `P0 CAS: expected 409 conflict banner, got: ${conflictText}`)
+        assert.equal(await page.locator('[data-testid="staff-save-btn"]').isDisabled(), true, 'P0 CAS: stale save must stay disabled after 409')
+        const lastPost = state.capturedStaffPosts[state.capturedStaffPosts.length - 1]
+        assert.equal(lastPost.status, 409, 'P0 CAS: second interleaved write must be rejected with 409')
+        const adaRecord = staffUsers.find(u => u.id === 'usr_ada')
+        assert.deepEqual(
+          adaRecord?.grant.pages,
+          ['orders', 'custom-orders', 'tracking'],
+          'P0 CAS: Ada page permissions MUST remain intact and NOT be overwritten by []!'
+        )
+        assert.deepEqual(pageBErrors, [])
+        await page.keyboard.press('Escape')
+        await page.waitForTimeout(150)
+      } finally {
+        await contextB.close()
+      }
 
       // P1-6: Refresh 503 must show '—' instead of '0' or '所有 IAM 身份均已开通'
       state.failNextStaffGet503 = true
@@ -1115,6 +1342,62 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(savedAds[0].id, 'banner_01', 'P1-8: unknown field id must be preserved')
       assert.equal(savedAds[0].color, '#111111', 'P1-8: unknown field color must be preserved')
 
+      // P1-B: Edit homepage_settings unsaved draft -> switch to waterfall_ads -> edit & save ONLY waterfall_ads
+      // -> homepage_settings unsaved draft & dirty dot MUST be preserved!
+      await page.fill('[data-testid="top-ad-text-0"]', 'UNSAVED draft banner')
+      await page.fill('[data-testid="hp-field-contact_email"]', 'draft@example.test')
+      await page.click('[data-testid="website-section-btn-waterfall_ads"]')
+      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_1"]}')
+      await page.waitForSelector('[data-testid="website-section-dirty-homepage_settings"]')
+      await page.waitForSelector('[data-testid="website-section-dirty-waterfall_ads"]')
+      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
+      await page.waitForTimeout(250)
+      assert.equal(state.capturedWebsitePosts.length, 2)
+      assert.equal(state.capturedWebsitePosts[1].key, 'waterfall_ads')
+      // Switch back to homepage_settings: unsaved draft MUST still be intact!
+      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'UNSAVED draft banner',
+        'P1-B: saving waterfall_ads must NOT wipe unsaved homepage top_ad draft'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'draft@example.test',
+        'P1-B: saving waterfall_ads must NOT wipe unsaved homepage email draft'
+      )
+      assert.ok((await page.locator('[data-testid="website-section-dirty-homepage_settings"]').count()) > 0)
+
+      // P1-B remote conflict detection: mutate homepage_settings remotely, save waterfall_ads again ->
+      // homepage_settings keeps local draft AND shows remote conflict banner!
+      websiteStore.homepage_settings = {
+        ...websiteStore.homepage_settings,
+        data: {
+          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
+          contact_email: 'remote-updated@365d4u.com',
+        },
+      }
+      await page.click('[data-testid="website-section-btn-waterfall_ads"]')
+      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_1","wf_2"]}')
+      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
+      await page.waitForTimeout(250)
+      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
+      assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'UNSAVED draft banner')
+      await page.click('[data-testid="website-conflict-accept-remote-btn"]')
+      assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'remote-updated@365d4u.com')
+
+      // P2: Payment label 80 'A's + trailing space trims consistently in validation & POST (accepted 200!)
+      await page.click('[data-testid="store-subtab-payments"]')
+      await page.waitForSelector('[data-testid="store-section-payments"] input')
+      const eightyPlusSpace = `${'A'.repeat(80)} `
+      await page.locator('[data-testid="store-section-payments"] table input').first().fill(eightyPlusSpace)
+      await page.locator('[data-testid="store-section-payments"] button:has-text("Save Payment"), [data-testid="store-section-payments"] button:has-text("保存支付配置")').click()
+      await page.waitForTimeout(250)
+      assert.equal(state.capturedPaymentPosts.length, 1, 'P2: trimmed 80-char label must pass and submit 200')
+      const postedMethods = state.capturedPaymentPosts[0].methods as Array<{ label: string }>
+      assert.equal(postedMethods[0].label, 'A'.repeat(80), 'P2: POST payload must send exact trimmed 80-char label')
+
       // P1-5: Payment connections 503 MUST NOT enter an infinite retry loop!
       state.connectionsGetCount = 0
       state.failConnectionsGet503Count = 1
@@ -1148,6 +1431,45 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       state.expireNextEmailLog401 = true
       await page.click('[data-testid="email-log-refresh-btn"]')
       await page.waitForURL(u => u.pathname.startsWith('/login'))
+    })
+
+    await t.test('4. Tracking P1-C: persistent 403 on overview refreshes session at most once and NEVER loops', async () => {
+      state.expireNextEmailLog401 = false
+      await signIn('wilson@365d4u.com')
+      // Wait for post-login landing page session load to settle before arming counters
+      await page.waitForSelector('[data-testid="sidebar-locale-toggle"]')
+      await page.waitForLoadState('networkidle')
+      state.overviewGetCount = 0
+      state.staffMeGetCount = 0
+      state.forceOverview403 = true
+      await page.goto(`${baseUrl}/analytics/tracking`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="tracking-overview-error"]')
+      const overviewAfterSettle = state.overviewGetCount
+      const staffMeAfterSettle = state.staffMeGetCount
+      // Wait 700ms with zero manual retries — previously looped >50 times in 600ms!
+      await page.waitForTimeout(700)
+      assert.ok(
+        state.overviewGetCount <= 2,
+        `P1-C: expected at most 2 overview requests on persistent 403, got ${state.overviewGetCount}`
+      )
+      assert.ok(
+        state.staffMeGetCount <= 2,
+        `P1-C: expected at most 2 /staff-access/me requests on persistent 403, got ${state.staffMeGetCount}`
+      )
+      assert.equal(
+        state.overviewGetCount,
+        overviewAfterSettle,
+        'P1-C: zero additional overview requests while sitting in 403 error state'
+      )
+      assert.equal(
+        state.staffMeGetCount,
+        staffMeAfterSettle,
+        'P1-C: zero additional /staff-access/me requests while sitting in 403 error state'
+      )
+      // Manual retry recovers cleanly once 403 clears
+      state.forceOverview403 = false
+      await page.click('[data-testid="tracking-overview-retry-btn"]')
+      await page.waitForSelector('[data-testid="tracking-adapter-card-meta_capi"]')
     })
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)

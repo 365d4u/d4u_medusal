@@ -27,6 +27,7 @@ import {
   isTrackingEventReplayable,
   looksLikeMaskedSecret,
   normalizeBlockedWords,
+  normalizeStorePaymentSettings,
   parseTrackingOverviewStrict,
   reorderTopAds,
   sortIamIdentities,
@@ -246,6 +247,7 @@ test('Phase 3 Staff IAM: integrity validation (P0-2), sorting, self-lockout, and
     userId: '',
     iamBindingId: 'b_pending_new',
     selectedIamIdentity: identities[1],
+    expectedBindingUserId: null,
     enabled: true,
     superAdmin: false,
     pages: ['orders', 'custom-orders', 'orders'],
@@ -259,6 +261,8 @@ test('Phase 3 Staff IAM: integrity validation (P0-2), sorting, self-lockout, and
   if (validCreate.ok) {
     assert.deepEqual(validCreate.payload, {
       iam_binding_id: 'b_pending_new',
+      create_new_user: true,
+      expected_binding_user_id: null,
       enabled: true,
       super_admin: false,
       pages: ['orders', 'custom-orders'],
@@ -266,6 +270,55 @@ test('Phase 3 Staff IAM: integrity validation (P0-2), sorting, self-lockout, and
       create_invoices: true,
       manage_payment_limit: false,
     })
+  }
+
+  // P0 CAS: iam_bind carries expected_binding_user_id and expected_grant_updated_at
+  const validBind = buildStaffAccessSubmitPayload({
+    iamEnabled: true,
+    selfUserId: 'usr_super',
+    mode: 'iam_bind',
+    userId: 'usr_ada',
+    iamBindingId: 'b_pending_new',
+    selectedIamIdentity: identities[1],
+    expectedBindingUserId: null,
+    expectedGrantUpdatedAt: '2026-12-15T09:30:00.000Z',
+    enabled: true,
+    superAdmin: false,
+    pages: ['orders'],
+    customOrderRole: 'staff',
+    createInvoices: false,
+    managePaymentLimit: false,
+    validPageIds: STAFF_PAGE_IDS,
+    locale: 'en',
+  })
+  assert.equal(validBind.ok, true)
+  if (validBind.ok) {
+    assert.equal(validBind.payload.expected_binding_user_id, null)
+    assert.equal(validBind.payload.expected_grant_updated_at, '2026-12-15T09:30:00.000Z')
+    assert.equal(validBind.payload.create_new_user, undefined)
+  }
+
+  // P0 CAS: user_edit carries expected_grant_updated_at (or null if unconfigured)
+  const validUserEdit = buildStaffAccessSubmitPayload({
+    iamEnabled: true,
+    selfUserId: 'usr_super',
+    mode: 'user_edit',
+    userId: 'usr_ada',
+    iamBindingId: '',
+    expectedGrantUpdatedAt: null,
+    enabled: true,
+    superAdmin: false,
+    pages: ['orders'],
+    customOrderRole: 'finance',
+    createInvoices: true,
+    managePaymentLimit: false,
+    validPageIds: STAFF_PAGE_IDS,
+    locale: 'zh-CN',
+  })
+  assert.equal(validUserEdit.ok, true)
+  if (validUserEdit.ok) {
+    assert.equal(validUserEdit.payload.expected_grant_updated_at, null)
+    assert.equal(validUserEdit.payload.user_id, 'usr_ada')
   }
 
   for (const pageId of STAFF_PAGE_IDS) {
@@ -344,6 +397,46 @@ test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra fi
       ocean: { enabled: true, threshold: 1500, currency: 'usd' },
     }).ok,
     true
+  )
+  // P2: 80 'A's + trailing space trims to exact 80 chars in BOTH validation and normalized payload
+  const eightyPlusSpace = `${'A'.repeat(80)} `
+  const trimmedCheck = validateStorePaymentSettings({
+    revision: 1,
+    methods: [
+      { ...allThree[0], label: eightyPlusSpace },
+      allThree[1],
+      allThree[2],
+    ],
+    ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+  })
+  assert.equal(trimmedCheck.ok, true)
+  if (trimmedCheck.ok) {
+    assert.equal(trimmedCheck.normalized.methods[0].label.length, 80)
+    assert.equal(trimmedCheck.normalized.methods[0].label, 'A'.repeat(80))
+    assert.deepEqual(
+      trimmedCheck.normalized,
+      normalizeStorePaymentSettings({
+        revision: 1,
+        methods: [
+          { ...allThree[0], label: eightyPlusSpace },
+          allThree[1],
+          allThree[2],
+        ],
+        ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+      })
+    )
+  }
+  assert.equal(
+    validateStorePaymentSettings({
+      revision: 1,
+      methods: [
+        { ...allThree[0], label: 'A'.repeat(81) },
+        allThree[1],
+        allThree[2],
+      ],
+      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+    }).ok,
+    false
   )
   assert.equal(
     validateStorePaymentSettings({

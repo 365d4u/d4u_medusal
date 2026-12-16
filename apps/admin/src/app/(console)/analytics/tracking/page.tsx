@@ -11,16 +11,21 @@ import { TrackingWorkbench } from '@/components/tracking/tracking-workbench'
 
 export default function TrackingAnalyticsPage() {
   const { t } = useAdminI18n()
-  const { permissions, loading, refreshSession } = useStaffSession()
+  const { session, permissions, loading, refreshSession } = useStaffSession()
+  const unauthorizedInFlightRef = React.useRef(false)
 
   React.useEffect(() => {
     registerPhase3UnauthorizedHandler(() => {
-      void refreshSession()
+      if (unauthorizedInFlightRef.current) return
+      unauthorizedInFlightRef.current = true
+      void refreshSession().finally(() => {
+        unauthorizedInFlightRef.current = false
+      })
     })
     return () => registerPhase3UnauthorizedHandler(null)
   }, [refreshSession])
 
-  if (loading) {
+  if (loading && !session) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-10 w-64" />

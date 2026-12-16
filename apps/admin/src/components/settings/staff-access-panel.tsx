@@ -17,6 +17,7 @@ import {
   UserCog,
   Users,
 } from 'lucide-react'
+import { AdminApiError } from '@/lib/api-client'
 import type { StaffGrant, StaffRole } from '@/lib/admin-types'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
@@ -114,12 +115,14 @@ function grantToFields(grant: StaffGrant | null | undefined): GrantFields {
   }
 }
 
-function canonicalGrantSnapshot(grant: StaffGrant | null): string {
+function canonicalGrantSnapshot(grant: StaffGrant | null | undefined): string {
+  if (grant === undefined) return 'corrupted:missing'
   if (grant === null) return 'null'
+  if (typeof grant !== 'object' || Array.isArray(grant)) return 'corrupted:invalid'
   return JSON.stringify({
     enabled: grant.enabled === true,
     super_admin: grant.super_admin === true,
-    pages: [...(grant.pages || [])].sort(),
+    pages: Array.isArray(grant.pages) ? [...grant.pages].sort() : [],
     custom_order_role: grant.custom_order_role || 'staff',
     create_invoices: grant.create_invoices === true,
     manage_payment_limit: grant.manage_payment_limit === true,
@@ -129,6 +132,7 @@ function canonicalGrantSnapshot(grant: StaffGrant | null): string {
 }
 
 function iamBindingFingerprint(identity: StaffIamIdentityRecord): string {
+  if (!validateStaffIamIntegrity(identity).valid) return 'corrupted:iam'
   return JSON.stringify([
     identity.id,
     identity.issuer,
@@ -139,6 +143,7 @@ function iamBindingFingerprint(identity: StaffIamIdentityRecord): string {
 }
 
 function userFingerprint(user: StaffUserRecord): string {
+  if (!validateStaffUserIntegrity(user).valid) return 'corrupted:user'
   return JSON.stringify([user.id, canonicalGrantSnapshot(user.grant)])
 }
 
@@ -188,6 +193,9 @@ export function StaffAccessPanel() {
   // P1-1: Track IAM identity snapshot & target user snapshot independently
   const [iamSnapshot, setIamSnapshot] = React.useState<string | null>(null)
   const [userSnapshot, setUserSnapshot] = React.useState<string | null>(null)
+  // P0 CAS: Track expected server-side preconditions for atomic backend transactional CAS
+  const [expectedBindingUserId, setExpectedBindingUserId] = React.useState<string | null>(null)
+  const [expectedGrantUpdatedAt, setExpectedGrantUpdatedAt] = React.useState<string | null>(null)
   const [submitError, setSubmitError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
 
@@ -245,7 +253,10 @@ export function StaffAccessPanel() {
   )
   const boundIamCount = sortedIam.length - pendingIamCount
   const disabledUsersCount = React.useMemo(
-    () => (data?.users || []).filter(u => u.grant && !u.grant.enabled).length,
+    () =>
+      (data?.users || []).filter(
+        u => validateStaffUserIntegrity(u).valid && u.grant !== null && !u.grant.enabled
+      ).length,
     [data?.users]
   )
 
@@ -253,9 +264,11 @@ export function StaffAccessPanel() {
     const q = searchQuery.trim().toLowerCase()
     return sortedIam.filter(item => {
       const boundUser = item.user_id ? userById.get(item.user_id) : undefined
-      const effectiveGrant = boundUser?.grant ?? item.grant
+      const boundValid = boundUser ? validateStaffUserIntegrity(boundUser).valid : false
+      const iamValid = validateStaffIamIntegrity(item).valid
+      const effectiveGrant = boundValid ? boundUser?.grant : iamValid ? item.grant : null
       const isPending = !item.user_id
-      const isDisabled = !isPending && effectiveGrant?.enabled === false
+      const isDisabled = !isPending && effectiveGrant !== null && effectiveGrant !== undefined && effectiveGrant.enabled === false
 
       if (statusFilter === 'pending' && !isPending) return false
       if (statusFilter === 'bound' && isPending) return false
@@ -284,7 +297,7 @@ export function StaffAccessPanel() {
   const filteredUsers = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return (data?.users || []).filter(u => {
-      const isDisabled = u.grant?.enabled === false
+      const isDisabled = validateStaffUserIntegrity(u).valid && u.grant !== null && u.grant.enabled === false
       if (statusFilter === 'disabled' && !isDisabled) return false
       if (statusFilter === 'pending') return false
       if (q) {
@@ -328,6 +341,8 @@ export function StaffAccessPanel() {
       setForm(nextForm)
       setIamSnapshot(iamBindingFingerprint(identity))
       setUserSnapshot(userFingerprint(boundUser))
+      setExpectedBindingUserId(identity.user_id ?? null)
+      setExpectedGrantUpdatedAt(boundUser.grant?.updated_at ?? null)
     } else {
       const freshCreate = minimalCreateGrantFields()
       setCreateDraft(freshCreate)
@@ -339,6 +354,8 @@ export function StaffAccessPanel() {
       })
       setIamSnapshot(iamBindingFingerprint(identity))
       setUserSnapshot(null)
+      setExpectedBindingUserId(null)
+      setExpectedGrantUpdatedAt(null)
     }
     setSubmitError(null)
     setSheetOpen(true)
@@ -364,6 +381,8 @@ export function StaffAccessPanel() {
     })
     setIamSnapshot(null)
     setUserSnapshot(userFingerprint(user))
+    setExpectedBindingUserId(null)
+    setExpectedGrantUpdatedAt(user.grant?.updated_at ?? null)
     setSubmitError(null)
     setSheetOpen(true)
   }
@@ -397,13 +416,23 @@ export function StaffAccessPanel() {
   const isStale = React.useMemo(() => {
     if (listState !== 'loaded' || !data || !form) return true
     if (form.iam_binding_id) {
-      if (!selectedIam || !iamSnapshot || iamBindingFingerprint(selectedIam) !== iamSnapshot) {
+      if (
+        !selectedIam ||
+        !validateStaffIamIntegrity(selectedIam).valid ||
+        !iamSnapshot ||
+        iamBindingFingerprint(selectedIam) !== iamSnapshot
+      ) {
         return true
       }
     }
     if (form.mode === 'iam_bind' || form.mode === 'user_edit') {
       if (form.user_id) {
-        if (!selectedUser || !userSnapshot || userFingerprint(selectedUser) !== userSnapshot) {
+        if (
+          !selectedUser ||
+          !validateStaffUserIntegrity(selectedUser).valid ||
+          !userSnapshot ||
+          userFingerprint(selectedUser) !== userSnapshot
+        ) {
           return true
         }
       }
@@ -462,6 +491,7 @@ export function StaffAccessPanel() {
         : prev
     )
     setUserSnapshot(null)
+    setExpectedGrantUpdatedAt(null)
     setSubmitError(null)
   }
 
@@ -479,6 +509,7 @@ export function StaffAccessPanel() {
         : prev
     )
     setUserSnapshot(null)
+    setExpectedGrantUpdatedAt(null)
     setSubmitError(null)
   }
 
@@ -494,6 +525,7 @@ export function StaffAccessPanel() {
         )
       )
       setUserSnapshot(null)
+      setExpectedGrantUpdatedAt(null)
       return
     }
     setForm(prev =>
@@ -506,8 +538,9 @@ export function StaffAccessPanel() {
           }
         : prev
     )
-    // P1-1: Synchronously establish target user baseline snapshot for selected user
+    // P1-1 & P0 CAS: Synchronously establish target user baseline snapshot & expected updated_at
     setUserSnapshot(userFingerprint(targetUser))
+    setExpectedGrantUpdatedAt(targetUser.grant?.updated_at ?? null)
     setSubmitError(null)
   }
 
@@ -555,6 +588,10 @@ export function StaffAccessPanel() {
       iamBindingId: form.iam_binding_id,
       selectedIamIdentity:
         form.mode === 'iam_create' || form.mode === 'iam_bind' ? selectedIam : null,
+      expectedBindingUserId:
+        form.mode === 'iam_create' ? null : form.mode === 'iam_bind' ? expectedBindingUserId : undefined,
+      expectedGrantUpdatedAt:
+        form.mode === 'iam_bind' || form.mode === 'user_edit' ? expectedGrantUpdatedAt : undefined,
       enabled: form.enabled,
       superAdmin: form.super_admin,
       pages: form.pages,
@@ -668,6 +705,8 @@ export function StaffAccessPanel() {
       setForm(null)
       setIamSnapshot(null)
       setUserSnapshot(null)
+      setExpectedBindingUserId(null)
+      setExpectedGrantUpdatedAt(null)
       setSubmitError(null)
 
       const refreshed = await loadList()
@@ -686,7 +725,19 @@ export function StaffAccessPanel() {
         )
       }
     } catch (err) {
-      setSubmitError(formatPhase3Error(err, localeRef.current))
+      if (err instanceof AdminApiError && err.status === 409) {
+        // P0 CAS: Backend rejected concurrent mutation with 409 Conflict.
+        // Keep drawer open (never pretend success), refresh list so stale draft is locked, and explain conflict.
+        const detail = err.message && err.message !== `HTTP 409` ? ` (${err.message})` : ''
+        setSubmitError(
+          localeRef.current === 'en'
+            ? `Conflict (409): this 365D IAM identity or staff account was modified concurrently on the server${detail}. Your save was rejected and the list has been refreshed; close and reopen to verify.`
+            : `并发冲突拦截（409）：该 365D IAM 身份或账号权限刚刚在服务端被其他管理员修改或绑定${detail}，本次写入已被拒绝。列表已刷新，请关闭抽屉重新核对。`
+        )
+        void loadList()
+      } else {
+        setSubmitError(formatPhase3Error(err, localeRef.current))
+      }
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -1211,9 +1262,12 @@ export function StaffAccessPanel() {
                         </TableCell>
                         <TableCell>
                           {isPending ? (
-                            <span className="text-xs text-amber-800">
-                              {t('尚未分配运营台账号（Admin Access Pending）', 'No bound admin account yet')}
-                            </span>
+                            <div className="space-y-1">
+                              <span className="text-xs text-amber-800">
+                                {t('尚未分配运营台账号（Admin Access Pending）', 'No bound admin account yet')}
+                              </span>
+                              {!rowIntact && <div>{renderGrantBadges(effectiveGrant, false)}</div>}
+                            </div>
                           ) : (
                             <div className="space-y-1">
                               <div className="text-xs font-medium text-foreground">
@@ -1410,7 +1464,23 @@ export function StaffAccessPanel() {
                   {submitError && (
                     <Alert variant="destructive" data-testid="staff-sheet-error">
                       <AlertTriangle className="h-4 w-4" />
-                      <AlertDescription>{submitError}</AlertDescription>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <AlertDescription>{submitError}</AlertDescription>
+                        {(!targetIntegrityValid || isStale || listState === 'error') && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="bg-background shrink-0"
+                            disabled={listState === 'loading' || submitting}
+                            onClick={() => void loadList()}
+                            data-testid="staff-sheet-retry-btn"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            {t('重试刷新', 'Retry')}
+                          </Button>
+                        )}
+                      </div>
                     </Alert>
                   )}
 

@@ -100,6 +100,10 @@ type FetchStatus = 'loading' | 'loaded' | 'error'
 
 const PAGE_LIMIT = 25
 
+// P1-C: Module-level guard survives AdminShell unmounting children while `refreshSession()` toggles `loading`.
+// Guarantees persistent 403 responses trigger at most ONE session refresh per staff user (zero request loops).
+const trackingForbiddenRefreshedUsers = new Set<string>()
+
 type PendingWriteConfirm =
   | { seq: number; kind: 'dispatch'; latestOverview: AdminTrackingOverviewResponse }
   | { seq: number; kind: 'replay'; target: ReplayTarget; latestOverview: AdminTrackingOverviewResponse }
@@ -108,8 +112,11 @@ export function TrackingWorkbench() {
   const { locale, t } = useAdminI18n()
   const localeRef = React.useRef(locale)
   localeRef.current = locale
-  const { permissions, refreshSession } = useStaffSession()
+  const { session, permissions, refreshSession } = useStaffSession()
   const isSuperAdmin = permissions.isSuperAdmin
+  const sessionUserKey = session?.user?.id || '__anonymous__'
+  const sessionUserKeyRef = React.useRef(sessionUserKey)
+  sessionUserKeyRef.current = sessionUserKey
 
   const [activeTab, setActiveTab] = React.useState<TrackingTabKey>('overview')
   const [timeWindow, setTimeWindow] = React.useState<TrackingTimeWindow>('all')
@@ -187,7 +194,14 @@ export function TrackingWorkbench() {
 
   const handleAuthError = React.useCallback(
     (err: unknown) => {
-      if (err instanceof AdminApiError && (err.status === 401 || err.status === 403)) {
+      if (!(err instanceof AdminApiError)) return
+      // Note: 401 is handled once by the registered phase3 unauthorized handler -> refreshSession -> /login.
+      // For 403, refresh the staff session AT MOST ONCE per user so a persistent backend 403 while
+      // /staff-access/me still grants access never causes an infinite unmount/remount request loop (P1-C).
+      if (err.status === 403) {
+        const key = sessionUserKeyRef.current
+        if (trackingForbiddenRefreshedUsers.has(key)) return
+        trackingForbiddenRefreshedUsers.add(key)
         void refreshSession()
       }
     },
@@ -344,6 +358,17 @@ export function TrackingWorkbench() {
   React.useEffect(() => {
     void loadAttributions()
   }, [loadAttributions, refreshTick])
+
+  React.useEffect(() => {
+    if (
+      overviewStatus === 'loaded' &&
+      eventsStatus === 'loaded' &&
+      dispatchStatus === 'loaded' &&
+      attributionsStatus === 'loaded'
+    ) {
+      trackingForbiddenRefreshedUsers.delete(sessionUserKey)
+    }
+  }, [overviewStatus, eventsStatus, dispatchStatus, attributionsStatus, sessionUserKey])
 
   const handleRefreshAll = () => {
     setRefreshTick(prev => prev + 1)
@@ -668,13 +693,17 @@ export function TrackingWorkbench() {
         </div>
       </div>
 
-      {/* Honest 503 / Load Error Alert for Overview */}
+      {/* Honest 503 / 403 / Load Error Alert for Overview */}
       {overviewStatus === 'error' && overviewError && (
         <Alert variant="destructive" data-testid="tracking-overview-error">
           <AlertTriangle className="h-4 w-4" />
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <AlertTitle>{t('追踪概览数据加载失败', 'Unable to load tracking overview')}</AlertTitle>
+              <AlertTitle>
+                {overviewErrorObj instanceof AdminApiError && overviewErrorObj.status === 403
+                  ? t('追踪概览访问被拒绝（403）', 'Tracking overview access denied (403)')
+                  : t('追踪概览数据加载失败', 'Unable to load tracking overview')}
+              </AlertTitle>
               <AlertDescription>{overviewError}</AlertDescription>
             </div>
             <Button

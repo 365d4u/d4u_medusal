@@ -269,6 +269,10 @@ export interface StaffAccessSubmitInput {
   userId: string
   iamBindingId: string
   selectedIamIdentity?: StaffIamIdentityRecord | null
+  /** P0 CAS: expected IAM binding's current user_id before mutation (null when pending) */
+  expectedBindingUserId?: string | null
+  /** P0 CAS: expected target user grant updated_at timestamp before mutation (null when unconfigured) */
+  expectedGrantUpdatedAt?: string | null
   enabled: boolean
   superAdmin: boolean
   pages: string[]
@@ -844,7 +848,7 @@ export const phase3Api = {
   savePaymentSettings(body: StorePaymentSettings): Promise<{ settings: StorePaymentSettings }> {
     return phase3Request('/api/admin/store-management/payments', {
       method: 'POST',
-      body,
+      body: normalizeStorePaymentSettings(body),
     })
   },
   getPaymentConnections(signal?: AbortSignal): Promise<PaymentConnectionsResponse> {
@@ -1408,6 +1412,8 @@ export function buildStaffAccessSubmitPayload(
       ok: true,
       payload: {
         iam_binding_id: bindingId,
+        create_new_user: true,
+        expected_binding_user_id: null,
         ...baseGrant,
       },
     }
@@ -1436,11 +1442,17 @@ export function buildStaffAccessSubmitPayload(
     if (guard.blocked) {
       return { ok: false, error: guard.reason || 'Self lockout prevented.' }
     }
+    const expectedBindingUserId =
+      input.expectedBindingUserId !== undefined
+        ? input.expectedBindingUserId
+        : (input.selectedIamIdentity?.user_id ?? null)
     return {
       ok: true,
       payload: {
         iam_binding_id: bindingId,
         user_id: targetUserId,
+        expected_binding_user_id: expectedBindingUserId ?? null,
+        expected_grant_updated_at: input.expectedGrantUpdatedAt ?? null,
         ...baseGrant,
       },
     }
@@ -1465,6 +1477,7 @@ export function buildStaffAccessSubmitPayload(
     ok: true,
     payload: {
       user_id: targetUserId,
+      expected_grant_updated_at: input.expectedGrantUpdatedAt ?? null,
       ...baseGrant,
     },
   }
@@ -1699,20 +1712,50 @@ export function validateTopAds(
 }
 
 /**
+ * Normalizes checkout payment settings (trimming method labels & normalizing threshold/currency)
+ * so validation and POST submission ALWAYS operate on the exact same canonical value (P2).
+ */
+export function normalizeStorePaymentSettings(
+  settings: StorePaymentSettings
+): StorePaymentSettings {
+  return {
+    ...settings,
+    methods: Array.isArray(settings.methods)
+      ? settings.methods.map(method => ({
+          ...method,
+          label: typeof method.label === 'string' ? method.label.trim() : '',
+        }))
+      : [],
+    ocean: settings.ocean
+      ? {
+          ...settings.ocean,
+          threshold: Number(settings.ocean.threshold),
+          currency:
+            typeof settings.ocean.currency === 'string' && settings.ocean.currency.trim()
+              ? settings.ocean.currency.trim().toUpperCase()
+              : 'USD',
+        }
+      : settings.ocean,
+  }
+}
+
+/**
  * Validates checkout payment settings strictly matching backend `validatePaymentSettings` (P2-1):
- * must contain all 3 known payment methods exactly once, at least one enabled, labels 1-80 chars,
+ * must contain all 3 known payment methods exactly once, at least one enabled, trimmed labels 1-80 chars,
  * and Oceanpayment threshold > 0 and <= 1,000,000.
+ * Returns the exact normalized settings object for submission so validation & POST never diverge.
  */
 export function validateStorePaymentSettings(
   settings: StorePaymentSettings,
   locale: AdminLocale = 'zh-CN'
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; normalized: StorePaymentSettings } | { ok: false; error: string } {
   const isEn = locale === 'en'
+  const normalized = normalizeStorePaymentSettings(settings)
   if (
-    !Array.isArray(settings.methods) ||
-    settings.methods.length !== KNOWN_PAYMENT_METHOD_IDS.length ||
-    new Set(settings.methods.map(m => m.id)).size !== KNOWN_PAYMENT_METHOD_IDS.length ||
-    settings.methods.some(m => !(KNOWN_PAYMENT_METHOD_IDS as readonly string[]).includes(m.id))
+    !Array.isArray(normalized.methods) ||
+    normalized.methods.length !== KNOWN_PAYMENT_METHOD_IDS.length ||
+    new Set(normalized.methods.map(m => m.id)).size !== KNOWN_PAYMENT_METHOD_IDS.length ||
+    normalized.methods.some(m => !(KNOWN_PAYMENT_METHOD_IDS as readonly string[]).includes(m.id))
   ) {
     return {
       ok: false,
@@ -1721,23 +1764,23 @@ export function validateStorePaymentSettings(
         : '支付配置必须完整包含 3 种已知支付方式且不可重复。',
     }
   }
-  if (!settings.methods.some(m => m.enabled)) {
+  if (!normalized.methods.some(m => m.enabled)) {
     return {
       ok: false,
       error: isEn ? 'Keep at least one payment method enabled.' : '请至少保持一种支付方式处于启用状态。',
     }
   }
-  for (const method of settings.methods) {
-    if (typeof method.enabled !== 'boolean' || !method.label.trim() || method.label.trim().length > 80) {
+  for (const method of normalized.methods) {
+    if (typeof method.enabled !== 'boolean' || !method.label || method.label.length > 80) {
       return {
         ok: false,
         error: isEn ? 'Payment method label must be 1-80 characters.' : '支付方式名称需为 1–80 个字符。',
       }
     }
   }
-  const threshold = Number(settings.ocean?.threshold)
+  const threshold = Number(normalized.ocean?.threshold)
   if (
-    typeof settings.ocean?.enabled !== 'boolean' ||
+    typeof normalized.ocean?.enabled !== 'boolean' ||
     !Number.isFinite(threshold) ||
     threshold <= 0 ||
     threshold > 1_000_000
@@ -1749,7 +1792,7 @@ export function validateStorePaymentSettings(
         : 'Oceanpayment 单笔限额需在 $0.01 至 $1,000,000 之间。',
     }
   }
-  return { ok: true }
+  return { ok: true, normalized }
 }
 
 /**

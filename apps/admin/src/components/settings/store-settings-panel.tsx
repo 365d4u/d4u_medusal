@@ -77,6 +77,8 @@ interface WebsiteSectionEntry {
   valid: boolean
   invalidReason?: string
   savedRecord?: WebsiteContentRecord
+  /** Latest remote record if server version changed while this section had unsaved dirty edits (P1-B) */
+  remoteConflictRecord?: WebsiteContentRecord
   /** Unified per-section draft state (P1-9) */
   topAds: TopAdItem[]
   workingValue: Record<string, unknown>
@@ -222,41 +224,75 @@ export function StoreSettingsPanel() {
   const storeReviewsSeqRef = React.useRef(0)
   const productReviewsSeqRef = React.useRef(0)
 
-  // P1-9: Zero `locale` dependency in ANY load function!
-  const loadWebsite = React.useCallback(async () => {
-    const seq = ++websiteSeqRef.current
-    setWebsiteStatus('loading')
-    setWebsiteLoadErrorObj(null)
-    setWebsiteActionError(null)
-    try {
-      const res = await phase3Api.getWebsiteContent()
-      if (seq !== websiteSeqRef.current) return
-      const rawList = Array.isArray(res?.records) ? res.records : null
-      if (!rawList) {
-        setWebsiteLoadErrorObj(new Error('Invalid website records response'))
+  // P1-9 & P1-B: Zero `locale` dependency in ANY load function!
+  // When `preserveDirtyExceptKey` is supplied (e.g. after saving one section), ONLY that saved section
+  // and all clean (non-dirty) sections are replaced; dirty sections keep their local drafts & baseVersion,
+  // and surface an explicit remote conflict notice if the server version changed in the meantime.
+  const loadWebsite = React.useCallback(
+    async (options?: { preserveDirtyExceptKey?: string }) => {
+      const seq = ++websiteSeqRef.current
+      setWebsiteStatus('loading')
+      setWebsiteLoadErrorObj(null)
+      setWebsiteActionError(null)
+      try {
+        const res = await phase3Api.getWebsiteContent()
+        if (seq !== websiteSeqRef.current) return
+        const rawList = Array.isArray(res?.records) ? res.records : null
+        if (!rawList) {
+          setWebsiteLoadErrorObj(new Error('Invalid website records response'))
+          setWebsiteStatus('error')
+          return
+        }
+        const preserveExcept = options?.preserveDirtyExceptKey
+        const freshMap: Record<string, WebsiteSectionEntry> = {}
+        const keys: string[] = []
+        rawList.forEach((raw, idx) => {
+          const entry = buildSectionEntryFromRaw(raw, idx)
+          freshMap[entry.key] = entry
+          keys.push(entry.key)
+        })
+        setWebsiteEntries(prev => {
+          if (!preserveExcept) {
+            return freshMap
+          }
+          const merged: Record<string, WebsiteSectionEntry> = {}
+          for (const key of keys) {
+            const fresh = freshMap[key]
+            const existing = prev[key]
+            if (key !== preserveExcept && existing?.valid && existing.dirty) {
+              if (!fresh.valid) {
+                merged[key] = fresh
+              } else {
+                const remoteChanged = Boolean(
+                  fresh.savedRecord &&
+                    existing.savedRecord &&
+                    fresh.savedRecord.version !== existing.savedRecord.version
+                )
+                merged[key] = {
+                  ...existing,
+                  remoteConflictRecord: remoteChanged ? fresh.savedRecord : undefined,
+                }
+              }
+            } else {
+              merged[key] = fresh
+            }
+          }
+          return merged
+        })
+        setWebsiteKeyOrder(keys)
+        setSelectedWebsiteKey(prev =>
+          keys.includes(prev) ? prev : keys.includes('homepage_settings') ? 'homepage_settings' : keys[0] || 'homepage_settings'
+        )
+        setWebsiteStatus('loaded')
+      } catch (err) {
+        if (seq !== websiteSeqRef.current) return
+        // P1-5: On reload/load failure, transition strictly to error so stale drafts can NEVER submit
+        setWebsiteLoadErrorObj(err)
         setWebsiteStatus('error')
-        return
       }
-      const nextMap: Record<string, WebsiteSectionEntry> = {}
-      const keys: string[] = []
-      rawList.forEach((raw, idx) => {
-        const entry = buildSectionEntryFromRaw(raw, idx)
-        nextMap[entry.key] = entry
-        keys.push(entry.key)
-      })
-      setWebsiteEntries(nextMap)
-      setWebsiteKeyOrder(keys)
-      setSelectedWebsiteKey(prev =>
-        keys.includes(prev) ? prev : keys.includes('homepage_settings') ? 'homepage_settings' : keys[0] || 'homepage_settings'
-      )
-      setWebsiteStatus('loaded')
-    } catch (err) {
-      if (seq !== websiteSeqRef.current) return
-      // P1-5: On reload/load failure, transition strictly to error so stale drafts can NEVER submit
-      setWebsiteLoadErrorObj(err)
-      setWebsiteStatus('error')
-    }
-  }, [])
+    },
+    []
+  )
 
   const loadPayments = React.useCallback(async () => {
     const seq = ++paymentsSeqRef.current
@@ -432,14 +468,16 @@ export function StoreSettingsPanel() {
       }
     }
 
+    const savedKey = activeEntry.key
     setWebsiteSaving(true)
     try {
       await phase3Api.saveWebsiteContent({
-        key: activeEntry.key,
+        key: savedKey,
         value: nextValue,
         revision: activeEntry.savedRecord.version,
       })
-      await loadWebsite()
+      // P1-B: Only replace the saved section & clean sections; preserve unsaved dirty drafts in other sections!
+      await loadWebsite({ preserveDirtyExceptKey: savedKey })
       toast.success(t('官网与公告配置已保存生效', 'Storefront & announcement settings saved'))
     } catch (err) {
       setWebsiteActionError(formatPhase3Error(err, localeRef.current))
@@ -450,28 +488,32 @@ export function StoreSettingsPanel() {
 
   const handleResetActiveWebsite = () => {
     if (!activeEntry || !activeEntry.savedRecord) return
-    const saved = activeEntry.savedRecord
+    const targetRecord = activeEntry.remoteConflictRecord ?? activeEntry.savedRecord
     updateActiveWebsiteEntry(curr => ({
       ...curr,
-      topAds: saved.key === 'homepage_settings' ? extractTopAdsFromHomepage(saved.value) : [],
-      workingValue: structuredClone(saved.value),
-      rawJsonDraft: JSON.stringify(saved.value, null, 2),
+      savedRecord: structuredClone(targetRecord),
+      remoteConflictRecord: undefined,
+      topAds: targetRecord.key === 'homepage_settings' ? extractTopAdsFromHomepage(targetRecord.value) : [],
+      workingValue: structuredClone(targetRecord.value),
+      rawJsonDraft: JSON.stringify(targetRecord.value, null, 2),
       dirty: false,
     }))
-    toast.info(t('已还原当前分区为上次保存的配置', 'Reset section to last saved settings'))
+    toast.info(t('已还原当前分区为最新已保存配置', 'Reset section to latest saved settings'))
   }
 
   const handleSavePayments = async () => {
     if (!canWritePayments || paymentsStatus !== 'loaded' || !payments || paymentsSaving) return
     setPaymentsActionError(null)
+    // P2: Validate and submit the EXACT same trimmed/normalized payment settings
     const check = validateStorePaymentSettings(payments, localeRef.current)
     if (!check.ok) {
       setPaymentsActionError(check.error)
       return
     }
+    const normalizedPayments = check.normalized
     setPaymentsSaving(true)
     try {
-      const res = await phase3Api.savePaymentSettings(payments)
+      const res = await phase3Api.savePaymentSettings(normalizedPayments)
       setPayments(structuredClone(res.settings))
       setPaymentsSaved(structuredClone(res.settings))
       setPaymentsDirty(false)
@@ -762,6 +804,13 @@ export function StoreSettingsPanel() {
                           {entry && !entry.valid && (
                             <span className="h-2 w-2 rounded-full bg-red-500" title="Invalid record" />
                           )}
+                          {entry?.remoteConflictRecord && (
+                            <span
+                              className="h-2 w-2 rounded-full bg-red-500"
+                              title={t('远端版本已变更', 'Remote version changed')}
+                              data-testid={`website-section-conflict-${key}`}
+                            />
+                          )}
                           {entry?.dirty && (
                             <span
                               className="h-2 w-2 rounded-full bg-amber-400"
@@ -777,6 +826,39 @@ export function StoreSettingsPanel() {
 
               {/* Active Website Section Editor */}
               <div className="space-y-4 min-w-0">
+                {activeEntry?.valid && activeEntry.remoteConflictRecord && (
+                  <Alert variant="warning" data-testid="website-remote-conflict-alert">
+                    <AlertTriangle className="h-4 w-4" />
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <AlertTitle>
+                          {t(
+                            '检测到该分区的服务端版本已变更（已保留您的本地未保存草稿）',
+                            'Remote section version changed (your unsaved local draft was preserved)'
+                          )}
+                        </AlertTitle>
+                        <AlertDescription>
+                          {t(
+                            '您编辑期间远端已产生新版本。直接保存将被服务端乐观锁拦截；可先复制本地改动，再点击「采用服务端最新配置」同步。',
+                            'Another update occurred on the server while you had unsaved edits. Saving against the old revision will be rejected; copy your edits and adopt the latest server version.'
+                          )}
+                        </AlertDescription>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="bg-background shrink-0"
+                        onClick={handleResetActiveWebsite}
+                        data-testid="website-conflict-accept-remote-btn"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {t('采用服务端最新配置', 'Adopt Latest Server Version')}
+                      </Button>
+                    </div>
+                  </Alert>
+                )}
+
                 {activeEntry && !activeEntry.valid ? (
                   // P0-3: Corrupted / missing value record hard-blocks save & shows retry!
                   <Card data-testid="store-website-corrupted-card">
