@@ -7,6 +7,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
 import { useRouter } from 'next/navigation'
@@ -42,9 +44,12 @@ import {
   ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX,
   notifyContactMenuOpened,
   resolveAnchoredContactPopoverPlacement,
+  shouldSuppressAccidentalChannelClick,
   subscribeContactMenuOpened,
   type AnchoredContactPopoverPlacement,
+  type FloatingContactGuardState,
 } from '@/lib/floating-contact-bus'
+import { lookupLegacyCustomCategoryPath } from '@/lib/custom-taxonomy-map'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -119,6 +124,17 @@ function isSameProductPathname(expectedHandle: string): boolean {
   )
 }
 
+const CANONICAL_TOP_LABEL_BY_SLUG: Record<string, string> = {
+  pendant: 'Pendant',
+  chain: 'Chain',
+  ring: 'Ring',
+  bracelet: 'Bracelet',
+  earrings: 'Earrings',
+  grillz: 'Grillz',
+  watch: 'Watch',
+  glasses: 'Glasses',
+}
+
 function resolveCustomCategoryLabel(
   categories: ReadonlyArray<{ id: string; handle: string; name: string }>
 ): string | null {
@@ -127,21 +143,25 @@ function resolveCustomCategoryLabel(
     const handle = cat.handle.trim().toLowerCase()
     const name = cat.name.trim()
     if (!name || GENERIC_CATEGORY_HANDLES.has(handle)) continue
-    if (handle === 'fullsemi') return 'Ring'
     if (handle === 'others-pendant') return 'Pendant'
+    const mapped = lookupLegacyCustomCategoryPath(handle)
+    if (mapped && mapped.length >= 2) {
+      const topLabel = CANONICAL_TOP_LABEL_BY_SLUG[mapped[1]]
+      if (topLabel) return topLabel
+    }
     return name.replace(/\s*personalized$/i, '').trim() || name
   }
   return null
 }
 
 function isBestSellerProduct(product: ProductDetailView): boolean {
-  const hasTag = product.tags.some((t) =>
-    /best[\s-]*seller/i.test(t.value.trim())
-  )
-  return hasTag || normalizeFavoritesCount(product.favoritesCount) >= 50
+  return product.tags.some((t) => /best[\s-]*seller/i.test(t.value.trim()))
 }
 
-function extractPlainSummary(blocks: StructuredContentBlock[]): string {
+function extractPlainSummary(
+  blocks: StructuredContentBlock[],
+  maxChars = 260
+): string {
   const parts: string[] = []
   for (const block of blocks) {
     if ((block.type === 'paragraph' || block.type === 'heading') && block.text) {
@@ -150,21 +170,25 @@ function extractPlainSummary(blocks: StructuredContentBlock[]): string {
     } else if (block.type === 'list' && block.items && block.items.length > 0) {
       parts.push(block.items.join(' · '))
     }
-    if (parts.join(' ').length >= 260) break
+    if (maxChars > 0 && parts.join(' ').length >= maxChars) break
   }
   return parts.join(' ').replace(/\s+/g, ' ').trim()
 }
 
-function computeVisibleDotIndices(total: number, active: number): number[] {
-  if (total <= 7) {
+function computeVisibleDotIndices(
+  total: number,
+  active: number,
+  maxDots = 7
+): number[] {
+  if (total <= maxDots) {
     return Array.from({ length: total }, (_, idx) => idx)
   }
-  const half = 3
+  const half = Math.floor(maxDots / 2)
   let start = Math.max(0, active - half)
-  let end = start + 6
+  let end = start + maxDots - 1
   if (end >= total) {
     end = total - 1
-    start = Math.max(0, end - 6)
+    start = Math.max(0, end - (maxDots - 1))
   }
   const out: number[] = []
   for (let i = start; i <= end; i += 1) {
@@ -314,7 +338,26 @@ export function CustomProductDetailClient({
   )
 
   const theaterRef = useRef<HTMLElement | null>(null)
+  const stageVideoRef = useRef<HTMLVideoElement | null>(null)
+  const stageVideoWasPlayingRef = useRef(false)
   const swipeRef = useRef<TheaterSwipeSession | null>(null)
+
+  // Pause background stage video while fullscreen lightbox is open so at most one <video> plays
+  useEffect(() => {
+    const videoEl = stageVideoRef.current
+    if (!videoEl) return
+    if (lightboxOpen) {
+      stageVideoWasPlayingRef.current = !videoEl.paused && !videoEl.ended
+      if (!videoEl.paused) {
+        videoEl.pause()
+      }
+      return
+    }
+    if (stageVideoWasPlayingRef.current) {
+      stageVideoWasPlayingRef.current = false
+      void videoEl.play().catch(() => {})
+    }
+  }, [lightboxOpen])
 
   const stepSlide = useCallback(
     (delta: number) => {
@@ -324,15 +367,16 @@ export function CustomProductDetailClient({
     [slides.length]
   )
 
-  // Keyboard ArrowLeft / ArrowRight navigation for lookbook theater
-  useEffect(() => {
-    if (slides.length <= 1 || lightboxOpen) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
+  // Scoped keyboard ArrowLeft / ArrowRight navigation (only when focus is inside the theater
+  // and not on a video element or form control, never hijacking community tab arrow keys).
+  const handleTheaterKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (slides.length <= 1 || lightboxOpen || event.defaultPrevented) return
       const target = event.target as HTMLElement | null
       if (
         target &&
-        (target.tagName === 'INPUT' ||
+        (target.tagName === 'VIDEO' ||
+          target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
@@ -346,10 +390,9 @@ export function CustomProductDetailClient({
         event.preventDefault()
         stepSlide(1)
       }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [slides.length, lightboxOpen, stepSlide])
+    },
+    [slides.length, lightboxOpen, stepSlide]
+  )
 
   const handleTouchStart = (event: React.TouchEvent<HTMLElement>) => {
     if (slides.length <= 1 || event.touches.length !== 1) return
@@ -820,6 +863,7 @@ export function CustomProductDetailClient({
   const customQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
   const customQuotePanelRef = useRef<HTMLDivElement | null>(null)
   const customQuoteBodyRef = useRef<HTMLDivElement | null>(null)
+  const quoteOpenGuardRef = useRef<FloatingContactGuardState | null>(null)
 
   const syncCustomQuotePlacement = useCallback(() => {
     if (typeof window === 'undefined' || !primaryCtaRef.current) return
@@ -864,6 +908,7 @@ export function CustomProductDetailClient({
 
   const closeCustomQuoteMenu = useCallback((restoreFocus: boolean) => {
     setCustomQuoteMenuOpen(false)
+    quoteOpenGuardRef.current = null
     if (restoreFocus) {
       requestAnimationFrame(() => {
         const trigger = customQuoteTriggerRef.current
@@ -1042,15 +1087,45 @@ export function CustomProductDetailClient({
   ])
 
   const fullDescriptionPlain = useMemo(
-    () => extractPlainSummary(product.descriptionBlocks),
+    () => extractPlainSummary(product.descriptionBlocks, 0),
     [product.descriptionBlocks]
   )
+  const hasAdditionalFullDescription = useMemo(() => {
+    if (product.descriptionBlocks.length === 0 || !fullDescriptionPlain) {
+      return false
+    }
+    const normSummary = summaryText.replace(/\s+/g, ' ').trim().toLowerCase()
+    const normFull = fullDescriptionPlain.replace(/\s+/g, ' ').trim().toLowerCase()
+    return normFull.length > 0 && normFull !== normSummary && !normSummary.includes(normFull)
+  }, [product.descriptionBlocks.length, fullDescriptionPlain, summaryText])
   const hasDesktopExpandableDesc =
-    (fullDescriptionPlain.length > summaryText.length + 40 &&
-      product.descriptionBlocks.length > 1) ||
-    summaryText.length > 220
+    hasAdditionalFullDescription || summaryText.length > 220
   const hasMobileExpandableDesc =
     hasDesktopExpandableDesc || summaryText.length > 120
+
+  const handleQuotePanelClickCapture = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('a')) return
+      const pointerType =
+        typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
+          ? (event.nativeEvent as PointerEvent).pointerType
+          : ''
+      if (
+        shouldSuppressAccidentalChannelClick(quoteOpenGuardRef.current, {
+          now: performance.now(),
+          detail: event.detail,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          pointerType,
+        })
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    },
+    []
+  )
 
   const stickyThumbnailUrl = useMemo(() => {
     const firstImg = slides.find((m) => m.type === 'image')?.url
@@ -1061,7 +1136,11 @@ export function CustomProductDetailClient({
   const safeFavoritesCount = normalizeFavoritesCount(favoritesCount)
   const hasFavorites = safeFavoritesCount > 0
   const dotIndices = useMemo(
-    () => computeVisibleDotIndices(slides.length, safeIndex),
+    () => computeVisibleDotIndices(slides.length, safeIndex, 7),
+    [slides.length, safeIndex]
+  )
+  const compactDotIndexSet = useMemo(
+    () => new Set(computeVisibleDotIndices(slides.length, safeIndex, 4)),
     [slides.length, safeIndex]
   )
 
@@ -1084,14 +1163,16 @@ export function CustomProductDetailClient({
       <section
         ref={theaterRef}
         aria-label="Product lookbook gallery"
+        tabIndex={hasMultipleSlides ? 0 : undefined}
         data-testid="custom-pdp-theater"
         data-slide-count={slides.length}
         data-active-slide={safeIndex}
+        onKeyDown={handleTheaterKeyDown}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={(e) => handleTouchEnd(e, false)}
         onTouchCancel={(e) => handleTouchEnd(e, true)}
-        className="relative w-full h-[320px] sm:h-[410px] bg-[#060606] flex items-center justify-center overflow-hidden select-none touch-pan-y"
+        className="relative w-full h-[320px] sm:h-[410px] bg-[#060606] flex items-center justify-center overflow-hidden select-none touch-pan-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70"
       >
         {/* Slides Track */}
         <div className="relative flex h-full w-full items-center justify-center">
@@ -1112,15 +1193,21 @@ export function CustomProductDetailClient({
           >
             {activeSlide.type === 'video' ? (
               <video
+                ref={stageVideoRef}
                 key={activeSlide.url}
                 src={activeSlide.url}
                 poster={activeSlide.posterUrl ?? undefined}
                 aria-label={activeSlide.alt || product.title}
                 controls
-                autoPlay
+                autoPlay={!lightboxOpen}
                 playsInline
                 muted
                 loop
+                onPlay={(event) => {
+                  if (lightboxOpen) {
+                    event.currentTarget.pause()
+                  }
+                }}
                 data-testid="custom-pdp-theater-video"
                 className="h-full w-full object-contain bg-[#060606] block"
               />
@@ -1195,66 +1282,84 @@ export function CustomProductDetailClient({
           </>
         ) : null}
 
-        {/* Bottom-Center Dots + Slide Counter Pill (only for multi-slide products) */}
-        {hasMultipleSlides ? (
+        {/* Shared Responsive Bottom Controls Row (zero overlap at 360px, centered pill + right Watch Video on >=sm) */}
+        {hasMultipleSlides || firstVideoIndex >= 0 ? (
           <div
-            data-testid="custom-pdp-theater-controls"
-            className="absolute bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-[5] flex items-center gap-2.5 rounded-full border border-white/16 bg-[#111111] px-3 sm:px-3.5 py-[5px] sm:py-1.5"
+            data-testid="custom-pdp-theater-bottom-bar"
+            className={`pointer-events-none absolute inset-x-0 bottom-3 sm:bottom-4 z-[5] px-3 sm:px-[28px] flex items-center gap-2 ${
+              hasMultipleSlides && firstVideoIndex >= 0
+                ? 'justify-between sm:justify-center'
+                : firstVideoIndex >= 0
+                  ? 'justify-end'
+                  : 'justify-center'
+            }`}
           >
-            <div className="flex items-center gap-1.5">
-              {dotIndices.map((idx) => {
-                const isActive = idx === safeIndex
-                return (
-                  <button
-                    key={slides[idx]?.id ?? idx}
-                    type="button"
-                    onClick={() => setActiveSlideIndex(idx)}
-                    aria-label={`View slide ${idx + 1} of ${slides.length}`}
-                    aria-pressed={isActive}
-                    className={`h-[6px] rounded-full border-0 p-0 transition-all cursor-pointer ${
-                      isActive
-                        ? 'w-4 bg-white'
-                        : 'w-[6px] bg-white/35 hover:bg-white/60'
-                    }`}
-                  />
-                )
-              })}
-            </div>
-            <span
-              data-testid="custom-pdp-theater-counter"
-              aria-live="polite"
-              className="text-[11.5px] font-medium tracking-[0.03em] text-white/85 tabular-nums whitespace-nowrap"
-            >
-              {safeIndex + 1} / {slides.length}
-            </span>
-          </div>
-        ) : null}
+            {hasMultipleSlides ? (
+              <div
+                data-testid="custom-pdp-theater-controls"
+                className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 rounded-full border border-white/16 bg-[#111111] px-2.5 sm:px-3.5 py-[5px] sm:py-1.5 shrink-0"
+              >
+                <div className="flex items-center gap-1 sm:gap-1.5">
+                  {dotIndices.map((idx) => {
+                    const isActive = idx === safeIndex
+                    const hideOnCompact =
+                      firstVideoIndex >= 0 &&
+                      dotIndices.length > 4 &&
+                      !compactDotIndexSet.has(idx)
+                    return (
+                      <button
+                        key={slides[idx]?.id ?? idx}
+                        type="button"
+                        onClick={() => setActiveSlideIndex(idx)}
+                        aria-label={`View slide ${idx + 1} of ${slides.length}`}
+                        aria-pressed={isActive}
+                        className={`${
+                          hideOnCompact ? 'hidden sm:inline-block' : 'inline-block'
+                        } h-[6px] rounded-full border-0 p-0 transition-all cursor-pointer ${
+                          isActive
+                            ? 'w-4 bg-white'
+                            : 'w-[6px] bg-white/35 hover:bg-white/60'
+                        }`}
+                      />
+                    )
+                  })}
+                </div>
+                <span
+                  data-testid="custom-pdp-theater-counter"
+                  aria-live="polite"
+                  className="text-[11px] sm:text-[11.5px] font-medium tracking-[0.03em] text-white/85 tabular-nums whitespace-nowrap"
+                >
+                  {safeIndex + 1} / {slides.length}
+                </span>
+              </div>
+            ) : null}
 
-        {/* Bottom-Right Watch Video Chip (only when product contains a video) */}
-        {firstVideoIndex >= 0 ? (
-          <button
-            type="button"
-            onClick={handleWatchVideoToggle}
-            aria-pressed={activeSlide.type === 'video'}
-            data-testid="custom-pdp-watch-video"
-            className="absolute bottom-3 right-3 sm:bottom-4 sm:right-[28px] z-[5] inline-flex items-center gap-1.5 rounded-full border border-white/22 bg-[#111111] px-2.5 sm:px-3 py-[5px] sm:py-1.5 text-[11px] sm:text-[12px] font-medium text-white hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition-colors cursor-pointer"
-          >
-            <svg
-              aria-hidden="true"
-              width="11"
-              height="11"
-              viewBox="0 0 12 12"
-              fill="currentColor"
-              className="shrink-0"
-            >
-              <polygon points="2,1 11,6 2,11" />
-            </svg>
-            <span>
-              {activeSlide.type === 'video' && firstImageIndex >= 0
-                ? 'View Photos'
-                : 'Watch Video'}
-            </span>
-          </button>
+            {firstVideoIndex >= 0 ? (
+              <button
+                type="button"
+                onClick={handleWatchVideoToggle}
+                aria-pressed={activeSlide.type === 'video'}
+                data-testid="custom-pdp-watch-video"
+                className="pointer-events-auto sm:absolute sm:right-[28px] inline-flex items-center gap-1.5 rounded-full border border-white/22 bg-[#111111] px-2.5 sm:px-3 py-[5px] sm:py-1.5 text-[11px] sm:text-[12px] font-medium text-white hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <svg
+                  aria-hidden="true"
+                  width="11"
+                  height="11"
+                  viewBox="0 0 12 12"
+                  fill="currentColor"
+                  className="shrink-0"
+                >
+                  <polygon points="2,1 11,6 2,11" />
+                </svg>
+                <span>
+                  {activeSlide.type === 'video' && firstImageIndex >= 0
+                    ? 'View Photos'
+                    : 'Watch Video'}
+                </span>
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </section>
 
@@ -1293,20 +1398,28 @@ export function CustomProductDetailClient({
               ) : null}
             </div>
 
-            <h1 className="m-0 mb-2 sm:mb-2.5 max-w-[680px] text-[21px] sm:text-[28px] leading-[1.22] font-bold tracking-[-0.02em] text-[#111111]">
+            <h1 className="m-0 mb-2 sm:mb-2.5 max-w-[680px] min-w-0 break-words [overflow-wrap:anywhere] text-[21px] sm:text-[28px] leading-[1.22] font-bold tracking-[-0.02em] text-[#111111]">
               {product.title}
             </h1>
 
             {summaryText ? (
-              <div className="max-w-[660px]">
+              <div className="max-w-[660px] min-w-0">
                 {descExpanded && product.descriptionBlocks.length > 0 ? (
-                  <div className="text-[13.5px] sm:text-[14.5px] leading-[1.62] text-[#55524D]">
+                  <div
+                    data-testid="custom-pdp-description-expanded"
+                    className="space-y-2 text-[13.5px] sm:text-[14.5px] leading-[1.62] text-[#55524D] min-w-0 break-words [overflow-wrap:anywhere]"
+                  >
+                    {product.subtitle && product.subtitle.trim() ? (
+                      <p className="m-0 font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
+                        {product.subtitle.trim()}
+                      </p>
+                    ) : null}
                     <StructuredBlocksView blocks={product.descriptionBlocks} />
                   </div>
                 ) : (
                   <p
                     data-testid="custom-pdp-description"
-                    className={`m-0 text-[13.5px] sm:text-[14.5px] leading-[1.5] sm:leading-[1.62] text-[#55524D] ${
+                    className={`m-0 text-[13.5px] sm:text-[14.5px] leading-[1.5] sm:leading-[1.62] text-[#55524D] break-words [overflow-wrap:anywhere] ${
                       descExpanded ? '' : 'line-clamp-2 sm:line-clamp-3'
                     }`}
                   >
@@ -1369,6 +1482,7 @@ export function CustomProductDetailClient({
 
             <div
               ref={primaryCtaRef}
+              data-pdp-primary-cta-row="true"
               className="relative mt-3 sm:mt-4 flex items-center gap-2.5 w-full md:w-fit md:justify-end"
             >
               <button
@@ -1380,11 +1494,43 @@ export function CustomProductDetailClient({
                   customQuoteMenuOpen ? customQuotePanelId : undefined
                 }
                 data-testid="pdp-custom-quote-cta"
-                onClick={() => {
+                onClick={(event) => {
+                  const pointerType =
+                    typeof (event.nativeEvent as PointerEvent).pointerType ===
+                    'string'
+                      ? (event.nativeEvent as PointerEvent).pointerType
+                      : ''
                   if (customQuoteMenuOpen) {
+                    if (
+                      shouldSuppressAccidentalChannelClick(
+                        quoteOpenGuardRef.current,
+                        {
+                          now: performance.now(),
+                          detail: event.detail,
+                          clientX: event.clientX,
+                          clientY: event.clientY,
+                          pointerType,
+                        }
+                      )
+                    ) {
+                      event.preventDefault()
+                      return
+                    }
                     closeCustomQuoteMenu(true)
                     return
                   }
+                  const isPointerOpen =
+                    event.detail > 0 ||
+                    pointerType === 'mouse' ||
+                    pointerType === 'touch' ||
+                    pointerType === 'pen'
+                  quoteOpenGuardRef.current = isPointerOpen
+                    ? {
+                        openedAt: performance.now(),
+                        x: event.clientX,
+                        y: event.clientY,
+                      }
+                    : null
                   trackLead?.({
                     leadType: 'custom_inquiry',
                     channel: 'custom_quote_cta',
@@ -1466,6 +1612,7 @@ export function CustomProductDetailClient({
                         ? { maxHeight: `${customQuoteMaxHeightPx}px` }
                         : undefined
                     }
+                    onClickCapture={handleQuotePanelClickCapture}
                     onChannelSelect={() => closeCustomQuoteMenu(false)}
                     onNavigateLinkClick={() => closeCustomQuoteMenu(false)}
                     className="w-full"

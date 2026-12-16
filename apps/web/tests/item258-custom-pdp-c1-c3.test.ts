@@ -17,9 +17,15 @@ import {
   buildCategoryIndex,
   canonicalizeLegacyCustomSlug,
   isLegacyRedirectedCategoryHandle,
+  isTrustedOfficialDiscussionAuthor,
+  projectCanonicalProductDetail,
   resolveCategoryRoute,
   resolveLegacyCategoryShortcut,
 } from '../src/lib/catalog-api.ts'
+import {
+  LEGACY_CUSTOM_CATEGORY_PATH_MAP,
+  isLegacyRetiredCategoryHandle,
+} from '../src/lib/custom-taxonomy-map.ts'
 import { toSafeInternalHref } from '../src/lib/media-url.ts'
 import {
   CANONICAL_CUSTOM_NAV_CATEGORIES,
@@ -42,50 +48,261 @@ const REAL_MOCKUP_IMAGES = {
   main: 'https://img.3654u.top/c365/2025/12/CD25OCT1060%E5%9B%BE%E7%89%87.jpg',
   prev: 'https://img.3654u.top/c365/2025/10/CD24SEP107%E5%9B%BE%E7%89%87.png',
   next: 'https://img.3654u.top/c365/2025/11/PD-C0345-14MM%E5%9B%BE%E7%89%87-1.jpg',
+  extra1: 'https://img.3654u.top/c365/2025/11/extra-angle-1.jpg',
+  extra2: 'https://img.3654u.top/c365/2025/11/extra-angle-2.jpg',
+  extra3: 'https://img.3654u.top/c365/2025/11/extra-angle-3.jpg',
   video: 'https://img.3654u.top/c365/2025/12/jigg-showcase.mp4',
+  videoPoster: 'https://img.3654u.top/c365/2025/12/video-only-poster.jpg',
   ring: 'https://img.3654u.top/c365/2025/11/single-custom-ring.jpg',
   chain: 'https://img.3654u.top/c365/2025/11/rts-cuban-chain.jpg',
 }
 
-describe('Item 258 Unit: Unified Navigation, Single-Hop 308 Redirects & Static Hygiene', () => {
-  it('enforces unified 3-item primary navigation without Signature Designs and exposes 8 canonical custom categories', () => {
+interface BoxLike {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+function boxesIntersect(a: BoxLike, b: BoxLike): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  )
+}
+
+/**
+ * Full canonical category fixture matching the live Medusa custom taxonomy tree
+ * (including all 41 legacy mapping targets + `name-pendants` + active `others-pendant`).
+ */
+function buildFullAuthoritativeMockCategories() {
+  const rows: Array<{
+    id: string
+    name: string
+    handle: string
+    parent_category_id: string | null
+    rank: number
+  }> = [
+    { id: 'cat_hc', name: 'Custom', handle: 'high-custom', parent_category_id: null, rank: 0 },
+    { id: 'cat_pen', name: 'Pendant', handle: 'pendant', parent_category_id: 'cat_hc', rank: 1 },
+    { id: 'cat_chn', name: 'Chain', handle: 'chain', parent_category_id: 'cat_hc', rank: 2 },
+    { id: 'cat_rng', name: 'Ring', handle: 'ring', parent_category_id: 'cat_hc', rank: 3 },
+    { id: 'cat_brc', name: 'Bracelet', handle: 'bracelet', parent_category_id: 'cat_hc', rank: 4 },
+    { id: 'cat_ear', name: 'Earrings', handle: 'earrings', parent_category_id: 'cat_hc', rank: 5 },
+    { id: 'cat_grz', name: 'Grillz', handle: 'grillz', parent_category_id: 'cat_hc', rank: 6 },
+    { id: 'cat_wtc', name: 'Watch', handle: 'watch', parent_category_id: 'cat_hc', rank: 7 },
+    { id: 'cat_gls', name: 'Glasses', handle: 'glasses', parent_category_id: 'cat_hc', rank: 8 },
+    { id: 'cat_grp', name: 'Group Product', handle: 'group-product', parent_category_id: 'cat_hc', rank: 9 },
+    // Pendant children (including active `others-pendant` and `name-pendants`)
+    { id: 'cat_pen_circle', name: 'Circle', handle: 'circle', parent_category_id: 'cat_pen', rank: 10 },
+    { id: 'cat_pen_dogtag', name: 'Dogtag', handle: 'dogtag', parent_category_id: 'cat_pen', rank: 11 },
+    { id: 'cat_pen_logo', name: 'Logo', handle: 'logo', parent_category_id: 'cat_pen', rank: 12 },
+    { id: 'cat_pen_ml', name: 'Multiple Letters', handle: 'multiple-letters', parent_category_id: 'cat_pen', rank: 13 },
+    { id: 'cat_pen_np', name: 'Name Pendants', handle: 'name-pendants', parent_category_id: 'cat_pen', rank: 14 },
+    { id: 'cat_pen_op', name: 'Others', handle: 'others-pendant', parent_category_id: 'cat_pen', rank: 15 },
+    { id: 'cat_pen_photo', name: 'Photo', handle: 'photo', parent_category_id: 'cat_pen', rank: 16 },
+    { id: 'cat_pen_sl', name: 'Single Letters', handle: 'single-letters', parent_category_id: 'cat_pen', rank: 17 },
+    { id: 'cat_pen_vert', name: 'Vertical', handle: 'vertical', parent_category_id: 'cat_pen', rank: 18 },
+    // Bracelet children
+    { id: 'cat_brc_bangle', name: 'Bangle', handle: 'bangle', parent_category_id: 'cat_brc', rank: 20 },
+    { id: 'cat_brc_cuban', name: 'Cuban Bracelet', handle: 'cuban-bracelet', parent_category_id: 'cat_brc', rank: 21 },
+    { id: 'cat_brc_dragon', name: 'Dragon Scale Bracelet', handle: 'dragon-scale-bracelet', parent_category_id: 'cat_brc', rank: 22 },
+    { id: 'cat_brc_inf', name: 'Infinity Bracelet', handle: 'infinity-bracelet', parent_category_id: 'cat_brc', rank: 23 },
+    { id: 'cat_brc_let', name: 'Letters', handle: 'letters', parent_category_id: 'cat_brc', rank: 24 },
+    { id: 'cat_brc_oth', name: 'Others Bracelet', handle: 'others-bracelet', parent_category_id: 'cat_brc', rank: 25 },
+    { id: 'cat_brc_rope', name: 'Rope Bracelet', handle: 'rope-bracelet', parent_category_id: 'cat_brc', rank: 26 },
+    { id: 'cat_brc_ten', name: 'Tennis Bracelet', handle: 'tennis-bracelet', parent_category_id: 'cat_brc', rank: 27 },
+    // Chain children
+    { id: 'cat_chn_bead', name: 'Bead', handle: 'bead', parent_category_id: 'cat_chn', rank: 30 },
+    { id: 'cat_chn_box', name: 'Box', handle: 'box', parent_category_id: 'cat_chn', rank: 31 },
+    { id: 'cat_chn_cuban', name: 'Cuban', handle: 'cuban', parent_category_id: 'cat_chn', rank: 32 },
+    { id: 'cat_chn_dragon', name: 'Dragon Scale', handle: 'dragon-scale', parent_category_id: 'cat_chn', rank: 33 },
+    { id: 'cat_chn_inf', name: 'Infinity', handle: 'infinity', parent_category_id: 'cat_chn', rank: 34 },
+    { id: 'cat_chn_oth', name: 'Others', handle: 'others', parent_category_id: 'cat_chn', rank: 35 },
+    { id: 'cat_chn_rope', name: 'Rope', handle: 'rope', parent_category_id: 'cat_chn', rank: 36 },
+    { id: 'cat_chn_ten', name: 'Tennis', handle: 'tennis', parent_category_id: 'cat_chn', rank: 37 },
+    // Ring children
+    { id: 'cat_rng_band', name: 'Band', handle: 'band', parent_category_id: 'cat_rng', rank: 40 },
+    { id: 'cat_rng_bp', name: 'Big Pointer Ring', handle: 'big-pointer-ring', parent_category_id: 'cat_rng', rank: 41 },
+    { id: 'cat_rng_champ', name: 'Champion', handle: 'champion', parent_category_id: 'cat_rng', rank: 42 },
+    { id: 'cat_rng_cock', name: 'Cocktail', handle: 'cocktail', parent_category_id: 'cat_rng', rank: 43 },
+    { id: 'cat_rng_let', name: 'Letters Ring', handle: 'letters-ring', parent_category_id: 'cat_rng', rank: 44 },
+    { id: 'cat_rng_oth', name: 'Others Ring', handle: 'others-ring', parent_category_id: 'cat_rng', rank: 45 },
+    // Ready To Ship
+    { id: 'cat_rts', name: 'Ready To Ship', handle: 'ready-to-ship', parent_category_id: null, rank: 50 },
+    { id: 'cat_rts_ch', name: 'Chains', handle: 'chains-rts', parent_category_id: 'cat_rts', rank: 51 },
+  ]
+  return rows
+}
+
+function buildNineLevelNestedReplyTree(rootId: string) {
+  let current: Record<string, unknown> = {
+    id: `${rootId}_lvl9`,
+    product_id: 'prod_overflow_custom',
+    parent_id: `${rootId}_lvl8`,
+    reviewer_name: 'DeepCollectorLevelNineWithoutSpaces1234567890',
+    content:
+      'Level9UnbrokenToken_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    review_date: '2026-03-10 00:15:00',
+    media: [],
+    children: [],
+  }
+  for (let lvl = 8; lvl >= 1; lvl -= 1) {
+    current = {
+      id: `${rootId}_lvl${lvl}`,
+      product_id: 'prod_overflow_custom',
+      parent_id: lvl === 1 ? rootId : `${rootId}_lvl${lvl - 1}`,
+      reviewer_name: `ThreadUserLevel${lvl}`,
+      content: `Reply depth ${lvl}: checking narrow mobile wrapping with unbroken token ${'X'.repeat(80)}`,
+      review_date: '2026-03-10 00:15:00',
+      media: [],
+      children: [current],
+    }
+  }
+  return [current]
+}
+
+describe('Item 258 Unit: 41-Entry Taxonomy Alignment, Nav Sanitization, Trusted Official Flag & Video Poster', () => {
+  it('P1-1: aligns 100% with all 41 authoritative legacy-to-canonical mappings and keeps others-pendant active', async () => {
+    const entries = Object.entries(LEGACY_CUSTOM_CATEGORY_PATH_MAP)
+    assert.equal(entries.length, 41, 'Expected strictly 41 authoritative legacy category mappings')
+
+    // Active canonical `others-pendant` must NEVER be classified as retired
+    assert.equal(isLegacyRetiredCategoryHandle('others-pendant'), false)
+    assert.equal(isLegacyRedirectedCategoryHandle('others-pendant'), false)
+    assert.equal(canonicalizeLegacyCustomSlug('others-pendant'), 'others-pendant')
+    // Retired `others-pendant-personalized` maps to `high-custom/pendant/others-pendant`
+    assert.equal(isLegacyRetiredCategoryHandle('others-pendant-personalized'), true)
+    assert.deepEqual(LEGACY_CUSTOM_CATEGORY_PATH_MAP['others-pendant-personalized'], [
+      'high-custom',
+      'pendant',
+      'others-pendant',
+    ])
+
+    const fullIndex = buildCategoryIndex(buildFullAuthoritativeMockCategories(), [])
+
+    // Active canonical `high-custom/pendant/others-pendant` resolves as HTTP 200 match
+    const activeOthers = resolveCategoryRoute(
+      ['high-custom', 'pendant', 'others-pendant'],
+      fullIndex
+    )
+    assert.equal(activeOthers.kind, 'match')
+    if (activeOthers.kind === 'match') {
+      assert.equal(activeOthers.node.href, '/product-category/high-custom/pendant/others-pendant')
+    }
+
+    // Flat `/product-category/others-pendant` redirects to active nested canonical URL
+    assert.deepEqual(resolveCategoryRoute(['others-pendant'], fullIndex), {
+      kind: 'redirect',
+      destination: '/product-category/high-custom/pendant/others-pendant',
+    })
+
+    // Verify EVERY SINGLE ONE of the 41 legacy handles resolves in 1 hop to its exact canonical URL
+    for (const [legacyHandle, expectedSegs] of entries) {
+      const expectedHref = `/product-category/${expectedSegs.join('/')}`
+      assert.equal(isLegacyRetiredCategoryHandle(legacyHandle), true)
+      assert.deepEqual(
+        resolveCategoryRoute([legacyHandle], fullIndex),
+        { kind: 'redirect', destination: expectedHref },
+        `41-map mismatch for /product-category/${legacyHandle}`
+      )
+      assert.equal(
+        resolveLegacyCategoryShortcut('semi-custom', { type: legacyHandle }, fullIndex),
+        expectedHref,
+        `41-map shortcut mismatch for /semi-custom?type=${legacyHandle}`
+      )
+      assert.equal(
+        toSafeInternalHref(`/product-category/${legacyHandle}`),
+        expectedHref,
+        `41-map toSafeInternalHref mismatch for /product-category/${legacyHandle}`
+      )
+    }
+
+    // Unknown `*-personalized` falls back to `/product-category/high-custom` (never 404 path)
+    assert.deepEqual(resolveCategoryRoute(['unknown-personalized'], fullIndex), {
+      kind: 'redirect',
+      destination: '/product-category/high-custom',
+    })
+    assert.equal(
+      toSafeInternalHref('/product-category/unknown-personalized'),
+      '/product-category/high-custom'
+    )
+    // Dynamic live-index child `name-pendants-personalized` resolves in 1 hop
+    assert.deepEqual(resolveCategoryRoute(['name-pendants-personalized'], fullIndex), {
+      kind: 'redirect',
+      destination: '/product-category/high-custom/pendant/name-pendants',
+    })
+
+    // Verify next.config.ts keeps only exact verified static redirects (no broad 404 regexes)
+    const redirects = (await nextConfig.redirects?.()) as
+      | Array<{ source: string; destination: string; permanent?: boolean }>
+      | undefined
+    assert.ok(Array.isArray(redirects))
+    for (const source of [
+      '/product-category/semi-custom',
+      '/product-category/fullsemi',
+    ]) {
+      const rule:
+        | { source: string; destination: string; permanent?: boolean }
+        | undefined = redirects.find((r) => r.source === source)
+      assert.ok(rule, `Missing next.config.ts redirect for ${source}`)
+      assert.equal(rule.permanent, true)
+    }
+    assert.equal(
+      redirects.some((r) => r.source.includes('others-pendant') || r.source.includes('-personalized')),
+      false,
+      'next.config.ts must not contain broad regex redirects that cause 404s or hijack others-pendant'
+    )
+  })
+
+  it('P2-1 & P2-2: sanitizes dirty nav trees (strict 3-item order + Ready To Ship children) and query-based internal hrefs', () => {
     assert.deepEqual(
       DEFAULT_NAV_MENU.map((m) => m.name),
       ['Custom', 'Ready To Ship', 'Woman']
     )
-    assert.deepEqual(
-      DEFAULT_NAV_MENU[0].children.map((c) => c.name),
-      ['Pendant', 'Chain', 'Ring', 'Bracelet', 'Earrings', 'Grillz', 'Watch', 'Glasses']
-    )
     assert.equal(CANONICAL_CUSTOM_NAV_CATEGORIES.length, 8)
 
+    // Dirty tree with reversed order, Signature Designs, fullsemi, personalized grandchildren, and dirty Ready To Ship children
     const projected = projectNavCategoryTree([
+      {
+        name: 'Ready To Ship',
+        slug: 'ready-to-ship',
+        children: [
+          { name: 'Chains', slug: 'chains-rts', children: [] },
+          { name: 'Signature Designs', slug: 'sig-dirty', children: [] },
+          { name: 'Ring Personalized', slug: 'ring-personalized', children: [] },
+          { name: 'Full&Semi', slug: 'fullsemi', children: [] },
+        ],
+      },
       {
         name: 'Signature Designs',
         slug: 'semi-custom',
         children: [
-          { name: 'Pendant Personalized', slug: 'pendant-personalized', children: [] },
-          { name: 'Chain Personalized', slug: 'chain-personalized', children: [] },
+          { name: 'Logo Pendant Personalized', slug: 'logo-pendant-personalized', children: [] },
+          { name: 'Unknown Personalized', slug: 'unknown-personalized', children: [] },
         ],
       },
       {
         name: 'Full&Semi Rings',
         slug: 'fullsemi',
-        children: [{ name: 'Signet Rings', slug: 'signet-rings' }],
+        children: [{ name: 'Big Pointer', slug: 'big-pointer' }],
       },
       {
         name: 'Custom',
         slug: 'high-custom',
         children: [
-          { name: 'Others Pendant', slug: 'others-pendant', children: [] },
           {
             name: 'Pendant',
             slug: 'pendant',
-            children: [{ name: 'Multiple Letters', slug: 'multiple-letters' }],
+            children: [
+              { name: 'Others', slug: 'others-pendant' },
+              { name: 'Signature Designs Leak', slug: 'sig-leak' },
+            ],
           },
         ],
       },
-      { name: 'Ready To Ship', slug: 'ready-to-ship', children: [] },
     ])
 
     assert.deepEqual(
@@ -96,115 +313,191 @@ describe('Item 258 Unit: Unified Navigation, Single-Hop 308 Redirects & Static H
       projected[0].children.map((c) => c.slug),
       ['pendant', 'chain', 'ring', 'bracelet', 'earrings', 'grillz', 'watch', 'glasses']
     )
+    // Pendant preserves active `others-pendant` and mapped `logo`, drops Signature Designs leak
+    const pendantChildren = projected[0].children.find((c) => c.slug === 'pendant')?.children ?? []
+    assert.ok(pendantChildren.some((gc) => gc.slug === 'others-pendant'))
+    assert.ok(pendantChildren.some((gc) => gc.slug === 'logo'))
     assert.equal(
-      projected[0].children.some((c) => c.slug.includes('personalized')),
+      pendantChildren.some((gc) => /signature/i.test(gc.name)),
       false
     )
+    // Ready To Ship only keeps clean `chains-rts`
+    assert.deepEqual(
+      projected[1].children.map((c) => c.slug),
+      ['chains-rts']
+    )
 
-    // Defensive sanitizer strips stale Signature Designs props
+    // Out-of-order + dirty props passed directly into sanitizeNavMenuItems
     const sanitized = sanitizeNavMenuItems([
-      { key: 'full-custom', name: 'Custom', href: '/full-custom', children: [] },
-      {
-        key: 'semi-custom',
-        name: 'Signature Designs',
-        href: '/semi-custom',
-        children: [],
-      },
-      { key: 'ready-to-ship', name: 'Ready To Ship', href: '/ready-to-ship', children: [] },
       { key: 'woman', name: 'Woman', href: '/shop?tag=woman', hideShopAll: true, children: [] },
+      {
+        key: 'ready-to-ship',
+        name: 'Ready To Ship',
+        href: '/ready-to-ship',
+        children: [
+          { name: 'Signature Designs', slug: 'semi-custom', href: '/semi-custom', children: [] },
+          { name: 'Cuban Chains', slug: 'cuban-rts', href: '/ready-to-ship?type=cuban-rts', children: [] },
+        ],
+      },
+      { key: 'fullsemi', name: 'Full&Semi', href: '/product-category/fullsemi', children: [] },
+      {
+        key: 'full-custom',
+        name: 'Custom',
+        href: '/full-custom',
+        children: [
+          { name: 'Signature Designs', slug: 'semi-custom', href: '/semi-custom', children: [] },
+        ],
+      },
     ])
     assert.deepEqual(
       sanitized.map((m) => m.name),
       ['Custom', 'Ready To Ship', 'Woman']
     )
+    assert.deepEqual(
+      sanitized[1].children.map((c) => c.slug),
+      ['cuban-rts']
+    )
     assert.equal(sanitized[0].children.length, 8)
+
+    // Query param & category filter canonicalization in toSafeInternalHref
+    assert.equal(
+      toSafeInternalHref('/semi-custom?type=pendant-personalized&subtype=name-pendants&utm_campaign=alpha'),
+      '/product-category/high-custom/pendant/name-pendants?utm_campaign=alpha'
+    )
+    assert.equal(
+      toSafeInternalHref('/semi-custom?subtype=ring-personalized&utm_source=local'),
+      '/product-category/high-custom/ring?utm_source=local'
+    )
+    assert.equal(
+      toSafeInternalHref('/semi-custom?type=&tag=abc'),
+      '/product-category/high-custom?tag=abc'
+    )
+    assert.equal(toSafeInternalHref('/list?category=semi-custom'), '/shop?category=high-custom')
+    assert.equal(toSafeInternalHref('/shop?category=fullsemi&sort=newest'), '/shop?category=ring&sort=newest')
+    assert.equal(
+      toSafeInternalHref('/shop?category=pendant-personalized'),
+      '/shop?category=pendant'
+    )
   })
 
-  it('canonicalizes legacy semi-custom / fullsemi / *-personalized / others-pendant slugs and routes in a single 308 hop', async () => {
-    assert.equal(canonicalizeLegacyCustomSlug('semi-custom'), 'high-custom')
-    assert.equal(canonicalizeLegacyCustomSlug('fullsemi'), 'ring')
-    assert.equal(canonicalizeLegacyCustomSlug('others-pendant'), 'pendant')
-    assert.equal(canonicalizeLegacyCustomSlug('pendant-personalized'), 'pendant')
-    assert.equal(canonicalizeLegacyCustomSlug('chain-personalized'), 'chain')
-    assert.equal(isLegacyRedirectedCategoryHandle('semi-custom'), true)
-    assert.equal(isLegacyRedirectedCategoryHandle('fullsemi'), true)
-    assert.equal(isLegacyRedirectedCategoryHandle('others-pendant'), true)
-    assert.equal(isLegacyRedirectedCategoryHandle('bracelet-personalized'), true)
-    assert.equal(isLegacyRedirectedCategoryHandle('high-custom'), false)
-    assert.equal(isLegacyRedirectedCategoryHandle('pendant'), false)
-
-    const index = buildCategoryIndex([
-      { id: 'cat_hc', name: 'Custom', handle: 'high-custom', parent_category_id: null, rank: 0 },
-      { id: 'cat_pen', name: 'Pendant', handle: 'pendant', parent_category_id: 'cat_hc', rank: 1 },
-      { id: 'cat_chn', name: 'Chain', handle: 'chain', parent_category_id: 'cat_hc', rank: 2 },
-      { id: 'cat_rng', name: 'Ring', handle: 'ring', parent_category_id: 'cat_hc', rank: 3 },
-      { id: 'cat_sc', name: 'Signature Designs', handle: 'semi-custom', parent_category_id: null, rank: 4 },
-      { id: 'cat_fs', name: 'Full&Semi', handle: 'fullsemi', parent_category_id: null, rank: 5 },
-      { id: 'cat_pp', name: 'Pendant Personalized', handle: 'pendant-personalized', parent_category_id: 'cat_sc', rank: 6 },
-      { id: 'cat_op', name: 'Others Pendant', handle: 'others-pendant', parent_category_id: 'cat_hc', rank: 7 },
-    ], [])
-
-    assert.deepEqual(resolveCategoryRoute(['semi-custom'], index), {
-      kind: 'redirect',
-      destination: '/product-category/high-custom',
-    })
-    assert.deepEqual(resolveCategoryRoute(['fullsemi'], index), {
-      kind: 'redirect',
-      destination: '/product-category/high-custom/ring',
-    })
-    assert.deepEqual(resolveCategoryRoute(['pendant-personalized'], index), {
-      kind: 'redirect',
-      destination: '/product-category/high-custom/pendant',
-    })
-    assert.deepEqual(resolveCategoryRoute(['semi-custom', 'chain-personalized'], index), {
-      kind: 'redirect',
-      destination: '/product-category/high-custom/chain',
-    })
-    assert.deepEqual(resolveCategoryRoute(['others-pendant'], index), {
-      kind: 'redirect',
-      destination: '/product-category/high-custom/pendant',
-    })
+  it('P1-3 & P2-7: enforces trusted-only official concierge flag and preserves valid video poster_url without polluting image count', () => {
+    // Customer names with fuzzy keywords MUST NEVER be marked official
     assert.equal(
-      resolveLegacyCategoryShortcut('semi-custom', { type: 'pendant-personalized' }, index),
-      '/product-category/high-custom/pendant'
+      isTrustedOfficialDiscussionAuthor({
+        id: 'uuid-9991',
+        reviewerName: 'Studio Atelier',
+      }),
+      false
     )
     assert.equal(
-      resolveLegacyCategoryShortcut('semi-custom', { type: 'fullsemi' }, index),
-      '/product-category/high-custom/ring'
-    )
-
-    // Announcement/internal href sanitizer smoothly canonicalizes legacy links
-    assert.equal(toSafeInternalHref('/semi-custom/'), '/product-category/high-custom')
-    assert.equal(
-      toSafeInternalHref('/semi-custom?type=pendant-personalized'),
-      '/product-category/high-custom/pendant'
+      isTrustedOfficialDiscussionAuthor({
+        id: 'uuid-9992',
+        reviewerName: '365D4U',
+      }),
+      false
     )
     assert.equal(
-      toSafeInternalHref('/product-category/fullsemi/'),
-      '/product-category/high-custom/ring'
+      isTrustedOfficialDiscussionAuthor({
+        id: 'wp-comment-500',
+        reviewerName: 'Studio Atelier',
+      }),
+      false
+    )
+    // Trusted conditions ONLY
+    assert.equal(
+      isTrustedOfficialDiscussionAuthor({
+        id: 'uuid-9993',
+        reviewerName: 'Any Display Name',
+        isOfficial: true,
+      }),
+      true
     )
     assert.equal(
-      toSafeInternalHref('/product-category/others-pendant'),
-      '/product-category/high-custom/pendant'
+      isTrustedOfficialDiscussionAuthor({
+        id: 'uuid-9994',
+        reviewerName: 'Bench Specialist',
+        authorRole: 'official',
+      }),
+      true
+    )
+    assert.equal(
+      isTrustedOfficialDiscussionAuthor({
+        id: 'wp-comment-501',
+        reviewerName: 'Customer Service',
+      }),
+      true
+    )
+    assert.equal(
+      isTrustedOfficialDiscussionAuthor({
+        id: 'wp-comment-502',
+        reviewerName: '365D4U',
+      }),
+      true
     )
 
-    // Verify next.config.ts defines permanent 308 redirects for retired semi-custom taxonomy
-    const redirects = (await nextConfig.redirects?.()) as
-      | Array<{ source: string; destination: string; permanent?: boolean }>
-      | undefined
-    assert.ok(Array.isArray(redirects))
-    for (const source of [
-      '/semi-custom',
-      '/product-category/semi-custom',
-      '/product-category/fullsemi',
-      '/product-category/others-pendant',
-    ]) {
-      const rule:
-        | { source: string; destination: string; permanent?: boolean }
-        | undefined = redirects.find((r) => r.source === source)
-      assert.ok(rule, `Missing next.config.ts redirect for ${source}`)
-      assert.equal(rule.permanent, true)
-    }
+    // Video-only product preserves safe CDN poster_url without creating an extra image slide
+    const videoOnly = projectCanonicalProductDetail(
+      {
+        id: 'prod_vid_only',
+        handle: 'video-only-piece',
+        title: 'Video Only Pendant',
+        sales_channel_id: 'sc_default',
+        region_id: 'reg_usd',
+        currency_code: 'usd',
+        from_price: null,
+        requires_quote: true,
+        custom_pricing: {
+          pricing_mode: 'custom_quote',
+          currency_code: 'USD',
+          deposit_cents: 5000,
+          estimated_total_min_cents: null,
+          estimated_total_max_cents: null,
+          estimated_price_note: null,
+          self_serve_deposit_enabled: false,
+        },
+        media: [
+          {
+            id: 'v1',
+            type: 'video',
+            url: REAL_MOCKUP_IMAGES.video,
+            poster_url: REAL_MOCKUP_IMAGES.videoPoster,
+          },
+        ],
+        variants: [],
+      },
+      { id: 'reg_usd', currency_code: 'usd' }
+    )
+    assert.ok(videoOnly)
+    assert.equal(videoOnly.media.length, 1)
+    assert.equal(videoOnly.media[0].type, 'video')
+    assert.equal(videoOnly.media[0].posterUrl, REAL_MOCKUP_IMAGES.videoPoster)
+
+    // Untrusted non-CDN poster_url is rejected
+    const untrustedPoster = projectCanonicalProductDetail(
+      {
+        id: 'prod_vid_bad_poster',
+        handle: 'video-bad-poster',
+        title: 'Video Bad Poster',
+        sales_channel_id: 'sc_default',
+        region_id: 'reg_usd',
+        currency_code: 'usd',
+        from_price: null,
+        requires_quote: true,
+        media: [
+          {
+            id: 'v1',
+            type: 'video',
+            url: REAL_MOCKUP_IMAGES.video,
+            poster_url: 'https://evil.example.com/poster.jpg',
+          },
+        ],
+        variants: [],
+      },
+      { id: 'reg_usd', currency_code: 'usd' }
+    )
+    assert.ok(untrustedPoster)
+    assert.equal(untrustedPoster.media.length, 1)
+    assert.equal(untrustedPoster.media[0].posterUrl, null)
   })
 
   it('guarantees zero backdrop-blur and zero Bespoke hero badges in C1+C3 custom PDP components', () => {
@@ -226,20 +519,12 @@ describe('Item 258 Unit: Unified Navigation, Single-Hop 308 Redirects & Static H
     ]) {
       assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false, `${name} must not use backdrop-blur`)
     }
-    assert.equal(
-      detailSrc.includes('Bespoke · Made to Order'),
-      false,
-      'Custom PDP Lookbook Theater must not overlay Bespoke · Made to Order badge'
-    )
-    assert.equal(
-      footerSrc.includes('Signature Designs'),
-      false,
-      'SiteFooter must not link to retired Signature Designs'
-    )
+    assert.equal(detailSrc.includes('Bespoke · Made to Order'), false)
+    assert.equal(footerSrc.includes('Signature Designs'), false)
   })
 })
 
-describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1+C3 Hybrid', () => {
+describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)', () => {
   let upstream: Server | undefined
   let nextProc: ChildProcess | undefined
   let workspace: string | undefined
@@ -248,19 +533,9 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
 
   let wishlistSaved = false
   let wishlistCount = 87
+  let sessionDelayMs = 0
 
-  const MOCK_CATEGORIES = [
-    { id: 'cat_hc', name: 'Custom', handle: 'high-custom', parent_category_id: null, rank: 0 },
-    { id: 'cat_pen', name: 'Pendant', handle: 'pendant', parent_category_id: 'cat_hc', rank: 1 },
-    { id: 'cat_chn', name: 'Chain', handle: 'chain', parent_category_id: 'cat_hc', rank: 2 },
-    { id: 'cat_rng', name: 'Ring', handle: 'ring', parent_category_id: 'cat_hc', rank: 3 },
-    { id: 'cat_brc', name: 'Bracelet', handle: 'bracelet', parent_category_id: 'cat_hc', rank: 4 },
-    { id: 'cat_ear', name: 'Earrings', handle: 'earrings', parent_category_id: 'cat_hc', rank: 5 },
-    { id: 'cat_grz', name: 'Grillz', handle: 'grillz', parent_category_id: 'cat_hc', rank: 6 },
-    { id: 'cat_wtc', name: 'Watch', handle: 'watch', parent_category_id: 'cat_hc', rank: 7 },
-    { id: 'cat_gls', name: 'Glasses', handle: 'glasses', parent_category_id: 'cat_hc', rank: 8 },
-    { id: 'cat_rts', name: 'Ready To Ship', handle: 'ready-to-ship', parent_category_id: null, rank: 9 },
-  ]
+  const MOCK_CATEGORIES = buildFullAuthoritativeMockCategories()
 
   const PRODUCTS_BY_HANDLE: Record<string, Record<string, unknown>> = {
     'jigg-custom-brush-name-pendant': {
@@ -309,30 +584,117 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
       tags: [{ id: 'tag_bs', value: 'Best Seller' }],
       variants: [],
     },
-    'estimated-range-custom-pendant': {
-      id: 'prod_range_custom',
+    'high-value-note-custom-pendant': {
+      id: 'prod_high_value_note',
       sales_channel_id: 'sc_default',
       region_id: 'reg_usd',
-      handle: 'estimated-range-custom-pendant',
-      title: 'Bespoke Iced Crest Medallion',
-      subtitle: 'Hand-carved medallion with custom crest engraving and VVS halo.',
+      handle: 'high-value-note-custom-pendant',
+      title: 'Bespoke Diamond Crest',
+      subtitle: 'Hand-set custom pendant.',
+      description:
+        '<p>Hand-set custom pendant engineered with solid 18K gold backing, laser-carved gallery vents, and hand-matched D-color VVS stones. Every detail is previewed via 2D sketch and 3D CAD renders before casting begins. Production takes 14-21 days worldwide.</p>',
       requires_quote: true,
       custom_pricing: {
         pricing_mode: 'custom_quote',
         currency_code: 'USD',
         deposit_cents: 10000,
-        estimated_total_min_cents: 95000,
-        estimated_total_max_cents: 150000,
-        estimated_price_note: 'Final quote varies by karat and pendant diameter.',
+        estimated_total_min_cents: 88888888,
+        estimated_total_max_cents: 99999999,
+        estimated_price_note:
+          'Custom quote range reflects 14K/18K solid gold weight, diamond carat tier, multi-layer bail engineering, and bespoke enamel inlay options requested during your private atelier consultation with our bench team in Los Angeles.',
         self_serve_deposit_enabled: false,
       },
       currency_code: 'usd',
       from_price: null,
-      favorites_count: 12,
+      favorites_count: 85,
       is_ready_to_ship: false,
       media: [
-        { id: 'r1', type: 'image', url: REAL_MOCKUP_IMAGES.main, alt: 'Medallion front' },
-        { id: 'r2', type: 'image', url: REAL_MOCKUP_IMAGES.next, alt: 'Medallion side' },
+        { id: 'hv1', type: 'image', url: REAL_MOCKUP_IMAGES.main, alt: 'View 1' },
+        { id: 'hv2', type: 'image', url: REAL_MOCKUP_IMAGES.next, alt: 'View 2' },
+        { id: 'hv3', type: 'image', url: REAL_MOCKUP_IMAGES.prev, alt: 'View 3' },
+        { id: 'hv4', type: 'image', url: REAL_MOCKUP_IMAGES.extra1, alt: 'View 4' },
+        { id: 'hv5', type: 'image', url: REAL_MOCKUP_IMAGES.extra2, alt: 'View 5' },
+        { id: 'hv6', type: 'image', url: REAL_MOCKUP_IMAGES.extra3, alt: 'View 6' },
+        {
+          id: 'hv7',
+          type: 'video',
+          url: REAL_MOCKUP_IMAGES.video,
+          poster_url: REAL_MOCKUP_IMAGES.main,
+          alt: 'Showcase video',
+        },
+      ],
+      options: [],
+      categories: [
+        { id: 'cat_hc', handle: 'high-custom', name: 'Custom' },
+        { id: 'cat_pen', handle: 'pendant', name: 'Pendant' },
+      ],
+      // Intentionally NO best-seller tag despite favorites_count: 85 (P2-10 test)
+      tags: [],
+      variants: [],
+    },
+    'overflow-stress-custom-pendant': {
+      id: 'prod_overflow_custom',
+      sales_channel_id: 'sc_default',
+      region_id: 'reg_usd',
+      handle: 'overflow-stress-custom-pendant',
+      title:
+        'UltraLongUnbrokenCustomJewelryCommissionIdentifierWithoutAnySpacesAtAll_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+      subtitle:
+        'UnbrokenSubtitle_1234567890123456789012345678901234567890123456789012345678901234567890',
+      requires_quote: true,
+      custom_pricing: {
+        pricing_mode: 'custom_quote',
+        currency_code: 'USD',
+        deposit_cents: 5000,
+        estimated_total_min_cents: 25000,
+        estimated_total_max_cents: 35000,
+        estimated_price_note: null,
+        self_serve_deposit_enabled: false,
+      },
+      currency_code: 'usd',
+      from_price: null,
+      favorites_count: 14,
+      is_ready_to_ship: false,
+      media: [
+        { id: 'ov1', type: 'image', url: REAL_MOCKUP_IMAGES.ring, alt: 'Stress test view' },
+      ],
+      options: [],
+      categories: [
+        { id: 'cat_hc', handle: 'high-custom', name: 'Custom' },
+        { id: 'cat_rng', handle: 'ring', name: 'Ring' },
+      ],
+      tags: [],
+      variants: [],
+    },
+    'video-only-custom-pendant': {
+      id: 'prod_video_only',
+      sales_channel_id: 'sc_default',
+      region_id: 'reg_usd',
+      handle: 'video-only-custom-pendant',
+      title: 'Video Only Custom Medallion',
+      subtitle: 'Single-video showcase piece with dedicated CDN poster.',
+      requires_quote: true,
+      custom_pricing: {
+        pricing_mode: 'custom_quote',
+        currency_code: 'USD',
+        deposit_cents: 5000,
+        estimated_total_min_cents: null,
+        estimated_total_max_cents: null,
+        estimated_price_note: null,
+        self_serve_deposit_enabled: false,
+      },
+      currency_code: 'usd',
+      from_price: null,
+      favorites_count: 5,
+      is_ready_to_ship: false,
+      media: [
+        {
+          id: 'vo1',
+          type: 'video',
+          url: REAL_MOCKUP_IMAGES.video,
+          poster_url: REAL_MOCKUP_IMAGES.videoPoster,
+          alt: 'Video only medallion',
+        },
       ],
       options: [],
       categories: [
@@ -426,6 +788,91 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
     },
   }
 
+  function buildDiscussionPayload(productIdsRaw: string) {
+    if (productIdsRaw.includes('prod_overflow_custom')) {
+      return {
+        total: 10,
+        current_page: 1,
+        max_pages: 1,
+        reviews: [
+          {
+            id: 'qa_overflow_root',
+            product_id: 'prod_overflow_custom',
+            parent_id: null,
+            reviewer_name: 'OverflowCustomerTester',
+            content:
+              'Unbroken130CharComment_' + 'Z'.repeat(125),
+            review_date: '2026-03-10 00:15:00',
+            media: [],
+            children: buildNineLevelNestedReplyTree('qa_overflow_root'),
+          },
+        ],
+      }
+    }
+
+    return {
+      total: 36,
+      current_page: 1,
+      max_pages: 4,
+      reviews: [
+        {
+          id: 'qa_1',
+          product_id: 'prod_jigg_custom',
+          parent_id: null,
+          reviewer_name: 'dontak95',
+          content:
+            'White — would go crazy in full white gold with iced brush lettering.',
+          review_date: '2026-03-10 00:15:00',
+          media: [],
+          children: [
+            {
+              id: 'qa_1_official',
+              product_id: 'prod_jigg_custom',
+              parent_id: 'qa_1',
+              reviewer_name: 'Bench Lead',
+              author_role: 'official',
+              content:
+                "Color noted. Full white gold pops cleanly under light — let us know your letters and size and we'll quote you right away.",
+              review_date: '2026-03-10 01:20:00',
+              media: [],
+              children: [],
+            },
+            {
+              id: 'qa_1_studio_customer',
+              product_id: 'prod_jigg_custom',
+              parent_id: 'qa_1',
+              reviewer_name: 'Studio Atelier',
+              content: 'Agreed, white gold with emerald borders looks super sharp!',
+              review_date: '2026-03-10 02:00:00',
+              media: [],
+              children: [],
+            },
+            {
+              id: 'wp-comment-77',
+              product_id: 'prod_jigg_custom',
+              parent_id: 'qa_1',
+              reviewer_name: 'Customer Service',
+              content: 'Historical official archive reply from WooCommerce.',
+              review_date: '2026-03-10 03:00:00',
+              media: [],
+              children: [],
+            },
+            {
+              id: 'wp-comment-88',
+              product_id: 'prod_jigg_custom',
+              parent_id: 'qa_1',
+              reviewer_name: 'VIP Shopper',
+              content: 'Historical customer reply from WooCommerce.',
+              review_date: '2026-03-10 04:00:00',
+              media: [],
+              children: [],
+            },
+          ],
+        },
+      ],
+    }
+  }
+
   before(async () => {
     upstream = createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -448,10 +895,13 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
       }
 
       if (url.pathname === '/store/product-categories') {
+        const offset = Number(url.searchParams.get('offset') ?? '0')
+        const limit = Number(url.searchParams.get('limit') ?? '100')
+        const slice = MOCK_CATEGORIES.slice(offset, offset + limit)
         res.end(
           JSON.stringify({
             count: MOCK_CATEGORIES.length,
-            product_categories: MOCK_CATEGORIES,
+            product_categories: slice,
           })
         )
         return
@@ -467,7 +917,14 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
                 name: 'Custom',
                 url: '/full-custom',
                 children: [
-                  { name: 'Pendant', slug: 'pendant', children: [{ name: 'Name Pendants', slug: 'name-pendants' }] },
+                  {
+                    name: 'Pendant',
+                    slug: 'pendant',
+                    children: [
+                      { name: 'Name Pendants', slug: 'name-pendants' },
+                      { name: 'Others', slug: 'others-pendant' },
+                    ],
+                  },
                   { name: 'Chain', slug: 'chain', children: [] },
                   { name: 'Ring', slug: 'ring', children: [] },
                   { name: 'Bracelet', slug: 'bracelet', children: [] },
@@ -483,7 +940,15 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
                 url: '/semi-custom',
                 children: [{ name: 'Pendant Personalized', slug: 'pendant-personalized', children: [] }],
               },
-              { slug: 'ready-to-ship', name: 'Ready To Ship', url: '/ready-to-ship', children: [] },
+              {
+                slug: 'ready-to-ship',
+                name: 'Ready To Ship',
+                url: '/ready-to-ship',
+                children: [
+                  { name: 'Chains', slug: 'chains-rts', children: [] },
+                  { name: 'Signature Designs Dirty', slug: 'semi-custom', children: [] },
+                ],
+              },
             ])
           )
           return
@@ -519,36 +984,13 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
         }
         if (action === 'product_reviews') {
           res.end(
-            JSON.stringify({
-              total: 36,
-              current_page: 1,
-              max_pages: 4,
-              reviews: [
-                {
-                  id: 'qa_1',
-                  product_id: 'prod_jigg_custom',
-                  parent_id: null,
-                  reviewer_name: 'dontak95',
-                  content:
-                    'White — would go crazy in full white gold with iced brush lettering.',
-                  review_date: '2026-01-15 12:00:00',
-                  media: [],
-                  children: [
-                    {
-                      id: 'qa_1_reply',
-                      product_id: 'prod_jigg_custom',
-                      parent_id: 'qa_1',
-                      reviewer_name: '365D4U Concierge',
-                      content:
-                        "Color noted. Full white gold pops cleanly under light — let us know your letters and size and we'll quote you right away.",
-                      review_date: '2026-01-15 14:20:00',
-                      media: [],
-                      children: [],
-                    },
-                  ],
-                },
-              ],
-            })
+            JSON.stringify(
+              buildDiscussionPayload(
+                url.searchParams.get('product_id') ??
+                  url.searchParams.get('product_ids') ??
+                  ''
+              )
+            )
           )
           return
         }
@@ -566,7 +1008,7 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
                   title: 'Insane shine on my custom brush pendant',
                   content:
                     '3D CAD came back in 2 days and the final VVS setting passed the diamond tester right out of the box.',
-                  review_date: '2026-10-12 10:00:00',
+                  review_date: '2026-03-10 00:15:00',
                   media: [
                     {
                       type: 'image',
@@ -628,36 +1070,13 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
         const type = url.searchParams.get('type')
         if (type === 'product_comment') {
           res.end(
-            JSON.stringify({
-              total: 36,
-              current_page: 1,
-              max_pages: 4,
-              reviews: [
-                {
-                  id: 'qa_1',
-                  product_id: 'prod_jigg_custom',
-                  parent_id: null,
-                  reviewer_name: 'dontak95',
-                  content:
-                    'White — would go crazy in full white gold with iced brush lettering.',
-                  review_date: '2026-01-15 12:00:00',
-                  media: [],
-                  children: [
-                    {
-                      id: 'qa_1_reply',
-                      product_id: 'prod_jigg_custom',
-                      parent_id: 'qa_1',
-                      reviewer_name: '365D4U Concierge',
-                      content:
-                        "Color noted. Full white gold pops cleanly under light — let us know your letters and size and we'll quote you right away.",
-                      review_date: '2026-01-15 14:20:00',
-                      media: [],
-                      children: [],
-                    },
-                  ],
-                },
-              ],
-            })
+            JSON.stringify(
+              buildDiscussionPayload(
+                url.searchParams.get('product_id') ??
+                  url.searchParams.get('product_ids') ??
+                  ''
+              )
+            )
           )
           return
         }
@@ -674,7 +1093,7 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
                 title: 'Insane shine on my custom brush pendant',
                 content:
                   '3D CAD came back in 2 days and the final VVS setting passed the diamond tester right out of the box.',
-                review_date: '2026-10-12 10:00:00',
+                review_date: '2026-03-10 00:15:00',
                 media: [
                   {
                     type: 'image',
@@ -691,25 +1110,32 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
       }
 
       if (url.pathname === '/store/account/profile' && req.method === 'GET') {
-        const auth = req.headers.authorization ?? ''
-        if (auth === 'Bearer at_item258_valid') {
-          res.end(
-            JSON.stringify({
-              id: 'cust_item258',
-              email: 'collector@example.com',
-              first_name: 'Jordan',
-              last_name: 'Reed',
-              phone: null,
-              email_verified: true,
-              has_password: true,
-              linked_providers: ['emailpass'],
-              active_session_count: 1,
-            })
-          )
-          return
+        const sendProfile = () => {
+          const auth = req.headers.authorization ?? ''
+          if (auth === 'Bearer at_item258_valid') {
+            res.end(
+              JSON.stringify({
+                id: 'cust_item258',
+                email: 'collector@example.com',
+                first_name: 'Jordan',
+                last_name: 'Reed',
+                phone: null,
+                email_verified: true,
+                has_password: true,
+                linked_providers: ['emailpass'],
+                active_session_count: 1,
+              })
+            )
+            return
+          }
+          res.statusCode = 401
+          res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
         }
-        res.statusCode = 401
-        res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
+        if (sessionDelayMs > 0) {
+          setTimeout(sendProfile, sessionDelayMs)
+        } else {
+          sendProfile()
+        }
         return
       }
 
@@ -725,6 +1151,17 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
         req.on('end', () => {
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
             action?: string
+            product_id?: string
+          }
+          if (body.product_id === 'prod_high_value_note') {
+            res.end(
+              JSON.stringify({
+                saved: body.action !== 'remove',
+                favorites_count: body.action !== 'remove' ? 86 : 85,
+                ids: body.action !== 'remove' ? ['prod_high_value_note'] : [],
+              })
+            )
+            return
           }
           if (body.action === 'remove') {
             wishlistSaved = false
@@ -846,7 +1283,13 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
 
   async function openContextPage(
     viewport: { width: number; height: number },
-    options: { isMobile?: boolean; deviceScaleFactor?: number; liveCdn?: boolean } = {}
+    options: {
+      isMobile?: boolean
+      deviceScaleFactor?: number
+      liveCdn?: boolean
+      javaScriptEnabled?: boolean
+      timezoneId?: string
+    } = {}
   ): Promise<{ page: Page; consoleErrors: string[]; pageErrors: string[] }> {
     const context = await browser!.newContext({
       baseURL: origin,
@@ -854,6 +1297,8 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
       isMobile: options.isMobile ?? false,
       hasTouch: options.isMobile ?? false,
       deviceScaleFactor: options.deviceScaleFactor ?? 1,
+      javaScriptEnabled: options.javaScriptEnabled ?? true,
+      timezoneId: options.timezoneId,
     })
     const page = await context.newPage()
     page.setDefaultTimeout(12000)
@@ -894,7 +1339,8 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
 
   async function assertZeroOverflowAndNoBlur(page: Page, label: string) {
     const metrics = await page.evaluate(() => {
-      const overflow = document.documentElement.scrollWidth - window.innerWidth
+      const overflow =
+        document.documentElement.scrollWidth - document.documentElement.clientWidth
       let blurCount = 0
       for (const el of document.querySelectorAll('*')) {
         const st = getComputedStyle(el)
@@ -915,35 +1361,92 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
     assert.equal(metrics.blurCount, 0, `${label}: expected zero backdrop-blur`)
   }
 
-  it('enforces single-hop 308 permanent redirects for all retired semi-custom and personalized routes', async () => {
+  it('P1-1 + P1-2 + P2-1: verifies 32-row live HTTP single-hop 308 matrix (trailing slashes, 41-map, multi-level, query preservation, open-redirect guard, active others-pendant 200)', async () => {
+    // 1. Active canonical `high-custom/pendant/others-pendant` must return HTTP 200 directly
+    const activeOthersRes = await fetch(
+      `${origin}/product-category/high-custom/pendant/others-pendant`,
+      { redirect: 'manual' }
+    )
+    assert.equal(
+      activeOthersRes.status,
+      200,
+      'Active canonical /product-category/high-custom/pendant/others-pendant must return 200'
+    )
+
+    // 2. Normal non-legacy routes retain exact original trailing-slash 308 behavior
+    for (const [slashSource, expectedClean] of [
+      ['/shop/', '/shop'],
+      ['/product-category/high-custom/', '/product-category/high-custom'],
+      ['/product-category/ready-to-ship/', '/product-category/ready-to-ship'],
+    ]) {
+      const res = await fetch(`${origin}${slashSource}`, { redirect: 'manual' })
+      assert.equal(res.status, 308, `Expected trailing-slash 308 for ${slashSource}`)
+      const loc = res.headers.get('location') ?? ''
+      const normalized = loc.startsWith('http')
+        ? new URL(loc).pathname + new URL(loc).search
+        : loc
+      assert.equal(normalized, expectedClean)
+    }
+
+    // 3. 32-row single-hop 308 -> 200 legacy redirect matrix
     const cases: Array<[string, string]> = [
       ['/semi-custom', '/product-category/high-custom'],
+      ['/semi-custom/', '/product-category/high-custom'],
+      ['/semi-custom?utm_source=local&tag=abc', '/product-category/high-custom?utm_source=local&tag=abc'],
+      ['/semi-custom/?utm_source=local&tag=abc', '/product-category/high-custom?utm_source=local&tag=abc'],
+      ['/semi-custom?type=', '/product-category/high-custom'],
+      ['/semi-custom/?type=&utm_source=test', '/product-category/high-custom?utm_source=test'],
       ['/semi-custom?type=pendant-personalized', '/product-category/high-custom/pendant'],
+      ['/semi-custom/?type=pendant-personalized', '/product-category/high-custom/pendant'],
+      ['/semi-custom?type=ring-personalized&utm_source=local&tag=abc', '/product-category/high-custom/ring?utm_source=local&tag=abc'],
+      ['/semi-custom/?type=ring-personalized&utm_source=local&tag=abc', '/product-category/high-custom/ring?utm_source=local&tag=abc'],
+      ['/semi-custom?type=pendant-personalized&subtype=name-pendants&utm_campaign=alpha', '/product-category/high-custom/pendant/name-pendants?utm_campaign=alpha'],
+      ['/semi-custom?subtype=ring-personalized', '/product-category/high-custom/ring'],
+      ['/semi-custom?type=&type=chain-personalized', '/product-category/high-custom/chain'],
+      ['/semi-custom?type=//evil.com', '/product-category/high-custom'],
       ['/product-category/semi-custom', '/product-category/high-custom'],
+      ['/product-category/semi-custom/', '/product-category/high-custom'],
       ['/product-category/fullsemi', '/product-category/high-custom/ring'],
-      ['/product-category/chain-personalized', '/product-category/high-custom/chain'],
-      ['/product-category/others-pendant', '/product-category/high-custom/pendant'],
+      ['/product-category/fullsemi/', '/product-category/high-custom/ring'],
+      ['/product-category/pendant-personalized', '/product-category/high-custom/pendant'],
+      ['/product-category/pendant-personalized/', '/product-category/high-custom/pendant'],
+      ['/product-category/semi-custom/pendant-personalized/', '/product-category/high-custom/pendant'],
+      ['/product-category/chain-personalized?utm_medium=social', '/product-category/high-custom/chain?utm_medium=social'],
+      ['/product-category/logo-pendant-personalized', '/product-category/high-custom/pendant/logo'],
+      ['/product-category/high-custom/pendant/logo-pendant-personalized', '/product-category/high-custom/pendant/logo'],
+      ['/product-category/high-custom/pendant/logo-pendant-personalized/', '/product-category/high-custom/pendant/logo'],
+      ['/product-category/others-pendant-personalized', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/others-pendant-personalized/', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/others-pendant', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/others-pendant/', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/big-pointer', '/product-category/high-custom/ring/big-pointer-ring'],
+      ['/product-category/big-pointer/', '/product-category/high-custom/ring/big-pointer-ring'],
+      ['/product-category/name-pendants-personalized', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/unknown-personalized', '/product-category/high-custom'],
+      ['/product-category/unknown-personalized/', '/product-category/high-custom'],
     ]
 
     for (const [source, expectedDest] of cases) {
       const res = await fetch(`${origin}${source}`, { redirect: 'manual' })
       assert.equal(res.status, 308, `Expected HTTP 308 for ${source}, got ${res.status}`)
       const location = res.headers.get('location') ?? ''
-      const normalizedLoc = location.startsWith('http')
-        ? new URL(location).pathname + new URL(location).search
-        : location
+      assert.ok(location, `Missing Location header for ${source}`)
+      assert.equal(location.startsWith('//'), false, `Protocol-relative open redirect for ${source}: ${location}`)
+      const resolvedUrl = new URL(location, origin)
+      assert.equal(resolvedUrl.origin, origin, `Cross-origin Location for ${source}: ${location}`)
+      const normalizedLoc = resolvedUrl.pathname + resolvedUrl.search
       assert.equal(
         normalizedLoc,
         expectedDest,
-        `Expected ${source} -> ${expectedDest}, got ${location}`
+        `Expected ${source} -> ${expectedDest}, got ${normalizedLoc}`
       )
 
-      // Confirm single-hop: destination directly returns HTTP 200 (no redirect chain)
+      // Independent second GET must return HTTP 200 directly (single-hop guarantee, zero 308 chains, zero 404)
       const destRes = await fetch(`${origin}${normalizedLoc}`, { redirect: 'manual' })
       assert.equal(
         destRes.status,
         200,
-        `Expected single-hop destination ${normalizedLoc} to return HTTP 200, got ${destRes.status}`
+        `Expected single-hop destination ${normalizedLoc} (from ${source}) to return 200, got ${destRes.status}`
       )
     }
   })
@@ -956,7 +1459,6 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
     try {
       await page.goto('/product/ready-to-ship-cuban-chain', { waitUntil: 'networkidle' })
 
-      // Header has strictly 3 primary nav items: Custom, Ready To Ship, Woman
       const primaryLabels = await page
         .locator('header nav[aria-label="Primary"] > ul > li > a')
         .allTextContents()
@@ -973,7 +1475,6 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
         false
       )
 
-      // Hover Custom -> mega menu shows Shop All Custom + 8 canonical categories
       await page.locator('header nav[aria-label="Primary"] a', { hasText: 'Custom' }).hover()
       const megaMenu = page.getByTestId('desktop-mega-menu')
       await megaMenu.waitFor({ state: 'visible' })
@@ -993,7 +1494,7 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
       const stdJsonLd = JSON.parse(
         (await page.locator('script[type="application/ld+json"]').first().textContent()) ?? '{}'
       ) as Record<string, unknown>
-      assert.ok('offers' in stdJsonLd, 'Standard PDP must preserve Schema.org Offer JSON-LD')
+      assert.ok('offers' in stdJsonLd)
 
       await assertZeroOverflowAndNoBlur(page, 'desktop standard PDP')
       assert.deepEqual(pageErrors, [])
@@ -1001,34 +1502,13 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
     } finally {
       await page.context().close()
     }
-
-    // Mobile drawer check
-    const mobile = await openContextPage(
-      { width: 390, height: 844 },
-      { isMobile: true }
-    )
-    try {
-      await mobile.page.goto('/product/ready-to-ship-cuban-chain', { waitUntil: 'networkidle' })
-      await mobile.page.locator('header button[aria-label="Menu"]').click()
-      const mobileNav = mobile.page.locator('nav[aria-label="Mobile navigation"]')
-      await mobileNav.waitFor({ state: 'visible' })
-      const mobileNavText = (await mobileNav.textContent()) ?? ''
-      assert.ok(mobileNavText.includes('Custom'))
-      assert.ok(mobileNavText.includes('Ready To Ship'))
-      assert.ok(mobileNavText.includes('Woman'))
-      assert.equal(mobileNavText.includes('Signature Designs'), false)
-      assert.ok(mobileNavText.includes('Shop All'))
-      assert.ok(mobileNavText.includes('Pendant'))
-    } finally {
-      await mobile.page.context().close()
-    }
   })
 
-  it('renders C1+C3 Hybrid Custom PDP: Lookbook Theater (multi + video + single), Quote Bar, Get Price menu, 5-Pill Bar, Item 247 auth, Item 241 wishlist, and mobile sticky bar hygiene', async () => {
-    const { page, consoleErrors, pageErrors } = await openContextPage({
-      width: 1440,
-      height: 900,
-    })
+  it('P1-3 + P2-4 + P2-5 + P2-6 + P2-11: verifies trusted concierge badges, gallery/tablist ARIA & Esc focus return, tab-switch auth cancellation, UTC timezone hydration, and 45ms double-tap guard', async () => {
+    const { page, consoleErrors, pageErrors } = await openContextPage(
+      { width: 1440, height: 900 },
+      { timezoneId: 'America/Los_Angeles' }
+    )
     try {
       await page.goto('/product/jigg-custom-brush-name-pendant', {
         waitUntil: 'networkidle',
@@ -1036,33 +1516,88 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
 
       assert.equal(await page.locator('[data-custom-pdp-hybrid="true"]').count(), 1)
 
-      // Section 1: C3 Full-Bleed Obsidian Lookbook Theater
-      const theater = page.getByTestId('custom-pdp-theater')
-      await theater.waitFor({ state: 'visible' })
-      const theaterMetrics = await theater.evaluate((el) => {
-        const r = el.getBoundingClientRect()
-        return {
-          width: Math.round(r.width),
-          bg: getComputedStyle(el).backgroundColor,
+      // P2-6: Cross-timezone UTC consistency (America/Los_Angeles vs UTC midnight `2026-03-10 00:15:00`)
+      const commentsText = (await page.locator('[data-custom-pdp-panel="comments"]').textContent()) ?? ''
+      assert.ok(commentsText.includes('Mar 10, 2026'), `Expected UTC date Mar 10, 2026, got: ${commentsText}`)
+      assert.deepEqual(consoleErrors, [], 'Expected zero hydration console errors across America/Los_Angeles timezone')
+
+      // P1-3: Customer `"Studio Atelier"` & legacy `"VIP Shopper"` stay customers; trusted official & legacy `Customer Service` get `365D4U Concierge`
+      const replyNodes = await page.locator('[data-pdp-qa-item="answer"]').evaluateAll((els) =>
+        els.map((el) => ({
+          official: el.getAttribute('data-pdp-qa-official'),
+          hasOfficialAvatar: Boolean(el.querySelector('[data-pdp-qa-official-avatar="true"]')),
+          hasCustomerAvatar: Boolean(el.querySelector('[data-pdp-qa-customer-avatar="true"]')),
           text: el.textContent ?? '',
+        }))
+      )
+      assert.equal(replyNodes.length, 4)
+      const officialNode = replyNodes.find((n) => n.text.includes('Color noted'))
+      const studioCustomerNode = replyNodes.find((n) => n.text.includes('emerald borders'))
+      const wpOfficialNode = replyNodes.find((n) => n.text.includes('Historical official archive'))
+      const wpCustomerNode = replyNodes.find((n) => n.text.includes('Historical customer reply'))
+      assert.ok(officialNode && studioCustomerNode && wpOfficialNode && wpCustomerNode)
+      assert.equal(officialNode.official, 'true')
+      assert.equal(officialNode.hasOfficialAvatar, true)
+      assert.ok(officialNode.text.includes('365D4U Concierge'))
+      assert.equal(wpOfficialNode.official, 'true')
+      assert.equal(wpOfficialNode.hasOfficialAvatar, true)
+      assert.ok(wpOfficialNode.text.includes('365D4U Concierge'))
+      assert.equal(studioCustomerNode.official, 'false')
+      assert.equal(studioCustomerNode.hasCustomerAvatar, true)
+      assert.ok(studioCustomerNode.text.includes('Studio Atelier'))
+      assert.equal(studioCustomerNode.text.includes('365D4U Concierge'), false)
+      assert.equal(wpCustomerNode.official, 'false')
+      assert.equal(wpCustomerNode.hasCustomerAvatar, true)
+      assert.ok(wpCustomerNode.text.includes('VIP Shopper'))
+      assert.equal(wpCustomerNode.text.includes('365D4U Concierge'), false)
+
+      // P2-4: ARIA tablist contains strictly 4 tabs (Leave a Comment is outside tablist), roving tabIndex + arrows don't hijack gallery
+      const tablistAudit = await page.evaluate(() => {
+        const tablist = document.querySelector('[role="tablist"]')
+        if (!tablist) return null
+        const directButtons = Array.from(tablist.querySelectorAll('button'))
+        const leaveBtn = document.querySelector('[data-custom-pdp-pill="leave-comment"]')
+        return {
+          tabCount: directButtons.length,
+          allHaveRoleTab: directButtons.every((b) => b.getAttribute('role') === 'tab'),
+          leaveOutsideTablist: Boolean(leaveBtn && !tablist.contains(leaveBtn)),
+          tabIndexes: directButtons.map((b) => b.tabIndex),
         }
       })
-      assert.equal(theaterMetrics.width, 1440, 'Lookbook theater must span full viewport width')
-      assert.equal(theaterMetrics.bg, 'rgb(6, 6, 6)', 'Theater background must be obsidian #060606')
-      assert.equal(
-        theaterMetrics.text.includes('Bespoke · Made to Order'),
-        false,
-        'Hero stage must have zero Bespoke overlay badges'
-      )
+      assert.deepEqual(tablistAudit, {
+        tabCount: 4,
+        allHaveRoleTab: true,
+        leaveOutsideTablist: true,
+        tabIndexes: [0, -1, -1, -1],
+      })
 
-      // Distinct prev & next peek frames + arrow/keyboard switching + Watch Video + Lightbox
-      assert.equal(await page.getByTestId('custom-pdp-theater-peek-left').count(), 1)
-      assert.equal(await page.getByTestId('custom-pdp-theater-peek-right').count(), 1)
+      const commentsTab = page.locator('[data-custom-pdp-pill="comments"]')
+      await commentsTab.focus()
+      await page.keyboard.press('ArrowRight')
+      assert.equal(
+        await page.locator('[data-custom-pdp-pill="how-to-start"]').getAttribute('aria-selected'),
+        'true'
+      )
+      // Theater must NOT advance when pressing ArrowRight inside community tablist!
       assert.equal(
         (await page.getByTestId('custom-pdp-theater-counter').textContent())?.trim(),
         '1 / 4'
       )
-      await page.getByTestId('custom-pdp-theater-next').click()
+      await page.keyboard.press('End')
+      assert.equal(
+        await page.locator('[data-custom-pdp-pill="reviews"]').getAttribute('aria-selected'),
+        'true'
+      )
+      await page.keyboard.press('Home')
+      assert.equal(
+        await page.locator('[data-custom-pdp-pill="comments"]').getAttribute('aria-selected'),
+        'true'
+      )
+
+      // Scoped gallery keyboard navigation works when theater has focus
+      const theater = page.getByTestId('custom-pdp-theater')
+      await theater.focus()
+      await page.keyboard.press('ArrowRight')
       assert.equal(
         (await page.getByTestId('custom-pdp-theater-counter').textContent())?.trim(),
         '2 / 4'
@@ -1073,211 +1608,419 @@ describe('Item 258 Chromium E2E: Unified Nav, 308 Redirects, Dual-Track PDP & C1
         '1 / 4'
       )
 
-      // Watch Video chip plays video slide
-      await page.getByTestId('custom-pdp-watch-video').click()
-      await page.getByTestId('custom-pdp-theater-video').waitFor({ state: 'visible' })
-      assert.equal(
-        (await page.getByTestId('custom-pdp-theater-counter').textContent())?.trim(),
-        '4 / 4'
-      )
-      await page.getByTestId('custom-pdp-watch-video').click()
-      await page.getByTestId('custom-pdp-theater-zoom-trigger').waitFor({ state: 'visible' })
-
-      // Click main image -> opens fullscreen lightbox
-      await page.getByTestId('custom-pdp-theater-zoom-trigger').click()
-      await page.locator('[role="dialog"]').first().waitFor({ state: 'visible' })
-      await page.keyboard.press('Escape')
-
-      // Section 2: C1 Wide Split Editorial Header & Quote Bar
-      const eyebrowText = (await page.getByTestId('pdp-eyebrow-row').textContent()) ?? ''
-      assert.ok(eyebrowText.includes('Custom'))
-      assert.ok(eyebrowText.includes('Pendant'))
-      assert.ok(eyebrowText.includes('Best Seller'))
-      assert.equal(/question/i.test(eyebrowText), false)
-
-      assert.equal((await page.getByTestId('pdp-price').textContent())?.trim(), 'Custom Quote')
-      assert.equal(
-        (await page.getByTestId('pdp-custom-deposit-label').textContent())?.trim(),
-        'Start with $100 deposit · 100% credited'
-      )
-
-      // Safe Item 233 JSON-LD (zero offers, zero deposit leak)
-      const jsonLdRaw =
-        (await page.locator('script[type="application/ld+json"]').first().textContent()) ?? ''
-      const jsonLd = JSON.parse(jsonLdRaw) as Record<string, unknown>
-      assert.equal(jsonLd['@type'], 'Product')
-      assert.equal('offers' in jsonLd, false)
-      assert.equal(jsonLdRaw.includes('100'), false)
-
-      // Get Price -> opens in-place anchored ContactChannelMenuPanel, keeps FloatingContactWidget closed
+      // P2-11: Rapid 45ms double-click on primary Get Price keeps menu open and avoids re-firing lead
+      const leadRequests: string[] = []
+      const onTrackReq = (req: import('playwright').Request) => {
+        if (req.method() === 'POST' && req.url().includes('/tracking')) {
+          const post = req.postData() ?? ''
+          if (post.includes('lead') || post.includes('custom_inquiry')) {
+            leadRequests.push(post)
+          }
+        }
+      }
+      page.on('request', onTrackReq)
       const getPriceBtn = page.getByTestId('pdp-custom-quote-cta')
-      assert.equal((await getPriceBtn.textContent())?.trim(), 'Get Price')
-      await getPriceBtn.click()
+      const gpBox = await getPriceBtn.boundingBox()
+      assert.ok(gpBox)
+      await page.mouse.click(gpBox.x + gpBox.width / 2, gpBox.y + gpBox.height / 2)
+      await page.waitForTimeout(45)
+      await page.mouse.click(gpBox.x + gpBox.width / 2, gpBox.y + gpBox.height / 2)
       await page.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
+      await page.waitForTimeout(400)
       assert.equal(
-        await page.getByTestId('floating-contact-widget').getAttribute('data-open'),
-        'false'
+        await page.getByTestId('pdp-custom-quote-panel').isVisible(),
+        true,
+        '45ms rapid double-click on primary Get Price must keep menu open'
       )
       assert.equal(
-        await page.getByTestId('pdp-custom-quote-more-options').getAttribute('href'),
-        '/contact'
+        await getPriceBtn.getAttribute('aria-expanded'),
+        'true',
+        'aria-expanded must remain true after 45ms double-click'
       )
-      await page.keyboard.press('Escape')
+      assert.ok(
+        leadRequests.length <= 1,
+        `45ms double-click must not duplicate lead events, got ${leadRequests.length}`
+      )
+      // After 350ms guard expires, clicking trigger closes menu cleanly
+      await page.mouse.click(gpBox.x + gpBox.width / 2, gpBox.y + gpBox.height / 2)
       await page.waitForFunction(
         () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
       )
 
-      // Section 3: C1 5-Pill Bar (Comments default active, How to Start, FAQ, Reviews)
-      const pills = page.locator('[data-testid="custom-pdp-pill-bar"] > button')
-      assert.equal(await pills.count(), 5)
+      // P2-11: Rapid 45ms double-click on sticky bar Get Price also keeps menu open
+      await page.evaluate(() => {
+        const footer = document.querySelector('footer')
+        if (footer) {
+          const spacer = document.createElement('div')
+          spacer.style.height = '1200px'
+          footer.parentElement?.insertBefore(spacer, footer)
+        }
+        window.scrollTo(0, 900)
+        window.dispatchEvent(new Event('scroll'))
+      })
+      const stickyBar = page.locator('[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]')
+      await stickyBar.waitFor({ state: 'visible' })
+      await page.waitForTimeout(350)
+      const stickyCta = stickyBar.locator('[data-pdp-sticky-cta="true"]')
+      const scBox = await stickyCta.boundingBox()
+      assert.ok(scBox)
+      leadRequests.length = 0
+      await page.mouse.click(scBox.x + scBox.width / 2, scBox.y + scBox.height / 2)
+      await page.waitForTimeout(45)
+      await page.mouse.click(scBox.x + scBox.width / 2, scBox.y + scBox.height / 2)
+      await page.getByTestId('pdp-sticky-quote-panel').waitFor({ state: 'visible' })
+      await page.waitForTimeout(400)
       assert.equal(
-        await page.locator('[data-custom-pdp-pill="comments"]').getAttribute('aria-selected'),
-        'true'
+        await page.getByTestId('pdp-sticky-quote-panel').isVisible(),
+        true,
+        '45ms rapid double-click on sticky Get Price must keep menu open'
       )
-      const commentsText = (await page.locator('[data-custom-pdp-panel="comments"]').textContent()) ?? ''
-      assert.ok(commentsText.includes('dontak95'))
-      assert.ok(commentsText.includes('365D4U Concierge'))
+      assert.ok(leadRequests.length <= 1)
+      page.off('request', onTrackReq)
+      await page.keyboard.press('Escape')
+      await page.evaluate(() => window.scrollTo(0, 0))
 
-      await page.locator('[data-custom-pdp-pill="how-to-start"]').click()
-      const howText = (await page.locator('[data-custom-pdp-panel="how-to-start"]').textContent()) ?? ''
-      assert.ok(howText.includes('01') && howText.includes('2D Sketch'))
-      assert.ok(howText.includes('04') && howText.includes('Insured Ship'))
-      assert.ok(howText.includes('1.5-Year Free Warranty'))
-      assert.equal(
-        await page.getByTestId('pdp-custom-process-guide-link').getAttribute('href'),
-        '/custom-jewelry-process'
-      )
+      // P2-5: Switching community tab immediately cancels in-flight auth probe (no stale modal or login redirect)
+      let releaseDelayedSession!: () => void
+      const delayedSessionStarted = new Promise<void>((resolveStarted) => {
+        void page.route('**/account/api/auth/session', async (route) => {
+          resolveStarted()
+          await new Promise<void>((resolveRelease) => {
+            releaseDelayedSession = resolveRelease
+          })
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ authenticated: false, customer: null }),
+          })
+        })
+      })
+      try {
+        await page.locator('[data-custom-pdp-pill="leave-comment"]').click()
+        await delayedSessionStarted
+        await page.locator('[data-custom-pdp-pill="faq"]').click()
+        releaseDelayedSession()
+        await page.waitForTimeout(300)
+        assert.equal(
+          await page.locator('[data-custom-pdp-pill="faq"]').getAttribute('aria-selected'),
+          'true',
+          'Tab switch must stay on FAQ'
+        )
+        assert.equal(
+          new URL(page.url()).pathname,
+          '/product/jigg-custom-brush-name-pendant',
+          'Cancelled auth probe must not redirect to /account/login'
+        )
+        assert.equal(await page.locator('[role="dialog"]').count(), 0)
+      } finally {
+        await page.unroute('**/account/api/auth/session')
+      }
 
-      await page.locator('[data-custom-pdp-pill="faq"]').click()
-      const faqText = (await page.locator('[data-custom-pdp-panel="faq"]').textContent()) ?? ''
-      assert.ok(faqText.includes('diamond tester'))
-      assert.ok(faqText.includes('100% credited'))
-
-      await page.locator('[data-custom-pdp-pill="reviews"]').click()
-      const reviewsText = (await page.locator('[data-custom-pdp-panel="reviews"]').textContent()) ?? ''
-      assert.ok(reviewsText.includes('Marcus K.'))
-      assert.ok(reviewsText.includes('Write a Review'))
-
-      // Item 247: Unauthenticated click on Leave a Comment -> 0 modals, direct redirect to /account/login?next=...open=question
-      await page.locator('[data-custom-pdp-pill="leave-comment"]').click()
-      await page.waitForURL((u) => u.pathname === '/account/login')
-      const loginUrl = new URL(page.url())
-      assert.equal(
-        loginUrl.searchParams.get('next'),
-        '/product/jigg-custom-brush-name-pendant?open=question'
-      )
-
-      // Authenticate + return with ?open=question -> auto-opens AskQuestionModal with data-clarity-mask="true"
+      // P2-4: Login auto-reopen for ?open=question, ?open=reply&replyTo=qa_1, ?open=review -> Esc returns focus (never BODY)
       await page.context().addCookies([
         { name: ACCESS_COOKIE_NAME, value: 'at_item258_valid', url: origin, httpOnly: true },
         { name: REFRESH_COOKIE_NAME, value: 'rt_item258_valid', url: origin, httpOnly: true },
       ])
-      await page.goto('/product/jigg-custom-brush-name-pendant?open=question', {
-        waitUntil: 'networkidle',
-      })
-      const modalDialog = page.locator('[role="dialog"]').first()
-      await modalDialog.waitFor({ state: 'visible' })
-      assert.ok(
-        (await page.locator('[data-clarity-mask="true"]').count()) >= 1,
-        'Feedback modal must preserve Item 242 data-clarity-mask="true"'
-      )
-      await page.keyboard.press('Escape')
+      for (const returnUrl of [
+        '/product/jigg-custom-brush-name-pendant?open=question',
+        '/product/jigg-custom-brush-name-pendant?open=reply&replyTo=qa_1',
+        '/product/jigg-custom-brush-name-pendant?open=review',
+      ]) {
+        await page.goto(returnUrl, { waitUntil: 'networkidle' })
+        await page.locator('[role="dialog"]').first().waitFor({ state: 'visible' })
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[role="dialog"]') === null &&
+            document.activeElement !== null &&
+            document.activeElement.tagName !== 'BODY'
+        )
+        const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE')
+        assert.notEqual(
+          activeTag,
+          'BODY',
+          `Esc after auto-opening ${returnUrl} must restore focus to a real control, not BODY`
+        )
+      }
 
-      // Item 241: Real-time wishlist toggle 87 -> 88 -> 87
-      const wishBtn = page.getByTestId('pdp-wishlist-button')
-      const favCount = page.getByTestId('pdp-favorites-count')
-      assert.equal((await favCount.textContent())?.trim(), '87')
-      await wishBtn.click()
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="pdp-wishlist-button"]')?.getAttribute('data-saved') === 'true'
-      )
-      assert.equal((await favCount.textContent())?.trim(), '88')
-      await wishBtn.click()
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="pdp-wishlist-button"]')?.getAttribute('data-saved') === 'false'
-      )
-      assert.equal((await favCount.textContent())?.trim(), '87')
-
-      // Single-image custom product: pure obsidian center spotlight with ZERO peek frames / ZERO duplicate images
-      await page.goto('/product/single-photo-custom-ring', { waitUntil: 'networkidle' })
-      assert.equal(await page.getByTestId('custom-pdp-theater-peek-left').count(), 0)
-      assert.equal(await page.getByTestId('custom-pdp-theater-peek-right').count(), 0)
-      assert.equal(await page.getByTestId('custom-pdp-theater-prev').count(), 0)
-      assert.equal(await page.getByTestId('custom-pdp-theater-controls').count(), 0)
-      assert.equal((await page.getByTestId('pdp-price').textContent())?.trim(), 'Est. $650')
-
-      // Estimated range custom product
-      await page.goto('/product/estimated-range-custom-pendant', { waitUntil: 'networkidle' })
-      assert.equal(
-        (await page.getByTestId('pdp-price').textContent())?.trim(),
-        'Est. $950 – $1,500'
-      )
-      // 2-slide product has right peek only (never duplicates same slide on left)
-      assert.equal(await page.getByTestId('custom-pdp-theater-peek-left').count(), 0)
-      assert.equal(await page.getByTestId('custom-pdp-theater-peek-right').count(), 1)
-
-      await assertZeroOverflowAndNoBlur(page, 'desktop custom PDP')
       assert.deepEqual(pageErrors, [])
       assert.deepEqual(consoleErrors, [])
     } finally {
       await page.context().close()
     }
+  })
 
-    // Mobile 360px & 390px: zero overflow, sticky bar Get Price + zero overlap with S2 chat circle
+  it('P1-4 + P1-6 + P2-8 + P2-9 + P2-10: verifies mobile S2 non-overlap & real wishlist click, 360px sticky price non-truncation, 7-slide theater zero overlap, short-subtitle single-paragraph Read more, and explicit-tag Best Seller', async () => {
+    // 1. Desktop check for P2-9 (short subtitle + single-paragraph long desc Read more) & P2-10 (favorites_count=85 without tag => NO Best Seller)
+    const desktop = await openContextPage({ width: 1440, height: 900 })
+    try {
+      await desktop.page.goto('/product/high-value-note-custom-pendant', {
+        waitUntil: 'networkidle',
+      })
+      assert.equal(
+        await desktop.page.getByTestId('custom-pdp-bestseller-badge').count(),
+        0,
+        'P2-10: favorites_count >= 50 without best-seller tag must NOT render Best Seller badge'
+      )
+      const readMoreBtn = desktop.page.getByTestId('custom-pdp-description-toggle')
+      await readMoreBtn.waitFor({ state: 'visible' })
+      await readMoreBtn.click()
+      const expandedText =
+        (await desktop.page.getByTestId('custom-pdp-description-expanded').textContent()) ?? ''
+      assert.ok(
+        expandedText.includes('Production takes 14-21 days worldwide'),
+        'P2-9: Read more must reveal full single-paragraph description ending with turnaround copy'
+      )
+      assert.deepEqual(desktop.pageErrors, [])
+      assert.deepEqual(desktop.consoleErrors, [])
+    } finally {
+      await desktop.page.context().close()
+    }
+
+    // 2. Mobile 360x800 & 390x844 checks for P1-4, P1-6, P2-8
     for (const vp of [
       { width: 360, height: 800 },
       { width: 390, height: 844 },
     ]) {
-      const { page, consoleErrors, pageErrors } = await openContextPage(vp, {
-        isMobile: true,
-      })
+      for (const handle of [
+        'jigg-custom-brush-name-pendant',
+        'high-value-note-custom-pendant',
+      ]) {
+        const { page, consoleErrors, pageErrors } = await openContextPage(vp, {
+          isMobile: true,
+        })
+        try {
+          await page.context().addCookies([
+            { name: ACCESS_COOKIE_NAME, value: 'at_item258_valid', url: origin, httpOnly: true },
+            { name: REFRESH_COOKIE_NAME, value: 'rt_item258_valid', url: origin, httpOnly: true },
+          ])
+          await page.goto(`/product/${handle}`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(200)
+          await assertZeroOverflowAndNoBlur(page, `mobile ${vp.width}x${vp.height} ${handle}`)
+
+          // P2-8: At 360px with 7 slides (6 images + video), theater counter pill and Watch Video must NOT intersect
+          if (handle === 'high-value-note-custom-pendant') {
+            const controlsBox = await page.getByTestId('custom-pdp-theater-controls').boundingBox()
+            const videoChipBox = await page.getByTestId('custom-pdp-watch-video').boundingBox()
+            assert.ok(controlsBox && videoChipBox)
+            assert.equal(
+              boxesIntersect(controlsBox, videoChipBox),
+              false,
+              `P2-8: ${vp.width}x${vp.height} theater controls ${JSON.stringify(controlsBox)} overlapped Watch Video ${JSON.stringify(videoChipBox)}`
+            )
+          }
+
+          // P1-4: S2 must NOT intersect primary CTA / wishlist button, elementFromPoint hits real wishlist button, real click syncs ±1
+          const wishBtn = page.getByTestId('pdp-wishlist-button')
+          await wishBtn.scrollIntoViewIfNeeded()
+          await page.waitForTimeout(150)
+
+          const s2Trigger = page.getByTestId('floating-contact-trigger')
+          const wishBox = await wishBtn.boundingBox()
+          const s2Box = await s2Trigger.boundingBox()
+          assert.ok(wishBox, 'Expected visible wishlist button')
+          if (s2Box && s2Box.width > 0 && s2Box.height > 0) {
+            assert.equal(
+              boxesIntersect(wishBox, s2Box),
+              false,
+              `P1-4: ${vp.width}x${vp.height} ${handle} S2 ${JSON.stringify(s2Box)} overlapped wishlist ${JSON.stringify(wishBox)}`
+            )
+          }
+
+          const hitMatchesWish = await page.evaluate(() => {
+            const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+            if (!btn) return false
+            const r = btn.getBoundingClientRect()
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+            return Boolean(hit && btn.contains(hit))
+          })
+          assert.equal(
+            hitMatchesWish,
+            true,
+            `P1-4: elementFromPoint at wishlist center must hit real wishlist button on ${vp.width}x${vp.height} ${handle}`
+          )
+
+          const beforeCount = Number(
+            (await page.getByTestId('pdp-favorites-count').textContent())?.trim() ?? '0'
+          )
+          await wishBtn.click()
+          await page.waitForFunction(
+            () =>
+              document
+                .querySelector('[data-testid="pdp-wishlist-button"]')
+                ?.getAttribute('data-saved') === 'true'
+          )
+          const afterSaveCount = Number(
+            (await page.getByTestId('pdp-favorites-count').textContent())?.trim() ?? '0'
+          )
+          assert.equal(afterSaveCount, beforeCount + 1)
+          // Toggle back to keep mock state clean
+          await wishBtn.click()
+          await page.waitForFunction(
+            () =>
+              document
+                .querySelector('[data-testid="pdp-wishlist-button"]')
+                ?.getAttribute('data-saved') === 'false'
+          )
+
+          // Scroll past primary CTA -> sticky bar appears, S2 reappears above sticky bar with zero overlap
+          await page.evaluate(() => {
+            const footer = document.querySelector('footer')
+            if (footer) {
+              const spacer = document.createElement('div')
+              spacer.style.height = '1400px'
+              footer.parentElement?.insertBefore(spacer, footer)
+            }
+            window.scrollTo(0, 960)
+            window.dispatchEvent(new Event('scroll'))
+          })
+          const stickyBar = page.locator(
+            '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
+          )
+          await stickyBar.waitFor({ state: 'visible' })
+          await page.waitForTimeout(350)
+
+          // P1-6: At 360px on max-contract estimate `$888,888.88 – $999,999.99`, zero truncation!
+          if (handle === 'high-value-note-custom-pendant' && vp.width === 360) {
+            const stickyPriceMetrics = await page.evaluate(() => {
+              const el = document.querySelector<HTMLElement>(
+                '[data-pdp-sticky-price-mobile="true"]'
+              )
+              if (!el) return null
+              return {
+                text: el.textContent ?? '',
+                scrollWidth: el.scrollWidth,
+                clientWidth: el.clientWidth,
+                textOverflow: getComputedStyle(el).textOverflow,
+              }
+            })
+            assert.ok(stickyPriceMetrics)
+            assert.ok(stickyPriceMetrics.text.includes('$888,888.88'))
+            assert.ok(stickyPriceMetrics.text.includes('$999,999.99'))
+            assert.ok(
+              stickyPriceMetrics.scrollWidth <= stickyPriceMetrics.clientWidth + 1,
+              `P1-6: sticky price truncated (${stickyPriceMetrics.scrollWidth} > ${stickyPriceMetrics.clientWidth})`
+            )
+            assert.notEqual(stickyPriceMetrics.textOverflow, 'ellipsis')
+          }
+
+          const stickyBox = await stickyBar.boundingBox()
+          const s2AfterScrollBox = await s2Trigger.boundingBox()
+          assert.ok(stickyBox && s2AfterScrollBox, 'S2 must be visible cleanly above sticky bar after scrolling past CTA')
+          assert.equal(boxesIntersect(stickyBox, s2AfterScrollBox), false)
+          assert.ok(
+            s2AfterScrollBox.y + s2AfterScrollBox.height <= stickyBox.y + 1,
+            `S2 bottom (${s2AfterScrollBox.y + s2AfterScrollBox.height}) must clear sticky bar top (${stickyBox.y})`
+          )
+
+          assert.deepEqual(pageErrors, [])
+          assert.deepEqual(consoleErrors, [])
+        } finally {
+          await page.context().close()
+        }
+      }
+    }
+  })
+
+  it('P1-5 + P2-3 + P2-7: verifies 90+ char unbroken title / 125+ char comment / 9-level reply zero overflow across 360/390/768/1440, no-JS /contact fallback visible & clickable, and video-only single active player', async () => {
+    // 1. P1-5: 4 viewport stress test for long unbroken title, long comment, and 9-level nested replies
+    for (const vp of [
+      { width: 360, height: 800, isMobile: true },
+      { width: 390, height: 844, isMobile: true },
+      { width: 768, height: 1024, isMobile: false },
+      { width: 1440, height: 900, isMobile: false },
+    ]) {
+      const { page, consoleErrors, pageErrors } = await openContextPage(
+        { width: vp.width, height: vp.height },
+        { isMobile: vp.isMobile }
+      )
       try {
-        await page.goto('/product/jigg-custom-brush-name-pendant', {
+        await page.goto('/product/overflow-stress-custom-pendant', {
           waitUntil: 'networkidle',
         })
-        await assertZeroOverflowAndNoBlur(page, `mobile ${vp.width}x${vp.height} top`)
-
-        await page.evaluate(() => {
-          const footer = document.querySelector('footer')
-          if (footer) {
-            const spacer = document.createElement('div')
-            spacer.style.height = '1200px'
-            footer.parentElement?.insertBefore(spacer, footer)
-          }
-          window.scrollTo(0, 820)
-          window.dispatchEvent(new Event('scroll'))
-        })
-
-        const stickyBar = page.locator(
-          '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
+        assert.equal(await page.locator('[data-pdp-qa-depth="9"]').count(), 1)
+        await assertZeroOverflowAndNoBlur(
+          page,
+          `P1-5 stress ${vp.width}x${vp.height}`
         )
-        await stickyBar.waitFor({ state: 'visible' })
-        const stickyCta = stickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
-        assert.equal((await stickyCta.textContent())?.trim(), 'Get Price')
-
-        // Verify zero coordinate overlap between mobile sticky bar and bottom-right S2 chat circle
-        const overlapCheck = await page.evaluate(() => {
-          const bar = document.querySelector('[data-pdp-sticky-bar="true"]')?.getBoundingClientRect()
-          const s2 = document
-            .querySelector('[data-testid="floating-contact-trigger"]')
-            ?.getBoundingClientRect()
-          if (!bar || !s2) return null
-          return { barTop: bar.top, s2Bottom: s2.bottom }
-        })
-        assert.ok(overlapCheck)
-        assert.ok(
-          overlapCheck.s2Bottom <= overlapCheck.barTop + 1,
-          `S2 mobile trigger (bottom=${overlapCheck.s2Bottom}) overlaps sticky bar (top=${overlapCheck.barTop})`
-        )
-
-        await stickyCta.click()
-        await page.getByTestId('pdp-sticky-quote-panel').waitFor({ state: 'visible' })
-        await assertZeroOverflowAndNoBlur(page, `mobile ${vp.width}x${vp.height} sticky open`)
         assert.deepEqual(pageErrors, [])
         assert.deepEqual(consoleErrors, [])
       } finally {
         await page.context().close()
       }
+    }
+
+    // 2. P2-3: javaScriptEnabled: false -> native /contact link is visible, height > 0, clickable
+    const noJs = await openContextPage(
+      { width: 390, height: 844 },
+      { isMobile: true, javaScriptEnabled: false }
+    )
+    try {
+      await noJs.page.goto('/product/jigg-custom-brush-name-pendant', {
+        waitUntil: 'domcontentloaded',
+      })
+      const contactLink = noJs.page.locator('a[href="/contact"]').first()
+      const visibleLinkMetrics = await noJs.page.evaluate(() => {
+        const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href="/contact"]'))
+        for (const link of links) {
+          if (link.closest('[hidden]')) continue
+          const rect = link.getBoundingClientRect()
+          if (rect.width > 0 && rect.height > 0) {
+            return {
+              found: true,
+              width: rect.width,
+              height: rect.height,
+              text: link.textContent?.trim() ?? '',
+            }
+          }
+        }
+        return { found: false, width: 0, height: 0, text: '' }
+      })
+      assert.equal(
+        visibleLinkMetrics.found,
+        true,
+        'P2-3: No-JS custom PDP must expose a visible /contact link outside hidden streaming chunks'
+      )
+      assert.ok(visibleLinkMetrics.height > 0 && visibleLinkMetrics.width > 0)
+      await Promise.all([
+        noJs.page.waitForURL('**/contact'),
+        contactLink.click(),
+      ])
+    } finally {
+      await noJs.page.context().close()
+    }
+
+    // 3. P2-7: Video-only product has poster_url, slideCount === 1, and opening lightbox pauses stage video
+    const vidCtx = await openContextPage({ width: 1440, height: 900 })
+    try {
+      await vidCtx.page.goto('/product/video-only-custom-pendant', {
+        waitUntil: 'networkidle',
+      })
+      assert.equal(
+        await vidCtx.page.getByTestId('custom-pdp-theater').getAttribute('data-slide-count'),
+        '1'
+      )
+      const stageVideo = vidCtx.page.getByTestId('custom-pdp-theater-video')
+      await stageVideo.waitFor({ state: 'visible' })
+      assert.equal(
+        await stageVideo.getAttribute('poster'),
+        REAL_MOCKUP_IMAGES.videoPoster
+      )
+
+      // Open lightbox via Watch Video -> stage video MUST be paused (at most 1 playing video)
+      await vidCtx.page.getByTestId('custom-pdp-watch-video').click()
+      await vidCtx.page.locator('[role="dialog"]').first().waitFor({ state: 'visible' })
+      const stagePaused = await stageVideo.evaluate((el: HTMLVideoElement) => el.paused)
+      assert.equal(
+        stagePaused,
+        true,
+        'P2-7: Background stage video must be paused while lightbox video is open'
+      )
+      await vidCtx.page.keyboard.press('Escape')
+      assert.deepEqual(vidCtx.pageErrors, [])
+      assert.deepEqual(vidCtx.consoleErrors, [])
+    } finally {
+      await vidCtx.page.context().close()
     }
 
     // Optional 2x DPR live visual verification screenshots

@@ -160,6 +160,7 @@ export function FloatingContactWidget() {
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [focusSeq, setFocusSeq] = useState(0)
+  const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
 
   // Keep client-mount flag and fallback browser pathname synced after commit
   // (never read stale window.location.pathname synchronously during render).
@@ -330,12 +331,168 @@ export function FloatingContactWidget() {
     }
   }, [open, closePanel])
 
+  // Dynamic PDP anti-overlap tracking:
+  // 1. Syncs bottom offset to the actual rendered height of any visible PDP sticky action bar
+  //    (so wrapped high-value custom estimate bars on 360px never overlap the S2 medallion).
+  // 2. On mobile (< 768px) custom PDP (`[data-pdp-primary-cta-row="true"]`) while the sticky bar
+  //    is hidden, dynamically positions S2 cleanly below the CTA/wishlist row (`bottom: 16px`)
+  //    or safely above it (`vh - ctaTop + 12px`) so S2 stays visible yet NEVER intersects or
+  //    intercepts clicks on `Get Price` / `♡ N` across 360x800, 390x844, and 390x680 viewports.
+  useEffect(() => {
+    if (layoutMode !== 'pdp' || typeof window === 'undefined') {
+      setPdpBottomOffsetPx(null)
+      return
+    }
+
+    let rafId: number | null = null
+    let observedStickyEl: HTMLElement | null = null
+    let observedCtaEl: HTMLElement | null = null
+
+    const evaluate = () => {
+      rafId = null
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const isMobile = vw < 768
+      const baseBottom = isMobile ? 78 : 84
+
+      const stickyBarEl = document.querySelector<HTMLElement>(
+        '[data-pdp-sticky-bar="true"]'
+      )
+      const stickyVisible =
+        stickyBarEl?.getAttribute('data-pdp-sticky-visible') === 'true'
+      let nextBottom = baseBottom
+      if (stickyBarEl && stickyVisible) {
+        const stickyHeight = stickyBarEl.getBoundingClientRect().height
+        if (Number.isFinite(stickyHeight) && stickyHeight > 0) {
+          nextBottom = Math.max(baseBottom, Math.ceil(stickyHeight) + 14)
+        }
+      }
+
+      const primaryCtaRow = document.querySelector<HTMLElement>(
+        '[data-pdp-primary-cta-row="true"]'
+      )
+      if (isMobile && primaryCtaRow && !stickyVisible) {
+        const ctaRect = primaryCtaRow.getBoundingClientRect()
+        if (ctaRect.width > 0 && ctaRect.height > 0) {
+          const s2Size = 48
+          const bufferPx = 10
+          const s2Right = vw - 12
+          const s2Left = s2Right - s2Size
+          const overlapsAtBottom = (bottomPx: number) => {
+            const s2Bottom = vh - bottomPx
+            const s2Top = s2Bottom - s2Size
+            return (
+              ctaRect.bottom + bufferPx > s2Top &&
+              ctaRect.top - bufferPx < s2Bottom &&
+              ctaRect.right + bufferPx > s2Left &&
+              ctaRect.left - bufferPx < s2Right
+            )
+          }
+
+          if (overlapsAtBottom(nextBottom)) {
+            // Sticky bar is hidden: try resting cleanly near the bottom corner (14px)
+            if (!overlapsAtBottom(14)) {
+              nextBottom = 14
+            } else {
+              // CTA row is currently sitting near the very bottom of the viewport:
+              // lift S2 cleanly above the CTA row with 12px clearance
+              const aboveCtaBottom = Math.ceil(vh - ctaRect.top) + 12
+              const maxSafeBottom = Math.max(14, vh - s2Size - 16)
+              nextBottom = Math.min(Math.max(14, aboveCtaBottom), maxSafeBottom)
+            }
+          }
+        }
+      }
+
+      const overrideValue = nextBottom !== baseBottom ? nextBottom : null
+      setPdpBottomOffsetPx((prev) =>
+        prev === overrideValue ? prev : overrideValue
+      )
+    }
+
+    const schedule = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(evaluate)
+    }
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(schedule)
+        : null
+
+    const syncObservedElements = () => {
+      const nextSticky = document.querySelector<HTMLElement>(
+        '[data-pdp-sticky-bar="true"]'
+      )
+      const nextCta = document.querySelector<HTMLElement>(
+        '[data-pdp-primary-cta-row="true"]'
+      )
+      if (resizeObserver) {
+        if (observedStickyEl && observedStickyEl !== nextSticky) {
+          resizeObserver.unobserve(observedStickyEl)
+        }
+        if (nextSticky && nextSticky !== observedStickyEl) {
+          resizeObserver.observe(nextSticky)
+        }
+        if (observedCtaEl && observedCtaEl !== nextCta) {
+          resizeObserver.unobserve(observedCtaEl)
+        }
+        if (nextCta && nextCta !== observedCtaEl) {
+          resizeObserver.observe(nextCta)
+        }
+      }
+      observedStickyEl = nextSticky
+      observedCtaEl = nextCta
+    }
+
+    syncObservedElements()
+    evaluate()
+
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            syncObservedElements()
+            schedule()
+          })
+        : null
+
+    mutationObserver?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-pdp-sticky-visible', 'class', 'style'],
+    })
+
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule, { passive: true })
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+    }
+  }, [layoutMode, pathname])
+
   if (layoutMode === 'hidden') {
     return null
   }
 
   const positionClasses = getPositionClasses(layoutMode)
   const panelMaxHeightClasses = getPanelMaxHeightClasses(layoutMode)
+  const dynamicBottomStyle =
+    layoutMode === 'pdp' && pdpBottomOffsetPx !== null
+      ? {
+          bottom: `calc(env(safe-area-inset-bottom, 0px) + ${pdpBottomOffsetPx}px)`,
+        }
+      : undefined
+  const dynamicPanelMaxHeightStyle =
+    layoutMode === 'pdp' && pdpBottomOffsetPx !== null
+      ? {
+          maxHeight: `calc(100dvh - env(safe-area-inset-bottom, 0px) - ${pdpBottomOffsetPx + 72}px)`,
+        }
+      : undefined
 
   return (
     <aside
@@ -344,6 +501,7 @@ export function FloatingContactWidget() {
       data-testid="floating-contact-widget"
       data-layout-mode={layoutMode}
       data-open={open ? 'true' : 'false'}
+      style={dynamicBottomStyle}
       className={`fixed ${positionClasses} ${
         open ? 'z-[44]' : 'z-[38]'
       } flex flex-col items-end gap-3`}
@@ -357,6 +515,7 @@ export function FloatingContactWidget() {
           testIdPrefix="floating-contact"
           onClickCapture={handlePanelClickCapture}
           onNavigateLinkClick={() => closePanel(false)}
+          style={dynamicPanelMaxHeightStyle}
           className={`${panelMaxHeightClasses} w-[312px] sm:w-[320px] max-w-[calc(100vw-24px)]`}
         />
       ) : null}

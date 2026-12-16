@@ -8,6 +8,12 @@ import {
   parseStoreCustomProductPricing,
   type StoreCustomProductPricing,
 } from './custom-product-pricing.ts'
+import {
+  canonicalizeLegacyCategoryHandle,
+  isLegacyRetiredCategoryHandle,
+  lookupLegacyCustomCategoryPath,
+  stripLegacyPersonalizedSuffix,
+} from './custom-taxonomy-map.ts'
 import { normalizeFavoritesCount } from './format.ts'
 import {
   decodeHtmlEntities,
@@ -279,6 +285,7 @@ export interface ProductDiscussionComment {
   productId: string
   parentId: string | null
   reviewerName: string
+  isOfficial?: boolean
   content: string
   reviewDate: string | null
   media: PublicMediaAttachment[]
@@ -872,79 +879,125 @@ export async function fetchCategoryIndex(
 
 /**
  * Canonicalizes legacy semi-custom / personalized category slugs into the unified
- * custom taxonomy (`high-custom` + canonical custom categories).
+ * custom taxonomy (`high-custom` + canonical custom categories) using the
+ * authoritative 41-entry `custom-taxonomy-map.ts`.
+ * Active canonical handles like `others-pendant` remain untouched.
  */
 export function canonicalizeLegacyCustomSlug(rawSlug: string): string {
-  const clean = rawSlug.trim().toLowerCase()
-  if (!clean) return ''
-  if (clean === 'semi-custom' || clean === 'full-custom') return 'high-custom'
-  if (clean === 'fullsemi') return 'ring'
-  if (clean === 'others-pendant') return 'pendant'
-  if (clean.endsWith('-personalized') && clean.length > '-personalized'.length) {
-    return clean.slice(0, -'-personalized'.length)
-  }
-  return clean
+  return canonicalizeLegacyCategoryHandle(rawSlug)
 }
 
 /**
  * Returns true when a category handle belongs to the retired legacy semi-custom /
- * personalized taxonomy that permanently 308-redirects to the unified custom catalog.
+ * `fullsemi` / `big-pointer` / `*-personalized` taxonomy that permanently
+ * 308-redirects to the unified custom catalog.
+ * IMPORTANT: `others-pendant` is an active canonical category (`high-custom/pendant/others-pendant`)
+ * and returns `false`.
  */
 export function isLegacyRedirectedCategoryHandle(rawHandle: string): boolean {
-  const clean = rawHandle.trim().toLowerCase()
-  if (!clean) return false
-  return (
-    clean === 'semi-custom' ||
-    clean === 'fullsemi' ||
-    clean === 'others-pendant' ||
-    (clean.endsWith('-personalized') && clean.length > '-personalized'.length)
-  )
+  return isLegacyRetiredCategoryHandle(rawHandle)
 }
 
-function resolveCanonicalCustomDestination(
-  canonicalSegments: string[],
+function resolveKnownCanonicalSegmentsInIndex(
+  canonicalSegments: readonly string[],
   index: CategoryIndex
 ): string {
   const normalized = canonicalSegments.filter(Boolean)
-  if (normalized.length === 0) {
-    const rootHighCustom = index.byPath.get('high-custom')
-    return rootHighCustom ? rootHighCustom.href : '/product-category/high-custom'
-  }
+  const rootHighCustom = index.byPath.get('high-custom')
+  const fallbackRootHref = rootHighCustom
+    ? rootHighCustom.href
+    : '/product-category/high-custom'
+
+  if (normalized.length === 0) return fallbackRootHref
 
   const withHighCustom =
     normalized[0] === 'high-custom'
-      ? normalized
+      ? [...normalized]
       : ['high-custom', ...normalized]
 
+  // 1. Exact nested path match in live CategoryIndex (preferred)
   const exactUnderCustom = index.byPath.get(withHighCustom.join('/'))
   if (exactUnderCustom) return exactUnderCustom.href
 
+  // 2. Live handle match under high-custom (handles multi-level depth cleanly in 1 hop)
   const leaf = withHighCustom[withHighCustom.length - 1]
   if (leaf && leaf !== 'high-custom') {
-    const matches = index.byHandle.get(leaf) ?? []
-    const underCustom = matches.find(
-      (m) =>
-        m.pathSegments[0] === 'high-custom' &&
-        !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
-    )
-    if (underCustom) return underCustom.href
-    const nonLegacy = matches.find(
+    const matches = (index.byHandle.get(leaf) ?? []).filter(
       (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
     )
-    if (nonLegacy) return nonLegacy.href
-    return `/product-category/high-custom/${encodeURIComponent(leaf)}`
+    const underCustom = matches.find((m) => m.pathSegments[0] === 'high-custom')
+    if (underCustom) return underCustom.href
+    if (matches[0]) return matches[0].href
   }
 
+  // 3. When live index is populated (normal runtime), walk up to closest existing ancestor
+  //    so we NEVER 308 to a non-existent 404 path; when index is empty (offline fallback),
+  //    preserve the authoritative 41-entry canonical path.
+  if (index.byPath.size > 0) {
+    for (let len = withHighCustom.length - 1; len >= 1; len -= 1) {
+      const ancestor = index.byPath.get(withHighCustom.slice(0, len).join('/'))
+      if (ancestor) return ancestor.href
+    }
+    return fallbackRootHref
+  }
+
+  return `/product-category/${withHighCustom.map(encodeURIComponent).join('/')}`
+}
+
+function resolveLegacySegmentsDestination(
+  rawSegments: string[],
+  index: CategoryIndex
+): string {
   const rootHighCustom = index.byPath.get('high-custom')
-  return rootHighCustom ? rootHighCustom.href : '/product-category/high-custom'
+  const fallbackRootHref = rootHighCustom
+    ? rootHighCustom.href
+    : '/product-category/high-custom'
+
+  // 1. Prefer the most specific segment matching the authoritative 41-entry map
+  for (let i = rawSegments.length - 1; i >= 0; i -= 1) {
+    const mapped = lookupLegacyCustomCategoryPath(rawSegments[i])
+    if (mapped && mapped.length > 1) {
+      return resolveKnownCanonicalSegmentsInIndex(mapped, index)
+    }
+  }
+
+  // 2. Inspect non-root leaf (e.g. `semi-custom/name-pendants`, `name-pendants-personalized`,
+  //    `unknown-personalized`): resolve strictly against live index; unknown slugs fall back
+  //    in 1 hop to `/product-category/high-custom` (NEVER 308 to a 404 path).
+  const candidateLeaves: string[] = []
+  for (let i = rawSegments.length - 1; i >= 0; i -= 1) {
+    const seg = rawSegments[i]
+    if (seg === 'semi-custom' || seg === 'high-custom' || seg === 'full-custom') {
+      continue
+    }
+    const stripped = stripLegacyPersonalizedSuffix(seg)
+    if (stripped) {
+      candidateLeaves.push(stripped)
+    } else if (!isLegacyRedirectedCategoryHandle(seg)) {
+      candidateLeaves.push(seg)
+    }
+  }
+
+  for (const candidate of candidateLeaves) {
+    const exactUnderCustom = index.byPath.get(`high-custom/${candidate}`)
+    if (exactUnderCustom) return exactUnderCustom.href
+    const matches = (index.byHandle.get(candidate) ?? []).filter(
+      (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
+    const underCustom = matches.find((m) => m.pathSegments[0] === 'high-custom')
+    if (underCustom) return underCustom.href
+    if (matches[0]) return matches[0].href
+  }
+
+  return fallbackRootHref
 }
 
 /**
  * Validates and resolves a `/product-category/[...slug]` path segment chain:
  * - Exact canonical nested chain -> `{ kind: 'match', node, breadcrumbs }`
- * - Retired legacy semi-custom / `fullsemi` / `*-personalized` / `others-pendant` -> single-hop 308 redirect
+ * - Retired legacy `semi-custom` / `fullsemi` / `big-pointer` / `*-personalized` -> single-hop 308 redirect
  * - Friendly aliases (`full-custom` -> `high-custom`, `woman` -> `/shop?tag=woman`) -> 308 redirect
- * - Flat legacy single-segment child slug (e.g. `chain` -> `/product-category/high-custom/chain`) -> 308 redirect
+ * - Flat legacy single-segment child slug (e.g. `chain` or `others-pendant` -> `/product-category/high-custom/...`) -> 308 redirect
  * - Unknown or malformed slug -> `{ kind: 'not_found' }`
  */
 export function resolveCategoryRoute(
@@ -973,19 +1026,11 @@ export function resolveCategoryRoute(
     return { kind: 'redirect', destination: '/shop?tag=woman' }
   }
 
-  // Retired legacy semi-custom / fullsemi / *-personalized / others-pendant -> single-hop 308
+  // Retired legacy semi-custom / fullsemi / big-pointer / *-personalized -> single-hop 308
   if (segments.some(isLegacyRedirectedCategoryHandle)) {
-    const remapped: string[] = []
-    for (const seg of segments) {
-      const canonical = canonicalizeLegacyCustomSlug(seg)
-      if (!canonical) continue
-      if (canonical === 'high-custom' && remapped.length > 0) continue
-      if (remapped[remapped.length - 1] === canonical) continue
-      remapped.push(canonical)
-    }
     return {
       kind: 'redirect',
-      destination: resolveCanonicalCustomDestination(remapped, index),
+      destination: resolveLegacySegmentsDestination(segments, index),
     }
   }
 
@@ -1052,7 +1097,8 @@ export function resolveCategoryRoute(
 /**
  * Resolves a legacy shortcut route (`/full-custom`, `/semi-custom`, `/ready-to-ship`)
  * with optional `?type=` and `?subtype=` params to its canonical `/product-category/...` URL
- * in a single 308 hop.
+ * in a single 308 hop. Supports lone `?subtype=`, ignores empty/invalid values, and never
+ * redirects to a non-existent 404 path.
  */
 export function resolveLegacyCategoryShortcut(
   rootHandle: 'high-custom' | 'semi-custom' | 'ready-to-ship',
@@ -1071,22 +1117,69 @@ export function resolveLegacyCategoryShortcut(
       ? params.subtype.trim().toLowerCase()
       : null
 
-  const typeSlug = rawTypeSlug
-    ? effectiveRoot === 'high-custom'
-      ? canonicalizeLegacyCustomSlug(rawTypeSlug)
-      : rawTypeSlug
-    : null
-  const subtypeSlug = rawSubtypeSlug
-    ? effectiveRoot === 'high-custom'
-      ? canonicalizeLegacyCustomSlug(rawSubtypeSlug)
-      : rawSubtypeSlug
-    : null
+  // If `type` is absent/empty and `subtype` is provided, promote `subtype` as the primary lookup slug
+  const primaryRaw = rawTypeSlug ?? rawSubtypeSlug
+  const secondaryRaw = rawTypeSlug ? rawSubtypeSlug : null
 
-  const cleanType = typeSlug && typeSlug !== 'high-custom' ? typeSlug : null
-  const cleanSubtype =
-    subtypeSlug && subtypeSlug !== 'high-custom' && subtypeSlug !== cleanType
-      ? subtypeSlug
+  if (effectiveRoot === 'high-custom') {
+    // 1. Authoritative 41-entry exact match on secondary (more specific) or primary
+    if (secondaryRaw) {
+      const exactSubMap = lookupLegacyCustomCategoryPath(secondaryRaw)
+      if (exactSubMap && exactSubMap.length > 1) {
+        return resolveKnownCanonicalSegmentsInIndex(exactSubMap, index)
+      }
+    }
+
+    const primaryMap = primaryRaw ? lookupLegacyCustomCategoryPath(primaryRaw) : null
+    const cleanPrimary = primaryRaw
+      ? primaryMap && primaryMap.length > 1
+        ? primaryMap[primaryMap.length - 1]
+        : (stripLegacyPersonalizedSuffix(primaryRaw) ??
+            (primaryRaw === 'semi-custom' || primaryRaw === 'full-custom'
+              ? null
+              : primaryRaw))
       : null
+    const cleanSecondary = secondaryRaw
+      ? (stripLegacyPersonalizedSuffix(secondaryRaw) ??
+          (secondaryRaw === 'semi-custom' || secondaryRaw === 'full-custom'
+            ? null
+            : secondaryRaw))
+      : null
+
+    if (cleanPrimary && cleanSecondary && cleanSecondary !== cleanPrimary) {
+      const exactNested = index.byPath.get(
+        `high-custom/${cleanPrimary}/${cleanSecondary}`
+      )
+      if (exactNested) return exactNested.href
+      const subMatches = (index.byHandle.get(cleanSecondary) ?? []).filter(
+        (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+      )
+      const underCustom = subMatches.find((m) => m.pathSegments[0] === 'high-custom')
+      if (underCustom) return underCustom.href
+    }
+
+    if (primaryMap && primaryMap.length > 1) {
+      return resolveKnownCanonicalSegmentsInIndex(primaryMap, index)
+    }
+
+    if (cleanPrimary && cleanPrimary !== 'high-custom') {
+      const exact = index.byPath.get(`high-custom/${cleanPrimary}`)
+      if (exact) return exact.href
+      const matches = (index.byHandle.get(cleanPrimary) ?? []).filter(
+        (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+      )
+      const underCustom = matches.find((m) => m.pathSegments[0] === 'high-custom')
+      if (underCustom) return underCustom.href
+      if (matches[0]) return matches[0].href
+    }
+
+    const rootNode = index.byPath.get('high-custom')
+    return rootNode ? rootNode.href : '/product-category/high-custom'
+  }
+
+  // `ready-to-ship` shortcut resolution
+  const cleanType = primaryRaw
+  const cleanSubtype = secondaryRaw && secondaryRaw !== cleanType ? secondaryRaw : null
 
   if (cleanType && cleanSubtype) {
     const exact = index.byPath.get(`${effectiveRoot}/${cleanType}/${cleanSubtype}`)
@@ -1124,7 +1217,14 @@ export function resolveCategoryNode(
   const byId = index.byId.get(clean)
   if (byId) return byId
 
-  const mapped = canonicalizeLegacyCustomSlug(clean.toLowerCase())
+  const lower = clean.toLowerCase()
+  const mappedPath = lookupLegacyCustomCategoryPath(lower)
+  if (mappedPath) {
+    const byMappedPath = index.byPath.get(mappedPath.join('/'))
+    if (byMappedPath) return byMappedPath
+  }
+
+  const mapped = canonicalizeLegacyCustomSlug(lower)
   const byPath = index.byPath.get(mapped)
   if (byPath) return byPath
 
@@ -1687,15 +1787,16 @@ export function projectProductDetail(
     })
   }
 
-  const addVideo = (candidate: unknown) => {
+  const addVideo = (candidate: unknown, explicitPoster?: unknown) => {
     const safe = toSafeVideoUrl(candidate)
     if (!safe || seenUrls.has(safe)) return
     seenUrls.add(safe)
+    const safeExplicitPoster = toSafeImageUrl(explicitPoster)
     media.push({
       id: `vid-${media.length + 1}`,
       type: 'video',
       url: safe,
-      posterUrl: firstSafeImage,
+      posterUrl: safeExplicitPoster ?? firstSafeImage,
       alt: `${title} showcase video`,
     })
   }
@@ -1717,7 +1818,7 @@ export function projectProductDetail(
         const rec = asRecord(item)
         if (!rec) continue
         if (rec.type === 'video') {
-          addVideo(rec.url)
+          addVideo(rec.url, rec.poster_url ?? rec.posterUrl ?? rec.preview_url)
         } else {
           addImage(rec.url)
         }
@@ -2122,15 +2223,16 @@ export function projectCanonicalProductDetail(
       alt: title,
     })
   }
-  const pushVideo = (candidate: unknown) => {
+  const pushVideo = (candidate: unknown, explicitPoster?: unknown) => {
     const safe = toSafeVideoUrl(candidate)
     if (!safe || seenUrls.has(safe)) return
     seenUrls.add(safe)
+    const safeExplicitPoster = toSafeImageUrl(explicitPoster)
     media.push({
       id: `vid-${media.length + 1}`,
       type: 'video',
       url: safe,
-      posterUrl: firstSafeImage,
+      posterUrl: safeExplicitPoster ?? firstSafeImage,
       alt: `${title} showcase video`,
     })
   }
@@ -2140,7 +2242,7 @@ export function projectCanonicalProductDetail(
       const m = asRecord(item)
       if (!m) continue
       if (m.type === 'video') {
-        pushVideo(m.url)
+        pushVideo(m.url, m.poster_url ?? m.posterUrl ?? m.preview_url)
       } else if (m.type === 'image') {
         pushImage(m.url)
       }
@@ -2694,6 +2796,42 @@ export async function fetchStoreReviews(
   return result.page
 }
 
+const LEGACY_WP_OFFICIAL_AUTHOR_NAMES: ReadonlySet<string> = new Set([
+  'customer service',
+  '365d4u',
+  'custom365d',
+])
+
+/**
+ * Strictly determines whether a discussion comment/reply is an official 365D4U
+ * Concierge response. Never infers official status from fuzzy display-name keywords
+ * (e.g. `"Studio Atelier"`, `"Team"`, `"Support"`).
+ * Trusted ONLY when:
+ * 1. Backend explicitly sets `is_official === true` / `author_role === 'official'`, OR
+ * 2. Read-only historical WooCommerce import (`id` starts with `'wp-comment-'`) AND
+ *    exact author name match (`'customer service'`, `'365d4u'`, `'custom365d'`).
+ */
+export function isTrustedOfficialDiscussionAuthor(params: {
+  id: string
+  reviewerName: string | null | undefined
+  isOfficial?: unknown
+  authorRole?: unknown
+}): boolean {
+  if (params.isOfficial === true) return true
+  if (
+    typeof params.authorRole === 'string' &&
+    params.authorRole.trim().toLowerCase() === 'official'
+  ) {
+    return true
+  }
+  if (params.id.startsWith('wp-comment-') && typeof params.reviewerName === 'string') {
+    return LEGACY_WP_OFFICIAL_AUTHOR_NAMES.has(
+      params.reviewerName.trim().toLowerCase()
+    )
+  }
+  return false
+}
+
 function projectDiscussionNode(
   raw: unknown,
   depth = 0
@@ -2730,14 +2868,20 @@ function projectDiscussionNode(
     .map((child) => projectDiscussionNode(child, depth + 1))
     .filter((c): c is ProductDiscussionComment => c !== null)
 
+  const rawReviewerName = asCleanText(r.reviewer_name, 100)
+  const isOfficial = isTrustedOfficialDiscussionAuthor({
+    id: rawId,
+    reviewerName: rawReviewerName,
+    isOfficial: r.is_official === true || r.isOfficial === true,
+    authorRole: r.author_role ?? r.authorRole,
+  })
+
   return {
     id: rawId,
     productId,
     parentId,
-    reviewerName: sanitizePublicDisplayName(
-      asCleanText(r.reviewer_name, 100),
-      'Client'
-    ),
+    reviewerName: sanitizePublicDisplayName(rawReviewerName, 'Client'),
+    isOfficial,
     content,
     reviewDate: asPublicDateText(r.review_date),
     media: projectPublicMediaList(r.media),

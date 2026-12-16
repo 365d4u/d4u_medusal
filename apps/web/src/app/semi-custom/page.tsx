@@ -3,8 +3,14 @@ import {
   fetchCategoryIndex,
   resolveLegacyCategoryShortcut,
 } from '@/lib/catalog-api'
+import {
+  appendPreservedQueryParams,
+  firstNonEmptySearchParam,
+} from '@/lib/custom-taxonomy-map'
 
 export const dynamic = 'force-dynamic'
+
+const CONSUMED_SHORTCUT_KEYS = new Set(['type', 'subtype'])
 
 interface Props {
   searchParams: Promise<Record<string, string | string[] | undefined>>
@@ -12,10 +18,17 @@ interface Props {
 
 export default async function SemiCustomRedirectPage({ searchParams }: Props) {
   const sp = await searchParams
-  const type = Array.isArray(sp.type) ? sp.type[0] : sp.type
-  const subtype = Array.isArray(sp.subtype) ? sp.subtype[0] : sp.subtype
+  const type = firstNonEmptySearchParam(sp.type)
+  const subtype = firstNonEmptySearchParam(sp.subtype)
   const index = await fetchCategoryIndex()
+  const baseDestination = resolveLegacyCategoryShortcut(
+    'high-custom',
+    { type, subtype },
+    index
+  )
   permanentRedirect(
-    resolveLegacyCategoryShortcut('high-custom', { type, subtype }, index)
+    appendPreservedQueryParams(baseDestination, sp, {
+      omitKeys: CONSUMED_SHORTCUT_KEYS,
+    })
   )
 }

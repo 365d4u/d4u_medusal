@@ -14,13 +14,36 @@ export default {
         route.destination === '/:path+' && route.statusCode === 308
     )
     if (!slash) throw new Error('Check the Next.js trailing slash redirect before releasing invoice links.')
-    const guard = '((?!/payit/[^/]+/[^/]+/$|/checkout/order-pay/[^/]+/$|/pay/inv_[a-z0-9]{1,11}[.][a-z0-9_-]{24}/$))'
+    const guardedTrailingSlashPatterns = [
+      '/payit/[^/]+/[^/]+/$',
+      '/checkout/order-pay/[^/]+/$',
+      '/pay/inv_[a-z0-9]{1,11}[.][a-z0-9_-]{24}/$',
+      '/semi-custom/$',
+      '/full-custom/$',
+      '/product-category/semi-custom(?:/[^/]+){0,5}/$',
+      '/product-category/fullsemi(?:/[^/]+){0,5}/$',
+      '/product-category/full-custom(?:/[^/]+){0,5}/$',
+      '/product-category/woman/$',
+      '/product-category/others-pendant/$',
+      '/product-category/(?:[^/]+/){0,5}big-pointer(?:/[^/]+){0,5}/$',
+      '/product-category/(?:[^/]+/){0,5}[^/]+-personalized(?:/[^/]+){0,5}/$',
+    ].join('|')
+    const guard = `((?!${guardedTrailingSlashPatterns}))`
     Object.assign(slash, buildCustomRoute('redirect', { ...slash, source: guard + slash.source }))
 
     // Next's custom redirects already accept an optional trailing slash. Run
-    // the shipping aliases before slash removal so both forms take one hop.
-    const shipping = manifest.redirects.filter(route => route.destination === '/shipping-policy')
-    manifest.redirects = [...shipping, ...manifest.redirects.filter(route => !shipping.includes(route))]
+    // the shipping aliases and exact retired custom-taxonomy redirects before
+    // slash removal so both trailing-slash and non-trailing-slash forms take one hop.
+    const hoistedBeforeSlash = manifest.redirects.filter(
+      route =>
+        route.destination === '/shipping-policy' ||
+        route.source === '/product-category/semi-custom' ||
+        route.source === '/product-category/fullsemi'
+    )
+    manifest.redirects = [
+      ...hoistedBeforeSlash,
+      ...manifest.redirects.filter(route => !hoistedBeforeSlash.includes(route)),
+    ]
     await writeFile(file, JSON.stringify(manifest, null, 2))
   },
 }

@@ -1,3 +1,11 @@
+import {
+  appendPreservedQueryParams,
+  canonicalizeLegacyCategoryHandle,
+  firstNonEmptySearchParam,
+  isLegacyRetiredCategoryHandle,
+  lookupLegacyCustomCategoryPath,
+  resolveStaticCanonicalCustomSegments,
+} from './custom-taxonomy-map.ts'
 import { ALLOWED_MEDIA_HOSTS, SITE_UI_ASSETS } from './site-assets.ts'
 
 export { ALLOWED_MEDIA_HOSTS }
@@ -183,7 +191,22 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
     return fallback
   }
 
-  // Map legacy /list/ catalog filters to /shop
+  const sanitizeCategoryQueryToken = (rawCategory: string): string | null => {
+    const clean = rawCategory.trim()
+    if (!clean || !SAFE_SLUG_PATTERN.test(clean)) return null
+    if (!isLegacyRetiredCategoryHandle(clean)) return clean
+    const mapped = lookupLegacyCustomCategoryPath(clean)
+    if (mapped && mapped.length > 0) {
+      return mapped[mapped.length - 1]
+    }
+    const staticSegs = resolveStaticCanonicalCustomSegments(clean)
+    if (staticSegs && staticSegs.length > 0) {
+      return staticSegs[staticSegs.length - 1]
+    }
+    return 'high-custom'
+  }
+
+  // Map legacy /list/ catalog filters to /shop (canonicalizing retired category query values)
   if (normalizedPath === '/list') {
     const tags = parsed.searchParams.get('tags')?.trim()
     const collections = parsed.searchParams.get('collections')?.trim()
@@ -193,75 +216,116 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
     if (collections && SAFE_SLUG_PATTERN.test(collections)) {
       nextParams.set('collection', collections)
     }
-    if (category && SAFE_SLUG_PATTERN.test(category)) {
-      nextParams.set('category', category)
+    if (category) {
+      const safeCategory = sanitizeCategoryQueryToken(category)
+      if (safeCategory) nextParams.set('category', safeCategory)
     }
     const qs = nextParams.toString()
     return qs ? `/shop?${qs}` : '/shop'
   }
 
-  const canonicalizeLegacySlug = (raw: string): string => {
-    const clean = raw.trim().toLowerCase()
-    if (clean === 'semi-custom' || clean === 'full-custom') return 'high-custom'
-    if (clean === 'fullsemi') return 'ring'
-    if (clean === 'others-pendant') return 'pendant'
-    if (clean.endsWith('-personalized') && clean.length > '-personalized'.length) {
-      return clean.slice(0, -'-personalized'.length)
+  // Canonicalize retired category filter values on /shop?category=...
+  if (normalizedPath === '/shop' && parsed.searchParams.has('category')) {
+    const rawCat = parsed.searchParams.get('category')?.trim() ?? ''
+    if (rawCat && isLegacyRetiredCategoryHandle(rawCat)) {
+      const safeCategory = sanitizeCategoryQueryToken(rawCat) ?? 'high-custom'
+      parsed.searchParams.set('category', safeCategory)
     }
-    return clean
+  }
+
+  const resolveShortcutDestination = (
+    searchParams: URLSearchParams
+  ): string => {
+    const rawType = firstNonEmptySearchParam(searchParams.getAll('type'))
+    const rawSubtype = firstNonEmptySearchParam(searchParams.getAll('subtype'))
+    const safeType = rawType && SAFE_SLUG_PATTERN.test(rawType) ? rawType : null
+    const safeSubtype =
+      rawSubtype && SAFE_SLUG_PATTERN.test(rawSubtype) ? rawSubtype : null
+
+    const primary = safeType ?? safeSubtype
+    const secondary = safeType ? safeSubtype : null
+
+    let segments: string[] = ['high-custom']
+    if (secondary) {
+      const exactSub = lookupLegacyCustomCategoryPath(secondary)
+      if (exactSub) {
+        segments = [...exactSub]
+      } else if (primary) {
+        const primarySegs = resolveStaticCanonicalCustomSegments(primary)
+        const cleanSecondary = canonicalizeLegacyCategoryHandle(secondary)
+        if (
+          primarySegs &&
+          primarySegs.length > 1 &&
+          cleanSecondary &&
+          !isLegacyRetiredCategoryHandle(secondary)
+        ) {
+          segments = [...primarySegs, cleanSecondary]
+        } else if (primarySegs) {
+          segments = [...primarySegs]
+        }
+      }
+    } else if (primary) {
+      const primarySegs = resolveStaticCanonicalCustomSegments(primary)
+      if (primarySegs) {
+        segments = [...primarySegs]
+      }
+    }
+
+    const baseDest = `/product-category/${segments.map(encodeURIComponent).join('/')}`
+    return appendPreservedQueryParams(baseDest, searchParams, {
+      omitKeys: new Set(['type', 'subtype']),
+    })
   }
 
   // Map legacy /full-custom/?type=... to category or custom atelier section
   if (normalizedPath === '/full-custom') {
-    const typeParam = parsed.searchParams.get('type')?.trim()
-    if (typeParam && SAFE_SLUG_PATTERN.test(typeParam)) {
-      const canonical = canonicalizeLegacySlug(typeParam)
-      if (canonical && canonical !== 'high-custom') {
-        return `/product-category/high-custom/${encodeURIComponent(canonical)}`
-      }
-      return '/product-category/high-custom'
+    const hasShortcutParam =
+      parsed.searchParams.has('type') || parsed.searchParams.has('subtype')
+    if (hasShortcutParam) {
+      return finalizeSafeInternalHref(
+        resolveShortcutDestination(parsed.searchParams),
+        '/product-category/high-custom'
+      )
     }
     return '/#custom-atelier'
   }
 
-  // Smoothly canonicalize retired /semi-custom(?type=...) links (e.g. announcement bars)
+  // Smoothly canonicalize retired /semi-custom(?type=...&subtype=...) links
   if (normalizedPath === '/semi-custom') {
-    const typeParam = parsed.searchParams.get('type')?.trim()
-    if (typeParam && SAFE_SLUG_PATTERN.test(typeParam)) {
-      const canonical = canonicalizeLegacySlug(typeParam)
-      if (canonical && canonical !== 'high-custom') {
-        return `/product-category/high-custom/${encodeURIComponent(canonical)}`
-      }
-    }
-    return '/product-category/high-custom'
+    return finalizeSafeInternalHref(
+      resolveShortcutDestination(parsed.searchParams),
+      '/product-category/high-custom'
+    )
   }
 
   const legacyCatMatch = /^\/product-category\/(.+)$/i.exec(normalizedPath)
   if (legacyCatMatch) {
     const rawSegs = legacyCatMatch[1].split('/').filter(Boolean)
-    const hasLegacy = rawSegs.some((seg) => {
-      const s = seg.toLowerCase()
-      return (
-        s === 'semi-custom' ||
-        s === 'fullsemi' ||
-        s === 'others-pendant' ||
-        (s.endsWith('-personalized') && s.length > '-personalized'.length)
-      )
-    })
+    const hasLegacy = rawSegs.some(isLegacyRetiredCategoryHandle)
     if (hasLegacy && rawSegs.every((seg) => SAFE_SLUG_PATTERN.test(seg))) {
-      const mappedSegs: string[] = []
-      for (const seg of rawSegs) {
-        const canonical = canonicalizeLegacySlug(seg)
-        if (!canonical) continue
-        if (canonical === 'high-custom' && mappedSegs.length > 0) continue
-        if (mappedSegs[mappedSegs.length - 1] === canonical) continue
-        mappedSegs.push(canonical)
+      let targetSegments: readonly string[] | null = null
+      for (let i = rawSegs.length - 1; i >= 0; i -= 1) {
+        const exact = lookupLegacyCustomCategoryPath(rawSegs[i])
+        if (exact && (exact.length > 1 || targetSegments === null)) {
+          targetSegments = exact
+          if (exact.length > 1) break
+        }
       }
-      const withRoot =
-        mappedSegs[0] === 'high-custom'
-          ? mappedSegs
-          : ['high-custom', ...mappedSegs]
-      return `/product-category/${withRoot.map(encodeURIComponent).join('/')}`
+      if (!targetSegments) {
+        const leaf = rawSegs[rawSegs.length - 1]
+        targetSegments =
+          resolveStaticCanonicalCustomSegments(leaf) ?? ['high-custom']
+      }
+      const baseDest = `/product-category/${targetSegments.map(encodeURIComponent).join('/')}`
+      const withQuery = appendPreservedQueryParams(baseDest, parsed.searchParams)
+      const hash =
+        parsed.hash && /^#[A-Za-z0-9_-]{1,80}$/.test(parsed.hash)
+          ? parsed.hash
+          : ''
+      return finalizeSafeInternalHref(
+        `${withQuery}${hash}`,
+        '/product-category/high-custom'
+      )
     }
   }
 

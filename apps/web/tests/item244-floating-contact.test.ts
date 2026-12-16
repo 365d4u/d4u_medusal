@@ -2235,7 +2235,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
     await assertZeroOverflow(desktopPage, 'desktop custom PDP anchored quote panel expanded')
 
-    // Toggle: clicking Request a Custom Quote again collapses the anchored panel
+    // Toggle: clicking Request a Custom Quote again (after 350ms same-point double-tap guard) collapses the anchored panel
+    await desktopPage.waitForTimeout(380)
     await desktopQuoteBtn.click()
     await desktopPage.waitForFunction(
       () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null

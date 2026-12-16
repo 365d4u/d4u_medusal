@@ -179,64 +179,19 @@ const nextConfig: NextConfig = {
         destination: '/account/wishlist',
         permanent: true,
       },
-      // Retired semi-custom & legacy personalized taxonomy (single-hop HTTP 308)
-      {
-        source: '/semi-custom',
-        missing: [
-          { type: 'query', key: 'type' },
-          { type: 'query', key: 'subtype' },
-        ],
-        destination: '/product-category/high-custom',
-        permanent: true,
-      },
+      // Retired semi-custom & fullsemi exact category roots (single-hop HTTP 308, hoisted
+      // before Next's trailing-slash redirect in `src/invoice-routes.mjs`). `/semi-custom`
+      // (with or without `?type=`/`?subtype=`, including empty `?type=`) and dynamic legacy
+      // `*-personalized` / `big-pointer` / nested `semi-custom/*` routes resolve in a single
+      // 308 hop via route handlers backed by `custom-taxonomy-map.ts` + live CategoryIndex.
       {
         source: '/product-category/semi-custom',
         destination: '/product-category/high-custom',
         permanent: true,
       },
       {
-        source: '/product-category/semi-custom/others-pendant',
-        destination: '/product-category/high-custom/pendant',
-        permanent: true,
-      },
-      {
-        source: '/product-category/semi-custom/fullsemi',
-        destination: '/product-category/high-custom/ring',
-        permanent: true,
-      },
-      {
-        source: '/product-category/semi-custom/:slug([a-z0-9-]+)-personalized',
-        destination: '/product-category/high-custom/:slug',
-        permanent: true,
-      },
-      {
-        source: '/product-category/semi-custom/:slug([a-z0-9-]+)',
-        destination: '/product-category/high-custom/:slug',
-        permanent: true,
-      },
-      {
         source: '/product-category/fullsemi',
         destination: '/product-category/high-custom/ring',
-        permanent: true,
-      },
-      {
-        source: '/product-category/others-pendant',
-        destination: '/product-category/high-custom/pendant',
-        permanent: true,
-      },
-      {
-        source: '/product-category/high-custom/others-pendant',
-        destination: '/product-category/high-custom/pendant',
-        permanent: true,
-      },
-      {
-        source: '/product-category/:slug([a-z0-9-]+)-personalized',
-        destination: '/product-category/high-custom/:slug',
-        permanent: true,
-      },
-      {
-        source: '/product-category/high-custom/:slug([a-z0-9-]+)-personalized',
-        destination: '/product-category/high-custom/:slug',
         permanent: true,
       },
     ]

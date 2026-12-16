@@ -1,6 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -142,12 +149,44 @@ const CURATED_CUSTOM_FAQS: ReadonlyArray<{ question: string; answer: string }> =
   },
 ]
 
-const OFFICIAL_CONCIERGE_NAME_PATTERN =
-  /\b(?:365d4u|custom365d|concierge|atelier|admin|support|official)\b/i
+const COMMUNITY_TAB_ORDER: readonly CustomPdpCommunityTab[] = [
+  'comments',
+  'how-to-start',
+  'faq',
+  'reviews',
+]
 
-function isOfficialConciergeReply(name: string, depth: number): boolean {
-  if (OFFICIAL_CONCIERGE_NAME_PATTERN.test(name)) return true
-  return depth > 0 && /^365/i.test(name.trim())
+function isOfficialConciergeComment(comment: ProductDiscussionComment): boolean {
+  return Boolean(comment.isOfficial)
+}
+
+interface FlattenedReplyEntry {
+  comment: ProductDiscussionComment
+  depth: number
+  parentAuthorName: string
+}
+
+function flattenDiscussionReplies(
+  children: ProductDiscussionComment[],
+  parentAuthorName: string,
+  depth = 1,
+  out: FlattenedReplyEntry[] = []
+): FlattenedReplyEntry[] {
+  if (depth > 9) return out
+  for (const child of children) {
+    const displayName = isOfficialConciergeComment(child)
+      ? '365D4U Concierge'
+      : child.reviewerName
+    out.push({
+      comment: child,
+      depth,
+      parentAuthorName,
+    })
+    if (child.children.length > 0 && depth < 9) {
+      flattenDiscussionReplies(child.children, displayName, depth + 1, out)
+    }
+  }
+  return out
 }
 
 function getInitialLetter(name: string): string {
@@ -158,7 +197,17 @@ function getInitialLetter(name: string): string {
 
 function formatDateLabel(raw: string | null): string {
   if (!raw) return ''
-  const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T')
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  let normalized = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T')
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    normalized = `${normalized}T00:00:00Z`
+  } else if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(normalized)
+  ) {
+    // Interpret naive timestamps consistently as UTC so SSR and every browser timezone hydrate identically
+    normalized = `${normalized}Z`
+  }
   const ts = Date.parse(normalized)
   if (!Number.isFinite(ts)) return ''
   try {
@@ -166,6 +215,7 @@ function formatDateLabel(raw: string | null): string {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
+      timeZone: 'UTC',
     }).format(new Date(ts))
   } catch {
     return ''
@@ -309,6 +359,16 @@ export function CustomProductCommunityClient({
   const sectionRef = useRef<HTMLElement | null>(null)
   const qaTriggerRef = useRef<HTMLElement | null>(null)
   const reviewTriggerRef = useRef<HTMLElement | null>(null)
+  const leaveCommentButtonRef = useRef<HTMLButtonElement | null>(null)
+  const writeReviewButtonRef = useRef<HTMLButtonElement | null>(null)
+  const tabButtonRefs = useRef<
+    Record<CustomPdpCommunityTab, HTMLButtonElement | null>
+  >({
+    comments: null,
+    'how-to-start': null,
+    faq: null,
+    reviews: null,
+  })
 
   const prevProductIdRef = useRef(productId)
   const prevDiscussionPageRef = useRef(initialPage.currentPage)
@@ -484,6 +544,46 @@ export function CustomProductCommunityClient({
     }
   }, [qaModalOpen, writeReviewOpen, authState, reverifyOpenModalSession])
 
+  const handleSelectTab = useCallback(
+    (nextTab: CustomPdpCommunityTab) => {
+      // Cancel any in-flight feedback auth probe / redirect so switching to FAQ/How to Start
+      // never opens a stale modal or triggers a delayed login redirect.
+      actionSeqRef.current += 1
+      clearRedirectLock()
+      setCheckingTrigger(null)
+      setAuthProbeError(null)
+      setActiveTab(nextTab)
+    },
+    [clearRedirectLock]
+  )
+
+  const handleTabKeyDown = useCallback(
+    (
+      event: ReactKeyboardEvent<HTMLButtonElement>,
+      currentTab: CustomPdpCommunityTab
+    ) => {
+      const idx = COMMUNITY_TAB_ORDER.indexOf(currentTab)
+      if (idx < 0) return
+      let nextIdx: number | null = null
+      if (event.key === 'ArrowRight') {
+        nextIdx = (idx + 1) % COMMUNITY_TAB_ORDER.length
+      } else if (event.key === 'ArrowLeft') {
+        nextIdx =
+          (idx - 1 + COMMUNITY_TAB_ORDER.length) % COMMUNITY_TAB_ORDER.length
+      } else if (event.key === 'Home') {
+        nextIdx = 0
+      } else if (event.key === 'End') {
+        nextIdx = COMMUNITY_TAB_ORDER.length - 1
+      }
+      if (nextIdx === null) return
+      event.preventDefault()
+      const nextTab = COMMUNITY_TAB_ORDER[nextIdx]
+      handleSelectTab(nextTab)
+      tabButtonRefs.current[nextTab]?.focus({ preventScroll: true })
+    },
+    [handleSelectTab]
+  )
+
   // Item 247: Auto-reopen modal when returning from `/account/login?next=/product/<handle>?open=question|reply|review`
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -531,16 +631,39 @@ export function CustomProductCommunityClient({
 
       if (intent.type === 'review') {
         setActiveTab('reviews')
+        reviewTriggerRef.current =
+          writeReviewButtonRef.current ?? tabButtonRefs.current.reviews
         scrollSectionIntoView()
         openAuthenticatedWriteReviewModal(result.accountKey, result.prefill)
+        requestAnimationFrame(() => {
+          if (writeReviewButtonRef.current) {
+            reviewTriggerRef.current = writeReviewButtonRef.current
+          }
+        })
       } else if (intent.type === 'question') {
         setActiveTab('comments')
+        qaTriggerRef.current =
+          leaveCommentButtonRef.current ?? tabButtonRefs.current.comments
         scrollSectionIntoView()
         openAuthenticatedAskQuestionModal(null, result.accountKey, result.prefill)
       } else {
         setActiveTab('comments')
-        scrollSectionIntoView()
         const target = findDiscussionCommentById(threadsRef.current, intent.replyTo)
+        const replyTriggerEl =
+          sectionRef.current
+            ? Array.from(
+                sectionRef.current.querySelectorAll<HTMLElement>(
+                  '[data-pdp-qa-reply-id]'
+                )
+              ).find(
+                (el) => el.getAttribute('data-pdp-qa-reply-id') === intent.replyTo
+              ) ?? null
+            : null
+        qaTriggerRef.current =
+          replyTriggerEl ??
+          leaveCommentButtonRef.current ??
+          tabButtonRefs.current.comments
+        scrollSectionIntoView()
         openAuthenticatedAskQuestionModal(target, result.accountKey, result.prefill)
       }
     })
@@ -748,135 +871,170 @@ export function CustomProductCommunityClient({
     })
   }
 
-  const renderCommentNode = (
-    comment: ProductDiscussionComment,
-    depth = 0,
-    parentAuthorName?: string
-  ) => {
+  const renderReplyItem = ({
+    comment,
+    depth,
+    parentAuthorName,
+  }: FlattenedReplyEntry) => {
     const dateStr = formatDateLabel(comment.reviewDate)
-    const isRoot = depth === 0
-    const isBrand = isOfficialConciergeReply(comment.reviewerName, depth)
+    const isBrand = isOfficialConciergeComment(comment)
     const displayName = isBrand ? '365D4U Concierge' : comment.reviewerName
     const visibleMedia = comment.media.slice(0, 4)
     const remainingMedia = Math.max(0, comment.media.length - visibleMedia.length)
+    // Strictly cap visual indent depth on narrow screens so 9+ level chains never overflow horizontally
+    const indentClass =
+      depth <= 1
+        ? 'ml-4 sm:ml-10'
+        : depth === 2
+          ? 'ml-7 sm:ml-14'
+          : 'ml-7 sm:ml-16'
 
-    if (!isRoot) {
-      return (
-        <div
-          key={comment.id}
-          data-pdp-qa-item="answer"
-          className="mt-3 ml-6 sm:ml-10 rounded-xl border border-[#ECEAE4] bg-[#F7F6F3] px-3 py-2.5 sm:px-3.5 sm:py-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {isBrand ? (
-                <span
-                  aria-hidden="true"
-                  className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#111111] p-[5px]"
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={SITE_BRAND_ASSETS.logoLight}
-                    alt=""
-                    className="h-full w-full object-contain block"
-                  />
-                </span>
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#ECEAE4] text-[12px] font-bold text-[#55524D]"
-                >
-                  {getInitialLetter(displayName)}
-                </span>
-              )}
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                <span className="text-[13.5px] font-semibold text-[#111111] truncate">
-                  {displayName}
-                </span>
-                <span className="text-[12px] text-[#8A8680]">
-                  {parentAuthorName
-                    ? `Reply to ${parentAuthorName}`
-                    : dateStr || 'Reply'}
-                </span>
-              </div>
-            </div>
-
-            {depth < 9 ? (
-              <button
-                type="button"
-                disabled={busyTrigger !== null}
-                aria-busy={busyTrigger === `reply:${comment.id}`}
-                onClick={(e) =>
-                  openAskQuestionModal(
-                    { id: comment.id, name: displayName },
-                    `reply:${comment.id}`,
-                    e.currentTarget
-                  )
-                }
-                data-pdp-qa-reply-trigger="true"
-                data-pdp-qa-reply-id={comment.id}
-                data-feedback-auth-checking={
-                  checkingTrigger === `reply:${comment.id}` ? 'true' : undefined
-                }
-                className="inline-flex items-center gap-1 rounded-full border border-[#DFDCD5] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#55524D] hover:border-[#111111] hover:text-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
+    return (
+      <div
+        key={comment.id}
+        data-pdp-qa-item="answer"
+        data-pdp-qa-depth={depth}
+        data-pdp-qa-official={isBrand ? 'true' : 'false'}
+        className={`mt-2.5 sm:mt-3 ${indentClass} min-w-0 rounded-xl border border-[#ECEAE4] bg-[#F7F6F3] px-3 py-2.5 sm:px-3.5 sm:py-3`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {isBrand ? (
+              <span
+                aria-hidden="true"
+                data-pdp-qa-official-avatar="true"
+                className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#111111] p-[5px]"
               >
-                {busyTrigger === `reply:${comment.id}` ? (
-                  <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.8} />
-                ) : (
-                  <Reply className="h-3 w-3" strokeWidth={1.8} />
-                )}
-                <span>Reply</span>
-              </button>
-            ) : null}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={SITE_BRAND_ASSETS.logoLight}
+                  alt=""
+                  className="h-full w-full object-contain block"
+                />
+              </span>
+            ) : (
+              <span
+                aria-hidden="true"
+                data-pdp-qa-customer-avatar="true"
+                className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#ECEAE4] text-[12px] font-bold text-[#55524D]"
+              >
+                {getInitialLetter(displayName)}
+              </span>
+            )}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="text-[13.5px] font-semibold text-[#111111] break-words [overflow-wrap:anywhere] min-w-0">
+                {displayName}
+              </span>
+              <span className="text-[12px] text-[#8A8680] break-words [overflow-wrap:anywhere]">
+                {parentAuthorName
+                  ? `Reply to ${parentAuthorName}`
+                  : dateStr || 'Reply'}
+              </span>
+              {dateStr && parentAuthorName ? (
+                <span className="text-[11.5px] text-[#8A8680] tabular-nums">
+                  · {dateStr}
+                </span>
+              ) : null}
+            </div>
           </div>
 
-          <p className="m-0 pl-[38px] sm:pl-10 text-[12.5px] sm:text-[13.5px] leading-[1.55] text-[#222222] whitespace-pre-line">
-            {comment.content}
-          </p>
-
-          {visibleMedia.length > 0 ? (
-            <div className="flex flex-wrap gap-2 pl-[38px] sm:pl-10 pt-2">
-              {visibleMedia.map((m, idx) => (
-                <MediaThumbButton
-                  key={`${comment.id}-m-${idx}`}
-                  media={m}
-                  alt={`Inspect reply media from ${displayName}`}
-                  extraCount={
-                    idx === visibleMedia.length - 1 ? remainingMedia : 0
-                  }
-                  onClick={() => openQaLightbox(comment, idx)}
-                />
-              ))}
-            </div>
-          ) : null}
-
-          {comment.children.length > 0 ? (
-            <div className="pt-1">
-              {comment.children.map((child) =>
-                renderCommentNode(child, depth + 1, displayName)
+          {depth < 9 ? (
+            <button
+              type="button"
+              disabled={busyTrigger !== null}
+              aria-busy={busyTrigger === `reply:${comment.id}`}
+              onClick={(e) =>
+                openAskQuestionModal(
+                  { id: comment.id, name: displayName },
+                  `reply:${comment.id}`,
+                  e.currentTarget
+                )
+              }
+              data-pdp-qa-reply-trigger="true"
+              data-pdp-qa-reply-id={comment.id}
+              data-feedback-auth-checking={
+                checkingTrigger === `reply:${comment.id}` ? 'true' : undefined
+              }
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#DFDCD5] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#55524D] hover:border-[#111111] hover:text-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
+            >
+              {busyTrigger === `reply:${comment.id}` ? (
+                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.8} />
+              ) : (
+                <Reply className="h-3 w-3" strokeWidth={1.8} />
               )}
-            </div>
+              <span>Reply</span>
+            </button>
           ) : null}
         </div>
-      )
-    }
+
+        <p className="m-0 pl-0 sm:pl-10 text-[12.5px] sm:text-[13.5px] leading-[1.55] text-[#222222] whitespace-pre-line break-words [overflow-wrap:anywhere]">
+          {comment.content}
+        </p>
+
+        {visibleMedia.length > 0 ? (
+          <div className="flex flex-wrap gap-2 pl-0 sm:pl-10 pt-2">
+            {visibleMedia.map((m, idx) => (
+              <MediaThumbButton
+                key={`${comment.id}-m-${idx}`}
+                media={m}
+                alt={`Inspect reply media from ${displayName}`}
+                extraCount={
+                  idx === visibleMedia.length - 1 ? remainingMedia : 0
+                }
+                onClick={() => openQaLightbox(comment, idx)}
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  const renderCommentNode = (comment: ProductDiscussionComment) => {
+    const dateStr = formatDateLabel(comment.reviewDate)
+    const isBrand = isOfficialConciergeComment(comment)
+    const displayName = isBrand ? '365D4U Concierge' : comment.reviewerName
+    const visibleMedia = comment.media.slice(0, 4)
+    const remainingMedia = Math.max(0, comment.media.length - visibleMedia.length)
+    const flattenedReplies = flattenDiscussionReplies(
+      comment.children,
+      displayName,
+      1
+    )
 
     return (
       <article
         key={comment.id}
         data-pdp-qa-item="question"
-        className="py-3 sm:py-4 border-t border-[#F0EDE7]"
+        data-pdp-qa-official={isBrand ? 'true' : 'false'}
+        className="py-3 sm:py-4 border-t border-[#F0EDE7] min-w-0"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              aria-hidden="true"
-              className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#ECEAE4] text-[12px] font-bold text-[#55524D]"
-            >
-              {getInitialLetter(displayName)}
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {isBrand ? (
+              <span
+                aria-hidden="true"
+                data-pdp-qa-official-avatar="true"
+                className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#111111] p-[5px]"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={SITE_BRAND_ASSETS.logoLight}
+                  alt=""
+                  className="h-full w-full object-contain block"
+                />
+              </span>
+            ) : (
+              <span
+                aria-hidden="true"
+                data-pdp-qa-customer-avatar="true"
+                className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#ECEAE4] text-[12px] font-bold text-[#55524D]"
+              >
+                {getInitialLetter(displayName)}
+              </span>
+            )}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-              <span className="text-[13.5px] font-semibold text-[#111111] truncate">
+              <span className="text-[13.5px] font-semibold text-[#111111] break-words [overflow-wrap:anywhere] min-w-0">
                 {displayName}
               </span>
               {dateStr ? (
@@ -903,7 +1061,7 @@ export function CustomProductCommunityClient({
             data-feedback-auth-checking={
               checkingTrigger === `reply:${comment.id}` ? 'true' : undefined
             }
-            className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#55524D] hover:border-[#111111] hover:text-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#55524D] hover:border-[#111111] hover:text-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
           >
             {busyTrigger === `reply:${comment.id}` ? (
               <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.8} />
@@ -914,12 +1072,12 @@ export function CustomProductCommunityClient({
           </button>
         </div>
 
-        <p className="m-0 pl-10 text-[14px] leading-[1.55] text-[#222222] whitespace-pre-line">
+        <p className="m-0 pl-0 sm:pl-10 text-[14px] leading-[1.55] text-[#222222] whitespace-pre-line break-words [overflow-wrap:anywhere]">
           {comment.content}
         </p>
 
         {visibleMedia.length > 0 ? (
-          <div className="flex flex-wrap gap-2 pl-10 pt-2">
+          <div className="flex flex-wrap gap-2 pl-0 sm:pl-10 pt-2">
             {visibleMedia.map((m, idx) => (
               <MediaThumbButton
                 key={`${comment.id}-m-${idx}`}
@@ -934,11 +1092,9 @@ export function CustomProductCommunityClient({
           </div>
         ) : null}
 
-        {comment.children.length > 0 ? (
-          <div>
-            {comment.children.map((child) =>
-              renderCommentNode(child, depth + 1, displayName)
-            )}
+        {flattenedReplies.length > 0 ? (
+          <div className="min-w-0">
+            {flattenedReplies.map((entry) => renderReplyItem(entry))}
           </div>
         ) : null}
       </article>
@@ -972,30 +1128,96 @@ export function CustomProductCommunityClient({
       data-custom-pdp-community="true"
       className="scroll-mt-[calc(var(--d4u-header-height,105px)+20px)]"
     >
-      {/* Section 3: C1 Iconic 5-Pill Interactive Bar */}
+      {/* Section 3: C1 Iconic 5-Pill Interactive Bar (4 ARIA tabs inside tablist + standalone Leave a Comment action pill) */}
       <div
-        role="tablist"
-        aria-label="Product discussion and guide"
         data-testid="custom-pdp-pill-bar"
         className="flex items-center justify-start sm:justify-center gap-2 sm:gap-2.5 pt-4 sm:pt-6 pb-3.5 sm:pb-[22px] overflow-x-auto no-scrollbar"
       >
-        <button
-          id="custom-pill-comments"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'comments'}
-          aria-controls="custom-panel-comments"
-          data-custom-pdp-pill="comments"
-          data-pdp-tab="qa"
-          onClick={() => setActiveTab('comments')}
-          className={pillClass(activeTab === 'comments')}
+        <div
+          role="tablist"
+          aria-label="Product discussion and guide"
+          data-testid="custom-pdp-tablist"
+          className="flex items-center gap-2 sm:gap-2.5 shrink-0"
         >
-          <span>
-            {loadError ? 'Comments' : `Comments (${initialPage.total})`}
-          </span>
-        </button>
+          <button
+            ref={(el) => {
+              tabButtonRefs.current.comments = el
+            }}
+            id="custom-pill-comments"
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'comments' ? 0 : -1}
+            aria-selected={activeTab === 'comments'}
+            aria-controls="custom-panel-comments"
+            data-custom-pdp-pill="comments"
+            data-pdp-tab="qa"
+            onClick={() => handleSelectTab('comments')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'comments')}
+            className={pillClass(activeTab === 'comments')}
+          >
+            <span>
+              {loadError ? 'Comments' : `Comments (${initialPage.total})`}
+            </span>
+          </button>
+
+          <button
+            ref={(el) => {
+              tabButtonRefs.current['how-to-start'] = el
+            }}
+            id="custom-pill-how-to-start"
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'how-to-start' ? 0 : -1}
+            aria-selected={activeTab === 'how-to-start'}
+            aria-controls="custom-panel-how-to-start"
+            data-custom-pdp-pill="how-to-start"
+            onClick={() => handleSelectTab('how-to-start')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'how-to-start')}
+            className={pillClass(activeTab === 'how-to-start')}
+          >
+            <span>How to Start</span>
+          </button>
+
+          <button
+            ref={(el) => {
+              tabButtonRefs.current.faq = el
+            }}
+            id="custom-pill-faq"
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'faq' ? 0 : -1}
+            aria-selected={activeTab === 'faq'}
+            aria-controls="custom-panel-faq"
+            data-custom-pdp-pill="faq"
+            onClick={() => handleSelectTab('faq')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'faq')}
+            className={pillClass(activeTab === 'faq')}
+          >
+            <span>FAQ</span>
+          </button>
+
+          <button
+            ref={(el) => {
+              tabButtonRefs.current.reviews = el
+            }}
+            id="custom-pill-reviews"
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'reviews' ? 0 : -1}
+            aria-selected={activeTab === 'reviews'}
+            aria-controls="custom-panel-reviews"
+            data-custom-pdp-pill="reviews"
+            data-pdp-tab="reviews"
+            onClick={() => handleSelectTab('reviews')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'reviews')}
+            className={pillClass(activeTab === 'reviews')}
+          >
+            <span>Reviews</span>
+          </button>
+        </div>
 
         <button
+          ref={leaveCommentButtonRef}
           type="button"
           disabled={busyTrigger !== null}
           aria-busy={busyTrigger === 'leave-comment'}
@@ -1013,46 +1235,6 @@ export function CustomProductCommunityClient({
             <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
           ) : null}
           <span>Leave a Comment</span>
-        </button>
-
-        <button
-          id="custom-pill-how-to-start"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'how-to-start'}
-          aria-controls="custom-panel-how-to-start"
-          data-custom-pdp-pill="how-to-start"
-          onClick={() => setActiveTab('how-to-start')}
-          className={pillClass(activeTab === 'how-to-start')}
-        >
-          <span>How to Start</span>
-        </button>
-
-        <button
-          id="custom-pill-faq"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'faq'}
-          aria-controls="custom-panel-faq"
-          data-custom-pdp-pill="faq"
-          onClick={() => setActiveTab('faq')}
-          className={pillClass(activeTab === 'faq')}
-        >
-          <span>FAQ</span>
-        </button>
-
-        <button
-          id="custom-pill-reviews"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'reviews'}
-          aria-controls="custom-panel-reviews"
-          data-custom-pdp-pill="reviews"
-          data-pdp-tab="reviews"
-          onClick={() => setActiveTab('reviews')}
-          className={pillClass(activeTab === 'reviews')}
-        >
-          <span>Reviews</span>
         </button>
       </div>
 
@@ -1171,10 +1353,8 @@ export function CustomProductCommunityClient({
               </div>
             </div>
           ) : initialPage.threads.length > 0 ? (
-            <div>
-              {initialPage.threads.map((thread) =>
-                renderCommentNode(thread, 0)
-              )}
+            <div className="min-w-0">
+              {initialPage.threads.map((thread) => renderCommentNode(thread))}
 
               {initialPage.maxPages > 1 ? (
                 <nav
@@ -1477,6 +1657,7 @@ export function CustomProductCommunityClient({
               </div>
 
               <button
+                ref={writeReviewButtonRef}
                 type="button"
                 disabled={busyTrigger !== null}
                 aria-busy={busyTrigger === 'review-summary'}
@@ -1594,37 +1775,37 @@ export function CustomProductCommunityClient({
                     review.media.length - visibleMedia.length
                   )
                   return (
-                    <article
-                      key={review.id}
-                      data-pdp-review-card="true"
-                      className="rounded-2xl border border-[#E5E2DC] bg-white p-5 flex flex-col justify-between gap-4"
-                    >
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          {review.rating !== null ? (
-                            <ObsidianStars
-                              rating={review.rating}
-                              sizeClass="h-3.5 w-3.5"
-                            />
-                          ) : (
-                            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#111111]">
-                              Verified Client
-                            </span>
-                          )}
-                          {dateLabel ? (
-                            <span className="text-[12px] text-[#8A8680] tabular-nums">
-                              {dateLabel}
-                            </span>
+                      <article
+                        key={review.id}
+                        data-pdp-review-card="true"
+                        className="rounded-2xl border border-[#E5E2DC] bg-white p-5 flex flex-col justify-between gap-4 min-w-0"
+                      >
+                        <div className="space-y-2.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            {review.rating !== null ? (
+                              <ObsidianStars
+                                rating={review.rating}
+                                sizeClass="h-3.5 w-3.5"
+                              />
+                            ) : (
+                              <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#111111]">
+                                Verified Client
+                              </span>
+                            )}
+                            {dateLabel ? (
+                              <span className="text-[12px] text-[#8A8680] tabular-nums">
+                                {dateLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          {displayTitle ? (
+                            <h3 className="m-0 text-[14.5px] font-semibold text-[#111111] leading-snug break-words [overflow-wrap:anywhere]">
+                              {displayTitle}
+                            </h3>
                           ) : null}
-                        </div>
-                        {displayTitle ? (
-                          <h3 className="m-0 text-[14.5px] font-semibold text-[#111111] leading-snug">
-                            {displayTitle}
-                          </h3>
-                        ) : null}
-                        <p className="m-0 text-[13.5px] leading-[1.6] text-[#333333] whitespace-pre-line line-clamp-5">
-                          {review.content}
-                        </p>
+                          <p className="m-0 text-[13.5px] leading-[1.6] text-[#333333] whitespace-pre-line break-words [overflow-wrap:anywhere] line-clamp-5">
+                            {review.content}
+                          </p>
                         {visibleMedia.length > 0 ? (
                           <div className="flex flex-wrap gap-2 pt-1">
                             {visibleMedia.map((m, idx) => (
@@ -1710,6 +1891,10 @@ export function CustomProductCommunityClient({
         open={qaModalOpen}
         onOpenChange={(open) => {
           if (!open) {
+            const fallbackTarget =
+              qaTriggerRef.current ??
+              leaveCommentButtonRef.current ??
+              tabButtonRefs.current.comments
             setActiveModal((prev) =>
               prev.kind === 'qa' ? { kind: 'none' } : prev
             )
@@ -1718,6 +1903,16 @@ export function CustomProductCommunityClient({
               staleAfter401Ref.current = false
               invalidateFeedbackSessionCache()
               setAuthState('idle')
+            }
+            if (fallbackTarget) {
+              requestAnimationFrame(() => {
+                if (
+                  document.activeElement === document.body &&
+                  fallbackTarget.isConnected
+                ) {
+                  fallbackTarget.focus({ preventScroll: true })
+                }
+              })
             }
           }
         }}
@@ -1749,6 +1944,10 @@ export function CustomProductCommunityClient({
         open={writeReviewOpen}
         onOpenChange={(open) => {
           if (!open) {
+            const fallbackTarget =
+              reviewTriggerRef.current ??
+              writeReviewButtonRef.current ??
+              tabButtonRefs.current.reviews
             setActiveModal((prev) =>
               prev.kind === 'review' ? { kind: 'none' } : prev
             )
@@ -1757,6 +1956,16 @@ export function CustomProductCommunityClient({
               staleAfter401Ref.current = false
               invalidateFeedbackSessionCache()
               setAuthState('idle')
+            }
+            if (fallbackTarget) {
+              requestAnimationFrame(() => {
+                if (
+                  document.activeElement === document.body &&
+                  fallbackTarget.isConnected
+                ) {
+                  fallbackTarget.focus({ preventScroll: true })
+                }
+              })
             }
           }
         }}
