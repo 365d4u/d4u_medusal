@@ -90,6 +90,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/*', middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/user/emailpass', method: ['GET','POST'], middlewares: [guardPassword] },
   { matcher: '/api/staff/feishu/*', middlewares: [legacyFeishu] },
   { matcher: '/auth/user/feishu', middlewares: [legacyFeishu] },
