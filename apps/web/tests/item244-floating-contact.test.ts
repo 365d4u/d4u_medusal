@@ -2553,6 +2553,41 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         'floating-contact-trigger'
     )
 
+    // Open via primary CTA, scroll 740px so primary CTA leaves viewport completely -> Esc falls back to floating-contact-trigger without jumping scroll back to top
+    await primaryCta.click()
+    await desktopPanel.waitFor({ state: 'visible' })
+    const scrollAfterOffscreen = await desktopPage.evaluate(() => {
+      window.scrollTo({ top: 740, behavior: 'instant' })
+      window.dispatchEvent(new Event('scroll'))
+      const cta = document.querySelector<HTMLElement>(
+        'main [data-testid="pdp-custom-quote-cta"]'
+      )
+      return {
+        scrollY: window.scrollY,
+        ctaBottom: cta ? cta.getBoundingClientRect().bottom : null,
+      }
+    })
+    assert.ok(
+      scrollAfterOffscreen.scrollY >= 700 &&
+        scrollAfterOffscreen.ctaBottom !== null &&
+        scrollAfterOffscreen.ctaBottom <= 0,
+      `Expected primary CTA scrolled completely offscreen at scrollY=740: ${JSON.stringify(scrollAfterOffscreen)}`
+    )
+    await desktopPage.keyboard.press('Escape')
+    await desktopPage.waitForFunction(
+      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
+    await desktopPage.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-trigger'
+    )
+    const scrollAfterEsc = await desktopPage.evaluate(() => window.scrollY)
+    assert.ok(
+      scrollAfterEsc >= 700,
+      `Esc with offscreen primary CTA must not jump scroll back to top (got scrollY=${scrollAfterEsc})`
+    )
+
     // P2-2: 640x360 landscape scrolled to bottom -> clicking sticky Request Quote resets body scrollTop to 0 so focused SMS is visible
     const landscapePage = await openPage(t, { width: 640, height: 360 }, { mobile: true })
     await landscapePage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
