@@ -503,6 +503,83 @@ export function translatePaymentTrancheStatus(
   return (locale === 'en' ? en[key] : zh[key]) ?? status
 }
 
+export function translateProductStatus(
+  status: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!status) return '—'
+  const key = status.toLowerCase()
+  const zh: Record<string, string> = {
+    published: '已上架',
+    draft: '草稿',
+    proposed: '待审核',
+    rejected: '已驳回',
+  }
+  const en: Record<string, string> = {
+    published: 'Published',
+    draft: 'Draft',
+    proposed: 'Proposed',
+    rejected: 'Rejected',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
+}
+
+export function translateReviewStatus(
+  status: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!status) return '—'
+  const key = status.toLowerCase()
+  const zh: Record<string, string> = {
+    pending: '待审核',
+    approved: '已通过',
+    spam: '已隐藏',
+    trash: '已删除',
+  }
+  const en: Record<string, string> = {
+    pending: 'Pending',
+    approved: 'Approved',
+    spam: 'Hidden',
+    trash: 'Trashed',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
+}
+
+export function translatePaymentCardStatus(
+  status: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!status) return '—'
+  const key = status.toLowerCase()
+  const zh: Record<string, string> = {
+    open: '待支付',
+    processing: '支付处理中',
+    paid: '已支付',
+    expired: '已过期',
+    cancelled: '已作废',
+    canceled: '已作废',
+  }
+  const en: Record<string, string> = {
+    open: 'Open',
+    processing: 'Processing',
+    paid: 'Paid',
+    expired: 'Expired',
+    cancelled: 'Cancelled',
+    canceled: 'Cancelled',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
+}
+
+export function translateCustomerAccountType(
+  hasAccount: boolean | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (hasAccount) {
+    return locale === 'en' ? 'Registered' : '注册会员'
+  }
+  return locale === 'en' ? 'Guest' : '访客'
+}
+
 export function computeNetPaidCents(paidTotalCents: number, refundedTotalCents = 0): number {
   const paid = Math.max(0, Math.trunc(paidTotalCents || 0))
   const refunded = Math.max(0, Math.trunc(refundedTotalCents || 0))
