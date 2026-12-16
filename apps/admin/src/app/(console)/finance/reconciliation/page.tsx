@@ -437,6 +437,7 @@ export default function FinanceReconciliationPage() {
 
       if (!detailMatchesInput) {
         refundLookupAbortRef.current?.abort()
+        setLoadingRefundOrder(false)
         const controller = new AbortController()
         refundLookupAbortRef.current = controller
         const submitSeq = ++refundLookupSeqRef.current
@@ -606,6 +607,7 @@ export default function FinanceReconciliationPage() {
       toast.error(err instanceof Error ? err.message : t('发起退款失败', 'Refund failed'))
     } finally {
       setRefundSubmitting(false)
+      setLoadingRefundOrder(false)
     }
   }
 
@@ -1230,7 +1232,7 @@ export default function FinanceReconciliationPage() {
             <DialogTitle>{t('发起定制单退款', 'Issue Custom Order Refund')}</DialogTitle>
             <DialogDescription>
               {t(
-                '单次退款意图绑定稳定幂等键（遇 503/409/pending 刷新后直填亦自动复用同一键）；提交前严格校验订单与流水归属。',
+                '单次退款意图绑定稳定幂等键（遇到 503、409 或退款处理中，刷新后直填亦自动复用同一键）；提交前严格校验订单与流水归属。',
                 'Stable persisted idempotency key per refund intent (auto-recovered even after reload); validates tranche ownership before posting.'
               )}
             </DialogDescription>

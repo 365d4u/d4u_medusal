@@ -140,6 +140,7 @@ function createRealContractMockMedusa() {
     capturedCustomOrderGets: [] as string[],
     capturedOutboxRoles: [] as string[],
     capturedArtifactReviews: [] as Array<{ path: string; body: Record<string, unknown> }>,
+    lastDetailArtifactsByOrder: new Map<string, Array<Record<string, unknown>>>(),
   }
 
   let nextDraftSeq = 30
@@ -1324,13 +1325,15 @@ function createRealContractMockMedusa() {
       )
       if (!found) return sendJson(404, { code: 'NOT_FOUND', message: 'Order not found' })
       const progress = buildAuthoritativeProgress(found)
+      const currentArtifacts = (artifactsByOrder[found.id] || []).map(a => ({ ...a }))
+      state.lastDetailArtifactsByOrder.set(found.id, currentArtifacts)
       return sendJson(200, {
         can_ship: progress.can_ship,
         ship_blocked_reason: progress.ship_blocked_reason,
         order_refundable_cents: progress.total_paid_cents,
         order: found,
         progress,
-        artifacts: artifactsByOrder[found.id] || [],
+        artifacts: currentArtifacts,
         quote_revisions: [],
         stage_overrides: [],
         payments: [
@@ -2057,12 +2060,55 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       await page.waitForTimeout(150)
       const releaseFirstReload = state.releaseDelayedOrder
       state.delayOrderId = null
+      const latestReloadDone = page.waitForResponse(async res => {
+        if (
+          !res.url().includes('/api/admin/custom-orders/co_01') ||
+          res.request().method() !== 'GET' ||
+          res.status() !== 200
+        ) {
+          return false
+        }
+        try {
+          const json = (await res.json()) as { artifacts?: Array<{ id: string; review_status?: string }> }
+          const a2 = json.artifacts?.find(a => a.id === 'art_02')
+          const a3 = json.artifacts?.find(a => a.id === 'art_03')
+          return a2?.review_status === 'approved' && a3?.review_status === 'approved'
+        } catch {
+          return false
+        }
+      })
       state.artifactReviewReleases.get('art_03')?.()
       releaseFirstReload?.()
-      await page.waitForFunction(
-        () =>
-          document.querySelectorAll('[data-testid="approve-artifact-art_02"]').length === 0 &&
-          document.querySelectorAll('[data-testid="approve-artifact-art_03"]').length === 0
+      await latestReloadDone
+      await page.waitForSelector('[data-testid="sheet-tab-artifacts"]')
+      await page.click('[data-testid="sheet-tab-artifacts"]')
+      await page.waitForFunction(() => {
+        const sheet = document.querySelector('[data-testid="custom-fulfillment-sheet"]')
+        if (!sheet) return false
+        const noApproveBtns =
+          sheet.querySelectorAll('[data-testid="approve-artifact-art_02"]').length === 0 &&
+          sheet.querySelectorAll('[data-testid="approve-artifact-art_03"]').length === 0
+        const confirmedMatches = (sheet.textContent || '').match(/已确认/g) || []
+        return noApproveBtns && confirmedMatches.length >= 3
+      })
+
+      // Positively assert reloaded artifact payload & rendered cards for BOTH art_02 and art_03!
+      const reloadedArts = state.lastDetailArtifactsByOrder.get('co_01') || []
+      const reloadedArt02 = reloadedArts.find(a => a.id === 'art_02')
+      const reloadedArt03 = reloadedArts.find(a => a.id === 'art_03')
+      assert.equal(reloadedArt02?.review_status, 'approved', 'Reloaded art_02 MUST have review_status=approved')
+      assert.equal(reloadedArt03?.review_status, 'approved', 'Reloaded art_03 MUST have review_status=approved')
+      assert.ok(Boolean(reloadedArt02?.reviewed_at), 'Reloaded art_02 MUST have non-empty reviewed_at')
+      assert.ok(Boolean(reloadedArt02?.customer_confirmed_at), 'Reloaded art_02 MUST have non-empty customer_confirmed_at')
+      assert.ok(Boolean(reloadedArt03?.reviewed_at), 'Reloaded art_03 MUST have non-empty reviewed_at')
+      assert.ok(Boolean(reloadedArt03?.customer_confirmed_at), 'Reloaded art_03 MUST have non-empty customer_confirmed_at')
+
+      const artSheetTextAfter = await page.locator('[data-testid="custom-fulfillment-sheet"]').textContent()
+      assert.ok(artSheetTextAfter?.includes('3D 建模渲染稿 v1'), 'Expected art_02 card rendered')
+      assert.ok(artSheetTextAfter?.includes('3D 侧面厚度视图 v2'), 'Expected art_03 card rendered')
+      assert.ok(
+        !artSheetTextAfter?.includes('客户要求修改'),
+        'Approved art_02/art_03 MUST NOT render as 客户要求修改!'
       )
 
       // Assert ZERO false-positive "刷新详情失败" warning when first reload was superseded!
@@ -2353,7 +2399,40 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       state.capturedRefundPosts.length = 0
       state.capturedRefundKeys.length = 0
       await page.click('[data-testid="open-refund-dialog-btn"]')
+      // P2-3: Refund dialog zh-CN description MUST NOT contain raw English 'pending'
+      const refundDialogText = await page.locator('[role="dialog"]').textContent()
+      assert.ok(
+        refundDialogText?.includes('退款处理中'),
+        `Expected Chinese 退款处理中 in refund dialog, got ${refundDialogText}`
+      )
+      assert.ok(
+        !refundDialogText?.includes('pending'),
+        `Raw English 'pending' must not appear in zh-CN refund dialog description: ${refundDialogText}`
+      )
+
+      // P2-1 / P1-15: Delayed manual lookup + submit triggering auto-lookup 503 MUST NOT leave "查可退流水" stuck disabled!
       await page.fill('[data-testid="refund-order-id-input"]', 'co_01')
+      state.delayOrderId = 'co_01'
+      await page.click('[data-testid="refund-load-tranches-btn"]')
+      await page.waitForTimeout(120)
+      assert.equal(
+        await page.locator('[data-testid="refund-load-tranches-btn"]').isDisabled(),
+        true,
+        'Manual lookup button should be disabled while manual GET is in flight'
+      )
+      const releaseManualLookup = state.releaseDelayedOrder
+      state.delayOrderId = null
+      state.failNextCustomDetailGet503 = true
+      await page.fill('[data-testid="refund-tranche-id-input"]', 'tr_co_01')
+      await page.fill('[data-testid="refund-amount-input"]', '15.00')
+      await page.fill('[data-testid="refund-reason-input"]', 'Overlap 503 recovery test')
+      await page.click('[data-testid="refund-submit-btn"]')
+      releaseManualLookup?.()
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="refund-load-tranches-btn"]') as HTMLButtonElement | null
+        return Boolean(btn && !btn.disabled)
+      })
+      // Clicking "查可退流水" again under the SAME order ID co_01 MUST work and load tr_co_01!
       await page.click('[data-testid="refund-load-tranches-btn"]')
       await page.waitForSelector('[data-testid="refund-loaded-order-box"]')
       assert.equal(await page.inputValue('[data-testid="refund-tranche-id-input"]'), 'tr_co_01')
