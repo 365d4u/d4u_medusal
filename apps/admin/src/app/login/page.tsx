@@ -398,8 +398,8 @@ function LoginFormContent() {
                     </AlertTitle>
                     <AlertDescription>
                       {t(
-                        '后端已开启 365D IAM，但独立运营台尚未就绪，请联系管理员配置 STAFF_CONSOLE_ORIGIN 与 STAFF_CONSOLE_BFF_SECRET。',
-                        '365D IAM is enabled on the backend, but the standalone console is not configured yet. Please ask an administrator to configure STAFF_CONSOLE_ORIGIN and STAFF_CONSOLE_BFF_SECRET.'
+                        '365D IAM 独立运营台登录尚未完成配置，请联系超级管理员检查后台配置。',
+                        '365D IAM standalone console sign-in is not configured yet. Please contact a superadmin to check console settings.'
                       )}
                     </AlertDescription>
                   </Alert>

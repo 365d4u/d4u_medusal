@@ -158,8 +158,14 @@ function createRealContractMockMedusa(options: {
       start_path: '/auth/staff/iam/start',
       logout_path: '/auth/staff/iam/logout',
     },
-    iamConfigFailMode: 'none' as 'none' | '503' | 'invalid_json',
+    iamConfigFailMode: 'none' as
+      | 'none'
+      | '503'
+      | 'invalid_json'
+      | 'missing_console_iam'
+      | 'non_boolean_console_iam',
     staffAccessMeStatusOverride: null as null | 403 | 503 | 401,
+    usersMeStatusOverride: null as null | 401,
     logoutEndSessionUrl: null as string | null,
     delayPaymentCardsUntilLogout: false,
     releaseDelayedPaymentCards: null as (() => void) | null,
@@ -1100,6 +1106,13 @@ function createRealContractMockMedusa(options: {
         res.end('not-valid-json{{{')
         return
       }
+      if (state.iamConfigFailMode === 'missing_console_iam') {
+        const { console_iam_enabled: _omitted, ...withoutConsoleFlag } = state.iamConfig
+        return sendJson(200, withoutConsoleFlag)
+      }
+      if (state.iamConfigFailMode === 'non_boolean_console_iam') {
+        return sendJson(200, { ...state.iamConfig, console_iam_enabled: 'true' })
+      }
       return sendJson(200, { ...state.iamConfig })
     }
 
@@ -1371,6 +1384,11 @@ function createRealContractMockMedusa(options: {
     }
 
     if (pathname === '/admin/users/me' && method === 'GET') {
+      if (state.usersMeStatusOverride !== null) {
+        const overrideStatus = state.usersMeStatusOverride
+        state.usersMeStatusOverride = null
+        return sendJson(overrideStatus, { code: 'UNAUTHORIZED', message: 'User session rejected' })
+      }
       return sendJson(200, { user: { id: 'usr_1', email: actor.email, first_name: actor.name, last_name: '' } })
     }
 
@@ -3063,9 +3081,13 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
               .locator('[data-testid="login-console-iam-unconfigured"]')
               .textContent()
             assert.ok(
-              unconfText?.includes('STAFF_CONSOLE_ORIGIN') &&
-                unconfText?.includes('STAFF_CONSOLE_BFF_SECRET'),
-              `[${label}] Unconfigured warning must mention required env vars, got: ${unconfText}`
+              unconfText?.includes('365D IAM') && unconfText?.includes('超级管理员'),
+              `[${label}] Unconfigured warning must show employee-facing guidance, got: ${unconfText}`
+            )
+            assert.ok(
+              !unconfText?.includes('STAFF_CONSOLE_BFF_SECRET') &&
+                !unconfText?.includes('STAFF_CONSOLE_ORIGIN'),
+              `[${label}] Unconfigured warning must NOT expose internal env var names, got: ${unconfText}`
             )
           }
           assert.equal(
@@ -3113,11 +3135,22 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         assert.equal(await r2Page.locator('[data-testid="login-form"]').count(), 0)
         assert.equal(await r2Page.locator('[data-testid="login-feishu-iam-link"]').count(), 0)
 
-        // Invalid JSON also stays unavailable and never shows password form
-        state.iamConfigFailMode = 'invalid_json'
-        await r2Page.click('[data-testid="login-config-retry-btn"]')
-        await r2Page.waitForSelector('[data-testid="login-config-unavailable"]')
-        assert.equal(await r2Page.locator('[data-testid="login-form"]').count(), 0)
+        // Invalid JSON, missing console_iam_enabled, and non-boolean console_iam_enabled all return 503 unavailable and never show password form
+        for (const mode of ['invalid_json', 'missing_console_iam', 'non_boolean_console_iam'] as const) {
+          state.iamConfigFailMode = mode
+          const badCfgRes: Response = await fetch(`${baseUrl}/api/auth/iam-config`)
+          assert.equal(badCfgRes.status, 503, `Expected 503 for iamConfigFailMode=${mode}`)
+          const badCfgJson = (await badCfgRes.json()) as {
+            config_unavailable?: boolean
+            password_login_enabled?: boolean
+          }
+          assert.equal(badCfgJson.config_unavailable, true)
+          assert.equal(badCfgJson.password_login_enabled, false)
+
+          await r2Page.click('[data-testid="login-config-retry-btn"]')
+          await r2Page.waitForSelector('[data-testid="login-config-unavailable"]')
+          assert.equal(await r2Page.locator('[data-testid="login-form"]').count(), 0)
+        }
 
         // Recover config -> Retry restores primary 365D IAM sign-in button
         state.iamConfigFailMode = 'none'
@@ -3187,6 +3220,19 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         const sess401SetCookie = sess401Res.headers.get('set-cookie') || ''
         assert.match(sess401SetCookie, /d4u_staff_iam_sid=;.*Max-Age=0/)
         assert.doesNotMatch(sess401SetCookie, /Max-Age=7200/)
+
+        // /admin/staff-access/me 200+refresh followed by /admin/users/me 401 -> MUST return 401, authenticated=false, clear cookie, never refresh!
+        state.nextRefreshMaxAgeMs = 7_200_000
+        state.usersMeStatusOverride = 401
+        const sessUsers401Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+        })
+        assert.equal(sessUsers401Res.status, 401)
+        const sessUsers401Json = (await sessUsers401Res.json()) as { authenticated?: boolean }
+        assert.equal(sessUsers401Json.authenticated, false)
+        const sessUsers401SetCookie = sessUsers401Res.headers.get('set-cookie') || ''
+        assert.match(sessUsers401SetCookie, /d4u_staff_iam_sid=;.*Max-Age=0/)
+        assert.doesNotMatch(sessUsers401SetCookie, /Max-Age=7200/)
 
         // 10d. P2-01: Late business 401 during logout (both non-empty delayed end_session_url and null end_session_url)
         for (const endSessionUrl of [
@@ -3261,6 +3307,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       } finally {
         state.iamConfigFailMode = 'none'
         state.staffAccessMeStatusOverride = null
+        state.usersMeStatusOverride = null
         state.nextRefreshMaxAgeMs = null
         state.logoutEndSessionUrl = null
         state.delayPaymentCardsUntilLogout = false

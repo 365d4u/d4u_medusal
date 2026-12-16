@@ -131,8 +131,20 @@ export async function GET(request: Request) {
         headers: upstreamHeaders,
         cache: 'no-store',
       })
-      if (userRes.status !== 401) {
-        upstreamResponses.push({ status: userRes.status, headers: userRes.headers })
+      upstreamResponses.push({ status: userRes.status, headers: userRes.headers })
+      if (userRes.status === 401) {
+        const response = NextResponse.json(
+          {
+            authenticated: false,
+            auth_mode: null,
+            grant: null,
+            auth_provider: null,
+            iam_profile: null,
+            pages: [],
+          },
+          { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
+        )
+        return attachSideEffectCookies(response)
       }
       if (userRes.ok) {
         const userJson = (await userRes.json().catch(() => null)) as {

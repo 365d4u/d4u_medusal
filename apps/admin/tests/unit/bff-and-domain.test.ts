@@ -395,6 +395,18 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
     )
     assert.ok(clearedOn401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
     assert.ok(!clearedOn401.some(c => /Max-Age=7200/.test(c)))
+
+    // Multi-response: earlier 200+refresh followed by /admin/users/me 401 MUST clear and never refresh
+    const clearedOnSecond401 = buildUpstreamResponsesSideEffectCookies(
+      auth,
+      [
+        { status: 200, headers: new Headers({ 'x-d4u-staff-iam-max-age-ms': '5400000' }) },
+        { status: 401, headers: new Headers() },
+      ],
+      { secure: true }
+    )
+    assert.ok(clearedOnSecond401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+    assert.ok(!clearedOnSecond401.some(c => /Max-Age=5400/.test(c)))
   } finally {
     if (prevSecret === undefined) delete process.env.STAFF_CONSOLE_BFF_SECRET
     else process.env.STAFF_CONSOLE_BFF_SECRET = prevSecret

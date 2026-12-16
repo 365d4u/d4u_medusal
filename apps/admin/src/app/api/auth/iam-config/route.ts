@@ -44,6 +44,7 @@ export async function GET() {
     if (
       !raw ||
       typeof raw.enabled !== 'boolean' ||
+      typeof raw.console_iam_enabled !== 'boolean' ||
       typeof raw.password_login_enabled !== 'boolean'
     ) {
       return buildUnavailableResponse()
