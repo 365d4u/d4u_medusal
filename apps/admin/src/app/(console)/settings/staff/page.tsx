@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
+import { registerPhase3UnauthorizedHandler } from '@/lib/phase3-api'
 import { useStaffSession } from '@/lib/session-context'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -10,7 +11,14 @@ import { StaffAccessPanel } from '@/components/settings/staff-access-panel'
 
 export default function StaffSettingsPage() {
   const { t } = useAdminI18n()
-  const { permissions, loading } = useStaffSession()
+  const { permissions, loading, refreshSession } = useStaffSession()
+
+  React.useEffect(() => {
+    registerPhase3UnauthorizedHandler(() => {
+      void refreshSession()
+    })
+    return () => registerPhase3UnauthorizedHandler(null)
+  }, [refreshSession])
 
   if (loading) {
     return (

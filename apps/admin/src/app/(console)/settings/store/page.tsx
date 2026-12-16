@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Lock, Mail, Settings, ShieldAlert } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
+import { registerPhase3UnauthorizedHandler } from '@/lib/phase3-api'
 import { useStaffSession } from '@/lib/session-context'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -13,7 +14,14 @@ import { EmailLogPanel } from '@/components/settings/email-log-panel'
 
 export default function StoreSettingsAndEmailLogPage() {
   const { t } = useAdminI18n()
-  const { session, permissions, loading } = useStaffSession()
+  const { session, permissions, loading, refreshSession } = useStaffSession()
+
+  React.useEffect(() => {
+    registerPhase3UnauthorizedHandler(() => {
+      void refreshSession()
+    })
+    return () => registerPhase3UnauthorizedHandler(null)
+  }, [refreshSession])
 
   const grantPages = React.useMemo(() => new Set(session?.grant?.pages || []), [session?.grant?.pages])
   const canStoreSettings = permissions.isSuperAdmin || grantPages.has('store-settings')

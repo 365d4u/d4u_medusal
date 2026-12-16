@@ -30,6 +30,7 @@ import {
   collectAttributionClickIds,
   evaluateTrackingReadiness,
   filterByTimeWindow,
+  formatLocaleNumber,
   formatPhase3Error,
   formatSuccessRatePercent,
   getAttributionLockState,
@@ -49,7 +50,6 @@ import {
   type StandardTrackingEventName,
   type TrackingAttributionRecord,
   type TrackingEntityType,
-  type TrackingMode,
   type TrackingOrderType,
   type TrackingOutboxEvent,
   type TrackingOutboxStatus,
@@ -95,15 +95,19 @@ import {
 } from './tracking-drawers'
 
 type TrackingTabKey = 'overview' | 'events' | 'attributions' | 'dispatch'
+type DispatchQueueFilter = 'issues' | 'all' | TrackingOutboxStatus
+type FetchStatus = 'loading' | 'loaded' | 'error'
 
 const PAGE_LIMIT = 25
 
 type PendingWriteConfirm =
-  | { kind: 'dispatch'; latestOverview: AdminTrackingOverviewResponse }
-  | { kind: 'replay'; target: ReplayTarget; latestOverview: AdminTrackingOverviewResponse }
+  | { seq: number; kind: 'dispatch'; latestOverview: AdminTrackingOverviewResponse }
+  | { seq: number; kind: 'replay'; target: ReplayTarget; latestOverview: AdminTrackingOverviewResponse }
 
 export function TrackingWorkbench() {
   const { locale, t } = useAdminI18n()
+  const localeRef = React.useRef(locale)
+  localeRef.current = locale
   const { permissions, refreshSession } = useStaffSession()
   const isSuperAdmin = permissions.isSuperAdmin
 
@@ -111,12 +115,12 @@ export function TrackingWorkbench() {
   const [timeWindow, setTimeWindow] = React.useState<TrackingTimeWindow>('all')
   const [refreshTick, setRefreshTick] = React.useState(0)
 
-  // Overview state (strictly distinguishes error from 0!)
+  // Overview state machine (strictly distinguishes error from 0)
   const [overview, setOverview] = React.useState<AdminTrackingOverviewResponse | null>(null)
-  const [overviewLoading, setOverviewLoading] = React.useState(true)
-  const [overviewError, setOverviewError] = React.useState<string | null>(null)
+  const [overviewStatus, setOverviewStatus] = React.useState<FetchStatus>('loading')
+  const [overviewErrorObj, setOverviewErrorObj] = React.useState<unknown>(null)
 
-  // Events state (shared by Events tab and Dispatch Queue tab)
+  // Event Stream state machine
   const [eventStatusFilter, setEventStatusFilter] = React.useState<'' | TrackingOutboxStatus>('')
   const [eventNameFilter, setEventNameFilter] = React.useState<'' | StandardTrackingEventName>('')
   const [orderTypeFilter, setOrderTypeFilter] = React.useState<'' | TrackingOrderType>('')
@@ -126,13 +130,19 @@ export function TrackingWorkbench() {
   const [eventsOffset, setEventsOffset] = React.useState(0)
   const [events, setEvents] = React.useState<TrackingOutboxEvent[]>([])
   const [eventsCount, setEventsCount] = React.useState<number | null>(null)
-  const [eventsLoading, setEventsLoading] = React.useState(true)
-  const [eventsError, setEventsError] = React.useState<string | null>(null)
+  const [eventsStatus, setEventsStatus] = React.useState<FetchStatus>('loading')
+  const [eventsErrorObj, setEventsErrorObj] = React.useState<unknown>(null)
 
-  // Dispatch queue filter
-  const [dispatchQuickFilter, setDispatchQuickFilter] = React.useState<'all' | 'issues' | TrackingOutboxStatus>('all')
+  // P1-7: Dedicated server-backed Dispatch Queue state machine with independent pagination
+  const [dispatchFilter, setDispatchFilter] = React.useState<DispatchQueueFilter>('issues')
+  const [dispatchOffset, setDispatchOffset] = React.useState(0)
+  const [dispatchEvents, setDispatchEvents] = React.useState<TrackingOutboxEvent[]>([])
+  const [dispatchCount, setDispatchCount] = React.useState<number | null>(null)
+  const [dispatchHasNext, setDispatchHasNext] = React.useState(false)
+  const [dispatchStatus, setDispatchStatus] = React.useState<FetchStatus>('loading')
+  const [dispatchErrorObj, setDispatchErrorObj] = React.useState<unknown>(null)
 
-  // Attributions state
+  // Attributions state machine
   const [attrEntityType, setAttrEntityType] = React.useState<'' | TrackingEntityType>('')
   const [attrEntityIdInput, setAttrEntityIdInput] = React.useState('')
   const [attrAdIdInput, setAttrAdIdInput] = React.useState('')
@@ -144,19 +154,36 @@ export function TrackingWorkbench() {
   const [attrOffset, setAttrOffset] = React.useState(0)
   const [attributions, setAttributions] = React.useState<TrackingAttributionRecord[]>([])
   const [attributionsCount, setAttributionsCount] = React.useState<number | null>(null)
-  const [attributionsLoading, setAttributionsLoading] = React.useState(true)
-  const [attributionsError, setAttributionsError] = React.useState<string | null>(null)
+  const [attributionsStatus, setAttributionsStatus] = React.useState<FetchStatus>('loading')
+  const [attributionsErrorObj, setAttributionsErrorObj] = React.useState<unknown>(null)
 
-  // Drawers & Write actions
+  // Drawers & Write actions with synchronous mutex (P1-2)
   const [selectedEventId, setSelectedEventId] = React.useState<string | null>(null)
   const [selectedAttribution, setSelectedAttribution] = React.useState<TrackingAttributionRecord | null>(null)
+  const [writeBusy, setWriteBusy] = React.useState(false)
   const [dispatching, setDispatching] = React.useState(false)
   const [replayingIds, setReplayingIds] = React.useState<Set<string>>(() => new Set())
   const [pendingConfirm, setPendingConfirm] = React.useState<PendingWriteConfirm | null>(null)
 
+  const mountedRef = React.useRef(true)
   const overviewSeqRef = React.useRef(0)
   const eventsSeqRef = React.useRef(0)
+  const dispatchSeqRef = React.useRef(0)
   const attrSeqRef = React.useRef(0)
+  // P1-2: Synchronous write mutex + monotonic preflight sequence number
+  const writeMutexRef = React.useRef(false)
+  const confirmExecutingRef = React.useRef(false)
+  const preflightSeqRef = React.useRef(0)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      ++preflightSeqRef.current
+      writeMutexRef.current = false
+      confirmExecutingRef.current = false
+    }
+  }, [])
 
   const handleAuthError = React.useCallback(
     (err: unknown) => {
@@ -167,28 +194,46 @@ export function TrackingWorkbench() {
     [refreshSession]
   )
 
+  const releaseWriteLock = React.useCallback((replayId?: string) => {
+    writeMutexRef.current = false
+    confirmExecutingRef.current = false
+    if (!mountedRef.current) return
+    setWriteBusy(false)
+    setDispatching(false)
+    if (replayId) {
+      setReplayingIds(prev => {
+        const next = new Set(prev)
+        next.delete(replayId)
+        return next
+      })
+    } else {
+      setReplayingIds(new Set())
+    }
+  }, [])
+
+  // P1-9: None of the load callbacks depend on `locale`, so toggling language NEVER refetches!
   const loadOverview = React.useCallback(async () => {
     const seq = ++overviewSeqRef.current
-    setOverviewLoading(true)
-    setOverviewError(null)
+    setOverviewStatus('loading')
+    setOverviewErrorObj(null)
     try {
       const data = await phase3Api.getTrackingOverview()
       if (seq !== overviewSeqRef.current) return
       setOverview(data)
+      setOverviewStatus('loaded')
     } catch (err) {
       if (seq !== overviewSeqRef.current) return
       handleAuthError(err)
       setOverview(null)
-      setOverviewError(formatPhase3Error(err, locale))
-    } finally {
-      if (seq === overviewSeqRef.current) setOverviewLoading(false)
+      setOverviewErrorObj(err)
+      setOverviewStatus('error')
     }
-  }, [locale, handleAuthError])
+  }, [handleAuthError])
 
   const loadEvents = React.useCallback(async () => {
     const seq = ++eventsSeqRef.current
-    setEventsLoading(true)
-    setEventsError(null)
+    setEventsStatus('loading')
+    setEventsErrorObj(null)
     try {
       const data = await phase3Api.listTrackingEvents({
         status: eventStatusFilter || undefined,
@@ -201,21 +246,66 @@ export function TrackingWorkbench() {
       if (seq !== eventsSeqRef.current) return
       setEvents(data.events || [])
       setEventsCount(typeof data.count === 'number' ? data.count : 0)
+      setEventsStatus('loaded')
     } catch (err) {
       if (seq !== eventsSeqRef.current) return
       handleAuthError(err)
       setEvents([])
       setEventsCount(null)
-      setEventsError(formatPhase3Error(err, locale))
-    } finally {
-      if (seq === eventsSeqRef.current) setEventsLoading(false)
+      setEventsErrorObj(err)
+      setEventsStatus('error')
     }
-  }, [eventStatusFilter, eventNameFilter, orderTypeFilter, appliedEventQuery, eventsOffset, locale, handleAuthError])
+  }, [eventStatusFilter, eventNameFilter, orderTypeFilter, appliedEventQuery, eventsOffset, handleAuthError])
+
+  // P1-7: Dedicated server-backed query for Ad Dispatch Queue (independent of Event Stream pagination)
+  const loadDispatchQueue = React.useCallback(async () => {
+    const seq = ++dispatchSeqRef.current
+    setDispatchStatus('loading')
+    setDispatchErrorObj(null)
+    try {
+      if (dispatchFilter === 'issues') {
+        const [failedRes, partialRes] = await Promise.all([
+          phase3Api.listTrackingEvents({ status: 'failed', limit: PAGE_LIMIT, offset: dispatchOffset }),
+          phase3Api.listTrackingEvents({ status: 'partial_failed', limit: PAGE_LIMIT, offset: dispatchOffset }),
+        ])
+        if (seq !== dispatchSeqRef.current) return
+        const merged = [...(failedRes.events || []), ...(partialRes.events || [])].sort(
+          (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
+        )
+        const fCount = typeof failedRes.count === 'number' ? failedRes.count : 0
+        const pCount = typeof partialRes.count === 'number' ? partialRes.count : 0
+        setDispatchEvents(merged)
+        setDispatchCount(fCount + pCount)
+        setDispatchHasNext(dispatchOffset + PAGE_LIMIT < fCount || dispatchOffset + PAGE_LIMIT < pCount)
+        setDispatchStatus('loaded')
+      } else {
+        const res = await phase3Api.listTrackingEvents({
+          status: dispatchFilter === 'all' ? undefined : dispatchFilter,
+          limit: PAGE_LIMIT,
+          offset: dispatchOffset,
+        })
+        if (seq !== dispatchSeqRef.current) return
+        const total = typeof res.count === 'number' ? res.count : 0
+        setDispatchEvents(res.events || [])
+        setDispatchCount(total)
+        setDispatchHasNext(dispatchOffset + PAGE_LIMIT < total)
+        setDispatchStatus('loaded')
+      }
+    } catch (err) {
+      if (seq !== dispatchSeqRef.current) return
+      handleAuthError(err)
+      setDispatchEvents([])
+      setDispatchCount(null)
+      setDispatchHasNext(false)
+      setDispatchErrorObj(err)
+      setDispatchStatus('error')
+    }
+  }, [dispatchFilter, dispatchOffset, handleAuthError])
 
   const loadAttributions = React.useCallback(async () => {
     const seq = ++attrSeqRef.current
-    setAttributionsLoading(true)
-    setAttributionsError(null)
+    setAttributionsStatus('loading')
+    setAttributionsErrorObj(null)
     try {
       const data = await phase3Api.listTrackingAttributions({
         entity_type: attrEntityType || undefined,
@@ -228,16 +318,16 @@ export function TrackingWorkbench() {
       if (seq !== attrSeqRef.current) return
       setAttributions(data.attributions || [])
       setAttributionsCount(typeof data.count === 'number' ? data.count : 0)
+      setAttributionsStatus('loaded')
     } catch (err) {
       if (seq !== attrSeqRef.current) return
       handleAuthError(err)
       setAttributions([])
       setAttributionsCount(null)
-      setAttributionsError(formatPhase3Error(err, locale))
-    } finally {
-      if (seq === attrSeqRef.current) setAttributionsLoading(false)
+      setAttributionsErrorObj(err)
+      setAttributionsStatus('error')
     }
-  }, [attrEntityType, appliedAttrEntityId, appliedAttrAdId, appliedAttrUtm, attrOffset, locale, handleAuthError])
+  }, [attrEntityType, appliedAttrEntityId, appliedAttrAdId, appliedAttrUtm, attrOffset, handleAuthError])
 
   React.useEffect(() => {
     void loadOverview()
@@ -248,6 +338,10 @@ export function TrackingWorkbench() {
   }, [loadEvents, refreshTick])
 
   React.useEffect(() => {
+    void loadDispatchQueue()
+  }, [loadDispatchQueue, refreshTick])
+
+  React.useEffect(() => {
     void loadAttributions()
   }, [loadAttributions, refreshTick])
 
@@ -255,121 +349,174 @@ export function TrackingWorkbench() {
     setRefreshTick(prev => prev + 1)
   }
 
-  const canWrite = isSuperAdmin && overview !== null && !overviewError
+  const canWrite = isSuperAdmin && overviewStatus === 'loaded' && overview !== null
 
-  const executeDispatch = async () => {
-    setDispatching(true)
+  const executeDispatchLocked = async () => {
     try {
       const res = await phase3Api.dispatchTrackingEvents(25)
+      if (!mountedRef.current) return
       if (res.processed > 0) {
         toast.success(
-          t(`已派发处理 ${res.processed} 条回传事件`, `Dispatched ${res.processed} tracking events`)
+          t(
+            `本次派发处理 ${formatLocaleNumber(res.processed, localeRef.current)} 条事件`,
+            `Processed ${formatLocaleNumber(res.processed, localeRef.current)} tracking events`
+          )
         )
       } else {
-        toast.info(t('当前没有待派发的事件', 'No pending tracking events to dispatch'))
+        // P2-4: Honest message (0 processed does not guarantee empty queue when adapters are disabled)
+        toast.info(t('本次派发处理 0 条事件', 'Processed 0 tracking events'))
       }
       setRefreshTick(prev => prev + 1)
     } catch (err) {
+      if (!mountedRef.current) return
       handleAuthError(err)
-      toast.error(formatPhase3Error(err, locale))
+      toast.error(formatPhase3Error(err, localeRef.current))
     } finally {
-      setDispatching(false)
+      releaseWriteLock()
     }
   }
 
-  const executeReplay = async (target: ReplayTarget) => {
-    setReplayingIds(prev => new Set(prev).add(target.id))
+  const executeReplayLocked = async (target: ReplayTarget) => {
     try {
       const res = await phase3Api.replayTrackingEvent(target.id)
+      if (!mountedRef.current) return
       toast.success(
-        t(`事件 ${res.event_id} 已触发安全补发`, `Safe replay triggered for ${res.event_id}`)
+        t(
+          `事件 ${res.event_id} 已触发安全补发（处理 ${formatLocaleNumber(res.processed, localeRef.current)} 条）`,
+          `Safe replay triggered for ${res.event_id} (processed ${formatLocaleNumber(res.processed, localeRef.current)})`
+        )
       )
       setRefreshTick(prev => prev + 1)
     } catch (err) {
+      if (!mountedRef.current) return
       handleAuthError(err)
-      toast.error(formatPhase3Error(err, locale))
+      toast.error(formatPhase3Error(err, localeRef.current))
     } finally {
-      setReplayingIds(prev => {
-        const next = new Set(prev)
-        next.delete(target.id)
-        return next
-      })
+      releaseWriteLock(target.id)
     }
   }
 
+  // P1-2 & P1-3: Acquire synchronous mutex IMMEDIATELY on click, before preflight GET; strict fail-closed mode check
   const handleRequestDispatch = async () => {
-    if (!canWrite || dispatching) return
+    if (!canWrite || writeMutexRef.current) return
+    writeMutexRef.current = true
+    setWriteBusy(true)
+    setDispatching(true)
+    const seq = ++preflightSeqRef.current
     try {
       const fresh = await phase3Api.getTrackingOverview()
-      setOverview(fresh)
-      if (fresh.mode === 'production') {
-        setPendingConfirm({ kind: 'dispatch', latestOverview: fresh })
+      if (!mountedRef.current || seq !== preflightSeqRef.current) {
+        releaseWriteLock()
         return
       }
-      await executeDispatch()
+      setOverview(fresh)
+      setOverviewStatus('loaded')
+      setOverviewErrorObj(null)
+      if (fresh.mode === 'production') {
+        setPendingConfirm({ seq, kind: 'dispatch', latestOverview: fresh })
+        return
+      }
+      if (fresh.mode === 'dry_run' || fresh.mode === 'test') {
+        await executeDispatchLocked()
+        return
+      }
+      toast.error(
+        t('未知追踪运行模式，已中止写入操作。', 'Unknown tracking mode; write operation aborted.')
+      )
+      releaseWriteLock()
     } catch (err) {
+      if (!mountedRef.current) return
       handleAuthError(err)
-      toast.error(formatPhase3Error(err, locale))
+      toast.error(formatPhase3Error(err, localeRef.current))
+      releaseWriteLock()
     }
   }
 
   const handleRequestReplay = async (target: ReplayTarget) => {
-    if (!canWrite || !isTrackingEventReplayable(target.status) || replayingIds.has(target.id)) return
+    if (!canWrite || !isTrackingEventReplayable(target.status) || writeMutexRef.current) return
+    writeMutexRef.current = true
+    setWriteBusy(true)
+    setReplayingIds(new Set([target.id]))
+    const seq = ++preflightSeqRef.current
     try {
       const fresh = await phase3Api.getTrackingOverview()
-      setOverview(fresh)
-      if (fresh.mode === 'production') {
-        setPendingConfirm({ kind: 'replay', target, latestOverview: fresh })
+      if (!mountedRef.current || seq !== preflightSeqRef.current) {
+        releaseWriteLock(target.id)
         return
       }
-      await executeReplay(target)
+      setOverview(fresh)
+      setOverviewStatus('loaded')
+      setOverviewErrorObj(null)
+      if (fresh.mode === 'production') {
+        setPendingConfirm({ seq, kind: 'replay', target, latestOverview: fresh })
+        return
+      }
+      if (fresh.mode === 'dry_run' || fresh.mode === 'test') {
+        await executeReplayLocked(target)
+        return
+      }
+      toast.error(
+        t('未知追踪运行模式，已中止补发操作。', 'Unknown tracking mode; replay aborted.')
+      )
+      releaseWriteLock(target.id)
     } catch (err) {
+      if (!mountedRef.current) return
       handleAuthError(err)
-      toast.error(formatPhase3Error(err, locale))
+      toast.error(formatPhase3Error(err, localeRef.current))
+      releaseWriteLock(target.id)
     }
+  }
+
+  const handleCancelConfirm = () => {
+    if (confirmExecutingRef.current) return
+    const action = pendingConfirm
+    ++preflightSeqRef.current
+    setPendingConfirm(null)
+    releaseWriteLock(action?.kind === 'replay' ? action.target.id : undefined)
   }
 
   const handleConfirmWrite = async () => {
     const action = pendingConfirm
+    if (!action || confirmExecutingRef.current || action.seq !== preflightSeqRef.current) return
+    confirmExecutingRef.current = true
     setPendingConfirm(null)
-    if (!action) return
     if (action.kind === 'dispatch') {
-      await executeDispatch()
+      await executeDispatchLocked()
     } else {
-      await executeReplay(action.target)
+      await executeReplayLocked(action.target)
     }
   }
 
-  // Client-side time-window filtering over fetched page (never pollutes strict backend query params)
+  // Client-side time-window filtering over fetched page (clearly labeled as page-scoped)
   const visibleEvents = React.useMemo(
     () => filterByTimeWindow(events, timeWindow),
     [events, timeWindow]
   )
-
   const visibleAttributions = React.useMemo(
     () => filterByTimeWindow(attributions, timeWindow),
     [attributions, timeWindow]
   )
-
-  const dispatchQueueEvents = React.useMemo(() => {
-    if (dispatchQuickFilter === 'all') return visibleEvents
-    if (dispatchQuickFilter === 'issues') {
-      return visibleEvents.filter(e => e.status === 'failed' || e.status === 'partial_failed')
-    }
-    return visibleEvents.filter(e => e.status === dispatchQuickFilter)
-  }, [visibleEvents, dispatchQuickFilter])
+  const visibleDispatchEvents = React.useMemo(
+    () => filterByTimeWindow(dispatchEvents, timeWindow),
+    [dispatchEvents, timeWindow]
+  )
 
   const totalOutboxEvents = React.useMemo(() => {
-    if (!overview) return null
+    if (overviewStatus !== 'loaded' || !overview) return null
     return TRACKING_STATUSES.reduce((sum, s) => sum + (overview.counts[s] ?? 0), 0)
-  }, [overview])
+  }, [overviewStatus, overview])
 
   const failedAndPartialCount = React.useMemo(() => {
-    if (!overview) return null
+    if (overviewStatus !== 'loaded' || !overview) return null
     return (overview.counts.failed ?? 0) + (overview.counts.partial_failed ?? 0)
-  }, [overview])
+  }, [overviewStatus, overview])
 
-  const readiness = overview ? evaluateTrackingReadiness(overview) : null
+  const readiness = overviewStatus === 'loaded' && overview ? evaluateTrackingReadiness(overview) : null
+
+  const overviewError = overviewErrorObj ? formatPhase3Error(overviewErrorObj, locale) : null
+  const eventsError = eventsErrorObj ? formatPhase3Error(eventsErrorObj, locale) : null
+  const dispatchError = dispatchErrorObj ? formatPhase3Error(dispatchErrorObj, locale) : null
+  const attributionsError = attributionsErrorObj ? formatPhase3Error(attributionsErrorObj, locale) : null
 
   const jumpToEventsByStatus = (status: '' | TrackingOutboxStatus) => {
     setEventStatusFilter(status)
@@ -396,7 +543,8 @@ export function TrackingWorkbench() {
       setAttrFilterError(idErr)
       return
     }
-    const adErr = validateTrackingFilterInput(attrAdIdInput, 'text', locale)
+    // P2-1: Enforce strict ad_id validation (max 128 chars, valid charset, no spaces)
+    const adErr = validateTrackingFilterInput(attrAdIdInput, 'ad_id', locale)
     if (adErr) {
       setAttrFilterError(adErr)
       return
@@ -416,11 +564,11 @@ export function TrackingWorkbench() {
   const timeWindowLabel = (w: TrackingTimeWindow) => {
     switch (w) {
       case '24h':
-        return t('近 24 小时', 'Last 24h')
+        return t('本页 24h', 'Page 24h')
       case '7d':
-        return t('近 7 天', 'Last 7d')
+        return t('本页 7 天', 'Page 7d')
       case '30d':
-        return t('近 30 天', 'Last 30d')
+        return t('本页 30 天', 'Page 30d')
       default:
         return t('全部时间', 'All Time')
     }
@@ -431,7 +579,7 @@ export function TrackingWorkbench() {
       {/* Page Header */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">
               {t('流量与归因监控', 'Traffic & Attribution')}
             </h1>
@@ -446,7 +594,7 @@ export function TrackingWorkbench() {
                 {t('只读观察', 'Read-only')}
               </Badge>
             )}
-            {overview && (
+            {overviewStatus === 'loaded' && overview && (
               <Badge variant={trackingModeVariant(overview.mode)} data-testid="tracking-mode-badge">
                 {translateTrackingMode(overview.mode, locale)}
               </Badge>
@@ -461,10 +609,14 @@ export function TrackingWorkbench() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
-          {/* Time Window Switcher */}
+          {/* Page-Scoped Time Window Switcher (P1-7 clearly labeled) */}
           <div
             role="group"
-            aria-label={t('时间窗口筛选', 'Time window filter')}
+            aria-label={t('本页时间窗口筛选', 'Current page time window filter')}
+            title={t(
+              '仅筛选当前列表页内时间范围，不改变全量概览统计',
+              'Filters rows within the loaded page only; does not alter global totals'
+            )}
             className="inline-flex items-center rounded-lg border border-border bg-zinc-50 p-0.5"
             data-testid="tracking-time-window"
           >
@@ -493,11 +645,11 @@ export function TrackingWorkbench() {
             type="button"
             variant="outline"
             size="sm"
-            disabled={overviewLoading}
+            disabled={overviewStatus === 'loading'}
             onClick={handleRefreshAll}
             data-testid="tracking-refresh-btn"
           >
-            <RefreshCw className={overviewLoading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+            <RefreshCw className={overviewStatus === 'loading' ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
             {t('刷新', 'Refresh')}
           </Button>
 
@@ -505,7 +657,7 @@ export function TrackingWorkbench() {
             <Button
               type="button"
               size="sm"
-              disabled={!canWrite || dispatching}
+              disabled={!canWrite || writeBusy}
               onClick={() => void handleRequestDispatch()}
               data-testid="tracking-dispatch-btn"
             >
@@ -517,7 +669,7 @@ export function TrackingWorkbench() {
       </div>
 
       {/* Honest 503 / Load Error Alert for Overview */}
-      {overviewError && (
+      {overviewStatus === 'error' && overviewError && (
         <Alert variant="destructive" data-testid="tracking-overview-error">
           <AlertTriangle className="h-4 w-4" />
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -546,20 +698,20 @@ export function TrackingWorkbench() {
           <CardHeader className="pb-2">
             <CardDescription>{t('独立追踪事件', 'Tracked Events')}</CardDescription>
             <CardTitle className="text-2xl font-semibold tabular-nums">
-              {overviewLoading && !overview ? (
+              {overviewStatus === 'loading' && !overview ? (
                 <Skeleton className="h-8 w-20" />
               ) : totalOutboxEvents !== null ? (
-                totalOutboxEvents.toLocaleString()
+                formatLocaleNumber(totalOutboxEvents, locale)
               ) : (
                 '—'
               )}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground tabular-nums">
-            {overview
+            {overviewStatus === 'loaded' && overview
               ? t(
-                  `已送达 ${overview.counts.sent ?? 0} · 待派发 ${overview.counts.pending ?? 0}`,
-                  `Sent ${overview.counts.sent ?? 0} · Pending ${overview.counts.pending ?? 0}`
+                  `已送达 ${formatLocaleNumber(overview.counts.sent ?? 0, locale)} · 待派发 ${formatLocaleNumber(overview.counts.pending ?? 0, locale)}`,
+                  `Sent ${formatLocaleNumber(overview.counts.sent ?? 0, locale)} · Pending ${formatLocaleNumber(overview.counts.pending ?? 0, locale)}`
                 )
               : t('暂未获取概览统计', 'Overview unavailable')}
           </CardContent>
@@ -569,17 +721,17 @@ export function TrackingWorkbench() {
           <CardHeader className="pb-2">
             <CardDescription>{t('转化归因记录', 'Attribution Records')}</CardDescription>
             <CardTitle className="text-2xl font-semibold tabular-nums">
-              {attributionsLoading && attributionsCount === null ? (
+              {attributionsStatus === 'loading' && attributionsCount === null ? (
                 <Skeleton className="h-8 w-20" />
-              ) : attributionsCount !== null ? (
-                attributionsCount.toLocaleString()
+              ) : attributionsStatus === 'loaded' && attributionsCount !== null ? (
+                formatLocaleNumber(attributionsCount, locale)
               ) : (
                 '—'
               )}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {attributionsError
+            {attributionsStatus === 'error'
               ? t('归因接口暂不可用', 'Attribution endpoint unavailable')
               : t('涵盖订单、定制单、购物车与会话归因', 'Orders, custom orders, carts & sessions')}
           </CardContent>
@@ -589,9 +741,9 @@ export function TrackingWorkbench() {
           <CardHeader className="pb-2">
             <CardDescription>{t('24h 回传成功率', '24h Delivery Success Rate')}</CardDescription>
             <CardTitle className="text-2xl font-semibold tabular-nums">
-              {overviewLoading && !overview ? (
+              {overviewStatus === 'loading' && !overview ? (
                 <Skeleton className="h-8 w-20" />
-              ) : overview ? (
+              ) : overviewStatus === 'loaded' && overview ? (
                 formatSuccessRatePercent(overview.success_rate_24h)
               ) : (
                 '—'
@@ -599,7 +751,7 @@ export function TrackingWorkbench() {
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {overview
+            {overviewStatus === 'loaded' && overview
               ? overview.success_rate_24h === null
                 ? t('近 24h 无真实网络回传尝试', 'No live network delivery attempts in 24h')
                 : t('按真实送达 / 总尝试数计算', 'Measured across live delivery attempts')
@@ -610,7 +762,8 @@ export function TrackingWorkbench() {
         <Card
           className="cursor-pointer transition-colors hover:bg-zinc-50/80"
           onClick={() => {
-            setDispatchQuickFilter('issues')
+            setDispatchFilter('issues')
+            setDispatchOffset(0)
             setActiveTab('dispatch')
           }}
           data-testid="tracking-kpi-failed"
@@ -624,20 +777,20 @@ export function TrackingWorkbench() {
                   : 'text-2xl font-semibold tabular-nums'
               }
             >
-              {overviewLoading && !overview ? (
+              {overviewStatus === 'loading' && !overview ? (
                 <Skeleton className="h-8 w-20" />
               ) : failedAndPartialCount !== null ? (
-                failedAndPartialCount.toLocaleString()
+                formatLocaleNumber(failedAndPartialCount, locale)
               ) : (
                 '—'
               )}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground tabular-nums">
-            {overview
+            {overviewStatus === 'loaded' && overview
               ? t(
-                  `失败 ${overview.counts.failed ?? 0} · 部分失败 ${overview.counts.partial_failed ?? 0}（点击排查）`,
-                  `Failed ${overview.counts.failed ?? 0} · Partial ${overview.counts.partial_failed ?? 0} (Inspect)`
+                  `失败 ${formatLocaleNumber(overview.counts.failed ?? 0, locale)} · 部分失败 ${formatLocaleNumber(overview.counts.partial_failed ?? 0, locale)}（点击排查）`,
+                  `Failed ${formatLocaleNumber(overview.counts.failed ?? 0, locale)} · Partial ${formatLocaleNumber(overview.counts.partial_failed ?? 0, locale)} (Inspect)`
                 )
               : t('暂未获取失败统计', 'Failure count unavailable')}
           </CardContent>
@@ -652,25 +805,21 @@ export function TrackingWorkbench() {
           </TabsTrigger>
           <TabsTrigger value="events" data-testid="tracking-tab-events">
             {t('事件流', 'Event Stream')}
-            {eventsCount !== null && (
-              <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
-                ({eventsCount})
-              </span>
-            )}
+            <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
+              ({eventsStatus === 'loaded' && eventsCount !== null ? formatLocaleNumber(eventsCount, locale) : '—'})
+            </span>
           </TabsTrigger>
           <TabsTrigger value="attributions" data-testid="tracking-tab-attributions">
             {t('归因明细', 'Attributions')}
-            {attributionsCount !== null && (
-              <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
-                ({attributionsCount})
-              </span>
-            )}
+            <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
+              ({attributionsStatus === 'loaded' && attributionsCount !== null ? formatLocaleNumber(attributionsCount, locale) : '—'})
+            </span>
           </TabsTrigger>
           <TabsTrigger value="dispatch" data-testid="tracking-tab-dispatch">
             {t('广告回传队列', 'Ad Dispatch Queue')}
             {failedAndPartialCount !== null && failedAndPartialCount > 0 && (
               <Badge variant="destructive" className="ml-1.5 px-1.5 py-0 text-[10px] tabular-nums">
-                {failedAndPartialCount}
+                {formatLocaleNumber(failedAndPartialCount, locale)}
               </Badge>
             )}
           </TabsTrigger>
@@ -678,16 +827,15 @@ export function TrackingWorkbench() {
 
         {/* Tab 1: Overview */}
         <TabsContent value="overview" className="space-y-5" data-testid="tracking-panel-overview">
-          {overviewLoading && !overview ? (
+          {overviewStatus === 'loading' && !overview ? (
             <Card>
               <CardContent className="space-y-3 pt-6">
                 <Skeleton className="h-16 w-full" />
                 <Skeleton className="h-28 w-full" />
               </CardContent>
             </Card>
-          ) : overview && readiness ? (
+          ) : overviewStatus === 'loaded' && overview && readiness ? (
             <>
-              {/* Runtime Posture Banner */}
               <Card>
                 <CardHeader className="pb-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -701,7 +849,7 @@ export function TrackingWorkbench() {
                         {t('回传通道运行态势', 'Delivery Channel Posture')}
                       </CardTitle>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Badge variant={trackingModeVariant(overview.mode)}>
                         {translateTrackingMode(overview.mode, locale)}
                       </Badge>
@@ -737,7 +885,6 @@ export function TrackingWorkbench() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {/* Warnings */}
                   {overview.warnings.length > 0 && (
                     <Alert variant="warning" data-testid="tracking-warnings-alert">
                       <AlertTriangle className="h-4 w-4" />
@@ -754,7 +901,6 @@ export function TrackingWorkbench() {
                     </Alert>
                   )}
 
-                  {/* Adapter Cards */}
                   <div>
                     <div className="mb-2.5 text-xs font-medium text-muted-foreground">
                       {t('已对接广告与分析通道', 'Configured Ad & Analytics Channels')}
@@ -789,7 +935,6 @@ export function TrackingWorkbench() {
                 </CardContent>
               </Card>
 
-              {/* Status Distribution Cards */}
               <Card>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base">
@@ -816,7 +961,7 @@ export function TrackingWorkbench() {
                           {translateTrackingStatus(status, locale)}
                         </Badge>
                         <div className="mt-3 text-2xl font-semibold text-foreground tabular-nums">
-                          {(overview.counts[status] ?? 0).toLocaleString()}
+                          {formatLocaleNumber(overview.counts[status] ?? 0, locale)}
                         </div>
                       </button>
                     ))}
@@ -965,14 +1110,14 @@ export function TrackingWorkbench() {
           </Card>
 
           <Card className="overflow-hidden">
-            {eventsLoading && events.length === 0 ? (
+            {eventsStatus === 'loading' && events.length === 0 ? (
               <CardContent className="space-y-2.5 pt-6">
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
               </CardContent>
-            ) : eventsError ? (
-              <CardContent className="space-y-3 pt-6" data-testid="tracking-events-error">
+            ) : eventsStatus === 'error' ? (
+              <CardContent className="space-y-3 pt-6 pb-6" data-testid="tracking-events-error">
                 <Alert variant="destructive">
                   <AlertTriangle className="h-4 w-4" />
                   <AlertDescription>{eventsError}</AlertDescription>
@@ -1072,7 +1217,7 @@ export function TrackingWorkbench() {
                           </div>
                         </TableCell>
                         <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
-                          {row.retry_count}/{row.max_retries}
+                          {formatLocaleNumber(row.retry_count, locale)}/{formatLocaleNumber(row.max_retries, locale)}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
                           {formatDateTime(row.created_at, locale)}
@@ -1097,7 +1242,7 @@ export function TrackingWorkbench() {
                                 type="button"
                                 size="sm"
                                 variant="secondary"
-                                disabled={!canWrite || isRowReplaying}
+                                disabled={!canWrite || writeBusy || isRowReplaying}
                                 onClick={e => {
                                   e.stopPropagation()
                                   void handleRequestReplay({
@@ -1121,34 +1266,40 @@ export function TrackingWorkbench() {
               </Table>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {t(
-                  `共 ${eventsCount ?? 0} 条 · 当前显示 ${visibleEvents.length} 条`,
-                  `Total ${eventsCount ?? 0} · Showing ${visibleEvents.length}`
-                )}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={eventsOffset === 0 || eventsLoading}
-                  onClick={() => setEventsOffset(Math.max(0, eventsOffset - PAGE_LIMIT))}
-                >
-                  {t('上一页', 'Previous')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={eventsOffset + PAGE_LIMIT >= (eventsCount ?? 0) || eventsLoading}
-                  onClick={() => setEventsOffset(eventsOffset + PAGE_LIMIT)}
-                >
-                  {t('下一页', 'Next')}
-                </Button>
+            {/* P1-6: Hide fake 0 total & pagination when in error state */}
+            {eventsStatus === 'loaded' && eventsCount !== null && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
+                <span className="tabular-nums" data-testid="tracking-events-footer-count">
+                  {t(
+                    `共 ${formatLocaleNumber(eventsCount, locale)} 条 · 本页显示 ${formatLocaleNumber(visibleEvents.length, locale)} 条`,
+                    `Total ${formatLocaleNumber(eventsCount, locale)} · Showing ${formatLocaleNumber(visibleEvents.length, locale)} on page`
+                  )}
+                  {timeWindow !== 'all'
+                    ? t('（已应用本页时间筛选）', ' (page time filter active)')
+                    : ''}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={eventsOffset === 0}
+                    onClick={() => setEventsOffset(Math.max(0, eventsOffset - PAGE_LIMIT))}
+                  >
+                    {t('上一页', 'Previous')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={eventsOffset + PAGE_LIMIT >= eventsCount}
+                    onClick={() => setEventsOffset(eventsOffset + PAGE_LIMIT)}
+                  >
+                    {t('下一页', 'Next')}
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
           </Card>
         </TabsContent>
 
@@ -1192,7 +1343,10 @@ export function TrackingWorkbench() {
                       data-testid="tracking-attr-entity-id"
                       placeholder={t('例如 order_9188 或 co_01', 'e.g. order_9188')}
                       value={attrEntityIdInput}
-                      onChange={e => setAttrEntityIdInput(e.target.value)}
+                      onChange={e => {
+                        setAttrEntityIdInput(e.target.value)
+                        if (attrFilterError) setAttrFilterError(null)
+                      }}
                     />
                   </div>
 
@@ -1205,7 +1359,10 @@ export function TrackingWorkbench() {
                       data-testid="tracking-attr-ad-id"
                       placeholder="ad_1203..."
                       value={attrAdIdInput}
-                      onChange={e => setAttrAdIdInput(e.target.value)}
+                      onChange={e => {
+                        setAttrAdIdInput(e.target.value)
+                        if (attrFilterError) setAttrFilterError(null)
+                      }}
                     />
                   </div>
 
@@ -1219,7 +1376,10 @@ export function TrackingWorkbench() {
                         data-testid="tracking-attr-utm"
                         placeholder={t('例如 facebook / google / tiktok', 'e.g. facebook / google')}
                         value={attrUtmInput}
-                        onChange={e => setAttrUtmInput(e.target.value)}
+                        onChange={e => {
+                          setAttrUtmInput(e.target.value)
+                          if (attrFilterError) setAttrFilterError(null)
+                        }}
                       />
                       <Button type="submit" variant="outline" size="sm" data-testid="tracking-attr-search-btn">
                         <Search className="h-3.5 w-3.5" />
@@ -1250,7 +1410,7 @@ export function TrackingWorkbench() {
                   </div>
                 </div>
                 {attrFilterError && (
-                  <Alert variant="destructive">
+                  <Alert variant="destructive" data-testid="tracking-attr-filter-error">
                     <AlertDescription>{attrFilterError}</AlertDescription>
                   </Alert>
                 )}
@@ -1259,13 +1419,13 @@ export function TrackingWorkbench() {
           </Card>
 
           <Card className="overflow-hidden">
-            {attributionsLoading && attributions.length === 0 ? (
+            {attributionsStatus === 'loading' && attributions.length === 0 ? (
               <CardContent className="space-y-2.5 pt-6">
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
               </CardContent>
-            ) : attributionsError ? (
-              <CardContent className="space-y-3 pt-6">
+            ) : attributionsStatus === 'error' ? (
+              <CardContent className="space-y-3 pt-6 pb-6" data-testid="tracking-attributions-error">
                 <Alert variant="destructive">
                   <AlertTriangle className="h-4 w-4" />
                   <AlertDescription>{attributionsError}</AlertDescription>
@@ -1392,38 +1552,40 @@ export function TrackingWorkbench() {
               </Table>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {t(
-                  `共 ${attributionsCount ?? 0} 条 · 当前显示 ${visibleAttributions.length} 条`,
-                  `Total ${attributionsCount ?? 0} · Showing ${visibleAttributions.length}`
-                )}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={attrOffset === 0 || attributionsLoading}
-                  onClick={() => setAttrOffset(Math.max(0, attrOffset - PAGE_LIMIT))}
-                >
-                  {t('上一页', 'Previous')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={attrOffset + PAGE_LIMIT >= (attributionsCount ?? 0) || attributionsLoading}
-                  onClick={() => setAttrOffset(attrOffset + PAGE_LIMIT)}
-                >
-                  {t('下一页', 'Next')}
-                </Button>
+            {attributionsStatus === 'loaded' && attributionsCount !== null && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
+                <span className="tabular-nums">
+                  {t(
+                    `共 ${formatLocaleNumber(attributionsCount, locale)} 条 · 本页显示 ${formatLocaleNumber(visibleAttributions.length, locale)} 条`,
+                    `Total ${formatLocaleNumber(attributionsCount, locale)} · Showing ${formatLocaleNumber(visibleAttributions.length, locale)} on page`
+                  )}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={attrOffset === 0}
+                    onClick={() => setAttrOffset(Math.max(0, attrOffset - PAGE_LIMIT))}
+                  >
+                    {t('上一页', 'Previous')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={attrOffset + PAGE_LIMIT >= attributionsCount}
+                    onClick={() => setAttrOffset(attrOffset + PAGE_LIMIT)}
+                  >
+                    {t('下一页', 'Next')}
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
           </Card>
         </TabsContent>
 
-        {/* Tab 4: Ad Dispatch Queue */}
+        {/* Tab 4: Ad Dispatch Queue (P1-7: independent server-backed query & pagination) */}
         <TabsContent value="dispatch" className="space-y-4" data-testid="tracking-panel-dispatch">
           <Card>
             <CardHeader className="pb-3">
@@ -1435,41 +1597,47 @@ export function TrackingWorkbench() {
                   </CardTitle>
                   <CardDescription>
                     {t(
-                      '集中排查 Meta CAPI / Google Ads / GA4 / Zernio 回传失败原因、重试计划并执行安全补发。',
-                      'Inspect Meta CAPI / Google Ads / GA4 / Zernio failures, retry schedules, and trigger safe replays.'
+                      '按服务端真实状态独立分页查询，集中排查 Meta CAPI / Google Ads / GA4 / Zernio 回传失败原因并执行安全补发。',
+                      'Server-backed queue with independent pagination to inspect failures and trigger safe replays.'
                     )}
                   </CardDescription>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {overview?.enabled_adapters.map(ad => (
-                    <Badge key={ad} variant="success" className="text-[11px]">
-                      {translateTrackingAdapter(ad, locale)}
-                    </Badge>
-                  ))}
+                  {overviewStatus === 'loaded' &&
+                    overview?.enabled_adapters.map(ad => (
+                      <Badge key={ad} variant="success" className="text-[11px]">
+                        {translateTrackingAdapter(ad, locale)}
+                      </Badge>
+                    ))}
                 </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              {/* Quick Status Filter Pills */}
+              {/* Server-Backed Status Filter Chips */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { id: 'all', zh: '全部队列', en: 'All Queued' },
-                    { id: 'issues', zh: '失败与部分失败', en: 'Failed & Partial' },
+                    { id: 'issues', zh: '全部异常（失败+部分失败）', en: 'All Issues (Failed + Partial)' },
+                    { id: 'failed', zh: '派发失败', en: 'Failed' },
+                    { id: 'partial_failed', zh: '部分失败', en: 'Partial Failed' },
                     { id: 'pending', zh: '待派发', en: 'Pending' },
                     { id: 'skipped_dry_run', zh: '演练跳过', en: 'Skipped (Dry Run)' },
                     { id: 'sent', zh: '已送达', en: 'Sent' },
+                    { id: 'all', zh: '全部队列', en: 'All Queued' },
                   ] as const
                 ).map(pill => {
-                  const active = dispatchQuickFilter === pill.id
+                  const active = dispatchFilter === pill.id
                   return (
                     <Button
                       key={pill.id}
                       type="button"
                       size="sm"
                       variant={active ? 'default' : 'outline'}
-                      onClick={() => setDispatchQuickFilter(pill.id)}
+                      onClick={() => {
+                        setDispatchFilter(pill.id)
+                        setDispatchOffset(0)
+                      }}
                       data-testid={`dispatch-filter-${pill.id}`}
                     >
                       {t(pill.zh, pill.en)}
@@ -1478,7 +1646,29 @@ export function TrackingWorkbench() {
                 })}
               </div>
 
-              {dispatchQueueEvents.length === 0 ? (
+              {dispatchStatus === 'loading' && dispatchEvents.length === 0 ? (
+                <div className="space-y-2.5">
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
+                </div>
+              ) : dispatchStatus === 'error' ? (
+                <div className="space-y-3" data-testid="tracking-dispatch-error">
+                  <Alert variant="destructive">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertDescription>{dispatchError}</AlertDescription>
+                  </Alert>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void loadDispatchQueue()}
+                    data-testid="tracking-dispatch-retry-btn"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t('重试', 'Retry')}
+                  </Button>
+                </div>
+              ) : visibleDispatchEvents.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
                   {t('当前队列视图下暂无回传任务。', 'No dispatch queue entries match this view.')}
                 </div>
@@ -1496,7 +1686,7 @@ export function TrackingWorkbench() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {dispatchQueueEvents.map(row => {
+                      {visibleDispatchEvents.map(row => {
                         const replayable = isTrackingEventReplayable(row.status)
                         const isRowReplaying = replayingIds.has(row.id)
                         return (
@@ -1530,7 +1720,7 @@ export function TrackingWorkbench() {
                               ) : (
                                 <span className="text-xs text-muted-foreground">
                                   {row.status === 'sent'
-                                    ? t('各目标通道均已送达', 'All destinations succeeded')
+                                    ? t('事件已标记送达（详见投递日志）', 'Event marked sent (see delivery logs)')
                                     : row.status === 'skipped_dry_run'
                                       ? t('演练模式未发起外网回传', 'Skipped in dry-run mode')
                                       : t('等待派发调度', 'Awaiting dispatch')}
@@ -1538,7 +1728,7 @@ export function TrackingWorkbench() {
                               )}
                             </TableCell>
                             <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
-                              {row.retry_count} / {row.max_retries}
+                              {formatLocaleNumber(row.retry_count, locale)} / {formatLocaleNumber(row.max_retries, locale)}
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
                               {row.next_retry_at
@@ -1564,7 +1754,7 @@ export function TrackingWorkbench() {
                                   <Button
                                     type="button"
                                     size="sm"
-                                    disabled={!canWrite || isRowReplaying}
+                                    disabled={!canWrite || writeBusy || isRowReplaying}
                                     onClick={e => {
                                       e.stopPropagation()
                                       void handleRequestReplay({
@@ -1588,6 +1778,40 @@ export function TrackingWorkbench() {
                   </Table>
                 </div>
               )}
+
+              {/* Independent Dispatch Queue Pagination Footer */}
+              {dispatchStatus === 'loaded' && dispatchCount !== null && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+                  <span className="tabular-nums" data-testid="tracking-dispatch-footer-count">
+                    {t(
+                      `队列共 ${formatLocaleNumber(dispatchCount, locale)} 条 · 本页显示 ${formatLocaleNumber(visibleDispatchEvents.length, locale)} 条`,
+                      `Queue total ${formatLocaleNumber(dispatchCount, locale)} · Showing ${formatLocaleNumber(visibleDispatchEvents.length, locale)} on page`
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={dispatchOffset === 0}
+                      onClick={() => setDispatchOffset(Math.max(0, dispatchOffset - PAGE_LIMIT))}
+                      data-testid="tracking-dispatch-prev-btn"
+                    >
+                      {t('上一页', 'Previous')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!dispatchHasNext}
+                      onClick={() => setDispatchOffset(dispatchOffset + PAGE_LIMIT)}
+                      data-testid="tracking-dispatch-next-btn"
+                    >
+                      {t('下一页', 'Next')}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -1598,6 +1822,7 @@ export function TrackingWorkbench() {
         eventId={selectedEventId}
         isSuperAdmin={isSuperAdmin}
         canWrite={canWrite}
+        writeBusy={writeBusy}
         replayingIds={replayingIds}
         refreshTick={refreshTick}
         onClose={() => setSelectedEventId(null)}
@@ -1610,11 +1835,11 @@ export function TrackingWorkbench() {
         onClose={() => setSelectedAttribution(null)}
       />
 
-      {/* Production Write Confirmation Dialog */}
+      {/* Production Write Confirmation Dialog (Pinned Target + Mutex Protected) */}
       <Dialog
         open={Boolean(pendingConfirm)}
         onOpenChange={open => {
-          if (!open) setPendingConfirm(null)
+          if (!open) handleCancelConfirm()
         }}
       >
         <DialogContent data-testid="tracking-prod-confirm-dialog">
@@ -1624,7 +1849,7 @@ export function TrackingWorkbench() {
                 ? t('确认在生产模式执行批量派发', 'Confirm Production Dispatch')
                 : t('确认在生产模式执行单条补发', 'Confirm Production Replay')}
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription data-testid="tracking-prod-confirm-desc">
               {pendingConfirm?.kind === 'dispatch'
                 ? t(
                     '当前后端处于生产模式，确认后将向已启用的广告平台发送真实转化回传。',
@@ -1637,7 +1862,12 @@ export function TrackingWorkbench() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setPendingConfirm(null)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCancelConfirm}
+              data-testid="tracking-prod-cancel-btn"
+            >
               {t('取消', 'Cancel')}
             </Button>
             <Button

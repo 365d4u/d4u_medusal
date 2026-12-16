@@ -260,7 +260,7 @@ export interface StaffAccessListResponse {
   self: string
 }
 
-export type StaffEditorMode = 'iam_create' | 'iam_bind' | 'user_edit' | 'legacy_feishu_create'
+export type StaffEditorMode = 'iam_create' | 'iam_bind' | 'user_edit'
 
 export interface StaffAccessSubmitInput {
   iamEnabled: boolean
@@ -269,7 +269,6 @@ export interface StaffAccessSubmitInput {
   userId: string
   iamBindingId: string
   selectedIamIdentity?: StaffIamIdentityRecord | null
-  legacyIdentity?: string
   enabled: boolean
   superAdmin: boolean
   pages: string[]
@@ -287,9 +286,20 @@ export interface SelfLockoutCheckResult {
   isSelfIamIdentity: boolean
 }
 
+export interface RecordIntegrityResult {
+  valid: boolean
+  reason?: string
+}
+
 // ============================================================================
 // Store Settings & Email Log Contracts
 // ============================================================================
+
+export const KNOWN_PAYMENT_METHOD_IDS = [
+  'pp_oceanpayment-applepay_oceanpayment',
+  'pp_oceanpayment_oceanpayment',
+  'pp_paypal_paypal',
+] as const
 
 export interface StorePaymentMethod {
   id: string
@@ -354,7 +364,8 @@ export interface WebsiteContentRecord {
 export interface TopAdItem {
   text: string
   link_url: string
-  enabled: boolean
+  /** Original unknown CMS keys (e.g. id, color, badge) preserved across edits & reordering */
+  rawExtra?: Record<string, unknown>
 }
 
 export interface ReviewModerationSettings {
@@ -419,8 +430,220 @@ export interface EmailTemplatesResponse {
   templates: EmailTemplateRecord[]
 }
 
+/** Matches backend POST /admin/email-management return shape (id/enabled/subject/html) */
+export interface SavedEmailTemplateSummary {
+  id: string
+  enabled: boolean
+  subject: string
+  html: string
+}
+
+export interface SaveEmailTemplatesResponse {
+  revision: number
+  templates: SavedEmailTemplateSummary[]
+}
+
 // ============================================================================
-// HTTP Request Helper (mirrors AdminApiError semantics from api-client.ts)
+// Unified Phase 3 401 Session Expiry Hook (P2-3)
+// ============================================================================
+
+type Phase3UnauthorizedHandler = () => void
+let phase3UnauthorizedHandler: Phase3UnauthorizedHandler | null = null
+
+export function registerPhase3UnauthorizedHandler(handler: Phase3UnauthorizedHandler | null) {
+  phase3UnauthorizedHandler = handler
+}
+
+// ============================================================================
+// Runtime Integrity Validators (P0-2, P0-3, P1-3)
+// ============================================================================
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Strictly validates `GET /admin/tracking/overview` response so missing/unknown `mode`
+ * or malformed counts fail closed instead of silently dispatching in production (P1-3).
+ */
+export function parseTrackingOverviewStrict(raw: unknown): AdminTrackingOverviewResponse {
+  if (!isPlainObject(raw)) {
+    throw new AdminApiError(502, 'Invalid tracking overview payload', 'INVALID_TRACKING_OVERVIEW')
+  }
+  const mode = raw.mode
+  if (typeof mode !== 'string' || !(TRACKING_MODES as readonly string[]).includes(mode)) {
+    throw new AdminApiError(
+      502,
+      'Tracking overview missing valid mode',
+      'INVALID_TRACKING_OVERVIEW'
+    )
+  }
+  if (!Array.isArray(raw.enabled_adapters) || raw.enabled_adapters.some(a => typeof a !== 'string')) {
+    throw new AdminApiError(
+      502,
+      'Tracking overview invalid enabled_adapters',
+      'INVALID_TRACKING_OVERVIEW'
+    )
+  }
+  if (typeof raw.test_code_configured !== 'boolean') {
+    throw new AdminApiError(
+      502,
+      'Tracking overview missing test_code_configured',
+      'INVALID_TRACKING_OVERVIEW'
+    )
+  }
+  if (
+    raw.success_rate_24h !== null &&
+    (typeof raw.success_rate_24h !== 'number' || !Number.isFinite(raw.success_rate_24h))
+  ) {
+    throw new AdminApiError(
+      502,
+      'Tracking overview invalid success_rate_24h',
+      'INVALID_TRACKING_OVERVIEW'
+    )
+  }
+  if (!isPlainObject(raw.counts)) {
+    throw new AdminApiError(502, 'Tracking overview missing counts', 'INVALID_TRACKING_OVERVIEW')
+  }
+  const counts = {} as Record<TrackingOutboxStatus, number>
+  for (const st of TRACKING_STATUSES) {
+    const val = raw.counts[st]
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+      throw new AdminApiError(
+        502,
+        `Tracking overview missing count for ${st}`,
+        'INVALID_TRACKING_OVERVIEW'
+      )
+    }
+    counts[st] = val
+  }
+  if (!Array.isArray(raw.warnings) || raw.warnings.some(w => typeof w !== 'string')) {
+    throw new AdminApiError(502, 'Tracking overview invalid warnings', 'INVALID_TRACKING_OVERVIEW')
+  }
+  return {
+    mode: mode as TrackingMode,
+    enabled_adapters: raw.enabled_adapters as TrackingAdapterName[],
+    counts,
+    test_code_configured: raw.test_code_configured,
+    success_rate_24h: raw.success_rate_24h,
+    warnings: raw.warnings as string[],
+  }
+}
+
+/**
+ * Validates that a StaffUser or StaffIamIdentity object explicitly carries a `grant` property
+ * (`grant: null` is valid for unconfigured accounts; missing `'grant' in rec` or malformed
+ * boolean/array fields are rejected as corrupted so we NEVER overwrite real grants) (P0-2).
+ * Per backend contract, `custom_order_role` is optional and defaults to `'staff'`.
+ */
+export function validateStaffGrantContainer(record: unknown): RecordIntegrityResult {
+  if (!isPlainObject(record)) {
+    return { valid: false, reason: 'Record is not an object.' }
+  }
+  if (!Object.prototype.hasOwnProperty.call(record, 'grant')) {
+    return { valid: false, reason: 'Missing grant property on staff record.' }
+  }
+  const grant = record.grant
+  if (grant === null) {
+    return { valid: true }
+  }
+  if (!isPlainObject(grant)) {
+    return { valid: false, reason: 'Malformed grant value (expected null or object).' }
+  }
+  if (
+    typeof grant.enabled !== 'boolean' ||
+    typeof grant.super_admin !== 'boolean' ||
+    !Array.isArray(grant.pages) ||
+    grant.pages.some(p => typeof p !== 'string') ||
+    typeof grant.create_invoices !== 'boolean' ||
+    typeof grant.manage_payment_limit !== 'boolean'
+  ) {
+    return { valid: false, reason: 'Incomplete or corrupted grant permission fields.' }
+  }
+  if (
+    grant.custom_order_role !== undefined &&
+    (typeof grant.custom_order_role !== 'string' ||
+      !(CUSTOM_ORDER_ROLES as readonly string[]).includes(grant.custom_order_role))
+  ) {
+    return { valid: false, reason: 'Invalid custom_order_role value in grant.' }
+  }
+  return { valid: true }
+}
+
+export function validateStaffUserIntegrity(user: unknown): RecordIntegrityResult {
+  if (!isPlainObject(user) || typeof user.id !== 'string' || !user.id.trim()) {
+    return { valid: false, reason: 'Invalid staff user ID.' }
+  }
+  return validateStaffGrantContainer(user)
+}
+
+export function validateStaffIamIntegrity(identity: unknown): RecordIntegrityResult {
+  if (
+    !isPlainObject(identity) ||
+    typeof identity.id !== 'string' ||
+    !identity.id.trim() ||
+    typeof identity.subject !== 'string' ||
+    !identity.subject.trim()
+  ) {
+    return { valid: false, reason: 'Invalid IAM identity identifiers.' }
+  }
+  if (identity.user_id !== null && typeof identity.user_id !== 'string') {
+    return { valid: false, reason: 'Invalid IAM identity user_id field.' }
+  }
+  return validateStaffGrantContainer(identity)
+}
+
+/**
+ * Validates a single website content record from `GET /admin/store-management/website` (P0-3).
+ * Empty `{}` is a valid initial document, whereas missing `value`, `null`/`undefined`/non-object `value`,
+ * missing/empty `version`, or non-array `top_ads` must fail closed and block saving.
+ */
+export function validateWebsiteRecord(raw: unknown): {
+  valid: boolean
+  record?: WebsiteContentRecord
+  reason?: string
+} {
+  if (!isPlainObject(raw)) {
+    return { valid: false, reason: 'Website section payload is not an object.' }
+  }
+  if (typeof raw.key !== 'string' || !raw.key.trim()) {
+    return { valid: false, reason: 'Website section key is missing.' }
+  }
+  if (typeof raw.version !== 'string' || !raw.version.trim()) {
+    return { valid: false, reason: 'Website section revision hash (version) is missing.' }
+  }
+  if (!Object.prototype.hasOwnProperty.call(raw, 'value') || !isPlainObject(raw.value)) {
+    return { valid: false, reason: 'Website section value is missing or malformed.' }
+  }
+  const value = raw.value
+  if (raw.key === 'homepage_settings') {
+    if (value.data !== undefined && !isPlainObject(value.data)) {
+      return { valid: false, reason: 'homepage_settings.data is malformed.' }
+    }
+    const container = isPlainObject(value.data) ? value.data : value
+    if (container.top_ads !== undefined && !Array.isArray(container.top_ads)) {
+      return { valid: false, reason: 'homepage_settings top_ads must be an array.' }
+    }
+    if (Array.isArray(container.top_ads)) {
+      for (const item of container.top_ads) {
+        if (!isPlainObject(item)) {
+          return { valid: false, reason: 'homepage_settings top_ads contains a non-object entry.' }
+        }
+      }
+    }
+  }
+  return {
+    valid: true,
+    record: {
+      key: raw.key,
+      value,
+      version: raw.version,
+    },
+  }
+}
+
+// ============================================================================
+// HTTP Request Helper
 // ============================================================================
 
 const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
@@ -430,6 +653,10 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
   EVENT_NOT_FOUND: { zh: '未找到对应的追踪事件记录', en: 'Tracking event not found.' },
   EVENT_NOT_REPLAYABLE: { zh: '当前事件状态不允许补发（仅失败/部分失败/演练跳过可补发）', en: 'Event status is not replayable.' },
   INVALID_TRACKING_INPUT: { zh: '筛选参数格式无效，请检查后重试', en: 'Invalid tracking filter input.' },
+  INVALID_TRACKING_OVERVIEW: {
+    zh: '追踪概览响应不完整或缺少运行模式，已阻止写入操作以防误发。',
+    en: 'Tracking overview response is incomplete or missing mode; write blocked fail-closed.',
+  },
   UPSTREAM_UNAVAILABLE: { zh: '后端服务暂不可达（503），请稍后重试', en: 'Backend service temporarily unavailable (503).' },
 }
 
@@ -473,6 +700,15 @@ export function formatPhase3Error(err: unknown, locale: AdminLocale = 'zh-CN'): 
   return isEn ? 'Network request failed.' : '网络请求失败，请检查服务连接。'
 }
 
+export function formatLocaleNumber(value: number, locale: AdminLocale = 'zh-CN'): string {
+  if (!Number.isFinite(value)) return '—'
+  try {
+    return new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'zh-CN').format(value)
+  } catch {
+    return String(value)
+  }
+}
+
 async function phase3Request<T>(
   url: string,
   options: {
@@ -501,11 +737,15 @@ async function phase3Request<T>(
   }
   if (!res.ok) {
     const code = typeof parsed.code === 'string' ? parsed.code : undefined
-    const rawMessage = typeof parsed.message === 'string' && parsed.message.trim()
-      ? parsed.message.trim()
-      : code && PHASE3_ERROR_CODES[code]
-        ? `${PHASE3_ERROR_CODES[code].zh} / ${PHASE3_ERROR_CODES[code].en}`
-        : `Request failed (${res.status})`
+    const rawMessage =
+      typeof parsed.message === 'string' && parsed.message.trim()
+        ? parsed.message.trim()
+        : code && PHASE3_ERROR_CODES[code]
+          ? `${PHASE3_ERROR_CODES[code].zh} / ${PHASE3_ERROR_CODES[code].en}`
+          : `Request failed (${res.status})`
+    if (res.status === 401 && url.startsWith('/api/admin/')) {
+      phase3UnauthorizedHandler?.()
+    }
     throw new AdminApiError(res.status, rawMessage, code)
   }
   return parsed as T
@@ -513,8 +753,9 @@ async function phase3Request<T>(
 
 export const phase3Api = {
   // ---- Tracking & Attribution ----
-  getTrackingOverview(signal?: AbortSignal): Promise<AdminTrackingOverviewResponse> {
-    return phase3Request<AdminTrackingOverviewResponse>('/api/admin/tracking/overview', { signal })
+  async getTrackingOverview(signal?: AbortSignal): Promise<AdminTrackingOverviewResponse> {
+    const raw = await phase3Request<unknown>('/api/admin/tracking/overview', { signal })
+    return parseTrackingOverviewStrict(raw)
   },
   listTrackingEvents(
     params: {
@@ -610,14 +851,14 @@ export const phase3Api = {
     return phase3Request('/api/admin/store-management/payment-connections', { signal })
   },
   savePaymentConnections(
-    body: RedactedPaymentConnections
+    body: Record<string, unknown>
   ): Promise<{ connections: RedactedPaymentConnections }> {
     return phase3Request('/api/admin/store-management/payment-connections', {
       method: 'POST',
       body,
     })
   },
-  getWebsiteContent(signal?: AbortSignal): Promise<{ records: WebsiteContentRecord[] }> {
+  getWebsiteContent(signal?: AbortSignal): Promise<{ records: unknown[] }> {
     return phase3Request('/api/admin/store-management/website', { signal })
   },
   saveWebsiteContent(body: {
@@ -672,8 +913,8 @@ export const phase3Api = {
       body: { preview: template },
     })
   },
-  saveEmailTemplates(body: EmailTemplatesResponse): Promise<EmailTemplatesResponse> {
-    return phase3Request<EmailTemplatesResponse>('/api/admin/email-management', {
+  saveEmailTemplates(body: EmailTemplatesResponse): Promise<SaveEmailTemplatesResponse> {
+    return phase3Request<SaveEmailTemplatesResponse>('/api/admin/email-management', {
       method: 'POST',
       body,
     })
@@ -799,6 +1040,10 @@ const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
     zh: '生产模式要求 NODE_ENV=production 且配置受信任的官网域名。',
     en: 'Production requires NODE_ENV=production and an allowed storefront origin.',
   },
+  'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin': {
+    zh: '生产模式要求 NODE_ENV=production、BUSINESS_ENVIRONMENT=production（若已设置）及受信任的官网域名。',
+    en: 'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin.',
+  },
 }
 
 const INFO_ONLY_WARNINGS = new Set([
@@ -915,20 +1160,39 @@ export function formatSuccessRatePercent(rate: number | null | undefined): strin
   return `${(rate * 100).toFixed(1)}%`
 }
 
+/**
+ * Validates tracking query filter inputs aligned with backend `shared/contracts/tracking.ts` (P2-1):
+ * - `ad_id`: max 128 chars, `/^[\w.:~+/=-]+$/` (no spaces, no `@`)
+ * - `id`: max 200 chars, `/^[\w.:-]+$/`
+ * - `text`: max 200 chars, no `@` or control chars
+ */
 export function validateTrackingFilterInput(
   raw: string,
-  kind: 'text' | 'id',
+  kind: 'text' | 'id' | 'ad_id',
   locale: AdminLocale = 'zh-CN'
 ): string | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
-  if (trimmed.length > 200) {
-    return locale === 'en' ? 'Filter text must be 200 characters or fewer.' : '筛选输入不能超过 200 个字符。'
-  }
   if (/[\x00-\x1f\x7f-\x9f@]/.test(trimmed)) {
     return locale === 'en'
       ? 'Filter cannot contain @ or control characters.'
       : '筛选词不允许包含 @ 或控制字符（请勿输入邮箱）。'
+  }
+  if (kind === 'ad_id') {
+    if (trimmed.length > 128) {
+      return locale === 'en'
+        ? 'Ad ID must be 128 characters or fewer.'
+        : '广告 ID（ad_id）不能超过 128 个字符。'
+    }
+    if (!/^[\w.:~+/=-]+$/.test(trimmed)) {
+      return locale === 'en'
+        ? 'Ad ID cannot contain spaces and may only use letters, digits, or _ . : ~ + / = -.'
+        : '广告 ID 不能包含空格，仅支持字母、数字及 _ . : ~ + / = -。'
+    }
+    return null
+  }
+  if (trimmed.length > 200) {
+    return locale === 'en' ? 'Filter text must be 200 characters or fewer.' : '筛选输入不能超过 200 个字符。'
   }
   if (kind === 'id' && !/^[\w.:-]+$/.test(trimmed)) {
     return locale === 'en'
@@ -1263,8 +1527,40 @@ export function translateEmailType(type: string, locale: AdminLocale): string {
 const ACTIVE_SCRIPT_PATTERN =
   /<\s*(script|iframe|object|embed)\b|\bon\w+\s*=|javascript\s*:|data\s*:\s*text\/html/i
 
+const ALLOWED_STOREFRONT_HOSTS = new Set(['365d4u.com', 'www.365d4u.com'])
+
 /**
- * Extracts `top_ads` items from `homepage_settings` (supports both `{ data: { top_ads: [...] } }` and `{ top_ads: [...] }`).
+ * Checks whether a storefront announcement link matches `apps/web/src/lib/media-url.ts`
+ * `toSafeInternalHref` (relative `/...`, safe `#anchor`, or `https://(www.)365d4u.com/...`).
+ */
+export function isSafeStorefrontInternalHref(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return true
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed) || trimmed.startsWith('//')) return false
+  if (ACTIVE_SCRIPT_PATTERN.test(trimmed)) return false
+  if (trimmed.startsWith('#')) {
+    return /^#[A-Za-z0-9_-]{1,80}$/.test(trimmed)
+  }
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      const parsed = new URL(trimmed)
+      if (!ALLOWED_STOREFRONT_HOSTS.has(parsed.hostname.toLowerCase())) return false
+      if (parsed.username || parsed.password) return false
+      return /^\/(?!\/)/.test(parsed.pathname)
+    }
+    if (trimmed.startsWith('/')) {
+      const parsed = new URL(trimmed, 'https://365d4u.invalid')
+      return parsed.origin === 'https://365d4u.invalid' && /^\/(?!\/)/.test(parsed.pathname)
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Extracts `top_ads` items from `homepage_settings`, preserving all unknown extra fields
+ * (e.g. `id`, `color`, `badge`) so edits and reordering never drop CMS attributes (P1-8).
  */
 export function extractTopAdsFromHomepage(value: Record<string, unknown> | null | undefined): TopAdItem[] {
   if (!value || typeof value !== 'object') return []
@@ -1274,7 +1570,7 @@ export function extractTopAdsFromHomepage(value: Record<string, unknown> | null 
       : value
   const rawList = Array.isArray(dataNode.top_ads) ? dataNode.top_ads : []
   return rawList.map(entry => {
-    const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {}
+    const rec = isPlainObject(entry) ? entry : {}
     const text =
       typeof rec.text === 'string'
         ? rec.text
@@ -1287,29 +1583,38 @@ export function extractTopAdsFromHomepage(value: Record<string, unknown> | null 
         : typeof rec.link === 'string'
           ? rec.link
           : ''
-    const enabled = rec.enabled !== false
-    return { text, link_url: linkUrl, enabled }
+    const rawExtra: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(rec)) {
+      if (k === 'text' || k === 'link_url') continue
+      rawExtra[k] = v
+    }
+    return {
+      text,
+      link_url: linkUrl,
+      ...(Object.keys(rawExtra).length > 0 ? { rawExtra } : {}),
+    }
   })
 }
 
 /**
- * Writes updated `top_ads` back into `homepage_settings`, preserving all other fields immutably.
+ * Writes updated `top_ads` back into `homepage_settings`, preserving all sibling fields
+ * and each item's preserved unknown fields (`rawExtra`) immutably (P1-8).
  */
 export function applyTopAdsToHomepage(
   value: Record<string, unknown> | null | undefined,
   items: readonly TopAdItem[]
 ): Record<string, unknown> {
-  const base = value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : {}
+  const base = isPlainObject(value) ? { ...value } : {}
   const serialized = items.map(item => ({
+    ...(item.rawExtra ? structuredClone(item.rawExtra) : {}),
     text: item.text.trim(),
     link_url: item.link_url.trim(),
-    enabled: item.enabled !== false,
   }))
-  if (base.data && typeof base.data === 'object' && !Array.isArray(base.data)) {
+  if (isPlainObject(base.data)) {
     return {
       ...base,
       data: {
-        ...(base.data as Record<string, unknown>),
+        ...base.data,
         top_ads: serialized,
       },
     }
@@ -1381,25 +1686,40 @@ export function validateTopAds(
           : '店铺配置不允许包含脚本标签或 javascript: 协议链接。',
       }
     }
-    if (link && !link.startsWith('/') && !/^https?:\/\//i.test(link)) {
+    if (link && !isSafeStorefrontInternalHref(link)) {
       return {
         ok: false,
         error: isEn
-          ? `Announcement #${i + 1} link must start with "/" or "https://".`
-          : `第 ${i + 1} 条跳转链接必须以 / 或 https:// 开头。`,
+          ? `Announcement #${i + 1} link must be a safe internal path (e.g. /collections/custom) or https://365d4u.com/... — external domains are ignored by the storefront.`
+          : `第 ${i + 1} 条链接须为站内路径（如 /collections/custom）或 https://365d4u.com/...，前台不会渲染站外外链。`,
       }
     }
   }
   return { ok: true }
 }
 
+/**
+ * Validates checkout payment settings strictly matching backend `validatePaymentSettings` (P2-1):
+ * must contain all 3 known payment methods exactly once, at least one enabled, labels 1-80 chars,
+ * and Oceanpayment threshold > 0 and <= 1,000,000.
+ */
 export function validateStorePaymentSettings(
   settings: StorePaymentSettings,
   locale: AdminLocale = 'zh-CN'
 ): { ok: true } | { ok: false; error: string } {
   const isEn = locale === 'en'
-  if (!Array.isArray(settings.methods) || settings.methods.length === 0) {
-    return { ok: false, error: isEn ? 'Payment methods cannot be empty.' : '支付方式列表不能为空。' }
+  if (
+    !Array.isArray(settings.methods) ||
+    settings.methods.length !== KNOWN_PAYMENT_METHOD_IDS.length ||
+    new Set(settings.methods.map(m => m.id)).size !== KNOWN_PAYMENT_METHOD_IDS.length ||
+    settings.methods.some(m => !(KNOWN_PAYMENT_METHOD_IDS as readonly string[]).includes(m.id))
+  ) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Payment settings must include each of the 3 known payment methods exactly once.'
+        : '支付配置必须完整包含 3 种已知支付方式且不可重复。',
+    }
   }
   if (!settings.methods.some(m => m.enabled)) {
     return {
@@ -1408,7 +1728,7 @@ export function validateStorePaymentSettings(
     }
   }
   for (const method of settings.methods) {
-    if (!method.label.trim() || method.label.trim().length > 80) {
+    if (typeof method.enabled !== 'boolean' || !method.label.trim() || method.label.trim().length > 80) {
       return {
         ok: false,
         error: isEn ? 'Payment method label must be 1-80 characters.' : '支付方式名称需为 1–80 个字符。',
@@ -1416,7 +1736,12 @@ export function validateStorePaymentSettings(
     }
   }
   const threshold = Number(settings.ocean?.threshold)
-  if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1_000_000) {
+  if (
+    typeof settings.ocean?.enabled !== 'boolean' ||
+    !Number.isFinite(threshold) ||
+    threshold <= 0 ||
+    threshold > 1_000_000
+  ) {
     return {
       ok: false,
       error: isEn
@@ -1427,6 +1752,43 @@ export function validateStorePaymentSettings(
   return { ok: true }
 }
 
+/**
+ * Validates review blocked words explicitly without silent truncation (P2-1).
+ */
+export function validateBlockedWords(
+  words: readonly string[],
+  locale: AdminLocale = 'zh-CN'
+): { ok: true; normalized: string[] } | { ok: false; error: string } {
+  const isEn = locale === 'en'
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const raw of words) {
+    const clean = raw.trim().toLowerCase()
+    if (!clean) continue
+    if (clean.length > 100) {
+      return {
+        ok: false,
+        error: isEn
+          ? 'Each blocked word must be 100 characters or fewer.'
+          : '单个敏感词长度不能超过 100 个字符。',
+      }
+    }
+    if (!seen.has(clean)) {
+      seen.add(clean)
+      normalized.push(clean)
+    }
+  }
+  if (normalized.length > 200) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'At most 200 blocked words are allowed.'
+        : '敏感词屏蔽库最多允许 200 个词条，请删减后再保存。',
+    }
+  }
+  return { ok: true, normalized }
+}
+
 export function normalizeBlockedWords(rawWords: readonly string[]): string[] {
   return [
     ...new Set(
@@ -1435,4 +1797,16 @@ export function normalizeBlockedWords(rawWords: readonly string[]): string[] {
         .filter(w => w.length > 0 && w.length <= 100)
     ),
   ].slice(0, 200)
+}
+
+/**
+ * Detects accidental pasting of masked placeholder strings (e.g. `********`, `••••••••`, `****1234`)
+ * into payment gateway secret fields (P2-2).
+ */
+export function looksLikeMaskedSecret(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  if (/^[*•●▪·]+$/.test(trimmed)) return true
+  if (/[*•●]{4,}/.test(trimmed)) return true
+  return false
 }

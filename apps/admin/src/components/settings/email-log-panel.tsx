@@ -15,6 +15,7 @@ import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import {
   EMAIL_LOG_STATES,
+  formatLocaleNumber,
   formatPhase3Error,
   phase3Api,
   translateEmailState,
@@ -53,6 +54,8 @@ import {
 
 const PAGE_LIMIT = 25
 
+type LogFetchStatus = 'loading' | 'loaded' | 'error'
+
 function emailStateVariant(state: string): BadgeProps['variant'] {
   switch (state) {
     case 'sent':
@@ -78,19 +81,20 @@ export function EmailLogPanel() {
   const [offset, setOffset] = React.useState(0)
 
   const [emails, setEmails] = React.useState<EmailLogEntry[]>([])
-  const [count, setCount] = React.useState<number>(0)
-  const [loading, setLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
+  const [count, setCount] = React.useState<number | null>(null)
+  const [logStatus, setLogStatus] = React.useState<LogFetchStatus>('loading')
+  const [errorObj, setErrorObj] = React.useState<unknown>(null)
 
   const [selectedEmail, setSelectedEmail] = React.useState<EmailLogEntry | null>(null)
   const [showRawHtml, setShowRawHtml] = React.useState(false)
 
   const reqSeqRef = React.useRef(0)
 
+  // P1-9: Zero `locale` dependency so toggling UI language NEVER refetches
   const loadLogs = React.useCallback(async () => {
     const seq = ++reqSeqRef.current
-    setLoading(true)
-    setError(null)
+    setLogStatus('loading')
+    setErrorObj(null)
     try {
       const res = await phase3Api.listEmailLogs({
         q: appliedQuery || undefined,
@@ -101,14 +105,16 @@ export function EmailLogPanel() {
       if (seq !== reqSeqRef.current) return
       setEmails(res.emails || [])
       setCount(typeof res.count === 'number' ? res.count : 0)
+      setLogStatus('loaded')
     } catch (err) {
       if (seq !== reqSeqRef.current) return
+      // P1-6: Clear stale count & rows on error so old total / fake 0 / invalid pagination never show!
       setEmails([])
-      setError(formatPhase3Error(err, locale))
-    } finally {
-      if (seq === reqSeqRef.current) setLoading(false)
+      setCount(null)
+      setErrorObj(err)
+      setLogStatus('error')
     }
-  }, [appliedQuery, stateFilter, offset, locale])
+  }, [appliedQuery, stateFilter, offset])
 
   React.useEffect(() => {
     void loadLogs()
@@ -120,16 +126,18 @@ export function EmailLogPanel() {
     setAppliedQuery(queryInput.trim())
   }
 
+  const errorMessage = errorObj ? formatPhase3Error(errorObj, locale) : null
+
   return (
     <div className="space-y-4" data-testid="email-log-panel">
       {/* Error Alert */}
-      {error && (
+      {logStatus === 'error' && errorMessage && (
         <Alert variant="destructive" data-testid="email-log-error">
           <AlertTriangle className="h-4 w-4" />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <AlertTitle>{t('加载邮件日志失败', 'Failed to load email logs')}</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{errorMessage}</AlertDescription>
             </div>
             <Button
               type="button"
@@ -137,6 +145,7 @@ export function EmailLogPanel() {
               variant="outline"
               className="bg-background shrink-0"
               onClick={() => void loadLogs()}
+              data-testid="email-log-retry-btn"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {t('重试', 'Retry')}
@@ -212,11 +221,11 @@ export function EmailLogPanel() {
               type="button"
               size="sm"
               variant="outline"
-              disabled={loading}
+              disabled={logStatus === 'loading'}
               onClick={() => void loadLogs()}
               data-testid="email-log-refresh-btn"
             >
-              <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+              <RefreshCw className={logStatus === 'loading' ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
               {t('刷新', 'Refresh')}
             </Button>
           </form>
@@ -225,14 +234,25 @@ export function EmailLogPanel() {
 
       {/* Email Log Table */}
       <Card className="overflow-hidden">
-        {loading && emails.length === 0 ? (
+        {logStatus === 'loading' && emails.length === 0 ? (
           <CardContent className="space-y-2.5 pt-6">
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </CardContent>
+        ) : logStatus === 'error' ? (
+          // P1-6: Never show empty-list copy or stale count/pagination on error!
+          <CardContent className="py-10 text-center space-y-3" data-testid="email-log-error-state">
+            <div className="text-sm text-muted-foreground">
+              {t('无法读取邮件发送日志（总数未知：—），请点击重试。', 'Unable to load email logs (total unknown: —). Click Retry.')}
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={() => void loadLogs()}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t('重试', 'Retry')}
+            </Button>
+          </CardContent>
         ) : emails.length === 0 ? (
-          <CardContent className="py-12 text-center text-sm text-muted-foreground">
+          <CardContent className="py-12 text-center text-sm text-muted-foreground" data-testid="email-log-empty">
             {t('当前筛选条件下暂无邮件发送记录。', 'No outbound email logs match your filters.')}
           </CardContent>
         ) : (
@@ -322,7 +342,7 @@ export function EmailLogPanel() {
                     </div>
                   </TableCell>
                   <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
-                    {entry.attempts ?? 0}
+                    {formatLocaleNumber(Number(entry.attempts ?? 0), locale)}
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
                     <Button
@@ -346,32 +366,37 @@ export function EmailLogPanel() {
           </Table>
         )}
 
-        {/* Pagination Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {t(`共 ${count} 封邮件日志`, `${count} email log entries`)}
-          </span>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={offset === 0 || loading}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
-            >
-              {t('上一页', 'Previous')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={offset + PAGE_LIMIT >= count || loading}
-              onClick={() => setOffset(offset + PAGE_LIMIT)}
-            >
-              {t('下一页', 'Next')}
-            </Button>
+        {/* Pagination Footer: ONLY visible when loaded with real count (P1-6) */}
+        {logStatus === 'loaded' && count !== null && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
+            <span className="tabular-nums" data-testid="email-log-footer-count">
+              {t(
+                `共 ${formatLocaleNumber(count, locale)} 封邮件日志`,
+                `${formatLocaleNumber(count, locale)} email log entries`
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={offset === 0}
+                onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
+              >
+                {t('上一页', 'Previous')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={offset + PAGE_LIMIT >= count}
+                onClick={() => setOffset(offset + PAGE_LIMIT)}
+              >
+                {t('下一页', 'Next')}
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
       </Card>
 
       {/* Email Detail & Preview Sheet */}
@@ -446,7 +471,7 @@ export function EmailLogPanel() {
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('尝试次数', 'Attempts')}</div>
                     <div className="mt-0.5 text-xs tabular-nums text-foreground">
-                      {selectedEmail.attempts ?? 0}
+                      {formatLocaleNumber(Number(selectedEmail.attempts ?? 0), locale)}
                     </div>
                   </div>
                   <div>

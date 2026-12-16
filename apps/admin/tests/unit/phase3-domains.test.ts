@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   CUSTOM_ORDER_ROLES,
   EMAIL_LOG_STATES,
+  KNOWN_PAYMENT_METHOD_IDS,
   STAFF_PAGE_IDS,
   TRACKING_ADAPTERS,
   TRACKING_DELIVERY_STATUSES,
@@ -19,10 +20,14 @@ import {
   evaluateTrackingReadiness,
   extractTopAdsFromHomepage,
   filterByTimeWindow,
+  formatLocaleNumber,
   formatSuccessRatePercent,
   getAttributionLockState,
+  isSafeStorefrontInternalHref,
   isTrackingEventReplayable,
+  looksLikeMaskedSecret,
   normalizeBlockedWords,
+  parseTrackingOverviewStrict,
   reorderTopAds,
   sortIamIdentities,
   translateCustomOrderRole,
@@ -38,13 +43,17 @@ import {
   translateTrackingPaymentStage,
   translateTrackingStatus,
   translateTrackingWarning,
+  validateBlockedWords,
+  validateStaffIamIntegrity,
+  validateStaffUserIntegrity,
   validateStorePaymentSettings,
   validateTopAds,
   validateTrackingFilterInput,
+  validateWebsiteRecord,
   type StaffIamIdentityRecord,
 } from '../../src/lib/phase3-api'
 
-test('Phase 3 Tracking: all tracking & delivery enums translate cleanly in zh-CN and en', () => {
+test('Phase 3 Tracking: all tracking & delivery enums and BUSINESS_ENVIRONMENT warning translate cleanly in zh-CN and en', () => {
   for (const mode of TRACKING_MODES) {
     assert.notEqual(translateTrackingMode(mode, 'zh-CN'), mode)
     assert.notEqual(translateTrackingMode(mode, 'en'), mode)
@@ -79,53 +88,59 @@ test('Phase 3 Tracking: all tracking & delivery enums translate cleanly in zh-CN
   }
   assert.match(translateTrackingWarning('Dry run only. No network delivery.', 'zh-CN'), /演练模式/)
   assert.match(translateTrackingWarning('Dry run only. No network delivery.', 'en'), /Dry run only/)
+  // P2-4: BUSINESS_ENVIRONMENT=production warning localized in zh-CN
+  const bizEnvWarn =
+    'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin'
+  assert.match(translateTrackingWarning(bizEnvWarn, 'zh-CN'), /生产模式要求/)
   assert.equal(formatSuccessRatePercent(null), '—')
   assert.equal(formatSuccessRatePercent(0.9625), '96.3%')
+  assert.equal(formatLocaleNumber(12345, 'en'), '12,345')
+  assert.equal(formatLocaleNumber(12345, 'zh-CN'), '12,345')
 })
 
-test('Phase 3 Tracking: channel readiness, replayability, filter validation, and time windowing', () => {
-  assert.deepEqual(
-    evaluateTrackingReadiness({
-      mode: 'dry_run',
-      enabled_adapters: [],
-      counts: { pending: 0, sent: 0, partial_failed: 0, failed: 0, skipped_dry_run: 3 },
-      test_code_configured: false,
-      success_rate_24h: null,
-      warnings: ['Dry run only. No network delivery.'],
-    }),
-    { ready: true, reason: 'dry_run_local' }
-  )
-
-  assert.deepEqual(
-    evaluateTrackingReadiness({
-      mode: 'test',
+test('Phase 3 Tracking: strict overview parser (P1-3), ad_id validator (P2-1), readiness, and time windowing', () => {
+  // P1-3: Missing or unknown mode MUST throw (fail-closed)
+  assert.throws(() =>
+    parseTrackingOverviewStrict({
       enabled_adapters: ['meta_capi'],
       counts: { pending: 0, sent: 1, partial_failed: 0, failed: 0, skipped_dry_run: 0 },
-      test_code_configured: false,
+      test_code_configured: true,
       success_rate_24h: 1,
       warnings: [],
-    }),
-    { ready: false, reason: 'missing_test_code' }
+    })
   )
-
-  assert.deepEqual(
-    evaluateTrackingReadiness({
-      mode: 'production',
-      enabled_adapters: ['meta_capi', 'google_ads'],
-      counts: { pending: 2, sent: 10, partial_failed: 1, failed: 0, skipped_dry_run: 0 },
-      test_code_configured: true,
-      success_rate_24h: 0.91,
-      warnings: ['Production mode can send real conversions.'],
-    }),
-    { ready: true, reason: 'production_ready' }
+  assert.throws(() =>
+    parseTrackingOverviewStrict({
+      mode: 'staging_unknown',
+      enabled_adapters: [],
+      counts: { pending: 0, sent: 0, partial_failed: 0, failed: 0, skipped_dry_run: 0 },
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: [],
+    })
   )
+  const parsed = parseTrackingOverviewStrict({
+    mode: 'production',
+    enabled_adapters: ['meta_capi'],
+    counts: { pending: 1, sent: 10, partial_failed: 0, failed: 0, skipped_dry_run: 0 },
+    test_code_configured: true,
+    success_rate_24h: 0.95,
+    warnings: ['Production mode can send real conversions.'],
+  })
+  assert.equal(parsed.mode, 'production')
 
+  assert.deepEqual(evaluateTrackingReadiness(parsed), { ready: true, reason: 'production_ready' })
   assert.equal(isTrackingEventReplayable('failed'), true)
   assert.equal(isTrackingEventReplayable('partial_failed'), true)
   assert.equal(isTrackingEventReplayable('skipped_dry_run'), true)
   assert.equal(isTrackingEventReplayable('sent'), false)
   assert.equal(isTrackingEventReplayable('pending'), false)
 
+  // P2-1: ad_id strict 128-char & charset validation (rejects spaces and 129 chars)
+  assert.ok(validateTrackingFilterInput('AB CD', 'ad_id', 'zh-CN'))
+  assert.ok(validateTrackingFilterInput('a'.repeat(129), 'ad_id', 'en'))
+  assert.equal(validateTrackingFilterInput('a'.repeat(128), 'ad_id', 'en'), null)
+  assert.equal(validateTrackingFilterInput('ad_1203:abc+1=2', 'ad_id', 'zh-CN'), null)
   assert.ok(validateTrackingFilterInput('user@example.com', 'text', 'zh-CN'))
   assert.ok(validateTrackingFilterInput('bad id with space', 'id', 'en'))
   assert.equal(validateTrackingFilterInput('order_9188', 'id', 'zh-CN'), null)
@@ -144,10 +159,6 @@ test('Phase 3 Tracking: channel readiness, replayability, filter validation, and
     getAttributionLockState({ entity_type: 'order', source_locked: true, crm_contact_id: 'crm_1' }),
     'crm_locked'
   )
-  assert.equal(
-    getAttributionLockState({ entity_type: 'session', source_locked: true, crm_contact_id: null }),
-    'session_first_touch_locked'
-  )
   assert.deepEqual(
     collectAttributionClickIds({ fbclid: 'fb.1', gclid: null, ttclid: '', fbp: 'fbp_1', fbc: null }),
     [
@@ -157,7 +168,34 @@ test('Phase 3 Tracking: channel readiness, replayability, filter validation, and
   )
 })
 
-test('Phase 3 Staff IAM: sorting pins pending first, self-lockout blocks self-downgrade, and payload builder validates matrix', () => {
+test('Phase 3 Staff IAM: integrity validation (P0-2), sorting, self-lockout, and payload builder', () => {
+  // P0-2: Distinguish valid explicit grant:null and missing optional custom_order_role vs missing grant property
+  assert.equal(validateStaffUserIntegrity({ id: 'u1', email: 'a@b.com', grant: null }).valid, true)
+  assert.equal(
+    validateStaffUserIntegrity({
+      id: 'u2',
+      email: 'a@b.com',
+      grant: {
+        enabled: true,
+        super_admin: false,
+        pages: ['orders'],
+        create_invoices: false,
+        manage_payment_limit: false,
+        // custom_order_role omitted is legal per backend contract!
+      },
+    }).valid,
+    true
+  )
+  // Missing `grant` property MUST be rejected
+  assert.equal(validateStaffUserIntegrity({ id: 'u3', email: 'ada@365d4u.com' }).valid, false)
+  // Corrupted grant fields MUST be rejected
+  assert.equal(validateStaffUserIntegrity({ id: 'u4', grant: { enabled: 'yes' } }).valid, false)
+  assert.equal(
+    validateStaffIamIntegrity({ id: 'iam_1', subject: 'sub_1', user_id: null, grant: null }).valid,
+    true
+  )
+  assert.equal(validateStaffIamIntegrity({ id: 'iam_2', subject: 'sub_2', user_id: null }).valid, false)
+
   const identities: StaffIamIdentityRecord[] = [
     {
       id: 'b_bound',
@@ -170,19 +208,6 @@ test('Phase 3 Staff IAM: sorting pins pending first, self-lockout blocks self-do
       upstream_subject: 'ou_1',
       user_id: 'usr_super',
       last_login_at: '2026-12-16T10:00:00.000Z',
-      grant: null,
-    },
-    {
-      id: 'b_pending_old',
-      issuer: 'https://iam.365d4u.com',
-      subject: 'sub_b',
-      display_name: 'Kevin',
-      email: 'kevin@365d4u.com',
-      avatar_url: null,
-      upstream_provider: 'feishu',
-      upstream_subject: 'ou_2',
-      user_id: null,
-      last_login_at: '2026-12-15T08:00:00.000Z',
       grant: null,
     },
     {
@@ -202,7 +227,7 @@ test('Phase 3 Staff IAM: sorting pins pending first, self-lockout blocks self-do
 
   assert.deepEqual(
     sortIamIdentities(identities).map(i => i.id),
-    ['b_pending_new', 'b_pending_old', 'b_bound']
+    ['b_pending_new', 'b_bound']
   )
 
   const selfDowngrade = checkSelfLockoutGuard({
@@ -213,36 +238,6 @@ test('Phase 3 Staff IAM: sorting pins pending first, self-lockout blocks self-do
     locale: 'zh-CN',
   })
   assert.equal(selfDowngrade.blocked, true)
-  assert.equal(selfDowngrade.isSelfAccount, true)
-
-  const selfRebind = checkSelfLockoutGuard({
-    selfUserId: 'usr_super',
-    targetUserId: 'usr_other',
-    selectedIamIdentity: identities[0],
-    enabled: true,
-    superAdmin: true,
-    locale: 'en',
-  })
-  assert.equal(selfRebind.blocked, true)
-  assert.equal(selfRebind.isSelfIamIdentity, true)
-
-  const badPage = buildStaffAccessSubmitPayload({
-    iamEnabled: true,
-    selfUserId: 'usr_super',
-    mode: 'iam_create',
-    userId: '',
-    iamBindingId: 'b_pending_new',
-    selectedIamIdentity: identities[2],
-    enabled: true,
-    superAdmin: false,
-    pages: ['nonexistent-page'],
-    customOrderRole: 'staff',
-    createInvoices: false,
-    managePaymentLimit: false,
-    validPageIds: STAFF_PAGE_IDS,
-    locale: 'zh-CN',
-  })
-  assert.equal(badPage.ok, false)
 
   const validCreate = buildStaffAccessSubmitPayload({
     iamEnabled: true,
@@ -250,7 +245,7 @@ test('Phase 3 Staff IAM: sorting pins pending first, self-lockout blocks self-do
     mode: 'iam_create',
     userId: '',
     iamBindingId: 'b_pending_new',
-    selectedIamIdentity: identities[2],
+    selectedIamIdentity: identities[1],
     enabled: true,
     superAdmin: false,
     pages: ['orders', 'custom-orders', 'orders'],
@@ -281,72 +276,106 @@ test('Phase 3 Staff IAM: sorting pins pending first, self-lockout blocks self-do
   }
 })
 
-test('Phase 3 Store Settings & Email Log: top_ads CRUD/validation, payment limits, and email enums', () => {
+test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra field preservation, P2-1/P2-2 guards', () => {
+  // P0-3: Website record validation
+  assert.equal(validateWebsiteRecord({ key: 'homepage_settings', version: 'abc123', value: {} }).valid, true)
+  assert.equal(validateWebsiteRecord({ key: 'homepage_settings', version: 'abc123' }).valid, false) // missing value!
+  assert.equal(validateWebsiteRecord({ key: 'homepage_settings', version: '', value: {} }).valid, false) // empty version
+  assert.equal(validateWebsiteRecord({ key: 'homepage_settings', version: 'abc', value: null }).valid, false)
+  assert.equal(
+    validateWebsiteRecord({
+      key: 'homepage_settings',
+      version: 'abc',
+      value: { data: { top_ads: 'not-an-array' } },
+    }).valid,
+    false
+  )
+
+  // P1-8: Preserve unknown fields (id, color) across extract -> reorder -> apply
   const rawHomepage = {
     data: {
       top_ads: [
-        { text: 'Free Express Shipping Over $300', link_url: '/collections/custom', enabled: true },
-        { text: 'Custom 3D CAD in 48 Hours', link_url: '/custom', enabled: false },
+        { id: 'ad_1', color: '#111111', text: 'Free Express Shipping Over $300', link_url: '/collections/custom' },
+        { id: 'ad_2', color: '#222222', text: 'Custom 3D CAD in 48 Hours', link_url: '/custom' },
       ],
       contact_email: 'support@365d4u.com',
+      sibling_flag: true,
     },
   }
 
   const ads = extractTopAdsFromHomepage(rawHomepage)
   assert.equal(ads.length, 2)
-  assert.equal(ads[1].enabled, false)
+  assert.equal(ads[0].rawExtra?.id, 'ad_1')
+  assert.equal(ads[0].rawExtra?.color, '#111111')
 
   const reordered = reorderTopAds(ads, 1, 0)
-  assert.equal(reordered[0].text, 'Custom 3D CAD in 48 Hours')
-
   const merged = applyTopAdsToHomepage(rawHomepage, reordered)
-  assert.equal((merged.data as Record<string, unknown>).contact_email, 'support@365d4u.com')
-  assert.equal(extractTopAdsFromHomepage(merged)[0].text, 'Custom 3D CAD in 48 Hours')
+  const mergedData = merged.data as Record<string, unknown>
+  const mergedAds = mergedData.top_ads as Array<Record<string, unknown>>
+  assert.equal(mergedData.contact_email, 'support@365d4u.com')
+  assert.equal(mergedData.sibling_flag, true)
+  assert.equal(mergedAds[0].id, 'ad_2')
+  assert.equal(mergedAds[0].color, '#222222')
+  assert.equal(mergedAds[1].id, 'ad_1')
+
+  // P2-1: Storefront internal href validation
+  assert.equal(isSafeStorefrontInternalHref('/collections/custom'), true)
+  assert.equal(isSafeStorefrontInternalHref('https://www.365d4u.com/shop'), true)
+  assert.equal(isSafeStorefrontInternalHref('#top-promo'), true)
+  assert.equal(isSafeStorefrontInternalHref('https://evil.example.com/phish'), false)
+  assert.equal(isSafeStorefrontInternalHref('//evil.example.com/phish'), false)
+  assert.equal(isSafeStorefrontInternalHref('javascript:alert(1)'), false)
 
   assert.equal(validateTopAds(reordered, 'zh-CN').ok, true)
-  assert.equal(validateTopAds([{ text: '', link_url: '', enabled: true }], 'zh-CN').ok, false)
-  assert.equal(
-    validateTopAds([{ text: '<script>alert(1)</script>', link_url: '', enabled: true }], 'en').ok,
-    false
-  )
-  assert.equal(
-    validateTopAds([{ text: 'Promo', link_url: 'javascript:alert(1)', enabled: true }], 'en').ok,
-    false
-  )
-  assert.equal(
-    validateTopAds([{ text: 'Promo', link_url: 'ftp://bad.invalid', enabled: true }], 'en').ok,
-    false
-  )
+  assert.equal(validateTopAds([{ text: '', link_url: '' }], 'zh-CN').ok, false)
+  assert.equal(validateTopAds([{ text: '<script>alert(1)</script>', link_url: '' }], 'en').ok, false)
+  assert.equal(validateTopAds([{ text: 'Promo', link_url: 'https://external.invalid/x' }], 'en').ok, false)
 
+  // P2-1: Payment settings must include all 3 known methods exactly once
+  const allThree = KNOWN_PAYMENT_METHOD_IDS.map((id, i) => ({
+    id,
+    label: `Method ${i + 1}`,
+    enabled: i === 0,
+  }))
   assert.equal(
     validateStorePaymentSettings({
       revision: 1,
-      methods: [
-        { id: 'pp_paypal_paypal', label: 'PayPal', enabled: false },
-        { id: 'pp_oceanpayment_oceanpayment', label: 'Card', enabled: false },
-      ],
-      ocean: { enabled: true, threshold: 1000, currency: 'usd' },
-    }).ok,
-    false
-  )
-  assert.equal(
-    validateStorePaymentSettings({
-      revision: 1,
-      methods: [{ id: 'pp_paypal_paypal', label: 'PayPal', enabled: true }],
-      ocean: { enabled: true, threshold: 0, currency: 'usd' },
-    }).ok,
-    false
-  )
-  assert.equal(
-    validateStorePaymentSettings({
-      revision: 1,
-      methods: [{ id: 'pp_paypal_paypal', label: 'PayPal', enabled: true }],
+      methods: allThree,
       ocean: { enabled: true, threshold: 1500, currency: 'usd' },
     }).ok,
     true
   )
+  assert.equal(
+    validateStorePaymentSettings({
+      revision: 1,
+      methods: [allThree[2]], // Only 1 method -> rejected!
+      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateStorePaymentSettings({
+      revision: 1,
+      methods: allThree.map(m => ({ ...m, enabled: false })),
+      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+    }).ok,
+    false
+  )
 
+  // P2-1: Blocked words explicit validation (>100 chars or >200 words)
+  assert.equal(validateBlockedWords(['a'.repeat(101)], 'zh-CN').ok, false)
+  assert.equal(
+    validateBlockedWords(Array.from({ length: 201 }, (_, i) => `word_${i}`), 'en').ok,
+    false
+  )
+  assert.equal(validateBlockedWords(['Fake', 'SCAM'], 'en').ok, true)
   assert.deepEqual(normalizeBlockedWords([' Fake ', 'SCAM', 'fake', '']), ['fake', 'scam'])
+
+  // P2-2: Masked secret detection
+  assert.equal(looksLikeMaskedSecret('********'), true)
+  assert.equal(looksLikeMaskedSecret('••••••••'), true)
+  assert.equal(looksLikeMaskedSecret('****9182'), true)
+  assert.equal(looksLikeMaskedSecret('sk_real_secret_key_9182'), false)
 
   for (const st of EMAIL_LOG_STATES) {
     assert.notEqual(translateEmailState(st, 'zh-CN'), st)

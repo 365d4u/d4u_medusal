@@ -17,6 +17,7 @@ import { useAdminI18n } from '@/lib/i18n'
 import { formatDateTime, formatMoney } from '@/lib/format'
 import {
   collectAttributionClickIds,
+  formatLocaleNumber,
   formatPhase3Error,
   getAttributionLockState,
   isTrackingEventReplayable,
@@ -237,6 +238,7 @@ export function TrackingEventDetailSheet({
   eventId,
   isSuperAdmin,
   canWrite,
+  writeBusy,
   replayingIds,
   refreshTick,
   onClose,
@@ -246,6 +248,7 @@ export function TrackingEventDetailSheet({
   eventId: string | null
   isSuperAdmin: boolean
   canWrite: boolean
+  writeBusy: boolean
   replayingIds: ReadonlySet<string>
   refreshTick: number
   onClose: () => void
@@ -255,7 +258,7 @@ export function TrackingEventDetailSheet({
   const { locale, t } = useAdminI18n()
   const [detail, setDetail] = React.useState<AdminTrackingEventDetailResponse | null>(null)
   const [loading, setLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+  const [errorObj, setErrorObj] = React.useState<unknown>(null)
   const [copiedId, setCopiedId] = React.useState(false)
   const reqSeqRef = React.useRef(0)
 
@@ -263,7 +266,7 @@ export function TrackingEventDetailSheet({
     async (id: string) => {
       const seq = ++reqSeqRef.current
       setLoading(true)
-      setError(null)
+      setErrorObj(null)
       try {
         const res = await phase3Api.getTrackingEventDetail(id)
         if (seq !== reqSeqRef.current) return
@@ -272,19 +275,19 @@ export function TrackingEventDetailSheet({
         if (seq !== reqSeqRef.current) return
         onAuthError(err)
         setDetail(null)
-        setError(formatPhase3Error(err, locale))
+        setErrorObj(err)
       } finally {
         if (seq === reqSeqRef.current) setLoading(false)
       }
     },
-    [locale, onAuthError]
+    [onAuthError]
   )
 
   React.useEffect(() => {
     if (!eventId) {
       ++reqSeqRef.current
       setDetail(null)
-      setError(null)
+      setErrorObj(null)
       setLoading(false)
       return
     }
@@ -297,6 +300,7 @@ export function TrackingEventDetailSheet({
   const payload = event?.payload_json
   const replayable = event ? isTrackingEventReplayable(event.status) : false
   const isReplaying = Boolean(event && replayingIds.has(event.id))
+  const error = errorObj ? formatPhase3Error(errorObj, locale) : null
 
   const handleCopyEventId = async (value: string) => {
     if (await copyText(value)) {
@@ -369,7 +373,7 @@ export function TrackingEventDetailSheet({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={!canWrite || loading || isReplaying}
+                    disabled={!canWrite || writeBusy || loading || isReplaying}
                     onClick={() =>
                       onRequestReplay({
                         id: event.id,
@@ -454,7 +458,7 @@ export function TrackingEventDetailSheet({
                 <div>
                   <div className="text-[11px] text-muted-foreground">{t('重试进度', 'Retries')}</div>
                   <div className="mt-0.5 text-xs font-medium text-foreground tabular-nums">
-                    {event.retry_count} / {event.max_retries}
+                    {formatLocaleNumber(event.retry_count, locale)} / {formatLocaleNumber(event.max_retries, locale)}
                   </div>
                 </div>
                 <div>
@@ -481,7 +485,10 @@ export function TrackingEventDetailSheet({
               {Array.isArray(payload.items) && payload.items.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-foreground">
-                    {t(`商品明细（${payload.items.length}）`, `Line Items (${payload.items.length})`)}
+                    {t(
+                      `商品明细（${formatLocaleNumber(payload.items.length, locale)}）`,
+                      `Line Items (${formatLocaleNumber(payload.items.length, locale)})`
+                    )}
                   </div>
                   <div className="rounded-lg border border-border overflow-hidden">
                     <Table>
@@ -500,7 +507,9 @@ export function TrackingEventDetailSheet({
                             <TableCell className="font-mono text-xs text-muted-foreground">
                               {item.sku || '—'}
                             </TableCell>
-                            <TableCell className="text-right tabular-nums text-xs">{item.quantity}</TableCell>
+                            <TableCell className="text-right tabular-nums text-xs">
+                              {formatLocaleNumber(item.quantity, locale)}
+                            </TableCell>
                             <TableCell className="text-right tabular-nums text-xs">
                               {formatMoney(item.price_cents, event.currency || 'usd')}
                             </TableCell>
@@ -516,7 +525,10 @@ export function TrackingEventDetailSheet({
               <div className="space-y-3" data-testid="tracking-deliveries-section">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-foreground">
-                    {t(`广告通道回传日志（${deliveries.length}）`, `Channel Delivery Logs (${deliveries.length})`)}
+                    {t(
+                      `广告通道回传日志（${formatLocaleNumber(deliveries.length, locale)}）`,
+                      `Channel Delivery Logs (${formatLocaleNumber(deliveries.length, locale)})`
+                    )}
                   </div>
                   <span className="text-[11px] text-muted-foreground">
                     {t('敏感凭据已自动脱敏', 'Secrets scrubbed')}
