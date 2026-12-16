@@ -207,7 +207,7 @@ describe('Item 218: PDP above-the-fold copy cleanup & Q&A anchor formatting', ()
     assert.equal(formatPdpQuestionAnchorLabel(Number.NaN), 'Ask a Question')
   })
 
-  it('removes forbidden hardcoded copy, craftsmanship strip, and Ask Atelier across PDP modules', () => {
+  it('removes forbidden hardcoded copy, craftsmanship strip, top-right Q&A anchor, and redundant Direct Concierge Channels across PDP modules (Item 218 + Item 253 P1)', () => {
     const webRoot = path.resolve(import.meta.dirname, '..')
     const pdpFiles = [
       'src/components/pdp/ProductDetailClient.tsx',
@@ -226,6 +226,12 @@ describe('Item 218: PDP above-the-fold copy cleanup & Q&A anchor formatting', ()
       'Every bespoke commission is individually quoted',
       'Ask Atelier',
       'data-pdp-craftsmanship-strip',
+      'Direct Concierge Channels',
+      'DIRECT CONCIERGE CHANNELS',
+      'Email Studio',
+      'Read Custom Jewelry Process',
+      'data-pdp-qa-anchor',
+      'ProductDiscussionCountAnchor',
     ] as const
 
     for (const relPath of pdpFiles) {
@@ -243,22 +249,25 @@ describe('Item 218: PDP above-the-fold copy cleanup & Q&A anchor formatting', ()
       path.join(webRoot, 'src/components/pdp/ProductDetailClient.tsx'),
       'utf8'
     )
-    const deferredSrc = readFileSync(
-      path.join(webRoot, 'src/components/pdp/ProductDeferredSections.tsx'),
-      'utf8'
-    )
-    const pageSrc = readFileSync(
-      path.join(webRoot, 'src/app/product/[handle]/page.tsx'),
-      'utf8'
-    )
 
-    assert.ok(detailSrc.includes('formatPdpQuestionAnchorLabel(discussionCount)'))
-    assert.ok(deferredSrc.includes('formatPdpQuestionAnchorLabel(total)'))
-    assert.ok(pageSrc.includes('Ask a Question'))
+    // Item 253 Proposal P1: clean eyebrow row + 4-step custom order process strip
+    assert.equal(detailSrc.includes('formatPdpQuestionAnchorLabel'), false)
+    assert.ok(detailSrc.includes('data-testid="pdp-eyebrow-row"'))
+    assert.ok(detailSrc.includes('data-testid="pdp-custom-process-strip"'))
+    assert.ok(detailSrc.includes('HOW CUSTOM ORDERS WORK'))
+    assert.ok(detailSrc.includes('Full Guide →'))
+    assert.ok(detailSrc.includes('href="/custom-jewelry-process"'))
+    assert.ok(detailSrc.includes('2D Sketch'))
+    assert.ok(detailSrc.includes('3D CAD'))
+    assert.ok(detailSrc.includes('Crafting'))
+    assert.ok(detailSrc.includes('Insured Ship'))
+    assert.ok(
+      detailSrc.includes(
+        'bg-[#F7F6F3] border border-[#E5E2DC] rounded-xl px-4 py-3.5 sm:px-5 sm:py-4'
+      )
+    )
     assert.ok(detailSrc.includes('Need Custom Sizing? Ask a Question'))
     assert.ok(detailSrc.includes('href="#questions-discussion"'))
-    assert.ok(deferredSrc.includes('href="#questions-discussion"'))
-    assert.ok(pageSrc.includes('href="#questions-discussion"'))
   })
 })
 
