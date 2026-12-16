@@ -51,12 +51,20 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
   }>({})
 
   const reauthInFlightRef = React.useRef(false)
+  const loggingOutRef = React.useRef(false)
+  const sessionAbortRef = React.useRef<AbortController | null>(null)
 
   const refreshSession = React.useCallback(async () => {
+    if (loggingOutRef.current) return
+    sessionAbortRef.current?.abort()
+    const controller = new AbortController()
+    sessionAbortRef.current = controller
+
     setLoading(true)
     setError(null)
     try {
-      const data = await adminApi.getSession()
+      const data = await adminApi.getSession(controller.signal)
+      if (loggingOutRef.current || controller.signal.aborted) return
       if (!data.authenticated || data.pending_access || !data.grant?.enabled) {
         setPendingAccess(true)
         setSession(null)
@@ -65,6 +73,7 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
       setSession(data)
       setPendingAccess(false)
     } catch (err) {
+      if (loggingOutRef.current || controller.signal.aborted) return
       if (err instanceof AdminApiError) {
         if (err.status === 401) {
           setSession(null)
@@ -86,14 +95,17 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
         setError(err instanceof Error ? err.message : 'Failed to load staff session.')
       }
     } finally {
-      setLoading(false)
+      if (!loggingOutRef.current && sessionAbortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }, [pathname, router])
 
-  // Global business 401 handler: clear stale data, verify session once, redirect to /login
+  // Global business 401 handler: clear stale data, verify session once, redirect to /login.
+  // Ignored while logout is in progress so late business 401s never trigger a second /api/auth/session or /login?returnTo=... navigation.
   React.useEffect(() => {
     registerUnauthorizedHandler(() => {
-      if (reauthInFlightRef.current) return
+      if (loggingOutRef.current || reauthInFlightRef.current) return
       reauthInFlightRef.current = true
       setSession(null)
       setSidebarCounts({})
@@ -106,9 +118,16 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
 
   React.useEffect(() => {
     void refreshSession()
+    return () => {
+      sessionAbortRef.current?.abort()
+    }
   }, [refreshSession])
 
   const logout = React.useCallback(async () => {
+    if (loggingOutRef.current) return
+    loggingOutRef.current = true
+    sessionAbortRef.current?.abort()
+    sessionAbortRef.current = null
     setLoading(true)
     setSession(null)
     setPendingAccess(false)

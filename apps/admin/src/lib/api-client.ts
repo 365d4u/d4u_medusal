@@ -159,11 +159,14 @@ async function requestJson<T>(
 
 export const adminApi = {
   // Auth BFF
-  getSession(): Promise<StaffSession> {
-    return requestJson<StaffSession>('/api/auth/session', { skipAuthRedirect: true })
+  getSession(signal?: AbortSignal): Promise<StaffSession> {
+    return requestJson<StaffSession>('/api/auth/session', { signal, skipAuthRedirect: true })
   },
-  getIamConfig(): Promise<StaffIamPublicConfig> {
-    return requestJson<StaffIamPublicConfig>('/api/auth/iam-config', { skipAuthRedirect: true })
+  getIamConfig(signal?: AbortSignal): Promise<StaffIamPublicConfig> {
+    return requestJson<StaffIamPublicConfig>('/api/auth/iam-config', {
+      signal,
+      skipAuthRedirect: true,
+    })
   },
   login(email: string, password: string): Promise<StaffSession> {
     return requestJson<StaffSession>('/api/auth/login', {

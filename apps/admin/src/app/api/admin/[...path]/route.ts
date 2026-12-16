@@ -4,6 +4,7 @@ import { shouldSetSecureCookie } from '@/lib/bff/cookies'
 import { createCsrfForbiddenResponse, validateCsrfSameOrigin } from '@/lib/bff/csrf'
 import { buildUpstreamAdminUrl, validateAdminProxySegments } from '@/lib/bff/proxy-guard'
 import {
+  appendCookiesToHeaders,
   buildUpstreamAuthSideEffectCookies,
   buildUpstreamStaffHeaders,
   resolveUpstreamStaffAuth,
@@ -98,14 +99,10 @@ async function proxyRequest(
   if (contentDisposition) responseHeaders.set('Content-Disposition', contentDisposition)
 
   const secure = shouldSetSecureCookie(request.headers, request.url)
-  for (const cookie of buildUpstreamAuthSideEffectCookies(
-    auth,
-    upstreamRes.status,
-    upstreamRes.headers,
-    { secure }
-  )) {
-    responseHeaders.append('Set-Cookie', cookie)
-  }
+  appendCookiesToHeaders(
+    responseHeaders,
+    buildUpstreamAuthSideEffectCookies(auth, upstreamRes.status, upstreamRes.headers, { secure })
+  )
 
   const responseBody = await upstreamRes.arrayBuffer()
   return new NextResponse(responseBody, {

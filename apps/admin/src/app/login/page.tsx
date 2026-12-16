@@ -10,6 +10,7 @@ import {
   KeyRound,
   Lock,
   Mail,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react'
@@ -28,12 +29,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 function FeishuIcon({ className }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <path
         d="M4.2 5.4L12.6 10.6L19.8 6.9C20.2 6.7 20.6 7.1 20.4 7.5L15.8 16.9C15.1 18.3 13.4 19 11.9 18.4L4.4 15.3C3.7 15 3.4 14.2 3.7 13.5L5.2 9.9L3.5 6.4C3.2 5.8 3.7 5.1 4.2 5.4Z"
         fill="currentColor"
@@ -60,38 +56,45 @@ function LoginFormContent() {
   const [passwordDisabledNotice, setPasswordDisabledNotice] = React.useState(false)
   const [emergencyOpen, setEmergencyOpen] = React.useState(false)
   const [iamConfig, setIamConfig] = React.useState<StaffIamPublicConfig | null>(null)
-  const [configLoaded, setConfigLoaded] = React.useState(false)
+  const [configLoading, setConfigLoading] = React.useState(true)
+  const [configUnavailable, setConfigUnavailable] = React.useState(false)
+
+  const configRequestIdRef = React.useRef(0)
 
   const returnTo = sanitizeReturnTo(searchParams.get('returnTo'), '/')
   const iamError = searchParams.get('iam_error')
 
-  React.useEffect(() => {
-    let active = true
-    adminApi
-      .getIamConfig()
-      .then(cfg => {
-        if (active) {
-          setIamConfig(cfg)
-          setConfigLoaded(true)
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setIamConfig({
-            enabled: false,
-            console_iam_enabled: false,
-            password_login_enabled: true,
-            legacy_feishu_enabled: false,
-            start_path: '/auth/staff/iam/start',
-            logout_path: '/auth/staff/iam/logout',
-          })
-          setConfigLoaded(true)
-        }
-      })
-    return () => {
-      active = false
+  const loadIamConfig = React.useCallback(async () => {
+    const requestId = ++configRequestIdRef.current
+    setConfigLoading(true)
+    setConfigUnavailable(false)
+    try {
+      const cfg = await adminApi.getIamConfig()
+      if (configRequestIdRef.current !== requestId) return
+      if (cfg.config_unavailable === true) {
+        setIamConfig(null)
+        setConfigUnavailable(true)
+      } else {
+        setIamConfig(cfg)
+        setConfigUnavailable(false)
+      }
+    } catch {
+      if (configRequestIdRef.current !== requestId) return
+      setIamConfig(null)
+      setConfigUnavailable(true)
+    } finally {
+      if (configRequestIdRef.current === requestId) {
+        setConfigLoading(false)
+      }
     }
   }, [])
+
+  React.useEffect(() => {
+    void loadIamConfig()
+    return () => {
+      configRequestIdRef.current += 1
+    }
+  }, [loadIamConfig])
 
   const iamErrorCopy = React.useMemo(() => {
     if (!iamError || iamError === 'access_pending') return null
@@ -164,16 +167,17 @@ function LoginFormContent() {
     }
   }
 
-  const showIamLogin = Boolean(iamConfig?.console_iam_enabled || iamConfig?.enabled)
+  // Strictly gate clickable 365D IAM console button on `console_iam_enabled === true` (never fall back to global `enabled`)
+  const showConsoleIamButton = iamConfig?.console_iam_enabled === true
+  const showConsoleIamUnconfiguredWarning =
+    iamConfig?.enabled === true && iamConfig?.console_iam_enabled !== true
   const showPasswordLogin = iamConfig?.password_login_enabled === true
+  const noLoginMethodsAvailable =
+    !configLoading && !configUnavailable && !showConsoleIamButton && !showPasswordLogin
 
   const iamStartHref = React.useMemo(() => {
     const params = new URLSearchParams()
-    if (returnTo && returnTo !== '/') {
-      params.set('returnTo', returnTo)
-    } else {
-      params.set('returnTo', '/')
-    }
+    params.set('returnTo', returnTo || '/')
     return `/api/auth/iam/start?${params.toString()}`
   }, [returnTo])
 
@@ -217,9 +221,9 @@ function LoginFormContent() {
 
       <Button
         type="submit"
-        variant={showIamLogin ? 'outline' : 'default'}
+        variant={showConsoleIamButton ? 'outline' : 'default'}
         className={
-          showIamLogin
+          showConsoleIamButton
             ? 'w-full h-10 border-zinc-300 text-foreground hover:bg-zinc-100'
             : 'w-full h-10 bg-[#18181b] hover:bg-zinc-800 text-white'
         }
@@ -228,7 +232,7 @@ function LoginFormContent() {
       >
         {submitting
           ? t('正在验证登录...', 'Signing in...')
-          : showIamLogin
+          : showConsoleIamButton
             ? t('使用应急密码登录', 'Sign in with Emergency Password')
             : t('登录运营台', 'Sign in to Console')}
       </Button>
@@ -279,7 +283,9 @@ function LoginFormContent() {
             {showPendingAlert && (
               <Alert variant="warning" data-testid="login-access-pending">
                 <ShieldAlert className="h-4 w-4" />
-                <AlertTitle>{t('权限待开通 · Admin Access Pending', 'Admin Access Pending')}</AlertTitle>
+                <AlertTitle>
+                  {t('权限待开通 · Admin Access Pending', 'Admin Access Pending')}
+                </AlertTitle>
                 <AlertDescription>
                   {t(
                     '已通过 365D IAM 认证，但尚未分配后台页面权限，请联系超级管理员在员工权限中开通。',
@@ -320,14 +326,39 @@ function LoginFormContent() {
               </Alert>
             )}
 
-            {!configLoaded ? (
+            {configLoading ? (
               <div className="space-y-3 py-2" data-testid="login-config-loading">
                 <Skeleton className="h-11 w-full rounded-md" />
                 <Skeleton className="h-4 w-3/4 mx-auto rounded-md" />
               </div>
+            ) : configUnavailable ? (
+              <div className="space-y-3" data-testid="login-config-unavailable">
+                <Alert variant="destructive" data-testid="login-config-error-alert">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>
+                    {t('登录配置服务暂不可用', 'Authentication Config Unavailable')}
+                  </AlertTitle>
+                  <AlertDescription>
+                    {t(
+                      '暂时无法连接认证服务获取可用登录方式，请稍后点击下方按钮重试或联系系统管理员。',
+                      'Unable to reach the authentication service to load sign-in options. Please retry below or contact an administrator.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full h-10"
+                  onClick={() => void loadIamConfig()}
+                  data-testid="login-config-retry-btn"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>{t('重试加载登录配置', 'Retry Loading Sign-In Config')}</span>
+                </Button>
+              </div>
             ) : (
               <>
-                {showIamLogin && (
+                {showConsoleIamButton && (
                   <div className="space-y-2.5" data-testid="login-feishu-iam-section">
                     <Button
                       asChild
@@ -356,7 +387,25 @@ function LoginFormContent() {
                   </div>
                 )}
 
-                {showIamLogin && showPasswordLogin && (
+                {showConsoleIamUnconfiguredWarning && (
+                  <Alert variant="warning" data-testid="login-console-iam-unconfigured">
+                    <ShieldAlert className="h-4 w-4" />
+                    <AlertTitle>
+                      {t(
+                        '365D IAM 独立运营台尚未完成配置',
+                        '365D IAM Standalone Console Not Configured'
+                      )}
+                    </AlertTitle>
+                    <AlertDescription>
+                      {t(
+                        '后端已开启 365D IAM，但独立运营台尚未就绪，请联系管理员配置 STAFF_CONSOLE_ORIGIN 与 STAFF_CONSOLE_BFF_SECRET。',
+                        '365D IAM is enabled on the backend, but the standalone console is not configured yet. Please ask an administrator to configure STAFF_CONSOLE_ORIGIN and STAFF_CONSOLE_BFF_SECRET.'
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {showConsoleIamButton && showPasswordLogin && (
                   <div className="pt-1" data-testid="login-emergency-password-section">
                     <Separator className="mb-3" />
                     <Collapsible open={emergencyOpen} onOpenChange={setEmergencyOpen}>
@@ -389,9 +438,9 @@ function LoginFormContent() {
                   </div>
                 )}
 
-                {!showIamLogin && showPasswordLogin && passwordFormNode}
+                {!showConsoleIamButton && showPasswordLogin && passwordFormNode}
 
-                {!showPasswordLogin && (
+                {showConsoleIamButton && !showPasswordLogin && (
                   <Alert data-testid="login-password-hidden-notice">
                     <Info className="h-4 w-4" />
                     <AlertTitle>{t('仅启用 365D IAM 登录', '365D IAM Sign-In Only')}</AlertTitle>
@@ -399,6 +448,21 @@ function LoginFormContent() {
                       {t(
                         '当前环境已关闭应急密码登录，请使用上方 365D IAM（飞书）入口完成员工认证。',
                         'Emergency password login is disabled in this environment. Use 365D IAM (Feishu) above to sign in.'
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {noLoginMethodsAvailable && (
+                  <Alert variant="destructive" data-testid="login-no-methods-available">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>
+                      {t('当前无可用登录方式', 'No Sign-In Methods Available')}
+                    </AlertTitle>
+                    <AlertDescription>
+                      {t(
+                        '当前运营台尚未启用任何可用登录方式，请联系超级管理员检查 IAM 与应急登录配置。',
+                        'No sign-in methods are currently available for this console. Please contact a superadmin to verify IAM and fallback login settings.'
                       )}
                     </AlertDescription>
                   </Alert>

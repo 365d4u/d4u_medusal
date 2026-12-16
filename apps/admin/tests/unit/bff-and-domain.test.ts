@@ -30,6 +30,7 @@ import {
 import { validateCsrfSameOrigin } from '../../src/lib/bff/csrf.ts'
 import {
   buildUpstreamAuthSideEffectCookies,
+  buildUpstreamResponsesSideEffectCookies,
   buildUpstreamStaffHeaders,
   resolveUpstreamStaffAuth,
 } from '../../src/lib/bff/upstream-auth.ts'
@@ -355,17 +356,37 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
     assert.equal(upstreamHeaders.get('origin'), 'https://admin.365d4u.com')
     assert.equal(upstreamHeaders.get('authorization'), null, 'staff_iam MUST NEVER send Authorization header')
 
-    // Silent refresh header updates browser cookie TTL
-    const refreshed = buildUpstreamAuthSideEffectCookies(
+    // Silent refresh header updates browser cookie TTL on 200, 403, and 503 (P2-02)
+    for (const status of [200, 403, 503]) {
+      const refreshed = buildUpstreamAuthSideEffectCookies(
+        auth,
+        status,
+        new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }),
+        { secure: true }
+      )
+      assert.equal(refreshed.length, 1, `Expected refresh cookie on status ${status}`)
+      assert.match(refreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
+    }
+
+    // No refresh header -> no side-effect cookies
+    assert.deepEqual(
+      buildUpstreamAuthSideEffectCookies(auth, 200, new Headers(), { secure: true }),
+      []
+    )
+
+    // Multi-response helper emits single Set-Cookie with latest valid refresh TTL
+    const mergedRefreshed = buildUpstreamResponsesSideEffectCookies(
       auth,
-      200,
-      new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }),
+      [
+        { status: 200, headers: new Headers({ 'x-d4u-staff-iam-max-age-ms': '5400000' }) },
+        { status: 200, headers: new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }) },
+      ],
       { secure: true }
     )
-    assert.equal(refreshed.length, 1)
-    assert.match(refreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
+    assert.equal(mergedRefreshed.length, 1)
+    assert.match(mergedRefreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
 
-    // 401 clears invalid session cookie
+    // 401 clears invalid session cookie and ALWAYS overrides any refresh header
     const clearedOn401 = buildUpstreamAuthSideEffectCookies(
       auth,
       401,
@@ -373,6 +394,7 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
       { secure: true }
     )
     assert.ok(clearedOn401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+    assert.ok(!clearedOn401.some(c => /Max-Age=7200/.test(c)))
   } finally {
     if (prevSecret === undefined) delete process.env.STAFF_CONSOLE_BFF_SECRET
     else process.env.STAFF_CONSOLE_BFF_SECRET = prevSecret

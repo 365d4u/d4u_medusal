@@ -99,17 +99,18 @@ export function parseRefreshedStaffIamMaxAgeSeconds(headers: Headers): number | 
 }
 
 /**
- * Computes Set-Cookie headers to attach to BFF responses:
- * - On 401: clears invalid auth cookie(s)
- * - On non-401 in `staff_iam` mode with `x-d4u-staff-iam-max-age-ms`: refreshes `d4u_staff_iam_sid` TTL
+ * Computes Set-Cookie headers to attach to BFF responses across one or more upstream calls:
+ * - If any response is 401: clears invalid auth cookie(s) (401 cleanup always takes priority)
+ * - Otherwise, in `staff_iam` mode: if any response carries a valid `x-d4u-staff-iam-max-age-ms`
+ *   header (including 200, 403, 503, etc.), emits a single refreshed `d4u_staff_iam_sid` Set-Cookie
+ *   using the latest valid TTL.
  */
-export function buildUpstreamAuthSideEffectCookies(
+export function buildUpstreamResponsesSideEffectCookies(
   auth: UpstreamStaffAuth,
-  upstreamStatus: number,
-  upstreamHeaders: Headers,
+  responses: ReadonlyArray<{ status: number; headers: Headers }>,
   options: { secure: boolean }
 ): string[] {
-  if (upstreamStatus === 401) {
+  if (responses.some(res => res.status === 401)) {
     if (auth.mode === 'staff_iam') {
       return [
         buildClearStaffIamSidCookieHeader({ secure: options.secure }),
@@ -120,16 +121,42 @@ export function buildUpstreamAuthSideEffectCookies(
   }
 
   if (auth.mode === 'staff_iam') {
-    const refreshedSeconds = parseRefreshedStaffIamMaxAgeSeconds(upstreamHeaders)
-    if (refreshedSeconds !== null) {
+    let latestRefreshedSeconds: number | null = null
+    for (const res of responses) {
+      const refreshedSeconds = parseRefreshedStaffIamMaxAgeSeconds(res.headers)
+      if (refreshedSeconds !== null) {
+        latestRefreshedSeconds = refreshedSeconds
+      }
+    }
+    if (latestRefreshedSeconds !== null) {
       return [
         buildStaffIamSidCookieHeader(auth.sid, {
           secure: options.secure,
-          maxAgeSeconds: refreshedSeconds,
+          maxAgeSeconds: latestRefreshedSeconds,
         }),
       ]
     }
   }
 
   return []
+}
+
+/** Single-response convenience wrapper shared by `/api/admin/[...path]` and `/api/auth/session`. */
+export function buildUpstreamAuthSideEffectCookies(
+  auth: UpstreamStaffAuth,
+  upstreamStatus: number,
+  upstreamHeaders: Headers,
+  options: { secure: boolean }
+): string[] {
+  return buildUpstreamResponsesSideEffectCookies(
+    auth,
+    [{ status: upstreamStatus, headers: upstreamHeaders }],
+    options
+  )
+}
+
+export function appendCookiesToHeaders(headers: Headers, cookies: readonly string[]): void {
+  for (const cookie of cookies) {
+    headers.append('Set-Cookie', cookie)
+  }
 }

@@ -57,11 +57,12 @@ export interface StaffSession {
 
 export interface StaffIamPublicConfig {
   enabled: boolean
-  console_iam_enabled?: boolean
+  console_iam_enabled: boolean
   password_login_enabled: boolean
   legacy_feishu_enabled: boolean
   start_path: string
   logout_path: string
+  config_unavailable?: boolean
   medusa_admin_url?: string | null
   storefront_url?: string | null
 }

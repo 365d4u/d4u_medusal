@@ -4,11 +4,11 @@ import {
   getPublicMedusaAdminUrl,
   getPublicStorefrontUrl,
 } from '@/lib/bff/config'
-import { buildStaffIamSidCookieHeader, shouldSetSecureCookie } from '@/lib/bff/cookies'
+import { shouldSetSecureCookie } from '@/lib/bff/cookies'
 import {
-  buildUpstreamAuthSideEffectCookies,
+  appendCookiesToHeaders,
+  buildUpstreamResponsesSideEffectCookies,
   buildUpstreamStaffHeaders,
-  parseRefreshedStaffIamMaxAgeSeconds,
   resolveUpstreamStaffAuth,
 } from '@/lib/bff/upstream-auth'
 import type {
@@ -54,6 +54,18 @@ export async function GET(request: Request) {
     )
   }
 
+  const upstreamResponses: Array<{ status: number; headers: Headers }> = [
+    { status: meRes.status, headers: meRes.headers },
+  ]
+
+  const attachSideEffectCookies = (response: NextResponse): NextResponse => {
+    const sideEffectCookies = buildUpstreamResponsesSideEffectCookies(auth, upstreamResponses, {
+      secure,
+    })
+    appendCookiesToHeaders(response.headers, sideEffectCookies)
+    return response
+  }
+
   if (meRes.status === 401) {
     const response = NextResponse.json(
       {
@@ -64,17 +76,10 @@ export async function GET(request: Request) {
         iam_profile: null,
         pages: [],
       },
-      { status: 401 }
+      { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
     )
-    response.headers.set('Cache-Control', 'private, no-store')
-    for (const cookie of buildUpstreamAuthSideEffectCookies(auth, 401, meRes.headers, { secure })) {
-      response.headers.append('Set-Cookie', cookie)
-    }
-    return response
+    return attachSideEffectCookies(response)
   }
-
-  let refreshedMaxAgeSeconds =
-    auth.mode === 'staff_iam' ? parseRefreshedStaffIamMaxAgeSeconds(meRes.headers) : null
 
   if (meRes.status === 403) {
     const response = NextResponse.json(
@@ -90,16 +95,7 @@ export async function GET(request: Request) {
       },
       { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
     )
-    if (auth.mode === 'staff_iam' && refreshedMaxAgeSeconds !== null) {
-      response.headers.append(
-        'Set-Cookie',
-        buildStaffIamSidCookieHeader(auth.sid, {
-          secure,
-          maxAgeSeconds: refreshedMaxAgeSeconds,
-        })
-      )
-    }
-    return response
+    return attachSideEffectCookies(response)
   }
 
   const meJson = (await meRes.json().catch(() => null)) as {
@@ -111,10 +107,11 @@ export async function GET(request: Request) {
   } | null
 
   if (!meRes.ok || !meJson) {
-    return NextResponse.json(
+    const response = NextResponse.json(
       { code: 'STAFF_ACCESS_ERROR', message: 'Failed to inspect staff session.' },
       { status: meRes.status || 502, headers: { 'Cache-Control': 'private, no-store' } }
     )
+    return attachSideEffectCookies(response)
   }
 
   // Fail closed when grant is null or disabled (unassigned staff account -> Admin Access Pending)
@@ -134,11 +131,8 @@ export async function GET(request: Request) {
         headers: upstreamHeaders,
         cache: 'no-store',
       })
-      if (auth.mode === 'staff_iam' && userRes.status !== 401) {
-        const userRefreshed = parseRefreshedStaffIamMaxAgeSeconds(userRes.headers)
-        if (userRefreshed !== null) {
-          refreshedMaxAgeSeconds = userRefreshed
-        }
+      if (userRes.status !== 401) {
+        upstreamResponses.push({ status: userRes.status, headers: userRes.headers })
       }
       if (userRes.ok) {
         const userJson = (await userRes.json().catch(() => null)) as {
@@ -177,15 +171,5 @@ export async function GET(request: Request) {
     { status: pendingAccess ? 403 : 200, headers: { 'Cache-Control': 'private, no-store' } }
   )
 
-  if (auth.mode === 'staff_iam' && refreshedMaxAgeSeconds !== null) {
-    response.headers.append(
-      'Set-Cookie',
-      buildStaffIamSidCookieHeader(auth.sid, {
-        secure,
-        maxAgeSeconds: refreshedMaxAgeSeconds,
-      })
-    )
-  }
-
-  return response
+  return attachSideEffectCookies(response)
 }
