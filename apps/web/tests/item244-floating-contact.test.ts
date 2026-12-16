@@ -264,6 +264,25 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.match(widgetSrc, /alt=""/)
     assert.match(widgetSrc, /draggable=\{false\}/)
   })
+
+  it('Item 251: defines S2 mobile medallion (48x48 white ring + 38x38 #111111 circle + chat bubble SVG) with CSS-only responsive switching', () => {
+    const widgetSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/storefront/FloatingContactWidget.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      widgetSrc.includes('floating-contact-mobile-badge'),
+      'FloatingContactWidget.tsx must tag the mobile inner medallion badge'
+    )
+    assert.ok(
+      widgetSrc.includes('floating-contact-mobile-chat-icon'),
+      'FloatingContactWidget.tsx must expose data-testid="floating-contact-mobile-chat-icon"'
+    )
+    assert.match(widgetSrc, /hidden sm:inline-flex/)
+    assert.match(widgetSrc, /inline-flex sm:hidden/)
+    assert.match(widgetSrc, /h-\[38px\] w-\[38px\]/)
+    assert.match(widgetSrc, /shadow-\[0_6px_20px_rgba\(0,0,0,0\.16\)\]/)
+  })
 })
 
 describe('Item 244: Production Next.js & Playwright Chromium floating contact regression', () => {
@@ -705,6 +724,180 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         metrics.imgRect.y + metrics.imgRect.height < metrics.badgeRect.y + metrics.badgeRect.height,
       `[${label}] Official brand logo must stay cleanly inside the badge bounds`
     )
+
+    // On desktop (>=640px), the mobile S2 medallion must remain hidden via CSS
+    const mobileHiddenCheck = await page.evaluate(() => {
+      const mobileBadge = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-mobile-badge"]'
+      )
+      const mobileIcon = document.querySelector<SVGElement>(
+        '[data-testid="floating-contact-mobile-chat-icon"]'
+      )
+      return {
+        badgeDisplay: mobileBadge ? getComputedStyle(mobileBadge).display : 'missing',
+        iconRectWidth: mobileIcon ? mobileIcon.getBoundingClientRect().width : 0,
+      }
+    })
+    assert.equal(
+      mobileHiddenCheck.badgeDisplay,
+      'none',
+      `[${label}] Mobile S2 medallion badge must be hidden on desktop (>=640px)`
+    )
+    assert.equal(
+      mobileHiddenCheck.iconRectWidth,
+      0,
+      `[${label}] Mobile S2 chat icon must have 0 rendered width on desktop (>=640px)`
+    )
+  }
+
+  async function assertMobileS2Trigger(
+    page: Page,
+    label: string,
+    options: { open?: boolean } = {}
+  ) {
+    const isOpen = options.open ?? false
+    const trigger = page.getByTestId('floating-contact-trigger')
+    await trigger.waitFor()
+
+    assert.equal(
+      await trigger.locator('svg text').count(),
+      0,
+      `[${label}] Trigger must not contain handwritten SVG <text> markup`
+    )
+
+    const metrics = await page.evaluate((openState) => {
+      const triggerEl = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-trigger"]'
+      )
+      const desktopBadge = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-brand-badge"]'
+      )
+      const desktopLogo = document.querySelector<HTMLImageElement>(
+        '[data-testid="floating-contact-brand-logo"]'
+      )
+      const desktopChevron = document.querySelector<SVGElement>(
+        '[data-testid="floating-contact-trigger-chevron"]'
+      )
+      const mobileBadge = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-mobile-badge"]'
+      )
+      const chatIcon = document.querySelector<SVGElement>(
+        '[data-testid="floating-contact-mobile-chat-icon"]'
+      )
+      const closeIcon = document.querySelector<SVGElement>(
+        '[data-testid="floating-contact-mobile-close-icon"]'
+      )
+      if (!triggerEl || !mobileBadge) return null
+      const activeIcon = openState ? closeIcon : chatIcon
+      const triggerRect = triggerEl.getBoundingClientRect()
+      const badgeRect = mobileBadge.getBoundingClientRect()
+      const iconRect = activeIcon ? activeIcon.getBoundingClientRect() : null
+      const triggerStyle = getComputedStyle(triggerEl)
+      const badgeStyle = getComputedStyle(mobileBadge)
+      return {
+        ariaExpanded: triggerEl.getAttribute('aria-expanded'),
+        triggerBg: triggerStyle.backgroundColor,
+        triggerBackdrop: triggerStyle.backdropFilter,
+        triggerBorderColor: triggerStyle.borderTopColor,
+        triggerRect: {
+          x: triggerRect.x,
+          y: triggerRect.y,
+          width: triggerRect.width,
+          height: triggerRect.height,
+        },
+        desktopBadgeDisplay: desktopBadge
+          ? getComputedStyle(desktopBadge).display
+          : 'missing',
+        desktopLogoWidth: desktopLogo ? desktopLogo.getBoundingClientRect().width : 0,
+        desktopChevronDisplay: desktopChevron
+          ? getComputedStyle(desktopChevron).display
+          : 'missing',
+        mobileBadgeDisplay: badgeStyle.display,
+        mobileBadgeBg: badgeStyle.backgroundColor,
+        badgeRect: {
+          x: badgeRect.x,
+          y: badgeRect.y,
+          width: badgeRect.width,
+          height: badgeRect.height,
+        },
+        hasChatIcon: Boolean(chatIcon),
+        hasCloseIcon: Boolean(closeIcon),
+        iconTag: activeIcon ? activeIcon.tagName.toLowerCase() : null,
+        iconRect: iconRect
+          ? {
+              x: iconRect.x,
+              y: iconRect.y,
+              width: iconRect.width,
+              height: iconRect.height,
+            }
+          : null,
+      }
+    }, isOpen)
+
+    assert.ok(metrics, `[${label}] Missing mobile trigger or medallion badge`)
+    assert.equal(metrics.ariaExpanded, isOpen ? 'true' : 'false')
+    assert.equal(Math.round(metrics.triggerRect.width), 48)
+    assert.equal(Math.round(metrics.triggerRect.height), 48)
+    assert.equal(metrics.triggerBg, 'rgb(255, 255, 255)')
+    assert.equal(metrics.triggerBackdrop, 'none')
+    assert.equal(metrics.triggerBorderColor, 'rgb(229, 226, 220)')
+
+    // Desktop R2 brand logo & chevron must be hidden below 640px
+    assert.equal(
+      metrics.desktopBadgeDisplay,
+      'none',
+      `[${label}] Desktop brand badge must be hidden on mobile (<640px)`
+    )
+    assert.equal(
+      metrics.desktopLogoWidth,
+      0,
+      `[${label}] Desktop brand logo must have 0 rendered width on mobile (<640px)`
+    )
+    assert.equal(
+      metrics.desktopChevronDisplay,
+      'none',
+      `[${label}] Desktop chevron must be hidden on mobile (<640px)`
+    )
+
+    // Inner 38x38 obsidian black medallion centered inside 48x48 white ring
+    assert.notEqual(metrics.mobileBadgeDisplay, 'none')
+    assert.equal(metrics.mobileBadgeBg, 'rgb(17, 17, 17)')
+    assert.equal(Math.round(metrics.badgeRect.width), 38)
+    assert.equal(Math.round(metrics.badgeRect.height), 38)
+    const triggerCx = metrics.triggerRect.x + metrics.triggerRect.width / 2
+    const triggerCy = metrics.triggerRect.y + metrics.triggerRect.height / 2
+    const badgeCx = metrics.badgeRect.x + metrics.badgeRect.width / 2
+    const badgeCy = metrics.badgeRect.y + metrics.badgeRect.height / 2
+    assert.ok(
+      Math.abs(triggerCx - badgeCx) <= 1.5 && Math.abs(triggerCy - badgeCy) <= 1.5,
+      `[${label}] Mobile black medallion off-center inside 48x48 white circle`
+    )
+
+    // Active icon centered and strictly inset inside 38x38 black medallion
+    assert.equal(metrics.hasChatIcon, !isOpen)
+    assert.equal(metrics.hasCloseIcon, isOpen)
+    assert.equal(metrics.iconTag, 'svg')
+    assert.ok(metrics.iconRect, `[${label}] Missing active mobile icon rect`)
+    assert.ok(
+      metrics.iconRect.width >= 18 &&
+        metrics.iconRect.width <= 21 &&
+        metrics.iconRect.height >= 18 &&
+        metrics.iconRect.height <= 21,
+      `[${label}] Expected 19-20px mobile icon, got ${metrics.iconRect.width}x${metrics.iconRect.height}`
+    )
+    const iconCx = metrics.iconRect.x + metrics.iconRect.width / 2
+    const iconCy = metrics.iconRect.y + metrics.iconRect.height / 2
+    assert.ok(
+      Math.abs(badgeCx - iconCx) <= 1.5 && Math.abs(badgeCy - iconCy) <= 1.5,
+      `[${label}] Mobile icon off-center inside 38x38 medallion: badge=(${badgeCx},${badgeCy}), icon=(${iconCx},${iconCy})`
+    )
+    assert.ok(
+      metrics.iconRect.x > metrics.badgeRect.x &&
+        metrics.iconRect.y > metrics.badgeRect.y &&
+        metrics.iconRect.x + metrics.iconRect.width < metrics.badgeRect.x + metrics.badgeRect.width &&
+        metrics.iconRect.y + metrics.iconRect.height < metrics.badgeRect.y + metrics.badgeRect.height,
+      `[${label}] Mobile icon must remain cleanly inset inside 38x38 medallion`
+    )
   }
 
   it('renders collapsed on desktop home, expands with all 3 channels + Opt-in link, never overlaps DailyShipmentsToast, and supports Esc & outside-click focus return', async (t) => {
@@ -993,7 +1186,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const trigger = page.getByTestId('floating-contact-trigger')
       await toastCard.waitFor()
       await trigger.waitFor()
-      await assertOfficialTriggerBrandLogo(page, `mobile ${vp.width}x${vp.height} /`)
+      await assertMobileS2Trigger(page, `mobile ${vp.width}x${vp.height} / collapsed`, {
+        open: false,
+      })
 
       const toastBox = await toastCard.boundingBox()
       const triggerBox = await trigger.boundingBox()
@@ -1014,6 +1209,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       await trigger.click()
       const panel = page.getByTestId('floating-contact-panel')
       await panel.waitFor()
+      await assertMobileS2Trigger(page, `mobile ${vp.width}x${vp.height} / expanded`, {
+        open: true,
+      })
       const panelBox = await panel.boundingBox()
       assert.ok(panelBox)
       assert.equal(
@@ -1169,13 +1367,22 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       { width: 360, height: 800 },
       { width: 390, height: 844 },
     ]) {
-      const page = await openPage(t, vp, { mobile: true })
+      const page = await openPage(t, vp, {
+        mobile: true,
+        deviceScaleFactor:
+          process.env.ITEM244_MOBILE_SHOP_SCREENSHOT_PATH && vp.width === 390
+            ? 2
+            : undefined,
+      })
       await page.goto('/shop')
 
       const filterBtn = page.locator('[data-waterfall-floating-filter="true"]')
       const trigger = page.getByTestId('floating-contact-trigger')
       await filterBtn.waitFor()
       await trigger.waitFor()
+      await assertMobileS2Trigger(page, `mobile ${vp.width}x${vp.height} /shop collapsed`, {
+        open: false,
+      })
 
       const filterBox = await filterBtn.boundingBox()
       const triggerBox = await trigger.boundingBox()
@@ -1191,10 +1398,23 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         `Mobile ${vp.width}x${vp.height} /shop trigger bottom (${triggerBox.y + triggerBox.height}) should clear Filter & Sort top (${filterBox.y})`
       )
 
+      if (process.env.ITEM244_MOBILE_SHOP_SCREENSHOT_PATH && vp.width === 390) {
+        await mkdir(path.dirname(process.env.ITEM244_MOBILE_SHOP_SCREENSHOT_PATH), {
+          recursive: true,
+        })
+        await page.screenshot({
+          path: process.env.ITEM244_MOBILE_SHOP_SCREENSHOT_PATH,
+          fullPage: false,
+        })
+      }
+
       // Expanded panel also clears Filter & Sort pill and fits viewport with zero overflow
       await trigger.click()
       const panel = page.getByTestId('floating-contact-panel')
       await panel.waitFor()
+      await assertMobileS2Trigger(page, `mobile ${vp.width}x${vp.height} /shop expanded`, {
+        open: true,
+      })
       const panelBox = await panel.boundingBox()
       assert.ok(panelBox)
       assert.equal(
@@ -1218,6 +1438,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
     const trigger = page.getByTestId('floating-contact-trigger')
     await trigger.waitFor()
+    await assertMobileS2Trigger(page, 'mobile 390x844 /product/test-chain collapsed', {
+      open: false,
+    })
 
     // Ensure enough scroll room below the buy box so scrolling past the primary CTA
     // activates the mobile sticky purchase bar before reaching the footer
