@@ -470,18 +470,10 @@ function AllOrdersContent() {
   return (
     <div className="space-y-5">
       {/* Page Title Row */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('全部订单', 'All Orders')}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              '统一管理现货标品单与非标定制单（实时服务端分页、按币种净额汇总）；点击单号查看详情。',
-              'Unified server-paginated ledger for custom & standard orders with net currency totals.'
-            )}
-          </p>
-        </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {t('全部订单', 'All Orders')}
+        </h1>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
             <Download className="h-3.5 w-3.5" />
@@ -505,41 +497,35 @@ function AllOrdersContent() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardContent className="p-5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('进行中定制单', 'Active Custom')}</span>
-              <span>{t('四阶段履约', '4-Stage')}</span>
+            <div className="text-xs text-muted-foreground">
+              {t('进行中定制单', 'Active Custom')}
             </div>
             <div className="text-3xl font-bold tracking-tight tabular-nums">
               {kpiCounts.activeCustom !== null ? kpiCounts.activeCustom : '—'}
             </div>
-            <div className="text-xs text-muted-foreground">
-              {kpiCounts.activeCustom !== null
-                ? t('实时服务端计数', 'Live server count')
-                : t('统计暂不可用', 'Count unavailable')}
-            </div>
+            {kpiCounts.activeCustom === null && (
+              <div className="text-xs text-muted-foreground">
+                {t('统计暂不可用', 'Count unavailable')}
+              </div>
+            )}
           </CardContent>
         </Card>
 
         <Card>
           <CardContent className="p-5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('已付待发货现货', 'Paid Unfulfilled')}</span>
-              <span>Ready To Ship</span>
+            <div className="text-xs text-muted-foreground">
+              {t('已付待发货现货', 'Paid Unfulfilled')}
             </div>
             <div className="text-3xl font-bold tracking-tight tabular-nums">
               {kpiCounts.readyStandard !== null ? kpiCounts.readyStandard : '—'}
             </div>
-            <div className="text-xs text-muted-foreground">
-              {t('仅统计未发货且已结清现货单', 'Settled & unfulfilled standard only')}
-            </div>
           </CardContent>
         </Card>
 
         <Card>
           <CardContent className="p-5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('待付收款卡片', 'Open Payment Cards')}</span>
-              <span className="font-mono">/pay/&lt;token&gt;</span>
+            <div className="text-xs text-muted-foreground">
+              {t('待付收款卡片', 'Open Payment Cards')}
             </div>
             <div className="text-3xl font-bold tracking-tight tabular-nums">
               {kpiCounts.openCards !== null ? kpiCounts.openCards : '—'}
@@ -557,7 +543,7 @@ function AllOrdersContent() {
                   t('当前无待付卡片', 'No open cards')
                 )
               ) : (
-                t('详见收款卡片页全量分页', 'See Payment Cards page')
+                t('超过 50 张，详见卡片页', '>50 open cards')
               )}
             </div>
           </CardContent>
@@ -565,9 +551,8 @@ function AllOrdersContent() {
 
         <Card>
           <CardContent className="p-5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('当前筛选净收汇总', 'Filtered Net Totals')}</span>
-              <span>{t('全部分币种', 'All Currencies')}</span>
+            <div className="text-xs text-muted-foreground">
+              {t('当前筛选净收汇总', 'Filtered Net Totals')}
             </div>
             {totalsByCurrency.length > 0 ? (
               <div className="space-y-1" data-testid="orders-currency-totals">

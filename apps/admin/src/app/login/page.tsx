@@ -12,7 +12,6 @@ import {
   Mail,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react'
 import { adminApi, AdminApiError } from '@/lib/api-client'
 import type { StaffIamPublicConfig } from '@/lib/admin-types'
@@ -20,7 +19,7 @@ import { useAdminI18n } from '@/lib/i18n'
 import { sanitizeReturnTo } from '@/lib/bff/cookies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -248,13 +247,8 @@ function LoginFormContent() {
               <span>365</span>
               <span>D4U</span>
             </div>
-            <div>
-              <div className="text-sm font-semibold text-foreground">
-                {t('365D4U 运营台', '365D4U Console')}
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                {t('独立后台 IAM · Headless Console', 'Standalone Staff IAM · Headless Console')}
-              </div>
+            <div className="text-sm font-semibold text-foreground">
+              {t('365D4U 运营台', '365D4U Admin')}
             </div>
           </div>
           <Button
@@ -270,14 +264,8 @@ function LoginFormContent() {
         </div>
 
         <Card className="bg-white shadow-xs">
-          <CardHeader className="space-y-1">
+          <CardHeader>
             <CardTitle className="text-lg">{t('员工身份登录', 'Staff Sign In')}</CardTitle>
-            <CardDescription>
-              {t(
-                '登录 365D4U 独立运营控制台，管理定制履约、收款卡片与对账。',
-                'Sign in to the standalone 365D4U console to manage custom orders, payment cards, and reconciliation.'
-              )}
-            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             {showPendingAlert && (
@@ -359,7 +347,7 @@ function LoginFormContent() {
             ) : (
               <>
                 {showConsoleIamButton && (
-                  <div className="space-y-2.5" data-testid="login-feishu-iam-section">
+                  <div data-testid="login-feishu-iam-section">
                     <Button
                       asChild
                       className="w-full h-11 bg-[#18181b] hover:bg-zinc-800 text-white font-medium"
@@ -375,15 +363,6 @@ function LoginFormContent() {
                         </span>
                       </a>
                     </Button>
-                    <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                      <span>
-                        {t(
-                          '后台人员独立 365D IAM 认证 · 与商城客户账号完全隔离',
-                          'Dedicated 365D IAM staff auth · Completely isolated from storefront accounts'
-                        )}
-                      </span>
-                    </div>
                   </div>
                 )}
 
@@ -443,11 +422,10 @@ function LoginFormContent() {
                 {showConsoleIamButton && !showPasswordLogin && (
                   <Alert data-testid="login-password-hidden-notice">
                     <Info className="h-4 w-4" />
-                    <AlertTitle>{t('仅启用 365D IAM 登录', '365D IAM Sign-In Only')}</AlertTitle>
                     <AlertDescription>
                       {t(
-                        '当前环境已关闭应急密码登录，请使用上方 365D IAM（飞书）入口完成员工认证。',
-                        'Emergency password login is disabled in this environment. Use 365D IAM (Feishu) above to sign in.'
+                        '当前仅支持 365D IAM（飞书）登录。',
+                        '365D IAM (Feishu) sign-in only.'
                       )}
                     </AlertDescription>
                   </Alert>
@@ -471,13 +449,6 @@ function LoginFormContent() {
             )}
           </CardContent>
         </Card>
-
-        <p className="text-center text-[11px] text-muted-foreground">
-          {t(
-            '独立员工会话通过服务端 HttpOnly Cookie 安全托管，绝不复用商城客户登录态。',
-            'Staff sessions are isolated in server-side HttpOnly cookies via Next.js BFF and never share storefront customer state.'
-          )}
-        </p>
       </div>
     </div>
   )

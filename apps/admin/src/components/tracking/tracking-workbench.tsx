@@ -602,35 +602,27 @@ export function TrackingWorkbench() {
   return (
     <div className="space-y-6" data-testid="tracking-workbench">
       {/* Page Header */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {t('流量与归因监控', 'Traffic & Attribution')}
-            </h1>
-            {isSuperAdmin ? (
-              <Badge variant="default" data-testid="tracking-role-superadmin">
-                <ShieldCheck className="h-3 w-3" />
-                {t('超管可操作', 'Superadmin')}
-              </Badge>
-            ) : (
-              <Badge variant="muted" data-testid="tracking-role-readonly">
-                <Lock className="h-3 w-3" />
-                {t('只读观察', 'Read-only')}
-              </Badge>
-            )}
-            {overviewStatus === 'loaded' && overview && (
-              <Badge variant={trackingModeVariant(overview.mode)} data-testid="tracking-mode-badge">
-                {translateTrackingMode(overview.mode, locale)}
-              </Badge>
-            )}
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              '实时监控站内转化事件、UTM/广告点击归因轨迹，以及 Meta CAPI / Google Ads / GA4 / Zernio 服务端回传队列。',
-              'Monitor storefront & server conversion events, UTM/click-ID attribution trails, and Meta CAPI / Google Ads / GA4 / Zernio dispatch queues.'
-            )}
-          </p>
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            {t('流量与归因监控', 'Traffic & Attribution')}
+          </h1>
+          {isSuperAdmin ? (
+            <Badge variant="default" data-testid="tracking-role-superadmin">
+              <ShieldCheck className="h-3 w-3" />
+              {t('超管可操作', 'Superadmin')}
+            </Badge>
+          ) : (
+            <Badge variant="muted" data-testid="tracking-role-readonly">
+              <Lock className="h-3 w-3" />
+              {t('只读观察', 'Read-only')}
+            </Badge>
+          )}
+          {overviewStatus === 'loaded' && overview && (
+            <Badge variant={trackingModeVariant(overview.mode)} data-testid="tracking-mode-badge">
+              {translateTrackingMode(overview.mode, locale)}
+            </Badge>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
@@ -759,11 +751,11 @@ export function TrackingWorkbench() {
               )}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {attributionsStatus === 'error'
-              ? t('归因接口暂不可用', 'Attribution endpoint unavailable')
-              : t('涵盖订单、定制单、购物车与会话归因', 'Orders, custom orders, carts & sessions')}
-          </CardContent>
+          {attributionsStatus === 'error' && (
+            <CardContent className="text-xs text-muted-foreground">
+              {t('归因接口暂不可用', 'Attribution endpoint unavailable')}
+            </CardContent>
+          )}
         </Card>
 
         <Card data-testid="tracking-kpi-success-rate">
@@ -779,13 +771,11 @@ export function TrackingWorkbench() {
               )}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {overviewStatus === 'loaded' && overview
-              ? overview.success_rate_24h === null
-                ? t('近 24h 无真实网络回传尝试', 'No live network delivery attempts in 24h')
-                : t('按真实送达 / 总尝试数计算', 'Measured across live delivery attempts')
-              : t('等待服务恢复后刷新', 'Retry once backend recovers')}
-          </CardContent>
+          {overviewStatus === 'loaded' && overview && overview.success_rate_24h === null && (
+            <CardContent className="text-xs text-muted-foreground">
+              {t('近 24h 无回传尝试', 'No attempts in 24h')}
+            </CardContent>
+          )}
         </Card>
 
         <Card
@@ -818,8 +808,8 @@ export function TrackingWorkbench() {
           <CardContent className="text-xs text-muted-foreground tabular-nums">
             {overviewStatus === 'loaded' && overview
               ? t(
-                  `失败 ${formatLocaleNumber(overview.counts.failed ?? 0, locale)} · 部分失败 ${formatLocaleNumber(overview.counts.partial_failed ?? 0, locale)}（点击排查）`,
-                  `Failed ${formatLocaleNumber(overview.counts.failed ?? 0, locale)} · Partial ${formatLocaleNumber(overview.counts.partial_failed ?? 0, locale)} (Inspect)`
+                  `失败 ${formatLocaleNumber(overview.counts.failed ?? 0, locale)} · 部分失败 ${formatLocaleNumber(overview.counts.partial_failed ?? 0, locale)}`,
+                  `Failed ${formatLocaleNumber(overview.counts.failed ?? 0, locale)} · Partial ${formatLocaleNumber(overview.counts.partial_failed ?? 0, locale)}`
                 )
               : t('暂未获取失败统计', 'Failure count unavailable')}
           </CardContent>
@@ -896,22 +886,6 @@ export function TrackingWorkbench() {
                       </Badge>
                     </div>
                   </div>
-                  <CardDescription>
-                    {overview.mode === 'production'
-                      ? t(
-                          '当前处于生产回传模式，派发与补发将发送真实广告转化，写操作均需二次确认。',
-                          'Production mode delivers real conversion events; write operations require explicit confirmation.'
-                        )
-                      : overview.mode === 'test'
-                        ? t(
-                            '当前处于测试模式，事件将携带 Test Event Code 发往平台测试通道。',
-                            'Test mode routes conversion events using the configured Test Event Code.'
-                          )
-                        : t(
-                            '当前处于演练模式，仅记录本地队列与模拟日志，不触发外部网络请求。',
-                            'Dry-run mode records events locally without external network calls.'
-                          )}
-                  </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {overview.warnings.length > 0 && (
@@ -967,14 +941,8 @@ export function TrackingWorkbench() {
               <Card>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base">
-                    {t('Outbox 状态分布（点击直达筛选）', 'Outbox Status Breakdown')}
+                    {t('Outbox 状态分布', 'Outbox Status')}
                   </CardTitle>
-                  <CardDescription>
-                    {t(
-                      '点击任一状态卡片将自动跳转至事件流并按该状态筛选。',
-                      'Click any status card to jump directly into the filtered event stream.'
-                    )}
-                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -1619,18 +1587,10 @@ export function TrackingWorkbench() {
           <Card>
             <CardHeader className="pb-3">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Activity className="h-4 w-4" />
-                    {t('广告平台回传队列', 'Ad Platform Dispatch Queue')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t(
-                      '按服务端真实状态独立分页查询，集中排查 Meta CAPI / Google Ads / GA4 / Zernio 回传失败原因并执行安全补发。',
-                      'Server-backed queue with independent pagination to inspect failures and trigger safe replays.'
-                    )}
-                  </CardDescription>
-                </div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Activity className="h-4 w-4" />
+                  {t('广告平台回传队列', 'Ad Platform Dispatch Queue')}
+                </CardTitle>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {overviewStatus === 'loaded' &&

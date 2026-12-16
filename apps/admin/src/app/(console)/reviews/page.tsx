@@ -1242,24 +1242,16 @@ export default function ReviewsModerationPage() {
   return (
     <div className="space-y-5">
       {/* Page Header + Moderation Policy Status Bar (P2-1: explicit error chip with Retry) */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {t('评价与问答审核', 'Reviews & Q&A Moderation')}
-            </h1>
-            {!pendingHasError && pendingTotalCount > 0 && (
-              <Badge variant="warning" className="tabular-nums" data-testid="pending-queue-badge">
-                {t(`${pendingTotalCount} 条待审`, `${pendingTotalCount} Pending`)}
-              </Badge>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(
-              '统一审核店铺星级评价与商品问答，优先清理待审队列并回复买家提问。',
-              'Moderate storefront reviews and product Q&A, clear the pending queue first, and answer buyer questions.'
-            )}
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            {t('评价与问答审核', 'Reviews & Q&A Moderation')}
+          </h1>
+          {!pendingHasError && pendingTotalCount > 0 && (
+            <Badge variant="warning" className="tabular-nums" data-testid="pending-queue-badge">
+              {t(`${pendingTotalCount} 条待审`, `${pendingTotalCount} Pending`)}
+            </Badge>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2" data-testid="moderation-policy-bar">
@@ -1341,12 +1333,8 @@ export default function ReviewsModerationPage() {
       {readOnlyAll && (
         <Alert variant="warning" data-testid="reviews-readonly-alert">
           <Lock className="h-4 w-4" />
-          <AlertTitle>{t('当前为只读查看模式', 'Read-Only Moderation View')}</AlertTitle>
           <AlertDescription>
-            {t(
-              '当前员工账号具备评价与问答查看权限，审核通过、隐藏、删除、回复及修改策略操作需超级管理员权限。',
-              'Your account has read access; approving, hiding, deleting, replying, and updating moderation policies require superadmin.'
-            )}
+            {t('仅只读查看，审核与改策略需超管权限。', 'Read-only; moderation requires superadmin.')}
           </AlertDescription>
         </Alert>
       )}
@@ -1392,13 +1380,7 @@ export default function ReviewsModerationPage() {
 
         {/* TAB 1: PENDING QUEUE (PRIORITY) */}
         <TabsContent value="pending" className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">
-              {t(
-                '合并展示待审状态的店铺星级评价与商品问答，按提交时间倒序排列。',
-                'Combined pending store reviews and product Q&A sorted newest first.'
-              )}
-            </span>
+          <div className="flex items-center justify-end">
             <Button
               type="button"
               size="sm"
@@ -1439,9 +1421,6 @@ export default function ReviewsModerationPage() {
                 <CheckCircle2 className="h-8 w-8 text-emerald-600" />
                 <p className="text-sm font-medium text-foreground">
                   {t('当前待审队列已全部清空', 'All caught up — no pending reviews or Q&A')}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {t('可切换至「店铺星级评价」或「商品问答与评论」查看历史记录。', 'Switch tabs to browse approved or hidden history.')}
                 </p>
               </CardContent>
             </Card>
@@ -2186,8 +2165,8 @@ export default function ReviewsModerationPage() {
                             </Badge>
                             <span className="text-xs text-muted-foreground">
                               {t(
-                                '以店铺客服名义回复此提问并立即公开（官方认证标需经后端核验的员工身份）',
-                                'Publishes immediately as a store reply (Official badge requires a verified staff identity)'
+                                '立即公开（官方认证标需后端核验员工身份）',
+                                'Publishes immediately (Official badge requires a verified staff identity)'
                               )}
                             </span>
                           </div>
@@ -2274,8 +2253,8 @@ export default function ReviewsModerationPage() {
             <DialogTitle>{t('确认删除该条记录？', 'Confirm Deletion?')}</DialogTitle>
             <DialogDescription>
               {t(
-                '该条评价/问答将被移入回收站并从前台隐藏，操作可审计追溯。',
-                'This entry will be marked as trashed and hidden from the storefront.'
+                '移入回收站并从前台隐藏。',
+                'Moves this entry to trash and hides it from the storefront.'
               )}
             </DialogDescription>
           </DialogHeader>
@@ -2318,12 +2297,6 @@ export default function ReviewsModerationPage() {
                 ? t('店铺星级评价审核策略', 'Store Reviews Moderation Policy')
                 : t('商品问答与评论审核策略', 'Product Q&A Moderation Policy')}
             </DialogTitle>
-            <DialogDescription>
-              {t(
-                '配置新提交内容是否默认进入待审队列，以及自动拦截敏感词列表。',
-                'Configure whether new submissions require manual approval and manage blocked keywords.'
-              )}
-            </DialogDescription>
           </DialogHeader>
 
           {settingsConflictError && (
@@ -2421,21 +2394,16 @@ export default function ReviewsModerationPage() {
             <Alert variant="warning">
               <Lock className="h-4 w-4" />
               <AlertDescription>
-                {t('当前账号仅可查看审核策略，修改需超级管理员权限。', 'Read-only policy view; saving requires superadmin.')}
+                {t('仅只读查看，修改需超管权限。', 'Read-only; saving requires superadmin.')}
               </AlertDescription>
             </Alert>
           )}
 
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
-              <div>
-                <Label htmlFor="settings-require-approval" className="cursor-pointer">
-                  {t('开启先审后发', 'Require Approval Before Publishing')}
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  {t('建议开启，所有买家新评价先进入待审队列。', 'Recommended: hold new buyer submissions in Pending.')}
-                </p>
-              </div>
+              <Label htmlFor="settings-require-approval" className="cursor-pointer">
+                {t('开启先审后发', 'Require Approval Before Publishing')}
+              </Label>
               <Switch
                 id="settings-require-approval"
                 data-testid="settings-require-approval-switch"

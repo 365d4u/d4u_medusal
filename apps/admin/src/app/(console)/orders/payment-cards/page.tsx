@@ -38,7 +38,7 @@ import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -819,12 +819,6 @@ function PaymentCardsContent() {
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">
           {t('收款卡片 & 建草稿', 'Payment Cards & Custom Drafts')}
         </h1>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {t(
-            '选客户 → 同页新建轻量定制草稿 → 自由混勾同客户同币种待付项 → 生成结构化 /pay/<token> 收款卡片。',
-            'Select customer, create inline drafts, bundle same-currency payables, and issue structured /pay/<token> cards.'
-          )}
-        </p>
       </div>
 
       {/* Main Two-Column Composer */}
@@ -837,12 +831,6 @@ function PaymentCardsContent() {
               <CardTitle className="text-sm">
                 {t('1. 选择或定位客户', '1. Select Customer')}
               </CardTitle>
-              <CardDescription className="text-xs">
-                {t(
-                  '搜索 Medusa 客户或输入邮箱定位待付项；切换不同客户将清空旧选择与草稿。',
-                  'Search Medusa customers or enter email; switching to another customer resets prior state.'
-                )}
-              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="flex gap-2">
@@ -972,11 +960,8 @@ function PaymentCardsContent() {
               ) : payables.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
                   {selectedCustomerEmail
-                    ? t(
-                        '该客户暂无可收款的定制草稿或进行中定制单（已发货/取消/完成单不入可收池），可在下方同页新建草稿。',
-                        'No eligible draft or active custom orders for this customer. Create a draft below.'
-                      )
-                    : t('请先选择或定位客户邮箱。', 'Select a customer above first.')}
+                    ? t('该客户暂无可收款项目，可在下方新建草稿。', 'No eligible payable items. Create a draft below.')
+                    : t('请先选择客户邮箱。', 'Select a customer above first.')}
                 </div>
               ) : (
                 <div className="space-y-2.5" data-testid="payables-list">
@@ -1081,12 +1066,6 @@ function PaymentCardsContent() {
                   )}
                 </div>
               </div>
-              <CardDescription className="text-xs">
-                {t(
-                  '挂靠通用实体 SKU 保障 iOS 结算合规，支持参考商品一键带入 Item 233 建议定金与预估总价（不覆盖已手工编辑的金额）。',
-                  'Anchored to the physical generic SKU for iOS compliance. Auto-filled pricing never overwrites manual edits.'
-                )}
-              </CardDescription>
             </CardHeader>
             <CardContent>
               <form
@@ -1213,12 +1192,6 @@ function PaymentCardsContent() {
                 <CreditCard className="h-4 w-4" />
                 <span>{t('收款卡片汇总与生成', 'Payment Card Summary')}</span>
               </CardTitle>
-              <CardDescription className="text-xs">
-                {t(
-                  '生成唯一结构化收款链接，支持 PayPal / Oceanpayment / Apple Pay / 分期支付。',
-                  'Generates a single structured /pay/<token> checkout card.'
-                )}
-              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="rounded-xl border border-border bg-[#fafafa] p-4 space-y-2.5">
@@ -1398,12 +1371,7 @@ function PaymentCardsContent() {
       {/* Bottom History List */}
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-3">
-          <div>
-            <CardTitle className="text-base">{t('收款卡片历史列表', 'Payment Card History')}</CardTitle>
-            <CardDescription className="text-xs">
-              {t('完整展示 5 种状态与开卡/实付金额，支持分页与单卡作废。', 'Shows all 5 statuses and card vs settled totals.')}
-            </CardDescription>
-          </div>
+          <CardTitle className="text-base">{t('收款卡片历史列表', 'Payment Card History')}</CardTitle>
           <div className="flex flex-wrap items-center gap-2">
             <Select
               value={cardsScope}

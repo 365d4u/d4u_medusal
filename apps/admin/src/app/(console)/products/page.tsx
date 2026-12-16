@@ -452,18 +452,10 @@ export default function ProductsAndCategoriesPage() {
   return (
     <div className="space-y-5">
       {/* Page Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('商品与分类', 'Products & Categories')}
-          </h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(
-              '一体化管理商品目录、定制商品报价区间、R2 视频素材、扩展属性与树形分类。',
-              'Unified catalog for retail & custom-quote products, R2 videos, extended attributes, and category hierarchy.'
-            )}
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">
+          {t('商品与分类', 'Products & Categories')}
+        </h1>
 
         <div className="flex items-center gap-2">
           {mainTab === 'products' ? (

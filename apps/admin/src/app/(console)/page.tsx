@@ -22,7 +22,7 @@ import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -253,17 +253,9 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('工作台', 'Operations Dashboard')}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              '实时聚合定制单履约、现货待发货、活跃收款卡片与异常告警，点击任意单号进入抽屉详情。',
-              'Live overview of custom fulfillment, standard orders, active payment cards, and alerts.'
-            )}
-          </p>
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {t('工作台', 'Operations Dashboard')}
+        </h1>
         <Button variant="outline" size="sm" onClick={() => void loadAll()}>
           <RefreshCw className="h-3.5 w-3.5" />
           <span>{t('刷新数据', 'Refresh')}</span>
@@ -274,9 +266,8 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card data-testid="kpi-custom-orders">
           <CardContent className="p-5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('进行中定制单', 'Active Custom Orders')}</span>
-              <span>{t('四阶段履约', '4-Stage')}</span>
+            <div className="text-xs text-muted-foreground">
+              {t('进行中定制单', 'Active Custom Orders')}
             </div>
             {customKpi.loading ? (
               <Skeleton className="h-9 w-20" />
@@ -302,32 +293,25 @@ export default function DashboardPage() {
 
         <Card data-testid="kpi-standard-orders">
           <CardContent className="p-5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('已付待发货现货', 'Paid Unfulfilled')}</span>
-              <span>Ready To Ship</span>
+            <div className="text-xs text-muted-foreground">
+              {t('已付待发货现货', 'Paid Unfulfilled')}
             </div>
             {standardKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : standardKpi.error ? (
               <div className="text-xs text-red-700 py-1">{standardKpi.error}</div>
             ) : (
-              <>
-                <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
-                  {standardKpi.data?.pendingCount ?? '—'}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {t('服务端精确统计（已结清且未发货）', 'Exact server count (settled & unfulfilled)')}
-                </div>
-              </>
+              <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
+                {standardKpi.data?.pendingCount ?? '—'}
+              </div>
             )}
           </CardContent>
         </Card>
 
         <Card data-testid="kpi-payment-cards">
           <CardContent className="p-5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('活跃待付收款卡片', 'Open Payment Cards')}</span>
-              <span className="font-mono">/pay/&lt;token&gt;</span>
+            <div className="text-xs text-muted-foreground">
+              {t('活跃待付收款卡片', 'Open Payment Cards')}
             </div>
             {cardsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
@@ -363,9 +347,8 @@ export default function DashboardPage() {
 
         <Card data-testid="kpi-alerts">
           <CardContent className="p-5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t('支付异常 / Outbox 死信', 'Anomalies & Outbox')}</span>
-              <span>{t('实时风控', 'Monitor')}</span>
+            <div className="text-xs text-muted-foreground">
+              {t('支付异常 / Outbox 死信', 'Anomalies & Outbox')}
             </div>
             {alertsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
@@ -410,9 +393,6 @@ export default function DashboardPage() {
           <div className="mt-3 text-sm font-semibold text-foreground">
             {t('新建定制草稿与发卡', 'New Draft & Payment Card')}
           </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {t('同页建轻量草稿、合并多项生成 /pay 卡片', 'Bundle drafts & balances into one card')}
-          </div>
         </Link>
 
         <Link
@@ -425,9 +405,6 @@ export default function DashboardPage() {
           </div>
           <div className="mt-3 text-sm font-semibold text-foreground">
             {t('定制四阶段履约看板', '4-Stage Custom Kanban')}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {t('平面概念 → 3D → 工厂生产 → 正式发货', '2D Concept → 3D → Production → Ship')}
           </div>
         </Link>
 
@@ -442,9 +419,6 @@ export default function DashboardPage() {
           <div className="mt-3 text-sm font-semibold text-foreground">
             {t('查看全部订单', 'All Unified Orders')}
           </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {t('统一管理现货标品单与非标定制单', 'Manage custom & ready-to-ship orders')}
-          </div>
         </Link>
 
         <Link
@@ -458,21 +432,13 @@ export default function DashboardPage() {
           <div className="mt-3 text-sm font-semibold text-foreground">
             {t('处理对账异常与退款', 'Reconciliation & Refunds')}
           </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {t('异常捕获排查、定制单退款、Outbox 重试', 'Anomalies, refunds & outbox replay')}
-          </div>
         </Link>
       </div>
 
       {/* Recent 8 Orders */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between pb-3">
-          <div>
-            <CardTitle className="text-base">{t('最近 8 条订单速览', 'Recent 8 Orders')}</CardTitle>
-            <CardDescription className="text-xs">
-              {t('点击任意行在右侧滑出订单履约详情抽屉', 'Click any order row to inspect details')}
-            </CardDescription>
-          </div>
+          <CardTitle className="text-base">{t('最近 8 条订单速览', 'Recent 8 Orders')}</CardTitle>
           <Button variant="outline" size="sm" asChild>
             <Link href="/orders">{t('查看全部订单', 'View All')}</Link>
           </Button>

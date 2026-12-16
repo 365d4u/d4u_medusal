@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
-import { AlertTriangle, Archive, Lock, RefreshCw, Search, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Lock, RefreshCw, Search, ShieldAlert } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
 import type { LegacyInvoiceRecord } from '@/lib/admin-types'
 import { formatDateTime, formatMajorMoney, translateLegacyStatus } from '@/lib/format'
@@ -12,7 +12,6 @@ import {
 } from '@/lib/legacy-wp-adapter'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,7 +20,6 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
@@ -176,41 +174,15 @@ function LegacyArchiveContent() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              {t('历史归档（只读）', 'Legacy Archive (Read-Only)')}
-            </h1>
-            <Badge variant="muted" className="gap-1">
-              <Lock className="h-3 w-3" />
-              <span>{t('只读归档', 'Read-Only')}</span>
-            </Badge>
-          </div>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              '用于过渡期核查老 WooCommerce 历史订单与历史 Invoice 账单，严禁在此新建老账单。',
-              'Transitional read-only archive for historical WooCommerce orders and legacy invoices.'
-            )}
-          </p>
-        </div>
+      <div className="flex items-center gap-2.5">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {t('历史归档（只读）', 'Legacy Archive (Read-Only)')}
+        </h1>
+        <Badge variant="muted" className="gap-1">
+          <Lock className="h-3 w-3" />
+          <span>{t('只读归档', 'Read-Only')}</span>
+        </Badge>
       </div>
-
-      <Alert data-testid="legacy-readonly-banner">
-        <Archive className="h-4 w-4" />
-        <AlertTitle>
-          {t(
-            '过渡期只读历史归档（老 WooCommerce 订单 & 老 Invoice 账单）',
-            'Transitional Read-Only Archive (Legacy WooCommerce & Legacy Invoices)'
-          )}
-        </AlertTitle>
-        <AlertDescription>
-          {t(
-            '本页面严格锁定为只读模式，仅支持按编号检索、分页浏览与抽屉查看历史详情。如需向客户发起新收款，请统一前往「收款卡片 & 建草稿」。',
-            'Strictly read-only for lookup and reconciliation. Creating legacy invoices is disabled; use Payment Cards & Drafts for all new collections.'
-          )}
-        </AlertDescription>
-      </Alert>
 
       <Tabs value={activeTab} onValueChange={v => setActiveTab(v as 'wp' | 'invoices')}>
         <TabsList>
@@ -495,9 +467,6 @@ function LegacyArchiveContent() {
         >
           <SheetHeader>
             <SheetTitle className="tabular-nums">WP #{selectedWp?.displayNumber}</SheetTitle>
-            <SheetDescription>
-              {t('老 WooCommerce 历史订单（只读快照）', 'Legacy WooCommerce Snapshot (Read-Only)')}
-            </SheetDescription>
           </SheetHeader>
           <ScrollArea className="flex-1 px-6 py-5">
             {selectedWp && (
@@ -592,9 +561,6 @@ function LegacyArchiveContent() {
             <SheetTitle className="tabular-nums">
               Invoice #{selectedInvoice?.display_id}
             </SheetTitle>
-            <SheetDescription>
-              {t('历史 Invoice 账单（只读核查）', 'Legacy Invoice Snapshot (Read-Only)')}
-            </SheetDescription>
           </SheetHeader>
           <ScrollArea className="flex-1 px-6 py-5">
             {selectedInvoice && (

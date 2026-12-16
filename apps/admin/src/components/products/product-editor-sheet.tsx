@@ -71,7 +71,6 @@ import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
@@ -1082,17 +1081,6 @@ export function ProductEditorSheet({
               </Badge>
             )}
           </div>
-          <SheetDescription>
-            {activeId
-              ? t(
-                  '一体化管理商品基础资料、定制报价规则、图片素材、商品视频及扩展属性。',
-                  'Manage product details, custom quote pricing, media gallery, R2 video, and extended attributes.'
-                )
-              : t(
-                  '填写基础信息与初始规格选项后创建商品，随后可继续配置定制报价与视频素材。',
-                  'Enter basic details and initial options to create the product, then configure custom pricing and media.'
-                )}
-          </SheetDescription>
         </SheetHeader>
 
         <div className="border-b border-border px-6 py-2.5 bg-zinc-50/70 shrink-0">
@@ -1154,11 +1142,10 @@ export function ProductEditorSheet({
                   {!canWriteNative && (
                     <Alert variant="warning" className="mb-4" data-testid="product-basic-readonly-alert">
                       <Lock className="h-4 w-4" />
-                      <AlertTitle>{t('仅超管可修改原生商品资料', 'Superadmin Required for Native Product Edits')}</AlertTitle>
                       <AlertDescription>
                         {t(
-                          '当前员工账号对基础资料、分类归属及图片为只读模式；您仍可在「定价与定制报价」和「图片、视频与属性」标签中编辑定制报价规则、扩展属性与视频。',
-                          'Basic details, taxonomy, and images are read-only for standard staff; you can still edit custom pricing specs, extended attributes, and R2 video.'
+                          '基础信息、分类与图片仅超管可改；定制报价、扩展属性与视频仍可编辑。',
+                          'Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
                         )}
                       </AlertDescription>
                     </Alert>
@@ -1243,12 +1230,12 @@ export function ProductEditorSheet({
                             <Info className="h-4 w-4 text-zinc-700 mt-0.5 shrink-0" />
                             <div className="text-xs text-muted-foreground space-y-1">
                               <div className="font-semibold text-foreground">
-                                {t('初始规格选项与变体配置（新建必填）', 'Initial Product Options & Default Variant')}
+                                {t('初始规格选项与变体（新建必填）', 'Initial Options & Variant (Required)')}
                               </div>
                               <p>
                                 {t(
-                                  '新建商品须包含至少一个规格选项。若作为标准标品直接上架销售，创建后还需完善变体定价、销售渠道与配送档案。',
-                                  'At least one product option is required to create a product. Publishing a sellable retail item also requires variant prices, sales channel, and shipping profile.'
+                                  '标品上架还需配置变体价格与销售渠道。',
+                                  'Retail items also need variant prices & sales channel.'
                                 )}
                               </p>
                             </div>
@@ -1584,7 +1571,7 @@ export function ProductEditorSheet({
                         <Alert variant="warning">
                           <Lock className="h-4 w-4" />
                           <AlertDescription>
-                            {t('当前账号仅支持查看报价规格，无法保存修改。', 'Read-only access to pricing specifications.')}
+                            {t('仅只读查看。', 'Read-only.')}
                           </AlertDescription>
                         </Alert>
                       )}
@@ -1609,18 +1596,10 @@ export function ProductEditorSheet({
                               {
                                 value: 'standard' as const,
                                 title: t('标准标品', 'Standard Retail'),
-                                desc: t(
-                                  '直接按 Medusa 变体标价售卖与加购结账。',
-                                  'Uses Medusa variant retail prices for standard checkout.'
-                                ),
                               },
                               {
                                 value: 'custom_quote' as const,
                                 title: t('定制询价', 'Custom Quote'),
-                                desc: t(
-                                  '展示估价区间与启动定金，引导客服或定制流程报价。',
-                                  'Displays estimated range & starting deposit for bespoke orders.'
-                                ),
                               },
                             ] as const
                           ).map(opt => {
@@ -1636,23 +1615,20 @@ export function ProductEditorSheet({
                                 onClick={() => handlePricingModeChange(opt.value)}
                                 className={
                                   selected
-                                    ? 'flex flex-col items-start gap-1 rounded-lg border-2 border-zinc-900 bg-zinc-50 px-4 py-3 text-left transition-colors cursor-pointer disabled:opacity-60'
-                                    : 'flex flex-col items-start gap-1 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-zinc-50 transition-colors cursor-pointer disabled:opacity-60'
+                                    ? 'flex w-full items-center justify-between gap-2 rounded-lg border-2 border-zinc-900 bg-zinc-50 px-4 py-3 text-left transition-colors cursor-pointer disabled:opacity-60'
+                                    : 'flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-zinc-50 transition-colors cursor-pointer disabled:opacity-60'
                                 }
                               >
-                                <div className="flex w-full items-center justify-between gap-2">
-                                  <span className="text-sm font-semibold text-foreground">
-                                    {opt.title}
-                                  </span>
-                                  <span
-                                    className={
-                                      selected
-                                        ? 'h-4 w-4 rounded-full border-[5px] border-zinc-900 bg-white'
-                                        : 'h-4 w-4 rounded-full border border-zinc-400 bg-white'
-                                    }
-                                  />
-                                </div>
-                                <span className="text-xs text-muted-foreground">{opt.desc}</span>
+                                <span className="text-sm font-semibold text-foreground">
+                                  {opt.title}
+                                </span>
+                                <span
+                                  className={
+                                    selected
+                                      ? 'h-4 w-4 rounded-full border-[5px] border-zinc-900 bg-white'
+                                      : 'h-4 w-4 rounded-full border border-zinc-400 bg-white'
+                                  }
+                                />
                               </button>
                             )
                           })}
@@ -1812,8 +1788,8 @@ export function ProductEditorSheet({
                               </div>
                               <p className="text-xs text-muted-foreground">
                                 {t(
-                                  '当前商城定制商品入口统一引导联系客服核价发卡；此开关仅同步保存后端预留标志，不会直接开放前台自助结账。',
-                                  'Storefront bespoke CTAs currently route through concierge inquiry; this flag is stored as a reserved backend setting and does not enable direct self-serve checkout yet.'
+                                  '仅后端预留，暂不开放前台自助结账。',
+                                  'Backend reserved; does not enable storefront self-serve checkout yet.'
                                 )}
                               </p>
                             </div>
@@ -1900,16 +1876,6 @@ export function ProductEditorSheet({
                         </div>
                       ) : (
                         <div className="space-y-4">
-                          <Alert variant="default" data-testid="pricing-standard-notice">
-                            <AlertTitle>{t('标准标品模式说明', 'Standard Retail Mode')}</AlertTitle>
-                            <AlertDescription>
-                              {t(
-                                '切换并保存为「标准标品」后，前台将隐藏定制估价区间与定金提示，使用下方变体基础价。修改基础美元价时将完整保留其余币种、区域规则价与阶梯价。',
-                                'Saving as Standard uses variant base prices below. Editing the base USD price preserves all other currencies, regional rules, and tiered prices.'
-                              )}
-                            </AlertDescription>
-                          </Alert>
-
                           {/* P0-1: Lossless Standard Variants Price Table */}
                           <div className="rounded-lg border border-border overflow-hidden">
                             <div className="bg-zinc-50 px-4 py-2.5 border-b border-border flex items-center justify-between">
@@ -2052,17 +2018,9 @@ export function ProductEditorSheet({
                   {/* Product Images & Thumbnail */}
                   <div className="rounded-lg border border-border bg-white p-4 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-foreground">
-                          {t('商品图片与主图', 'Product Images & Thumbnail')}
-                        </h3>
-                        <p className="text-xs text-muted-foreground">
-                          {t(
-                            '支持上传 JPEG/PNG/WebP/GIF 图片或添加链接，保存时完整保留既有图片 ID 与关联。',
-                            'Upload JPEG/PNG/WebP/GIF images or add by URL; existing image IDs are preserved.'
-                          )}
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('商品图片与主图', 'Product Images & Thumbnail')}
+                      </h3>
                       {canWriteNative ? (
                         <div className="flex items-center gap-2">
                           <input
@@ -2174,17 +2132,9 @@ export function ProductEditorSheet({
                   {/* R2 Video & Extended Attributes Form (P0-3 HARD LOCK) */}
                   <div className="rounded-lg border border-border bg-white p-4 space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-foreground">
-                          {t('R2 商品视频与扩展属性', 'R2 Product Video & Extended Attributes')}
-                        </h3>
-                        <p className="text-xs text-muted-foreground">
-                          {t(
-                            '支持 Cloudflare R2 直传 MP4 视频与商品扩展卖点配置，保存时仅合并本区字段，不覆盖无关元数据。',
-                            'Supports direct Cloudflare R2 MP4 video uploads and extended product attributes with safe metadata merging.'
-                          )}
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('R2 商品视频与扩展属性', 'R2 Product Video & Extended Attributes')}
+                      </h3>
                       {attrsDirty && isAttrsLoaded && (
                         <Badge variant="warning">{t('有未保存修改', 'Unsaved')}</Badge>
                       )}
