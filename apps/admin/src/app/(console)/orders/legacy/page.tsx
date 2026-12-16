@@ -57,6 +57,20 @@ function LegacyArchiveContent() {
   const [activeTab, setActiveTab] = React.useState<'wp' | 'invoices'>(initialTab)
 
   React.useEffect(() => {
+    const paramTab = searchParams.get('tab')
+    const paramSearch = searchParams.get('search')
+    if (paramTab === 'invoices' && canInv) {
+      setActiveTab('invoices')
+    } else if (paramTab === 'wp' && canWp) {
+      setActiveTab('wp')
+    }
+    if (paramSearch !== null) {
+      setInvQuery(paramSearch)
+      setInvOffset(0)
+    }
+  }, [searchParams, canWp, canInv])
+
+  React.useEffect(() => {
     if (activeTab === 'wp' && !canWp && canInv) setActiveTab('invoices')
     if (activeTab === 'invoices' && !canInv && canWp) setActiveTab('wp')
   }, [activeTab, canWp, canInv])

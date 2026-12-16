@@ -65,6 +65,41 @@ export function formatMajorMoney(
   return formatMoney(Math.round(numeric * 100), currencyCode, { unpricedLabel })
 }
 
+export interface CurrencyCentsBucket {
+  currencyCode: string
+  totalCents: number
+  count: number
+}
+
+/**
+ * Aggregates card amounts strictly separated by currency_code (never sums USD + EUR together).
+ */
+export function groupCentsByCurrency(
+  items: ReadonlyArray<{ currency_code?: string | null; total_amount_cents?: number | null }>
+): CurrencyCentsBucket[] {
+  const map = new Map<string, CurrencyCentsBucket>()
+  for (const item of items) {
+    const code = (item.currency_code || 'usd').trim().toLowerCase()
+    const cents =
+      typeof item.total_amount_cents === 'number' && Number.isFinite(item.total_amount_cents)
+        ? Math.trunc(item.total_amount_cents)
+        : 0
+    const existing = map.get(code)
+    if (existing) {
+      existing.totalCents += cents
+      existing.count += 1
+    } else {
+      map.set(code, { currencyCode: code, totalCents: cents, count: 1 })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.currencyCode.localeCompare(b.currencyCode))
+}
+
+export function formatCurrencyBucketsSummary(buckets: readonly CurrencyCentsBucket[]): string {
+  if (buckets.length === 0) return '—'
+  return buckets.map(b => formatMoney(b.totalCents, b.currencyCode)).join(' + ')
+}
+
 export function parseMajorToCents(
   raw: string,
   options: { allowZero?: boolean; maxCents?: number } = {}
@@ -93,12 +128,14 @@ export function formatCentsToInput(cents: number | null | undefined): string {
   return `${whole}.${frac}`
 }
 
-export function formatDateTime(iso: string | null | undefined, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+export function formatDateTime(
+  iso: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
   if (!iso) return '—'
-  const normalized =
-    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(iso.trim())
-      ? `${iso.trim().replace(' ', 'T')}Z`
-      : iso
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(iso.trim())
+    ? `${iso.trim().replace(' ', 'T')}Z`
+    : iso
   const ts = Date.parse(normalized)
   if (!Number.isFinite(ts)) return iso
   return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
@@ -192,6 +229,137 @@ export function translateBlockingReason(reason: string, locale: 'zh-CN' | 'en' =
     ORDER_NOT_READY_TO_SHIP: 'Order not ready to ship',
   }
   return (locale === 'en' ? en[reason] : zh[reason]) ?? reason
+}
+
+export function translateOrderStatus(status: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  const zh: Record<string, string> = {
+    draft: '草稿',
+    active: '进行中',
+    shipped: '已发货',
+    completed: '已完成',
+    cancelled: '已取消',
+    canceled: '已取消',
+    review: '待复核',
+  }
+  const en: Record<string, string> = {
+    draft: 'Draft',
+    active: 'Active',
+    shipped: 'Shipped',
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+    canceled: 'Cancelled',
+    review: 'Review',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
+}
+
+export function translatePaymentStatus(status: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  const zh: Record<string, string> = {
+    unpaid: '未支付',
+    partial: '部分收款',
+    settled: '已结清',
+    overpaid: '超额收款',
+    review: '支付待复核',
+    paid: '已支付',
+  }
+  const en: Record<string, string> = {
+    unpaid: 'Unpaid',
+    partial: 'Partial',
+    settled: 'Settled',
+    overpaid: 'Overpaid',
+    review: 'Review',
+    paid: 'Paid',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
+}
+
+export function translateFulfillmentStatus(
+  status: string,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  const zh: Record<string, string> = {
+    unfulfilled: '待发货',
+    partially_fulfilled: '部分配货',
+    fulfilled: '已配货',
+    partially_shipped: '部分发货',
+    shipped: '已发货',
+    partially_delivered: '部分送达',
+    delivered: '已送达',
+    design: '设计阶段',
+    production: '工厂生产',
+    ready_to_ship: '待发货',
+    manual: '人工履约',
+    review: '履约待复核',
+  }
+  const en: Record<string, string> = {
+    unfulfilled: 'Unfulfilled',
+    partially_fulfilled: 'Partially Fulfilled',
+    fulfilled: 'Fulfilled',
+    partially_shipped: 'Partially Shipped',
+    shipped: 'Shipped',
+    partially_delivered: 'Partially Delivered',
+    delivered: 'Delivered',
+    design: 'Design',
+    production: 'Production',
+    ready_to_ship: 'Ready to Ship',
+    manual: 'Manual',
+    review: 'Review',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
+}
+
+export function translateRefundStatus(status: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  const zh: Record<string, string> = {
+    pending: '处理中',
+    succeeded: '已成功',
+    failed: '已失败',
+  }
+  const en: Record<string, string> = {
+    pending: 'Pending',
+    succeeded: 'Succeeded',
+    failed: 'Failed',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
+}
+
+export function translateOutboxStatus(status: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  const zh: Record<string, string> = {
+    pending: '待投递',
+    processing: '投递中',
+    delivered: '已送达',
+    dead_letter: '死信',
+    suppressed: '已抑制',
+  }
+  const en: Record<string, string> = {
+    pending: 'Pending',
+    processing: 'Processing',
+    delivered: 'Delivered',
+    dead_letter: 'Dead Letter',
+    suppressed: 'Suppressed',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
+}
+
+export function translateAnomalyStatus(
+  status: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!status) return locale === 'en' ? 'Manual Review' : '待人工核对'
+  const zh: Record<string, string> = {
+    unallocated_extra_capture: '重复捕获未分配',
+    manual_resolution_required: '需人工核销处置',
+    pending_reconciliation: '待渠道对账',
+    in_progress: '退款处理中',
+    captured_order_pending: '已收款待成单',
+  }
+  const en: Record<string, string> = {
+    unallocated_extra_capture: 'Unallocated Extra Capture',
+    manual_resolution_required: 'Manual Resolution Required',
+    pending_reconciliation: 'Pending Reconciliation',
+    in_progress: 'In Progress',
+    captured_order_pending: 'Captured Order Pending',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
 }
 
 export function computeNetPaidCents(paidTotalCents: number, refundedTotalCents = 0): number {

@@ -69,7 +69,7 @@ interface PayableOrderItem {
   customerEmail: string
   currencyCode: string
   title: string
-  status: string
+  status: 'draft' | 'active'
   isDraft: boolean
   netPaidCents: number
   refundedCents: number
@@ -78,6 +78,8 @@ interface PayableOrderItem {
 }
 
 const CARDS_PAGE_SIZE = 20
+const PAYABLE_PAGE_SIZE = 100
+const MAX_PAYABLE_PAGES = 10
 
 function buildShareTarget(
   card: AdminPaymentCard,
@@ -135,9 +137,11 @@ function PaymentCardsContent() {
   )
   const [selectedCustomerId, setSelectedCustomerId] = React.useState<string | undefined>(undefined)
 
-  // Payable items (P1-10: edits stored per customerKey:orderId, NEVER wiped by language toggle!)
+  // Payable items (P1-08 full pagination, P1-10 edits isolated per customerKey:orderId, P1-11 active/draft only)
   const [loadingPayables, setLoadingPayables] = React.useState(false)
   const [payablesError, setPayablesError] = React.useState<string | null>(null)
+  const [payablesTruncated, setPayablesTruncated] = React.useState(false)
+  const [payablesTotalScanned, setPayablesTotalScanned] = React.useState(0)
   const [payables, setPayables] = React.useState<PayableOrderItem[]>([])
   const [selectedByKey, setSelectedByKey] = React.useState<Record<string, boolean>>({})
   const [amountByKey, setAmountByKey] = React.useState<Record<string, string>>({})
@@ -146,9 +150,11 @@ function PaymentCardsContent() {
   // Request sequence guards (P1-10)
   const customerSeqRef = React.useRef(0)
   const customerAbortRef = React.useRef<AbortController | null>(null)
+  const customerSearchSeqRef = React.useRef(0)
   const specSeqRef = React.useRef(0)
+  const cardsSeqRef = React.useRef(0)
 
-  // Reference products & inline draft form
+  // Reference products & inline draft form with per-field dirty tracking (P1-10 & P1-11)
   const [products, setProducts] = React.useState<AdminProductSummary[]>([])
   const [refProductId, setRefProductId] = React.useState<string>('none')
   const [pricingHint, setPricingHint] = React.useState<string | null>(null)
@@ -159,6 +165,24 @@ function PaymentCardsContent() {
   const [draftNote, setDraftNote] = React.useState('')
   const [creatingDraft, setCreatingDraft] = React.useState(false)
 
+  // Tracks which fields the staff manually edited vs auto-filled from reference product
+  const draftDirtyRef = React.useRef<{ title: boolean; deposit: boolean; total: boolean }>({
+    title: false,
+    deposit: false,
+    total: false,
+  })
+  const autoFilledRef = React.useRef<{
+    productId: string | null
+    title: string | null
+    deposit: string | null
+    total: string | null
+  }>({
+    productId: null,
+    title: null,
+    deposit: null,
+    total: null,
+  })
+
   // Card generation
   const [expiresHours, setExpiresHours] = React.useState('72')
   const [exemptOcean, setExemptOcean] = React.useState(false)
@@ -166,7 +190,7 @@ function PaymentCardsContent() {
   const [issuedCard, setIssuedCard] = React.useState<AdminPaymentCard | null>(null)
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
 
-  // History list with real server pagination & per-card cancel locks (P1-08, P2-01)
+  // History list with real server pagination & per-card cancel locks
   const [cardsScope, setCardsScope] = React.useState<'all' | 'customer'>('all')
   const [cardsStatus, setCardsStatus] = React.useState<
     'all' | 'open' | 'paid' | 'cancelled' | 'expired'
@@ -183,6 +207,33 @@ function PaymentCardsContent() {
     (orderId: string) => `${customerKey}:${orderId}`,
     [customerKey]
   )
+
+  const resetInlineDraftForm = React.useCallback(() => {
+    specSeqRef.current += 1
+    setRefProductId('none')
+    setPricingHint(null)
+    setDraftTitle('')
+    setDraftDepositMajor('')
+    setDraftTotalMajor('')
+    setDraftShippingMajor('0.00')
+    setDraftNote('')
+    draftDirtyRef.current = { title: false, deposit: false, total: false }
+    autoFilledRef.current = { productId: null, title: null, deposit: null, total: null }
+  }, [])
+
+  const clearAutoFilledDraftFields = React.useCallback(() => {
+    const prevAuto = autoFilledRef.current
+    if (!draftDirtyRef.current.title && prevAuto.title !== null) {
+      setDraftTitle(cur => (cur === prevAuto.title ? '' : cur))
+    }
+    if (!draftDirtyRef.current.deposit && prevAuto.deposit !== null) {
+      setDraftDepositMajor(cur => (cur === prevAuto.deposit ? '' : cur))
+    }
+    if (!draftDirtyRef.current.total && prevAuto.total !== null) {
+      setDraftTotalMajor(cur => (cur === prevAuto.total ? '' : cur))
+    }
+    autoFilledRef.current = { productId: null, title: null, deposit: null, total: null }
+  }, [])
 
   const loadContext = React.useCallback(async () => {
     setContextLoading(true)
@@ -205,10 +256,15 @@ function PaymentCardsContent() {
       .catch(() => {})
   }, [loadContext])
 
-  // P1-10: ZERO dependency on `t` / `locale` so language switching NEVER re-fetches or resets amounts!
+  /**
+   * P1-08 & P1-11: Paginate through ALL pages of `draft` and `active` custom orders
+   * (strictly excluding `shipped`, `completed`, `cancelled`), never truncating at 100!
+   * ZERO dependency on `t` / `locale` so language switching never overwrites edited amounts!
+   */
   const loadCustomerPayables = React.useCallback(
     async (
       email: string,
+      customerIdOverride?: string,
       opts?: { autoSelectOrderId?: string; preferredAmountCents?: number | null }
     ) => {
       const clean = email.trim().toLowerCase()
@@ -218,6 +274,8 @@ function PaymentCardsContent() {
       if (!clean) {
         setPayables([])
         setPayablesError(null)
+        setPayablesTruncated(false)
+        setPayablesTotalScanned(0)
         setLoadingPayables(false)
         return
       }
@@ -226,45 +284,67 @@ function PaymentCardsContent() {
       customerAbortRef.current = controller
       setLoadingPayables(true)
       setPayablesError(null)
+      setPayablesTruncated(false)
 
       try {
-        const res = await adminApi.listCustomOrders(
-          { customer_email: clean, limit: 100 },
-          controller.signal
-        )
+        // Paginate across all pages for this customer (checking count!) so order #101 is never missed
+        const fetchedAll: CustomOrderRecord[] = []
+        let offset = 0
+        let totalReported = 0
+        let truncated = false
+
+        for (let page = 0; page < MAX_PAYABLE_PAGES; page += 1) {
+          const res = await adminApi.listCustomOrders(
+            { customer_email: clean, limit: PAYABLE_PAGE_SIZE, offset },
+            controller.signal
+          )
+          if (controller.signal.aborted || seq !== customerSeqRef.current) return
+          const batch = res.orders || []
+          fetchedAll.push(...batch)
+          totalReported = res.count ?? fetchedAll.length
+          offset += batch.length
+          if (batch.length === 0 || offset >= totalReported) {
+            break
+          }
+          if (page === MAX_PAYABLE_PAGES - 1 && offset < totalReported) {
+            truncated = true
+          }
+        }
+
         if (controller.signal.aborted || seq !== customerSeqRef.current) return
 
-        const eligible: PayableOrderItem[] = (res.orders || [])
-          .map(o => {
-            const totalCents = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
-            const netPaidCents = computeNetPaidCents(o.paid_total_cents, o.refunded_total_cents)
-            const remainingNetCents = Math.max(0, totalCents - netPaidCents)
-            return {
-              orderId: o.id,
-              orderNo: o.order_no,
-              customerId: o.customer_id,
-              customerEmail: o.customer_email,
-              currencyCode: (o.currency_code || 'usd').toLowerCase(),
-              title: o.title,
-              status: o.status,
-              isDraft: o.status === 'draft',
-              netPaidCents,
-              refundedCents: o.refunded_total_cents || 0,
-              totalCents,
-              remainingNetCents,
-            }
+        // Deduplicate by order id and strictly allow ONLY `draft` and `active` (NEVER `shipped`!)
+        const seen = new Set<string>()
+        const eligible: PayableOrderItem[] = []
+        for (const o of fetchedAll) {
+          if (seen.has(o.id)) continue
+          seen.add(o.id)
+          if (o.status !== 'draft' && o.status !== 'active') continue
+          const totalCents = (o.product_total_cents || 0) + (o.shipping_fee_cents || 0)
+          const netPaidCents = computeNetPaidCents(o.paid_total_cents, o.refunded_total_cents)
+          const remainingNetCents = Math.max(0, totalCents - netPaidCents)
+          if (remainingNetCents <= 0) continue
+          eligible.push({
+            orderId: o.id,
+            orderNo: o.order_no,
+            customerId: o.customer_id,
+            customerEmail: o.customer_email,
+            currencyCode: (o.currency_code || 'usd').toLowerCase(),
+            title: o.title,
+            status: o.status,
+            isDraft: o.status === 'draft',
+            netPaidCents,
+            refundedCents: o.refunded_total_cents || 0,
+            totalCents,
+            remainingNetCents,
           })
-          .filter(
-            item =>
-              item.status !== 'cancelled' &&
-              item.status !== 'completed' &&
-              item.remainingNetCents > 0
-          )
+        }
 
-        const keyPrefix = selectedCustomerId || clean
+        const keyPrefix = customerIdOverride || selectedCustomerId || clean
         setPayables(eligible)
+        setPayablesTruncated(truncated)
+        setPayablesTotalScanned(fetchedAll.length)
 
-        // Preserve any previously edited amounts/selections for this customer; initialize defaults only for new rows
         setSelectedByKey(prev => {
           const next = { ...prev }
           for (const item of eligible) {
@@ -272,7 +352,8 @@ function PaymentCardsContent() {
             if (opts?.autoSelectOrderId === item.orderId) {
               next[k] = true
             } else if (next[k] === undefined) {
-              next[k] = true
+              // Do not auto-check refunded active orders that may require finance/authority verification
+              next[k] = item.isDraft || item.refundedCents === 0
             }
           }
           return next
@@ -289,7 +370,6 @@ function PaymentCardsContent() {
             ) {
               next[k] = formatCentsToInput(opts.preferredAmountCents)
             } else if (next[k] === undefined) {
-              // No hardcoded max($100, 10%) formula: default to exact remaining net balance
               next[k] = formatCentsToInput(item.remainingNetCents)
             }
           }
@@ -308,14 +388,16 @@ function PaymentCardsContent() {
 
   React.useEffect(() => {
     if (selectedCustomerEmail) {
-      void loadCustomerPayables(selectedCustomerEmail)
+      void loadCustomerPayables(selectedCustomerEmail, selectedCustomerId)
     }
     return () => {
       customerAbortRef.current?.abort()
     }
-  }, [selectedCustomerEmail, loadCustomerPayables])
+  }, [selectedCustomerEmail, selectedCustomerId, loadCustomerPayables])
 
-  const loadCards = React.useCallback(async () => {
+  // P1-10 & P2-1: Monotonic sequence guard + explicit `{ ok, error }` return for cancel-refresh reporting
+  const loadCards = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const seq = ++cardsSeqRef.current
     setLoadingCards(true)
     setCardsError(null)
     try {
@@ -327,14 +409,19 @@ function PaymentCardsContent() {
         limit: CARDS_PAGE_SIZE,
         offset: cardsOffset,
       })
+      if (seq !== cardsSeqRef.current) return { ok: true }
       setCards(res.payment_cards || [])
       setCardsCount(res.count ?? (res.payment_cards || []).length)
+      return { ok: true }
     } catch (err) {
+      if (seq !== cardsSeqRef.current) return { ok: false, error: 'stale' }
+      const msg = err instanceof Error ? err.message : 'Failed to load payment cards'
       setCards([])
       setCardsCount(0)
-      setCardsError(err instanceof Error ? err.message : 'Failed to load payment cards')
+      setCardsError(msg)
+      return { ok: false, error: msg }
     } finally {
-      setLoadingCards(false)
+      if (seq === cardsSeqRef.current) setLoadingCards(false)
     }
   }, [cardsScope, cardsStatus, cardsOffset, selectedCustomerEmail])
 
@@ -342,70 +429,117 @@ function PaymentCardsContent() {
     void loadCards()
   }, [loadCards])
 
-  // Switching customer strictly resets stale selections, exemptions, issued card & payables (P1-10)
+  // P1-10: Re-selecting SAME customer preserves payables & refreshes; switching DIFFERENT customer resets everything
   const switchActiveCustomer = (email: string, id?: string) => {
     const clean = email.trim().toLowerCase()
+    const isSameCustomer =
+      clean === selectedCustomerEmail &&
+      ((id && id === selectedCustomerId) || (!id && !selectedCustomerId))
+
+    setCustomerInput(clean)
+    setCustomerResults([])
+
+    if (isSameCustomer) {
+      void loadCustomerPayables(clean, id ?? selectedCustomerId)
+      return
+    }
+
     customerAbortRef.current?.abort()
     customerSeqRef.current += 1
     setPayables([])
     setPayablesError(null)
+    setPayablesTruncated(false)
     setIssuedCard(null)
     setExemptOcean(false)
+    resetInlineDraftForm()
     setSelectedCustomerEmail(clean)
     setSelectedCustomerId(id)
-    setCustomerInput(clean)
-    setCustomerResults([])
     setCardsOffset(0)
   }
 
   const handleSearchCustomers = async () => {
     const q = customerInput.trim()
     if (!q) return
+    const seq = ++customerSearchSeqRef.current
     setSearchingCustomers(true)
     try {
       const res = await adminApi.listCustomers({ q, limit: 8 })
+      if (seq !== customerSearchSeqRef.current) return
       const list = res.customers || []
       setCustomerResults(list)
       if (q.includes('@') && list.length === 0) {
         switchActiveCustomer(q, undefined)
       }
     } catch {
+      if (seq !== customerSearchSeqRef.current) return
       if (q.includes('@')) {
         switchActiveCustomer(q, undefined)
       }
     } finally {
-      setSearchingCustomers(false)
+      if (seq === customerSearchSeqRef.current) setSearchingCustomers(false)
     }
   }
 
-  // P1-10: Sequence-guarded product pricing spec lookup; clears stale hints on standard/none
+  // P1-10 & P1-11: Sequence-guarded + customer-bound + per-field dirty check (NEVER overwrites manual input!)
   const handleRefProductChange = async (productId: string) => {
     const seq = ++specSeqRef.current
+    const startCustomerSeq = customerSeqRef.current
     setRefProductId(productId)
     setPricingHint(null)
+
     if (productId === 'none') {
+      clearAutoFilledDraftFields()
       return
     }
+
     const prod = products.find(p => p.id === productId)
-    if (prod && !draftTitle.trim()) {
+    let autoTitle: string | null = null
+    if (prod && !draftDirtyRef.current.title) {
       setDraftTitle(prod.title)
+      autoTitle = prod.title
     }
+
     try {
       const specRes = await adminApi.getProductPricingSpec(productId)
-      if (seq !== specSeqRef.current) return
+      if (seq !== specSeqRef.current || startCustomerSeq !== customerSeqRef.current) return
       const rp = specRes.resolved_pricing
       if (rp?.pricing_mode === 'custom_quote') {
-        if (rp.deposit_cents) {
-          setDraftDepositMajor(formatCentsToInput(rp.deposit_cents))
+        let autoDeposit: string | null = null
+        let autoTotal: string | null = null
+        if (rp.deposit_cents && !draftDirtyRef.current.deposit) {
+          const val = formatCentsToInput(rp.deposit_cents)
+          setDraftDepositMajor(val)
+          autoDeposit = val
         }
         const est = rp.estimated_total_min_cents ?? rp.estimated_total_max_cents
-        if (est) {
-          setDraftTotalMajor(formatCentsToInput(est))
+        if (est && !draftDirtyRef.current.total) {
+          const val = formatCentsToInput(est)
+          setDraftTotalMajor(val)
+          autoTotal = val
+        }
+        autoFilledRef.current = {
+          productId,
+          title: autoTitle ?? autoFilledRef.current.title,
+          deposit: autoDeposit,
+          total: autoTotal,
         }
         setPricingHint(
           `${formatMoney(rp.deposit_cents, rp.currency_code)} / ${formatMoney(rp.estimated_total_min_cents, rp.currency_code)}–${formatMoney(rp.estimated_total_max_cents, rp.currency_code)}`
         )
       } else {
+        // Switched to a standard-priced product -> clear any previous auto-filled quote values
+        if (!draftDirtyRef.current.deposit && autoFilledRef.current.deposit !== null) {
+          setDraftDepositMajor(cur => (cur === autoFilledRef.current.deposit ? '' : cur))
+        }
+        if (!draftDirtyRef.current.total && autoFilledRef.current.total !== null) {
+          setDraftTotalMajor(cur => (cur === autoFilledRef.current.total ? '' : cur))
+        }
+        autoFilledRef.current = {
+          productId,
+          title: autoTitle,
+          deposit: null,
+          total: null,
+        }
         setPricingHint(null)
       }
     } catch {
@@ -413,7 +547,6 @@ function PaymentCardsContent() {
     }
   }
 
-  // P1-11: Strict validation of shipping, total & manual deposit; manual deposit takes priority over backend suggestion
   const handleCreateDraft = async (e: React.FormEvent) => {
     e.preventDefault()
     const targetEmail = (selectedCustomerEmail || customerInput).trim().toLowerCase()
@@ -482,22 +615,20 @@ function PaymentCardsContent() {
         return
       }
 
-      // P1-11: Preserve employee manual deposit first, then backend suggestion, else grand total
       const preferredChargeCents =
         manualDepositCents ??
         created.intended_deposit_cents ??
         (created.product_total_cents || totalCents) + (created.shipping_fee_cents || shippingCents)
 
       setSelectedCustomerEmail(created.customer_email.toLowerCase())
-      setDraftTitle('')
-      setDraftNote('')
+      resetInlineDraftForm()
       toast.success(
         t(
           `已新建轻量定制草稿 ${created.order_no} 并自动勾选`,
           `Created custom draft ${created.order_no} and selected it`
         )
       )
-      await loadCustomerPayables(created.customer_email, {
+      await loadCustomerPayables(created.customer_email, selectedCustomerId, {
         autoSelectOrderId: created.id,
         preferredAmountCents: preferredChargeCents,
       })
@@ -537,7 +668,6 @@ function PaymentCardsContent() {
     return { totalCents, hasInvalid, currencyMismatch, customerMismatch, cardCurrency }
   }, [selectedItems, amountByKey, itemKey])
 
-  // P1-12: Exact backend Ocean policy semantics (`enabled && sameCurrency && >= limit_cents`, or currency mismatch)
   const oceanPolicy = context?.ocean_policy
   const oceanPolicyEnabled = oceanPolicy?.enabled === true
   const oceanLimitCents = oceanPolicy?.limit_cents ?? 100_000
@@ -570,7 +700,6 @@ function PaymentCardsContent() {
       return
     }
 
-    // P1-11: Compute item_kind dynamically at submit time based on actual amount vs remaining net balance
     const builtItems = selectedItems.map(item => {
       const amountCents = parseMajorToCents(amountByKey[itemKey(item.orderId)] ?? '')!
       const itemKind: PaymentCardItemKind = item.isDraft
@@ -612,7 +741,12 @@ function PaymentCardsContent() {
       setExemptOcean(false)
       toast.success(t(`已生成收款卡片 ${card.card_no}`, `Payment card ${card.card_no} issued`))
       setCardsOffset(0)
-      void loadCards()
+      const reloadRes = await loadCards()
+      if (!reloadRes.ok) {
+        toast.warning(
+          t('卡片已生成，但历史列表刷新失败，请手动刷新。', 'Card issued, but history refresh failed.')
+        )
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('生成收款卡片失败', 'Failed to issue card'))
     } finally {
@@ -631,25 +765,22 @@ function PaymentCardsContent() {
     }
   }
 
-  // P2-01: Per-card lock + distinguish cancel succeeded vs refresh failed
+  // P2-1: Per-card lock + explicit reload status check
   const handleCancelCard = async (card: AdminPaymentCard) => {
     if (cancellingCardIds.has(card.id)) return
     setCancellingCardIds(prev => new Set(prev).add(card.id))
-    let cancelledOk = false
     try {
       await adminApi.cancelPaymentCard(card.id)
-      cancelledOk = true
       toast.success(t(`已作废收款卡片 ${card.card_no}`, `Cancelled ${card.card_no}`))
       if (issuedCard?.id === card.id) setIssuedCard(null)
-      await loadCards()
-    } catch (err) {
-      if (cancelledOk) {
+      const reloadRes = await loadCards()
+      if (!reloadRes.ok) {
         toast.warning(
           t('作废已成功，但列表刷新失败，请手动刷新。', 'Cancelled, but list refresh failed.')
         )
-      } else {
-        toast.error(err instanceof Error ? err.message : t('作废失败', 'Failed to cancel card'))
       }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('作废失败', 'Failed to cancel card'))
     } finally {
       setCancellingCardIds(prev => {
         const next = new Set(prev)
@@ -689,8 +820,8 @@ function PaymentCardsContent() {
               </CardTitle>
               <CardDescription className="text-xs">
                 {t(
-                  '搜索 Medusa 客户或输入邮箱定位待付项；切换客户将立即清空旧选择与豁免状态。',
-                  'Search Medusa customers or enter email; switching customers resets prior selections.'
+                  '搜索 Medusa 客户或输入邮箱定位待付项；切换不同客户将清空旧选择与草稿。',
+                  'Search Medusa customers or enter email; switching to another customer resets prior state.'
                 )}
               </CardDescription>
             </CardHeader>
@@ -758,18 +889,18 @@ function PaymentCardsContent() {
                     </span>
                   </span>
                   <span className="text-[11px] text-emerald-700 tabular-nums">
-                    {t(`${payables.length} 项待付`, `${payables.length} payables`)}
+                    {t(`${payables.length} 项可收`, `${payables.length} payable`)}
                   </span>
                 </div>
               )}
             </CardContent>
           </Card>
 
-          {/* Step 2: Payable Custom Drafts & Orders */}
+          {/* Step 2: Payable Custom Drafts & Active Orders */}
           <Card>
             <CardHeader className="pb-3 flex flex-row items-center justify-between">
               <CardTitle className="text-sm">
-                {t('2. 勾选待付定制草稿与补款项', '2. Select Payable Drafts & Balances')}
+                {t('2. 勾选待付定制草稿与进行中补款项', '2. Select Payable Drafts & Active Orders')}
               </CardTitle>
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
                 <Checkbox
@@ -780,6 +911,19 @@ function PaymentCardsContent() {
               </label>
             </CardHeader>
             <CardContent className="space-y-3">
+              {payablesTruncated && (
+                <Alert variant="warning">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('客户历史订单较多，已展示前段范围', 'Partial Customer Order Scan')}</AlertTitle>
+                  <AlertDescription>
+                    {t(
+                      `已扫描前 ${payablesTotalScanned} 条记录，仍有更早订单未加载。`,
+                      `Scanned first ${payablesTotalScanned} orders; older orders were not loaded.`
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+
               {loadingPayables ? (
                 <div className="space-y-2">
                   <Skeleton className="h-14 w-full" />
@@ -795,7 +939,7 @@ function PaymentCardsContent() {
                       variant="outline"
                       size="sm"
                       className="bg-white"
-                      onClick={() => void loadCustomerPayables(selectedCustomerEmail)}
+                      onClick={() => void loadCustomerPayables(selectedCustomerEmail, selectedCustomerId)}
                     >
                       {t('重试', 'Retry')}
                     </Button>
@@ -805,8 +949,8 @@ function PaymentCardsContent() {
                 <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
                   {selectedCustomerEmail
                     ? t(
-                        '该客户暂无待付定制单，可在下方直接同页新建轻量定制草稿。',
-                        'No pending custom orders for this customer. Create a draft below.'
+                        '该客户暂无可收款的定制草稿或进行中定制单（已发货/取消/完成单不入可收池），可在下方同页新建草稿。',
+                        'No eligible draft or active custom orders for this customer. Create a draft below.'
                       )
                     : t('请先选择或定位客户邮箱。', 'Select a customer above first.')}
                 </div>
@@ -831,7 +975,7 @@ function PaymentCardsContent() {
                             className="mt-0.5"
                           />
                           <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs font-semibold tabular-nums">
                                 {item.orderNo}
                               </span>
@@ -841,6 +985,11 @@ function PaymentCardsContent() {
                               <Badge variant="muted" className="uppercase text-[10px]">
                                 {item.currencyCode}
                               </Badge>
+                              {item.refundedCents > 0 && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  {t('含退款记录 · 请核对收款资格', 'Has refund · verify eligibility')}
+                                </Badge>
+                              )}
                             </div>
                             <div className="text-xs font-medium text-foreground truncate">
                               {item.title}
@@ -849,11 +998,8 @@ function PaymentCardsContent() {
                               {t('净收', 'Net Paid')}{' '}
                               {formatMoney(item.netPaidCents, item.currencyCode)} /{' '}
                               {formatMoney(item.totalCents, item.currencyCode)} ·{' '}
-                              {t('剩余净应收', 'Net Due')}{' '}
+                              {t('剩余净差额', 'Net Balance')}{' '}
                               {formatMoney(item.remainingNetCents, item.currencyCode)}
-                              {item.refundedCents > 0
-                                ? ` · ${t('已退', 'Refunded')} ${formatMoney(item.refundedCents, item.currencyCode)}`
-                                : ''}
                             </div>
                           </div>
                         </div>
@@ -888,7 +1034,11 @@ function PaymentCardsContent() {
                   <span>{t('同页新建轻量定制草稿', 'Create Lightweight Custom Draft Inline')}</span>
                 </CardTitle>
                 <div className="flex items-center gap-1.5">
-                  <Badge variant="muted" className="font-mono text-[10px]" data-testid="default-sku-badge">
+                  <Badge
+                    variant="muted"
+                    className="font-mono text-[10px]"
+                    data-testid="default-sku-badge"
+                  >
                     SKU:{' '}
                     {contextLoading
                       ? t('待获取...', 'Loading...')
@@ -909,8 +1059,8 @@ function PaymentCardsContent() {
               </div>
               <CardDescription className="text-xs">
                 {t(
-                  '挂靠通用实体 SKU 保障 iOS 结算合规，支持参考商品一键带入 Item 233 建议定金与预估总价。',
-                  'Anchored to the physical generic SKU for iOS compliance. Reference products auto-fill Item 233 pricing.'
+                  '挂靠通用实体 SKU 保障 iOS 结算合规，支持参考商品一键带入 Item 233 建议定金与预估总价（不覆盖已手工编辑的金额）。',
+                  'Anchored to the physical generic SKU for iOS compliance. Auto-filled pricing never overwrites manual edits.'
                 )}
               </CardDescription>
             </CardHeader>
@@ -948,7 +1098,10 @@ function PaymentCardsContent() {
                     <Label>{t('定制项目标题 *', 'Custom Item Title *')}</Label>
                     <Input
                       value={draftTitle}
-                      onChange={e => setDraftTitle(e.target.value)}
+                      onChange={e => {
+                        draftDirtyRef.current.title = e.target.value.trim() !== ''
+                        setDraftTitle(e.target.value)
+                      }}
                       placeholder={t('例如：14K 白金定制名字吊坠', 'e.g. 14K Custom Name Pendant')}
                       data-testid="draft-title-input"
                     />
@@ -967,7 +1120,10 @@ function PaymentCardsContent() {
                     <Label>{t('首付 / 定金 (USD)', 'Deposit (USD)')}</Label>
                     <Input
                       value={draftDepositMajor}
-                      onChange={e => setDraftDepositMajor(e.target.value)}
+                      onChange={e => {
+                        draftDirtyRef.current.deposit = e.target.value.trim() !== ''
+                        setDraftDepositMajor(e.target.value)
+                      }}
                       placeholder="100.00"
                       className="tabular-nums"
                       data-testid="draft-deposit-input"
@@ -977,7 +1133,10 @@ function PaymentCardsContent() {
                     <Label>{t('预估总价 (USD) *', 'Est. Total (USD) *')}</Label>
                     <Input
                       value={draftTotalMajor}
-                      onChange={e => setDraftTotalMajor(e.target.value)}
+                      onChange={e => {
+                        draftDirtyRef.current.total = e.target.value.trim() !== ''
+                        setDraftTotalMajor(e.target.value)
+                      }}
                       placeholder="1200.00"
                       className="tabular-nums"
                       data-testid="draft-total-input"
@@ -1090,7 +1249,6 @@ function PaymentCardsContent() {
                 </Alert>
               )}
 
-              {/* P1-12: Exact Ocean policy check (enabled && >= limit_cents or currency mismatch) */}
               {isOverOrAtOceanLimit && (
                 <Alert variant="warning" data-testid="ocean-limit-alert">
                   <AlertTriangle className="h-4 w-4" />
@@ -1213,7 +1371,7 @@ function PaymentCardsContent() {
         </div>
       </div>
 
-      {/* Bottom History List (Real pagination + 5 statuses + card vs settled amount) */}
+      {/* Bottom History List */}
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-3">
           <div>
@@ -1314,12 +1472,13 @@ function PaymentCardsContent() {
                         <div className="font-semibold text-xs">
                           {formatMoney(card.total_amount_cents, card.currency_code)}
                         </div>
-                        {card.settled_total_cents !== null && card.settled_total_cents !== undefined && (
-                          <div className="text-[11px] text-emerald-700">
-                            {t('实付', 'Settled')}:{' '}
-                            {formatMoney(card.settled_total_cents, card.currency_code)}
-                          </div>
-                        )}
+                        {card.settled_total_cents !== null &&
+                          card.settled_total_cents !== undefined && (
+                            <div className="text-[11px] text-emerald-700">
+                              {t('实付', 'Settled')}:{' '}
+                              {formatMoney(card.settled_total_cents, card.currency_code)}
+                            </div>
+                          )}
                       </TableCell>
                       <TableCell>
                         <StatusDotPill tone={statusBadge.tone} label={statusBadge.label} />
@@ -1355,7 +1514,9 @@ function PaymentCardsContent() {
                               data-testid={`cancel-card-${card.card_no}`}
                             >
                               <Ban className="h-3.5 w-3.5" />
-                              <span>{isCancelling ? t('作废中...', 'Voiding...') : t('作废', 'Void')}</span>
+                              <span>
+                                {isCancelling ? t('作废中...', 'Voiding...') : t('作废', 'Void')}
+                              </span>
                             </Button>
                           )}
                         </div>

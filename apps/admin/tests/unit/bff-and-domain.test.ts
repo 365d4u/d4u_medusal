@@ -24,10 +24,22 @@ import {
   computeNetPaidCents,
   computePaymentProgressPercent,
   DEFAULT_CUSTOM_PHYSICAL_SKU,
+  formatCurrencyBucketsSummary,
   formatMinorAmount,
   formatMoney,
+  groupCentsByCurrency,
   parseMajorToCents,
+  translateAnomalyStatus,
+  translateFulfillmentStatus,
+  translateOrderStatus,
+  translateOutboxStatus,
+  translatePaymentStatus,
+  translateRefundStatus,
 } from '../../src/lib/format.ts'
+import {
+  buildLegacyInvoiceSearchParam,
+  extractCustomOrderIdFromCenterDetail,
+} from '../../src/lib/order-id-resolver.ts'
 import { normalizeLegacyWpOrder } from '../../src/lib/legacy-wp-adapter.ts'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -192,6 +204,78 @@ test('Multi-currency minor amount formatting, net payment pool, and SKU constant
   assert.equal(computeNetPaidCents(20000, 50000), 0)
   assert.equal(computePaymentProgressPercent(null, 100000), null)
   assert.equal(computePaymentProgressPercent(90000, 110000), 82)
+
+  // P1-07: Mixed-currency payment card grouping MUST NOT merge USD + EUR into $150.00
+  const buckets = groupCentsByCurrency([
+    { currency_code: 'usd', total_amount_cents: 10000 },
+    { currency_code: 'eur', total_amount_cents: 5000 },
+    { currency_code: 'USD', total_amount_cents: 2500 },
+  ])
+  assert.equal(buckets.length, 2)
+  assert.deepEqual(buckets.find(b => b.currencyCode === 'usd'), {
+    currencyCode: 'usd',
+    totalCents: 12500,
+    count: 2,
+  })
+  assert.deepEqual(buckets.find(b => b.currencyCode === 'eur'), {
+    currencyCode: 'eur',
+    totalCents: 5000,
+    count: 1,
+  })
+  const summary = formatCurrencyBucketsSummary(buckets)
+  assert.ok(summary.includes('$125.00'))
+  assert.ok(summary.includes('EUR 50.00'))
+  assert.ok(!summary.includes('$175.00'))
+})
+
+test('Double-ID resolver separates native order_id from custom_order_id and normalizes INV- invoice search', () => {
+  // P1-08: Extract true custom_order_id from order-center detail
+  const fromCustomObj = extractCustomOrderIdFromCenterDetail({
+    custom: {
+      custom_order_id: 'co_01',
+      version: 3,
+      quote_revision: 1,
+      product_minor: 128000,
+      shipping_minor: 0,
+      stages: [],
+      artifacts: [],
+    },
+    aliases: [
+      { source: 'medusa', value: 'order_9188' },
+      { source: 'custom_id', value: 'co_01' },
+      { source: 'cd_no', value: 'TAGXYZ987' },
+    ],
+  })
+  assert.equal(fromCustomObj, 'co_01')
+
+  // Fallback to aliases when custom block is absent
+  const fromAliasOnly = extractCustomOrderIdFromCenterDetail({
+    custom: null,
+    aliases: [{ source: 'custom_id', value: 'co_alias_77' }],
+  })
+  assert.equal(fromAliasOnly, 'co_alias_77')
+
+  // Invoice search param strips INV- / # prefix to exact display_id digits
+  assert.equal(buildLegacyInvoiceSearchParam('INV-9001', 'ord_inv_9001'), '9001')
+  assert.equal(buildLegacyInvoiceSearchParam('#9001', 'ord_inv_9001'), '9001')
+  assert.equal(buildLegacyInvoiceSearchParam('INV-0042', 'ord_inv_42'), '42')
+  assert.equal(buildLegacyInvoiceSearchParam('CUSTOM-TXT', 'ord_inv_9001'), 'ord_inv_9001')
+})
+
+test('Bilingual status translators cover all business enums without raw English leaks in zh-CN', () => {
+  assert.equal(translateFulfillmentStatus('unfulfilled', 'zh-CN'), '待发货')
+  assert.equal(translateFulfillmentStatus('ready_to_ship', 'zh-CN'), '待发货')
+  assert.equal(translateFulfillmentStatus('production', 'zh-CN'), '工厂生产')
+  assert.equal(translatePaymentStatus('settled', 'zh-CN'), '已结清')
+  assert.equal(translateOrderStatus('cancelled', 'zh-CN'), '已取消')
+  assert.equal(translateRefundStatus('pending', 'zh-CN'), '处理中')
+  assert.equal(translateOutboxStatus('suppressed', 'zh-CN'), '已抑制')
+  assert.equal(translateOutboxStatus('dead_letter', 'zh-CN'), '死信')
+  assert.equal(translateAnomalyStatus('unallocated_extra_capture', 'zh-CN'), '重复捕获未分配')
+  assert.equal(translateAnomalyStatus('manual_resolution_required', 'zh-CN'), '需人工核销处置')
+  // English locale
+  assert.equal(translateFulfillmentStatus('unfulfilled', 'en'), 'Unfulfilled')
+  assert.equal(translateOutboxStatus('suppressed', 'en'), 'Suppressed')
 })
 
 test('WP legacy order adapter maps real export-history/import-history payload fields', () => {

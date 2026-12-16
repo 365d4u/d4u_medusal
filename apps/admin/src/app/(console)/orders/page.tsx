@@ -11,7 +11,13 @@ import {
 import { AlertTriangle, Download, RefreshCw, Search } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
 import type { CustomOrderRecord, OrderTotalBucket } from '@/lib/admin-types'
-import { formatMinorAmount, formatMoney } from '@/lib/format'
+import {
+  formatCurrencyBucketsSummary,
+  formatMinorAmount,
+  groupCentsByCurrency,
+  translateFulfillmentStatus,
+  type CurrencyCentsBucket,
+} from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -47,7 +53,7 @@ import {
 } from '@/components/orders/order-visuals'
 import { OrderDetailSheet } from '@/components/orders/order-detail-sheet'
 
-type OrderTab = 'all' | 'custom' | 'standard' | 'due' | 'ready_to_ship'
+type OrderTab = 'all' | 'custom' | 'standard' | 'due' | 'standard_ready' | 'custom_ready'
 
 const PAGE_SIZE = 20
 
@@ -70,18 +76,18 @@ function AllOrdersContent() {
   const [totalsByCurrency, setTotalsByCurrency] = React.useState<OrderTotalBucket[]>([])
   const [unpricedCount, setUnpricedCount] = React.useState(0)
 
-  // KPI slices (independent failure isolation)
+  // KPI slices (independent failure isolation, grouped strictly by currency)
   const [kpiCounts, setKpiCounts] = React.useState<{
     activeCustom: number | null
     readyStandard: number | null
     openCards: number | null
-    openCardsCents: number | null
+    openCardsBuckets: CurrencyCentsBucket[] | null
     kpiError: string | null
   }>({
     activeCustom: null,
     readyStandard: null,
     openCards: null,
-    openCardsCents: null,
+    openCardsBuckets: null,
     kpiError: null,
   })
 
@@ -102,6 +108,7 @@ function AllOrdersContent() {
     if (openId) {
       setSelectedOrder({
         id: openId,
+        customOrderId: null,
         orderNo: q || openId,
         kind: 'standard',
         source: 'storefront',
@@ -164,15 +171,11 @@ function AllOrdersContent() {
     }
 
     let openCards: number | null = null
-    let openCardsCents: number | null = null
+    let openCardsBuckets: CurrencyCentsBucket[] | null = null
     if (openCardsRes.status === 'fulfilled' && openCardsRes.value) {
       openCards = openCardsRes.value.count
       const cards = openCardsRes.value.payment_cards || []
-      // Only sum pending total if all open cards fit in this page (same currency assumed USD or noted)
-      openCardsCents =
-        cards.length === openCards
-          ? cards.reduce((s, c) => s + (c.total_amount_cents || 0), 0)
-          : null
+      openCardsBuckets = cards.length === openCards ? groupCentsByCurrency(cards) : null
     } else if (openCardsRes.status === 'rejected') {
       errors.push(openCardsRes.reason?.message || 'Cards KPI failed')
     }
@@ -181,7 +184,7 @@ function AllOrdersContent() {
       activeCustom,
       readyStandard,
       openCards,
-      openCardsCents,
+      openCardsBuckets,
       kpiError: errors.length > 0 ? errors[0] : null,
     })
 
@@ -198,24 +201,34 @@ function AllOrdersContent() {
     setLoadError(null)
 
     const orderKindParam =
-      tab === 'custom' ? 'custom' : tab === 'standard' ? 'standard' : undefined
+      tab === 'custom' || tab === 'custom_ready'
+        ? 'custom'
+        : tab === 'standard' || tab === 'standard_ready'
+          ? 'standard'
+          : undefined
+    const orderStatusParam = tab === 'standard_ready' ? 'active' : undefined
     const paymentStatusParam =
       paymentFilter !== 'all'
         ? paymentFilter
         : tab === 'due'
           ? 'partial'
-          : undefined
+          : tab === 'standard_ready'
+            ? 'settled'
+            : undefined
     const fulfillmentStatusParam =
       fulfillmentFilter !== 'all'
         ? fulfillmentFilter
-        : tab === 'ready_to_ship'
+        : tab === 'custom_ready'
           ? 'ready_to_ship'
-          : undefined
+          : tab === 'standard_ready'
+            ? 'unfulfilled'
+            : undefined
 
     try {
       const [ocRes, customEnrichRes] = await Promise.all([
         adminApi.listOrderCenterOrders({
           order_kind: orderKindParam,
+          order_status: orderStatusParam,
           payment_status: paymentStatusParam,
           fulfillment_status: fulfillmentStatusParam,
           q: submittedQ.trim() || undefined,
@@ -233,6 +246,7 @@ function AllOrdersContent() {
       for (const co of customEnrichRes?.orders || []) {
         customMap.set(co.id, co)
         customMap.set(co.order_no, co)
+        if (co.medusa_order_id) customMap.set(co.medusa_order_id, co)
       }
 
       const normalized = (ocRes.orders || []).map(summary => {
@@ -385,7 +399,8 @@ function AllOrdersContent() {
             />
           ) : (
             <span className="text-xs text-muted-foreground whitespace-nowrap">
-              {t('标准履约', 'Standard')} · {row.original.fulfillmentStatus}
+              {t('标准履约', 'Standard')} ·{' '}
+              {translateFulfillmentStatus(row.original.fulfillmentStatus, locale)}
             </span>
           ),
       },
@@ -528,14 +543,18 @@ function AllOrdersContent() {
             <div className="text-3xl font-bold tracking-tight tabular-nums">
               {kpiCounts.openCards !== null ? kpiCounts.openCards : '—'}
             </div>
-            <div className="text-xs text-muted-foreground tabular-nums">
-              {kpiCounts.openCardsCents !== null ? (
-                <>
-                  {t('合计待收', 'Pending')}{' '}
-                  <span className="text-emerald-700 font-medium">
-                    {formatMoney(kpiCounts.openCardsCents)}
-                  </span>
-                </>
+            <div className="text-xs text-muted-foreground tabular-nums" data-testid="orders-open-cards-pending">
+              {kpiCounts.openCardsBuckets !== null ? (
+                kpiCounts.openCardsBuckets.length > 0 ? (
+                  <>
+                    {t('分币种待收', 'Pending')}{' '}
+                    <span className="text-emerald-700 font-medium">
+                      {formatCurrencyBucketsSummary(kpiCounts.openCardsBuckets)}
+                    </span>
+                  </>
+                ) : (
+                  t('当前无待付卡片', 'No open cards')
+                )
               ) : (
                 t('详见收款卡片页全量分页', 'See Payment Cards page')
               )}
@@ -547,14 +566,14 @@ function AllOrdersContent() {
           <CardContent className="p-5 space-y-1.5">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>{t('当前筛选净收汇总', 'Filtered Net Totals')}</span>
-              <span>{t('分币种', 'By Currency')}</span>
+              <span>{t('全部分币种', 'All Currencies')}</span>
             </div>
             {totalsByCurrency.length > 0 ? (
               <div className="space-y-1" data-testid="orders-currency-totals">
-                {totalsByCurrency.slice(0, 2).map(bucket => (
+                {totalsByCurrency.map(bucket => (
                   <div
                     key={bucket.currency_code}
-                    className="text-2xl font-bold tracking-tight tabular-nums leading-tight"
+                    className="text-xl font-bold tracking-tight tabular-nums leading-tight"
                   >
                     {formatMinorAmount(
                       bucket.net_minor,
@@ -620,8 +639,11 @@ function AllOrdersContent() {
               <TabsTrigger value="due" data-testid="tab-orders-due">
                 {t('部分收款 / 待补款', 'Partial / Due')}
               </TabsTrigger>
-              <TabsTrigger value="ready_to_ship" data-testid="tab-orders-ready">
-                {t('待发货', 'Ready To Ship')}
+              <TabsTrigger value="standard_ready" data-testid="tab-orders-standard-ready">
+                {t('现货待发货', 'Standard Ready')}
+              </TabsTrigger>
+              <TabsTrigger value="custom_ready" data-testid="tab-orders-custom-ready">
+                {t('定制待发货', 'Custom Ready')}
               </TabsTrigger>
             </TabsList>
           </Tabs>

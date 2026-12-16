@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
 import {
   Archive,
   CreditCard,
@@ -24,6 +25,7 @@ import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { adminApi } from '@/lib/api-client'
 import type { OrderCenterSummary } from '@/lib/admin-types'
+import { buildLegacyInvoiceSearchParam, resolveCustomOrderId } from '@/lib/order-id-resolver'
 
 export function CommandSearch({
   open,
@@ -38,6 +40,7 @@ export function CommandSearch({
   const [query, setQuery] = React.useState('')
   const [results, setResults] = React.useState<OrderCenterSummary[]>([])
   const [searching, setSearching] = React.useState(false)
+  const [resolvingId, setResolvingId] = React.useState<string | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
@@ -79,7 +82,7 @@ export function CommandSearch({
       } finally {
         if (!controller.signal.aborted) setSearching(false)
       }
-    }, 220)
+    }, 200)
     return () => {
       controller.abort()
       clearTimeout(timer)
@@ -92,22 +95,100 @@ export function CommandSearch({
     router.push(href)
   }
 
-  const routeToOrder = (order: OrderCenterSummary) => {
+  // P1-08: Resolve true custom_order_id for custom orders & exact display_id/order_id for invoices
+  const routeToOrder = async (order: OrderCenterSummary) => {
     if (order.order_kind === 'custom') {
-      go(`/orders/custom?orderId=${encodeURIComponent(order.order_id)}`)
+      setResolvingId(order.order_id)
+      try {
+        const customId = await resolveCustomOrderId({
+          nativeOrderId: order.order_id,
+          orderNo: order.order_no,
+        })
+        if (!customId) {
+          toast.error(
+            t(
+              `未能解析定制单 ${order.order_no} 的定制主键，请先在全部订单核查。`,
+              `Could not resolve custom_order_id for ${order.order_no}`
+            )
+          )
+          return
+        }
+        go(`/orders/custom?orderId=${encodeURIComponent(customId)}`)
+      } finally {
+        setResolvingId(null)
+      }
       return
     }
     if (order.order_kind === 'invoice') {
-      go(`/orders/legacy?tab=invoices&search=${encodeURIComponent(order.order_no.replace(/^#/, ''))}`)
+      const searchParam = buildLegacyInvoiceSearchParam(order.order_no, order.order_id)
+      go(`/orders/legacy?tab=invoices&search=${encodeURIComponent(searchParam)}`)
       return
     }
     go(`/orders?q=${encodeURIComponent(order.order_no)}&openId=${encodeURIComponent(order.order_id)}`)
   }
 
+  const trimmedQuery = query.trim().toLowerCase()
+
+  const navItems = React.useMemo(() => {
+    const items: Array<{ label: string; keywords: string; href: string; icon: React.ReactNode }> = [
+      {
+        label: t('工作台', 'Dashboard'),
+        keywords: 'dashboard home 工作台 首页',
+        href: '/',
+        icon: <LayoutDashboard className="h-4 w-4 text-muted-foreground" />,
+      },
+    ]
+    if (permissions.canAccessOrders) {
+      items.push({
+        label: t('全部订单', 'All Orders'),
+        keywords: 'orders all 全部订单 订单',
+        href: '/orders',
+        icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessCustomOrders) {
+      items.push(
+        {
+          label: t('定制履约看板', 'Custom Order Kanban'),
+          keywords: 'custom kanban 定制 履约 看板',
+          href: '/orders/custom',
+          icon: <FolderKanban className="h-4 w-4 text-muted-foreground" />,
+        },
+        {
+          label: t('收款卡片 & 建草稿', 'Payment Cards & Drafts'),
+          keywords: 'payment cards draft 收款 卡片 草稿',
+          href: '/orders/payment-cards',
+          icon: <CreditCard className="h-4 w-4 text-muted-foreground" />,
+        }
+      )
+    }
+    if (permissions.canAccessLegacyOrders) {
+      items.push({
+        label: t('历史归档（只读）', 'Legacy Archive (Read-Only)'),
+        keywords: 'legacy archive wp invoice 历史 归档 老账单',
+        href: '/orders/legacy',
+        icon: <Archive className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessFinance) {
+      items.push({
+        label: t('收款对账与异常', 'Payment Reconciliation'),
+        keywords: 'finance reconciliation refund outbox 财务 对账 异常 退款',
+        href: '/finance/reconciliation',
+        icon: <Scale className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (!trimmedQuery) return items
+    return items.filter(
+      i => i.label.toLowerCase().includes(trimmedQuery) || i.keywords.toLowerCase().includes(trimmedQuery)
+    )
+  }, [permissions, t, trimmedQuery])
+
   return (
     <CommandDialog
       open={open}
       onOpenChange={onOpenChange}
+      shouldFilter={false}
       title={t('全局快捷搜索', 'Global Quick Search')}
     >
       <CommandInput
@@ -115,22 +196,11 @@ export function CommandSearch({
         value={query}
         onValueChange={setQuery}
         placeholder={t(
-          '按精确订单号 / 订单 ID 检索，或快捷跳转页面...',
-          'Exact order no / order ID lookup, or jump to a page...'
+          '按精确订单号 / 订单 ID / 别名检索，或快捷跳转页面...',
+          'Exact order no / ID / alias lookup, or jump to a page...'
         )}
       />
       <CommandList>
-        <CommandEmpty>
-          {searching
-            ? t('正在精确检索订单...', 'Looking up order...')
-            : searchError
-              ? searchError
-              : t(
-                  '未找到匹配单号（后端支持订单号、订单 ID 与别名精确匹配）',
-                  'No matching order found (exact order no, ID, or alias match)'
-                )}
-        </CommandEmpty>
-
         {query.trim().length >= 2 && (
           <CommandGroup heading={t('订单精确检索（单号 / ID / 别名）', 'Exact Order Lookup')}>
             <CommandItem
@@ -142,22 +212,42 @@ export function CommandSearch({
                 {t(`在「全部订单」中检索 "${query.trim()}"`, `Query "${query.trim()}" in All Orders`)}
               </span>
             </CommandItem>
+
+            {searching && (
+              <div className="px-3 py-2 text-xs text-muted-foreground">
+                {t('正在精确检索订单...', 'Looking up order...')}
+              </div>
+            )}
+
+            {searchError && (
+              <div className="px-3 py-2 text-xs text-red-600">{searchError}</div>
+            )}
+
+            {!searching && !searchError && results.length === 0 && (
+              <div className="px-3 py-2 text-xs text-muted-foreground">
+                {t('服务端未命中该精确单号/别名', 'No exact server match')}
+              </div>
+            )}
+
             {results.map(order => (
               <CommandItem
                 key={order.order_id}
-                value={`${order.order_no} ${order.order_id} ${order.order_kind}`}
-                onSelect={() => routeToOrder(order)}
+                value={order.order_id}
+                disabled={resolvingId === order.order_id}
+                onSelect={() => void routeToOrder(order)}
                 data-testid={`command-hit-${order.order_no}`}
               >
                 <ShoppingBag className="h-4 w-4 text-muted-foreground" />
                 <div className="flex flex-1 items-center justify-between gap-2 min-w-0">
                   <span className="font-medium truncate tabular-nums">{order.order_no}</span>
                   <span className="text-xs text-muted-foreground truncate">
-                    {order.order_kind === 'custom'
-                      ? t('定制单 → 履约看板', 'Custom → Kanban')
-                      : order.order_kind === 'invoice'
-                        ? t('老账单 → 历史归档', 'Invoice → Legacy')
-                        : t('现货单 → 订单详情', 'Standard → Detail')}
+                    {resolvingId === order.order_id
+                      ? t('解析中...', 'Resolving...')
+                      : order.order_kind === 'custom'
+                        ? t('定制单 → 履约看板', 'Custom → Kanban')
+                        : order.order_kind === 'invoice'
+                          ? t('老账单 → 历史归档', 'Invoice → Legacy')
+                          : t('现货单 → 订单详情', 'Standard → Detail')}
                   </span>
                 </div>
               </CommandItem>
@@ -165,44 +255,22 @@ export function CommandSearch({
           </CommandGroup>
         )}
 
-        <CommandSeparator />
+        {query.trim().length >= 2 && navItems.length > 0 && <CommandSeparator />}
 
-        <CommandGroup heading={t('快捷页面', 'Quick Navigation')}>
-          <CommandItem onSelect={() => go('/')}>
-            <LayoutDashboard className="h-4 w-4 text-muted-foreground" />
-            <span>{t('工作台', 'Dashboard')}</span>
-          </CommandItem>
-          {permissions.canAccessOrders && (
-            <CommandItem onSelect={() => go('/orders')}>
-              <ShoppingBag className="h-4 w-4 text-muted-foreground" />
-              <span>{t('全部订单', 'All Orders')}</span>
-            </CommandItem>
-          )}
-          {permissions.canAccessCustomOrders && (
-            <>
-              <CommandItem onSelect={() => go('/orders/custom')}>
-                <FolderKanban className="h-4 w-4 text-muted-foreground" />
-                <span>{t('定制履约看板', 'Custom Order Kanban')}</span>
+        {navItems.length > 0 && (
+          <CommandGroup heading={t('快捷页面', 'Quick Navigation')}>
+            {navItems.map(item => (
+              <CommandItem key={item.href} value={item.href} onSelect={() => go(item.href)}>
+                {item.icon}
+                <span>{item.label}</span>
               </CommandItem>
-              <CommandItem onSelect={() => go('/orders/payment-cards')}>
-                <CreditCard className="h-4 w-4 text-muted-foreground" />
-                <span>{t('收款卡片 & 建草稿', 'Payment Cards & Drafts')}</span>
-              </CommandItem>
-            </>
-          )}
-          {permissions.canAccessLegacyOrders && (
-            <CommandItem onSelect={() => go('/orders/legacy')}>
-              <Archive className="h-4 w-4 text-muted-foreground" />
-              <span>{t('历史归档（只读）', 'Legacy Archive (Read-Only)')}</span>
-            </CommandItem>
-          )}
-          {permissions.canAccessFinance && (
-            <CommandItem onSelect={() => go('/finance/reconciliation')}>
-              <Scale className="h-4 w-4 text-muted-foreground" />
-              <span>{t('收款对账与异常', 'Payment Reconciliation')}</span>
-            </CommandItem>
-          )}
-        </CommandGroup>
+            ))}
+          </CommandGroup>
+        )}
+
+        {query.trim().length < 2 && navItems.length === 0 && (
+          <CommandEmpty>{t('未找到匹配项', 'No matches found')}</CommandEmpty>
+        )}
       </CommandList>
     </CommandDialog>
   )

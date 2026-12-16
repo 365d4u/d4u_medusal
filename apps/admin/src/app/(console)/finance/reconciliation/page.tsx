@@ -25,6 +25,9 @@ import {
   formatMoney,
   generateIdempotencyKey,
   parseMajorToCents,
+  translateAnomalyStatus,
+  translateOutboxStatus,
+  translateRefundStatus,
 } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
@@ -63,11 +66,13 @@ import { Textarea } from '@/components/ui/textarea'
 import { StatusDotPill } from '@/components/orders/order-visuals'
 
 const PAGE_SIZE = 20
-const PENDING_REFUND_KEY_PREFIX = 'd4u_admin_refund_idem_v1:'
+const PENDING_REFUND_STORE_KEY = 'd4u_admin_refund_intents_v2'
 
 interface PersistedRefundIntent {
   orderId: string
+  orderNo?: string
   trancheId: string
+  amountCents: number
   amountMajor: string
   reason: string
   offlineRef: string
@@ -76,17 +81,33 @@ interface PersistedRefundIntent {
   refundNo?: string
 }
 
-function readPendingRefund(orderId: string): PersistedRefundIntent | null {
-  if (typeof window === 'undefined' || !orderId.trim()) return null
+function readAllPendingRefunds(): Record<string, PersistedRefundIntent> {
+  if (typeof window === 'undefined') return {}
   try {
-    const raw = window.sessionStorage.getItem(`${PENDING_REFUND_KEY_PREFIX}${orderId.trim()}`)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<PersistedRefundIntent>
-    if (parsed?.idempotencyKey && parsed.orderId === orderId.trim()) {
-      return parsed as PersistedRefundIntent
-    }
+    const raw = window.sessionStorage.getItem(PENDING_REFUND_STORE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, PersistedRefundIntent>
+    return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
-    // Ignore storage errors
+    return {}
+  }
+}
+
+function findPendingRefund(orderIdOrNo: string, secondaryOrderNo?: string): PersistedRefundIntent | null {
+  const map = readAllPendingRefunds()
+  const needle = orderIdOrNo.trim()
+  if (!needle) return null
+  if (map[needle]) return map[needle]
+  const upper = needle.toUpperCase()
+  const secUpper = secondaryOrderNo?.trim().toUpperCase()
+  for (const intent of Object.values(map)) {
+    if (
+      intent.orderId === needle ||
+      (intent.orderNo && intent.orderNo.toUpperCase() === upper) ||
+      (secUpper && intent.orderNo && intent.orderNo.toUpperCase() === secUpper)
+    ) {
+      return intent
+    }
   }
   return null
 }
@@ -94,19 +115,22 @@ function readPendingRefund(orderId: string): PersistedRefundIntent | null {
 function savePendingRefund(intent: PersistedRefundIntent) {
   if (typeof window === 'undefined') return
   try {
-    window.sessionStorage.setItem(
-      `${PENDING_REFUND_KEY_PREFIX}${intent.orderId}`,
-      JSON.stringify(intent)
-    )
+    const map = readAllPendingRefunds()
+    map[intent.orderId] = intent
+    window.sessionStorage.setItem(PENDING_REFUND_STORE_KEY, JSON.stringify(map))
   } catch {
     // Ignore storage errors
   }
 }
 
-function clearPendingRefund(orderId: string) {
-  if (typeof window === 'undefined' || !orderId.trim()) return
+function clearPendingRefund(orderIdOrNo: string) {
+  if (typeof window === 'undefined' || !orderIdOrNo.trim()) return
   try {
-    window.sessionStorage.removeItem(`${PENDING_REFUND_KEY_PREFIX}${orderId.trim()}`)
+    const map = readAllPendingRefunds()
+    const target = findPendingRefund(orderIdOrNo)
+    if (target) delete map[target.orderId]
+    delete map[orderIdOrNo.trim()]
+    window.sessionStorage.setItem(PENDING_REFUND_STORE_KEY, JSON.stringify(map))
   } catch {
     // Ignore storage errors
   }
@@ -124,12 +148,17 @@ function formatAnomalyAmount(
 
 export default function FinanceReconciliationPage() {
   const { locale, t } = useAdminI18n()
-  const { permissions, setSidebarCounts } = useStaffSession()
+  const { permissions } = useStaffSession()
 
+  // P1-16: Strict authoritative actor.can_admin === true (NEVER fallback to local role when context fails!)
+  // Custom-order finance sub-resources (/custom-orders/context, /refunds, /outbox) require BOTH finance role AND custom-orders page access.
+  const canAccessCustomFinance = permissions.canAccessFinance && permissions.canAccessCustomOrders
   const [workbenchCtx, setWorkbenchCtx] = React.useState<WorkbenchContext | null>(null)
-  const canAdmin = Boolean(workbenchCtx?.actor.can_admin ?? permissions.canAdminCustomOrders)
+  const [contextLoading, setContextLoading] = React.useState(true)
+  const [contextError, setContextError] = React.useState<string | null>(null)
+  const canAdmin = canAccessCustomFinance && workbenchCtx?.actor.can_admin === true
 
-  // Anomalies (real pagination + error state — NEVER disguises 503 as empty!)
+  // Anomalies
   const [anomalies, setAnomalies] = React.useState<PaymentAnomalyRecord[]>([])
   const [anomOffset, setAnomOffset] = React.useState(0)
   const [anomLoading, setAnomLoading] = React.useState(true)
@@ -143,7 +172,7 @@ export default function FinanceReconciliationPage() {
   const [refundLoading, setRefundLoading] = React.useState(true)
   const [refundError, setRefundError] = React.useState<string | null>(null)
 
-  // Issue Refund Dialog (P1-15: stable idempotency key + order tranche lookup + offline_reference + receipt status)
+  // Issue Refund Dialog (P1-15: strict order/tranche binding + refresh-safe direct-entry idempotency)
   const [refundDialogOpen, setRefundDialogOpen] = React.useState(false)
   const [refundOrderId, setRefundOrderId] = React.useState('')
   const [refundOrderDetail, setRefundOrderDetail] = React.useState<CustomOrderDetailResponse | null>(
@@ -163,13 +192,15 @@ export default function FinanceReconciliationPage() {
     message: string
   } | null>(null)
   const [refundSubmitting, setRefundSubmitting] = React.useState(false)
+  const refundLookupAbortRef = React.useRef<AbortController | null>(null)
+  const refundLookupSeqRef = React.useRef(0)
 
-  // Close Pending Refund Confirmation Dialog (P1-16: honest "mark failed / not refunded" semantics)
+  // Close Pending Refund Confirmation Dialog
   const [closeTarget, setCloseTarget] = React.useState<CustomRefundRecord | null>(null)
   const [closeReason, setCloseReason] = React.useState('')
   const [closingRefundIds, setClosingRefundIds] = React.useState<Set<string>>(new Set())
 
-  // Outbox (real pagination + error state + suppressed status + per-row replay lock)
+  // Outbox
   const [outboxEvents, setOutboxEvents] = React.useState<CustomOutboxEventRecord[]>([])
   const [outboxCount, setOutboxCount] = React.useState<number | null>(null)
   const [outboxOffset, setOutboxOffset] = React.useState(0)
@@ -178,31 +209,53 @@ export default function FinanceReconciliationPage() {
   const [outboxError, setOutboxError] = React.useState<string | null>(null)
   const [replayingOutboxIds, setReplayingOutboxIds] = React.useState<Set<string>>(new Set())
 
-  React.useEffect(() => {
-    if (!permissions.canAccessFinance) return
-    adminApi
-      .getCustomContext()
-      .then(setWorkbenchCtx)
-      .catch(() => {})
-  }, [permissions.canAccessFinance])
+  const loadContext = React.useCallback(async () => {
+    if (!canAccessCustomFinance) {
+      setContextLoading(false)
+      setWorkbenchCtx(null)
+      setContextError(null)
+      return
+    }
+    setContextLoading(true)
+    setContextError(null)
+    try {
+      const ctx = await adminApi.getCustomContext()
+      setWorkbenchCtx(ctx)
+    } catch (err) {
+      setWorkbenchCtx(null)
+      setContextError(err instanceof Error ? err.message : 'Failed to verify admin capabilities')
+    } finally {
+      setContextLoading(false)
+    }
+  }, [canAccessCustomFinance])
 
-  const loadAnomalies = React.useCallback(async () => {
-    if (!permissions.canAccessFinance) return
+  React.useEffect(() => {
+    void loadContext()
+  }, [loadContext])
+
+  const loadAnomalies = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!permissions.canAccessFinance) return { ok: true }
     setAnomLoading(true)
     setAnomError(null)
     try {
       const res = await adminApi.listPaymentAnomalies({ limit: PAGE_SIZE, offset: anomOffset })
       setAnomalies(res.anomalies || [])
+      return { ok: true }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load payment anomalies'
       setAnomalies([])
-      setAnomError(err instanceof Error ? err.message : 'Failed to load payment anomalies')
+      setAnomError(msg)
+      return { ok: false, error: msg }
     } finally {
       setAnomLoading(false)
     }
   }, [permissions.canAccessFinance, anomOffset])
 
-  const loadRefunds = React.useCallback(async () => {
-    if (!permissions.canAccessFinance) return
+  const loadRefunds = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!canAccessCustomFinance) {
+      setRefundLoading(false)
+      return { ok: true }
+    }
     setRefundLoading(true)
     setRefundError(null)
     try {
@@ -213,17 +266,23 @@ export default function FinanceReconciliationPage() {
       })
       setRefunds(res.refunds || [])
       setRefundsCount(res.count ?? 0)
+      return { ok: true }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load refunds'
       setRefunds([])
       setRefundsCount(null)
-      setRefundError(err instanceof Error ? err.message : 'Failed to load refunds')
+      setRefundError(msg)
+      return { ok: false, error: msg }
     } finally {
       setRefundLoading(false)
     }
-  }, [permissions.canAccessFinance, refundStatus, refundOffset])
+  }, [canAccessCustomFinance, refundStatus, refundOffset])
 
-  const loadOutbox = React.useCallback(async () => {
-    if (!permissions.canAccessFinance) return
+  const loadOutbox = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!canAccessCustomFinance) {
+      setOutboxLoading(false)
+      return { ok: true }
+    }
     setOutboxLoading(true)
     setOutboxError(null)
     try {
@@ -234,14 +293,17 @@ export default function FinanceReconciliationPage() {
       })
       setOutboxEvents(res.events || [])
       setOutboxCount(res.count ?? 0)
+      return { ok: true }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load outbox events'
       setOutboxEvents([])
       setOutboxCount(null)
-      setOutboxError(err instanceof Error ? err.message : 'Failed to load outbox events')
+      setOutboxError(msg)
+      return { ok: false, error: msg }
     } finally {
       setOutboxLoading(false)
     }
-  }, [permissions.canAccessFinance, outboxStatus, outboxOffset])
+  }, [canAccessCustomFinance, outboxStatus, outboxOffset])
 
   React.useEffect(() => {
     if (!permissions.canAccessFinance) return
@@ -249,30 +311,47 @@ export default function FinanceReconciliationPage() {
   }, [permissions.canAccessFinance, loadAnomalies])
 
   React.useEffect(() => {
-    if (!permissions.canAccessFinance) return
+    if (!canAccessCustomFinance) return
     void loadRefunds()
-  }, [permissions.canAccessFinance, loadRefunds])
+  }, [canAccessCustomFinance, loadRefunds])
 
   React.useEffect(() => {
-    if (!permissions.canAccessFinance) return
+    if (!canAccessCustomFinance) return
     void loadOutbox()
-  }, [permissions.canAccessFinance, loadOutbox])
+  }, [canAccessCustomFinance, loadOutbox])
 
-  React.useEffect(() => {
-    if (anomError || outboxError) return
-    const deadLetters = outboxEvents.filter(e => e.status === 'dead_letter').length
-    setSidebarCounts(prev => ({ ...prev, anomalies: anomalies.length + deadLetters }))
-  }, [anomalies.length, outboxEvents, anomError, outboxError, setSidebarCounts])
+  // P1-15: Changing order input immediately unbinds old orderDetail, clears tranche, aborts stale lookups!
+  const handleRefundOrderInputChange = (nextVal: string) => {
+    refundLookupAbortRef.current?.abort()
+    refundLookupSeqRef.current += 1
+    setLoadingRefundOrder(false)
+    setRefundOrderId(nextVal)
+    setRefundOrderDetail(null)
+    setRefundTrancheId('')
+    setRefundReceiptNotice(null)
+
+    const existing = findPendingRefund(nextVal)
+    if (existing) {
+      setRefundIdemKey(existing.idempotencyKey)
+    }
+  }
 
   const handleLoadOrderForRefund = async () => {
     const cleanId = refundOrderId.trim()
     if (!cleanId) return
+    refundLookupAbortRef.current?.abort()
+    const controller = new AbortController()
+    refundLookupAbortRef.current = controller
+    const seq = ++refundLookupSeqRef.current
+
     setLoadingRefundOrder(true)
     setRefundOrderDetail(null)
+    setRefundTrancheId('')
     try {
-      const detail = await adminApi.getCustomOrderDetail(cleanId)
+      const detail = await adminApi.getCustomOrderDetail(cleanId, controller.signal)
+      if (controller.signal.aborted || seq !== refundLookupSeqRef.current) return
       setRefundOrderDetail(detail)
-      const persisted = readPendingRefund(detail.order.id)
+      const persisted = findPendingRefund(detail.order.id, detail.order.order_no)
       if (persisted) {
         setRefundTrancheId(persisted.trancheId)
         setRefundAmountMajor(persisted.amountMajor)
@@ -281,20 +360,27 @@ export default function FinanceReconciliationPage() {
         setRefundIdemKey(persisted.idempotencyKey)
         setRefundKeyLocked(true)
         toast.info(
-          t('已恢复该订单未终结退款的幂等键，可直接原键安全重试。', 'Restored pending idempotency key for safe retry.')
+          t(
+            '已恢复该订单未终结退款的幂等键，可直接原键安全重试。',
+            'Restored pending idempotency key for safe retry.'
+          )
         )
       } else {
         const firstCaptured = detail.payments.find(p => p.status === 'captured')
         if (firstCaptured) setRefundTrancheId(firstCaptured.id)
       }
     } catch (err) {
+      if (controller.signal.aborted || seq !== refundLookupSeqRef.current) return
       toast.error(err instanceof Error ? err.message : t('加载定制单流水失败', 'Failed to load order tranches'))
     } finally {
-      setLoadingRefundOrder(false)
+      if (seq === refundLookupSeqRef.current) setLoadingRefundOrder(false)
     }
   }
 
   const resetRefundDialogState = () => {
+    refundLookupAbortRef.current?.abort()
+    refundLookupSeqRef.current += 1
+    if (refundOrderDetail?.order.id) clearPendingRefund(refundOrderDetail.order.id)
     if (refundOrderId.trim()) clearPendingRefund(refundOrderId.trim())
     setRefundOrderId('')
     setRefundOrderDetail(null)
@@ -308,67 +394,147 @@ export default function FinanceReconciliationPage() {
     setRefundReceiptNotice(null)
   }
 
-  // P1-15: Stable idempotency key across 503/timeout/pending retries; inspect receipt.status!
+  /**
+   * P1-15: Strict target order resolution & tranche ownership check + refresh-safe direct-entry
+   * idempotency recovery WITHOUT requiring the optional "Load Tranches" button!
+   */
   const handleSubmitRefund = async (e: React.FormEvent) => {
     e.preventDefault()
     setRefundReceiptNotice(null)
-    const targetOrderId = (refundOrderDetail?.order.id || refundOrderId).trim()
+
+    const inputClean = refundOrderId.trim()
+    const trancheClean = refundTrancheId.trim()
+    const reasonClean = refundReason.trim()
+    const offlineClean = refundOfflineRef.trim()
     const cents = parseMajorToCents(refundAmountMajor)
-    if (!targetOrderId || !refundTrancheId.trim() || !cents || !refundReason.trim()) {
+
+    if (!inputClean || !trancheClean || !cents || !reasonClean) {
       toast.error(t('请完整填写定制单 ID、支付流水 ID、退款金额与原因', 'Fill all required refund fields'))
       return
     }
 
-    const intent: PersistedRefundIntent = {
-      orderId: targetOrderId,
-      trancheId: refundTrancheId.trim(),
-      amountMajor: refundAmountMajor.trim(),
-      reason: refundReason.trim(),
-      offlineRef: refundOfflineRef.trim(),
-      idempotencyKey: refundIdemKey,
-    }
-    savePendingRefund(intent)
-    setRefundKeyLocked(true)
     setRefundSubmitting(true)
-
     try {
-      const receipt = await adminApi.refundCustomOrder(targetOrderId, {
-        idempotency_key: refundIdemKey,
-        tranche_id: refundTrancheId.trim(),
+      // 1. Always resolve & bind canonical order for the CURRENT input (never post to stale order!)
+      let resolvedDetail = refundOrderDetail
+      const detailMatchesInput =
+        resolvedDetail &&
+        (resolvedDetail.order.id === inputClean ||
+          resolvedDetail.order.order_no.toUpperCase() === inputClean.toUpperCase())
+
+      if (!detailMatchesInput) {
+        try {
+          resolvedDetail = await adminApi.getCustomOrderDetail(inputClean)
+          setRefundOrderDetail(resolvedDetail)
+        } catch (resolveErr) {
+          toast.error(
+            resolveErr instanceof Error
+              ? resolveErr.message
+              : t('无法解析目标定制单，请核对单号/ID', 'Unable to resolve target custom order')
+          )
+          return
+        }
+      }
+
+      const canonicalOrderId = resolvedDetail!.order.id
+      const canonicalOrderNo = resolvedDetail!.order.order_no
+
+      // 2. Verify tranche belongs to this exact canonical order
+      const ownsTranche = resolvedDetail!.payments.some(p => p.id === trancheClean)
+      if (!ownsTranche) {
+        toast.error(
+          t(
+            `流水 ${trancheClean} 不属于定制单 ${canonicalOrderNo}（${canonicalOrderId}），请先选择该单的正确流水。`,
+            `Tranche ${trancheClean} does not belong to order ${canonicalOrderNo}.`
+          )
+        )
+        return
+      }
+
+      // 3. Refresh-safe direct-entry idempotency recovery: check persisted intent for this canonical order!
+      const persisted = findPendingRefund(canonicalOrderId, canonicalOrderNo)
+      let effectiveKey = refundIdemKey
+
+      if (persisted) {
+        const sameBusinessParams =
+          persisted.trancheId === trancheClean &&
+          persisted.amountCents === cents &&
+          persisted.reason === reasonClean &&
+          persisted.offlineRef === offlineClean
+
+        if (sameBusinessParams) {
+          effectiveKey = persisted.idempotencyKey
+          setRefundIdemKey(effectiveKey)
+          setRefundKeyLocked(true)
+        } else {
+          setRefundIdemKey(persisted.idempotencyKey)
+          setRefundKeyLocked(true)
+          setRefundReceiptNotice({
+            tone: 'warning',
+            title: t('存在未终结的同订单退款意图', 'Unsettled Refund Intent Exists for This Order'),
+            message: t(
+              `检测到未终结幂等键 ${persisted.idempotencyKey}（流水 ${persisted.trancheId} · ${formatMoney(persisted.amountCents)}）。请先按原参数核对重试，或确认无误后点击「放弃并重置新键」。`,
+              `Found unsettled key ${persisted.idempotencyKey} (${persisted.trancheId} · ${formatMoney(persisted.amountCents)}). Retry with original params or explicitly discard.`
+            ),
+          })
+          return
+        }
+      }
+
+      const intent: PersistedRefundIntent = {
+        orderId: canonicalOrderId,
+        orderNo: canonicalOrderNo,
+        trancheId: trancheClean,
+        amountCents: cents,
+        amountMajor: refundAmountMajor.trim(),
+        reason: reasonClean,
+        offlineRef: offlineClean,
+        idempotencyKey: effectiveKey,
+      }
+      savePendingRefund(intent)
+      setRefundKeyLocked(true)
+
+      const receipt = await adminApi.refundCustomOrder(canonicalOrderId, {
+        idempotency_key: effectiveKey,
+        tranche_id: trancheClean,
         amount_cents: cents,
-        reason: refundReason.trim(),
-        ...(refundOfflineRef.trim() ? { offline_reference: refundOfflineRef.trim() } : {}),
+        reason: reasonClean,
+        ...(offlineClean ? { offline_reference: offlineClean } : {}),
         ...(refundProviderRef.trim() ? { provider_refund_id: refundProviderRef.trim() } : {}),
       })
 
       if (receipt.status === 'succeeded') {
-        clearPendingRefund(targetOrderId)
+        clearPendingRefund(canonicalOrderId)
         toast.success(
           t(`退款已完成：${receipt.refund_no}`, `Refund succeeded: ${receipt.refund_no}`)
         )
         resetRefundDialogState()
         setRefundDialogOpen(false)
-        void loadRefunds()
+        const reloadRes = await loadRefunds()
+        if (!reloadRes.ok) {
+          toast.warning(t('退款已成功，但刷新退款列表失败。', 'Refund succeeded, but list refresh failed.'))
+        }
       } else if (receipt.status === 'pending') {
         savePendingRefund({ ...intent, lastStatus: 'pending', refundNo: receipt.refund_no })
         setRefundReceiptNotice({
           tone: 'warning',
           title: t(`退款处理中 (${receipt.refund_no})`, `Refund Pending (${receipt.refund_no})`),
           message: t(
-            '网关尚未返回终态，系统已锁定并保留当前幂等键。请勿新建退款单，稍后使用同一幂等键（或补充 PayPal Refund ID）核对。',
-            'Gateway returned pending. The idempotency key is retained — retry with the same key rather than creating a duplicate refund.'
+            '网关尚未返回终态，系统已锁定并保留当前幂等键。请勿新建退款单，稍后使用同一幂等键核对。',
+            'Gateway returned pending. The idempotency key is retained — retry with the same key.'
           ),
         })
         toast.warning(
-          t(`退款 ${receipt.refund_no} 处于 pending 状态，已保留幂等键`, `Refund ${receipt.refund_no} is pending`)
+          t(`退款 ${receipt.refund_no} 处于处理中状态，已保留幂等键`, `Refund ${receipt.refund_no} is pending`)
         )
         void loadRefunds()
       } else {
-        clearPendingRefund(targetOrderId)
+        clearPendingRefund(canonicalOrderId)
         setRefundKeyLocked(false)
         setRefundIdemKey(generateIdempotencyKey('refund'))
         const reasonText =
-          receipt.failure_reason || t('网关拒绝本次退款，请检查通道余额或流水状态。', 'Gateway rejected the refund.')
+          receipt.failure_reason ||
+          t('网关拒绝本次退款，请检查通道余额或流水状态。', 'Gateway rejected the refund.')
         setRefundReceiptNotice({
           tone: 'destructive',
           title: t(`退款失败 (${receipt.refund_no})`, `Refund Failed (${receipt.refund_no})`),
@@ -378,25 +544,27 @@ export default function FinanceReconciliationPage() {
         void loadRefunds()
       }
     } catch (err) {
-      // Keep idempotency key on 5xx / timeout / network / reconciliation required!
-      const keepKey =
-        !(err instanceof AdminApiError) ||
-        err.status >= 500 ||
-        err.status === 408 ||
-        err.status === 429 ||
-        err.code === 'REFUND_RECONCILIATION_REQUIRED'
+      // P1-15: NEVER drop key on 409, 5xx, 408, 429, or network error! Only clear on definite 400/422 before reservation.
+      const definitePreReservationReject =
+        err instanceof AdminApiError &&
+        (err.status === 400 || err.status === 422) &&
+        err.code !== 'REFUND_RECONCILIATION_REQUIRED'
 
-      if (!keepKey) {
-        clearPendingRefund(targetOrderId)
+      if (definitePreReservationReject) {
+        if (refundOrderDetail?.order.id) clearPendingRefund(refundOrderDetail.order.id)
+        clearPendingRefund(inputClean)
         setRefundKeyLocked(false)
         setRefundIdemKey(generateIdempotencyKey('refund'))
       } else {
         setRefundReceiptNotice({
           tone: 'warning',
-          title: t('请求结果未知，已锁定原幂等键', 'Outcome Unknown — Idempotency Key Preserved'),
+          title:
+            err instanceof AdminApiError && err.status === 409
+              ? t('幂等键或退款状态冲突，请核对后再操作', 'Refund / Idempotency Conflict — Verify Status')
+              : t('请求结果未知，已锁定原幂等键', 'Outcome Unknown — Idempotency Key Preserved'),
           message: t(
-            `服务端返回暂态错误，当前幂等键 ${refundIdemKey} 已锁定保留。直接点击重试将复用同一幂等键，防止重复扣退。`,
-            `Transient error occurred. Key ${refundIdemKey} is preserved for safe retry without double-refunding.`
+            `当前幂等键 ${refundIdemKey} 已锁定保留。刷新后直接重填同参数或点击重试均会复用原键；如确认无需重试请手动点击放弃。`,
+            `Key ${refundIdemKey} is preserved for safe retry. Re-submitting identical parameters reuses the same key.`
           ),
         })
       }
@@ -406,7 +574,7 @@ export default function FinanceReconciliationPage() {
     }
   }
 
-  // P1-16 & P2-01: Honest "confirm NOT refunded -> mark failed" semantics with per-row lock
+  // P1-16 & P2-1: Honest "confirm NOT refunded -> mark failed" with explicit reload status check
   const handleConfirmCloseRefund = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!closeTarget || !canAdmin) return
@@ -419,10 +587,8 @@ export default function FinanceReconciliationPage() {
     const target = closeTarget
     if (closingRefundIds.has(target.id)) return
     setClosingRefundIds(prev => new Set(prev).add(target.id))
-    let closedOk = false
     try {
       await adminApi.closePendingRefund(target.id, { reason: closeReason.trim() })
-      closedOk = true
       toast.success(
         t(
           `已将挂起退款 ${target.refund_no} 关闭为失败（failed）并释放挂起额度`,
@@ -431,13 +597,12 @@ export default function FinanceReconciliationPage() {
       )
       setCloseTarget(null)
       setCloseReason('')
-      await loadRefunds()
-    } catch (err) {
-      if (closedOk) {
-        toast.warning(t('关闭成功，但刷新退款列表失败，请手动刷新。', 'Closed, but refresh failed.'))
-      } else {
-        toast.error(err instanceof Error ? err.message : t('关闭退款失败', 'Failed to close refund'))
+      const reloadRes = await loadRefunds()
+      if (!reloadRes.ok) {
+        toast.warning(t('关闭已成功，但刷新退款列表失败，请手动刷新。', 'Closed, but refresh failed.'))
       }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('关闭退款失败', 'Failed to close refund'))
     } finally {
       setClosingRefundIds(prev => {
         const next = new Set(prev)
@@ -447,22 +612,19 @@ export default function FinanceReconciliationPage() {
     }
   }
 
-  // P1-16 & P2-01: Per-row lock + can_admin gate + separate write/refresh errors
+  // P1-16 & P2-1: Per-row lock + strict actor.can_admin gate + explicit reload check
   const handleReplayOutbox = async (ev: CustomOutboxEventRecord) => {
     if (!canAdmin || replayingOutboxIds.has(ev.id)) return
     setReplayingOutboxIds(prev => new Set(prev).add(ev.id))
-    let replayedOk = false
     try {
       await adminApi.replayOutboxEvent(ev.id)
-      replayedOk = true
       toast.success(t(`已触发事件 ${ev.event_key} 重试投递`, `Replayed ${ev.event_key}`))
-      await loadOutbox()
-    } catch (err) {
-      if (replayedOk) {
+      const reloadRes = await loadOutbox()
+      if (!reloadRes.ok) {
         toast.warning(t('已触发重播，但刷新 Outbox 列表失败。', 'Replayed, but refresh failed.'))
-      } else {
-        toast.error(err instanceof Error ? err.message : t('重试失败', 'Replay failed'))
       }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('重试失败', 'Replay failed'))
     } finally {
       setReplayingOutboxIds(prev => {
         const next = new Set(prev)
@@ -512,6 +674,7 @@ export default function FinanceReconciliationPage() {
             variant="outline"
             size="sm"
             onClick={() => {
+              void loadContext()
               void loadAnomalies()
               void loadRefunds()
               void loadOutbox()
@@ -520,17 +683,44 @@ export default function FinanceReconciliationPage() {
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{t('全部刷新', 'Refresh All')}</span>
           </Button>
-          <Button
-            size="sm"
-            onClick={() => setRefundDialogOpen(true)}
-            data-testid="open-refund-dialog-btn"
-            className="bg-[#18181b] hover:bg-zinc-800 text-white"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t('发起定制单退款', 'Issue Custom Refund')}</span>
-          </Button>
+          {canAccessCustomFinance && (
+            <Button
+              size="sm"
+              onClick={() => setRefundDialogOpen(true)}
+              data-testid="open-refund-dialog-btn"
+              className="bg-[#18181b] hover:bg-zinc-800 text-white"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('发起定制单退款', 'Issue Custom Refund')}</span>
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* P1-16: Explicitly warn if /custom-orders/context failed — admin buttons stay hidden */}
+      {contextError && (
+        <Alert variant="warning" data-testid="finance-context-error">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>{t('未能确认管理员操作权限', 'Admin Capabilities Unverified')}</AlertTitle>
+          <AlertDescription className="flex items-center justify-between gap-2">
+            <span>
+              {t(
+                `工作台能力接口暂不可用（${contextError}），关闭退款与 Outbox 重播等管理员操作已安全隐藏。`,
+                `Workbench context unavailable (${contextError}); admin-only close/replay actions remain locked.`
+              )}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="bg-white shrink-0"
+              disabled={contextLoading}
+              onClick={() => void loadContext()}
+            >
+              {t('重试校验', 'Retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Tabs defaultValue="anomalies">
         <TabsList>
@@ -622,7 +812,10 @@ export default function FinanceReconciliationPage() {
                         {formatAnomalyAmount(item.amount_minor, item.currency_code)}
                       </TableCell>
                       <TableCell>
-                        <StatusDotPill tone="red" label={item.status || 'manual_review'} />
+                        <StatusDotPill
+                          tone="red"
+                          label={translateAnomalyStatus(item.status, locale)}
+                        />
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground max-w-[240px] truncate">
                         {item.note || '—'}
@@ -638,7 +831,10 @@ export default function FinanceReconciliationPage() {
 
             <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
               <span className="tabular-nums">
-                {t(`当前偏移 ${anomOffset}，本页 ${anomalies.length} 条`, `Offset ${anomOffset}, ${anomalies.length} rows`)}
+                {t(
+                  `当前偏移 ${anomOffset}，本页 ${anomalies.length} 条`,
+                  `Offset ${anomOffset}, ${anomalies.length} rows`
+                )}
               </span>
               <div className="flex gap-2">
                 <Button
@@ -680,7 +876,7 @@ export default function FinanceReconciliationPage() {
                   <SelectItem value="all">{t('全部退款状态', 'All Statuses')}</SelectItem>
                   <SelectItem value="pending">{t('处理中 / 挂起', 'Pending')}</SelectItem>
                   <SelectItem value="succeeded">{t('已成功', 'Succeeded')}</SelectItem>
-                  <SelectItem value="failed">{t('失败', 'Failed')}</SelectItem>
+                  <SelectItem value="failed">{t('已失败', 'Failed')}</SelectItem>
                 </SelectContent>
               </Select>
               <Button variant="outline" size="sm" onClick={() => void loadRefunds()}>
@@ -688,7 +884,20 @@ export default function FinanceReconciliationPage() {
               </Button>
             </div>
 
-            {refundLoading ? (
+            {!canAccessCustomFinance ? (
+              <div className="p-6" data-testid="finance-refunds-no-custom-access">
+                <Alert variant="warning">
+                  <ShieldAlert className="h-4 w-4" />
+                  <AlertTitle>{t('缺少定制订单页面权限', 'Custom Orders Page Access Required')}</AlertTitle>
+                  <AlertDescription>
+                    {t(
+                      '定制单退款流水需同时具备财务角色与「custom-orders」页面权限。',
+                      'Viewing or issuing custom order refunds requires both finance role and custom-orders page access.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+              </div>
+            ) : refundLoading ? (
               <div className="p-5 space-y-2.5">
                 <Skeleton className="h-10 w-full" />
               </div>
@@ -749,7 +958,7 @@ export default function FinanceReconciliationPage() {
                                 ? 'amber'
                                 : 'red'
                           }
-                          label={r.status}
+                          label={translateRefundStatus(r.status, locale)}
                         />
                       </TableCell>
                       <TableCell className="text-xs max-w-[220px] truncate">{r.reason}</TableCell>
@@ -797,7 +1006,9 @@ export default function FinanceReconciliationPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={refundsCount === null || refundOffset + PAGE_SIZE >= refundsCount || refundLoading}
+                  disabled={
+                    refundsCount === null || refundOffset + PAGE_SIZE >= refundsCount || refundLoading
+                  }
                   onClick={() => setRefundOffset(refundOffset + PAGE_SIZE)}
                 >
                   {t('下一页', 'Next')}
@@ -807,7 +1018,7 @@ export default function FinanceReconciliationPage() {
           </div>
         </TabsContent>
 
-        {/* Tab 3: Outbox (P1-16: suppressed status + canAdmin gate + per-row lock) */}
+        {/* Tab 3: Outbox */}
         <TabsContent value="outbox">
           <div className="rounded-xl border border-border bg-white overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
@@ -823,10 +1034,10 @@ export default function FinanceReconciliationPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t('全部投递状态', 'All Statuses')}</SelectItem>
-                  <SelectItem value="dead_letter">{t('死信 (Dead Letter)', 'Dead Letter')}</SelectItem>
-                  <SelectItem value="pending">{t('待投递 (Pending)', 'Pending')}</SelectItem>
-                  <SelectItem value="delivered">{t('已送达 (Delivered)', 'Delivered')}</SelectItem>
-                  <SelectItem value="suppressed">{t('已抑制 (Suppressed)', 'Suppressed')}</SelectItem>
+                  <SelectItem value="dead_letter">{t('死信', 'Dead Letter')}</SelectItem>
+                  <SelectItem value="pending">{t('待投递', 'Pending')}</SelectItem>
+                  <SelectItem value="delivered">{t('已送达', 'Delivered')}</SelectItem>
+                  <SelectItem value="suppressed">{t('已抑制', 'Suppressed')}</SelectItem>
                 </SelectContent>
               </Select>
               <Button variant="outline" size="sm" onClick={() => void loadOutbox()}>
@@ -834,7 +1045,20 @@ export default function FinanceReconciliationPage() {
               </Button>
             </div>
 
-            {outboxLoading ? (
+            {!canAccessCustomFinance ? (
+              <div className="p-6" data-testid="finance-outbox-no-custom-access">
+                <Alert variant="warning">
+                  <ShieldAlert className="h-4 w-4" />
+                  <AlertTitle>{t('缺少定制订单页面权限', 'Custom Orders Page Access Required')}</AlertTitle>
+                  <AlertDescription>
+                    {t(
+                      '定制 Outbox 事件监控需同时具备财务角色与「custom-orders」页面权限。',
+                      'Viewing custom Outbox events requires both finance role and custom-orders page access.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+              </div>
+            ) : outboxLoading ? (
               <div className="p-5 space-y-2.5">
                 <Skeleton className="h-10 w-full" />
               </div>
@@ -900,11 +1124,7 @@ export default function FinanceReconciliationPage() {
                                     ? 'zinc'
                                     : 'blue'
                             }
-                            label={
-                              ev.status === 'suppressed'
-                                ? t('已抑制 (suppressed)', 'suppressed')
-                                : ev.status
-                            }
+                            label={translateOutboxStatus(ev.status, locale)}
                           />
                         </TableCell>
                         <TableCell className="text-xs tabular-nums">
@@ -924,7 +1144,9 @@ export default function FinanceReconciliationPage() {
                               data-testid={`replay-outbox-${ev.id}`}
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
-                              <span>{isReplaying ? t('重播中...', 'Replaying...') : t('重试投递', 'Replay')}</span>
+                              <span>
+                                {isReplaying ? t('重播中...', 'Replaying...') : t('重试投递', 'Replay')}
+                              </span>
                             </Button>
                           )}
                         </TableCell>
@@ -953,7 +1175,9 @@ export default function FinanceReconciliationPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={outboxCount === null || outboxOffset + PAGE_SIZE >= outboxCount || outboxLoading}
+                  disabled={
+                    outboxCount === null || outboxOffset + PAGE_SIZE >= outboxCount || outboxLoading
+                  }
                   onClick={() => setOutboxOffset(outboxOffset + PAGE_SIZE)}
                 >
                   {t('下一页', 'Next')}
@@ -971,8 +1195,8 @@ export default function FinanceReconciliationPage() {
             <DialogTitle>{t('发起定制单退款', 'Issue Custom Order Refund')}</DialogTitle>
             <DialogDescription>
               {t(
-                '单次退款意图绑定稳定幂等键（遇 503/pending 重试自动复用同一键）；非网关直连流水需提供线下退款凭据。',
-                'Uses a stable persisted idempotency key per refund intent. Manual/offline payments require an offline_reference.'
+                '单次退款意图绑定稳定幂等键（遇 503/409/pending 刷新后直填亦自动复用同一键）；提交前严格校验订单与流水归属。',
+                'Stable persisted idempotency key per refund intent (auto-recovered even after reload); validates tranche ownership before posting.'
               )}
             </DialogDescription>
           </DialogHeader>
@@ -990,7 +1214,7 @@ export default function FinanceReconciliationPage() {
               <div className="flex gap-2">
                 <Input
                   value={refundOrderId}
-                  onChange={e => setRefundOrderId(e.target.value)}
+                  onChange={e => handleRefundOrderInputChange(e.target.value)}
                   disabled={refundKeyLocked}
                   placeholder="co_01..."
                   data-testid="refund-order-id-input"
@@ -1001,6 +1225,7 @@ export default function FinanceReconciliationPage() {
                   size="sm"
                   disabled={loadingRefundOrder || !refundOrderId.trim()}
                   onClick={() => void handleLoadOrderForRefund()}
+                  data-testid="refund-load-tranches-btn"
                 >
                   <Search className="h-3.5 w-3.5" />
                   <span>{t('查可退流水', 'Load Tranches')}</span>
@@ -1009,9 +1234,14 @@ export default function FinanceReconciliationPage() {
             </div>
 
             {refundOrderDetail && (
-              <div className="rounded-lg border border-border bg-[#fafafa] p-3 space-y-2 text-xs">
+              <div
+                className="rounded-lg border border-border bg-[#fafafa] p-3 space-y-2 text-xs"
+                data-testid="refund-loaded-order-box"
+              >
                 <div className="flex justify-between">
-                  <span className="font-medium">{refundOrderDetail.order.order_no}</span>
+                  <span className="font-medium">
+                    {refundOrderDetail.order.order_no} ({refundOrderDetail.order.id})
+                  </span>
                   <span className="tabular-nums text-muted-foreground">
                     {t('订单可退上限', 'Order Refundable Cap')}:{' '}
                     <strong className="text-foreground">
@@ -1037,7 +1267,9 @@ export default function FinanceReconciliationPage() {
                             : 'border-border bg-white/60'
                         }`}
                       >
-                        <span className="font-mono">{p.id} ({p.provider})</span>
+                        <span className="font-mono">
+                          {p.id} ({p.provider})
+                        </span>
                         <span className="tabular-nums">
                           {t('可退', 'Cap')}:{' '}
                           {formatMoney(
@@ -1078,9 +1310,7 @@ export default function FinanceReconciliationPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label>
-                  {t('线下退款凭据 (非网关流水必填)', 'Offline Reference (Non-Gateway)')}
-                </Label>
+                <Label>{t('线下退款凭据 (非网关流水必填)', 'Offline Reference (Non-Gateway)')}</Label>
                 <Input
                   value={refundOfflineRef}
                   onChange={e => setRefundOfflineRef(e.target.value)}
@@ -1107,7 +1337,10 @@ export default function FinanceReconciliationPage() {
                 value={refundReason}
                 onChange={e => setRefundReason(e.target.value)}
                 disabled={refundKeyLocked}
-                placeholder={t('例如：客户方案改轻克重退还差价', 'e.g. Partial refund after quote downgrade')}
+                placeholder={t(
+                  '例如：客户方案改轻克重退还差价',
+                  'e.g. Partial refund after quote downgrade'
+                )}
                 data-testid="refund-reason-input"
               />
             </div>
@@ -1146,7 +1379,7 @@ export default function FinanceReconciliationPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Close Pending Refund Confirmation Dialog (P1-16 honest semantics) */}
+      {/* Close Pending Refund Confirmation Dialog */}
       <Dialog open={Boolean(closeTarget)} onOpenChange={open => !open && setCloseTarget(null)}>
         <DialogContent>
           <DialogHeader>

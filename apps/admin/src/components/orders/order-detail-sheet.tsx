@@ -25,7 +25,11 @@ import {
   formatMoney,
   getStageDisplayLabel,
   translateBlockingReason,
+  translateFulfillmentStatus,
+  translateOrderStatus,
+  translatePaymentStatus,
 } from '@/lib/format'
+import { resolveCustomOrderId } from '@/lib/order-id-resolver'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Badge } from '@/components/ui/badge'
@@ -62,6 +66,7 @@ export function OrderDetailSheet({
     'idle'
   )
   const [error, setError] = React.useState<string | null>(null)
+  const [reloadNonce, setReloadNonce] = React.useState(0)
 
   React.useEffect(() => {
     if (!open || !order) {
@@ -84,8 +89,26 @@ export function OrderDetailSheet({
     const run = async () => {
       try {
         if (order.kind === 'custom') {
-          const targetId = order.customRecord?.id || order.id
-          const res = await adminApi.getCustomOrderDetail(targetId, controller.signal)
+          // P1-08: Strictly resolve true custom_order_id (NEVER pass native Medusa order_id directly!)
+          const resolvedCustomId = await resolveCustomOrderId(
+            {
+              nativeOrderId: order.id,
+              knownCustomOrderId: order.customOrderId || order.customRecord?.id || null,
+              orderNo: order.orderNo,
+            },
+            controller.signal
+          )
+          if (controller.signal.aborted) return
+          if (!resolvedCustomId) {
+            setError(
+              t(
+                '无法解析该定制单的定制域主键（custom_order_id），请刷新后重试。',
+                'Could not resolve custom_order_id for this order. Please retry.'
+              )
+            )
+            return
+          }
+          const res = await adminApi.getCustomOrderDetail(resolvedCustomId, controller.signal)
           if (!controller.signal.aborted) setCustomDetail(res)
         } else {
           const oc = await adminApi.getOrderCenterDetail(order.id, controller.signal)
@@ -121,13 +144,15 @@ export function OrderDetailSheet({
 
     void run()
     return () => controller.abort()
-  }, [open, order, permissions.canAccessNativeOrders, t])
+  }, [open, order, permissions.canAccessNativeOrders, reloadNonce, t])
 
   const unpricedLabel = t('待核对', 'Unpriced')
   const nativeAdminOrderHref =
     publicMedusaAdminUrl && order
       ? `${publicMedusaAdminUrl}/orders/${encodeURIComponent(order.id)}`
       : null
+
+  const resolvedCustomIdForLink = customDetail?.order.id || order?.customOrderId || null
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -172,9 +197,19 @@ export function OrderDetailSheet({
               <Skeleton className="h-28 w-full rounded-lg" />
             </div>
           ) : error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="bg-white shrink-0"
+                onClick={() => setReloadNonce(n => n + 1)}
+              >
+                {t('重试', 'Retry')}
+              </Button>
             </div>
           ) : order?.kind === 'custom' && customDetail ? (
             <div className="space-y-4">
@@ -205,25 +240,34 @@ export function OrderDetailSheet({
                   <div>
                     {t('毛收', 'Gross')}:{' '}
                     <span className="text-foreground font-medium">
-                      {formatMoney(customDetail.order.paid_total_cents, customDetail.order.currency_code)}
+                      {formatMoney(
+                        customDetail.order.paid_total_cents,
+                        customDetail.order.currency_code
+                      )}
                     </span>
                   </div>
                   <div>
                     {t('已退', 'Refunded')}:{' '}
                     <span className="text-foreground font-medium">
-                      {formatMoney(customDetail.order.refunded_total_cents, customDetail.order.currency_code)}
+                      {formatMoney(
+                        customDetail.order.refunded_total_cents,
+                        customDetail.order.currency_code
+                      )}
                     </span>
                   </div>
                   <div>
                     {t('净收', 'Net')}:{' '}
                     <span className="text-foreground font-medium">
-                      {formatMoney(customDetail.progress.total_paid_cents, customDetail.order.currency_code)}
+                      {formatMoney(
+                        customDetail.progress.total_paid_cents,
+                        customDetail.order.currency_code
+                      )}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Authoritative 4-Stage Watermark Gate (Zero client formula!) */}
+              {/* Authoritative 4-Stage Watermark Gate */}
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-foreground">
                   {t('四阶段状态机与后端权威水位线', '4-Stage Fulfillment (Authoritative Thresholds)')}
@@ -368,7 +412,10 @@ export function OrderDetailSheet({
                   </div>
                 ) : (
                   <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-                    {t('暂无交付物记录，可前往四阶段履约抽屉上传草图 / 3D / 质检图。', 'No deliverables yet.')}
+                    {t(
+                      '暂无交付物记录，可前往四阶段履约抽屉上传草图 / 3D / 质检图。',
+                      'No deliverables yet.'
+                    )}
                   </div>
                 )}
               </div>
@@ -376,13 +423,14 @@ export function OrderDetailSheet({
           ) : orderCenterDetail ? (
             /* Standard / Invoice Unified Ledger + Native Medusa Details */
             <div className="space-y-4">
-              {/* Layer 1: Unified Ledger */}
               <div className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-muted-foreground">
                     {t('统一账本财务汇总', 'Unified Ledger Financial Summary')}
                   </span>
-                  <Badge variant="outline">{orderCenterDetail.order_status}</Badge>
+                  <Badge variant="outline">
+                    {translateOrderStatus(orderCenterDetail.order_status, locale)}
+                  </Badge>
                 </div>
 
                 {orderCenterDetail.amounts && orderCenterDetail.minor_digits !== null ? (
@@ -447,10 +495,12 @@ export function OrderDetailSheet({
 
                 <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                   <Badge variant="outline">
-                    {t('履约', 'Fulfillment')}: {orderCenterDetail.fulfillment_status}
+                    {t('履约', 'Fulfillment')}:{' '}
+                    {translateFulfillmentStatus(orderCenterDetail.fulfillment_status, locale)}
                   </Badge>
                   <Badge variant="outline">
-                    {t('支付', 'Payment')}: {orderCenterDetail.payment_status}
+                    {t('支付', 'Payment')}:{' '}
+                    {translatePaymentStatus(orderCenterDetail.payment_status, locale)}
                   </Badge>
                   {orderCenterDetail.risk_status === 'review' && (
                     <Badge variant="warning">{t('风控复核', 'Risk Review')}</Badge>
@@ -458,7 +508,6 @@ export function OrderDetailSheet({
                 </div>
               </div>
 
-              {/* Layer 2: Native Medusa Order Line Items & Address */}
               {nativeStatus === 'loaded' && nativeOrder ? (
                 <>
                   <div className="space-y-2" data-testid="native-order-items">
@@ -578,15 +627,22 @@ export function OrderDetailSheet({
                   </Link>
                 </Button>
               )}
-              <Button size="sm" asChild className="bg-[#18181b] hover:bg-zinc-800 text-white ml-auto">
-                <Link
-                  href={`/orders/custom?orderId=${encodeURIComponent(order.id)}`}
-                  onClick={() => onOpenChange(false)}
+              {resolvedCustomIdForLink && (
+                <Button
+                  size="sm"
+                  asChild
+                  className="bg-[#18181b] hover:bg-zinc-800 text-white ml-auto"
+                  data-testid="sheet-open-custom-fulfillment-link"
                 >
-                  <span>{t('进入四阶段履约处置', 'Open 4-Stage Fulfillment')}</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </Button>
+                  <Link
+                    href={`/orders/custom?orderId=${encodeURIComponent(resolvedCustomIdForLink)}`}
+                    onClick={() => onOpenChange(false)}
+                  >
+                    <span>{t('进入四阶段履约处置', 'Open 4-Stage Fulfillment')}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              )}
             </div>
           ) : order ? (
             <div className="flex w-full items-center justify-between gap-2">

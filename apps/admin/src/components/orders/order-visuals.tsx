@@ -15,6 +15,8 @@ import type {
 
 export interface UnifiedOrderRow {
   id: string
+  /** Authoritative customization primary key (`co_*`), strictly separate from native Medusa `id`. */
+  customOrderId: string | null
   orderNo: string
   kind: 'custom' | 'standard' | 'invoice'
   source: string
@@ -71,7 +73,8 @@ export function normalizeCustomToUnified(o: CustomOrderRecord): UnifiedOrderRow 
             : 'design'
 
   return {
-    id: o.id,
+    id: o.medusa_order_id || o.id,
+    customOrderId: o.id,
     orderNo: o.order_no,
     kind: 'custom',
     source: 'customization',
@@ -138,6 +141,7 @@ export function normalizeOrderCenterToUnified(
 
   return {
     id: o.order_id,
+    customOrderId: customEnrich?.id || null,
     orderNo: o.order_no,
     kind: o.order_kind,
     source: o.source,

@@ -90,7 +90,7 @@ export function CustomFulfillmentSheet({
   const [detail, setDetail] = React.useState<CustomOrderDetailResponse | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
-  const [reviewingArtifactId, setReviewingArtifactId] = React.useState<string | null>(null)
+  const [reviewingArtifactIds, setReviewingArtifactIds] = React.useState<Set<string>>(new Set())
 
   // Monotonic sequence & active-order guards (P1-01)
   const readSeqRef = React.useRef(0)
@@ -166,7 +166,7 @@ export function CustomFulfillmentSheet({
   }, [])
 
   const loadDetail = React.useCallback(
-    async (targetId: string) => {
+    async (targetId: string): Promise<{ ok: boolean; error?: string }> => {
       readAbortRef.current?.abort()
       const controller = new AbortController()
       readAbortRef.current = controller
@@ -181,19 +181,22 @@ export function CustomFulfillmentSheet({
           seq !== readSeqRef.current ||
           activeOrderIdRef.current !== targetId
         ) {
-          return
+          return { ok: true }
         }
         setDetail(res)
         hydrateFormsFromDetail(res)
+        return { ok: true }
       } catch (err) {
         if (
           controller.signal.aborted ||
           seq !== readSeqRef.current ||
           activeOrderIdRef.current !== targetId
         ) {
-          return
+          return { ok: false, error: 'aborted' }
         }
-        setError(err instanceof Error ? err.message : 'Failed to load custom order')
+        const msg = err instanceof Error ? err.message : 'Failed to load custom order'
+        setError(msg)
+        return { ok: false, error: msg }
       } finally {
         if (seq === readSeqRef.current && activeOrderIdRef.current === targetId) {
           setLoading(false)
@@ -225,14 +228,14 @@ export function CustomFulfillmentSheet({
   const isDetailBound = Boolean(detail && orderId && detail.order.id === orderId && !loading)
 
   const refreshAfterMutation = async (targetId: string) => {
-    try {
-      await loadDetail(targetId)
-      onMutated()
-    } catch {
+    const res = await loadDetail(targetId)
+    if (!res.ok) {
       toast.warning(
         t('写入已成功，但刷新详情失败，请点击重试。', 'Saved, but refresh failed — please reload.')
       )
+      return
     }
+    onMutated()
   }
 
   // Stage advancement & override rules (P1-13)
@@ -418,9 +421,10 @@ export function CustomFulfillmentSheet({
     }
   }
 
-  // P1-14: Real employee-authored review evidence note required; never hardcoded
+  // P1-14 & P2-1: Per-artifact Set lock covering through post-write reload + employee-authored evidence required
   const handleProxyApprove = async (artifactId: string) => {
     if (!isDetailBound || !detail) return
+    if (reviewingArtifactIds.has(artifactId)) return
     const note = (reviewNotes[artifactId] || '').trim()
     if (!note) {
       toast.error(
@@ -432,7 +436,7 @@ export function CustomFulfillmentSheet({
       return
     }
     const targetId = detail.order.id
-    setReviewingArtifactId(artifactId)
+    setReviewingArtifactIds(prev => new Set(prev).add(artifactId))
     try {
       await adminApi.reviewCustomArtifact(targetId, artifactId, {
         decision: 'approved',
@@ -448,7 +452,11 @@ export function CustomFulfillmentSheet({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('确认失败', 'Approval failed'))
     } finally {
-      setReviewingArtifactId(null)
+      setReviewingArtifactIds(prev => {
+        const next = new Set(prev)
+        next.delete(artifactId)
+        return next
+      })
     }
   }
 
@@ -1031,12 +1039,16 @@ export function CustomFulfillmentSheet({
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  disabled={reviewingArtifactId === art.id || !isDetailBound}
+                                  disabled={reviewingArtifactIds.has(art.id) || !isDetailBound}
                                   onClick={() => void handleProxyApprove(art.id)}
                                   data-testid={`approve-artifact-${art.id}`}
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
-                                  <span>{t('代客确认', 'Proxy Approve')}</span>
+                                  <span>
+                                    {reviewingArtifactIds.has(art.id)
+                                      ? t('确认中...', 'Approving...')
+                                      : t('代客确认', 'Proxy Approve')}
+                                  </span>
                                 </Button>
                               </div>
                             )}
