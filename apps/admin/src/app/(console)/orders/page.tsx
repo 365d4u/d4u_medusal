@@ -207,21 +207,22 @@ function AllOrdersContent() {
           ? 'standard'
           : undefined
     const orderStatusParam = tab === 'standard_ready' ? 'active' : undefined
+    // P1-08: Tab-intrinsic constraints MUST take precedence over generic dropdown filters!
     const paymentStatusParam =
-      paymentFilter !== 'all'
-        ? paymentFilter
+      tab === 'standard_ready'
+        ? 'settled'
         : tab === 'due'
           ? 'partial'
-          : tab === 'standard_ready'
-            ? 'settled'
+          : paymentFilter !== 'all'
+            ? paymentFilter
             : undefined
     const fulfillmentStatusParam =
-      fulfillmentFilter !== 'all'
-        ? fulfillmentFilter
-        : tab === 'custom_ready'
-          ? 'ready_to_ship'
-          : tab === 'standard_ready'
-            ? 'unfulfilled'
+      tab === 'custom_ready'
+        ? 'ready_to_ship'
+        : tab === 'standard_ready'
+          ? 'unfulfilled'
+          : fulfillmentFilter !== 'all'
+            ? fulfillmentFilter
             : undefined
 
     try {
@@ -622,7 +623,14 @@ function AllOrdersContent() {
           <Tabs
             value={tab}
             onValueChange={v => {
-              setTab(v as OrderTab)
+              const nextTab = v as OrderTab
+              setTab(nextTab)
+              if (nextTab === 'standard_ready' || nextTab === 'custom_ready') {
+                setFulfillmentFilter('all')
+              }
+              if (nextTab === 'standard_ready' || nextTab === 'due') {
+                setPaymentFilter('all')
+              }
               setOffset(0)
             }}
           >
@@ -674,12 +682,13 @@ function AllOrdersContent() {
 
             <Select
               value={paymentFilter}
+              disabled={tab === 'standard_ready' || tab === 'due'}
               onValueChange={v => {
                 setPaymentFilter(v)
                 setOffset(0)
               }}
             >
-              <SelectTrigger className="w-[125px] h-9">
+              <SelectTrigger className="w-[125px] h-9" data-testid="orders-payment-filter">
                 <SelectValue placeholder={t('+ 支付状态', '+ Payment')} />
               </SelectTrigger>
               <SelectContent>
@@ -694,12 +703,13 @@ function AllOrdersContent() {
 
             <Select
               value={fulfillmentFilter}
+              disabled={tab === 'standard_ready' || tab === 'custom_ready'}
               onValueChange={v => {
                 setFulfillmentFilter(v)
                 setOffset(0)
               }}
             >
-              <SelectTrigger className="w-[130px] h-9">
+              <SelectTrigger className="w-[130px] h-9" data-testid="orders-fulfillment-filter">
                 <SelectValue placeholder={t('+ 履约状态', '+ Fulfillment')} />
               </SelectTrigger>
               <SelectContent>

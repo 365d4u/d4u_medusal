@@ -123,10 +123,13 @@ function createRealContractMockMedusa() {
     failAnomaliesWith503: false,
     failContextWith503: false,
     failNextRefundWith503: false,
+    failNextCustomDetailGet503: false,
     delayOrderId: null as string | null,
     releaseDelayedOrder: null as (() => void) | null,
     delayProductSpec: false,
     releaseDelayedProductSpec: null as (() => void) | null,
+    delayCustomerSearchQuery: null as string | null,
+    releaseDelayedCustomerSearch: null as (() => void) | null,
     delayArtifactReviewIds: new Set<string>(),
     artifactReviewReleases: new Map<string, () => void>(),
     capturedQuotePosts: [] as Array<{ path: string; body: Record<string, unknown> }>,
@@ -1285,18 +1288,31 @@ function createRealContractMockMedusa() {
       }
       const list = artifactsByOrder[orderId] || []
       const target = list.find(a => a.id === artId)
+      const isApproved = body.decision === 'approved'
+      const nowIso = new Date().toISOString()
       if (target) {
-        target.review_status = body.decision === 'approve' ? 'approved' : 'revision_requested'
-        target.customer_confirmed_at = body.decision === 'approve' ? new Date().toISOString() : null
+        target.review_status = isApproved ? 'approved' : 'revision_requested'
+        target.reviewed_at = nowIso
+        target.customer_confirmed_at = isApproved ? nowIso : null
         target.review_note = body.review_note || null
       }
-      return sendJson(200, { artifact: target || { id: artId, review_status: 'approved' } })
+      return sendJson(200, {
+        artifact: target || {
+          id: artId,
+          review_status: isApproved ? 'approved' : 'revision_requested',
+          reviewed_at: nowIso,
+        },
+      })
     }
 
     const customDetailMatch = /^\/admin\/custom-orders\/([^/]+)$/.exec(pathname)
     if (customDetailMatch && method === 'GET') {
       const id = customDetailMatch[1]
       state.capturedCustomOrderGets.push(id)
+      if (state.failNextCustomDetailGet503) {
+        state.failNextCustomDetailGet503 = false
+        return sendJson(503, { code: 'DETAIL_UNAVAILABLE', message: 'Temporary detail reload failure' })
+      }
       if (state.delayOrderId === id) {
         await new Promise<void>(resolve => {
           state.releaseDelayedOrder = resolve
@@ -1627,6 +1643,11 @@ function createRealContractMockMedusa() {
 
     if (pathname === '/admin/customers' && method === 'GET') {
       const q = url.searchParams.get('q')?.trim().toLowerCase() || ''
+      if (state.delayCustomerSearchQuery && q === state.delayCustomerSearchQuery.toLowerCase()) {
+        await new Promise<void>(resolve => {
+          state.releaseDelayedCustomerSearch = resolve
+        })
+      }
       const allCustomers = [
         { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
         { id: 'cus_devon', email: 'devon.k@icloud.com', first_name: 'Devon', last_name: 'King' },
@@ -1747,6 +1768,7 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       deviceScaleFactor: 2,
     })
     const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
 
     const consoleErrors: string[] = []
     const pageErrors: string[] = []
@@ -1837,11 +1859,22 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       assert.ok(nativeAddrText?.includes('742 Evergreen Terrace'))
       await page.keyboard.press('Escape')
 
-      // P1-08: Split ready-to-ship tabs match standard (#8841) vs custom (CO-20261214-009)
+      // P1-08: Selecting conflicting fulfillment=shipped BEFORE switching to ready-to-ship tabs MUST NOT leak shipped orders!
+      await page.click('[data-testid="orders-fulfillment-filter"]')
+      await page.getByRole('option', { name: '已发货' }).click()
+      await page.waitForSelector('[data-testid="order-row-CO-20261210-006"]')
+
       await page.click('[data-testid="tab-orders-standard-ready"]')
       await page.waitForSelector('[data-testid="order-row-#8841"]')
+      assert.equal(await page.locator('[data-testid="order-row-CO-20261210-006"]').count(), 0)
+
       await page.click('[data-testid="tab-orders-custom-ready"]')
       await page.waitForSelector('[data-testid="order-row-CO-20261214-009"]')
+      assert.equal(
+        await page.locator('[data-testid="order-row-CO-20261210-006"]').count(),
+        0,
+        'Shipped order CO-20261210-006 MUST NOT appear in custom_ready tab even after selecting shipped filter!'
+      )
       await page.click('[data-testid="tab-orders-all"]')
       await page.waitForSelector('[data-testid="order-row-CO-20261216-018"]')
 
@@ -1875,7 +1908,12 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       await page.setViewportSize({ width: 1440, height: 900 })
     })
 
-    await t.test('3. Double-ID CommandSearch: alias TAGXYZ987 -> co_01 (never order_9188) & INV-9001 -> search=9001', async () => {
+    await t.test('3. Double-ID CommandSearch: alias TAGXYZ987 -> co_01 (never order_9188) & INV-9001 -> search=9001 + browser Back clears URL params', async () => {
+      // Start on /orders/custom (no ?orderId) so CommandSearch pushes /orders/custom?orderId=co_01 in-place and goBack() pops it in-place!
+      await page.click('[data-testid="nav-orders-custom"]')
+      await page.waitForURL(u => u.pathname === '/orders/custom' && !u.searchParams.has('orderId'))
+      await page.waitForSelector('[data-testid="custom-kanban-board"]')
+
       state.capturedCustomOrderGets.length = 0
       await page.click('[data-testid="global-search-trigger"]')
       await page.fill('[data-testid="command-search-input"]', 'TAGXYZ987')
@@ -1890,9 +1928,18 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
         !state.capturedCustomOrderGets.includes('order_9188'),
         `CommandSearch must NEVER request /admin/custom-orders/order_9188`
       )
-      await page.keyboard.press('Escape')
 
-      // Invoice hit INV-9001 -> routes to /orders/legacy?tab=invoices&search=9001 and loads #9001
+      // P1-08: Browser Back removing ?orderId in-place MUST close custom-fulfillment-sheet!
+      await page.goBack()
+      await page.waitForURL(u => u.pathname === '/orders/custom' && !u.searchParams.has('orderId'))
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="custom-fulfillment-sheet"]').length === 0
+      )
+
+      // Navigate to /orders/legacy?tab=invoices on the SAME origin, then CommandSearch INV-9001 -> ?tab=invoices&search=9001
+      const currentOrigin = new URL(page.url()).origin
+      await page.goto(`${currentOrigin}/orders/legacy?tab=invoices`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="legacy-invoices-table"]')
       await page.click('[data-testid="global-search-trigger"]')
       await page.fill('[data-testid="command-search-input"]', 'INV-9001')
       await page.waitForSelector('[data-testid="command-hit-INV-9001"]')
@@ -1903,10 +1950,20 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
           u.searchParams.get('tab') === 'invoices' &&
           u.searchParams.get('search') === '9001'
       )
-      await page.waitForSelector('[data-testid="legacy-invoices-table"]')
+      await page.waitForFunction(() => {
+        const txt = document.querySelector('[data-testid="legacy-invoices-table"]')?.textContent || ''
+        return txt.includes('#9001') && !txt.includes('#9002')
+      })
       const invTableText = await page.locator('[data-testid="legacy-invoices-table"]').textContent()
-      assert.ok(invTableText?.includes('#9001'), `Expected filtered invoice #9001, got ${invTableText}`)
-      assert.ok(!invTableText?.includes('#9002'), `Expected #9002 filtered out by search=9001`)
+      assert.ok(invTableText?.includes('已支付'), `Expected translated invoice status 已支付, got ${invTableText}`)
+
+      // P1-08: Browser Back removing ?search=9001 in-place MUST clear search and show both #9001 and #9002!
+      await page.goBack()
+      await page.waitForURL(u => u.pathname === '/orders/legacy' && !u.searchParams.has('search'))
+      await page.waitForFunction(() => {
+        const txt = document.querySelector('[data-testid="legacy-invoices-table"]')?.textContent || ''
+        return txt.includes('#9001') && txt.includes('#9002')
+      })
     })
 
     await t.test('4. Custom Kanban: Policy B, delayed switch-order race, quote revision, explicit null spec, parallel artifact lock & 2x screenshot', async () => {
@@ -1954,16 +2011,9 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       assert.equal(state.capturedQuotePosts[0].path, '/admin/custom-orders/co_02/quote-revisions')
       assert.equal(state.capturedQuotePosts[0].body.crm_message_ref, 'WA-MSG-9988')
 
-      // P1-14: Explicit null spec clear
-      await page.click('[data-testid="sheet-tab-specs"]')
-      await page.fill('[data-testid="spec-engraving-input"]', '')
-      await page.click('[data-testid="save-specs-submit"]')
-      await page.waitForTimeout(250)
-      assert.equal(state.capturedSpecPatches.length, 1)
-      assert.equal((state.capturedSpecPatches[0].body.specs as Record<string, unknown>).engraving_text, null)
+      // P2-1 & P2-4: Parallel artifact review lock (art_02 & art_03 on co_01) + superseded reload silence + approved state after reload!
+      // Run BEFORE the intentional 503 reload test so Sonner has zero prior warning toasts on screen!
       await page.keyboard.press('Escape')
-
-      // P2-1: Parallel artifact review lock (art_02 & art_03 on co_01 — clicking A, B, A must NOT re-POST art_02!)
       await page.click('[data-testid="kanban-card-CO-20261216-018"]')
       await page.waitForFunction(
         () =>
@@ -1974,6 +2024,11 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       await page.waitForSelector('[data-testid="approve-artifact-art_02"]')
       await page.waitForSelector('[data-testid="approve-artifact-art_03"]')
 
+      // P2-3: Artifact kind uses translated label (3D 建模渲染图, NOT cad_3d_render)
+      const artTabBefore = await page.locator('[data-testid="custom-fulfillment-sheet"]').textContent()
+      assert.ok(artTabBefore?.includes('3D 建模渲染图'), 'Expected translated artifact kind 3D 建模渲染图')
+      assert.ok(!artTabBefore?.includes('cad_3d_render'), 'Raw enum cad_3d_render must not leak in zh-CN')
+
       state.capturedArtifactReviews.length = 0
       state.delayArtifactReviewIds.add('art_02')
       state.delayArtifactReviewIds.add('art_03')
@@ -1982,7 +2037,6 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       await page.fill('[data-testid="artifact-evidence-art_03"]', 'WhatsApp confirmed side view')
 
       await page.click('[data-testid="approve-artifact-art_02"]')
-      // art_02 button MUST stay disabled even after starting art_03 review!
       await page.click('[data-testid="approve-artifact-art_03"]')
       await page.waitForTimeout(150)
       assert.equal(
@@ -1996,15 +2050,53 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
         'art_03 button MUST be disabled while in flight'
       )
 
+      // Release art_02 while holding its reload, then release art_03 so art_03's reload supersedes art_02's reload!
+      state.delayOrderId = 'co_01'
       state.delayArtifactReviewIds.clear()
       state.artifactReviewReleases.get('art_02')?.()
+      await page.waitForTimeout(150)
+      const releaseFirstReload = state.releaseDelayedOrder
+      state.delayOrderId = null
       state.artifactReviewReleases.get('art_03')?.()
-      await page.waitForTimeout(300)
+      releaseFirstReload?.()
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll('[data-testid="approve-artifact-art_02"]').length === 0 &&
+          document.querySelectorAll('[data-testid="approve-artifact-art_03"]').length === 0
+      )
+
+      // Assert ZERO false-positive "刷新详情失败" warning when first reload was superseded!
+      const bodyTextAfterParallel = await page.locator('body').textContent()
+      assert.ok(
+        !bodyTextAfterParallel?.includes('写入已成功，但刷新详情失败'),
+        'Superseded reload MUST NOT show refresh-failed warning toast!'
+      )
 
       const art02Posts = state.capturedArtifactReviews.filter(r => r.path.endsWith('/art_02/review'))
       const art03Posts = state.capturedArtifactReviews.filter(r => r.path.endsWith('/art_03/review'))
       assert.equal(art02Posts.length, 1, `Expected exactly 1 POST for art_02, got ${art02Posts.length}`)
       assert.equal(art03Posts.length, 1, `Expected exactly 1 POST for art_03, got ${art03Posts.length}`)
+      assert.equal(art02Posts[0].body.decision, 'approved')
+      assert.equal(art03Posts[0].body.decision, 'approved')
+
+      // P1-14: Explicit null spec clear + P2-1: 503 post-write reload shows Retry button above kept detail!
+      await page.click('[data-testid="sheet-tab-specs"]')
+      await page.fill('[data-testid="spec-engraving-input"]', '')
+      state.failNextCustomDetailGet503 = true
+      await page.click('[data-testid="save-specs-submit"]')
+      await page.waitForSelector('[data-testid="fulfillment-sheet-retry-reload"]')
+      assert.equal(state.capturedSpecPatches.length, 1)
+      assert.equal((state.capturedSpecPatches[0].body.specs as Record<string, unknown>).engraving_text, null)
+      // Clicking Retry button reloads detail and clears the warning banner
+      await page.click('[data-testid="fulfillment-sheet-retry-reload"]')
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="fulfillment-sheet-retry-reload"]').length === 0
+      )
+      // P2-3: Payment tranche badge in Quote tab uses translated Chinese status (已入账, NOT captured)
+      await page.click('[data-testid="sheet-tab-quote"]')
+      const quoteTabText = await page.locator('[data-testid="custom-fulfillment-sheet"]').textContent()
+      assert.ok(quoteTabText?.includes('已入账'), 'Expected translated tranche status 已入账')
+      assert.ok(!quoteTabText?.includes('captured'), 'Raw enum captured must not leak in zh-CN')
       await page.keyboard.press('Escape')
     })
 
@@ -2066,28 +2158,68 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       await page.waitForTimeout(150)
       assert.equal(await page.inputValue('[data-testid="draft-title-input"]'), '')
 
-      // Now select custom ref product cleanly (fields untouched -> auto-fills 350 / 1200), then clear to 'none' -> clears auto-filled deposit & total too!
-      await page.fill('[data-testid="draft-deposit-input"]', '')
-      await page.fill('[data-testid="draft-total-input"]', '')
-      // Re-select via clean customer cycle (Devon -> Marcus) to reset dirty flags cleanly
+      // P1-10: Cancelling ref product BEFORE delayed spec returns MUST immediately clear auto-filled title!
       await page.fill('[data-testid="card-customer-search-input"]', 'devon')
       await page.click('[data-testid="card-customer-search-btn"]')
       await page.click('[data-testid="customer-option-devon.k@icloud.com"]')
       await page.waitForSelector('[data-testid="payable-check-CO-20261215-042"]')
 
+      state.delayProductSpec = true
+      await page.click('[data-testid="draft-ref-product-select"]')
+      await page.getByRole('option', { name: /Custom 3D Iced Logo Pendant/i }).click()
+      assert.ok(
+        (await page.inputValue('[data-testid="draft-title-input"]')).includes('Custom 3D Iced Logo Pendant')
+      )
+      // Cancel to 'none' while spec is STILL in flight -> title MUST clear immediately!
+      await page.click('[data-testid="draft-ref-product-select"]')
+      await page.getByRole('option', { name: /不关联参考款/i }).click()
+      state.delayProductSpec = false
+      state.releaseDelayedProductSpec?.()
+      await page.waitForTimeout(150)
+      assert.equal(
+        await page.inputValue('[data-testid="draft-title-input"]'),
+        '',
+        'Cancelling ref product before spec returns MUST clear auto-filled title!'
+      )
+
+      // P1-10: Select custom pendant (auto-fills 350.00 / 1200.00), then switch to STANDARD product -> BOTH deposit & total MUST clear (NO stale 1200.00)!
       await page.click('[data-testid="draft-ref-product-select"]')
       await page.getByRole('option', { name: /Custom 3D Iced Logo Pendant/i }).click()
       await page.waitForFunction(
         () =>
           (document.querySelector('[data-testid="draft-deposit-input"]') as HTMLInputElement | null)?.value ===
-          '350.00'
+            '350.00' &&
+          (document.querySelector('[data-testid="draft-total-input"]') as HTMLInputElement | null)?.value ===
+            '1200.00'
       )
       await page.click('[data-testid="draft-ref-product-select"]')
-      await page.getByRole('option', { name: /不关联参考款/i }).click()
-      await page.waitForTimeout(150)
-      assert.equal(await page.inputValue('[data-testid="draft-deposit-input"]'), '')
-      assert.equal(await page.inputValue('[data-testid="draft-total-input"]'), '')
-      assert.equal(await page.inputValue('[data-testid="draft-title-input"]'), '')
+      await page.getByRole('option', { name: /Standard S925 Iced Ring/i }).click()
+      await page.waitForTimeout(200)
+      assert.equal(
+        await page.inputValue('[data-testid="draft-deposit-input"]'),
+        '',
+        'Switching from custom quote product to standard product MUST clear auto-filled deposit!'
+      )
+      assert.equal(
+        await page.inputValue('[data-testid="draft-total-input"]'),
+        '',
+        'Switching from custom quote product to standard product MUST clear auto-filled total (no stale 1200.00)!'
+      )
+
+      // P1-10: Editing customer input invalidates in-flight old email search so stale empty response NEVER reverts input!
+      state.delayCustomerSearchQuery = 'old.ghost@example.com'
+      await page.fill('[data-testid="card-customer-search-input"]', 'old.ghost@example.com')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.waitForTimeout(100)
+      await page.fill('[data-testid="card-customer-search-input"]', 'new.real@example.com')
+      state.delayCustomerSearchQuery = null
+      state.releaseDelayedCustomerSearch?.()
+      await page.waitForTimeout(250)
+      assert.equal(
+        await page.inputValue('[data-testid="card-customer-search-input"]'),
+        'new.real@example.com',
+        'Delayed empty search for old email MUST NOT overwrite edited customer email input!'
+      )
 
       // P1-08: Customer with count=101 (first 100 completed, 101st active) -> MUST paginate and show CO-20261216-101!
       await page.fill('[data-testid="card-customer-search-input"]', 'paged')
@@ -2131,7 +2263,8 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       assert.ok(wpRowText?.includes('legacy.vip@gmail.com'))
       assert.ok(wpRowText?.includes('$420.00'))
       assert.ok(wpRowText?.includes('Vintage 14K Cuban Ring × 2'))
-      assert.ok(wpRowText?.includes('completed'))
+      assert.ok(wpRowText?.includes('已完成'), `Expected translated WP status 已完成, got ${wpRowText}`)
+      assert.ok(!wpRowText?.includes('completed'), 'Raw English completed must not leak in zh-CN WP archive')
     })
 
     await t.test('7. Dashboard partial failure (anomalies 503 never says 0) & plain staff skips outbox', async () => {
@@ -2230,11 +2363,30 @@ test('Admin Console Phase 1 R3 E2E Suite (Real Backend Contracts + All Independe
       assert.equal(await page.locator('[data-testid="refund-loaded-order-box"]').count(), 0)
       assert.equal(await page.inputValue('[data-testid="refund-tranche-id-input"]'), '')
 
-      // Submit valid refund for co_02 with tr_co_02 -> POST MUST hit co_02 (NEVER co_01!)
+      // Submit valid refund for co_02 with tr_co_02 while delaying auto-lookup GET -> verify ALL intent inputs lock during refundSubmitting!
       await page.fill('[data-testid="refund-tranche-id-input"]', 'tr_co_02')
       await page.fill('[data-testid="refund-amount-input"]', '25.00')
       await page.fill('[data-testid="refund-reason-input"]', 'Switch order target binding test')
+      state.delayOrderId = 'co_02'
       await page.click('[data-testid="refund-submit-btn"]')
+      await page.waitForTimeout(150)
+      assert.equal(
+        await page.locator('[data-testid="refund-order-id-input"]').isDisabled(),
+        true,
+        'Order input MUST be disabled while auto-lookup/submission is in flight!'
+      )
+      assert.equal(
+        await page.locator('[data-testid="refund-tranche-id-input"]').isDisabled(),
+        true,
+        'Tranche input MUST be disabled while auto-lookup/submission is in flight!'
+      )
+      assert.equal(
+        await page.locator('[data-testid="refund-amount-input"]').isDisabled(),
+        true,
+        'Amount input MUST be disabled while auto-lookup/submission is in flight!'
+      )
+      state.delayOrderId = null
+      state.releaseDelayedOrder?.()
       await page.waitForTimeout(300)
       assert.equal(state.capturedRefundPosts.length, 1)
       assert.equal(

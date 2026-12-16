@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { AlertTriangle, Archive, Lock, RefreshCw, Search, ShieldAlert } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
 import type { LegacyInvoiceRecord } from '@/lib/admin-types'
-import { formatDateTime, formatMajorMoney } from '@/lib/format'
+import { formatDateTime, formatMajorMoney, translateLegacyStatus } from '@/lib/format'
 import {
   normalizeLegacyWpOrder,
   type NormalizedLegacyWpOrder,
@@ -55,7 +55,10 @@ function LegacyArchiveContent() {
   }, [searchParams, canWp, canInv])
 
   const [activeTab, setActiveTab] = React.useState<'wp' | 'invoices'>(initialTab)
+  const prevUrlTabRef = React.useRef<string | null>(searchParams.get('tab'))
+  const prevUrlSearchRef = React.useRef<string | null>(searchParams.get('search'))
 
+  // P1-08: Sync URL tab & search additions, updates, AND removals (e.g. browser Back)
   React.useEffect(() => {
     const paramTab = searchParams.get('tab')
     const paramSearch = searchParams.get('search')
@@ -63,11 +66,18 @@ function LegacyArchiveContent() {
       setActiveTab('invoices')
     } else if (paramTab === 'wp' && canWp) {
       setActiveTab('wp')
+    } else if (paramTab === null && prevUrlTabRef.current !== null) {
+      setActiveTab(canWp ? 'wp' : 'invoices')
     }
     if (paramSearch !== null) {
       setInvQuery(paramSearch)
       setInvOffset(0)
+    } else if (prevUrlSearchRef.current !== null) {
+      setInvQuery('')
+      setInvOffset(0)
     }
+    prevUrlTabRef.current = paramTab
+    prevUrlSearchRef.current = paramSearch
   }, [searchParams, canWp, canInv])
 
   React.useEffect(() => {
@@ -301,7 +311,7 @@ function LegacyArchiveContent() {
                         <TableCell>
                           <StatusDotPill
                             tone={o.status === 'completed' ? 'emerald' : 'zinc'}
-                            label={o.status}
+                            label={translateLegacyStatus(o.status, locale)}
                           />
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground tabular-nums">
@@ -429,7 +439,7 @@ function LegacyArchiveContent() {
                                   ? 'zinc'
                                   : 'amber'
                             }
-                            label={inv.status}
+                            label={translateLegacyStatus(inv.status, locale)}
                           />
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground tabular-nums">
@@ -495,7 +505,9 @@ function LegacyArchiveContent() {
                 <div className="rounded-lg border border-border p-3.5 space-y-1.5">
                   <div>
                     <span className="text-muted-foreground">{t('状态：', 'Status: ')}</span>
-                    <span className="font-medium">{selectedWp.status}</span>
+                    <span className="font-medium">
+                      {translateLegacyStatus(selectedWp.status, locale)}
+                    </span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('客户邮箱：', 'Email: ')}</span>
@@ -590,7 +602,9 @@ function LegacyArchiveContent() {
                 <div className="rounded-lg border border-border p-3.5 space-y-1.5">
                   <div>
                     <span className="text-muted-foreground">{t('状态：', 'Status: ')}</span>
-                    <span className="font-medium">{selectedInvoice.status}</span>
+                    <span className="font-medium">
+                      {translateLegacyStatus(selectedInvoice.status, locale)}
+                    </span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('客户邮箱：', 'Email: ')}</span>

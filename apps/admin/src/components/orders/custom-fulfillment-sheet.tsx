@@ -24,7 +24,9 @@ import {
   formatMoney,
   getStageDisplayLabel,
   parseMajorToCents,
+  translateArtifactKind,
   translateBlockingReason,
+  translatePaymentTrancheStatus,
 } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
@@ -166,7 +168,9 @@ export function CustomFulfillmentSheet({
   }, [])
 
   const loadDetail = React.useCallback(
-    async (targetId: string): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      targetId: string
+    ): Promise<{ ok: boolean; superseded?: boolean; error?: string }> => {
       readAbortRef.current?.abort()
       const controller = new AbortController()
       readAbortRef.current = controller
@@ -181,7 +185,7 @@ export function CustomFulfillmentSheet({
           seq !== readSeqRef.current ||
           activeOrderIdRef.current !== targetId
         ) {
-          return { ok: true }
+          return { ok: false, superseded: true }
         }
         setDetail(res)
         hydrateFormsFromDetail(res)
@@ -192,7 +196,7 @@ export function CustomFulfillmentSheet({
           seq !== readSeqRef.current ||
           activeOrderIdRef.current !== targetId
         ) {
-          return { ok: false, error: 'aborted' }
+          return { ok: false, superseded: true }
         }
         const msg = err instanceof Error ? err.message : 'Failed to load custom order'
         setError(msg)
@@ -229,6 +233,10 @@ export function CustomFulfillmentSheet({
 
   const refreshAfterMutation = async (targetId: string) => {
     const res = await loadDetail(targetId)
+    if (res.superseded) {
+      // Newer concurrent reload took over; do NOT misreport aborted/superseded refresh as failure
+      return
+    }
     if (!res.ok) {
       toast.warning(
         t('写入已成功，但刷新详情失败，请点击重试。', 'Saved, but refresh failed — please reload.')
@@ -620,6 +628,28 @@ export function CustomFulfillmentSheet({
             )
           ) : (
             <div className="space-y-5">
+              {/* P2-1: When a post-write reload fails while keeping previous detail, render an explicit Retry banner */}
+              {error && orderId && (
+                <Alert variant="warning" data-testid="fulfillment-sheet-refresh-error">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>
+                    {t('刷新订单详情失败（当前显示上次快照）', 'Failed to Refresh Order Details')}
+                  </AlertTitle>
+                  <AlertDescription className="flex items-center justify-between gap-2">
+                    <span>{error}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="bg-white shrink-0"
+                      onClick={() => void loadDetail(orderId)}
+                      data-testid="fulfillment-sheet-retry-reload"
+                    >
+                      {t('重新加载详情', 'Reload Details')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
               {/* Top Net Payment Pool Summary */}
               <div className="rounded-xl border border-border bg-[#fafafa] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5 flex-1">
@@ -992,7 +1022,8 @@ export function CustomFulfillmentSheet({
                                   S{art.stage} · {art.title}
                                 </div>
                                 <div className="text-[11px] text-muted-foreground truncate">
-                                  {art.kind} · {formatDateTime(art.created_at, locale)}
+                                  {translateArtifactKind(art.kind, locale)} ·{' '}
+                                  {formatDateTime(art.created_at, locale)}
                                 </div>
                               </div>
                               <StatusDotPill
@@ -1235,7 +1266,9 @@ export function CustomFulfillmentSheet({
                                 {formatDateTime(p.paid_at, locale)}
                               </div>
                             </div>
-                            <Badge variant="success">{p.status}</Badge>
+                            <Badge variant="success">
+                              {translatePaymentTrancheStatus(p.status, locale)}
+                            </Badge>
                           </div>
                         ))}
                       </div>

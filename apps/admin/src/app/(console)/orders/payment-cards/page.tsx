@@ -484,6 +484,9 @@ function PaymentCardsContent() {
   const handleRefProductChange = async (productId: string) => {
     const seq = ++specSeqRef.current
     const startCustomerSeq = customerSeqRef.current
+    // Snapshot previous auto-filled values BEFORE mutating autoFilledRef (so React state updaters never read mutated ref!)
+    const prevAuto = { ...autoFilledRef.current }
+
     setRefProductId(productId)
     setPricingHint(null)
 
@@ -492,11 +495,26 @@ function PaymentCardsContent() {
       return
     }
 
+    // Immediately clear any previous product's auto-filled deposit & total (preserving manual edits)
+    if (!draftDirtyRef.current.deposit && prevAuto.deposit !== null) {
+      setDraftDepositMajor(cur => (cur === prevAuto.deposit ? '' : cur))
+    }
+    if (!draftDirtyRef.current.total && prevAuto.total !== null) {
+      setDraftTotalMajor(cur => (cur === prevAuto.total ? '' : cur))
+    }
+
+    // Immediately record new auto-filled title provenance BEFORE awaiting pricing spec so cancelling before spec returns still clears title!
     const prod = products.find(p => p.id === productId)
     let autoTitle: string | null = null
     if (prod && !draftDirtyRef.current.title) {
       setDraftTitle(prod.title)
       autoTitle = prod.title
+    }
+    autoFilledRef.current = {
+      productId,
+      title: autoTitle,
+      deposit: null,
+      total: null,
     }
 
     try {
@@ -519,7 +537,7 @@ function PaymentCardsContent() {
         }
         autoFilledRef.current = {
           productId,
-          title: autoTitle ?? autoFilledRef.current.title,
+          title: autoFilledRef.current.title,
           deposit: autoDeposit,
           total: autoTotal,
         }
@@ -527,16 +545,17 @@ function PaymentCardsContent() {
           `${formatMoney(rp.deposit_cents, rp.currency_code)} / ${formatMoney(rp.estimated_total_min_cents, rp.currency_code)}–${formatMoney(rp.estimated_total_max_cents, rp.currency_code)}`
         )
       } else {
-        // Switched to a standard-priced product -> clear any previous auto-filled quote values
-        if (!draftDirtyRef.current.deposit && autoFilledRef.current.deposit !== null) {
-          setDraftDepositMajor(cur => (cur === autoFilledRef.current.deposit ? '' : cur))
+        // Standard-priced product -> snapshot current auto-filled ref before clearing
+        const snap = { ...autoFilledRef.current }
+        if (!draftDirtyRef.current.deposit && snap.deposit !== null) {
+          setDraftDepositMajor(cur => (cur === snap.deposit ? '' : cur))
         }
-        if (!draftDirtyRef.current.total && autoFilledRef.current.total !== null) {
-          setDraftTotalMajor(cur => (cur === autoFilledRef.current.total ? '' : cur))
+        if (!draftDirtyRef.current.total && snap.total !== null) {
+          setDraftTotalMajor(cur => (cur === snap.total ? '' : cur))
         }
         autoFilledRef.current = {
           productId,
-          title: autoTitle,
+          title: snap.title,
           deposit: null,
           total: null,
         }
@@ -831,7 +850,12 @@ function PaymentCardsContent() {
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
                     value={customerInput}
-                    onChange={e => setCustomerInput(e.target.value)}
+                    onChange={e => {
+                      // P1-10: Invalidate any in-flight customer search immediately on input change
+                      customerSearchSeqRef.current += 1
+                      setSearchingCustomers(false)
+                      setCustomerInput(e.target.value)
+                    }}
                     onKeyDown={e => {
                       if (e.key === 'Enter') {
                         e.preventDefault()

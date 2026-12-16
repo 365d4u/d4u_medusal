@@ -345,12 +345,20 @@ export function translateAnomalyStatus(
   locale: 'zh-CN' | 'en' = 'zh-CN'
 ): string {
   if (!status) return locale === 'en' ? 'Manual Review' : '待人工核对'
+  const key = status.toLowerCase()
   const zh: Record<string, string> = {
     unallocated_extra_capture: '重复捕获未分配',
     manual_resolution_required: '需人工核销处置',
     pending_reconciliation: '待渠道对账',
     in_progress: '退款处理中',
     captured_order_pending: '已收款待成单',
+    pending: '待恢复处理',
+    retrying: '自动重试中',
+    resolved: '已修复',
+    succeeded: '已恢复',
+    failed: '恢复失败',
+    ignored: '已忽略',
+    needs_review: '待人工核对',
   }
   const en: Record<string, string> = {
     unallocated_extra_capture: 'Unallocated Extra Capture',
@@ -358,8 +366,141 @@ export function translateAnomalyStatus(
     pending_reconciliation: 'Pending Reconciliation',
     in_progress: 'In Progress',
     captured_order_pending: 'Captured Order Pending',
+    pending: 'Pending Recovery',
+    retrying: 'Retrying',
+    resolved: 'Resolved',
+    succeeded: 'Succeeded',
+    failed: 'Failed',
+    ignored: 'Ignored',
+    needs_review: 'Needs Review',
   }
-  return (locale === 'en' ? en[status] : zh[status]) ?? status
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
+}
+
+export function translateAnomalyKind(
+  kind: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!kind) return '—'
+  const key = kind.toLowerCase()
+  const zh: Record<string, string> = {
+    capture: '网关扣款',
+    checkout: '结账恢复',
+    refund: '退款异常',
+    webhook: '回调异常',
+  }
+  const en: Record<string, string> = {
+    capture: 'Capture',
+    checkout: 'Checkout',
+    refund: 'Refund',
+    webhook: 'Webhook',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? kind
+}
+
+export function translateLegacyStatus(
+  status: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!status) return '—'
+  const key = status.toLowerCase().replace(/^wc-/, '')
+  const zh: Record<string, string> = {
+    completed: '已完成',
+    processing: '处理中',
+    pending: '待支付',
+    'on-hold': '暂挂',
+    cancelled: '已取消',
+    canceled: '已取消',
+    refunded: '已退款',
+    failed: '失败',
+    paid: '已支付',
+    unpaid: '未支付',
+    open: '待支付',
+    draft: '草稿',
+    void: '已作废',
+    partially_paid: '部分支付',
+  }
+  const en: Record<string, string> = {
+    completed: 'Completed',
+    processing: 'Processing',
+    pending: 'Pending',
+    'on-hold': 'On Hold',
+    cancelled: 'Cancelled',
+    canceled: 'Cancelled',
+    refunded: 'Refunded',
+    failed: 'Failed',
+    paid: 'Paid',
+    unpaid: 'Unpaid',
+    open: 'Open',
+    draft: 'Draft',
+    void: 'Void',
+    partially_paid: 'Partially Paid',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
+}
+
+export function translateArtifactKind(
+  kind: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!kind) return '—'
+  const key = kind.toLowerCase()
+  const zh: Record<string, string> = {
+    concept_sketch: '平面概念草图',
+    cad_3d_render: '3D 建模渲染图',
+    factory_qc: '出厂质检实拍',
+    wax_mold: '蜡模实拍',
+    finished_photo: '成品实拍',
+    shipment_proof: '发货凭证',
+    customer_reference: '客户参考图',
+    other: '其他交付物',
+  }
+  const en: Record<string, string> = {
+    concept_sketch: 'Concept Sketch',
+    cad_3d_render: '3D CAD Render',
+    factory_qc: 'Factory QC',
+    wax_mold: 'Wax Mold',
+    finished_photo: 'Finished Photo',
+    shipment_proof: 'Shipment Proof',
+    customer_reference: 'Customer Reference',
+    other: 'Other Deliverable',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? kind
+}
+
+export function translatePaymentTrancheStatus(
+  status: string | null | undefined,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  if (!status) return '—'
+  const key = status.toLowerCase()
+  const zh: Record<string, string> = {
+    captured: '已入账',
+    succeeded: '已入账',
+    paid: '已支付',
+    authorized: '已授权',
+    pending: '处理中',
+    refunded: '已全额退款',
+    partially_refunded: '部分退款',
+    failed: '失败',
+    cancelled: '已取消',
+    canceled: '已取消',
+    voided: '已作废',
+  }
+  const en: Record<string, string> = {
+    captured: 'Captured',
+    succeeded: 'Succeeded',
+    paid: 'Paid',
+    authorized: 'Authorized',
+    pending: 'Pending',
+    refunded: 'Refunded',
+    partially_refunded: 'Partially Refunded',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+    canceled: 'Cancelled',
+    voided: 'Voided',
+  }
+  return (locale === 'en' ? en[key] : zh[key]) ?? status
 }
 
 export function computeNetPaidCents(paidTotalCents: number, refundedTotalCents = 0): number {

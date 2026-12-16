@@ -29,11 +29,15 @@ import {
   formatMoney,
   groupCentsByCurrency,
   parseMajorToCents,
+  translateAnomalyKind,
   translateAnomalyStatus,
+  translateArtifactKind,
   translateFulfillmentStatus,
+  translateLegacyStatus,
   translateOrderStatus,
   translateOutboxStatus,
   translatePaymentStatus,
+  translatePaymentTrancheStatus,
   translateRefundStatus,
 } from '../../src/lib/format.ts'
 import {
@@ -273,9 +277,18 @@ test('Bilingual status translators cover all business enums without raw English 
   assert.equal(translateOutboxStatus('dead_letter', 'zh-CN'), '死信')
   assert.equal(translateAnomalyStatus('unallocated_extra_capture', 'zh-CN'), '重复捕获未分配')
   assert.equal(translateAnomalyStatus('manual_resolution_required', 'zh-CN'), '需人工核销处置')
+  assert.equal(translateAnomalyStatus('pending', 'zh-CN'), '待恢复处理')
+  assert.equal(translateAnomalyKind('checkout', 'zh-CN'), '结账恢复')
+  assert.equal(translateLegacyStatus('completed', 'zh-CN'), '已完成')
+  assert.equal(translateLegacyStatus('paid', 'zh-CN'), '已支付')
+  assert.equal(translateArtifactKind('cad_3d_render', 'zh-CN'), '3D 建模渲染图')
+  assert.equal(translatePaymentTrancheStatus('captured', 'zh-CN'), '已入账')
   // English locale
   assert.equal(translateFulfillmentStatus('unfulfilled', 'en'), 'Unfulfilled')
   assert.equal(translateOutboxStatus('suppressed', 'en'), 'Suppressed')
+  assert.equal(translateLegacyStatus('completed', 'en'), 'Completed')
+  assert.equal(translateArtifactKind('cad_3d_render', 'en'), '3D CAD Render')
+  assert.equal(translatePaymentTrancheStatus('captured', 'en'), 'Captured')
 })
 
 test('WP legacy order adapter maps real export-history/import-history payload fields', () => {

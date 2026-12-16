@@ -25,6 +25,7 @@ import {
   formatMoney,
   generateIdempotencyKey,
   parseMajorToCents,
+  translateAnomalyKind,
   translateAnomalyStatus,
   translateOutboxStatus,
   translateRefundStatus,
@@ -194,6 +195,8 @@ export default function FinanceReconciliationPage() {
   const [refundSubmitting, setRefundSubmitting] = React.useState(false)
   const refundLookupAbortRef = React.useRef<AbortController | null>(null)
   const refundLookupSeqRef = React.useRef(0)
+  const refundOrderInputRef = React.useRef('')
+  const refundTrancheInputRef = React.useRef('')
 
   // Close Pending Refund Confirmation Dialog
   const [closeTarget, setCloseTarget] = React.useState<CustomRefundRecord | null>(null)
@@ -322,8 +325,11 @@ export default function FinanceReconciliationPage() {
 
   // P1-15: Changing order input immediately unbinds old orderDetail, clears tranche, aborts stale lookups!
   const handleRefundOrderInputChange = (nextVal: string) => {
+    if (refundSubmitting) return
     refundLookupAbortRef.current?.abort()
     refundLookupSeqRef.current += 1
+    refundOrderInputRef.current = nextVal
+    refundTrancheInputRef.current = ''
     setLoadingRefundOrder(false)
     setRefundOrderId(nextVal)
     setRefundOrderDetail(null)
@@ -336,6 +342,11 @@ export default function FinanceReconciliationPage() {
     }
   }
 
+  const updateRefundTrancheId = (nextVal: string) => {
+    refundTrancheInputRef.current = nextVal
+    setRefundTrancheId(nextVal)
+  }
+
   const handleLoadOrderForRefund = async () => {
     const cleanId = refundOrderId.trim()
     if (!cleanId) return
@@ -346,14 +357,14 @@ export default function FinanceReconciliationPage() {
 
     setLoadingRefundOrder(true)
     setRefundOrderDetail(null)
-    setRefundTrancheId('')
+    updateRefundTrancheId('')
     try {
       const detail = await adminApi.getCustomOrderDetail(cleanId, controller.signal)
       if (controller.signal.aborted || seq !== refundLookupSeqRef.current) return
       setRefundOrderDetail(detail)
       const persisted = findPendingRefund(detail.order.id, detail.order.order_no)
       if (persisted) {
-        setRefundTrancheId(persisted.trancheId)
+        updateRefundTrancheId(persisted.trancheId)
         setRefundAmountMajor(persisted.amountMajor)
         setRefundReason(persisted.reason)
         setRefundOfflineRef(persisted.offlineRef)
@@ -367,7 +378,7 @@ export default function FinanceReconciliationPage() {
         )
       } else {
         const firstCaptured = detail.payments.find(p => p.status === 'captured')
-        if (firstCaptured) setRefundTrancheId(firstCaptured.id)
+        if (firstCaptured) updateRefundTrancheId(firstCaptured.id)
       }
     } catch (err) {
       if (controller.signal.aborted || seq !== refundLookupSeqRef.current) return
@@ -380,6 +391,8 @@ export default function FinanceReconciliationPage() {
   const resetRefundDialogState = () => {
     refundLookupAbortRef.current?.abort()
     refundLookupSeqRef.current += 1
+    refundOrderInputRef.current = ''
+    refundTrancheInputRef.current = ''
     if (refundOrderDetail?.order.id) clearPendingRefund(refundOrderDetail.order.id)
     if (refundOrderId.trim()) clearPendingRefund(refundOrderId.trim())
     setRefundOrderId('')
@@ -423,10 +436,24 @@ export default function FinanceReconciliationPage() {
           resolvedDetail.order.order_no.toUpperCase() === inputClean.toUpperCase())
 
       if (!detailMatchesInput) {
+        refundLookupAbortRef.current?.abort()
+        const controller = new AbortController()
+        refundLookupAbortRef.current = controller
+        const submitSeq = ++refundLookupSeqRef.current
         try {
-          resolvedDetail = await adminApi.getCustomOrderDetail(inputClean)
-          setRefundOrderDetail(resolvedDetail)
+          const fetched = await adminApi.getCustomOrderDetail(inputClean, controller.signal)
+          if (
+            controller.signal.aborted ||
+            submitSeq !== refundLookupSeqRef.current ||
+            refundOrderInputRef.current.trim() !== inputClean ||
+            refundTrancheInputRef.current.trim() !== trancheClean
+          ) {
+            return
+          }
+          resolvedDetail = fetched
+          setRefundOrderDetail(fetched)
         } catch (resolveErr) {
+          if (controller.signal.aborted || submitSeq !== refundLookupSeqRef.current) return
           toast.error(
             resolveErr instanceof Error
               ? resolveErr.message
@@ -434,6 +461,14 @@ export default function FinanceReconciliationPage() {
           )
           return
         }
+      }
+
+      // Final synchronous target verification right before POST
+      if (
+        refundOrderInputRef.current.trim() !== inputClean ||
+        refundTrancheInputRef.current.trim() !== trancheClean
+      ) {
+        return
       }
 
       const canonicalOrderId = resolvedDetail!.order.id
@@ -793,7 +828,7 @@ export default function FinanceReconciliationPage() {
                       <TableCell>
                         <Badge variant="warning" className="gap-1">
                           <AlertTriangle className="h-3 w-3" />
-                          <span>{item.kind}</span>
+                          <span>{translateAnomalyKind(item.kind, locale)}</span>
                         </Badge>
                       </TableCell>
                       <TableCell>
@@ -1215,7 +1250,7 @@ export default function FinanceReconciliationPage() {
                 <Input
                   value={refundOrderId}
                   onChange={e => handleRefundOrderInputChange(e.target.value)}
-                  disabled={refundKeyLocked}
+                  disabled={refundKeyLocked || refundSubmitting}
                   placeholder="co_01..."
                   data-testid="refund-order-id-input"
                 />
@@ -1223,7 +1258,7 @@ export default function FinanceReconciliationPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={loadingRefundOrder || !refundOrderId.trim()}
+                  disabled={loadingRefundOrder || refundSubmitting || !refundOrderId.trim()}
                   onClick={() => void handleLoadOrderForRefund()}
                   data-testid="refund-load-tranches-btn"
                 >
@@ -1259,8 +1294,8 @@ export default function FinanceReconciliationPage() {
                       <button
                         key={p.id}
                         type="button"
-                        disabled={refundKeyLocked}
-                        onClick={() => setRefundTrancheId(p.id)}
+                        disabled={refundKeyLocked || refundSubmitting}
+                        onClick={() => updateRefundTrancheId(p.id)}
                         className={`w-full flex justify-between rounded border px-2.5 py-1.5 text-left cursor-pointer ${
                           refundTrancheId === p.id
                             ? 'border-[#18181b] bg-white font-medium'
@@ -1289,8 +1324,8 @@ export default function FinanceReconciliationPage() {
                 <Label>{t('支付流水 Tranche ID *', 'Tranche ID *')}</Label>
                 <Input
                   value={refundTrancheId}
-                  onChange={e => setRefundTrancheId(e.target.value)}
-                  disabled={refundKeyLocked}
+                  onChange={e => updateRefundTrancheId(e.target.value)}
+                  disabled={refundKeyLocked || refundSubmitting}
                   placeholder="tr_01..."
                   data-testid="refund-tranche-id-input"
                 />
@@ -1300,7 +1335,7 @@ export default function FinanceReconciliationPage() {
                 <Input
                   value={refundAmountMajor}
                   onChange={e => setRefundAmountMajor(e.target.value)}
-                  disabled={refundKeyLocked}
+                  disabled={refundKeyLocked || refundSubmitting}
                   placeholder="100.00"
                   className="tabular-nums"
                   data-testid="refund-amount-input"
@@ -1314,7 +1349,7 @@ export default function FinanceReconciliationPage() {
                 <Input
                   value={refundOfflineRef}
                   onChange={e => setRefundOfflineRef(e.target.value)}
-                  disabled={refundKeyLocked}
+                  disabled={refundKeyLocked || refundSubmitting}
                   placeholder="WIRE-REF-20261216"
                   data-testid="refund-offline-ref-input"
                 />
@@ -1326,6 +1361,7 @@ export default function FinanceReconciliationPage() {
                 <Input
                   value={refundProviderRef}
                   onChange={e => setRefundProviderRef(e.target.value)}
+                  disabled={refundSubmitting}
                   placeholder="PP-REF-..."
                 />
               </div>
@@ -1336,7 +1372,7 @@ export default function FinanceReconciliationPage() {
               <Textarea
                 value={refundReason}
                 onChange={e => setRefundReason(e.target.value)}
-                disabled={refundKeyLocked}
+                disabled={refundKeyLocked || refundSubmitting}
                 placeholder={t(
                   '例如：客户方案改轻克重退还差价',
                   'e.g. Partial refund after quote downgrade'
@@ -1355,6 +1391,7 @@ export default function FinanceReconciliationPage() {
                   variant="ghost"
                   size="sm"
                   className="h-6 px-2 text-[11px]"
+                  disabled={refundSubmitting}
                   onClick={resetRefundDialogState}
                   data-testid="refund-reset-key-btn"
                 >

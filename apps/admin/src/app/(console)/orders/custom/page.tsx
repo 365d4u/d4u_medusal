@@ -63,14 +63,19 @@ function CustomKanbanContent() {
     searchParams.get('orderId')
   )
   const [sheetOpen, setSheetOpen] = React.useState(Boolean(searchParams.get('orderId')))
+  const prevParamOrderIdRef = React.useRef<string | null>(searchParams.get('orderId'))
 
-  // P1-08: React to URL ?orderId=... updates even when already on /orders/custom
+  // P1-08: React to URL ?orderId=... additions, switches, AND removals (e.g. browser Back)
   React.useEffect(() => {
     const paramOrderId = searchParams.get('orderId')
     if (paramOrderId) {
       setActiveOrderId(paramOrderId)
       setSheetOpen(true)
+    } else if (prevParamOrderIdRef.current !== null) {
+      setSheetOpen(false)
+      setActiveOrderId(null)
     }
+    prevParamOrderIdRef.current = paramOrderId
   }, [searchParams])
 
   const listSeqRef = React.useRef(0)
