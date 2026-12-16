@@ -28,10 +28,27 @@ function unavailable(res: MedusaResponse) {
   res.status(503).json({ code: 'IAM_UNAVAILABLE', message: 'IAM service unavailable' })
 }
 
-function sameOrigin(req: MedusaRequest, config: IamConfig) {
+function hasConsoleSecret(req: MedusaRequest, config: IamConfig) {
+  const secret = req.get('x-d4u-console-bff-secret')
+  if (!config.consoleOrigin || !config.consoleBffSecret || !secret) return false
+  const actual = Buffer.from(secret), expected = Buffer.from(config.consoleBffSecret)
+  return actual.length === expected.length && timingSafeEqual(actual,expected)
+}
+
+export function isTrustedConsoleBff(req: MedusaRequest, config: IamConfig) {
+  const origin = req.get('origin')
+  return hasConsoleSecret(req,config) && (origin === config.consoleOrigin ||
+    (origin === undefined && ['GET','HEAD'].includes(req.method)))
+}
+
+function isAppOrigin(req: MedusaRequest, config: IamConfig) {
   const origin = req.get('origin')
   return origin !== undefined ? origin === config.appOrigin :
     URL.parse(req.get('referer') ?? '')?.origin === config.appOrigin
+}
+
+function sameOrigin(req: MedusaRequest, config: IamConfig) {
+  return isAppOrigin(req,config) || isTrustedConsoleBff(req,config)
 }
 
 export function endpoint(fn: (req: MedusaRequest, res: MedusaResponse, config: IamConfig) => Promise<unknown>) {
@@ -44,7 +61,11 @@ export function endpoint(fn: (req: MedusaRequest, res: MedusaResponse, config: I
 
 export function publicConfig(_req: MedusaRequest, res: MedusaResponse) {
   headers(res)
-  res.json({ enabled: iamEnabled(), password_login_enabled: passwordEnabled(),
+  let consoleEnabled = false
+  if (iamEnabled() && process.env.STAFF_CONSOLE_ORIGIN) {
+    try { consoleEnabled = !!iamConfig().consoleOrigin } catch { /* Invalid configuration disables the console. */ }
+  }
+  res.json({ enabled: iamEnabled(), console_iam_enabled: consoleEnabled, password_login_enabled: passwordEnabled(),
     legacy_feishu_enabled: !iamEnabled() && process.env.FEISHU_ENABLED === 'true',
     start_path: '/auth/staff/iam/start', logout_path: '/auth/staff/iam/logout' })
 }
@@ -57,7 +78,31 @@ export function safeReturn(value: unknown) {
   return url && /^\/app(?:\/|$)/.test(url.pathname) ? value : fallback
 }
 
+export function safeConsoleReturn(value: unknown): string {
+  if (typeof value !== 'string' || !value.startsWith('/') || /\/\/|%(?:2f|5c)/i.test(value)) return '/'
+  const base = 'https://console.invalid'
+  const url = URL.parse(value,base)
+  if (!url || url.origin !== base || !url.pathname.startsWith('/')) return '/'
+  try {
+    // Check normalized dot segments and encoded route names, and reject nested escapes.
+    if (/[\\\s\x00-\x1f\x7f-\x9f]|%[0-9a-f]{2}/i.test(decodeURIComponent(value)) ||
+      /^\/(?:login|api)(?:[/?#]|$)/i.test(decodeURIComponent(url.pathname))) return '/'
+  } catch { return '/' }
+  return value
+}
+
 export const start = endpoint(async (req,res,config) => {
+  const { client = 'medusa_admin', console_tx, returnTo } = req.query
+  let consoleTxHash: string | null = null
+  if (client === 'console') {
+    if (!config.consoleOrigin)
+      return res.status(400).json({ code: 'CONSOLE_IAM_DISABLED', message: 'Console IAM is not configured' })
+    if (typeof console_tx !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(console_tx))
+      return res.status(400).json({ code: 'INVALID_CONSOLE_TX', message: 'Invalid console_tx' })
+    consoleTxHash = sha256(console_tx)
+  } else if (client !== 'medusa_admin') {
+    return res.status(400).json({ code: 'INVALID_CLIENT', message: 'Invalid client' })
+  }
   const url = new URL((await iamClient(config).discover()).authorization_endpoint)
   const state = randomToken(), tx = randomToken(), verifier = randomToken(), nonce = randomToken()
   const hash = sha256(state)
@@ -65,9 +110,10 @@ export const start = endpoint(async (req,res,config) => {
       DELETE FROM d4u_staff_iam_login_state WHERE state_hash IN
         (SELECT state_hash FROM d4u_staff_iam_login_state WHERE expires_at<=now() LIMIT 100)
     ) INSERT INTO d4u_staff_iam_login_state
-    (state_hash,tx_hash,code_verifier_enc,nonce,return_to,expires_at)
-    VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes')`,
-    [hash,sha256(tx),seal(config.key,'pkce:'+hash,verifier),nonce,safeReturn(req.query.returnTo)])
+    (state_hash,tx_hash,code_verifier_enc,nonce,return_to,target,console_tx_hash,expires_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '10 minutes')`,
+    [hash,sha256(tx),seal(config.key,'pkce:'+hash,verifier),nonce,
+      client === 'console' ? safeConsoleReturn(returnTo) : safeReturn(returnTo),client,consoleTxHash])
   url.search = new URLSearchParams({
     response_type: 'code', client_id: config.clientId, redirect_uri: config.redirect,
     resource: config.resource, scope: config.scopes, state, nonce,
@@ -80,15 +126,19 @@ export const start = endpoint(async (req,res,config) => {
 
 export const callback = endpoint(async (req,res,config) => {
   res.clearCookie(TX,cookie(config))
-  const fail = (code: string) => res.redirect(302,'/app/login?iam_error='+code)
-  if (req.query.error !== undefined) return fail('access_denied')
+  const invalid = () => res.redirect(302,'/app/login?iam_error=invalid_state')
   const { state, code } = req.query, tx = req.cookies?.[TX]
-  if (typeof state !== 'string' || typeof tx !== 'string' || !tx || typeof code !== 'string' || !code)
-    return fail('invalid_state')
+  if (typeof state !== 'string' || typeof tx !== 'string' || !tx) return invalid()
   const hash = sha256(state)
   const { rows: [flow] } = await pool().query(`UPDATE d4u_staff_iam_login_state SET consumed_at=now()
     WHERE state_hash=$1 AND tx_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING *`, [hash,sha256(tx)])
-  if (!flow) return fail('invalid_state')
+  if (!flow || !['medusa_admin','console'].includes(flow.target)) return invalid()
+  // Only a consumed state can select the console, including on provider denial.
+  const consoleOrigin = flow.target === 'console' ? config.consoleOrigin : undefined
+  if (flow.target === 'console' && (!consoleOrigin || !flow.console_tx_hash)) return invalid()
+  const fail = (reason: string) => res.redirect(302,(consoleOrigin || '/app')+'/login?iam_error='+reason)
+  if (req.query.error !== undefined) return fail('access_denied')
+  if (typeof code !== 'string' || !code) return fail('invalid_state')
   const client = iamClient(config)
   const tokens = await client.exchange(code,open(config.key,'pkce:'+hash,flow.code_verifier_enc))
   if (!tokens) return fail('access_denied')
@@ -97,35 +147,73 @@ export const callback = endpoint(async (req,res,config) => {
   const sid = await login(req.scope,config,data,tokens)
   if (!sid) return fail('access_denied')
   if (sid === 'pending') return fail('access_pending')
-  res.cookie(SID,sid,sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt))
+  const options = sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt)
+  if (consoleOrigin) {
+    const handoffCode = randomToken(), codeHash = sha256(handoffCode)
+    await pool().query(`WITH expired AS (
+        DELETE FROM d4u_staff_iam_console_handoff WHERE code_hash IN
+          (SELECT code_hash FROM d4u_staff_iam_console_handoff WHERE expires_at<=now() LIMIT 100)
+      ) INSERT INTO d4u_staff_iam_console_handoff
+      (code_hash,sid_enc,console_tx_hash,return_to,max_age_ms,expires_at)
+      VALUES($1,$2,$3,$4,$5,now()+interval '30 seconds')`,
+      [codeHash,seal(config.key,'console-handoff:'+codeHash,sid),flow.console_tx_hash,flow.return_to,options.maxAge])
+    return res.redirect(302,consoleOrigin+'/api/auth/iam/callback?code='+encodeURIComponent(handoffCode))
+  }
+  res.cookie(SID,sid,options)
   res.redirect(302,safeReturn(flow.return_to))
+})
+
+export const exchangeConsoleHandoff = endpoint(async (req,res,config) => {
+  if (!hasConsoleSecret(req,config)) return res.sendStatus(401)
+  const invalid = () => res.status(401).json({ code: 'INVALID_HANDOFF', message: 'Invalid or expired handoff code' })
+  const { code, console_tx } = (req.body ?? {}) as { code?: unknown, console_tx?: unknown }
+  if (typeof code !== 'string' || !code || typeof console_tx !== 'string' || !console_tx) return invalid()
+  const codeHash = sha256(code)
+  const { rows: [row] } = await pool().query(`UPDATE d4u_staff_iam_console_handoff SET consumed_at=now()
+    WHERE code_hash=$1 AND console_tx_hash=$2 AND consumed_at IS NULL AND expires_at>now()
+    RETURNING sid_enc,return_to,max_age_ms`, [codeHash,sha256(console_tx)])
+  if (!row) return invalid()
+  const sid = open(config.key,'console-handoff:'+codeHash,row.sid_enc)
+  res.json({ sid,return_to:safeConsoleReturn(row.return_to),max_age_ms:Number(row.max_age_ms) })
 })
 
 export const logout = endpoint(async (req,res,config) => {
   if (!sameOrigin(req,config)) return res.sendStatus(403)
+  const consoleBff = isTrustedConsoleBff(req,config)
   const sid = req.cookies?.[SID]
   if (sid) {
     const { rows: [s] } = await pool().query(`SELECT issuer,iam_session_id FROM d4u_staff_iam_session
       WHERE session_token_hash=$1`, [sha256(sid)])
     if (s) await revoke(s.issuer,s.iam_session_id,'logout')
   }
-  res.clearCookie(SID,cookie(config))
-  res.clearCookie(TX,cookie(config))
-  res.clearCookie('connect.sid',cookie(config))
-  if (req.session) await new Promise<void>((resolve,reject) =>
-    req.session!.destroy(err => err ? reject(err) : resolve()))
+  // The BFF owns its cookies. Never destroy a customer session accompanying a staff logout.
+  if (!consoleBff) {
+    res.clearCookie(SID,cookie(config))
+    res.clearCookie(TX,cookie(config))
+    if (!hasCustomerSession(req)) {
+      res.clearCookie('connect.sid',cookie(config))
+      if (req.session) await new Promise<void>((resolve,reject) =>
+        req.session!.destroy(err => err ? reject(err) : resolve()))
+    }
+  }
   let end_session_url: string | null = null
-  if (config.logoutRedirect) {
+  const redirect = consoleBff ? config.consoleLogoutRedirect : config.logoutRedirect
+  if (redirect) {
     const endpoint = await iamClient(config).discover().catch(() => null)
     if (endpoint?.end_session_endpoint) {
       const url = new URL(endpoint.end_session_endpoint)
       url.searchParams.set('client_id',config.clientId)
-      url.searchParams.set('post_logout_redirect_uri',config.logoutRedirect)
+      url.searchParams.set('post_logout_redirect_uri',redirect)
       end_session_url = url.href
     }
   }
   res.json({ ok: true, end_session_url })
 })
+
+function hasCustomerSession(req: MedusaRequest) {
+  const session = req.session as { auth_context?: { actor_type?: string } } | undefined
+  return session?.auth_context?.actor_type === 'customer'
+}
 
 export async function logoutOnNativeSessionDelete(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const sid = req.cookies?.[SID]
@@ -133,7 +221,7 @@ export async function logoutOnNativeSessionDelete(req: MedusaRequest, res: Medus
   headers(res)
   try {
     const config = iamConfig()
-    if (!sameOrigin(req, config)) return res.sendStatus(403)
+    if (!isAppOrigin(req, config)) return res.sendStatus(403)
     const { rows: [s] } = await pool().query(
       `SELECT issuer,iam_session_id FROM d4u_staff_iam_session WHERE session_token_hash=$1`,
       [sha256(sid)]
@@ -148,6 +236,7 @@ export async function logoutOnNativeSessionDelete(req: MedusaRequest, res: Medus
     }
     res.clearCookie(SID, cookie(config))
     res.clearCookie(TX, cookie(config))
+    if (hasCustomerSession(req)) return res.json({ success: true })
     if (!hasNativeSession) {
       res.clearCookie('connect.sid', cookie(config))
       return res.json({ success: true })
@@ -195,14 +284,23 @@ export const staffIam = (req: object) => verified.get(req)
 
 export async function authenticateStaffIam(req: any, res: MedusaResponse, next: () => void) {
   if (!iamEnabled() || req.method === 'OPTIONS' || verified.has(req) ||
-    req.get('x-d4u-integration-key') !== undefined || /^(bearer|basic)\s/i.test(req.headers.authorization ?? ''))
+    req.get('x-d4u-integration-key') !== undefined)
     return next()
   const sid = req.cookies?.[SID]
   if (sid === undefined) return next()
-  headers(res)
+  const otherAuth = /^(bearer|basic)\s/i.test(req.headers.authorization ?? '')
+  if (otherAuth && !process.env.STAFF_CONSOLE_ORIGIN) return next()
   try {
     const config = iamConfig()
-    const originAllowed = ['GET','HEAD'].includes(req.method) || sameOrigin(req,config)
+    const read = ['GET','HEAD'].includes(req.method)
+    if (otherAuth) {
+      // Medusa checks Basic API keys before the session. A trusted BFF uses only its IAM SID.
+      if (isTrustedConsoleBff(req,config)) delete req.headers.authorization
+      // Console writes still need the origin check even with a conflicting Authorization header.
+      else if (read || req.get('origin') !== config.consoleOrigin) return next()
+    }
+    headers(res)
+    const originAllowed = read || sameOrigin(req,config)
     const apps = /^\/admin\/staff-access\/me\/?$/i.test(req.originalUrl.split('?')[0]) &&
       req.query.include_applications === 'true'
     const result = await validateSession(config,sid,apps,originAllowed)
@@ -211,7 +309,11 @@ export async function authenticateStaffIam(req: any, res: MedusaResponse, next: 
       res.clearCookie(SID,cookie(config))
       return res.status(401).json({ message: 'Sign in with IAM' })
     }
-    if (result.refreshed) res.cookie(SID,sid,sessionCookie(config,result.localSessionExpiresAt))
+    if (result.refreshed) {
+      const options = sessionCookie(config,result.localSessionExpiresAt)
+      res.cookie(SID,sid,options)
+      res.setHeader('X-D4U-Staff-Iam-Max-Age-Ms',String(options.maxAge))
+    }
     verified.set(req,result)
     req.auth_context = result.context
     // Medusa 2.23 authenticates session.auth_context before file middleware.

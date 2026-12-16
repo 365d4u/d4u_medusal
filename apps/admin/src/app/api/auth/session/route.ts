@@ -4,32 +4,47 @@ import {
   getPublicMedusaAdminUrl,
   getPublicStorefrontUrl,
 } from '@/lib/bff/config'
+import { shouldSetSecureCookie } from '@/lib/bff/cookies'
 import {
-  buildClearAuthCookieHeader,
-  readAuthTokenFromHeaders,
-  shouldSetSecureCookie,
-} from '@/lib/bff/cookies'
-import type { StaffGrant, StaffIamProfile, StaffPageDefinition } from '@/lib/admin-types'
+  appendCookiesToHeaders,
+  buildUpstreamResponsesSideEffectCookies,
+  buildUpstreamStaffHeaders,
+  resolveUpstreamStaffAuth,
+} from '@/lib/bff/upstream-auth'
+import type {
+  StaffApplicationEntry,
+  StaffGrant,
+  StaffIamProfile,
+  StaffPageDefinition,
+} from '@/lib/admin-types'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
-  const token = readAuthTokenFromHeaders(request.headers)
-  if (!token) {
+  const auth = resolveUpstreamStaffAuth(request)
+  if (!auth) {
     return NextResponse.json(
-      { authenticated: false, grant: null, auth_provider: null, iam_profile: null, pages: [] },
+      {
+        authenticated: false,
+        auth_mode: null,
+        grant: null,
+        auth_provider: null,
+        iam_profile: null,
+        pages: [],
+      },
       { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
     )
   }
 
+  const secure = shouldSetSecureCookie(request.headers, request.url)
   const backendUrl = getMedusaBackendUrl()
-  const authHeader = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+  const upstreamHeaders = buildUpstreamStaffHeaders(auth, { Accept: 'application/json' })
 
   let meRes: Response
   try {
     meRes = await fetch(`${backendUrl}/admin/staff-access/me`, {
       method: 'GET',
-      headers: authHeader,
+      headers: upstreamHeaders,
       cache: 'no-store',
     })
   } catch {
@@ -39,23 +54,40 @@ export async function GET(request: Request) {
     )
   }
 
-  if (meRes.status === 401) {
-    const secure = shouldSetSecureCookie(request.headers, request.url)
-    const response = NextResponse.json(
-      { authenticated: false, grant: null, auth_provider: null, iam_profile: null, pages: [] },
-      { status: 401 }
-    )
-    response.headers.set('Cache-Control', 'private, no-store')
-    response.headers.append('Set-Cookie', buildClearAuthCookieHeader({ secure }))
+  const upstreamResponses: Array<{ status: number; headers: Headers }> = [
+    { status: meRes.status, headers: meRes.headers },
+  ]
+
+  const attachSideEffectCookies = (response: NextResponse): NextResponse => {
+    const sideEffectCookies = buildUpstreamResponsesSideEffectCookies(auth, upstreamResponses, {
+      secure,
+    })
+    appendCookiesToHeaders(response.headers, sideEffectCookies)
     return response
   }
 
+  if (meRes.status === 401) {
+    const response = NextResponse.json(
+      {
+        authenticated: false,
+        auth_mode: null,
+        grant: null,
+        auth_provider: null,
+        iam_profile: null,
+        pages: [],
+      },
+      { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
+    )
+    return attachSideEffectCookies(response)
+  }
+
   if (meRes.status === 403) {
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         authenticated: false,
         pending_access: true,
         code: 'ADMIN_ACCESS_PENDING',
+        auth_mode: auth.mode,
         grant: null,
         auth_provider: null,
         iam_profile: null,
@@ -63,20 +95,23 @@ export async function GET(request: Request) {
       },
       { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
     )
+    return attachSideEffectCookies(response)
   }
 
   const meJson = (await meRes.json().catch(() => null)) as {
     grant?: StaffGrant | null
     auth_provider?: string | null
     iam_profile?: StaffIamProfile | null
+    applications?: StaffApplicationEntry[]
     pages?: StaffPageDefinition[]
   } | null
 
   if (!meRes.ok || !meJson) {
-    return NextResponse.json(
+    const response = NextResponse.json(
       { code: 'STAFF_ACCESS_ERROR', message: 'Failed to inspect staff session.' },
       { status: meRes.status || 502, headers: { 'Cache-Control': 'private, no-store' } }
     )
+    return attachSideEffectCookies(response)
   }
 
   // Fail closed when grant is null or disabled (unassigned staff account -> Admin Access Pending)
@@ -93,9 +128,24 @@ export async function GET(request: Request) {
     try {
       const userRes = await fetch(`${backendUrl}/admin/users/me`, {
         method: 'GET',
-        headers: authHeader,
+        headers: upstreamHeaders,
         cache: 'no-store',
       })
+      upstreamResponses.push({ status: userRes.status, headers: userRes.headers })
+      if (userRes.status === 401) {
+        const response = NextResponse.json(
+          {
+            authenticated: false,
+            auth_mode: null,
+            grant: null,
+            auth_provider: null,
+            iam_profile: null,
+            pages: [],
+          },
+          { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
+        )
+        return attachSideEffectCookies(response)
+      }
       if (userRes.ok) {
         const userJson = (await userRes.json().catch(() => null)) as {
           user?: {
@@ -112,14 +162,17 @@ export async function GET(request: Request) {
     }
   }
 
-  return NextResponse.json(
+  const response = NextResponse.json(
     {
       authenticated: !pendingAccess,
       pending_access: pendingAccess,
       ...(pendingAccess ? { code: 'ADMIN_ACCESS_PENDING' } : {}),
+      auth_mode: auth.mode,
       grant: meJson.grant ?? null,
-      auth_provider: meJson.auth_provider ?? null,
+      auth_provider:
+        meJson.auth_provider ?? (auth.mode === 'staff_iam' ? 'staff_iam' : 'emailpass'),
       iam_profile: meJson.iam_profile ?? null,
+      ...(Array.isArray(meJson.applications) ? { applications: meJson.applications } : {}),
       user: userInfo,
       pages: meJson.pages ?? [],
       public_config: {
@@ -129,4 +182,6 @@ export async function GET(request: Request) {
     },
     { status: pendingAccess ? 403 : 200, headers: { 'Cache-Control': 'private, no-store' } }
   )
+
+  return attachSideEffectCookies(response)
 }

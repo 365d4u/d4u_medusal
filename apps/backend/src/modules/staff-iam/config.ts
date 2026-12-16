@@ -17,6 +17,20 @@ export function iamIssues(env: NodeJS.ProcessEnv, production: boolean) {
   for (const flag of ['STAFF_IAM_ENABLED','STAFF_PASSWORD_LOGIN_ENABLED']) {
     if (env[flag] && !['true','false'].includes(env[flag]!)) issues.add(flag)
   }
+  for (const key of ['STAFF_CONSOLE_ORIGIN','STAFF_CONSOLE_LOGOUT_REDIRECT_URI']) {
+    const value = env[key]
+    if (!value) continue
+    try {
+      if (!validUrl(value) || (key === 'STAFF_CONSOLE_ORIGIN' && new URL(value).origin !== value))
+        issues.add(key)
+    } catch { issues.add(key) }
+  }
+  if (env.STAFF_CONSOLE_ORIGIN) {
+    const bff = env.STAFF_CONSOLE_BFF_SECRET?.trim() || ''
+    const otherSecrets = [env.JWT_SECRET,env.COOKIE_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY]
+    if ((production || env.STAFF_CONSOLE_BFF_SECRET) &&
+      (bff.length < 32 || otherSecrets.some(value => value?.trim() === bff))) issues.add('STAFF_CONSOLE_BFF_SECRET')
+  }
   if (env.STAFF_IAM_ENABLED !== 'true') return [...issues]
   const age = env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS
   if (age !== undefined && (!/^[1-9]\d*$/.test(age) || Number(age) < 300 || Number(age) > 7776000))
@@ -55,15 +69,20 @@ export function iamConfig(env = process.env) {
   const issuer = env.IAM_ISSUER!
   const origin = env.IAM_ORIGIN || new URL(issuer).origin
   const redirect = env.IAM_REDIRECT_URI!
+  const key = Buffer.from(hkdfSync('sha256', env.STAFF_IAM_TOKEN_ENCRYPTION_KEY?.trim() || env.COOKIE_SECRET!.trim(),
+    '', 'd4u/staff-iam/v1', 32))
+  const consoleOrigin = env.STAFF_CONSOLE_ORIGIN || undefined
+  const consoleBffSecret = consoleOrigin && (env.STAFF_CONSOLE_BFF_SECRET?.trim() ||
+    Buffer.from(hkdfSync('sha256',key,'','d4u/staff-iam-console-bff/v1',32)).toString('base64url'))
   return {
-    issuer, origin, redirect, appOrigin: new URL(redirect).origin,
+    issuer, origin, redirect, appOrigin: new URL(redirect).origin, key,
+    consoleOrigin, consoleBffSecret,
+    consoleLogoutRedirect: env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI || (consoleOrigin && consoleOrigin+'/login'),
     cookieMaxAgeMs: Number(env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS ?? 2592000) * 1000,
     resource: env.IAM_RESOURCE!, internalResource: env.IAM_INTERNAL_RESOURCE!,
     clientId: env.IAM_CLIENT_ID!, clientSecret: env.IAM_CLIENT_SECRET!, scopes: env.IAM_SCOPES!,
     logoutRedirect: env.STAFF_IAM_LOGOUT_REDIRECT_URI,
     bootstrap: JSON.parse(env.STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS || '[]') as string[],
-    key: Buffer.from(hkdfSync('sha256', env.STAFF_IAM_TOKEN_ENCRYPTION_KEY?.trim() || env.COOKIE_SECRET!.trim(),
-      '', 'd4u/staff-iam/v1', 32)),
   }
 }
 export type IamConfig = ReturnType<typeof iamConfig>

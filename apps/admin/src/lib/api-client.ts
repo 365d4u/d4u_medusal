@@ -32,6 +32,7 @@ import type {
   ReviewModerationSettings,
   ReviewSection,
   StaffIamPublicConfig,
+  StaffLogoutResponse,
   StaffSession,
   StoreCustomProductPricing,
   WorkbenchContext,
@@ -40,6 +41,7 @@ import type {
 const CODE_MESSAGES: Record<string, string> = {
   UNAUTHORIZED: '登录会话已过期，请重新登录 / Session expired, please sign in again.',
   FORBIDDEN: '当前账号无权执行该操作 / You do not have permission for this action.',
+  CSRF_FORBIDDEN: '请求来源校验失败，请刷新页面后重试 / Cross-origin request rejected (CSRF).',
   NOT_FOUND: '未找到对应记录 / Record not found.',
   PASSWORD_LOGIN_DISABLED: '当前环境已关闭密码登录，请使用飞书 IAM 登录 / Password login is disabled.',
   ADMIN_ACCESS_PENDING: '当前账号尚未开通运营台权限 / Admin Access Pending.',
@@ -165,11 +167,14 @@ async function requestJson<T>(
 
 export const adminApi = {
   // Auth BFF
-  getSession(): Promise<StaffSession> {
-    return requestJson<StaffSession>('/api/auth/session', { skipAuthRedirect: true })
+  getSession(signal?: AbortSignal): Promise<StaffSession> {
+    return requestJson<StaffSession>('/api/auth/session', { signal, skipAuthRedirect: true })
   },
-  getIamConfig(): Promise<StaffIamPublicConfig> {
-    return requestJson<StaffIamPublicConfig>('/api/auth/iam-config', { skipAuthRedirect: true })
+  getIamConfig(signal?: AbortSignal): Promise<StaffIamPublicConfig> {
+    return requestJson<StaffIamPublicConfig>('/api/auth/iam-config', {
+      signal,
+      skipAuthRedirect: true,
+    })
   },
   login(email: string, password: string): Promise<StaffSession> {
     return requestJson<StaffSession>('/api/auth/login', {
@@ -178,8 +183,11 @@ export const adminApi = {
       skipAuthRedirect: true,
     })
   },
-  logout(): Promise<{ ok: boolean; mode?: string }> {
-    return requestJson('/api/auth/logout', { method: 'POST', skipAuthRedirect: true })
+  logout(): Promise<StaffLogoutResponse> {
+    return requestJson<StaffLogoutResponse>('/api/auth/logout', {
+      method: 'POST',
+      skipAuthRedirect: true,
+    })
   },
 
   // Custom Orders & Workbench
