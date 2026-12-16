@@ -154,8 +154,19 @@ function resolveCustomCategoryLabel(
   return null
 }
 
+const BEST_SELLER_EXACT_TAGS: ReadonlySet<string> = new Set([
+  'best-seller',
+  'bestseller',
+  'best seller',
+  'best_seller',
+])
+
 function isBestSellerProduct(product: ProductDetailView): boolean {
-  return product.tags.some((t) => /best[\s-]*seller/i.test(t.value.trim()))
+  return product.tags.some((t) =>
+    BEST_SELLER_EXACT_TAGS.has(
+      t.value.trim().toLowerCase().replace(/\s+/g, ' ')
+    )
+  )
 }
 
 function extractPlainSummary(
@@ -1446,6 +1457,7 @@ export function CustomProductDetailClient({
           {/* Right Quote & Action Box */}
           <div
             data-custom-pricing-kind={customPricingDisplay?.kind ?? 'quote_only'}
+            data-pdp-quote-protected-zone="true"
             className="w-full md:w-auto md:min-w-[310px] flex flex-col items-start md:items-end text-left md:text-right min-w-0"
           >
             <div
@@ -1474,7 +1486,7 @@ export function CustomProductDetailClient({
             {estimatedPriceNote ? (
               <p
                 data-testid="pdp-custom-price-note"
-                className="m-0 mt-1.5 max-w-[340px] text-[12px] leading-[1.45] text-[#6B6862] break-words [overflow-wrap:anywhere]"
+                className="m-0 mt-1.5 w-full max-w-full md:w-auto md:max-w-[340px] min-w-0 text-[12px] leading-[1.45] text-[#6B6862] break-words [overflow-wrap:anywhere]"
               >
                 {estimatedPriceNote}
               </p>

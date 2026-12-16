@@ -103,6 +103,31 @@ export const CANONICAL_CUSTOM_TOP_CATEGORY_SLUGS: ReadonlySet<string> = new Set(
   'group-product',
 ])
 
+/**
+ * Reverse lookup map from unique active canonical custom leaf handles
+ * (e.g. `others-pendant`, `logo`, `big-pointer-ring`, `name-pendants`)
+ * to their full canonical path segments under `high-custom`.
+ * Auto-derived from the 41-entry authoritative table plus active custom leaves.
+ */
+export const CANONICAL_CUSTOM_LEAF_PATH_MAP: Readonly<
+  Record<string, readonly string[]>
+> = Object.freeze(
+  (() => {
+    const map: Record<string, readonly string[]> = {
+      'name-pendants': ['high-custom', 'pendant', 'name-pendants'],
+    }
+    for (const segs of Object.values(LEGACY_CUSTOM_CATEGORY_PATH_MAP)) {
+      if (segs.length >= 3) {
+        const leaf = segs[segs.length - 1]
+        if (!Object.prototype.hasOwnProperty.call(map, leaf)) {
+          map[leaf] = segs
+        }
+      }
+    }
+    return map
+  })()
+)
+
 const PERSONALIZED_SUFFIX = '-personalized'
 const SAFE_QUERY_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/
 const FIXED_SAFE_ORIGIN = 'https://365d4u.invalid'
@@ -177,6 +202,21 @@ export function canonicalizeLegacyCategoryHandle(rawHandle: string): string {
 }
 
 /**
+ * Exact lookup of a unique canonical custom leaf handle (e.g. `others-pendant`,
+ * `name-pendants`, `logo`, `big-pointer-ring`) to its full path under `high-custom`.
+ */
+export function lookupCanonicalCustomLeafPath(
+  rawHandle: string
+): readonly string[] | null {
+  const clean = normalizeCategorySlugToken(rawHandle)
+  if (!clean) return null
+  if (Object.prototype.hasOwnProperty.call(CANONICAL_CUSTOM_LEAF_PATH_MAP, clean)) {
+    return CANONICAL_CUSTOM_LEAF_PATH_MAP[clean]
+  }
+  return null
+}
+
+/**
  * Resolves a single legacy or canonical handle to its canonical custom path segments
  * WITHOUT needing a live backend index (used for static links / `toSafeInternalHref`).
  * Returns `null` when the handle is an unknown `-personalized` slug so callers fall back
@@ -190,13 +230,17 @@ export function resolveStaticCanonicalCustomSegments(
   if (clean === 'high-custom' || clean === 'full-custom') {
     return ['high-custom']
   }
-  const exact = lookupLegacyCustomCategoryPath(clean)
-  if (exact) return exact
+  const exactLegacy = lookupLegacyCustomCategoryPath(clean)
+  if (exactLegacy) return exactLegacy
+  const exactLeaf = lookupCanonicalCustomLeafPath(clean)
+  if (exactLeaf) return exactLeaf
   const stripped = stripLegacyPersonalizedSuffix(clean)
   if (stripped) {
     if (CANONICAL_CUSTOM_TOP_CATEGORY_SLUGS.has(stripped)) {
       return ['high-custom', stripped]
     }
+    const strippedLeaf = lookupCanonicalCustomLeafPath(stripped)
+    if (strippedLeaf) return strippedLeaf
     return null
   }
   if (CANONICAL_CUSTOM_TOP_CATEGORY_SLUGS.has(clean)) {
@@ -263,13 +307,18 @@ export function appendPreservedQueryParams(
   }
 
   const omitKeys = options.omitKeys ?? new Set<string>()
+  // Snapshot only keys already fixed on the canonical destination (e.g. `tag=woman` on `/shop?tag=woman`)
+  // so multi-value incoming params (e.g. `?tag=abc&tag=xyz`) are all preserved via `.append()`.
+  const destFixedKeys = new Set(
+    Array.from(parsedDest.searchParams.keys()).map((k) => k.toLowerCase())
+  )
   const appendSafeEntry = (key: string, rawVal: string) => {
     const cleanKey = key.trim()
     if (!cleanKey || !SAFE_QUERY_KEY_PATTERN.test(cleanKey)) return
-    if (omitKeys.has(cleanKey.toLowerCase())) return
+    const lowerKey = cleanKey.toLowerCase()
+    if (omitKeys.has(lowerKey)) return
+    if (destFixedKeys.has(lowerKey)) return
     const cleanVal = rawVal.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 240)
-    // Never overwrite a param already set on the canonical destination (e.g. `/shop?tag=woman`)
-    if (parsedDest.searchParams.has(cleanKey)) return
     parsedDest.searchParams.append(cleanKey, cleanVal)
   }
 
@@ -291,33 +340,4 @@ export function appendPreservedQueryParams(
   }
 
   return `${parsedDest.pathname}${parsedDest.search}`
-}
-
-/**
- * Returns true if a `/product-category/.../` trailing-slash URL belongs to a legacy
- * or shortcut path that must bypass Next.js's built-in trailing-slash redirect so the
- * route handler can issue a single-hop 308 directly to the final canonical URL.
- */
-export function isGuardedLegacyCategoryTrailingSlashPath(pathname: string): boolean {
-  if (!pathname.endsWith('/') || pathname.length <= 1) return false
-  const normalized = pathname.replace(/\/+$/, '').toLowerCase()
-  if (normalized === '/semi-custom' || normalized === '/full-custom') {
-    return true
-  }
-  const catMatch = /^\/product-category\/(.+)$/.exec(normalized)
-  if (!catMatch) return false
-  const segments = catMatch[1].split('/').filter(Boolean)
-  if (segments.length === 0) return false
-  if (segments[0] === 'full-custom' || (segments.length === 1 && segments[0] === 'woman')) {
-    return true
-  }
-  if (segments.some(isLegacyRetiredCategoryHandle)) {
-    return true
-  }
-  // Flat single-segment custom child handles (e.g. `/product-category/others-pendant/` or `/product-category/ring/`)
-  // that resolve to nested `/product-category/high-custom/...`
-  if (segments.length === 1 && segments[0] !== 'high-custom' && segments[0] !== 'ready-to-ship') {
-    return true
-  }
-  return false
 }

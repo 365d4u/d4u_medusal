@@ -953,40 +953,82 @@ function resolveLegacySegmentsDestination(
     ? rootHighCustom.href
     : '/product-category/high-custom'
 
-  // 1. Prefer the most specific segment matching the authoritative 41-entry map
-  for (let i = rawSegments.length - 1; i >= 0; i -= 1) {
-    const mapped = lookupLegacyCustomCategoryPath(rawSegments[i])
-    if (mapped && mapped.length > 1) {
-      return resolveKnownCanonicalSegmentsInIndex(mapped, index)
+  if (rawSegments.length === 0) return fallbackRootHref
+
+  const leaf = rawSegments[rawSegments.length - 1]
+
+  // 1. Exact authoritative 41-entry mapping on the leaf segment itself (most specific)
+  const leafExactMap = lookupLegacyCustomCategoryPath(leaf)
+  if (leafExactMap && leafExactMap.length > 1) {
+    return resolveKnownCanonicalSegmentsInIndex(leafExactMap, index)
+  }
+
+  // Resolve the closest mapped canonical parent from ancestor segments (if any)
+  let canonicalParentSegments: readonly string[] | null = null
+  for (let i = rawSegments.length - 2; i >= 0; i -= 1) {
+    const anc = rawSegments[i]
+    const ancMapped = lookupLegacyCustomCategoryPath(anc)
+    if (ancMapped && ancMapped.length > 1) {
+      canonicalParentSegments = ancMapped
+      break
+    }
+    if (
+      anc !== 'semi-custom' &&
+      anc !== 'high-custom' &&
+      anc !== 'full-custom' &&
+      !isLegacyRedirectedCategoryHandle(anc)
+    ) {
+      const ancNode = index.byPath.get(`high-custom/${anc}`)
+      if (ancNode) {
+        canonicalParentSegments = ancNode.pathSegments
+        break
+      }
     }
   }
 
-  // 2. Inspect non-root leaf (e.g. `semi-custom/name-pendants`, `name-pendants-personalized`,
-  //    `unknown-personalized`): resolve strictly against live index; unknown slugs fall back
-  //    in 1 hop to `/product-category/high-custom` (NEVER 308 to a 404 path).
-  const candidateLeaves: string[] = []
-  for (let i = rawSegments.length - 1; i >= 0; i -= 1) {
-    const seg = rawSegments[i]
-    if (seg === 'semi-custom' || seg === 'high-custom' || seg === 'full-custom') {
-      continue
-    }
-    const stripped = stripLegacyPersonalizedSuffix(seg)
-    if (stripped) {
-      candidateLeaves.push(stripped)
-    } else if (!isLegacyRedirectedCategoryHandle(seg)) {
-      candidateLeaves.push(seg)
-    }
-  }
+  // 2. Check the leaf (raw or stripped of `-personalized`) against the live CategoryIndex
+  //    under the resolved canonical parent first, then anywhere under `high-custom`.
+  //    Preserves valid active leaves on mixed legacy paths such as:
+  //    - `semi-custom/pendant-personalized/name-pendants` -> `high-custom/pendant/name-pendants`
+  //    - `semi-custom/pendant-personalized/name-pendants-personalized` -> `high-custom/pendant/name-pendants`
+  //    - `semi-custom/pendant-personalized/others-pendant` -> `high-custom/pendant/others-pendant`
+  //    - `fullsemi/big-pointer-ring` -> `high-custom/ring/big-pointer-ring`
+  const candidateLeaf =
+    leaf === 'semi-custom' || leaf === 'high-custom' || leaf === 'full-custom'
+      ? null
+      : (stripLegacyPersonalizedSuffix(leaf) ?? leaf)
 
-  for (const candidate of candidateLeaves) {
-    const exactUnderCustom = index.byPath.get(`high-custom/${candidate}`)
+  if (candidateLeaf) {
+    if (canonicalParentSegments) {
+      const exactUnderParent = index.byPath.get(
+        [...canonicalParentSegments, candidateLeaf].join('/')
+      )
+      if (exactUnderParent) return exactUnderParent.href
+    }
+
+    const exactUnderCustom = index.byPath.get(`high-custom/${candidateLeaf}`)
     if (exactUnderCustom) return exactUnderCustom.href
-    const matches = (index.byHandle.get(candidate) ?? []).filter(
+
+    const matches = (index.byHandle.get(candidateLeaf) ?? []).filter(
       (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
     )
+    if (canonicalParentSegments) {
+      const underParent = matches.find((m) =>
+        canonicalParentSegments!.every(
+          (seg, idx) => m.pathSegments[idx] === seg
+        )
+      )
+      if (underParent) return underParent.href
+    }
     const underCustom = matches.find((m) => m.pathSegments[0] === 'high-custom')
     if (underCustom) return underCustom.href
     if (matches[0]) return matches[0].href
+  }
+
+  // 3. Only when the leaf does not exist in live CategoryIndex (e.g. `unknown-personalized`),
+  //    fall back to a valid canonical ancestor if present, otherwise `/product-category/high-custom`.
+  if (canonicalParentSegments) {
+    return resolveKnownCanonicalSegmentsInIndex(canonicalParentSegments, index)
   }
 
   return fallbackRootHref

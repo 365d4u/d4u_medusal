@@ -161,6 +161,7 @@ export function FloatingContactWidget() {
   const [open, setOpen] = useState(false)
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
+  const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
 
   // Keep client-mount flag and fallback browser pathname synced after commit
   // (never read stale window.location.pathname synchronously during render).
@@ -334,19 +335,23 @@ export function FloatingContactWidget() {
   // Dynamic PDP anti-overlap tracking:
   // 1. Syncs bottom offset to the actual rendered height of any visible PDP sticky action bar
   //    (so wrapped high-value custom estimate bars on 360px never overlap the S2 medallion).
-  // 2. On mobile (< 768px) custom PDP (`[data-pdp-primary-cta-row="true"]`) while the sticky bar
-  //    is hidden, dynamically positions S2 cleanly below the CTA/wishlist row (`bottom: 16px`)
-  //    or safely above it (`vh - ctaTop + 12px`) so S2 stays visible yet NEVER intersects or
-  //    intercepts clicks on `Get Price` / `♡ N` across 360x800, 390x844, and 390x680 viewports.
+  // 2. On mobile (< 768px) custom PDP while the sticky bar is hidden, protects BOTH the primary
+  //    CTA/wishlist row AND any long estimate note text (`[data-pdp-quote-protected-zone="true"]`):
+  //    tries resting at `78px`, then `14px` below the CTA row; if neither fits without touching
+  //    CTA/wishlist OR note text (e.g. 360x800 with 240-char note), temporarily hides S2 cleanly
+  //    (`opacity-0 pointer-events-none`) until the user scrolls past the protected zone, then
+  //    reappears immediately above the sticky bar with 14px clearance.
   useEffect(() => {
     if (layoutMode !== 'pdp' || typeof window === 'undefined') {
       setPdpBottomOffsetPx(null)
+      setPdpMobileZoneHidden(false)
       return
     }
 
     let rafId: number | null = null
     let observedStickyEl: HTMLElement | null = null
     let observedCtaEl: HTMLElement | null = null
+    let observedZoneEl: HTMLElement | null = null
 
     const evaluate = () => {
       rafId = null
@@ -361,6 +366,8 @@ export function FloatingContactWidget() {
       const stickyVisible =
         stickyBarEl?.getAttribute('data-pdp-sticky-visible') === 'true'
       let nextBottom = baseBottom
+      let nextHidden = false
+
       if (stickyBarEl && stickyVisible) {
         const stickyHeight = stickyBarEl.getBoundingClientRect().height
         if (Number.isFinite(stickyHeight) && stickyHeight > 0) {
@@ -371,34 +378,53 @@ export function FloatingContactWidget() {
       const primaryCtaRow = document.querySelector<HTMLElement>(
         '[data-pdp-primary-cta-row="true"]'
       )
+      const priceNoteEl = document.querySelector<HTMLElement>(
+        '[data-testid="pdp-custom-price-note"]'
+      )
+
       if (isMobile && primaryCtaRow && !stickyVisible) {
         const ctaRect = primaryCtaRow.getBoundingClientRect()
+        const noteRect = priceNoteEl?.getBoundingClientRect() ?? null
+
         if (ctaRect.width > 0 && ctaRect.height > 0) {
           const s2Size = 48
           const bufferPx = 10
           const s2Right = vw - 12
           const s2Left = s2Right - s2Size
-          const overlapsAtBottom = (bottomPx: number) => {
+
+          const rectIntersectsAtBottom = (rect: DOMRect, bottomPx: number) => {
             const s2Bottom = vh - bottomPx
             const s2Top = s2Bottom - s2Size
             return (
-              ctaRect.bottom + bufferPx > s2Top &&
-              ctaRect.top - bufferPx < s2Bottom &&
-              ctaRect.right + bufferPx > s2Left &&
-              ctaRect.left - bufferPx < s2Right
+              rect.bottom + bufferPx > s2Top &&
+              rect.top - bufferPx < s2Bottom &&
+              rect.right + bufferPx > s2Left &&
+              rect.left - bufferPx < s2Right
             )
           }
 
-          if (overlapsAtBottom(nextBottom)) {
-            // Sticky bar is hidden: try resting cleanly near the bottom corner (14px)
-            if (!overlapsAtBottom(14)) {
+          const overlapsProtected = (bottomPx: number) => {
+            if (rectIntersectsAtBottom(ctaRect, bottomPx)) return true
+            if (
+              noteRect &&
+              noteRect.width > 0 &&
+              noteRect.height > 0 &&
+              rectIntersectsAtBottom(noteRect, bottomPx)
+            ) {
+              return true
+            }
+            return false
+          }
+
+          if (overlapsProtected(nextBottom)) {
+            if (!overlapsProtected(14)) {
               nextBottom = 14
             } else {
-              // CTA row is currently sitting near the very bottom of the viewport:
-              // lift S2 cleanly above the CTA row with 12px clearance
-              const aboveCtaBottom = Math.ceil(vh - ctaRect.top) + 12
-              const maxSafeBottom = Math.max(14, vh - s2Size - 16)
-              nextBottom = Math.min(Math.max(14, aboveCtaBottom), maxSafeBottom)
+              // Both resting bottom positions (78px and 14px) intersect the CTA/wishlist row
+              // or estimate note text (e.g. 360x800 with 240-char note). Temporarily hide S2
+              // (`opacity-0 pointer-events-none`) instead of lifting it over copy; S2 reappears
+              // cleanly above the sticky bar as soon as the user scrolls past the protected zone.
+              nextHidden = true
             }
           }
         }
@@ -408,6 +434,7 @@ export function FloatingContactWidget() {
       setPdpBottomOffsetPx((prev) =>
         prev === overrideValue ? prev : overrideValue
       )
+      setPdpMobileZoneHidden((prev) => (prev === nextHidden ? prev : nextHidden))
     }
 
     const schedule = () => {
@@ -427,6 +454,9 @@ export function FloatingContactWidget() {
       const nextCta = document.querySelector<HTMLElement>(
         '[data-pdp-primary-cta-row="true"]'
       )
+      const nextZone = document.querySelector<HTMLElement>(
+        '[data-pdp-quote-protected-zone="true"]'
+      )
       if (resizeObserver) {
         if (observedStickyEl && observedStickyEl !== nextSticky) {
           resizeObserver.unobserve(observedStickyEl)
@@ -440,9 +470,16 @@ export function FloatingContactWidget() {
         if (nextCta && nextCta !== observedCtaEl) {
           resizeObserver.observe(nextCta)
         }
+        if (observedZoneEl && observedZoneEl !== nextZone) {
+          resizeObserver.unobserve(observedZoneEl)
+        }
+        if (nextZone && nextZone !== observedZoneEl) {
+          resizeObserver.observe(nextZone)
+        }
       }
       observedStickyEl = nextSticky
       observedCtaEl = nextCta
+      observedZoneEl = nextZone
     }
 
     syncObservedElements()
@@ -481,6 +518,8 @@ export function FloatingContactWidget() {
 
   const positionClasses = getPositionClasses(layoutMode)
   const panelMaxHeightClasses = getPanelMaxHeightClasses(layoutMode)
+  const hideForMobileProtectedZone =
+    layoutMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
     layoutMode === 'pdp' && pdpBottomOffsetPx !== null
       ? {
@@ -498,13 +537,17 @@ export function FloatingContactWidget() {
     <aside
       ref={rootRef}
       aria-label="365D4U direct contact concierge"
+      aria-hidden={hideForMobileProtectedZone || undefined}
       data-testid="floating-contact-widget"
       data-layout-mode={layoutMode}
       data-open={open ? 'true' : 'false'}
+      data-pdp-mobile-avoidance={hideForMobileProtectedZone ? 'hidden' : 'visible'}
       style={dynamicBottomStyle}
       className={`fixed ${positionClasses} ${
         open ? 'z-[44]' : 'z-[38]'
-      } flex flex-col items-end gap-3`}
+      } flex flex-col items-end gap-3 transition-opacity duration-150 motion-reduce:transition-none ${
+        hideForMobileProtectedZone ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
     >
       {open ? (
         <ContactChannelMenuPanel
@@ -524,6 +567,7 @@ export function FloatingContactWidget() {
       <button
         ref={triggerRef}
         type="button"
+        tabIndex={hideForMobileProtectedZone ? -1 : 0}
         onClick={() => {
           if (open) {
             returnFocusElRef.current = triggerRef.current

@@ -357,6 +357,7 @@ export function CustomProductCommunityClient({
   threadsRef.current = initialPage.threads
 
   const sectionRef = useRef<HTMLElement | null>(null)
+  const pillBarRef = useRef<HTMLDivElement | null>(null)
   const qaTriggerRef = useRef<HTMLElement | null>(null)
   const reviewTriggerRef = useRef<HTMLElement | null>(null)
   const leaveCommentButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -369,6 +370,21 @@ export function CustomProductCommunityClient({
     faq: null,
     reviews: null,
   })
+
+  // Keeps keyboard-focused or modal-return-focused pills fully visible inside the
+  // narrow-screen horizontal scroll bar without causing any vertical page scroll jump.
+  const ensurePillVisibleInBar = useCallback((el: HTMLElement | null) => {
+    const container = pillBarRef.current
+    if (!container || !el || !container.contains(el)) return
+    const containerRect = container.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const pad = 12
+    if (elRect.left < containerRect.left + pad) {
+      container.scrollLeft += elRect.left - (containerRect.left + pad)
+    } else if (elRect.right > containerRect.right - pad) {
+      container.scrollLeft += elRect.right - (containerRect.right - pad)
+    }
+  }, [])
 
   const prevProductIdRef = useRef(productId)
   const prevDiscussionPageRef = useRef(initialPage.currentPage)
@@ -579,9 +595,14 @@ export function CustomProductCommunityClient({
       event.preventDefault()
       const nextTab = COMMUNITY_TAB_ORDER[nextIdx]
       handleSelectTab(nextTab)
-      tabButtonRefs.current[nextTab]?.focus({ preventScroll: true })
+      const targetBtn = tabButtonRefs.current[nextTab]
+      if (targetBtn) {
+        ensurePillVisibleInBar(targetBtn)
+        targetBtn.focus({ preventScroll: true })
+        ensurePillVisibleInBar(targetBtn)
+      }
     },
-    [handleSelectTab]
+    [ensurePillVisibleInBar, handleSelectTab]
   )
 
   // Item 247: Auto-reopen modal when returning from `/account/login?next=/product/<handle>?open=question|reply|review`
@@ -1130,6 +1151,7 @@ export function CustomProductCommunityClient({
     >
       {/* Section 3: C1 Iconic 5-Pill Interactive Bar (4 ARIA tabs inside tablist + standalone Leave a Comment action pill) */}
       <div
+        ref={pillBarRef}
         data-testid="custom-pdp-pill-bar"
         className="flex items-center justify-start sm:justify-center gap-2 sm:gap-2.5 pt-4 sm:pt-6 pb-3.5 sm:pb-[22px] overflow-x-auto no-scrollbar"
       >
@@ -1153,6 +1175,7 @@ export function CustomProductCommunityClient({
             data-pdp-tab="qa"
             onClick={() => handleSelectTab('comments')}
             onKeyDown={(e) => handleTabKeyDown(e, 'comments')}
+            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
             className={pillClass(activeTab === 'comments')}
           >
             <span>
@@ -1173,6 +1196,7 @@ export function CustomProductCommunityClient({
             data-custom-pdp-pill="how-to-start"
             onClick={() => handleSelectTab('how-to-start')}
             onKeyDown={(e) => handleTabKeyDown(e, 'how-to-start')}
+            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
             className={pillClass(activeTab === 'how-to-start')}
           >
             <span>How to Start</span>
@@ -1191,6 +1215,7 @@ export function CustomProductCommunityClient({
             data-custom-pdp-pill="faq"
             onClick={() => handleSelectTab('faq')}
             onKeyDown={(e) => handleTabKeyDown(e, 'faq')}
+            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
             className={pillClass(activeTab === 'faq')}
           >
             <span>FAQ</span>
@@ -1210,6 +1235,7 @@ export function CustomProductCommunityClient({
             data-pdp-tab="reviews"
             onClick={() => handleSelectTab('reviews')}
             onKeyDown={(e) => handleTabKeyDown(e, 'reviews')}
+            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
             className={pillClass(activeTab === 'reviews')}
           >
             <span>Reviews</span>
@@ -1229,6 +1255,7 @@ export function CustomProductCommunityClient({
           onClick={(e) =>
             openAskQuestionModal(null, 'leave-comment', e.currentTarget)
           }
+          onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
           className={`${pillClass(false)} disabled:opacity-60 disabled:cursor-wait`}
         >
           {busyTrigger === 'leave-comment' ? (
@@ -1905,12 +1932,13 @@ export function CustomProductCommunityClient({
               setAuthState('idle')
             }
             if (fallbackTarget) {
+              ensurePillVisibleInBar(fallbackTarget)
               requestAnimationFrame(() => {
-                if (
-                  document.activeElement === document.body &&
-                  fallbackTarget.isConnected
-                ) {
-                  fallbackTarget.focus({ preventScroll: true })
+                if (fallbackTarget.isConnected) {
+                  ensurePillVisibleInBar(fallbackTarget)
+                  if (document.activeElement === document.body) {
+                    fallbackTarget.focus({ preventScroll: true })
+                  }
                 }
               })
             }
@@ -1958,12 +1986,13 @@ export function CustomProductCommunityClient({
               setAuthState('idle')
             }
             if (fallbackTarget) {
+              ensurePillVisibleInBar(fallbackTarget)
               requestAnimationFrame(() => {
-                if (
-                  document.activeElement === document.body &&
-                  fallbackTarget.isConnected
-                ) {
-                  fallbackTarget.focus({ preventScroll: true })
+                if (fallbackTarget.isConnected) {
+                  ensurePillVisibleInBar(fallbackTarget)
+                  if (document.activeElement === document.body) {
+                    fallbackTarget.focus({ preventScroll: true })
+                  }
                 }
               })
             }

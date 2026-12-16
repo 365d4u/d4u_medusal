@@ -206,30 +206,74 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
     return 'high-custom'
   }
 
-  // Map legacy /list/ catalog filters to /shop (canonicalizing retired category query values)
+  // Map legacy /list/ catalog filters to /shop (canonicalizing retired category values and preserving safe params)
   if (normalizedPath === '/list') {
-    const tags = parsed.searchParams.get('tags')?.trim()
-    const collections = parsed.searchParams.get('collections')?.trim()
-    const category = parsed.searchParams.get('category')?.trim()
+    const tags = firstNonEmptySearchParam(parsed.searchParams.getAll('tags'))
+    const collections = firstNonEmptySearchParam(
+      parsed.searchParams.getAll('collections')
+    )
+    const categories = parsed.searchParams.getAll('category')
     const nextParams = new URLSearchParams()
     if (tags && SAFE_SLUG_PATTERN.test(tags)) nextParams.set('tag', tags)
     if (collections && SAFE_SLUG_PATTERN.test(collections)) {
       nextParams.set('collection', collections)
     }
-    if (category) {
-      const safeCategory = sanitizeCategoryQueryToken(category)
-      if (safeCategory) nextParams.set('category', safeCategory)
+    for (const rawCat of categories) {
+      const safeCategory = sanitizeCategoryQueryToken(rawCat)
+      if (safeCategory) {
+        nextParams.set('category', safeCategory)
+        break
+      }
     }
-    const qs = nextParams.toString()
-    return qs ? `/shop?${qs}` : '/shop'
+    const baseShop = nextParams.toString()
+      ? `/shop?${nextParams.toString()}`
+      : '/shop'
+    return finalizeSafeInternalHref(
+      appendPreservedQueryParams(baseShop, parsed.searchParams, {
+        omitKeys: new Set(['tags', 'collections', 'category']),
+      }),
+      '/shop'
+    )
   }
 
-  // Canonicalize retired category filter values on /shop?category=...
+  // Canonicalize ALL category query values on /shop?category=... (single-value filter, preserving original param order)
   if (normalizedPath === '/shop' && parsed.searchParams.has('category')) {
-    const rawCat = parsed.searchParams.get('category')?.trim() ?? ''
-    if (rawCat && isLegacyRetiredCategoryHandle(rawCat)) {
-      const safeCategory = sanitizeCategoryQueryToken(rawCat) ?? 'high-custom'
-      parsed.searchParams.set('category', safeCategory)
+    const allCats = parsed.searchParams.getAll('category')
+    let chosenCategory: string | null = null
+    for (const rawCat of allCats) {
+      const safeCat = sanitizeCategoryQueryToken(rawCat)
+      if (safeCat) {
+        chosenCategory = safeCat
+        break
+      }
+    }
+    const rebuilt = new URLSearchParams()
+    let insertedCategory = false
+    for (const [key, val] of parsed.searchParams.entries()) {
+      if (key === 'category') {
+        if (!insertedCategory && chosenCategory) {
+          rebuilt.append('category', chosenCategory)
+          insertedCategory = true
+        }
+        continue
+      }
+      rebuilt.append(key, val)
+    }
+    parsed.search = rebuilt.toString()
+  }
+
+  // Strip retired custom category slugs from /ready-to-ship?type=...&subtype=...
+  if (normalizedPath === '/ready-to-ship') {
+    for (const paramKey of ['type', 'subtype'] as const) {
+      if (!parsed.searchParams.has(paramKey)) continue
+      const kept = parsed.searchParams
+        .getAll(paramKey)
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0 && !isLegacyRetiredCategoryHandle(v))
+      parsed.searchParams.delete(paramKey)
+      for (const val of kept) {
+        parsed.searchParams.append(paramKey, val)
+      }
     }
   }
 
@@ -247,9 +291,9 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
 
     let segments: string[] = ['high-custom']
     if (secondary) {
-      const exactSub = lookupLegacyCustomCategoryPath(secondary)
-      if (exactSub) {
-        segments = [...exactSub]
+      const resolvedSub = resolveStaticCanonicalCustomSegments(secondary)
+      if (resolvedSub && resolvedSub.length > 1) {
+        segments = [...resolvedSub]
       } else if (primary) {
         const primarySegs = resolveStaticCanonicalCustomSegments(primary)
         const cleanSecondary = canonicalizeLegacyCategoryHandle(secondary)
@@ -303,18 +347,25 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
     const rawSegs = legacyCatMatch[1].split('/').filter(Boolean)
     const hasLegacy = rawSegs.some(isLegacyRetiredCategoryHandle)
     if (hasLegacy && rawSegs.every((seg) => SAFE_SLUG_PATTERN.test(seg))) {
-      let targetSegments: readonly string[] | null = null
-      for (let i = rawSegs.length - 1; i >= 0; i -= 1) {
-        const exact = lookupLegacyCustomCategoryPath(rawSegs[i])
-        if (exact && (exact.length > 1 || targetSegments === null)) {
-          targetSegments = exact
-          if (exact.length > 1) break
+      // Leaf-first priority (aligned with catalog-api.ts):
+      // 1. Check leaf segment directly (handles 41-map, active canonical leaves like `others-pendant` /
+      //    `name-pendants` / `big-pointer-ring`, and stripped `name-pendants-personalized`)
+      const leaf = rawSegs[rawSegs.length - 1]
+      let targetSegments: readonly string[] | null =
+        resolveStaticCanonicalCustomSegments(leaf)
+
+      // 2. Only when leaf is unknown/root, fall back to the closest known canonical ancestor
+      if (!targetSegments || targetSegments.length <= 1) {
+        for (let i = rawSegs.length - 2; i >= 0; i -= 1) {
+          const anc = resolveStaticCanonicalCustomSegments(rawSegs[i])
+          if (anc && anc.length > 1) {
+            targetSegments = anc
+            break
+          }
         }
       }
       if (!targetSegments) {
-        const leaf = rawSegs[rawSegs.length - 1]
-        targetSegments =
-          resolveStaticCanonicalCustomSegments(leaf) ?? ['high-custom']
+        targetSegments = ['high-custom']
       }
       const baseDest = `/product-category/${targetSegments.map(encodeURIComponent).join('/')}`
       const withQuery = appendPreservedQueryParams(baseDest, parsed.searchParams)

@@ -359,10 +359,30 @@ describe('Item 258 Unit: 41-Entry Taxonomy Alignment, Nav Sanitization, Trusted 
     )
     assert.equal(sanitized[0].children.length, 8)
 
-    // Query param & category filter canonicalization in toSafeInternalHref
+    // Query param & category filter canonicalization in toSafeInternalHref (P2-1 & P2-2)
     assert.equal(
       toSafeInternalHref('/semi-custom?type=pendant-personalized&subtype=name-pendants&utm_campaign=alpha'),
       '/product-category/high-custom/pendant/name-pendants?utm_campaign=alpha'
+    )
+    assert.equal(
+      toSafeInternalHref('/semi-custom?type=pendant-personalized&subtype=name-pendants-personalized&utm_source=local&tag=abc'),
+      '/product-category/high-custom/pendant/name-pendants?utm_source=local&tag=abc'
+    )
+    assert.equal(
+      toSafeInternalHref('/semi-custom?type=others-pendant'),
+      '/product-category/high-custom/pendant/others-pendant'
+    )
+    assert.equal(
+      toSafeInternalHref('/product-category/semi-custom/others-pendant'),
+      '/product-category/high-custom/pendant/others-pendant'
+    )
+    assert.equal(
+      toSafeInternalHref('/product-category/name-pendants-personalized'),
+      '/product-category/high-custom/pendant/name-pendants'
+    )
+    assert.equal(
+      toSafeInternalHref('/product-category/semi-custom/pendant-personalized/name-pendants'),
+      '/product-category/high-custom/pendant/name-pendants'
     )
     assert.equal(
       toSafeInternalHref('/semi-custom?subtype=ring-personalized&utm_source=local'),
@@ -372,11 +392,36 @@ describe('Item 258 Unit: 41-Entry Taxonomy Alignment, Nav Sanitization, Trusted 
       toSafeInternalHref('/semi-custom?type=&tag=abc'),
       '/product-category/high-custom?tag=abc'
     )
+    assert.equal(
+      toSafeInternalHref('/list?category=semi-custom&utm_source=local&tag=abc'),
+      '/shop?category=high-custom&utm_source=local&tag=abc'
+    )
     assert.equal(toSafeInternalHref('/list?category=semi-custom'), '/shop?category=high-custom')
     assert.equal(toSafeInternalHref('/shop?category=fullsemi&sort=newest'), '/shop?category=ring&sort=newest')
     assert.equal(
       toSafeInternalHref('/shop?category=pendant-personalized'),
       '/shop?category=pendant'
+    )
+    // P2-2: Multi-value dirty category query params and /ready-to-ship?type=fullsemi
+    assert.equal(
+      toSafeInternalHref('/shop?category=pendant&category=fullsemi'),
+      '/shop?category=pendant'
+    )
+    assert.equal(
+      toSafeInternalHref('/shop?category=pendant&category=ring-personalized'),
+      '/shop?category=pendant'
+    )
+    assert.equal(
+      toSafeInternalHref('/ready-to-ship?type=fullsemi'),
+      '/ready-to-ship'
+    )
+    assert.equal(
+      toSafeInternalHref('/ready-to-ship?type=fullsemi&utm_source=local'),
+      '/ready-to-ship?utm_source=local'
+    )
+    assert.equal(
+      toSafeInternalHref('/ready-to-ship?type=chains-rts'),
+      '/ready-to-ship?type=chains-rts'
     )
   })
 
@@ -628,8 +673,8 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         { id: 'cat_hc', handle: 'high-custom', name: 'Custom' },
         { id: 'cat_pen', handle: 'pendant', name: 'Pendant' },
       ],
-      // Intentionally NO best-seller tag despite favorites_count: 85 (P2-10 test)
-      tags: [],
+      // Intentionally negative-wording non-exact tag despite favorites_count: 85 (P2-10 strict whitelist test)
+      tags: [{ id: 'tag_neg', value: 'Not a Best Seller' }],
       variants: [],
     },
     'overflow-stress-custom-pendant': {
@@ -1373,10 +1418,13 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       'Active canonical /product-category/high-custom/pendant/others-pendant must return 200'
     )
 
-    // 2. Normal non-legacy routes retain exact original trailing-slash 308 behavior
+    // 2. Normal non-legacy routes & canonical full category paths retain exact original trailing-slash 308 behavior
     for (const [slashSource, expectedClean] of [
       ['/shop/', '/shop'],
       ['/product-category/high-custom/', '/product-category/high-custom'],
+      ['/product-category/high-custom/ring/', '/product-category/high-custom/ring'],
+      ['/product-category/high-custom/pendant/logo/', '/product-category/high-custom/pendant/logo'],
+      ['/product-category/high-custom/pendant/others-pendant/', '/product-category/high-custom/pendant/others-pendant'],
       ['/product-category/ready-to-ship/', '/product-category/ready-to-ship'],
     ]) {
       const res = await fetch(`${origin}${slashSource}`, { redirect: 'manual' })
@@ -1386,9 +1434,11 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         ? new URL(loc).pathname + new URL(loc).search
         : loc
       assert.equal(normalized, expectedClean)
+      const destRes = await fetch(`${origin}${normalized}`, { redirect: 'manual' })
+      assert.equal(destRes.status, 200, `Expected 200 for ${normalized}`)
     }
 
-    // 3. 32-row single-hop 308 -> 200 legacy redirect matrix
+    // 3. Comprehensive single-hop 308 -> 200 legacy & alias redirect matrix (P1-2a, P1-2b, P2-1)
     const cases: Array<[string, string]> = [
       ['/semi-custom', '/product-category/high-custom'],
       ['/semi-custom/', '/product-category/high-custom'],
@@ -1400,6 +1450,12 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       ['/semi-custom/?type=pendant-personalized', '/product-category/high-custom/pendant'],
       ['/semi-custom?type=ring-personalized&utm_source=local&tag=abc', '/product-category/high-custom/ring?utm_source=local&tag=abc'],
       ['/semi-custom/?type=ring-personalized&utm_source=local&tag=abc', '/product-category/high-custom/ring?utm_source=local&tag=abc'],
+      // P2-1 multi-value query param preservation across static and dynamic redirects
+      ['/product-category/semi-custom?tag=abc&tag=xyz&utm_source=local', '/product-category/high-custom?tag=abc&tag=xyz&utm_source=local'],
+      ['/product-category/pendant-personalized?tag=abc&tag=xyz&utm_source=local', '/product-category/high-custom/pendant?tag=abc&tag=xyz&utm_source=local'],
+      ['/product-category/pendant-personalized/?tag=abc&tag=xyz&utm_source=local', '/product-category/high-custom/pendant?tag=abc&tag=xyz&utm_source=local'],
+      ['/semi-custom?type=ring-personalized&tag=abc&tag=xyz&utm_source=local', '/product-category/high-custom/ring?tag=abc&tag=xyz&utm_source=local'],
+      ['/semi-custom/?type=ring-personalized&tag=abc&tag=xyz&utm_source=local', '/product-category/high-custom/ring?tag=abc&tag=xyz&utm_source=local'],
       ['/semi-custom?type=pendant-personalized&subtype=name-pendants&utm_campaign=alpha', '/product-category/high-custom/pendant/name-pendants?utm_campaign=alpha'],
       ['/semi-custom?subtype=ring-personalized', '/product-category/high-custom/ring'],
       ['/semi-custom?type=&type=chain-personalized', '/product-category/high-custom/chain'],
@@ -1408,6 +1464,25 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       ['/product-category/semi-custom/', '/product-category/high-custom'],
       ['/product-category/fullsemi', '/product-category/high-custom/ring'],
       ['/product-category/fullsemi/', '/product-category/high-custom/ring'],
+      // P1-2a: Non-canonical flat & missing-parent trailing-slash aliases MUST take a single 308 hop
+      ['/product-category/high-custom/fullsemi/', '/product-category/high-custom/ring'],
+      ['/product-category/high-custom/others-pendant/', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/ring/', '/product-category/high-custom/ring'],
+      ['/product-category/logo/', '/product-category/high-custom/pendant/logo'],
+      ['/product-category/name-pendants/', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/high-custom/logo/', '/product-category/high-custom/pendant/logo'],
+      ['/product-category/high-custom/others/', '/product-category/high-custom/chain/others'],
+      ['/product-category/high-custom/name-pendants/', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/big-pointer-ring/', '/product-category/high-custom/ring/big-pointer-ring'],
+      // P1-2b: Mixed legacy parent paths MUST preserve valid active leaves (with & without trailing slash)
+      ['/product-category/semi-custom/pendant-personalized/name-pendants', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/semi-custom/pendant-personalized/name-pendants/', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/semi-custom/pendant-personalized/name-pendants-personalized', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/semi-custom/pendant-personalized/name-pendants-personalized/', '/product-category/high-custom/pendant/name-pendants'],
+      ['/product-category/semi-custom/pendant-personalized/others-pendant', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/semi-custom/pendant-personalized/others-pendant/', '/product-category/high-custom/pendant/others-pendant'],
+      ['/product-category/fullsemi/big-pointer-ring', '/product-category/high-custom/ring/big-pointer-ring'],
+      ['/product-category/fullsemi/big-pointer-ring/', '/product-category/high-custom/ring/big-pointer-ring'],
       ['/product-category/pendant-personalized', '/product-category/high-custom/pendant'],
       ['/product-category/pendant-personalized/', '/product-category/high-custom/pendant'],
       ['/product-category/semi-custom/pendant-personalized/', '/product-category/high-custom/pendant'],
@@ -1810,16 +1885,54 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
             )
           }
 
+          // P1-4 + New Observation P2: On initial scrollY=0 viewport, neither wishlist button NOR 240-char estimate note text is obstructed by S2
+          if (handle === 'high-value-note-custom-pendant') {
+            const noteMetrics = await page.evaluate(() => {
+              const note = document.querySelector<HTMLElement>('[data-testid="pdp-custom-price-note"]')
+              const parent = note?.parentElement
+              if (!note || !parent) return null
+              const nr = note.getBoundingClientRect()
+              const pr = parent.getBoundingClientRect()
+              const s2 = document.querySelector<HTMLElement>('[data-testid="floating-contact-trigger"]')
+              // Sample 9 grid points across the note box to ensure S2 never intercepts any character
+              let blockedByS2 = false
+              for (const fx of [0.15, 0.5, 0.85]) {
+                for (const fy of [0.2, 0.5, 0.85]) {
+                  const hit = document.elementFromPoint(nr.left + nr.width * fx, nr.top + nr.height * fy)
+                  if (hit && s2 && s2.contains(hit)) blockedByS2 = true
+                }
+              }
+              return {
+                noteWidth: nr.width,
+                parentWidth: pr.width,
+                blockedByS2,
+              }
+            })
+            assert.ok(noteMetrics)
+            assert.ok(
+              noteMetrics.noteWidth <= noteMetrics.parentWidth + 1,
+              `Estimate note width (${noteMetrics.noteWidth}) must not exceed parent column width (${noteMetrics.parentWidth})`
+            )
+            assert.equal(
+              noteMetrics.blockedByS2,
+              false,
+              `New P2: S2 must never obscure 240-char estimate note text at ${vp.width}x${vp.height}`
+            )
+          }
+
           // P1-4: S2 must NOT intersect primary CTA / wishlist button, elementFromPoint hits real wishlist button, real click syncs ±1
           const wishBtn = page.getByTestId('pdp-wishlist-button')
           await wishBtn.scrollIntoViewIfNeeded()
           await page.waitForTimeout(150)
 
+          const s2Widget = page.getByTestId('floating-contact-widget')
           const s2Trigger = page.getByTestId('floating-contact-trigger')
+          const s2HiddenForZone =
+            (await s2Widget.getAttribute('data-pdp-mobile-avoidance')) === 'hidden'
           const wishBox = await wishBtn.boundingBox()
           const s2Box = await s2Trigger.boundingBox()
           assert.ok(wishBox, 'Expected visible wishlist button')
-          if (s2Box && s2Box.width > 0 && s2Box.height > 0) {
+          if (!s2HiddenForZone && s2Box && s2Box.width > 0 && s2Box.height > 0) {
             assert.equal(
               boxesIntersect(wishBox, s2Box),
               false,
@@ -1918,6 +2031,89 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         } finally {
           await page.context().close()
         }
+      }
+    }
+
+    // 3. P2-4 Narrow-screen horizontal scroll-into-view on 360x800 & 390x844 (End -> Reviews + ?open=question Esc -> Leave a Comment)
+    for (const vp of [
+      { width: 360, height: 800 },
+      { width: 390, height: 844 },
+    ]) {
+      const { page, consoleErrors, pageErrors } = await openContextPage(vp, {
+        isMobile: true,
+      })
+      try {
+        await page.context().addCookies([
+          { name: ACCESS_COOKIE_NAME, value: 'at_item258_valid', url: origin, httpOnly: true },
+          { name: REFRESH_COOKIE_NAME, value: 'rt_item258_valid', url: origin, httpOnly: true },
+        ])
+        await page.goto('/product/jigg-custom-brush-name-pendant', {
+          waitUntil: 'networkidle',
+        })
+        const commentsTab = page.locator('[data-custom-pdp-pill="comments"]')
+        await commentsTab.scrollIntoViewIfNeeded()
+        await commentsTab.focus()
+        await page.keyboard.press('End')
+        await page.waitForTimeout(80)
+
+        const reviewsFocusAudit = await page.evaluate(() => {
+          const bar = document.querySelector<HTMLElement>('[data-testid="custom-pdp-pill-bar"]')
+          const target = document.querySelector<HTMLElement>('[data-custom-pdp-pill="reviews"]')
+          if (!bar || !target) return null
+          const br = bar.getBoundingClientRect()
+          const tr = target.getBoundingClientRect()
+          const cx = tr.left + tr.width / 2
+          const cy = tr.top + tr.height / 2
+          const hit = document.elementFromPoint(cx, cy)
+          return {
+            isActive: document.activeElement === target,
+            fullyInsideBar: tr.left >= br.left - 1 && tr.right <= br.right + 1,
+            hitMatches: Boolean(hit && target.contains(hit)),
+          }
+        })
+        assert.deepEqual(
+          reviewsFocusAudit,
+          { isActive: true, fullyInsideBar: true, hitMatches: true },
+          `P2-4: ${vp.width}x${vp.height} End key must scroll Reviews pill horizontally into visible hit-testable area`
+        )
+
+        // Login return ?open=question -> Esc must restore focus to Leave a Comment AND scroll it horizontally into view
+        await page.goto('/product/jigg-custom-brush-name-pendant?open=question', {
+          waitUntil: 'networkidle',
+        })
+        await page.locator('[role="dialog"]').first().waitFor({ state: 'visible' })
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[role="dialog"]') === null &&
+            document.activeElement?.getAttribute('data-custom-pdp-pill') === 'leave-comment'
+        )
+        await page.waitForTimeout(80)
+
+        const leaveFocusAudit = await page.evaluate(() => {
+          const bar = document.querySelector<HTMLElement>('[data-testid="custom-pdp-pill-bar"]')
+          const target = document.querySelector<HTMLElement>('[data-custom-pdp-pill="leave-comment"]')
+          if (!bar || !target) return null
+          const br = bar.getBoundingClientRect()
+          const tr = target.getBoundingClientRect()
+          const cx = tr.left + tr.width / 2
+          const cy = tr.top + tr.height / 2
+          const hit = document.elementFromPoint(cx, cy)
+          return {
+            isActive: document.activeElement === target,
+            fullyInsideBar: tr.left >= br.left - 1 && tr.right <= br.right + 1,
+            hitMatches: Boolean(hit && target.contains(hit)),
+          }
+        })
+        assert.deepEqual(
+          leaveFocusAudit,
+          { isActive: true, fullyInsideBar: true, hitMatches: true },
+          `P2-4: ${vp.width}x${vp.height} Esc from ?open=question must return focus to visible, hit-testable Leave a Comment pill`
+        )
+        assert.deepEqual(pageErrors, [])
+        assert.deepEqual(consoleErrors, [])
+      } finally {
+        await page.context().close()
       }
     }
   })
