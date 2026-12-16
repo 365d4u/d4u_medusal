@@ -1273,13 +1273,23 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       await p.setViewportSize({ width: 1440, height: 900 })
       await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
       await section.waitFor({ state: 'visible' })
+      await p.waitForFunction(
+        () => document.querySelectorAll('div[hidden][id^="S:"]').length === 0
+      )
 
-      assert.equal(await p.locator('main [data-pdp-qa-anchor]').count(), 0)
-      assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
-      assert.equal(await p.locator('main [data-testid="pdp-custom-process-strip"]').count(), 0)
+      assert.equal(await p.locator('main [data-pdp-qa-anchor]:visible').count(), 0)
+      assert.equal(
+        await p.locator('main [data-pdp-craftsmanship-strip="true"]:visible').count(),
+        0
+      )
+      assert.equal(
+        await p.locator('main [data-testid="pdp-custom-process-strip"]:visible').count(),
+        0
+      )
 
-      const standardEyebrowText =
-        (await p.locator('main [data-testid="pdp-eyebrow-row"]').textContent())?.trim() ?? ''
+      const standardEyebrow = p.locator('main [data-testid="pdp-eyebrow-row"]:visible')
+      assert.equal(await standardEyebrow.count(), 1)
+      const standardEyebrowText = (await standardEyebrow.textContent())?.trim() ?? ''
       assert.equal(standardEyebrowText, 'Chains')
       assert.equal(/question/i.test(standardEyebrowText), false)
 
@@ -1309,23 +1319,32 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       discussionTotalOverride = 2
       await p.goto(`/product/${CUSTOM_PRODUCT_HANDLE}`, { waitUntil: 'load' })
       await section.waitFor({ state: 'visible' })
+      await p.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
+      await p.waitForFunction(
+        () => document.querySelectorAll('div[hidden][id^="S:"]').length === 0
+      )
 
-      assert.equal(await p.locator('main [data-pdp-qa-anchor]').count(), 0)
-      assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
+      assert.equal(await p.locator('main [data-pdp-qa-anchor]:visible').count(), 0)
+      assert.equal(
+        await p.locator('main [data-pdp-craftsmanship-strip="true"]:visible').count(),
+        0
+      )
 
-      const customEyebrowText =
-        (await p.locator('main [data-testid="pdp-eyebrow-row"]').textContent())?.trim() ?? ''
+      const customEyebrow = p.locator('main [data-testid="pdp-eyebrow-row"]:visible')
+      assert.equal(await customEyebrow.count(), 1)
+      const customEyebrowText = (await customEyebrow.textContent())?.trim() ?? ''
       assert.equal(customEyebrowText, 'Chains')
       assert.equal(/question/i.test(customEyebrowText), false)
 
-      assert.equal(
-        (await p.locator('main [data-testid="pdp-price"]').textContent())?.trim(),
-        'Custom Quote'
-      )
+      const customPrice = p.locator('main [data-testid="pdp-price"]:visible')
+      assert.equal(await customPrice.count(), 1)
+      assert.equal((await customPrice.textContent())?.trim(), 'Custom Quote')
       const customQuoteBtn = p.locator(
-        '#pdp-buy-box button[data-testid="pdp-custom-quote-cta"]'
+        '#pdp-buy-box a[data-testid="pdp-custom-quote-cta"]:visible'
       )
+      assert.equal(await customQuoteBtn.count(), 1)
       assert.equal((await customQuoteBtn.textContent())?.trim(), 'Request a Custom Quote')
+      assert.equal(await customQuoteBtn.getAttribute('href'), '/contact')
       assert.equal(
         await customQuoteBtn.getAttribute('data-floating-contact-external-trigger'),
         'true'

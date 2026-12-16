@@ -1721,24 +1721,52 @@ export function ProductDetailClient({
         {product.isCustomQuote ? (
           <div className="flex flex-col gap-4">
             <div ref={primaryCtaRef} className="flex items-center gap-2.5">
-              <button
-                type="button"
+              <Link
+                href="/contact"
+                prefetch={false}
                 aria-haspopup="dialog"
                 data-testid="pdp-custom-quote-cta"
                 data-floating-contact-external-trigger="true"
-                onClick={() => {
+                onClick={(event) => {
                   trackLead?.({
                     leadType: 'custom_inquiry',
                     channel: 'custom_quote_cta',
                     productId: product.id,
                     pageType: 'pdp_custom',
                   })
-                  openFloatingContactWidget({ source: 'pdp_custom_quote_cta' })
+                  if (
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey ||
+                    event.button !== 0
+                  ) {
+                    return
+                  }
+                  const pointerType =
+                    typeof (event.nativeEvent as PointerEvent).pointerType ===
+                    'string'
+                      ? (event.nativeEvent as PointerEvent).pointerType
+                      : ''
+                  const isPointerClick =
+                    event.detail > 0 ||
+                    pointerType === 'mouse' ||
+                    pointerType === 'touch' ||
+                    pointerType === 'pen'
+                  const handled = openFloatingContactWidget({
+                    source: 'pdp_custom_quote_cta',
+                    clientX: isPointerClick ? event.clientX : undefined,
+                    clientY: isPointerClick ? event.clientY : undefined,
+                    returnFocusEl: event.currentTarget,
+                  })
+                  if (handled) {
+                    event.preventDefault()
+                  }
                 }}
-                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
               >
                 <span className="truncate">Request a Custom Quote</span>
-              </button>
+              </Link>
               {wishlistButton}
             </div>
 

@@ -1445,12 +1445,17 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       (await p.locator('[data-testid="pdp-custom-price-note"]').first().textContent())?.trim(),
       PRICING_RANGE_DEPOSIT.estimated_price_note
     )
-    // Stage 1 CTA invariant: Request a Custom Quote opens FloatingContactWidget (Item 255), ZERO Add to Bag
+    // Stage 1 CTA invariant: Request a Custom Quote keeps /contact fallback and opens FloatingContactWidget when hydrated (Item 255), ZERO Add to Bag
+    await p.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
+    await p.waitForFunction(
+      () => document.querySelectorAll('div[hidden][id^="S:"]').length === 0
+    )
     const quoteCta = p
-      .locator('main button[data-testid="pdp-custom-quote-cta"]')
+      .locator('main a[data-testid="pdp-custom-quote-cta"]:visible')
       .filter({ hasText: 'Request a Custom Quote' })
-      .first()
     await quoteCta.waitFor({ state: 'visible' })
+    assert.equal(await quoteCta.count(), 1)
+    assert.equal(await quoteCta.getAttribute('href'), '/contact')
     assert.equal(await p.locator('main button', { hasText: /Add to Bag/i }).count(), 0)
     await quoteCta.click()
     await p.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
