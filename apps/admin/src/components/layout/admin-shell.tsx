@@ -47,10 +47,11 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { getSafeAvatarUrl } from '@/lib/bff/cookies'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -99,10 +100,16 @@ function AdminSidebarBody() {
     if (session?.iam_profile?.display_name) return session.iam_profile.display_name
     const full = [session?.user?.first_name, session?.user?.last_name].filter(Boolean).join(' ').trim()
     if (full) return full
-    if (session?.user?.email) return session.user.email.split('@')[0]
+    const fallbackEmail = session?.iam_profile?.email || session?.user?.email
+    if (fallbackEmail) return fallbackEmail.split('@')[0]
     return 'Staff'
   }, [session])
 
+  const staffEmail = session?.iam_profile?.email || session?.user?.email || ''
+  const safeAvatarUrl = React.useMemo(
+    () => getSafeAvatarUrl(session?.iam_profile?.avatar_url),
+    [session?.iam_profile?.avatar_url]
+  )
   const initial = displayName.slice(0, 1).toUpperCase() || 'S'
 
   const roleBadgeLabel = React.useMemo(() => {
@@ -120,10 +127,16 @@ function AdminSidebarBody() {
     }
   }, [permissions.roleLabelKey, t])
 
-  const authSubLabel =
-    session?.auth_provider === 'feishu' || session?.iam_profile
-      ? t('飞书 IAM 已登录', 'Feishu IAM Signed In')
-      : t('邮箱会话已登录', 'Email Session Active')
+  const isStaffIamSession =
+    session?.auth_mode === 'staff_iam' ||
+    (session?.auth_mode !== 'password_emergency' &&
+      (session?.auth_provider === 'feishu' ||
+        session?.auth_provider === 'staff_iam' ||
+        Boolean(session?.iam_profile)))
+
+  const authSubLabel = isStaffIamSession
+    ? t('365D IAM 已认证', '365D IAM Verified')
+    : t('应急密码登录', 'Emergency Password')
 
   const isOrdersSection = pathname.startsWith('/orders')
 
@@ -482,30 +495,50 @@ function AdminSidebarBody() {
                 )}
               >
                 <Avatar className="h-8 w-8 shrink-0">
+                  {safeAvatarUrl && <AvatarImage src={safeAvatarUrl} alt={displayName} />}
                   <AvatarFallback>{initial}</AvatarFallback>
                 </Avatar>
                 {open && (
                   <div className="min-w-0 flex-1 leading-tight">
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-foreground">
+                      <span
+                        data-testid="staff-profile-name"
+                        className="truncate text-xs font-semibold text-foreground"
+                      >
                         {displayName}
                       </span>
                       <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
                         {roleBadgeLabel}
                       </Badge>
                     </div>
-                    <div className="truncate text-[11px] text-muted-foreground mt-0.5">
+                    {staffEmail && (
+                      <div
+                        data-testid="staff-profile-email"
+                        className="truncate text-[10px] text-muted-foreground mt-0.5"
+                      >
+                        {staffEmail}
+                      </div>
+                    )}
+                    <div
+                      data-testid="staff-auth-badge"
+                      className="truncate text-[10px] font-medium text-zinc-600 mt-0.5"
+                    >
                       {authSubLabel}
                     </div>
                   </div>
                 )}
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" side="top" className="w-48">
-              <DropdownMenuLabel className="font-normal">
+            <DropdownMenuContent align="start" side="top" className="w-56">
+              <DropdownMenuLabel className="font-normal space-y-0.5">
                 <div className="text-xs font-semibold">{displayName}</div>
-                <div className="text-[11px] text-muted-foreground truncate">
-                  {session?.iam_profile?.email || session?.user?.email || ''}
+                {staffEmail && (
+                  <div className="text-[11px] text-muted-foreground truncate">{staffEmail}</div>
+                )}
+                <div className="pt-0.5">
+                  <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                    {authSubLabel}
+                  </Badge>
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
@@ -513,7 +546,11 @@ function AdminSidebarBody() {
                 <span>{locale === 'zh-CN' ? 'Switch to English' : '切换为简体中文'}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={logout} className="text-red-600 focus:text-red-700">
+              <DropdownMenuItem
+                onClick={logout}
+                data-testid="staff-logout-btn"
+                className="text-red-600 focus:text-red-700"
+              >
                 <LogOut className="h-3.5 w-3.5" />
                 <span>{t('退出登录', 'Sign out')}</span>
               </DropdownMenuItem>
@@ -543,12 +580,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const { t } = useAdminI18n()
-  const { loading, pendingAccess, error, permissions, logout, refreshSession } = useStaffSession()
+  const { session, loading, pendingAccess, error, permissions, logout, refreshSession } =
+    useStaffSession()
   const [commandOpen, setCommandOpen] = React.useState(false)
 
   const crumbs = React.useMemo(() => resolveBreadcrumbs(pathname, t), [pathname, t])
 
-  if (loading) {
+  if (loading || (!session && !pendingAccess && !error)) {
     return (
       <div className="flex min-h-screen w-full bg-background">
         <div className="hidden lg:block w-[244px] border-r border-border bg-sidebar p-4 space-y-4">

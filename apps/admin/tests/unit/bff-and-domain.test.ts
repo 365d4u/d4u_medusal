@@ -10,11 +10,30 @@ import {
 } from '../../src/lib/bff/proxy-guard.ts'
 import {
   buildAuthCookieHeader,
+  buildClearAllAuthCookieHeaders,
   buildClearAuthCookieHeader,
+  buildClearConsoleIamTxCookieHeader,
+  buildClearStaffIamSidCookieHeader,
+  buildConsoleIamTxCookieHeader,
+  buildPasswordLoginCookieHeaders,
+  buildStaffIamLoginCookieHeaders,
+  buildStaffIamSidCookieHeader,
+  getSafeAvatarUrl,
+  isSafeEndSessionUrl,
+  maxAgeMsToSeconds,
   readAuthTokenFromHeaders,
+  readConsoleIamTxFromHeaders,
+  readStaffIamSidFromHeaders,
   sanitizeReturnTo,
   shouldSetSecureCookie,
 } from '../../src/lib/bff/cookies.ts'
+import { validateCsrfSameOrigin } from '../../src/lib/bff/csrf.ts'
+import {
+  buildUpstreamAuthSideEffectCookies,
+  buildUpstreamResponsesSideEffectCookies,
+  buildUpstreamStaffHeaders,
+  resolveUpstreamStaffAuth,
+} from '../../src/lib/bff/upstream-auth.ts'
 import {
   canAccessFinance,
   getVisibleNavSections,
@@ -139,8 +158,261 @@ test('BFF auth cookie helpers enforce HttpOnly, SameSite=Lax, adaptive Secure, a
   assert.equal(sanitizeReturnTo('//evil.com/phish'), '/')
   assert.equal(sanitizeReturnTo('https://evil.com'), '/')
   assert.equal(sanitizeReturnTo('/orders/../login'), '/')
+  assert.equal(sanitizeReturnTo('/%2e%2e/secret'), '/')
   assert.equal(sanitizeReturnTo('/login'), '/')
+  assert.equal(sanitizeReturnTo('/login?returnTo=/orders'), '/')
   assert.equal(sanitizeReturnTo('/api/auth/session'), '/')
+  assert.equal(sanitizeReturnTo('/api/admin/orders'), '/')
+})
+
+test('365D IAM cookies (d4u_staff_iam_sid & d4u_console_iam_tx), mutual exclusion, and safe URL guards', () => {
+  assert.equal(maxAgeMsToSeconds(3_600_000), 3600)
+  assert.equal(maxAgeMsToSeconds(500), 1)
+  assert.equal(maxAgeMsToSeconds(0), null)
+  assert.equal(maxAgeMsToSeconds(-100), null)
+  assert.equal(maxAgeMsToSeconds('invalid'), null)
+
+  const sidCookie = buildStaffIamSidCookieHeader('sid_abc+123', { secure: true, maxAgeSeconds: 1800 })
+  assert.match(sidCookie, /^d4u_staff_iam_sid=sid_abc%2B123;/)
+  assert.match(sidCookie, /HttpOnly/)
+  assert.match(sidCookie, /SameSite=Lax/)
+  assert.match(sidCookie, /Path=\//)
+  assert.match(sidCookie, /Max-Age=1800/)
+  assert.match(sidCookie, /Secure/)
+
+  const txCookie = buildConsoleIamTxCookieHeader('tx_nonce_xyz', { secure: false })
+  assert.match(txCookie, /^d4u_console_iam_tx=tx_nonce_xyz;/)
+  assert.match(txCookie, /Max-Age=600/)
+  assert.doesNotMatch(txCookie, /Secure/)
+
+  assert.match(buildClearStaffIamSidCookieHeader({ secure: false }), /^d4u_staff_iam_sid=;.*Max-Age=0/)
+  assert.match(buildClearConsoleIamTxCookieHeader({ secure: false }), /^d4u_console_iam_tx=;.*Max-Age=0/)
+
+  const cookieHeaders = new Headers({
+    cookie: 'd4u_staff_iam_sid=sid_abc%2B123; d4u_console_iam_tx=tx_nonce_xyz; d4u_admin_token=tok_old',
+  })
+  assert.equal(readStaffIamSidFromHeaders(cookieHeaders), 'sid_abc+123')
+  assert.equal(readConsoleIamTxFromHeaders(cookieHeaders), 'tx_nonce_xyz')
+  assert.equal(readAuthTokenFromHeaders(cookieHeaders), 'tok_old')
+
+  // Mutual exclusion: IAM login sets d4u_staff_iam_sid and clears d4u_admin_token & d4u_console_iam_tx
+  const iamLoginSetCookies = buildStaffIamLoginCookieHeaders('sid_new', {
+    secure: true,
+    maxAgeSeconds: 7200,
+  })
+  assert.ok(iamLoginSetCookies.some(c => /^d4u_staff_iam_sid=sid_new;.*Max-Age=7200/.test(c)))
+  assert.ok(iamLoginSetCookies.some(c => /^d4u_admin_token=;.*Max-Age=0/.test(c)))
+  assert.ok(iamLoginSetCookies.some(c => /^d4u_console_iam_tx=;.*Max-Age=0/.test(c)))
+
+  // Mutual exclusion: Emergency password login sets d4u_admin_token and clears d4u_staff_iam_sid & d4u_console_iam_tx
+  const pwdLoginSetCookies = buildPasswordLoginCookieHeaders('jwt_emergency', { secure: false })
+  assert.ok(pwdLoginSetCookies.some(c => /^d4u_admin_token=jwt_emergency;/.test(c)))
+  assert.ok(pwdLoginSetCookies.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+  assert.ok(pwdLoginSetCookies.some(c => /^d4u_console_iam_tx=;.*Max-Age=0/.test(c)))
+
+  // Clear all auth cookies clears all three
+  const allCleared = buildClearAllAuthCookieHeaders({ secure: false })
+  assert.equal(allCleared.length, 3)
+  assert.ok(allCleared.some(c => c.startsWith('d4u_staff_iam_sid=;') && c.includes('Max-Age=0')))
+  assert.ok(allCleared.some(c => c.startsWith('d4u_console_iam_tx=;') && c.includes('Max-Age=0')))
+  assert.ok(allCleared.some(c => c.startsWith('d4u_admin_token=;') && c.includes('Max-Age=0')))
+
+  // Safe end_session_url & avatar_url checks (prevent open redirect / XSS)
+  assert.equal(isSafeEndSessionUrl('https://iam.365d4u.com/oidc/logout'), true)
+  assert.equal(isSafeEndSessionUrl('http://localhost:9000/logout'), true)
+  assert.equal(isSafeEndSessionUrl('http://127.0.0.1:19000/logout'), true)
+  assert.equal(isSafeEndSessionUrl('http://evil.example.com/phish'), false)
+  assert.equal(isSafeEndSessionUrl('javascript:alert(1)'), false)
+  assert.equal(isSafeEndSessionUrl('data:text/html,<script>alert(1)</script>'), false)
+  assert.equal(isSafeEndSessionUrl('//evil.example.com/logout'), false)
+  assert.equal(isSafeEndSessionUrl('https://user:pass@evil.example.com/logout'), false)
+
+  assert.equal(getSafeAvatarUrl('https://s1-imfile.feishucdn.com/avatar.png'), 'https://s1-imfile.feishucdn.com/avatar.png')
+  assert.equal(getSafeAvatarUrl('javascript:alert(1)'), null)
+  assert.equal(getSafeAvatarUrl('http://untrusted.example/a.png'), null)
+})
+
+test('BFF CSRF same-origin guard blocks cross-origin and missing Origin/Referer mutations with 403 CSRF_FORBIDDEN', () => {
+  const allowedOrigin = 'https://admin.365d4u.com'
+
+  // GET / HEAD allowed without Origin
+  assert.equal(
+    validateCsrfSameOrigin(
+      { method: 'GET', headers: new Headers(), url: 'https://admin.365d4u.com/api/admin/orders' },
+      { allowedOrigin }
+    ).ok,
+    true
+  )
+
+  // Same-origin POST allowed
+  assert.equal(
+    validateCsrfSameOrigin(
+      {
+        method: 'POST',
+        headers: new Headers({ origin: 'https://admin.365d4u.com' }),
+        url: 'https://admin.365d4u.com/api/auth/logout',
+      },
+      { allowedOrigin }
+    ).ok,
+    true
+  )
+
+  // Missing Origin but same-origin Referer allowed
+  assert.equal(
+    validateCsrfSameOrigin(
+      {
+        method: 'PATCH',
+        headers: new Headers({ referer: 'https://admin.365d4u.com/orders/custom?orderId=co_01' }),
+        url: 'https://admin.365d4u.com/api/admin/custom-orders/co_01',
+      },
+      { allowedOrigin }
+    ).ok,
+    true
+  )
+
+  // Cross-origin Origin rejected with 403 CSRF_FORBIDDEN
+  const crossOrigin = validateCsrfSameOrigin(
+    {
+      method: 'POST',
+      headers: new Headers({ origin: 'https://evil.attacker.com' }),
+      url: 'https://admin.365d4u.com/api/auth/logout',
+    },
+    { allowedOrigin }
+  )
+  assert.equal(crossOrigin.ok, false)
+  if (!crossOrigin.ok) {
+    assert.equal(crossOrigin.status, 403)
+    assert.equal(crossOrigin.code, 'CSRF_FORBIDDEN')
+  }
+
+  // Origin: null rejected
+  const nullOrigin = validateCsrfSameOrigin(
+    {
+      method: 'POST',
+      headers: new Headers({ origin: 'null' }),
+      url: 'https://admin.365d4u.com/api/auth/login',
+    },
+    { allowedOrigin }
+  )
+  assert.equal(nullOrigin.ok, false)
+  if (!nullOrigin.ok) {
+    assert.equal(nullOrigin.status, 403)
+    assert.equal(nullOrigin.code, 'CSRF_FORBIDDEN')
+  }
+
+  // Cross-origin Referer rejected
+  const crossReferer = validateCsrfSameOrigin(
+    {
+      method: 'DELETE',
+      headers: new Headers({ referer: 'https://storefront.365d4u.com/checkout' }),
+      url: 'https://admin.365d4u.com/api/admin/payment-cards/pc_01',
+    },
+    { allowedOrigin }
+  )
+  assert.equal(crossReferer.ok, false)
+  if (!crossReferer.ok) {
+    assert.equal(crossReferer.status, 403)
+    assert.equal(crossReferer.code, 'CSRF_FORBIDDEN')
+  }
+
+  // Missing both Origin and Referer rejected
+  const missingBoth = validateCsrfSameOrigin(
+    {
+      method: 'POST',
+      headers: new Headers(),
+      url: 'https://admin.365d4u.com/api/auth/logout',
+    },
+    { allowedOrigin }
+  )
+  assert.equal(missingBoth.ok, false)
+  if (!missingBoth.ok) {
+    assert.equal(missingBoth.status, 403)
+    assert.equal(missingBoth.code, 'CSRF_FORBIDDEN')
+  }
+})
+
+test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, supports silent refresh and 401 clear', () => {
+  const prevSecret = process.env.STAFF_CONSOLE_BFF_SECRET
+  const prevOrigin = process.env.STAFF_CONSOLE_ORIGIN
+  process.env.STAFF_CONSOLE_BFF_SECRET = 'unit-test-bff-secret'
+  process.env.STAFF_CONSOLE_ORIGIN = 'https://admin.365d4u.com'
+
+  try {
+    const auth = resolveUpstreamStaffAuth({
+      headers: new Headers({
+        cookie: 'd4u_staff_iam_sid=sid_live_99; d4u_admin_token=stale_jwt',
+      }),
+      url: 'https://admin.365d4u.com/api/admin/orders',
+    })
+    assert.ok(auth)
+    assert.equal(auth.mode, 'staff_iam')
+
+    const upstreamHeaders = buildUpstreamStaffHeaders(auth, {
+      Accept: 'application/json',
+      Authorization: 'Bearer should_be_stripped',
+    })
+    assert.equal(upstreamHeaders.get('cookie'), 'd4u_staff_iam_sid=sid_live_99')
+    assert.equal(upstreamHeaders.get('x-d4u-console-bff-secret'), 'unit-test-bff-secret')
+    assert.equal(upstreamHeaders.get('origin'), 'https://admin.365d4u.com')
+    assert.equal(upstreamHeaders.get('authorization'), null, 'staff_iam MUST NEVER send Authorization header')
+
+    // Silent refresh header updates browser cookie TTL on 200, 403, and 503 (P2-02)
+    for (const status of [200, 403, 503]) {
+      const refreshed = buildUpstreamAuthSideEffectCookies(
+        auth,
+        status,
+        new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }),
+        { secure: true }
+      )
+      assert.equal(refreshed.length, 1, `Expected refresh cookie on status ${status}`)
+      assert.match(refreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
+    }
+
+    // No refresh header -> no side-effect cookies
+    assert.deepEqual(
+      buildUpstreamAuthSideEffectCookies(auth, 200, new Headers(), { secure: true }),
+      []
+    )
+
+    // Multi-response helper emits single Set-Cookie with latest valid refresh TTL
+    const mergedRefreshed = buildUpstreamResponsesSideEffectCookies(
+      auth,
+      [
+        { status: 200, headers: new Headers({ 'x-d4u-staff-iam-max-age-ms': '5400000' }) },
+        { status: 200, headers: new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }) },
+      ],
+      { secure: true }
+    )
+    assert.equal(mergedRefreshed.length, 1)
+    assert.match(mergedRefreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
+
+    // 401 clears invalid session cookie and ALWAYS overrides any refresh header
+    const clearedOn401 = buildUpstreamAuthSideEffectCookies(
+      auth,
+      401,
+      new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }),
+      { secure: true }
+    )
+    assert.ok(clearedOn401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+    assert.ok(!clearedOn401.some(c => /Max-Age=7200/.test(c)))
+
+    // Multi-response: earlier 200+refresh followed by /admin/users/me 401 MUST clear and never refresh
+    const clearedOnSecond401 = buildUpstreamResponsesSideEffectCookies(
+      auth,
+      [
+        { status: 200, headers: new Headers({ 'x-d4u-staff-iam-max-age-ms': '5400000' }) },
+        { status: 401, headers: new Headers() },
+      ],
+      { secure: true }
+    )
+    assert.ok(clearedOnSecond401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+    assert.ok(!clearedOnSecond401.some(c => /Max-Age=5400/.test(c)))
+  } finally {
+    if (prevSecret === undefined) delete process.env.STAFF_CONSOLE_BFF_SECRET
+    else process.env.STAFF_CONSOLE_BFF_SECRET = prevSecret
+    if (prevOrigin === undefined) delete process.env.STAFF_CONSOLE_ORIGIN
+    else process.env.STAFF_CONSOLE_ORIGIN = prevOrigin
+  }
 })
 
 test('Granular role permissions prune Finance, Admin, Legacy WP/Invoices, and fail closed on null grant', () => {

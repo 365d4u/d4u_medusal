@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { ADMIN_AUTH_COOKIE_NAME } from '@/lib/bff/config'
+import {
+  ADMIN_AUTH_COOKIE_NAME,
+  getStaffConsoleOrigin,
+  STAFF_IAM_SID_COOKIE_NAME,
+} from '@/lib/bff/config'
 import { sanitizeReturnTo } from '@/lib/bff/cookies'
 
 export function middleware(request: NextRequest) {
@@ -14,10 +18,12 @@ export function middleware(request: NextRequest) {
     return NextResponse.next()
   }
 
-  const token = request.cookies.get(ADMIN_AUTH_COOKIE_NAME)?.value
-  if (!token) {
+  const iamSid = request.cookies.get(STAFF_IAM_SID_COOKIE_NAME)?.value?.trim()
+  const emergencyToken = request.cookies.get(ADMIN_AUTH_COOKIE_NAME)?.value?.trim()
+  if (!iamSid && !emergencyToken) {
     const returnTo = sanitizeReturnTo(`${pathname}${search || ''}`, '/')
-    const loginUrl = new URL('/login', request.url)
+    const consoleOrigin = getStaffConsoleOrigin(request)
+    const loginUrl = new URL('/login', `${consoleOrigin}/`)
     if (returnTo && returnTo !== '/') {
       loginUrl.searchParams.set('returnTo', returnTo)
     }
