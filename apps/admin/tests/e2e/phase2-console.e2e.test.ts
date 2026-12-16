@@ -78,8 +78,19 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
   const state = {
     failNextProductsList503: false,
     failNextBatchSpecs503: false,
+    delayNextBatchSpecs: false,
+    releaseDelayedBatchSpecs: null as (() => void) | null,
     failNextCategoriesLoadMore503: false,
+    delayNextCategoriesPage2: false,
+    releaseDelayedCategoriesPage2: null as (() => void) | null,
+    delayNextTagsPage2: false,
+    releaseDelayedTagsPage2: null as (() => void) | null,
     failNextPendingLoadMore503: false,
+    overrideNextPendingPage2Offset: null as number | null,
+    delayNextPendingPage1: false,
+    releaseDelayedPendingPage1: null as (() => void) | null,
+    delayPolicyGetSection: null as 'reviews' | 'product-reviews' | null,
+    releaseDelayedPolicyGet: null as (() => void) | null,
     failSinglePricingSpec503ForId: null as string | null,
     failSingleAttrs503ForId: null as string | null,
     failCustomerCards503ForId: null as string | null,
@@ -264,6 +275,20 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       tags: [],
       variants: [{ id: 'var_04', title: 'Default', sku: 'HC-LEG', prices: [{ id: 'pr_04', currency_code: 'usd', amount: 500 }] }],
       metadata: { legacy: { category_slugs: ['high-custom'], is_ready_to_ship: false } },
+    },
+    {
+      id: 'prod_05_semi_rts',
+      title: 'Semi Ready To Ship Ring',
+      subtitle: 'Semi Ready-To-Ship Standard Piece',
+      handle: 'semi-ready-to-ship-ring',
+      status: 'published',
+      description: 'legacy.is_semi=true + is_ready_to_ship=true MUST classify as standard once categories complete.',
+      thumbnail: null,
+      images: [],
+      categories: [],
+      tags: [],
+      variants: [{ id: 'var_05', title: 'Default', sku: 'SEMI-RTS', prices: [{ id: 'pr_05', currency_code: 'usd', amount: 310 }] }],
+      metadata: { legacy: { is_semi: true, is_ready_to_ship: true } },
     },
   ]
 
@@ -589,11 +614,17 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       return sendJson(400, { message: 'Invalid R2 action' })
     }
 
-    // Categories & Tags (P2-1 pagination error + P2-2 >200 Load More & server search)
+    // Categories & Tags (P2-1 pagination error + P2-2 >200 Load More & server search + delay hooks)
     if (pathname === '/admin/product-categories' && method === 'GET') {
       const offsetParam = Number(url.searchParams.get('offset') || '0')
       if (state.paginateCategories) {
         if (offsetParam > 0) {
+          if (state.delayNextCategoriesPage2) {
+            state.delayNextCategoriesPage2 = false
+            await new Promise<void>(resolve => {
+              state.releaseDelayedCategoriesPage2 = resolve
+            })
+          }
           if (state.failNextCategoriesLoadMore503) {
             state.failNextCategoriesLoadMore503 = false
             return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Categories page 2 503' })
@@ -620,6 +651,12 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       }
       if (state.paginateTags) {
         if (offsetParam > 0) {
+          if (state.delayNextTagsPage2) {
+            state.delayNextTagsPage2 = false
+            await new Promise<void>(resolve => {
+              state.releaseDelayedTagsPage2 = resolve
+            })
+          }
           return sendJson(200, { product_tags: [extraPage2Tag], count: allTags.length })
         }
         return sendJson(200, { product_tags: tags, count: allTags.length })
@@ -737,16 +774,24 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       return sendJson(200, { product: strippedProduct })
     }
 
-    // Batch product-specs (P1-9)
+    // Batch product-specs (P1-9 with stale snapshot delay hook)
     if (pathname === '/admin/custom-orders/product-specs' && method === 'GET') {
       if (state.failNextBatchSpecs503) {
         state.failNextBatchSpecs503 = false
         return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Batch pricing 503' })
       }
       const ids = (url.searchParams.get('product_ids') || '').split(',').filter(Boolean)
-      const specs: Record<string, unknown> = {}
-      for (const id of ids) if (pricingSpecs[id]) specs[id] = pricingSpecs[id]
-      return sendJson(200, { specs })
+      const specsSnapshot: Record<string, unknown> = {}
+      for (const id of ids) {
+        if (pricingSpecs[id]) specsSnapshot[id] = { ...pricingSpecs[id] }
+      }
+      if (state.delayNextBatchSpecs) {
+        state.delayNextBatchSpecs = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedBatchSpecs = resolve
+        })
+      }
+      return sendJson(200, { specs: specsSnapshot })
     }
 
     const specMatch = /^\/admin\/custom-orders\/product-specs\/([^/]+)$/.exec(pathname)
@@ -855,31 +900,53 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
 
       if (method === 'GET') {
         if (url.searchParams.get('settings') === 'true') {
-          return sendJson(200, { settings: store.settings })
+          const settingsSnapshot = {
+            ...store.settings,
+            blocked_words: [...store.settings.blocked_words],
+          }
+          if (state.delayPolicyGetSection === sec) {
+            state.delayPolicyGetSection = null
+            await new Promise<void>(resolve => {
+              state.releaseDelayedPolicyGet = resolve
+            })
+          }
+          return sendJson(200, { settings: settingsSnapshot })
         }
         const statusF = url.searchParams.get('status') || ''
         const offsetParam = Number(url.searchParams.get('offset') || '0')
         const filtered = store.reviews.filter(r => !statusF || (r.status || 'approved') === statusF)
-        // P0-4 + P2-1: Simulate multi-page pending store reviews for Load More 503 & revision-mismatch tests
+        // P0-4 + P2-1: Simulate multi-page pending store reviews for Load More 503, offset mismatch, and paused reload
         if (sec === 'reviews' && statusF === 'pending' && state.paginatePendingStore) {
           if (offsetParam > 0) {
             if (state.failNextPendingLoadMore503) {
               state.failNextPendingLoadMore503 = false
               return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Pending page 2 503' })
             }
+            const returnedOffset =
+              state.overrideNextPendingPage2Offset !== null
+                ? state.overrideNextPendingPage2Offset
+                : offsetParam
+            state.overrideNextPendingPage2Offset = null
             return sendJson(200, {
               kind,
               reviews: [storeReviewStore.page2PendingItem],
               count: filtered.length + 1,
               revision: store.revision,
               limit: 100,
-              offset: offsetParam,
+              offset: returnedOffset,
             })
           }
+          if (state.delayNextPendingPage1) {
+            state.delayNextPendingPage1 = false
+            await new Promise<void>(resolve => {
+              state.releaseDelayedPendingPage1 = resolve
+            })
+          }
+          const latestFiltered = store.reviews.filter(r => !statusF || (r.status || 'approved') === statusF)
           return sendJson(200, {
             kind,
-            reviews: filtered,
-            count: filtered.length + 1,
+            reviews: latestFiltered,
+            count: latestFiltered.length + 1,
             revision: store.revision,
             limit: 100,
             offset: 0,
@@ -933,13 +1000,13 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     return sendJson(404, { code: 'NOT_FOUND', message: `Unhandled ${method} ${pathname}` })
   })
 
-  return { server, state, storeReviewStore, products, pricingSpecs }
+  return { server, state, storeReviewStore, productReviewStore, products, pricingSpecs }
 }
 
 test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upload)', async t => {
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
-  const { server: mockServer, state, storeReviewStore, products } = createStrictContractMockMedusa({ port: mockPort })
+  const { server: mockServer, state, storeReviewStore, productReviewStore, products } = createStrictContractMockMedusa({ port: mockPort })
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
@@ -1084,25 +1151,70 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         'Unsaved prod_01 MUST remain unknown after saving prod_02 (never falsely marked default standard!)'
       )
 
-      // Now retry batch specs -> prod_01 resolves + high-custom legacy product shows heuristic hint
+      // P1-9: Delayed batch retry MUST NOT overwrite a newer single-product save ($100 -> $235)!
+      state.delayNextBatchSpecs = true
       await page.click('[data-testid="products-specs-retry-btn"]')
-      await page.waitForSelector('[data-testid="pricing-unknown-prod_01"]', { state: 'detached' })
+      await page.waitForTimeout(80)
+      // While batch GET (holding stale $100 for prod_01) is still paused in-flight, update prod_01 deposit to $235!
+      await page.click('[data-testid="edit-product-btn-prod_01"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      await page.waitForSelector('[data-testid="pricing-deposit-input"]')
+      await page.fill('[data-testid="pricing-deposit-input"]', '235')
+      await page.click('[data-testid="save-product-pricing-btn"]')
+      await page.waitForTimeout(250)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+      // Release delayed batch response carrying stale $100 -> MUST NOT revert prod_01 back from $235!
+      state.releaseDelayedBatchSpecs?.()
+      state.releaseDelayedBatchSpecs = null
+      await page.waitForSelector('[data-testid="pricing-unknown-prod_03_proposed"]', { state: 'detached' })
+      await page.waitForTimeout(150)
+      const prod01RowText = await page.locator('[data-testid="product-row-prod_01"]').innerText()
+      assert.ok(
+        prod01RowText.includes('$235') && !prod01RowText.includes('$100'),
+        `Delayed batch retry must NOT overwrite newer $235 save, got: ${prod01RowText}`
+      )
 
       // P1-9: Unconfigured products with requires_quote=true OR legacy.category_slugs=['high-custom'] show heuristic warning hint
       await page.waitForSelector('[data-testid="pricing-heuristic-hint-prod_03_proposed"]')
       await page.waitForSelector('[data-testid="pricing-heuristic-hint-prod_04_highcustom"]')
+      // P1-9: While categories are incomplete (2/3 loaded), prod_05_semi_rts MUST NOT prematurely claim "Default Standard"!
+      await page.waitForSelector('[data-testid="pricing-incomplete-cats-prod_05_semi_rts"]')
 
-      // P2-1: Categories tab Load More 503 retains loaded rows + Retry succeeds!
+      // P2-1 + P2-2: Categories Load More 503 retains loaded rows, then delayed category page-2 interleaved
+      // with tag search NEVER locks category pagination!
       await page.click('[data-testid="tab-categories"]')
       await page.waitForSelector('[data-testid="categories-load-more-btn"]')
       state.failNextCategoriesLoadMore503 = true
       await page.click('[data-testid="categories-load-more-btn"]')
       await page.waitForSelector('[data-testid="categories-load-more-error"]')
       await page.waitForSelector('[data-testid="category-row-pcat_pendants"]')
+      state.delayNextCategoriesPage2 = true
       await page.click('[data-testid="categories-load-more-retry-btn"]')
+      await page.waitForTimeout(80)
+      // Switch to Products tab & search tags while category page-2 is in-flight!
+      await page.click('[data-testid="tab-products"]')
+      await page.click('[data-testid="edit-product-btn-prod_02"]')
+      await page.waitForSelector('[data-testid="product-tags-search-input"]')
+      await page.fill('[data-testid="product-tags-search-input"]', 'vip-205')
+      await page.click('[data-testid="product-tags-search-btn"]')
+      await page.waitForSelector('[data-testid="product-tag-vip-205-tag"]')
+      await page.fill('[data-testid="product-tags-search-input"]', '')
+      await page.click('[data-testid="product-tags-search-btn"]')
+      await page.waitForSelector('[data-testid="load-more-tags-btn"]')
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+      // Release delayed category page-2 -> completes cleanly (decoupled from tag search!)
+      state.releaseDelayedCategoriesPage2?.()
+      state.releaseDelayedCategoriesPage2 = null
+      await page.click('[data-testid="tab-categories"]')
       await page.waitForSelector('[data-testid="category-row-pcat_page2_charms"]')
       await page.click('[data-testid="tab-products"]')
       await page.waitForSelector('[data-testid="product-row-prod_01"]')
+      // P1-9: Now that all categories are loaded, legacy.is_semi=true + is_ready_to_ship=true MUST classify as Default Standard (no custom hint!)
+      assert.equal(await page.locator('[data-testid="pricing-incomplete-cats-prod_05_semi_rts"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="pricing-heuristic-hint-prod_05_semi_rts"]').count(), 0)
 
       // P1-2: Filter by published uses status[]=published (strict mock rejects bare status=!)
       await page.click('[data-testid="products-status-filter"]')
@@ -1199,17 +1311,31 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
 
       // P0-5: Mock variant POST returned stripped Medusa product WITHOUT `categories`!
       // Stay in the SAME sheet, switch to Basic tab, edit ONLY title & save -> MUST NOT clear pcat_chains!
-      // Also verify P2-2 Tags pagination Load More + server search inside the Basic tab!
+      // Also verify P2-2: Delayed tag page-2 interleaved with search + clear MUST NOT leave Load More stuck disabled!
       await page.click('[data-testid="product-sheet-tab-basic"]')
       await page.waitForSelector('[data-testid="product-title-input"]')
       await page.waitForSelector('[data-testid="load-more-tags-btn"]')
+      state.delayNextTagsPage2 = true
       await page.click('[data-testid="load-more-tags-btn"]')
-      await page.waitForSelector('[data-testid="product-tag-vip-205-tag"]')
+      await page.waitForTimeout(80)
+      // Interleave search + clear while tag page-2 is still in-flight!
       await page.fill('[data-testid="product-tags-search-input"]', 'vip-205')
       await page.click('[data-testid="product-tags-search-btn"]')
       await page.waitForSelector('[data-testid="product-tag-vip-205-tag"]')
       await page.fill('[data-testid="product-tags-search-input"]', '')
       await page.click('[data-testid="product-tags-search-btn"]')
+      await page.waitForSelector('[data-testid="load-more-tags-btn"]')
+      // Release old superseded tag page-2 -> Load More MUST stay enabled and work on click!
+      state.releaseDelayedTagsPage2?.()
+      state.releaseDelayedTagsPage2 = null
+      await page.waitForTimeout(100)
+      assert.equal(
+        await page.locator('[data-testid="load-more-tags-btn"]').isDisabled(),
+        false,
+        'Load More Tags button MUST NOT remain stuck disabled after interleaved search/clear!'
+      )
+      await page.click('[data-testid="load-more-tags-btn"]')
+      await page.waitForSelector('[data-testid="product-tag-vip-205-tag"]')
 
       await page.fill('[data-testid="product-title-input"]', 'S925 Moissanite Tennis Bracelet Updated')
       await page.click('[data-testid="save-product-basic-btn"]')
@@ -1332,17 +1458,52 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForSelector('[data-testid="pending-item-rev_p1"]')
       assert.equal(pageErrors.length, 0, 'Pending Load More 503 must not throw unhandled rejection')
 
-      // P0-4: Server advances revision 3 -> 4 and edits rev_p1 BEFORE clicking Load More retry!
-      // Page-2 response has revision=4 !== page-1 snapshot revision=3 -> MUST NOT stamp rev 4 onto stale page 1!
-      // Instead MUST show conflict banner, clear old page, and reload from offset=0 with fresh v4 content!
+      // P0-4: Mismatched response offset (requested 2, server returned 200) MUST be blocked and NOT appended!
+      state.overrideNextPendingPage2Offset = 200
+      await page.click('[data-testid="pending-load-more-retry-btn"]')
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="pending-load-more-error"]')
+        return Boolean(el && el.textContent?.includes('200'))
+      })
+      assert.equal(
+        await page.locator('[data-testid="pending-item-rev_p3_page2"]').count(),
+        0,
+        'Wrong-offset page 2 response MUST NOT be appended'
+      )
+
+      // P0-4: Server advances revision 3 -> 4 and edits rev_p1 BEFORE clicking Load More retry; PAUSE offset=0 reload!
+      // Old v3 rows MUST immediately disable Approve/Hide/Delete while offset=0 reload is paused!
       storeReviewStore.reviews[0].content = 'Edited on server v4 during pagination'
       storeReviewStore.revision = 4
+      state.delayNextPendingPage1 = true
+      const postsBeforeStale = state.capturedReviewPosts.length
       await page.click('[data-testid="pending-load-more-retry-btn"]')
       await page.waitForSelector('[data-testid="review-conflict-alert"]')
+      assert.equal(
+        await page.locator('[data-testid="pending-approve-rev_p1"]').isDisabled(),
+        true,
+        'Stale v3 row Approve button MUST be disabled immediately during offset=0 reload'
+      )
+      assert.equal(
+        await page.locator('[data-testid="pending-hide-rev_p1"]').isDisabled(),
+        true,
+        'Stale v3 row Hide button MUST be disabled immediately during offset=0 reload'
+      )
+      assert.equal(
+        await page.locator('[data-testid="pending-delete-rev_p1"]').isDisabled(),
+        true,
+        'Stale v3 row Delete button MUST be disabled immediately during offset=0 reload'
+      )
+      assert.equal(state.capturedReviewPosts.length, postsBeforeStale, 'Zero stale POSTs may fire')
+
+      // Release paused offset=0 reload -> fresh v4 content loads and buttons unlock!
+      state.releaseDelayedPendingPage1?.()
+      state.releaseDelayedPendingPage1 = null
       await page.waitForFunction(() => {
         const el = document.querySelector('[data-testid="pending-item-rev_p1"]')
         return Boolean(el && el.textContent?.includes('Edited on server v4 during pagination'))
       })
+      assert.equal(await page.locator('[data-testid="pending-approve-rev_p1"]').isDisabled(), false)
       // Also confirm loadingMorePending is NOT stuck disabled after revision-mismatch reload
       assert.equal(await page.locator('[data-testid="pending-load-more-btn"]').isDisabled(), false)
       state.paginatePendingStore = false
@@ -1432,20 +1593,70 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       assert.equal(storeReviewStore.settings.require_approval, true, 'Saved policy must NOT overwrite server require_approval=true back to false!')
       assert.deepEqual(storeReviewStore.settings.blocked_words, ['alpha', 'beta'])
 
-      // P1-7 same-field conflict diff warning: both sides edit blocked_words -> explicit diff alert shown!
+      // P1-7 CRITICAL REGRESSION #1: Comma-vs-array blocked words diff!
+      // Baseline is ['alpha', 'beta']; draft edits to 1 item ['x, y'] while server edits to 2 items ['x', 'y'].
+      // MUST detect conflict via element-by-element array comparison (NEVER equal via join(', ')!)
       await page.click('[data-testid="store-policy-btn"]')
       await page.waitForSelector('[data-testid="settings-blocked-words-input"]')
-      await page.fill('[data-testid="settings-blocked-words-input"]', 'gamma')
-      storeReviewStore.settings.blocked_words = ['alpha', 'beta', 'delta']
+      await page.fill('[data-testid="settings-blocked-words-input"]', 'x, y')
+      storeReviewStore.settings.blocked_words = ['x', 'y']
       storeReviewStore.settings.revision += 1
       await page.click('[data-testid="save-review-settings-btn"]')
       await page.waitForSelector('[data-testid="review-settings-conflict-alert"]')
       await page.click('[data-testid="reload-review-settings-keep-draft-btn"]')
       await page.waitForSelector('[data-testid="review-settings-field-diff-alert"]')
-      const diffText = await page.locator('[data-testid="review-settings-field-diff-alert"]').innerText()
-      assert.ok(diffText.includes('delta') && diffText.includes('gamma'), `Expected server vs draft diff, got: ${diffText}`)
+      const commaDiffText = await page.locator('[data-testid="review-settings-field-diff-alert"]').innerText()
+      assert.ok(
+        commaDiffText.includes('2') && commaDiffText.includes('x, y'),
+        `Expected array-level diff between ['x','y'] (2) and ['x, y'] (1), got: ${commaDiffText}`
+      )
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="review-settings-dialog"]', { state: 'detached' })
+
+      // P1-7 CRITICAL REGRESSION #2: Delayed Store policy GET MUST NOT bleed into Product Q&A policy dialog!
+      // Store has require_approval=false; Q&A has require_approval=true (both rev aligned!).
+      storeReviewStore.settings.require_approval = false
+      await page.click('[data-testid="store-policy-btn"]')
+      await page.waitForSelector('[data-testid="settings-blocked-words-input"]')
+      await page.fill('[data-testid="settings-blocked-words-input"]', 'store-draft')
+      storeReviewStore.settings.revision += 1
+      await page.click('[data-testid="save-review-settings-btn"]')
+      await page.waitForSelector('[data-testid="review-settings-conflict-alert"]')
+      // Trigger delayed Store policy GET, then immediately close Store dialog and open Q&A policy dialog!
+      state.delayPolicyGetSection = 'reviews'
+      await page.click('[data-testid="reload-review-settings-keep-draft-btn"]')
+      await page.waitForTimeout(80)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="review-settings-dialog"]', { state: 'detached' })
+
+      await page.click('[data-testid="product-policy-btn"]')
+      await page.waitForSelector('[data-testid="settings-require-approval-switch"]')
+      assert.equal(
+        await page.locator('[data-testid="settings-require-approval-switch"]').getAttribute('aria-checked'),
+        'true'
+      )
+      await page.fill('[data-testid="settings-blocked-words-input"]', 'qa-only-word')
+      // Release delayed Store GET (require_approval=false) -> MUST BE IGNORED by Q&A dialog!
+      state.releaseDelayedPolicyGet?.()
+      state.releaseDelayedPolicyGet = null
+      await page.waitForTimeout(150)
+      assert.equal(
+        await page.locator('[data-testid="settings-require-approval-switch"]').getAttribute('aria-checked'),
+        'true',
+        'Late Store policy GET MUST NOT flip Q&A require_approval switch to false!'
+      )
+      assert.equal(
+        await page.locator('[data-testid="settings-blocked-words-input"]').inputValue(),
+        'qa-only-word'
+      )
+      await page.click('[data-testid="save-review-settings-btn"]')
+      await page.waitForSelector('[data-testid="review-settings-dialog"]', { state: 'detached' })
+      assert.equal(
+        productReviewStore.settings.require_approval,
+        true,
+        'Saved Q&A policy MUST preserve require_approval=true!'
+      )
+      assert.deepEqual(productReviewStore.settings.blocked_words, ['qa-only-word'])
     })
 
     // 5. P2-3: Real sidebar-locale-toggle zh-CN <-> en switch, clean English reply hint (no author_role), zero backdrop-blur & zero overflow

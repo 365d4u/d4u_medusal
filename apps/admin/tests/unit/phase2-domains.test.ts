@@ -291,12 +291,32 @@ test('Custom product pricing validation enforces exact cents, bounds, range, not
     ),
     true
   )
-  // Ready-to-ship legacy flag overrides high-custom category hint (matches storefront-pricing.ts)
+  // Ready-to-ship legacy flag overrides high-custom category hint & legacy.is_semi (matches storefront-pricing.ts:16-28)
   assert.equal(
     productHintsCustomQuote(
       {
         categories: [{ id: 'c_hc_child', name: 'Diamond Pendants', handle: 'diamond-pendants' }],
-        metadata: { legacy: { category_slugs: ['high-custom'], is_ready_to_ship: true } },
+        metadata: { legacy: { category_slugs: ['high-custom'], is_semi: true, is_ready_to_ship: true } },
+      },
+      highCustomIds
+    ),
+    false
+  )
+  assert.equal(
+    productHintsCustomQuote(
+      {
+        metadata: { legacy: { is_semi: true, is_ready_to_ship: true } },
+      },
+      highCustomIds
+    ),
+    false
+  )
+  // Inactive high-custom category does not trigger custom quote hint
+  assert.equal(
+    productHintsCustomQuote(
+      {
+        categories: [{ id: 'c_hc', name: 'High Custom', handle: 'high-custom', is_active: false }],
+        metadata: {},
       },
       highCustomIds
     ),

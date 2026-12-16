@@ -1,5 +1,6 @@
 import type {
   AdminProductCategory,
+  AdminProductCategoryRef,
   AdminProductSummary,
   AdminProductVariant,
   AdminProductVariantPrice,
@@ -687,7 +688,9 @@ export function resolveHighCustomCategoryIds(
  * `metadata.legacy.category_slugs` containing `'high-custom'` (P1-9).
  */
 export function productHintsCustomQuote(
-  product: Pick<AdminProductSummary, 'metadata' | 'categories' | 'tags'>,
+  product: Pick<AdminProductSummary, 'metadata' | 'tags'> & {
+    categories?: Array<AdminProductCategoryRef & { is_active?: boolean; deleted_at?: string | null }> | null
+  },
   highCustomCategoryIds?: ReadonlySet<string>
 ): boolean {
   const meta =
@@ -699,9 +702,17 @@ export function productHintsCustomQuote(
       ? (meta.legacy as Record<string, unknown>)
       : null
 
-  if (meta?.requires_quote === true || meta?.pricing_mode === 'custom_quote') return true
-  if (legacy?.requires_quote === true || legacy?.is_semi === true) return true
+  if (
+    meta?.requires_quote === true ||
+    meta?.pricing_mode === 'custom_quote' ||
+    legacy?.requires_quote === true
+  ) {
+    return true
+  }
 
+  // Strictly match apps/backend/src/lib/storefront-pricing.ts:16-28:
+  // ready-to-ship items (including `legacy.is_semi === true` with `is_ready_to_ship === true`)
+  // are treated as standard retail by storefront unless `requires_quote` is explicitly true.
   const readyToShip = meta?.is_ready_to_ship ?? legacy?.is_ready_to_ship
   if (readyToShip === true) return false
 
@@ -710,6 +721,7 @@ export function productHintsCustomQuote(
   }
 
   for (const cat of product.categories || []) {
+    if (cat.is_active === false || cat.deleted_at) continue
     if (cat.handle === 'high-custom') return true
     if (highCustomCategoryIds && highCustomCategoryIds.has(cat.id)) return true
   }

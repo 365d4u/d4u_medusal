@@ -88,6 +88,23 @@ function emptySnapshot(initialStatus: ReviewViewSnapshot['status'] = 'idle'): Re
   }
 }
 
+interface SettingsFieldConflictDiff {
+  requireApprovalConflict: { server: boolean; draft: boolean } | null
+  blockedWordsConflict: { server: string[]; draft: string[] } | null
+}
+
+function normalizeBlockedWordsArray(words: readonly string[]): string[] {
+  return [...new Set(words.map(w => w.trim().toLowerCase()).filter(Boolean))]
+}
+
+function normalizeBlockedWordsText(rawText: string): string[] {
+  return normalizeBlockedWordsArray(rawText.split(/\r?\n/))
+}
+
+function normalizedWordArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
 function statusBadgeVariant(
   status: ReviewStatus | string
 ): 'success' | 'warning' | 'destructive' | 'muted' {
@@ -261,10 +278,19 @@ export default function ReviewsModerationPage() {
   const [blockedWordsDirty, setBlockedWordsDirty] = React.useState(false)
   const [settingsBaselineRequireApproval, setSettingsBaselineRequireApproval] = React.useState(true)
   const [settingsBaselineWords, setSettingsBaselineWords] = React.useState<string[]>([])
-  const [settingsFieldConflictDetails, setSettingsFieldConflictDetails] = React.useState<string | null>(null)
+  const [settingsFieldConflictDiff, setSettingsFieldConflictDiff] =
+    React.useState<SettingsFieldConflictDiff | null>(null)
   const [settingsConflictError, setSettingsConflictError] = React.useState<string | null>(null)
   const [reloadingSettings, setReloadingSettings] = React.useState(false)
   const [savingSettings, setSavingSettings] = React.useState(false)
+  // P1-7: Strictly isolate async policy requests by dialog instance, active section, and request seq!
+  const policyDialogInstanceRef = React.useRef(0)
+  const activePolicySectionRef = React.useRef<ReviewSection>('reviews')
+  const policyReqSeqRef = React.useRef(0)
+  const sectionSettingsSeqRef = React.useRef<Record<ReviewSection, number>>({
+    reviews: 0,
+    'product-reviews': 0,
+  })
 
   const [loadingMorePending, setLoadingMorePending] = React.useState(false)
   const [pendingLoadMoreError, setPendingLoadMoreError] = React.useState<string | null>(null)
@@ -314,15 +340,20 @@ export default function ReviewsModerationPage() {
   )
 
   const loadSectionSettings = React.useCallback(async (section: ReviewSection) => {
+    const seq = ++sectionSettingsSeqRef.current[section]
     const setter = section === 'reviews' ? setStoreSettingsState : setProdSettingsState
     setter(prev => ({ ...prev, status: 'loading', error: null }))
     try {
       const data = await adminApi.getReviewSettings(section)
-      setter({ status: 'loaded', data, error: null })
+      if (seq === sectionSettingsSeqRef.current[section]) {
+        setter({ status: 'loaded', data, error: null })
+      }
       return data
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load moderation policy'
-      setter({ status: 'error', data: null, error: msg })
+      if (seq === sectionSettingsSeqRef.current[section]) {
+        setter({ status: 'error', data: null, error: msg })
+      }
       return null
     }
   }, [])
@@ -495,9 +526,13 @@ export default function ReviewsModerationPage() {
     void loadPendingQueue()
   }, [permissions.canAccessReviews, canStoreReviews, canProductReviews, loadSectionSettings, loadPendingQueue])
 
-  // P0-4: Switching tabs automatically refreshes stale views immediately!
+  // P0-4: Switching tabs automatically refreshes stale views immediately (without double-fetching if already loading!)
   React.useEffect(() => {
-    if (tab === 'pending' && (pendingStoreSnap.stale || pendingProdSnap.stale)) {
+    const needPendingRefresh =
+      tab === 'pending' &&
+      ((pendingStoreSnap.stale && pendingStoreSnap.status !== 'loading') ||
+        (pendingProdSnap.stale && pendingProdSnap.status !== 'loading'))
+    if (needPendingRefresh) {
       void loadPendingQueue()
     } else if (tab === 'store' && canStoreReviews) {
       void loadStoreReviews()
@@ -509,7 +544,9 @@ export default function ReviewsModerationPage() {
     canStoreReviews,
     canProductReviews,
     pendingStoreSnap.stale,
+    pendingStoreSnap.status,
     pendingProdSnap.stale,
+    pendingProdSnap.status,
     loadPendingQueue,
     loadStoreReviews,
     loadProductReviews,
@@ -566,15 +603,27 @@ export default function ReviewsModerationPage() {
     return next
   }
 
-  // P0-4 + P1-7: Bound strictly to the row's immutable `snapshotRevision`!
+  // P0-4 + P1-7: Bound strictly to the row's immutable `snapshotRevision` and live stale state!
   const handleModerate = async (
     section: ReviewSection,
     review: StoreReviewRecord,
     nextStatus: ReviewStatus,
-    snapshotRevision: number
+    snapshotRevision: number,
+    isSnapshotStale = false
   ) => {
     const canWrite = section === 'reviews' ? canWriteStore : canWriteProduct
     if (!canWrite) return
+
+    // P0-4 HARD INTERCEPT: Never fire any request for a stale snapshot row!
+    if (isSnapshotStale) {
+      const msg = t(
+        `记录「${review.reviewer_name}」所在列表版本已失效，已阻止提交旧快照内容，请等待最新数据加载完成后再操作。`,
+        `Snapshot for "${review.reviewer_name}" is stale; submission blocked until latest data finishes loading.`
+      )
+      setConflictBanner(msg)
+      toast.warning(msg)
+      return
+    }
 
     const lockKey = `${section}:${review.id}`
     if (mutatingKeys.has(lockKey)) return
@@ -834,7 +883,12 @@ export default function ReviewsModerationPage() {
 
       if (reqSeq !== pendingSeqRef.current) return
 
-      // Check revision mismatch on BOTH sections FIRST before appending either section!
+      // P0-4: Check revision mismatch on BOTH sections FIRST before appending either section!
+      let storeRevChanged = false
+      let prodRevChanged = false
+      let storeNewRev = storeExpectedRev
+      let prodNewRev = prodExpectedRev
+
       if (
         storeNeedMore &&
         storeRes.status === 'fulfilled' &&
@@ -842,6 +896,8 @@ export default function ReviewsModerationPage() {
         (storeRes.value.revision ?? 0) !== storeExpectedRev
       ) {
         revisionChanged = true
+        storeRevChanged = true
+        storeNewRev = storeRes.value.revision ?? storeExpectedRev + 1
       }
       if (
         prodNeedMore &&
@@ -850,12 +906,42 @@ export default function ReviewsModerationPage() {
         (prodRes.value.revision ?? 0) !== prodExpectedRev
       ) {
         revisionChanged = true
+        prodRevChanged = true
+        prodNewRev = prodRes.value.revision ?? prodExpectedRev + 1
       }
 
       if (revisionChanged) {
+        // P0-4: IMMEDIATELY invalidate stale rows & bump observedRevision BEFORE reloading offset=0!
+        // This disables all stale row buttons and hard-blocks submission even if reload is slow/paused.
+        if (storeRevChanged) {
+          observedRevisionRef.current.reviews = Math.max(observedRevisionRef.current.reviews, storeNewRev)
+          localChainRef.current.reviews = {
+            baseRevision: storeNewRev,
+            currentRevision: storeNewRev,
+            mutatedIds: new Set(),
+          }
+          setPendingStoreSnap(prev => ({ ...prev, stale: true }))
+          setStoreTabSnap(prev => (prev.status === 'loaded' ? { ...prev, stale: true } : prev))
+          setDeleteTarget(prev => (prev?.section === 'reviews' ? null : prev))
+        }
+        if (prodRevChanged) {
+          observedRevisionRef.current['product-reviews'] = Math.max(
+            observedRevisionRef.current['product-reviews'],
+            prodNewRev
+          )
+          localChainRef.current['product-reviews'] = {
+            baseRevision: prodNewRev,
+            currentRevision: prodNewRev,
+            mutatedIds: new Set(),
+          }
+          setPendingProdSnap(prev => ({ ...prev, stale: true }))
+          setProdTabSnap(prev => (prev.status === 'loaded' ? { ...prev, stale: true } : prev))
+          setDeleteTarget(prev => (prev?.section === 'product-reviews' ? null : prev))
+        }
+
         const msg = t(
-          '待审队列在翻页期间发生版本更新，已清空旧页快照并从第一页重新拉取最新数据，请重新核对后再操作。',
-          'Pending queue revision changed while loading the next page. Cleared stale pages and reloaded from page 1 — please re-verify before moderating.'
+          '待审队列在翻页期间发生版本更新，已锁定旧页快照并从第一页重新拉取最新数据，请重新核对后再操作。',
+          'Pending queue revision changed while loading the next page. Locked stale pages and reloading from page 1 — please re-verify before moderating.'
         )
         setConflictBanner(msg)
         toast.warning(msg)
@@ -866,19 +952,29 @@ export default function ReviewsModerationPage() {
 
       if (storeNeedMore) {
         if (storeRes.status === 'fulfilled' && storeRes.value) {
-          const extra = storeRes.value.reviews || []
-          const nextCount = storeRes.value.count
-          setPendingStoreSnap(prev => {
-            if (prev.items.length !== storeOffset || prev.revision !== storeExpectedRev) {
-              return prev
-            }
-            const seen = new Set(prev.items.map(r => r.id))
-            return {
-              ...prev,
-              items: [...prev.items, ...extra.filter(r => !seen.has(r.id))],
-              count: nextCount ?? prev.count,
-            }
-          })
+          // P0-4: Validate response offset matches requested offset!
+          if (typeof storeRes.value.offset === 'number' && storeRes.value.offset !== storeOffset) {
+            errors.push(
+              t(
+                `店铺待审续页偏移不匹配（期望 ${storeOffset}，实际 ${storeRes.value.offset}），已拦截追加。`,
+                `Store pending page offset mismatch (expected ${storeOffset}, got ${storeRes.value.offset}); append blocked.`
+              )
+            )
+          } else {
+            const extra = storeRes.value.reviews || []
+            const nextCount = storeRes.value.count
+            setPendingStoreSnap(prev => {
+              if (prev.stale || prev.items.length !== storeOffset || prev.revision !== storeExpectedRev) {
+                return prev
+              }
+              const seen = new Set(prev.items.map(r => r.id))
+              return {
+                ...prev,
+                items: [...prev.items, ...extra.filter(r => !seen.has(r.id))],
+                count: nextCount ?? prev.count,
+              }
+            })
+          }
         } else if (storeRes.status === 'rejected') {
           errors.push(
             storeRes.reason instanceof Error
@@ -890,19 +986,29 @@ export default function ReviewsModerationPage() {
 
       if (prodNeedMore) {
         if (prodRes.status === 'fulfilled' && prodRes.value) {
-          const extra = prodRes.value.reviews || []
-          const nextCount = prodRes.value.count
-          setPendingProdSnap(prev => {
-            if (prev.items.length !== prodOffset || prev.revision !== prodExpectedRev) {
-              return prev
-            }
-            const seen = new Set(prev.items.map(r => r.id))
-            return {
-              ...prev,
-              items: [...prev.items, ...extra.filter(r => !seen.has(r.id))],
-              count: nextCount ?? prev.count,
-            }
-          })
+          // P0-4: Validate response offset matches requested offset!
+          if (typeof prodRes.value.offset === 'number' && prodRes.value.offset !== prodOffset) {
+            errors.push(
+              t(
+                `商品问答待审续页偏移不匹配（期望 ${prodOffset}，实际 ${prodRes.value.offset}），已拦截追加。`,
+                `Q&A pending page offset mismatch (expected ${prodOffset}, got ${prodRes.value.offset}); append blocked.`
+              )
+            )
+          } else {
+            const extra = prodRes.value.reviews || []
+            const nextCount = prodRes.value.count
+            setPendingProdSnap(prev => {
+              if (prev.stale || prev.items.length !== prodOffset || prev.revision !== prodExpectedRev) {
+                return prev
+              }
+              const seen = new Set(prev.items.map(r => r.id))
+              return {
+                ...prev,
+                items: [...prev.items, ...extra.filter(r => !seen.has(r.id))],
+                count: nextCount ?? prev.count,
+              }
+            })
+          }
         } else if (prodRes.status === 'rejected') {
           errors.push(
             prodRes.reason instanceof Error
@@ -926,10 +1032,24 @@ export default function ReviewsModerationPage() {
     }
   }
 
-  // P2-4 & P1-7: Settings dialog with raw multiline string editing + per-field dirty conflict merge!
+  // P2-4 & P1-7: Settings dialog with strict dialog-instance/section/seq guards + array-level diff!
+  const closeSettingsDialog = () => {
+    policyDialogInstanceRef.current += 1
+    policyReqSeqRef.current += 1
+    setReloadingSettings(false)
+    setSavingSettings(false)
+    setSettingsDialogOpen(false)
+  }
+
   const openSettingsDialog = (section: ReviewSection) => {
+    policyDialogInstanceRef.current += 1
+    policyReqSeqRef.current += 1
+    activePolicySectionRef.current = section
+
     const current = section === 'reviews' ? storeSettingsState.data : prodSettingsState.data
-    const words = Array.isArray(current?.blocked_words) ? current.blocked_words : []
+    const words = Array.isArray(current?.blocked_words)
+      ? normalizeBlockedWordsArray(current.blocked_words)
+      : []
     setSettingsSection(section)
     setSettingsRevision(current?.revision ?? 0)
     setSettingsRequireApproval(current ? current.require_approval : true)
@@ -938,17 +1058,34 @@ export default function ReviewsModerationPage() {
     setSettingsBaselineWords(words)
     setRequireApprovalDirty(false)
     setBlockedWordsDirty(false)
-    setSettingsFieldConflictDetails(null)
+    setSettingsFieldConflictDiff(null)
     setSettingsConflictError(null)
+    setReloadingSettings(false)
+    setSavingSettings(false)
     setSettingsDialogOpen(true)
   }
 
   const handleReloadLatestSettings = async (keepDraft: boolean) => {
+    const dialogInstance = policyDialogInstanceRef.current
+    const targetSection = settingsSection
+    const reqSeq = ++policyReqSeqRef.current
+
     setReloadingSettings(true)
     try {
-      const latest = await loadSectionSettings(settingsSection)
-      if (!latest) return
-      const latestWords = Array.isArray(latest.blocked_words) ? latest.blocked_words : []
+      const latest = await loadSectionSettings(targetSection)
+      // P1-7: Strictly reject late/stale response if dialog was closed, switched section, or superseded!
+      if (
+        !latest ||
+        dialogInstance !== policyDialogInstanceRef.current ||
+        targetSection !== activePolicySectionRef.current ||
+        reqSeq !== policyReqSeqRef.current
+      ) {
+        return
+      }
+
+      const latestWords = Array.isArray(latest.blocked_words)
+        ? normalizeBlockedWordsArray(latest.blocked_words)
+        : []
       setSettingsRevision(latest.revision)
       setSettingsConflictError(null)
 
@@ -959,59 +1096,51 @@ export default function ReviewsModerationPage() {
         setSettingsBaselineWords(latestWords)
         setRequireApprovalDirty(false)
         setBlockedWordsDirty(false)
-        setSettingsFieldConflictDetails(null)
+        setSettingsFieldConflictDiff(null)
         toast.info(t('已加载服务端最新审核策略。', 'Loaded latest server moderation policy.'))
         return
       }
 
-      // P1-7: Field-level merge — untouched fields MUST adopt the latest server value!
-      const conflictNotes: string[] = []
+      // P1-7: Field-level merge — untouched fields adopt latest server value; same-field conflicts compare arrays element-by-element!
+      let requireApprovalConflict: { server: boolean; draft: boolean } | null = null
       if (!requireApprovalDirty) {
         setSettingsRequireApproval(latest.require_approval)
       } else if (
         latest.require_approval !== settingsBaselineRequireApproval &&
         latest.require_approval !== settingsRequireApproval
       ) {
-        conflictNotes.push(
-          t(
-            `「先审后发」开关存在双端修改：服务端最新为「${latest.require_approval ? '开启' : '关闭'}」，您当前草稿为「${settingsRequireApproval ? '开启' : '关闭'}」。`,
-            `"Require Approval" changed on both sides: server is "${latest.require_approval ? 'ON' : 'OFF'}", your draft is "${settingsRequireApproval ? 'ON' : 'OFF'}".`
-          )
-        )
+        requireApprovalConflict = {
+          server: latest.require_approval,
+          draft: settingsRequireApproval,
+        }
       }
 
-      const baselineNorm = settingsBaselineWords.join('\n')
-      const latestNorm = latestWords.join('\n')
+      let blockedWordsConflict: { server: string[]; draft: string[] } | null = null
+      const baselineList = normalizeBlockedWordsArray(settingsBaselineWords)
       if (!blockedWordsDirty) {
-        setBlockedWordsText(latestNorm)
-      } else if (latestNorm !== baselineNorm) {
-        const currentDraftNorm = [
-          ...new Set(
-            blockedWordsText
-              .split(/\r?\n/)
-              .map(w => w.trim().toLowerCase())
-              .filter(Boolean)
-          ),
-        ].join(', ')
-        if (currentDraftNorm !== latestWords.join(', ')) {
-          conflictNotes.push(
-            t(
-              `「屏蔽词列表」存在双端修改：服务端最新为 [${latestWords.join(', ') || '空'}]，您当前草稿为 [${currentDraftNorm || '空'}]。请核对后决定保存或重新加载。`,
-              `"Blocked Words" changed on both sides: server has [${latestWords.join(', ') || 'empty'}], your draft has [${currentDraftNorm || 'empty'}]. Verify before saving.`
-            )
-          )
+        setBlockedWordsText(latestWords.join('\n'))
+      } else if (!normalizedWordArraysEqual(latestWords, baselineList)) {
+        const draftList = normalizeBlockedWordsText(blockedWordsText)
+        if (!normalizedWordArraysEqual(draftList, latestWords)) {
+          blockedWordsConflict = {
+            server: latestWords,
+            draft: draftList,
+          }
         }
       }
 
       setSettingsBaselineRequireApproval(latest.require_approval)
       setSettingsBaselineWords(latestWords)
-      if (conflictNotes.length > 0) {
-        setSettingsFieldConflictDetails(conflictNotes.join(' '))
+      if (requireApprovalConflict || blockedWordsConflict) {
+        setSettingsFieldConflictDiff({
+          requireApprovalConflict,
+          blockedWordsConflict,
+        })
         toast.warning(
           t('已同步最新版本号，但存在同字段冲突，请核对差异后再保存。', 'Synced revision with same-field conflict — review diff before saving.')
         )
       } else {
-        setSettingsFieldConflictDetails(null)
+        setSettingsFieldConflictDiff(null)
         toast.info(
           t(
             '已同步最新策略并合并未修改字段，您编辑的草稿已保留，可直接保存。',
@@ -1020,38 +1149,55 @@ export default function ReviewsModerationPage() {
         )
       }
     } finally {
-      setReloadingSettings(false)
+      if (
+        dialogInstance === policyDialogInstanceRef.current &&
+        targetSection === activePolicySectionRef.current &&
+        reqSeq === policyReqSeqRef.current
+      ) {
+        setReloadingSettings(false)
+      }
     }
   }
 
   const handleSaveSettings = async () => {
-    const canWrite = settingsSection === 'reviews' ? canWriteStore : canWriteProduct
+    const targetSection = settingsSection
+    const canWrite = targetSection === 'reviews' ? canWriteStore : canWriteProduct
     if (!canWrite || savingSettings) return
+
+    const dialogInstance = policyDialogInstanceRef.current
+    const reqSeq = ++policyReqSeqRef.current
     setSavingSettings(true)
     setSettingsConflictError(null)
     try {
       // P2-4: Normalize raw multiline text ONLY on save!
-      const normalizedWords = [
-        ...new Set(
-          blockedWordsText
-            .split(/\r?\n/)
-            .map(w => w.trim().toLowerCase())
-            .filter(Boolean)
-        ),
-      ]
-      const saved = await adminApi.saveReviewSettings(settingsSection, {
+      const normalizedWords = normalizeBlockedWordsText(blockedWordsText)
+      const saved = await adminApi.saveReviewSettings(targetSection, {
         revision: settingsRevision,
         require_approval: settingsRequireApproval,
         blocked_words: normalizedWords,
       })
-      if (settingsSection === 'reviews') {
+      if (targetSection === 'reviews') {
         setStoreSettingsState({ status: 'loaded', data: saved, error: null })
       } else {
         setProdSettingsState({ status: 'loaded', data: saved, error: null })
       }
-      setSettingsDialogOpen(false)
+      if (
+        dialogInstance !== policyDialogInstanceRef.current ||
+        targetSection !== activePolicySectionRef.current ||
+        reqSeq !== policyReqSeqRef.current
+      ) {
+        return
+      }
+      closeSettingsDialog()
       toast.success(t('审核策略设置已保存', 'Moderation policy saved'))
     } catch (err) {
+      if (
+        dialogInstance !== policyDialogInstanceRef.current ||
+        targetSection !== activePolicySectionRef.current ||
+        reqSeq !== policyReqSeqRef.current
+      ) {
+        return
+      }
       if (isRevisionConflictError(err)) {
         // P1-7: Preserve user's edited blockedWordsText draft and offer explicit reload!
         setSettingsConflictError(
@@ -1064,7 +1210,13 @@ export default function ReviewsModerationPage() {
         toast.error(err instanceof Error ? err.message : t('保存审核设置失败', 'Failed to save policy'))
       }
     } finally {
-      setSavingSettings(false)
+      if (
+        dialogInstance === policyDialogInstanceRef.current &&
+        targetSection === activePolicySectionRef.current &&
+        reqSeq === policyReqSeqRef.current
+      ) {
+        setSavingSettings(false)
+      }
     }
   }
 
@@ -1353,8 +1505,8 @@ export default function ReviewsModerationPage() {
                             <Button
                               type="button"
                               size="sm"
-                              disabled={locked}
-                              onClick={() => void handleModerate(source, review, 'approved', snapshotRev)}
+                              disabled={locked || isStale}
+                              onClick={() => void handleModerate(source, review, 'approved', snapshotRev, isStale)}
                               data-testid={`pending-approve-${review.id}`}
                             >
                               {locked ? (
@@ -1368,8 +1520,8 @@ export default function ReviewsModerationPage() {
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={locked}
-                              onClick={() => void handleModerate(source, review, 'spam', snapshotRev)}
+                              disabled={locked || isStale}
+                              onClick={() => void handleModerate(source, review, 'spam', snapshotRev, isStale)}
                               data-testid={`pending-hide-${review.id}`}
                             >
                               <EyeOff className="h-3.5 w-3.5" />
@@ -1379,14 +1531,15 @@ export default function ReviewsModerationPage() {
                               type="button"
                               size="sm"
                               variant="destructive"
-                              disabled={locked}
-                              onClick={() =>
+                              disabled={locked || isStale}
+                              onClick={() => {
+                                if (isStale) return
                                 setDeleteTarget({
                                   section: source,
                                   review,
                                   snapshotRevision: snapshotRev,
                                 })
-                              }
+                              }}
                               data-testid={`pending-delete-${review.id}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1567,9 +1720,15 @@ export default function ReviewsModerationPage() {
                             <Button
                               type="button"
                               size="sm"
-                              disabled={locked}
+                              disabled={locked || storeTabSnap.stale}
                               onClick={() =>
-                                void handleModerate('reviews', r, 'approved', storeTabSnap.revision)
+                                void handleModerate(
+                                  'reviews',
+                                  r,
+                                  'approved',
+                                  storeTabSnap.revision,
+                                  storeTabSnap.stale
+                                )
                               }
                               data-testid={`store-approve-${r.id}`}
                             >
@@ -1586,9 +1745,15 @@ export default function ReviewsModerationPage() {
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={locked}
+                              disabled={locked || storeTabSnap.stale}
                               onClick={() =>
-                                void handleModerate('reviews', r, 'spam', storeTabSnap.revision)
+                                void handleModerate(
+                                  'reviews',
+                                  r,
+                                  'spam',
+                                  storeTabSnap.revision,
+                                  storeTabSnap.stale
+                                )
                               }
                               data-testid={`store-hide-${r.id}`}
                             >
@@ -1601,14 +1766,15 @@ export default function ReviewsModerationPage() {
                               type="button"
                               size="sm"
                               variant="destructive"
-                              disabled={locked}
-                              onClick={() =>
+                              disabled={locked || storeTabSnap.stale}
+                              onClick={() => {
+                                if (storeTabSnap.stale) return
                                 setDeleteTarget({
                                   section: 'reviews',
                                   review: r,
                                   snapshotRevision: storeTabSnap.revision,
                                 })
-                              }
+                              }}
                               data-testid={`store-delete-${r.id}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1750,7 +1916,7 @@ export default function ReviewsModerationPage() {
             <div className="space-y-4" data-testid="product-qa-threads">
               {productThreads.map(({ root, replies, missingParentId }) => {
                 const rootLockKey = `product-reviews:${root.id}`
-                const rootLocked = mutatingKeys.has(rootLockKey)
+                const rootLocked = mutatingKeys.has(rootLockKey) || prodTabSnap.stale
                 const isReplying = replyOpenId === root.id
                 const submittingReply = submittingReplyIds.has(root.id)
                 const rootTrustedOfficial = isTrustedOfficialDiscussionAuthor(root)
@@ -1834,7 +2000,8 @@ export default function ReviewsModerationPage() {
                                     'product-reviews',
                                     root,
                                     'approved',
-                                    prodTabSnap.revision
+                                    prodTabSnap.revision,
+                                    prodTabSnap.stale
                                   )
                                 }
                                 data-testid={`qa-approve-${root.id}`}
@@ -1858,7 +2025,8 @@ export default function ReviewsModerationPage() {
                                     'product-reviews',
                                     root,
                                     'spam',
-                                    prodTabSnap.revision
+                                    prodTabSnap.revision,
+                                    prodTabSnap.stale
                                   )
                                 }
                                 data-testid={`qa-hide-${root.id}`}
@@ -1895,7 +2063,7 @@ export default function ReviewsModerationPage() {
                         <div className="ml-4 border-l-2 border-zinc-200 pl-4 space-y-2.5">
                           {replies.map(reply => {
                             const repLockKey = `product-reviews:${reply.id}`
-                            const repLocked = mutatingKeys.has(repLockKey)
+                            const repLocked = mutatingKeys.has(repLockKey) || prodTabSnap.stale
                             const trustedOfficial = isTrustedOfficialDiscussionAuthor(reply)
                             return (
                               <div
@@ -1947,7 +2115,8 @@ export default function ReviewsModerationPage() {
                                               'product-reviews',
                                               reply,
                                               'approved',
-                                              prodTabSnap.revision
+                                              prodTabSnap.revision,
+                                              prodTabSnap.stale
                                             )
                                           }
                                         >
@@ -1967,7 +2136,8 @@ export default function ReviewsModerationPage() {
                                               'product-reviews',
                                               reply,
                                               'spam',
-                                              prodTabSnap.revision
+                                              prodTabSnap.revision,
+                                              prodTabSnap.stale
                                             )
                                           }
                                         >
@@ -2134,7 +2304,13 @@ export default function ReviewsModerationPage() {
       </Dialog>
 
       {/* Moderation Policy Settings Dialog (P1-7 409 conflict draft preservation + P2-4 raw multiline text) */}
-      <Dialog open={settingsDialogOpen} onOpenChange={setSettingsDialogOpen}>
+      <Dialog
+        open={settingsDialogOpen}
+        onOpenChange={open => {
+          if (!open) closeSettingsDialog()
+          else setSettingsDialogOpen(true)
+        }}
+      >
         <DialogContent data-testid="review-settings-dialog">
           <DialogHeader>
             <DialogTitle>
@@ -2182,10 +2358,62 @@ export default function ReviewsModerationPage() {
             </Alert>
           )}
 
-          {settingsFieldConflictDetails && (
+          {settingsFieldConflictDiff && (
             <Alert variant="warning" data-testid="review-settings-field-diff-alert">
               <AlertTriangle className="h-4 w-4" />
-              <AlertDescription className="text-xs">{settingsFieldConflictDetails}</AlertDescription>
+              <AlertDescription className="space-y-2 text-xs">
+                {settingsFieldConflictDiff.requireApprovalConflict && (
+                  <div className="space-y-0.5">
+                    <div className="font-medium">
+                      {t('「先审后发」开关存在双端修改：', '"Require Approval" changed on both sides:')}
+                    </div>
+                    <div>
+                      {t(
+                        `服务端最新：${settingsFieldConflictDiff.requireApprovalConflict.server ? '开启' : '关闭'} · 本地草稿：${settingsFieldConflictDiff.requireApprovalConflict.draft ? '开启' : '关闭'}`,
+                        `Server latest: ${settingsFieldConflictDiff.requireApprovalConflict.server ? 'ON' : 'OFF'} · Local draft: ${settingsFieldConflictDiff.requireApprovalConflict.draft ? 'ON' : 'OFF'}`
+                      )}
+                    </div>
+                  </div>
+                )}
+                {settingsFieldConflictDiff.blockedWordsConflict && (
+                  <div className="space-y-1.5">
+                    <div className="font-medium">
+                      {t(
+                        '「屏蔽词列表」存在双端修改（按行对比，请核对后保存或重新加载）：',
+                        '"Blocked Words" changed on both sides (line-by-line comparison):'
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="rounded border border-amber-300 bg-white p-2">
+                        <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                          {t(
+                            `服务端最新（${settingsFieldConflictDiff.blockedWordsConflict.server.length} 项）`,
+                            `Server latest (${settingsFieldConflictDiff.blockedWordsConflict.server.length})`
+                          )}
+                        </div>
+                        <pre className="font-mono text-[11px] whitespace-pre-wrap break-all leading-relaxed">
+                          {settingsFieldConflictDiff.blockedWordsConflict.server.length > 0
+                            ? settingsFieldConflictDiff.blockedWordsConflict.server.join('\n')
+                            : t('（空）', '(empty)')}
+                        </pre>
+                      </div>
+                      <div className="rounded border border-amber-300 bg-white p-2">
+                        <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                          {t(
+                            `本地草稿（${settingsFieldConflictDiff.blockedWordsConflict.draft.length} 项）`,
+                            `Local draft (${settingsFieldConflictDiff.blockedWordsConflict.draft.length})`
+                          )}
+                        </div>
+                        <pre className="font-mono text-[11px] whitespace-pre-wrap break-all leading-relaxed">
+                          {settingsFieldConflictDiff.blockedWordsConflict.draft.length > 0
+                            ? settingsFieldConflictDiff.blockedWordsConflict.draft.join('\n')
+                            : t('（空）', '(empty)')}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </AlertDescription>
             </Alert>
           )}
 
@@ -2240,7 +2468,7 @@ export default function ReviewsModerationPage() {
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setSettingsDialogOpen(false)}>
+            <Button type="button" variant="outline" onClick={closeSettingsDialog}>
               {t('关闭', 'Close')}
             </Button>
             {(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) && (

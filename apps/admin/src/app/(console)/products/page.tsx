@@ -121,7 +121,6 @@ export default function ProductsAndCategoriesPage() {
   const [tagsError, setTagsError] = React.useState<string | null>(null)
   const [tags, setTags] = React.useState<AdminProductTag[]>([])
   const [tagsCount, setTagsCount] = React.useState<number | null>(null)
-  const [tagsQuery, setTagsQuery] = React.useState('')
   const [loadingMoreTags, setLoadingMoreTags] = React.useState(false)
   const [loadMoreTagsError, setLoadMoreTagsError] = React.useState<string | null>(null)
 
@@ -137,12 +136,21 @@ export default function ProductsAndCategoriesPage() {
   const productSeqRef = React.useRef(0)
   const productAbortRef = React.useRef<AbortController | null>(null)
   const specBatchSeqRef = React.useRef(0)
+  // P1-9: Per-product local write generation counter so a slow/stale batch GET NEVER overwrites
+  // a newer single-product pricing save!
+  const specWriteGenRef = React.useRef<Record<string, number>>({})
+  // P2-2: Completely independent refs & load-more tokens for categories vs tags!
   const catSeqRef = React.useRef(0)
+  const catLoadMoreSeqRef = React.useRef(0)
   const tagSeqRef = React.useRef(0)
+  const tagLoadMoreSeqRef = React.useRef(0)
+  const tagsQueryRef = React.useRef('')
 
   const loadCategories = React.useCallback(async () => {
     if (!permissions.canAccessProducts) return
     const seq = ++catSeqRef.current
+    catLoadMoreSeqRef.current += 1
+    setLoadingMoreCategories(false)
     setCategoriesStatus('loading')
     setCategoriesError(null)
     setLoadMoreCategoriesError(null)
@@ -162,11 +170,13 @@ export default function ProductsAndCategoriesPage() {
     }
   }, [permissions.canAccessProducts])
 
-  // P2-1: Keep loaded categories intact and show explicit error + retry on Load More failure
+  // P2-1 & P2-2: Keep loaded categories intact, show explicit error + retry on Load More failure,
+  // and decouple load-more lock release from unrelated searches/reloads!
   const loadMoreCategories = async () => {
     if (loadingMoreCategories || categoriesStatus !== 'loaded') return
     if (categoriesCount !== null && categories.length >= categoriesCount) return
     const seq = catSeqRef.current
+    const moreSeq = ++catLoadMoreSeqRef.current
     setLoadingMoreCategories(true)
     setLoadMoreCategoriesError(null)
     try {
@@ -174,7 +184,7 @@ export default function ProductsAndCategoriesPage() {
         limit: TAXONOMY_PAGE_SIZE,
         offset: categories.length,
       })
-      if (seq !== catSeqRef.current) return
+      if (seq !== catSeqRef.current || moreSeq !== catLoadMoreSeqRef.current) return
       const extra = res.product_categories || []
       setCategories(prev => {
         const seen = new Set(prev.map(c => c.id))
@@ -182,21 +192,24 @@ export default function ProductsAndCategoriesPage() {
       })
       if (typeof res.count === 'number') setCategoriesCount(res.count)
     } catch (err) {
-      if (seq !== catSeqRef.current) return
+      if (seq !== catSeqRef.current || moreSeq !== catLoadMoreSeqRef.current) return
       setLoadMoreCategoriesError(
         err instanceof Error ? err.message : 'Failed to load more categories'
       )
     } finally {
-      if (seq === catSeqRef.current) setLoadingMoreCategories(false)
+      if (moreSeq === catLoadMoreSeqRef.current) setLoadingMoreCategories(false)
     }
   }
 
-  // P2-2: Server search & pagination for tags (>200 tags reachable)
+  // P2-2: Server search & pagination for tags (>200 tags reachable), fully decoupled from categories!
   const loadTags = React.useCallback(
     async (queryOverride?: string) => {
       if (!permissions.canAccessProducts) return
-      const q = (queryOverride !== undefined ? queryOverride : tagsQuery).trim()
+      const q = (queryOverride !== undefined ? queryOverride : tagsQueryRef.current).trim()
       const seq = ++tagSeqRef.current
+      tagLoadMoreSeqRef.current += 1
+      // Immediately clear any superseded Load More lock when starting a new search/reset!
+      setLoadingMoreTags(false)
       setTagsStatus('loading')
       setTagsError(null)
       setLoadMoreTagsError(null)
@@ -219,22 +232,23 @@ export default function ProductsAndCategoriesPage() {
         setTagsStatus('error')
       }
     },
-    [permissions.canAccessProducts, tagsQuery]
+    [permissions.canAccessProducts]
   )
 
   const loadMoreTags = async () => {
     if (loadingMoreTags || tagsStatus !== 'loaded') return
     if (tagsCount !== null && tags.length >= tagsCount) return
     const seq = tagSeqRef.current
+    const moreSeq = ++tagLoadMoreSeqRef.current
     setLoadingMoreTags(true)
     setLoadMoreTagsError(null)
     try {
       const res = await adminApi.listProductTags({
-        q: tagsQuery.trim() || undefined,
+        q: tagsQueryRef.current.trim() || undefined,
         limit: TAXONOMY_PAGE_SIZE,
         offset: tags.length,
       })
-      if (seq !== tagSeqRef.current) return
+      if (seq !== tagSeqRef.current || moreSeq !== tagLoadMoreSeqRef.current) return
       const extra = res.product_tags || []
       setTags(prev => {
         const seen = new Set(prev.map(tg => tg.id))
@@ -242,10 +256,10 @@ export default function ProductsAndCategoriesPage() {
       })
       if (typeof res.count === 'number') setTagsCount(res.count)
     } catch (err) {
-      if (seq !== tagSeqRef.current) return
+      if (seq !== tagSeqRef.current || moreSeq !== tagLoadMoreSeqRef.current) return
       setLoadMoreTagsError(err instanceof Error ? err.message : 'Failed to load more tags')
     } finally {
-      if (seq === tagSeqRef.current) setLoadingMoreTags(false)
+      if (moreSeq === tagLoadMoreSeqRef.current) setLoadingMoreTags(false)
     }
   }
 
@@ -257,20 +271,39 @@ export default function ProductsAndCategoriesPage() {
       setSpecsBatchError(false)
       return
     }
+    // P1-9: Capture per-product write generation BEFORE batch fetch starts!
+    const startGens: Record<string, number> = {}
+    for (const id of ids) {
+      startGens[id] = specWriteGenRef.current[id] ?? 0
+    }
     setSpecsBatchError(false)
     setSpecStatusByProductId(prev => {
       const next = { ...prev }
-      for (const id of ids) next[id] = 'loading'
+      for (const id of ids) {
+        if (prev[id] !== 'loaded') next[id] = 'loading'
+      }
       return next
     })
     try {
       const specRes = await adminApi.listProductPricingSpecsBatch(ids, signal)
       if (signal?.aborted || seq !== specBatchSeqRef.current) return
       const returnedSpecs = specRes.specs || {}
-      setSpecsByProductId(prev => ({ ...prev, ...returnedSpecs }))
+      setSpecsByProductId(prev => {
+        const next = { ...prev }
+        for (const id of ids) {
+          // P1-9: Skip overwriting any product saved locally AFTER this batch request began!
+          if ((specWriteGenRef.current[id] ?? 0) > (startGens[id] ?? 0)) continue
+          if (returnedSpecs[id]) next[id] = returnedSpecs[id]
+          else delete next[id]
+        }
+        return next
+      })
       setSpecStatusByProductId(prev => {
         const next = { ...prev }
-        for (const id of ids) next[id] = 'loaded'
+        for (const id of ids) {
+          if ((specWriteGenRef.current[id] ?? 0) > (startGens[id] ?? 0)) continue
+          next[id] = 'loaded'
+        }
         return next
       })
       setSpecsBatchError(false)
@@ -279,6 +312,7 @@ export default function ProductsAndCategoriesPage() {
       setSpecStatusByProductId(prev => {
         const next = { ...prev }
         for (const id of ids) {
+          if ((specWriteGenRef.current[id] ?? 0) > (startGens[id] ?? 0)) continue
           // Keep any product already known via single-product save; mark unconfirmed items as unknown
           if (prev[id] !== 'loaded') next[id] = 'unknown'
         }
@@ -335,10 +369,14 @@ export default function ProductsAndCategoriesPage() {
     loadPricingSpecsForIds,
   ])
 
+  // P2-2: Strictly separate Effects for categories vs tags so tag search NEVER restarts category fetch!
   React.useEffect(() => {
     void loadCategories()
-    void loadTags()
-  }, [loadCategories, loadTags])
+  }, [loadCategories])
+
+  React.useEffect(() => {
+    void loadTags('')
+  }, [loadTags])
 
   React.useEffect(() => {
     void loadProducts()
@@ -352,6 +390,10 @@ export default function ProductsAndCategoriesPage() {
     () => resolveHighCustomCategoryIds(categories),
     [categories]
   )
+  // P1-9: When category tree is incomplete (loading/error or truncated < count), do NOT assert "Default Standard"!
+  const categoriesIncomplete =
+    categoriesStatus !== 'loaded' ||
+    (categoriesCount !== null && categories.length < categoriesCount)
 
   if (!permissions.canAccessProducts) {
     return (
@@ -730,6 +772,15 @@ export default function ProductsAndCategoriesPage() {
                                 {t('疑似定制品 · 请在详情核对', 'Possible quote item · Check detail')}
                               </div>
                             </div>
+                          ) : categoriesIncomplete ? (
+                            <div className="flex flex-col gap-0.5" data-testid={`pricing-incomplete-cats-${prod.id}`}>
+                              <Badge variant="warning" className="w-fit text-[11px]">
+                                {t('分类未全载', 'Categories Incomplete')}
+                              </Badge>
+                              <div className="text-xs text-muted-foreground">
+                                {t('分类未全载 · 请在详情核对', 'Categories incomplete · Check detail')}
+                              </div>
+                            </div>
                           ) : (
                             <div className="flex flex-col gap-0.5">
                               <Badge variant="outline" className="w-fit text-[11px]">
@@ -1000,7 +1051,7 @@ export default function ProductsAndCategoriesPage() {
         onRetryTags={() => void loadTags()}
         onLoadMoreTags={() => void loadMoreTags()}
         onSearchTags={q => {
-          setTagsQuery(q)
+          tagsQueryRef.current = q
           void loadTags(q)
         }}
         onProductSaved={(saved, created, originSheetInstanceId) => {
@@ -1011,7 +1062,9 @@ export default function ProductsAndCategoriesPage() {
           void loadProducts()
         }}
         onPricingSaved={(prodId, spec) => {
-          // P1-9: Mark ONLY this saved productId as loaded; preserve `unknown` on other products!
+          // P1-9: Increment per-product write generation so any in-flight batch GET skips overwriting
+          // this newer single-product pricing save, and mark ONLY this productId as loaded!
+          specWriteGenRef.current[prodId] = (specWriteGenRef.current[prodId] ?? 0) + 1
           setSpecsByProductId(prev => ({ ...prev, [prodId]: spec }))
           setSpecStatusByProductId(prev => ({ ...prev, [prodId]: 'loaded' }))
         }}
