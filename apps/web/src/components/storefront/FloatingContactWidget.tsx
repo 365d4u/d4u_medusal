@@ -4,7 +4,9 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronRight, ChevronUp } from 'lucide-react'
+import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
+import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   FLOATING_CONTACT_CHANNELS,
   SITE_CONTACT_CONFIG,
@@ -19,39 +21,22 @@ function BrandBadgeGlyph() {
   return (
     <span
       aria-hidden="true"
+      data-testid="floating-contact-brand-badge"
       className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#111111]"
     >
-      <svg
-        viewBox="0 0 34 34"
-        fill="none"
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={SITE_BRAND_ASSETS.logoLight}
+        alt=""
         aria-hidden="true"
-        className="h-[34px] w-[34px]"
-      >
-        <text
-          x="17"
-          y="15.4"
-          textAnchor="middle"
-          fill="#FFFFFF"
-          fontFamily='var(--font-d4u-sans), "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif'
-          fontSize="9.8"
-          fontWeight="700"
-          letterSpacing="0.015em"
-        >
-          365
-        </text>
-        <text
-          x="17"
-          y="25"
-          textAnchor="middle"
-          fill="#FFFFFF"
-          fontFamily='var(--font-d4u-sans), "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif'
-          fontSize="9.1"
-          fontWeight="700"
-          letterSpacing="0.03em"
-        >
-          D4U
-        </text>
-      </svg>
+        draggable={false}
+        width={BRAND_LOGO_INTRINSIC_SIZE.width}
+        height={BRAND_LOGO_INTRINSIC_SIZE.height}
+        loading="eager"
+        decoding="async"
+        data-testid="floating-contact-brand-logo"
+        className="block h-[19px] w-[21px] object-contain select-none pointer-events-none"
+      />
     </span>
   )
 }

@@ -23,6 +23,7 @@ import {
   DAILY_SHIPMENTS_API_PATH,
   DAILY_SHIPMENTS_UPSTREAM_PATH,
 } from '../src/lib/daily-shipments.ts'
+import { SITE_BRAND_ASSETS } from '../src/lib/site-assets.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
@@ -233,6 +234,35 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
         `Stale combined WhatsApp / SMS 617-309-7363 copy found in ${rel}`
       )
     }
+  })
+
+  it('Item 249: renders official c365/brand/ CDN white logo from site-assets.ts with zero handwritten SVG text', () => {
+    assert.match(
+      SITE_BRAND_ASSETS.logoLight,
+      /^https:\/\/img\.365(?:4u\.top|d4u\.com)\/c365\/brand\/logo-365d4u-light\.png$/
+    )
+    const widgetSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/storefront/FloatingContactWidget.tsx'),
+      'utf8'
+    )
+    assert.match(
+      widgetSrc,
+      /import\s+\{\s*SITE_BRAND_ASSETS\s*\}\s+from\s+['"]@\/lib\/site-assets['"]/
+    )
+    assert.ok(
+      widgetSrc.includes('SITE_BRAND_ASSETS.logoLight'),
+      'FloatingContactWidget.tsx must load SITE_BRAND_ASSETS.logoLight'
+    )
+    assert.equal(
+      /<text[\s>]/i.test(widgetSrc),
+      false,
+      'FloatingContactWidget.tsx must not contain handwritten SVG <text> brand markup'
+    )
+    assert.match(widgetSrc, /object-contain/)
+    assert.match(widgetSrc, /select-none/)
+    assert.match(widgetSrc, /pointer-events-none/)
+    assert.match(widgetSrc, /alt=""/)
+    assert.match(widgetSrc, /draggable=\{false\}/)
   })
 })
 
@@ -471,12 +501,14 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       mobile?: boolean
       useFakeClock?: boolean
       allowExpected404ConsoleError?: boolean
+      deviceScaleFactor?: number
     } = {}
   ): Promise<Page> {
     const mobile = options.mobile ?? viewport.width < 768
     const page = await browser.newPage({
       baseURL: origin,
       viewport,
+      deviceScaleFactor: options.deviceScaleFactor,
       isMobile: mobile,
       hasTouch: mobile,
     })
@@ -535,6 +567,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         }
         return route.continue()
       }
+      if (
+        url.href === SITE_BRAND_ASSETS.logoLight ||
+        url.href === SITE_BRAND_ASSETS.logoDark
+      ) {
+        return route.continue()
+      }
       if (url.pathname.startsWith('/store/payment-cards/')) {
         return route.fulfill({
           json: {
@@ -570,11 +608,114 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   }
 
+  async function assertOfficialTriggerBrandLogo(page: Page, label: string) {
+    const trigger = page.getByTestId('floating-contact-trigger')
+    const logo = trigger.getByTestId('floating-contact-brand-logo')
+    await logo.waitFor()
+
+    assert.equal(
+      await trigger.locator('svg text').count(),
+      0,
+      `[${label}] Trigger must not contain handwritten SVG <text> markup`
+    )
+    assert.equal(
+      await logo.count(),
+      1,
+      `[${label}] Trigger must render exactly one official brand logo <img>`
+    )
+
+    await page.waitForFunction(() => {
+      const img = document.querySelector<HTMLImageElement>(
+        '[data-testid="floating-contact-trigger"] [data-testid="floating-contact-brand-logo"]'
+      )
+      return Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0)
+    })
+
+    const metrics = await page.evaluate(() => {
+      const badge = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-brand-badge"]'
+      )
+      const img = document.querySelector<HTMLImageElement>(
+        '[data-testid="floating-contact-brand-logo"]'
+      )
+      if (!badge || !img) return null
+      const badgeRect = badge.getBoundingClientRect()
+      const imgRect = img.getBoundingClientRect()
+      const badgeStyle = getComputedStyle(badge)
+      const imgStyle = getComputedStyle(img)
+      return {
+        src: img.getAttribute('src'),
+        currentSrc: img.currentSrc,
+        alt: img.getAttribute('alt'),
+        ariaHidden: img.getAttribute('aria-hidden'),
+        draggable: img.draggable,
+        complete: img.complete,
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        objectFit: imgStyle.objectFit,
+        pointerEvents: imgStyle.pointerEvents,
+        userSelect: imgStyle.userSelect,
+        badgeBg: badgeStyle.backgroundColor,
+        badgeRect: {
+          x: badgeRect.x,
+          y: badgeRect.y,
+          width: badgeRect.width,
+          height: badgeRect.height,
+        },
+        imgRect: {
+          x: imgRect.x,
+          y: imgRect.y,
+          width: imgRect.width,
+          height: imgRect.height,
+        },
+      }
+    })
+
+    assert.ok(metrics, `[${label}] Missing brand badge or logo element`)
+    assert.equal(metrics.src, SITE_BRAND_ASSETS.logoLight)
+    assert.ok(
+      metrics.currentSrc.includes('/c365/brand/'),
+      `[${label}] Expected official /c365/brand/ CDN asset, got ${metrics.currentSrc}`
+    )
+    assert.equal(metrics.alt, '')
+    assert.equal(metrics.ariaHidden, 'true')
+    assert.equal(metrics.draggable, false)
+    assert.equal(metrics.complete, true)
+    assert.ok(
+      metrics.naturalWidth > 0 && metrics.naturalHeight > 0,
+      `[${label}] Official CDN brand logo failed to decode: ${metrics.naturalWidth}x${metrics.naturalHeight}`
+    )
+    assert.equal(metrics.objectFit, 'contain')
+    assert.equal(metrics.pointerEvents, 'none')
+    assert.equal(metrics.badgeBg, 'rgb(17, 17, 17)')
+
+    // Logo must stay cleanly inset and optically centered inside the #111111 badge circle
+    const badgeCx = metrics.badgeRect.x + metrics.badgeRect.width / 2
+    const badgeCy = metrics.badgeRect.y + metrics.badgeRect.height / 2
+    const imgCx = metrics.imgRect.x + metrics.imgRect.width / 2
+    const imgCy = metrics.imgRect.y + metrics.imgRect.height / 2
+    assert.ok(
+      Math.abs(badgeCx - imgCx) <= 1.5 && Math.abs(badgeCy - imgCy) <= 1.5,
+      `[${label}] Official brand logo is off-center inside badge: badge=(${badgeCx},${badgeCy}), img=(${imgCx},${imgCy})`
+    )
+    assert.ok(
+      metrics.imgRect.x > metrics.badgeRect.x &&
+        metrics.imgRect.y > metrics.badgeRect.y &&
+        metrics.imgRect.x + metrics.imgRect.width < metrics.badgeRect.x + metrics.badgeRect.width &&
+        metrics.imgRect.y + metrics.imgRect.height < metrics.badgeRect.y + metrics.badgeRect.height,
+      `[${label}] Official brand logo must stay cleanly inside the badge bounds`
+    )
+  }
+
   it('renders collapsed on desktop home, expands with all 3 channels + Opt-in link, never overlaps DailyShipmentsToast, and supports Esc & outside-click focus return', async (t) => {
     const page = await openPage(
       t,
       { width: 1440, height: 900 },
-      { mobile: false, useFakeClock: true }
+      {
+        mobile: false,
+        useFakeClock: true,
+        deviceScaleFactor: process.env.ITEM244_SCREENSHOT_PATH ? 2 : undefined,
+      }
     )
 
     const shipmentsResp = page.waitForResponse(origin + DAILY_SHIPMENTS_API_PATH)
@@ -589,10 +730,11 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const trigger = page.getByTestId('floating-contact-trigger')
     await trigger.waitFor()
 
-    // Collapsed by default — M1 white monochrome pill with 365/D4U mark, "Contact us", and upward chevron
+    // Collapsed by default — M1 white monochrome pill with official CDN white logo in #111111 badge, "Contact us", and upward chevron
     assert.equal(await widget.getAttribute('data-open'), 'false')
     assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
     assert.match((await trigger.textContent()) ?? '', /Contact us/)
+    await assertOfficialTriggerBrandLogo(page, 'desktop / collapsed')
     const triggerChevron = page.getByTestId('floating-contact-trigger-chevron')
     assert.match((await triggerChevron.getAttribute('class')) ?? '', /\brotate-0\b/)
 
@@ -694,9 +836,13 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       await mkdir(path.dirname(process.env.ITEM244_SCREENSHOT_PATH), {
         recursive: true,
       })
+      const useBottomRightClip = process.env.ITEM244_DESKTOP_CLIP === '1'
       await page.screenshot({
         path: process.env.ITEM244_SCREENSHOT_PATH,
         fullPage: false,
+        clip: useBottomRightClip
+          ? { x: 920, y: 420, width: 520, height: 480 }
+          : undefined,
       })
     }
 
@@ -828,7 +974,14 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       { width: 360, height: 640 },
       { width: 390, height: 844 },
     ]) {
-      const page = await openPage(t, vp, { mobile: true, useFakeClock: true })
+      const page = await openPage(t, vp, {
+        mobile: true,
+        useFakeClock: true,
+        deviceScaleFactor:
+          process.env.ITEM244_MOBILE_SCREENSHOT_PATH && vp.width === 390
+            ? 2
+            : undefined,
+      })
       const shipmentsResp = page.waitForResponse(
         origin + DAILY_SHIPMENTS_API_PATH
       )
@@ -840,6 +993,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const trigger = page.getByTestId('floating-contact-trigger')
       await toastCard.waitFor()
       await trigger.waitFor()
+      await assertOfficialTriggerBrandLogo(page, `mobile ${vp.width}x${vp.height} /`)
 
       const toastBox = await toastCard.boundingBox()
       const triggerBox = await trigger.boundingBox()
