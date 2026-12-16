@@ -1,0 +1,43 @@
+import { existsSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const ADMIN_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('@/')) {
+      const rel = specifier.slice(2)
+      const candidates = [
+        path.join(ADMIN_SRC_DIR, `${rel}.ts`),
+        path.join(ADMIN_SRC_DIR, `${rel}.tsx`),
+        path.join(ADMIN_SRC_DIR, rel, 'index.ts'),
+      ]
+      for (const candidate of candidates) {
+        if (existsSync(candidate)) {
+          return nextResolve(pathToFileURL(candidate).href, context)
+        }
+      }
+    }
+    try {
+      return nextResolve(specifier, context)
+    } catch (err) {
+      if (
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        err.code === 'ERR_MODULE_NOT_FOUND' &&
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
+        !/\.[a-z0-9]+$/i.test(specifier) &&
+        context.parentURL
+      ) {
+        const candidate = new URL(`${specifier}.ts`, context.parentURL)
+        if (existsSync(fileURLToPath(candidate))) {
+          return nextResolve(candidate.href, context)
+        }
+      }
+      throw err
+    }
+  },
+})
