@@ -1,0 +1,512 @@
+export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
+
+export interface StaffGrant {
+  enabled: boolean
+  super_admin: boolean
+  pages: string[]
+  create_invoices: boolean
+  manage_payment_limit: boolean
+  custom_order_role?: StaffRole
+  updated_by?: string
+  updated_at?: string
+}
+
+export interface StaffIamProfile {
+  subject: string
+  display_name: string
+  email: string | null
+  avatar_url: string | null
+}
+
+export interface StaffPageDefinition {
+  id: string
+  label: string
+  paths?: string[]
+}
+
+export interface StaffSession {
+  authenticated: boolean
+  pending_access?: boolean
+  grant: StaffGrant | null
+  auth_provider: string | null
+  iam_profile: StaffIamProfile | null
+  user?: {
+    id?: string
+    email?: string | null
+    first_name?: string | null
+    last_name?: string | null
+  } | null
+  pages: StaffPageDefinition[]
+}
+
+export interface StaffIamPublicConfig {
+  enabled: boolean
+  password_login_enabled: boolean
+  legacy_feishu_enabled: boolean
+  start_path: string
+  logout_path: string
+}
+
+export type FulfillmentStageNo = 1 | 2 | 3 | 4
+export type CustomOrderDbStatus = 'draft' | 'active' | 'shipped' | 'completed' | 'cancelled'
+export type ArtifactKind =
+  | 'concept_sketch'
+  | 'cad_3d_render'
+  | 'wax_model'
+  | 'production_qc_photo'
+  | 'production_qc_video'
+  | 'packaging_photo'
+  | 'other'
+export type ArtifactReviewDecision = 'approved' | 'revision_requested'
+export type ArtifactReviewStatus = 'pending_review' | ArtifactReviewDecision
+export type PaymentCardEffectiveStatus = 'open' | 'processing' | 'paid' | 'cancelled' | 'expired'
+export type PaymentCardItemKind =
+  | 'new_draft_deposit'
+  | 'active_order_installment'
+  | 'active_order_balance'
+export type OutboxDeliveryChannel = 'webhook' | 'amqp' | 'customer_email'
+export type OutboxStatus = 'pending' | 'processing' | 'delivered' | 'dead_letter'
+export type RefundStatus = 'pending' | 'succeeded' | 'failed'
+
+export interface WorkbenchActor {
+  staff_id: string
+  role: StaffRole
+  is_superadmin: boolean
+  can_override_stage_1_to_3: boolean
+  can_override_stage_4: boolean
+  can_exempt_ocean: boolean
+  can_finance: boolean
+  can_admin: boolean
+}
+
+export interface WorkbenchContext {
+  actor: WorkbenchActor
+  ocean_policy: {
+    enabled: boolean
+    limit_cents: number
+    currency_code: string
+  }
+  policies: Array<{
+    code: string
+    name: string
+    mode: string
+    stages_json: Record<string, unknown>
+    lock_final_shipment_full_payment: boolean
+    is_default: boolean
+  }>
+  default_sku: string
+  storefront_origin: string | null
+}
+
+export interface CustomOrderSpecs {
+  metal_type?: string
+  ring_size_or_dimension?: string
+  main_stone?: string
+  side_stones?: string
+  engraving_text?: string
+  craftsmanship_notes?: string
+  reference_product_id?: string
+  reference_variant_id?: string
+  reference_image_urls?: string[]
+  custom_attributes?: Record<string, string | number | boolean | null>
+  note?: string
+}
+
+export interface CustomOrderRecord {
+  id: string
+  order_no: string
+  bundle_group_no: string | null
+  medusa_order_id: string | null
+  customer_id: string
+  customer_email: string
+  title: string
+  status: CustomOrderDbStatus
+  current_stage: FulfillmentStageNo
+  stage_started: boolean
+  product_id: string
+  variant_id: string
+  sku: string
+  product_classification: string
+  requires_shipping: boolean
+  is_billable_digital_good: boolean
+  currency_code: string
+  product_total_cents: number
+  shipping_fee_cents: number
+  paid_total_cents: number
+  refunded_total_cents: number
+  threshold_policy_code: string
+  spec_json: CustomOrderSpecs | null
+  staff_id: string
+  version: number
+  promoted_at: string | null
+  cancelled_at: string | null
+  shipping_carrier?: string | null
+  tracking_number?: string | null
+  tracking_url?: string | null
+  shipped_at?: string | null
+  shipping_note?: string | null
+  completed_at?: string | null
+  completion_note?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface StageGateStatus {
+  stage_no: FulfillmentStageNo
+  stage_code: string
+  label: string
+  unlock_threshold_cents: number
+  is_already_unlocked: boolean
+  is_threshold_met: boolean
+  is_underfunded_after_repricing: boolean
+  shortfall_cents: number
+  previous_stage_artifact_approved: boolean
+  has_supervisor_override: boolean
+  can_auto_unlock: boolean
+  blocking_reasons: string[]
+  shortfall_message: string | null
+}
+
+export interface OrderProgressEvaluation {
+  custom_order_id: string
+  total_paid_cents: number
+  grand_total_cents: number
+  remaining_balance_cents: number
+  overpaid_cents: number
+  paid_ratio_bps: number
+  paid_percentage: number
+  is_fully_paid: boolean
+  is_promoted_from_draft: boolean
+  current_unlocked_stage: 0 | FulfillmentStageNo
+  next_stage_no: FulfillmentStageNo | null
+  next_stage_shortfall_cents: number
+  can_auto_unlock_next_stage: boolean
+  highest_threshold_met_stage_no: 0 | FulfillmentStageNo
+  can_ship?: boolean
+  ship_blocked_reason?: string | null
+  stages: StageGateStatus[]
+}
+
+export interface CustomOrderArtifactRecord {
+  id: string
+  custom_order_id: string
+  stage: FulfillmentStageNo
+  kind: ArtifactKind | string
+  url: string
+  title: string
+  media_urls: string[]
+  uploaded_by_staff_id: string
+  customer_confirmed_at: string | null
+  review_status?: ArtifactReviewStatus
+  review_channel?: string | null
+  reviewed_by?: string | null
+  reviewed_at?: string | null
+  review_note?: string | null
+  review_json?: {
+    decision?: string
+    evidence_note?: string
+    crm_message_ref?: string
+  } | null
+  notes: string | null
+  created_at: string
+}
+
+export interface CustomOrderQuoteRevisionRecord {
+  id: string
+  custom_order_id: string
+  revision_no: number
+  prev_product_total_cents: number
+  new_product_total_cents: number
+  prev_shipping_fee_cents: number
+  new_shipping_fee_cents: number
+  delta_cents: number
+  reason: string
+  customer_agreed: boolean
+  agreed_at: string | null
+  actor_staff_id: string
+  created_at: string
+}
+
+export interface CustomOrderStageOverrideRecord {
+  id: string
+  custom_order_id: string
+  target_stage: FulfillmentStageNo | null
+  override_type: string
+  reason: string
+  approval_ref: string | null
+  actor_staff_id: string
+  actor_role: string
+  created_at: string
+}
+
+export interface CustomOrderPaymentTrancheRecord {
+  id: string
+  custom_order_id: string
+  payment_card_id: string | null
+  amount_cents: number
+  refunded_cents?: number
+  pending_refund_cents?: number
+  refundable_cents?: number
+  effective_refundable_cents?: number
+  currency_code: string
+  provider: string
+  payment_method: string
+  provider_payment_id: string | null
+  status: string
+  paid_at: string
+  created_at: string
+}
+
+export interface CustomOrderDetailResponse {
+  can_ship?: boolean
+  ship_blocked_reason?: string | null
+  order_refundable_cents?: number
+  order: CustomOrderRecord
+  progress: OrderProgressEvaluation
+  artifacts: CustomOrderArtifactRecord[]
+  quote_revisions: CustomOrderQuoteRevisionRecord[]
+  stage_overrides: CustomOrderStageOverrideRecord[]
+  payments: CustomOrderPaymentTrancheRecord[]
+}
+
+export interface AdminPaymentCardItem {
+  target_type?: string
+  custom_order_id: string
+  custom_order_no: string
+  item_kind?: PaymentCardItemKind
+  label?: string
+  amount_cents: number
+  suggested_amount_cents: number
+  allow_amount_edit: false
+  allow_customer_deselect: boolean
+}
+
+export interface AdminPaymentCard {
+  id: string
+  card_no: string
+  customer_id: string
+  customer_email: string
+  status: PaymentCardEffectiveStatus
+  effective_status: PaymentCardEffectiveStatus
+  currency_code: string
+  total_amount_cents: number
+  settled_total_cents: number | null
+  ocean_over_limit: boolean
+  ocean_exempt?: boolean
+  allow_item_deselect: boolean
+  items: AdminPaymentCardItem[]
+  expires_at: string | null
+  paid_at: string | null
+  created_at: string
+  access_token?: string
+  share_path?: string
+  payment_url?: string
+}
+
+export interface OrderCenterSummary {
+  order_id: string
+  order_no: string
+  order_kind: 'standard' | 'custom' | 'invoice'
+  source: string
+  order_status: string
+  payment_status: string
+  refund_status: string
+  fulfillment_status: string
+  risk_status: string
+  currency_code: string
+  minor_digits: number | null
+  amounts: {
+    total_minor: number
+    captured_minor: number
+    refunded_minor: number
+    net_minor: number
+    due_minor: number
+    overpaid_minor: number
+  } | null
+  custom_stage: 0 | 1 | 2 | 3 | 4 | null
+  version: string
+  created_at: string
+  updated_at: string
+  customer_email?: string | null
+  title?: string | null
+  subtitle?: string | null
+  staff_name?: string | null
+}
+
+export interface OrderCenterDetail extends OrderCenterSummary {
+  custom: {
+    custom_order_id: string
+    version: number
+    quote_revision: number
+    product_minor: number
+    shipping_minor: number
+    stages: Array<{ stage: 1 | 2 | 3 | 4; threshold_minor: number; previous_approved: boolean }>
+    artifacts: Array<{ id: string; stage: 1 | 2 | 3 | 4; kind: string; review_status: string }>
+  } | null
+  aliases: Array<{ source: string; value: string }>
+  review_reasons: string[]
+  allowed_actions: string[]
+  blocked_actions: Record<string, string>
+  items?: Array<{ id?: string; title: string; quantity: number; unit_price: number; variant_sku?: string }>
+  shipping_address?: {
+    first_name?: string
+    last_name?: string
+    address_1?: string
+    address_2?: string
+    city?: string
+    province?: string
+    postal_code?: string
+    country_code?: string
+    phone?: string
+  } | null
+}
+
+export interface PaymentAnomalyRecord {
+  kind: 'capture' | 'refund' | 'checkout' | string
+  gateway_family: string | null
+  psp_transaction_id: string | null
+  target_type: string | null
+  target_ref: string | null
+  session_id: string | null
+  amount_minor: number | string | null
+  currency_code: string | null
+  status: string | null
+  note: string | null
+  psp_refund_id: string | null
+  updated_at: string | null
+}
+
+export interface CustomRefundRecord {
+  id: string
+  refund_no: string
+  custom_order_id: string | null
+  tranche_id: string | null
+  payment_intent_id: string | null
+  amount_cents: number
+  currency_code: string
+  provider: string
+  provider_family: string
+  provider_refund_id: string | null
+  status: RefundStatus
+  reason: string
+  actor_staff_id: string
+  failure_reason: string | null
+  completed_at: string | null
+  created_at: string
+  can_admin_close: boolean
+  closed_by: string | null
+  closed_at: string | null
+  closure_reason: string | null
+}
+
+export interface CustomOutboxEventRecord {
+  id: string
+  delivery_channel?: OutboxDeliveryChannel | string
+  event_key: string
+  aggregate_type: string
+  aggregate_id: string
+  event_type: string
+  schema_version: string
+  status: OutboxStatus
+  attempts: number
+  max_attempts: number
+  next_retry_at: string
+  last_error: string | null
+  delivered_at: string | null
+  locked_at: string | null
+  created_at: string
+}
+
+export interface LegacyWpOrderRecord {
+  id: number | string
+  number?: string
+  status?: string
+  date_created?: string
+  total?: string | number
+  currency?: string
+  billing?: {
+    first_name?: string
+    last_name?: string
+    email?: string
+    phone?: string
+    address_1?: string
+    city?: string
+    state?: string
+    postcode?: string
+    country?: string
+  }
+  shipping?: {
+    first_name?: string
+    last_name?: string
+    address_1?: string
+    city?: string
+    state?: string
+    postcode?: string
+    country?: string
+  }
+  line_items?: Array<{
+    id?: number | string
+    name?: string
+    title?: string
+    quantity?: number
+    total?: string | number
+    sku?: string
+  }>
+  customer_note?: string
+}
+
+export interface LegacyInvoiceRecord {
+  id: string
+  display_id: number | string
+  created_at: string
+  paid_at?: string | null
+  amount: number
+  currency_code: string
+  status: 'paid' | 'unpaid' | 'canceled' | string
+  email: string
+  invoice_email?: string
+  note?: string
+  customer_note?: string
+  payment_path?: string
+  payment_url?: string
+  created_by?: string
+  items?: Array<{ title: string; quantity: number; unit_price: number; thumbnail?: string }>
+}
+
+export interface AdminCustomerSummary {
+  id: string
+  email: string
+  first_name?: string | null
+  last_name?: string | null
+  phone?: string | null
+  created_at?: string
+}
+
+export interface AdminProductSummary {
+  id: string
+  title: string
+  handle?: string | null
+  status?: string | null
+  thumbnail?: string | null
+}
+
+export interface ProductPricingSpecResponse {
+  product_id: string
+  spec: {
+    pricing_mode: 'standard' | 'custom_quote'
+    currency_code: string
+    deposit_cents: number | null
+    estimated_total_min_cents: number | null
+    estimated_total_max_cents: number | null
+    estimated_price_note: string | null
+  } | null
+  resolved_pricing: {
+    pricing_mode: 'standard' | 'custom_quote'
+    currency_code: string
+    deposit_cents: number | null
+    estimated_total_min_cents: number | null
+    estimated_total_max_cents: number | null
+    estimated_price_note: string | null
+  }
+  source: 'spec' | 'legacy_heuristic' | 'default_standard'
+}
