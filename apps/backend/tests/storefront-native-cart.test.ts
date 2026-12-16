@@ -26,6 +26,7 @@ import { POST as ship } from '../src/api/store/carts/[id]/shipping-methods/route
 import { POST as complete } from '../src/api/store/carts/[id]/complete/route'
 import { POST as bind } from '../src/api/store/carts/[id]/customer/route'
 import { database } from '../src/modules/payment-shared/security'
+import { nativeCustomTaxonomy } from './native-custom-taxonomy'
 import { migrateFavorites, migrateV9 } from './storefront-fixture'
 
 // Native module/link migrations need their own database, not a shared schema.
@@ -110,6 +111,8 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 native addToCartWorkflow, lin
     assert.equal((await container.resolve(Modules.PRODUCT).listProductVariants({product_id:custom.map(p=>p.id)})).length,3)
     assert.equal((await runCustomProductPricingMigration({products:again,pricing,db:pool,apply:true})).counts.inserted,0)
   })
+  await t.test('Medusa consolidates custom categories, quotes and live legacy filters idempotently',()=>
+    nativeCustomTaxonomy(container,pool,channel.id,profile.id))
   const [ring,other] = product.variants!
   const create = async (quantity:number, member=false) => (await createCartWorkflow(container).run({input:{
     region_id:region.id,sales_channel_id:channel.id,...(member && {customer_id:customer.id}),

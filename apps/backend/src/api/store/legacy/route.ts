@@ -2,6 +2,7 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
+import {legacyCategories} from '../../../lib/legacy-categories'
 import {popularity} from '../../../modules/legacy-content/product-favorites'
 import {projectStoreProduct,storeProductDataById} from '../../../lib/store-product-pricing'
 import {comparePrice,priceAmount} from '../../../lib/storefront-pricing'
@@ -20,7 +21,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const action = String(req.query.action || "")
   const content: any = req.scope.resolve(LEGACY_CONTENT)
   const getContent = async (key: string) => (await content.listContentRecords({ key }))[0]?.payload
-  if (["homepage_settings", "category_tree_all", "all_tags", "store", "feishu_daily_shipments", "waterfall_ads", "global_policies"].includes(action)) {
+  if (["homepage_settings", "all_tags", "store", "feishu_daily_shipments", "waterfall_ads", "global_policies"].includes(action)) {
     return res.json(await getContent(action) || {})
   }
   if (["reviews","product_reviews"].includes(action)) {
@@ -45,9 +46,9 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     return res.json({reviews:reviews.slice((page-1)*size,page*size),total:reviews.length,current_page:page,max_pages:Math.ceil(reviews.length/size)})
   }
   if (action === "top_ads") return res.json({ status: 200, data: {top_ads: (await getContent("homepage_settings"))?.data?.top_ads || []} })
-  if (action === "category_tree") {
-    const tree: any[] = await getContent("category_tree_all") || []
-    return res.json(tree.find((c: any) => c.slug === req.query.slug)?.children || [])
+  if (action === "category_tree" || action === "category_tree_all") {
+    const {tree,bySlug} = await legacyCategories(managementDb(),await getContent("category_tree_all"))
+    return res.json(action === "category_tree_all" ? tree : bySlug.get(String(req.query.slug))?.children ?? [])
   }
   const service = req.scope.resolve(Modules.PRODUCT)
   // The compatibility response always derives from native published Medusa products.
@@ -61,8 +62,11 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       }))
     try {cachedCatalog=await pendingCatalog;cachedAt=Date.now()} finally {pendingCatalog=undefined}
   }
-  const data = await storeProductDataById(managementDb(),cachedCatalog!.map(p=>p.medusa_id))
-  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(p),data.get(p.medusa_id)!))
+  const db = managementDb()
+  const [data,taxonomy] = await Promise.all([
+    storeProductDataById(db,cachedCatalog!.map(p=>p.medusa_id)),legacyCategories(db),
+  ])
+  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(taxonomy.project(p)),data.get(p.medusa_id)!))
   if(action==="wishlist")return res.json({products:catalog.filter(p=>String(req.query.ids||"").split(',').includes(p.medusa_id))})
   if (action === "resolve_handle") {
     const found=catalog.find(p=>p.original_url && decodeURIComponent(p.original_url)===`/product/${String(req.query.handle)}/`)
