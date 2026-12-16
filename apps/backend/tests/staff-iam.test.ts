@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { createHash, createHmac, hkdfSync, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -17,9 +17,10 @@ import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-lo
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { Migration20261214150000 as Migration } from '../src/modules/staff-iam/migrations/Migration20261214150000'
 import { Migration20261214210000 as LifetimeMigration } from '../src/modules/staff-iam/migrations/Migration20261214210000'
+import { Migration20261216210000 as ConsoleMigration } from '../src/modules/staff-iam/migrations/Migration20261216210000'
 import { iamConfig, iamIssues, passwordEnabled } from '../src/modules/staff-iam/config'
 import { createClient, IamUnavailableError } from '../src/modules/staff-iam/client'
-import { safeReturn } from '../src/modules/staff-iam/http'
+import { isTrustedConsoleBff, safeConsoleReturn, safeReturn } from '../src/modules/staff-iam/http'
 import { randomToken, seal, open, validateSession } from '../src/modules/staff-iam/sessions'
 import { safeAvatarUrl } from '../src/modules/staff-iam/store'
 import { fixture } from './customization-fixture'
@@ -68,6 +69,61 @@ test('staff-only configuration and projection boundaries', () => {
   assert.equal(redactWooUrl(prefix+'/callback?code='+value+'&state=anything'),prefix+'/callback')
 })
 
+test('console configuration requires an exact origin, independent BFF secret and valid logout URL', () => {
+  const env = makeEnv('https://issuer.test','https://backend.test')
+  const origin = 'https://admin.365d4u.com'
+  const development = { ...env,STAFF_CONSOLE_ORIGIN:'http://localhost:3002' }
+  const production = { ...env,STAFF_CONSOLE_ORIGIN:origin,NODE_ENV:'production' }
+  assert.equal(iamConfig(env).consoleBffSecret,undefined)
+  const derived = iamConfig(development)
+  assert.equal(derived.consoleBffSecret,Buffer.from(hkdfSync('sha256',derived.key,'',
+    'd4u/staff-iam-console-bff/v1',32)).toString('base64url'))
+  assert.equal(derived.consoleLogoutRedirect,development.STAFF_CONSOLE_ORIGIN+'/login')
+  assert.deepEqual(iamIssues(development,true),['STAFF_CONSOLE_BFF_SECRET'])
+  assert(runtimeIssues(production).includes('STAFF_CONSOLE_BFF_SECRET'))
+  assert.throws(() => iamConfig(production))
+  assert.throws(() => iamConfig({ ...development,BUSINESS_ENVIRONMENT:'production' }))
+  for (const value of [origin+'/',origin+'/path',origin+'?a',origin+'#a','bad','https://a@b.test','http://admin.test'])
+    assert(iamIssues({ ...env,STAFF_CONSOLE_ORIGIN:value },false).includes('STAFF_CONSOLE_ORIGIN'))
+  for (const value of ['bad','http://admin.test/login',origin+'/login?x','https://a@b.test/login'])
+    assert(iamIssues({ ...development,STAFF_CONSOLE_LOGOUT_REDIRECT_URI:value },false)
+      .includes('STAFF_CONSOLE_LOGOUT_REDIRECT_URI'))
+  for (const config of [development,production]) {
+    for (const secret of [' '.repeat(40),'x'.repeat(31),env.JWT_SECRET,' '+env.COOKIE_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY])
+      assert.throws(() => iamConfig({ ...config,STAFF_CONSOLE_BFF_SECRET:secret }))
+    const explicit = iamConfig({ ...config,STAFF_CONSOLE_BFF_SECRET:'x'.repeat(32),
+      STAFF_CONSOLE_LOGOUT_REDIRECT_URI:origin+'/signed-out' })
+    assert.equal(explicit.consoleBffSecret,'x'.repeat(32))
+    assert.equal(explicit.consoleLogoutRedirect,origin+'/signed-out')
+  }
+})
+
+test('BFF trust requires a matching key and origin, allowing absent origins for reads only', () => {
+  const origin = 'http://localhost:3002', secret = randomToken()
+  const env = makeEnv('https://issuer.test','https://backend.test')
+  const config = iamConfig({ ...env,STAFF_CONSOLE_ORIGIN:origin,STAFF_CONSOLE_BFF_SECRET:secret })
+  const trusted = (method:string,from?:string,key?:string,settings=config) => isTrustedConsoleBff({
+    method,get(name:string) { return name === 'origin' ? from : key },
+  } as any,settings)
+  for (const method of ['GET','HEAD','POST','PUT','PATCH','DELETE']) {
+    assert(trusted(method,origin,secret))
+    assert.equal(trusted(method,undefined,secret),['GET','HEAD'].includes(method))
+    assert(!trusted(method,'https://other.test',secret))
+    assert(!trusted(method,origin,secret,iamConfig(env)))
+    for (const key of [undefined,'short',randomToken(),'é'.repeat(secret.length)]) assert(!trusted(method,origin,key))
+  }
+})
+
+test('console return paths exclude external, login, API and encoded redirects', () => {
+  for (const path of ['/','/?tab=1','/orders?page=2#open','/staff-access','/login-history','/apiary','/orders/%E4%B8%AD'])
+    assert.equal(safeConsoleReturn(path),path)
+  for (const value of [null,{},['/orders'],0,'','relative','https://elsewhere.test','//other','/\\other','/a//b',
+    '/a/ b','/a\nb','/a\x00b','/a\x7fb','/%2fother','/%5Cother','/a?next=%2F','/#%5c','/a%20b','/%09',
+    '/%0D%0A','/%7f','/%252Fother','/%255cother','/bad%','/login','/login?x','/login#x','/LOGIN/','/%6cogin',
+    '/api','/api/auth','/API/me','/a/../api/x','/a/%2e%2e/login','/%61pi/logout','/x?next=//evil'])
+    assert.equal(safeConsoleReturn(value),'/',String(value))
+})
+
 test('persistent IAM cookie lifetime is a bounded integer in all environments', () => {
   const env = makeEnv('https://issuer.test','https://backend.test')
   assert.equal(iamConfig(env).cookieMaxAgeMs,2592000000)
@@ -110,7 +166,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL`)
   await nativeReadFixture(pg)
   async function migrate(direction: 'up'|'down') {
-    const migrations = [new Migration(null!,null!),new LifetimeMigration(null!,null!)]
+    const migrations = [new Migration(null!,null!),new LifetimeMigration(null!,null!),new ConsoleMigration(null!,null!)]
     for (const migration of direction === 'up' ? migrations : migrations.reverse()) {
       await migration[direction]()
       for (const sql of migration.getQueries()) await pg.query(String(sql))
@@ -127,6 +183,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   const origin = await listen(upstream), base = await listen(app)
   const env = makeEnv(origin,base)
   delete process.env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS
+  delete process.env.STAFF_CONSOLE_ORIGIN
+  delete process.env.STAFF_CONSOLE_BFF_SECRET
+  delete process.env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI
   Object.assign(process.env,env)
   const config = iamConfig()
   const codes = new Map<string,URLSearchParams>(), users = new Map<string,any>()
@@ -270,6 +329,11 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   let onArrival: (() => void) | undefined
   app.use((req:any,_res,next) => { req.scope=scope; onArrival?.(); next() })
   app.get('/fixture/check/session',(req:any,res) => res.sendStatus(req.session.auth_context ? 200 : 401))
+  app.get('/fixture/check/customer',(req:any,res) => res.json(req.session.auth_context ?? null))
+  app.get('/fixture/customer',(req:any,res) => {
+    req.session.auth_context = { actor_id:'cus_fixture',actor_type:'customer',auth_provider:'customer-emailpass' }
+    res.sendStatus(200)
+  })
   app.get('/fixture/:provider',(req:any,res) => {
     req.session.auth_context = { actor_id:adminId, actor_type:'user',auth_provider:req.params.provider }
     res.sendStatus(200)
@@ -278,11 +342,12 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   await loadApi({ app,container:scope as any,plugins:[{ resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{} }] })
   let adminId = ''
   const cookie = (res: Response, name: string) => res.headers.getSetCookie().find(c => c.startsWith(name+'='))?.split(';')[0] ?? ''
-  async function request(path: string, status: number, jar = '', body?: any, headers: Record<string,string> = {}) {
+  async function request(path: string, status: number | number[], jar = '', body?: any, headers: Record<string,string> = {}) {
     const res = await fetch(base+path,{ redirect:'manual',headers:{ cookie:jar,'content-type':'application/json',...headers },
       method: body !== undefined ? 'POST':'GET',body:typeof body === 'string' ? body : JSON.stringify(body) })
     const text = await res.text()
-    assert.equal(res.status,status,path.split('?')[0]+' status')
+    if (Array.isArray(status)) assert(status.includes(res.status),path.split('?')[0]+' status '+res.status)
+    else assert.equal(res.status,status,path.split('?')[0]+' status')
     if (path.startsWith(prefix) || path === revokePath) {
       assert.equal(res.headers.get('cache-control'),'private, no-store')
       assert.equal(res.headers.get('referrer-policy'),'no-referrer')
@@ -290,11 +355,12 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     for (const secret of sensitive) assert(![text,...res.headers.values()].join(' ').includes(secret),'private data in response')
     return { res,location:res.headers.get('location'),data:text.startsWith('{') ? JSON.parse(text) : null }
   }
-  async function begin() {
-    const { res,location } = await request(prefix+'/start?reauth=1&returnTo=/app/products',302)
+  async function begin(paramsQuery = 'returnTo=/app/products') {
+    const { res,location } = await request(prefix+'/start?reauth=1&'+paramsQuery,302)
     const params = new URL(location!).searchParams
     assert.equal(params.get('response_type'),'code')
     assert.equal(params.get('client_id'),config.clientId)
+    assert.equal(params.get('redirect_uri'),env.IAM_REDIRECT_URI)
     assert.equal(params.get('resource'),config.resource)
     assert.equal(params.get('scope'),config.scopes)
     assert.equal(params.get('code_challenge_method'),'S256')
@@ -766,15 +832,15 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     })
   }
 
+  const sign = (raw:string,time=String(Math.floor(Date.now()/1000))) => ({
+    'x-iam-revocation-time':time,
+    'x-iam-revocation-signature':createHmac('sha256',Buffer.from(env.STAFF_IAM_REVOKE_SECRET,'base64url'))
+      .update(['365d4u/iam/session-revocation/v1','POST',revokePath,base,time,raw].join('\n')).digest('hex'),
+  })
   await t.test('revocation notifier protocol, idempotent durable tombstones, logout and session isolation',async () => {
     const jar = await login('first')
     const sessionId = Array.from(users.values()).at(-1).sessionId
     const payload = JSON.stringify({ issuer:config.issuer,sessionId },null,2)
-    const sign = (raw:string,time=String(Math.floor(Date.now()/1000))) => ({
-      'x-iam-revocation-time':time,
-      'x-iam-revocation-signature':createHmac('sha256',Buffer.from(env.STAFF_IAM_REVOKE_SECRET,'base64url'))
-        .update(['365d4u/iam/session-revocation/v1','POST',revokePath,base,time,raw].join('\n')).digest('hex'),
-    })
     delete process.env.STAFF_IAM_REVOKE_SECRET
     await request(revokePath,404,'',payload,sign(payload))
     process.env.STAFF_IAM_REVOKE_SECRET=env.STAFF_IAM_REVOKE_SECRET
@@ -901,6 +967,13 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const countBefore = validations
     await request(me,401,iamJar)
     assert.equal(validations,countBefore)
+
+    const customer = cookie((await request('/fixture/customer',200)).res,'connect.sid')
+    const identity = (await request('/fixture/check/customer',200,customer)).data
+    const dual = await deleteSession(200,customer+'; '+await login('first'),same)
+    assert.equal(cookie(dual.res,'connect.sid'),'')
+    assert.equal(cookie(dual.res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
+    assert.deepEqual((await request('/fixture/check/customer',200,customer)).data,identity)
   })
 
   await t.test('a tombstone recorded during the IAM round trip blocks the final update',async t => {
@@ -915,9 +988,188 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(cookie(res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid=')
   })
 
+  await t.test('standalone console IAM with the shared Medusa callback',async t => {
+    t.after(() => {
+      renewable=false
+      localSessionExpiresAt=undefined
+      delete process.env.STAFF_CONSOLE_ORIGIN
+      delete process.env.STAFF_CONSOLE_BFF_SECRET
+      delete process.env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI
+    })
+    const consoleOrigin = 'http://localhost:3002', secret = randomToken()
+    const start = prefix+'/start?client=console', exchange = prefix+'/console/exchange'
+    const key = 'x-d4u-console-bff-secret', bff = { [key]:secret }, write = { ...bff,origin:consoleOrigin }
+    const invalid = { code:'INVALID_HANDOFF',message:'Invalid or expired handoff code' }
+    const returnTo = '/orders?page=3#paid'
+    sensitive.push(secret)
+    assert.deepEqual((await request(start,400)).data,{ code:'CONSOLE_IAM_DISABLED',message:'Console IAM is not configured' })
+    await request(exchange,401,'',{},bff)
+    process.env.STAFF_CONSOLE_ORIGIN=consoleOrigin
+    process.env.STAFF_CONSOLE_BFF_SECRET=secret
+    assert.equal((await request(prefix+'/config',200)).data.console_iam_enabled,true)
+
+    async function consoleStart(target=returnTo,console_tx=randomToken()) {
+      sensitive.push(console_tx)
+      const flow = await begin(new URLSearchParams({ client:'console',console_tx,returnTo:target }).toString())
+      assert(!flow.params.has('console_tx'))
+      const { rows:[state] } = await pg.query<any>('SELECT * FROM d4u_staff_iam_login_state WHERE state_hash=$1',
+        [sha256(flow.state)])
+      assert.equal(state.target,'console')
+      assert.equal(state.console_tx_hash,sha256(console_tx))
+      assert.equal(state.return_to,safeConsoleReturn(target))
+      return { ...flow,console_tx }
+    }
+
+    async function handoff(target=returnTo) {
+      subject='first'
+      const { path,tx,console_tx } = await consoleStart(target)
+      const { res,location } = await request(path,302,tx+'; '+root)
+      assert.equal(sidHeader(res),'')
+      assert.equal(cookie(res,'connect.sid'),'')
+      assert.equal(cookie(res,'d4u_staff_iam_tx'),'d4u_staff_iam_tx=')
+      const code = new URL(location!).searchParams.get('code')!
+      assert.match(code,/^[\w-]{43}$/)
+      assert.equal(location,consoleOrigin+'/api/auth/iam/callback?code='+code)
+      sensitive.push(code)
+      const codeHash = sha256(code)
+      const { rows:[row] } = await pg.query<any>('SELECT * FROM d4u_staff_iam_console_handoff WHERE code_hash=$1',[codeHash])
+      assert.equal(row.console_tx_hash,sha256(console_tx))
+      assert.equal(row.return_to,safeConsoleReturn(target))
+      assert.equal(row.consumed_at,null)
+      assert.equal(+new Date(row.expires_at)-Number(new Date(row.created_at)),30000)
+      const sid = open(config.key,'console-handoff:'+codeHash,row.sid_enc)
+      assert.match(sid,/^[\w-]{43}$/)
+      assert.notEqual('d4u_staff_iam_sid='+sid,root)
+      assert.throws(() => open(config.key,'console-handoff:'+sha256(randomToken()),row.sid_enc))
+      return { body:{ code,console_tx },sid,codeHash }
+    }
+
+    await t.test('client, transaction bounds, error routing, pending grant and state replay',async () => {
+      for (const client of ['','unknown','console&client=medusa_admin']) await request(prefix+'/start?client='+client,400)
+      for (const suffix of ['','&console_tx=','&console_tx='+'a'.repeat(31),'&console_tx='+'z'.repeat(129),
+        '&console_tx='+randomToken()+'%2B','&console_tx='+randomToken()+'&console_tx='+randomToken()]) {
+        assert.deepEqual((await request(start+suffix,400)).data,{ code:'INVALID_CONSOLE_TX',message:'Invalid console_tx' })
+      }
+      for (const [length,error] of [[32,'access_denied'],[128,'invalid_state']] as const) {
+        const flow = await consoleStart('//elsewhere','a'.repeat(length))
+        const path = prefix+'/callback?state='+flow.state+(length===32 ? '&error=denied' : '')
+        assert.equal((await request(path,302,flow.tx)).location,consoleOrigin+'/login?iam_error='+error)
+        assert.equal((await request(flow.path,302,flow.tx)).location,'/app/login?iam_error=invalid_state')
+      }
+      subject='pending-console'
+      const flow = await consoleStart()
+      assert.equal((await request(flow.path+'&client=console',302,'')).location,'/app/login?iam_error=invalid_state')
+      const pending = await request(flow.path,302,flow.tx)
+      assert.equal(pending.location,consoleOrigin+'/login?iam_error=access_pending')
+      assert(!sidHeader(pending.res))
+      assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_console_handoff')).rows.length,0)
+      subject='first'
+      const native = await begin('client=medusa_admin&returnTo=/app/orders')
+      const nativeResult = await request(native.path+'&client=console',302,native.tx)
+      assert.equal(nativeResult.location,'/app/orders')
+      checkAge(nativeResult.res,lifetime,5)
+    })
+
+    await t.test('only one exchange wins and failed credentials do not burn a valid code',async () => {
+      const { body,sid,codeHash } = await handoff()
+      await request(exchange,401,'',body)
+      for (const value of ['short',randomToken()]) await request(exchange,401,'',body,{ [key]:value })
+      for (const attempt of [{},{ ...body,code:42 },{ ...body,console_tx:'' },{ ...body,console_tx:randomToken() },
+        { ...body,code:randomToken() }]) assert.deepEqual((await request(exchange,401,'',attempt,bff)).data,invalid)
+      const results = await Promise.all([1,2].map(() => request(exchange,[200,401],'',body,bff)))
+      assert.deepEqual(results.map(r => r.res.status).sort(),[200,401])
+      const success = results.find(r => r.res.status===200)!
+      assert(!sidHeader(success.res))
+      assert.deepEqual(results.find(r => r.res.status===401)!.data,invalid)
+      const max_age_ms = success.data.max_age_ms
+      assert.equal(typeof max_age_ms,'number')
+      assert(max_age_ms<=lifetime*1000 && max_age_ms>=(lifetime-5)*1000)
+      assert.deepEqual(success.data,{ sid,return_to:returnTo,max_age_ms })
+      sensitive.push(sid)
+      assert.deepEqual((await request(exchange,401,'',body,bff)).data,invalid)
+      assert((await pg.query<any>('SELECT consumed_at FROM d4u_staff_iam_console_handoff WHERE code_hash=$1',
+        [codeHash])).rows[0].consumed_at)
+      const jar = 'd4u_staff_iam_sid='+sid
+      const payload = JSON.stringify({ issuer:config.issuer,sessionId:Array.from(users.values()).at(-1).sessionId })
+      await request(me,200,jar,undefined,bff)
+      await request(revokePath,204,'',payload,sign(payload))
+      const count = validations
+      await request(me,401,jar,undefined,bff)
+      assert.equal(validations,count)
+      await request(me,200,root)
+    })
+
+    await t.test('expired handoffs are denied and pruned, return paths rechecked at redemption',async () => {
+      const expired = await handoff('/api/logout')
+      await pg.query('UPDATE d4u_staff_iam_console_handoff SET expires_at=now() WHERE code_hash=$1',[expired.codeHash])
+      assert.deepEqual((await request(exchange,401,'',expired.body,bff)).data,invalid)
+      const next = await handoff()
+      assert.equal((await pg.query('SELECT 1 FROM d4u_staff_iam_console_handoff WHERE code_hash=$1',
+        [expired.codeHash])).rows.length,0)
+      await pg.query("UPDATE d4u_staff_iam_console_handoff SET return_to='//external.test' WHERE code_hash=$1",[next.codeHash])
+      assert.equal((await request(exchange,200,'',next.body,bff)).data.return_to,'/')
+    })
+
+    await t.test('BFF writes, IAM refresh and logout leave customer and native sessions intact',async () => {
+      renewable=true
+      const { body,sid } = await handoff()
+      assert.deepEqual((await request(exchange,200,'',body,bff)).data,
+        { sid,return_to:returnTo,max_age_ms:config.cookieMaxAgeMs })
+      const customer = cookie((await request('/fixture/customer',200)).res,'connect.sid')
+      const identity = (await request('/fixture/check/customer',200,customer)).data
+      assert.equal(identity.actor_type,'customer')
+      const jar = customer+'; d4u_staff_iam_sid='+sid
+      const grant = { user_id:adminId,enabled:true,super_admin:true,pages:[] }
+      const count = validations
+      for (const headers of [{ origin:consoleOrigin },{ origin:consoleOrigin,authorization:'Bearer unrelated' },
+        { ...write,[key]:randomToken() },bff,{ ...bff,origin }] as Record<string,string>[])
+        await request(admin,403,jar,grant,headers)
+      assert.equal(validations,count)
+      const saved = await request(admin,200,jar,grant,{ ...write,authorization:'Bearer unrelated' })
+      assert.equal(saved.data.user_id,adminId)
+      assert.equal(saved.res.headers.get('x-d4u-staff-iam-max-age-ms'),null)
+      assert.equal(validations,count+1)
+      assert.equal((await request(me,200,jar,undefined,{ ...bff,authorization:'Basic sk_fixture' })).data.auth_provider,'staff-iam')
+      assert.deepEqual((await request('/fixture/check/customer',200,customer)).data,identity)
+      const hash = sha256(sid)
+      await pg.query('UPDATE d4u_staff_iam_session SET expires_at=now() WHERE session_token_hash=$1',[hash])
+      localSessionExpiresAt=new Date(Date.now()+1200000).toISOString()
+      const before = rotations
+      const renewed = await request(me,200,jar,undefined,bff)
+      assert.equal(rotations,before+1)
+      assert.equal(cookie(renewed.res,'d4u_staff_iam_sid'),'d4u_staff_iam_sid='+sid)
+      checkAge(renewed.res,1200,5)
+      const age = Number(renewed.res.headers.get('X-D4U-Staff-Iam-Max-Age-Ms'))
+      assert(age>=1195000 && age<=1200000 && sidHeader(renewed.res).includes('Max-Age='+Math.floor(age/1000)+';'))
+      sensitive.push(sid)
+      await request(prefix+'/logout',403,jar,{}, { origin:consoleOrigin })
+      await request(prefix+'/logout',403,jar,{},bff)
+      await request(me,200,jar,undefined,bff)
+      const loggedOut = await request(prefix+'/logout',200,jar,{},write)
+      assert(loggedOut.data.ok)
+      assert.equal(cookie(loggedOut.res,'connect.sid'),'')
+      const url = new URL(loggedOut.data.end_session_url)
+      assert.equal(url.searchParams.get('client_id'),config.clientId)
+      assert.equal(url.searchParams.get('post_logout_redirect_uri'),consoleOrigin+'/login')
+      const { rows:[revoked] } = await pg.query<any>('SELECT * FROM d4u_staff_iam_session WHERE session_token_hash=$1',[hash])
+      assert.equal(revoked.revoked_reason,'logout')
+      assert.equal(revoked.access_token_enc,null)
+      assert.equal(revoked.refresh_token_enc,null)
+      await request(me,401,jar,undefined,bff)
+      await request(me,200,root)
+      process.env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI=consoleOrigin+'/signed-out'
+      const custom = await request(prefix+'/logout',200,'',{},write)
+      assert.equal(new URL(custom.data.end_session_url).searchParams.get('post_logout_redirect_uri'),consoleOrigin+'/signed-out')
+      const native = await request(prefix+'/logout',200,customer+'; '+await login('first'),{},same)
+      assert.equal(new URL(native.data.end_session_url).searchParams.get('post_logout_redirect_uri'),env.STAFF_IAM_LOGOUT_REDIRECT_URI)
+      assert.equal(cookie(native.res,'connect.sid'),'')
+      assert.deepEqual((await request('/fixture/check/customer',200,customer)).data,identity)
+    })
+  })
+
   await t.test('Feishu closure and emergency password switch',async () => {
     const flags = (await request(prefix+'/config',200)).data
-    assert.deepEqual(flags,{ enabled:true,password_login_enabled:false,legacy_feishu_enabled:false,
+    assert.deepEqual(flags,{ enabled:true,console_iam_enabled:false,password_login_enabled:false,legacy_feishu_enabled:false,
       start_path:prefix+'/start',logout_path:prefix+'/logout' })
     assert.equal((await request('/api/staff/feishu/config',200)).data.enabled,false)
     for (const path of ['/api/staff/feishu/start','/api/staff/feishu/callback','/auth/user/feishu'])
@@ -937,7 +1189,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   })
 
   await t.test('encrypted persistence, redacted logs and migration rollback preserve data',async () => {
-    const read = async () => JSON.stringify(await Promise.all(['login_state','binding','session','revoked_session']
+    const read = async () => JSON.stringify(await Promise.all(['login_state','binding','session','revoked_session','console_handoff']
       .map(async name => (await pg.query('SELECT * FROM d4u_staff_iam_'+name+' ORDER BY 1')).rows)))
     const before = await read()
     for (const value of [...sensitive,root.split('=')[1]]) {
