@@ -124,25 +124,15 @@ export default function CustomersPage() {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {t('客户 360° 档案', 'Customer 360° Directory')}
-            </h1>
-            {!loadError && (
-              <Badge variant="muted" className="tabular-nums">
-                {totalCount}
-              </Badge>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(
-              '统一检索注册会员与访客，一键穿透查看客户资料、地址簿、定制订单、标品订单与收款卡片。',
-              'Search registered members and guests, edit profiles, and inspect custom orders, standard orders, and payment cards.'
-            )}
-          </p>
-        </div>
+      <div className="flex items-center gap-2">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">
+          {t('客户 360° 档案', 'Customer 360° Directory')}
+        </h1>
+        {!loadError && (
+          <Badge variant="muted" className="tabular-nums">
+            {totalCount}
+          </Badge>
+        )}
       </div>
 
       {/* Search Toolbar */}

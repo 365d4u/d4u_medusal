@@ -922,7 +922,7 @@ export function CustomFulfillmentSheet({
                   <form onSubmit={handleSaveSpecs} className="space-y-3.5" data-testid="specs-form">
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1.5">
-                        <Label>{t('材质（留空保存即清空）', 'Metal Type (blank clears)')}</Label>
+                        <Label>{t('材质', 'Metal Type')}</Label>
                         <Input
                           value={specForm.metal_type}
                           onChange={e =>
@@ -968,7 +968,7 @@ export function CustomFulfillmentSheet({
                       </div>
                     </div>
                     <div className="space-y-1.5">
-                      <Label>{t('工艺说明（craftsmanship_notes）', 'Craftsmanship Notes')}</Label>
+                      <Label>{t('工艺说明', 'Craftsmanship Notes')}</Label>
                       <Textarea
                         value={specForm.craftsmanship_notes}
                         onChange={e =>
@@ -979,7 +979,7 @@ export function CustomFulfillmentSheet({
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label>{t('跟单备注（note）', 'Staff Follow-up Note')}</Label>
+                      <Label>{t('跟单备注', 'Staff Follow-up Note')}</Label>
                       <Textarea
                         value={specForm.note}
                         onChange={e => setSpecForm(prev => ({ ...prev, note: e.target.value }))}
@@ -1170,10 +1170,7 @@ export function CustomFulfillmentSheet({
                     data-testid="quote-revision-form"
                   >
                     <div className="text-xs font-semibold">
-                      {t(
-                        '修订报价（未确认将保存为待确认提案；确认并填凭据后立即生效）',
-                        'Revise Quote (Unconfirmed saves as proposal; confirmed with CRM ref applies immediately)'
-                      )}
+                      {t('修订报价', 'Revise Quote')}
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
@@ -1213,8 +1210,8 @@ export function CustomFulfillmentSheet({
                         />
                         <span>
                           {t(
-                            '客户已书面确认新报价（勾选后必填下方 CRM 沟通凭据，提交立即生效）',
-                            'Customer confirmed new quote (CRM reference required; applies immediately)'
+                            '客户已书面确认（需填 CRM 凭据，立即生效）',
+                            'Customer confirmed (CRM ref required, applies immediately)'
                           )}
                         </span>
                       </label>

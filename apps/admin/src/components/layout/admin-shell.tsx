@@ -153,13 +153,8 @@ function AdminSidebarBody() {
             <span>D4U</span>
           </div>
           {open && (
-            <div className="min-w-0 leading-tight">
-              <div className="truncate text-[13px] font-semibold text-foreground">
-                {t('365D4U 运营台', '365D4U Console')}
-              </div>
-              <div className="truncate text-[11px] text-muted-foreground">
-                Headless Console · shadcn/ui
-              </div>
+            <div className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+              {t('365D4U 运营台', '365D4U Admin')}
             </div>
           )}
         </Link>

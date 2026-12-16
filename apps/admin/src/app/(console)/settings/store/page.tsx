@@ -75,30 +75,22 @@ export default function StoreSettingsAndEmailLogPage() {
   return (
     <div className="space-y-6" data-testid="store-settings-page">
       {/* Header */}
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('店铺设置与邮件日志', 'Store Settings & Email Log')}
-          </h1>
-          {!canStoreSettings && (
-            <Badge variant="muted">
-              <Lock className="h-3 w-3" />
-              {t('仅邮件日志权限', 'Email Log Only')}
-            </Badge>
-          )}
-          {!canEmailLog && (
-            <Badge variant="muted">
-              <Lock className="h-3 w-3" />
-              {t('仅店铺配置权限', 'Store Settings Only')}
-            </Badge>
-          )}
-        </div>
-        <p className="text-sm text-muted-foreground">
-          {t(
-            '集中管理官网顶栏公告条、支付方式与限额策略、评价默认审核规则，以及全链路外发邮件投递状态排查。',
-            'Manage storefront announcement bars, payment gateways & limits, review moderation defaults, and outbound email logs.'
-          )}
-        </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">
+          {t('店铺设置与邮件日志', 'Store Settings & Email Log')}
+        </h1>
+        {!canStoreSettings && (
+          <Badge variant="muted">
+            <Lock className="h-3 w-3" />
+            {t('仅邮件日志权限', 'Email Log Only')}
+          </Badge>
+        )}
+        {!canEmailLog && (
+          <Badge variant="muted">
+            <Lock className="h-3 w-3" />
+            {t('仅店铺配置权限', 'Store Settings Only')}
+          </Badge>
+        )}
       </div>
 
       {/* 2 Top-Level Gated Tabs */}

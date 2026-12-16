@@ -211,18 +211,10 @@ function CustomKanbanContent() {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('定制履约看板', 'Custom Order Fulfillment Kanban')}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              '严格消费后端权威政策水位线（口径 B / 订单覆盖）与净收款，未启动草稿单独分区展示。',
-              'Powered by server-authoritative stage thresholds and net payment pools; unstarted drafts are separated.'
-            )}
-          </p>
-        </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {t('定制履约看板', 'Custom Order Fulfillment Kanban')}
+        </h1>
 
         <div className="flex items-center gap-2">
           <div className="inline-flex rounded-lg border border-border bg-[#fafafa] p-0.5">
@@ -310,8 +302,8 @@ function CustomKanbanContent() {
           <div className="flex items-center justify-between">
             <div className="text-xs font-semibold text-foreground">
               {t(
-                `未启动履约 / 草稿单（${unstartedOrders.length}）— 首付达标激活后进入阶段 01`,
-                `Unstarted / Draft Orders (${unstartedOrders.length}) — Enters Stage 01 after activation`
+                `未启动草稿（${unstartedOrders.length}）`,
+                `Unstarted Drafts (${unstartedOrders.length})`
               )}
             </div>
           </div>
@@ -362,7 +354,7 @@ function CustomKanbanContent() {
                 data-testid={`kanban-col-stage-${def.stage}`}
                 className="flex flex-col rounded-xl border border-border bg-[#fafafa] min-h-[440px]"
               >
-                <div className="border-b border-border bg-white rounded-t-xl px-4 py-3.5 space-y-1">
+                <div className="border-b border-border bg-white rounded-t-xl px-4 py-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-foreground">
                       {locale === 'en' ? def.labelEn : def.labelZh}
@@ -370,9 +362,6 @@ function CustomKanbanContent() {
                     <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-zinc-700">
                       {stageOrders.length}
                     </span>
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {locale === 'en' ? def.hintEn : def.hintZh}
                   </div>
                 </div>
 

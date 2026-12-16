@@ -22,7 +22,6 @@ import {
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
@@ -160,12 +159,6 @@ export function CategoryEditorSheet({
                 : t('查看分类（只读）', 'View Category (Read-Only)')
               : t('新建分类', 'New Category')}
           </SheetTitle>
-          <SheetDescription>
-            {t(
-              '配置商品分类名称、链接标识、树形层级及前台公开或内部隐藏状态。',
-              'Configure category name, handle, hierarchy, and visibility.'
-            )}
-          </SheetDescription>
         </SheetHeader>
 
         <form onSubmit={e => void handleSubmit(e)} className="flex flex-1 flex-col justify-between overflow-y-auto">
@@ -174,7 +167,7 @@ export function CategoryEditorSheet({
               <Alert variant="warning">
                 <Lock className="h-4 w-4" />
                 <AlertDescription>
-                  {t('当前员工账号对商品分类仅具只读查看权限，新建或修改需超级管理员。', 'Read-only access: creating or editing categories requires superadmin.')}
+                  {t('仅只读查看，修改需超管权限。', 'Read-only; requires superadmin.')}
                 </AlertDescription>
               </Alert>
             )}
@@ -265,14 +258,9 @@ export function CategoryEditorSheet({
               </div>
 
               <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
-                <div>
-                  <Label htmlFor="cat-active" className="cursor-pointer">
-                    {t('启用该分类', 'Active Category')}
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    {t('停用后前台将不再展示该分类。', 'Inactive categories are hidden from storefront.')}
-                  </p>
-                </div>
+                <Label htmlFor="cat-active" className="cursor-pointer">
+                  {t('启用该分类', 'Active Category')}
+                </Label>
                 <Switch
                   id="cat-active"
                   data-testid="category-active-switch"
@@ -283,14 +271,9 @@ export function CategoryEditorSheet({
               </div>
 
               <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
-                <div>
-                  <Label htmlFor="cat-internal" className="cursor-pointer">
-                    {t('内部隐藏分类', 'Internal Only')}
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    {t('仅用于运营台内部分组，不对外公开。', 'Visible only inside admin console.')}
-                  </p>
-                </div>
+                <Label htmlFor="cat-internal" className="cursor-pointer">
+                  {t('内部隐藏分类', 'Internal Only')}
+                </Label>
                 <Switch
                   id="cat-internal"
                   data-testid="category-internal-switch"

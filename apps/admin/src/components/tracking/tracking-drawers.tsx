@@ -338,23 +338,19 @@ export function TrackingEventDetailSheet({
                   </>
                 )}
               </div>
-              <SheetDescription className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                {event ? (
-                  <>
-                    <span className="break-all">{event.event_id}</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyEventId(event.event_id)}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground hover:bg-accent cursor-pointer"
-                    >
-                      {copiedId ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                      {copiedId ? t('已复制', 'Copied') : t('复制', 'Copy')}
-                    </button>
-                  </>
-                ) : (
-                  <span>{t('查看事件载荷与各广告通道回传日志', 'Inspect event payload and ad channel delivery logs')}</span>
-                )}
-              </SheetDescription>
+              {event && (
+                <SheetDescription className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                  <span className="break-all">{event.event_id}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyEventId(event.event_id)}
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground hover:bg-accent cursor-pointer"
+                  >
+                    {copiedId ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                    {copiedId ? t('已复制', 'Copied') : t('复制', 'Copy')}
+                  </button>
+                </SheetDescription>
+              )}
             </div>
 
             {event && (
@@ -523,16 +519,11 @@ export function TrackingEventDetailSheet({
 
               {/* Delivery Logs */}
               <div className="space-y-3" data-testid="tracking-deliveries-section">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-foreground">
-                    {t(
-                      `广告通道回传日志（${formatLocaleNumber(deliveries.length, locale)}）`,
-                      `Channel Delivery Logs (${formatLocaleNumber(deliveries.length, locale)})`
-                    )}
-                  </div>
-                  <span className="text-[11px] text-muted-foreground">
-                    {t('敏感凭据已自动脱敏', 'Secrets scrubbed')}
-                  </span>
+                <div className="text-xs font-semibold text-foreground">
+                  {t(
+                    `广告通道回传日志（${formatLocaleNumber(deliveries.length, locale)}）`,
+                    `Channel Delivery Logs (${formatLocaleNumber(deliveries.length, locale)})`
+                  )}
                 </div>
                 {deliveries.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-xs text-muted-foreground">

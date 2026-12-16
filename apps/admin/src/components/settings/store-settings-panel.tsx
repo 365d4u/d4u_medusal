@@ -726,10 +726,7 @@ export function StoreSettingsPanel() {
             <Alert variant="warning" data-testid="store-website-readonly-alert">
               <Lock className="h-4 w-4" />
               <AlertDescription>
-                {t(
-                  '当前账号为只读查看模式；修改官网与顶栏公告配置需要超级管理员（super_admin）权限。',
-                  'Read-only view: saving storefront & announcement settings requires Super Administrator privileges.'
-                )}
+                {t('仅只读查看，修改需超管权限。', 'Read-only; requires superadmin.')}
               </AlertDescription>
             </Alert>
           )}
@@ -896,8 +893,8 @@ export function StoreSettingsPanel() {
                           </CardTitle>
                           <CardDescription>
                             {t(
-                              '列表内所有公告保存后均会在官网顶栏生效；如需下线某条公告，请直接删除该条后保存。未知扩展字段将自动原样保留。',
-                              'All banners in this list render live on the storefront once saved; delete a banner to unpublish it. Unknown CMS fields are preserved.'
+                              '保存即前台生效，删除即下线。',
+                              'Live on storefront once saved; delete to unpublish.'
                             )}
                           </CardDescription>
                         </div>
@@ -1147,12 +1144,6 @@ export function StoreSettingsPanel() {
                           {activeEntry.key}
                         </Badge>
                       </div>
-                      <CardDescription>
-                        {t(
-                          '编辑当前官网内容 JSON 配置，保存前将执行服务端乐观锁（revision）与 XSS 脚本拦截校验。',
-                          'Edit website section JSON. Validated with optimistic revision checks and script sanitization.'
-                        )}
-                      </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">
                       <Textarea
@@ -1213,10 +1204,7 @@ export function StoreSettingsPanel() {
             <Alert variant="warning" data-testid="store-payments-readonly-alert">
               <Shield className="h-4 w-4" />
               <AlertDescription>
-                {t(
-                  '当前账号为只读模式；修改支付方式开关与 Oceanpayment 限额需要财务或超级管理员权限。',
-                  'Read-only view: Finance or Superadmin role is required to save payment settings.'
-                )}
+                {t('仅只读查看，修改需财务或超管权限。', 'Read-only; requires Finance or Superadmin.')}
               </AlertDescription>
             </Alert>
           )}
@@ -1264,17 +1252,9 @@ export function StoreSettingsPanel() {
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-base">
-                      {t('结账支付方式与排序', 'Checkout Payment Methods')}
-                    </CardTitle>
-                    <CardDescription>
-                      {t(
-                        '控制官网结账页显示的支付方式、文案和展示顺序。',
-                        'Configure enabled checkout payment methods, labels, and ordering.'
-                      )}
-                    </CardDescription>
-                  </div>
+                  <CardTitle className="text-base">
+                    {t('结账支付方式与排序', 'Checkout Payment Methods')}
+                  </CardTitle>
                   {paymentsEnv && (
                     <Badge variant="outline" className="font-mono">
                       {paymentsEnv}
@@ -1521,10 +1501,7 @@ export function StoreSettingsPanel() {
                 <Alert variant="warning">
                   <Shield className="h-4 w-4" />
                   <AlertDescription>
-                    {t(
-                      '网关凭据仅财务与超级管理员可修改，当前为只读视图。',
-                      'Gateway credentials require Finance or Superadmin permissions to edit.'
-                    )}
+                    {t('仅只读查看，修改需财务或超管权限。', 'Read-only; requires Finance or Superadmin.')}
                   </AlertDescription>
                 </Alert>
               )}
@@ -1960,10 +1937,7 @@ export function StoreSettingsPanel() {
             <Alert variant="warning" data-testid="store-moderation-readonly-alert">
               <Lock className="h-4 w-4" />
               <AlertDescription>
-                {t(
-                  '当前账号仅可只读查看评价审核策略；修改策略需要超级管理员（super_admin）权限。',
-                  'Read-only view: saving review moderation policies requires Super Administrator privileges.'
-                )}
+                {t('仅只读查看，修改需超管权限。', 'Read-only; requires superadmin.')}
               </AlertDescription>
             </Alert>
           )}
@@ -1984,9 +1958,6 @@ export function StoreSettingsPanel() {
                 <Card data-testid="moderation-card-reviews">
                   <CardHeader className="pb-3">
                     <CardTitle className="text-base">{t('店铺评价默认审核策略', 'Store Reviews Moderation')}</CardTitle>
-                    <CardDescription>
-                      {t('控制客户提交的店铺评价是否先审后发及敏感词自动拦截列表。', 'Control approval workflow and blocked keywords for store reviews.')}
-                    </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {storeReviewsStatus === 'loading' || storeReviewsStatus === 'idle' ? (
@@ -2130,9 +2101,6 @@ export function StoreSettingsPanel() {
                 <Card data-testid="moderation-card-product-reviews">
                   <CardHeader className="pb-3">
                     <CardTitle className="text-base">{t('商品评论默认审核策略', 'Product Comments Moderation')}</CardTitle>
-                    <CardDescription>
-                      {t('控制商品详情页问答与买家秀评论的审核与关键词屏蔽规则。', 'Control approval workflow and blocked keywords for product comments.')}
-                    </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {productReviewsStatus === 'loading' || productReviewsStatus === 'idle' ? (

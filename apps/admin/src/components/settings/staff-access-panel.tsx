@@ -817,42 +817,34 @@ export function StaffAccessPanel() {
   return (
     <div className="space-y-6" data-testid="staff-access-panel">
       {/* Header */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {t('员工与 365D IAM 权限管理', 'Staff & 365D IAM Permissions')}
-            </h1>
-            {isLoaded && (
-              <Badge variant={data.iam_enabled ? 'success' : 'muted'}>
-                <KeyRound className="h-3 w-3" />
-                {data.iam_enabled ? t('365D IAM 已启用', '365D IAM Active') : t('传统模式', 'Legacy Mode')}
-              </Badge>
-            )}
-            {isLoaded && pendingIamCount > 0 && (
-              <Badge
-                variant="warning"
-                className="tabular-nums cursor-pointer"
-                onClick={() => {
-                  setActiveTab('iam')
-                  setStatusFilter('pending')
-                }}
-                data-testid="staff-pending-badge"
-              >
-                <Clock className="h-3 w-3" />
-                {t(
-                  `待开通 ${formatLocaleNumber(pendingIamCount, locale)} 人`,
-                  `${formatLocaleNumber(pendingIamCount, locale)} Pending Access`
-                )}
-              </Badge>
-            )}
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              '审核通过 365D IAM（飞书）首次登录的待开通员工，分配页面权限矩阵、定制订单角色与发票专项权限。',
-              'Approve pending 365D IAM staff identities, assign page-level grants, custom order roles, and invoice/limit permissions.'
-            )}
-          </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            {t('员工与 365D IAM 权限管理', 'Staff & 365D IAM Permissions')}
+          </h1>
+          {isLoaded && (
+            <Badge variant={data.iam_enabled ? 'success' : 'muted'}>
+              <KeyRound className="h-3 w-3" />
+              {data.iam_enabled ? t('365D IAM 已启用', '365D IAM Active') : t('传统模式', 'Legacy Mode')}
+            </Badge>
+          )}
+          {isLoaded && pendingIamCount > 0 && (
+            <Badge
+              variant="warning"
+              className="tabular-nums cursor-pointer"
+              onClick={() => {
+                setActiveTab('iam')
+                setStatusFilter('pending')
+              }}
+              data-testid="staff-pending-badge"
+            >
+              <Clock className="h-3 w-3" />
+              {t(
+                `待开通 ${formatLocaleNumber(pendingIamCount, locale)} 人`,
+                `${formatLocaleNumber(pendingIamCount, locale)} Pending Access`
+              )}
+            </Badge>
+          )}
         </div>
 
         <Button
@@ -872,13 +864,10 @@ export function StaffAccessPanel() {
       {isLoaded && isAutomaticReadOnly && (
         <Alert variant="warning" data-testid="staff-automatic-banner">
           <Lock className="h-4 w-4" />
-          <AlertTitle className="text-xs">
-            {t('当前处于飞书自动授权模式（只读）', 'Automatic Feishu Access Mode (Read-Only)')}
-          </AlertTitle>
           <AlertDescription>
             {t(
-              '后端启用了自动飞书角色分配（automatic=true），普通员工与超管由后端白名单自动托管，页面已锁定为只读，无法手动修改授权。',
-              'Backend automatic Feishu access mode is active (automatic=true). All manual permission writes are disabled.'
+              '飞书自动授权模式（只读），无法手动修改权限。',
+              'Automatic Feishu access mode (read-only); manual writes are disabled.'
             )}
           </AlertDescription>
         </Alert>
@@ -936,27 +925,19 @@ export function StaffAccessPanel() {
       {isLoaded && pendingIamCount > 0 && (
         <Alert variant="warning" data-testid="staff-pending-banner">
           <Clock className="h-4 w-4" />
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <AlertTitle>
-                {t(
-                  `当前有 ${formatLocaleNumber(pendingIamCount, locale)} 位 365D IAM 员工等待开通（Admin Access Pending）`,
-                  `${formatLocaleNumber(pendingIamCount, locale)} 365D IAM staff member(s) awaiting Admin Access`
-                )}
-              </AlertTitle>
-              <AlertDescription>
-                {t(
-                  '待开通员工已置顶高亮，点击右侧「开通授权」即可创建运营台账号或绑定已有账号。',
-                  'Pending identities are pinned at the top. Click "Grant Access" to provision or bind their account.'
-                )}
-              </AlertDescription>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <AlertDescription className="font-medium text-amber-950">
+              {t(
+                `${formatLocaleNumber(pendingIamCount, locale)} 位 365D IAM 员工待开通授权`,
+                `${formatLocaleNumber(pendingIamCount, locale)} 365D IAM staff awaiting access`
+              )}
+            </AlertDescription>
             {statusFilter !== 'pending' && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="bg-background shrink-0"
+                className="bg-background shrink-0 h-7 text-xs"
                 onClick={() => {
                   setActiveTab('iam')
                   setStatusFilter('pending')
@@ -1021,13 +1002,11 @@ export function StaffAccessPanel() {
               )}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {!isLoaded
-              ? t('等待列表刷新后显示', 'Retry to load pending count')
-              : pendingIamCount > 0
-                ? t('点击快速筛选待开通员工', 'Click to filter pending identities')
-                : t('所有 IAM 身份均已开通', 'All IAM identities provisioned')}
-          </CardContent>
+          {!isLoaded && !isInitialLoading && (
+            <CardContent className="text-xs text-muted-foreground">
+              {t('统计暂不可用', 'Unavailable')}
+            </CardContent>
+          )}
         </Card>
 
         <Card data-testid="staff-kpi-accounts">
@@ -1066,9 +1045,6 @@ export function StaffAccessPanel() {
               )}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {t('细粒度页面与定制角色矩阵', 'Granular page & role matrix')}
-          </CardContent>
         </Card>
       </div>
 
@@ -1449,13 +1425,10 @@ export function StaffAccessPanel() {
                   {selfGuard.isSelfAccount && (
                     <Alert variant="warning" data-testid="staff-self-lockout-warning">
                       <ShieldCheck className="h-4 w-4" />
-                      <AlertTitle className="text-xs">
-                        {t('当前登录超管防自锁保护已生效', 'Self-Lockout Protection Active')}
-                      </AlertTitle>
                       <AlertDescription>
                         {t(
-                          '为防止误锁自己，当前登录超管的「启用状态」「超级管理员」与 IAM 身份绑定已锁定；如需变更请由另一位超管操作。',
-                          'Your own enabled state, super administrator status, and IAM binding are locked to prevent accidental lockout.'
+                          '防自锁保护：当前账号的启用状态、超管与绑定已锁定。',
+                          'Self-lockout protection: your own status, superadmin, and binding are locked.'
                         )}
                       </AlertDescription>
                     </Alert>
@@ -1510,17 +1483,6 @@ export function StaffAccessPanel() {
                           {t('绑定已有账号', 'Bind Existing Account')}
                         </Button>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        {form.mode === 'iam_create'
-                          ? t(
-                              '新建账号始终使用独立最小权限草稿，不会继承任何已有账号的高级权限。',
-                              'New account mode always uses its own minimal draft and never inherits another user’s grant.'
-                            )
-                          : t(
-                              '请显式选择目标运营台账号；选择后将载入该账号的真实权限供核对或调整。',
-                              'Explicitly choose an existing account to load and review its current grant.'
-                            )}
-                      </p>
                     </div>
                   )}
 
@@ -1563,14 +1525,9 @@ export function StaffAccessPanel() {
 
                   {/* Hide/disable grant fields until a target user is explicitly picked in iam_bind */}
                   {form.mode === 'iam_bind' && !form.user_id ? (
-                    <Alert>
-                      <AlertDescription className="text-xs">
-                        {t(
-                          '请先在上方下拉框中明确选择要绑定的运营台账号，选择后将自动加载该账号当前权限矩阵。',
-                          'Select a target admin account above first to load its current permissions.'
-                        )}
-                      </AlertDescription>
-                    </Alert>
+                    <p className="text-xs text-muted-foreground">
+                      {t('请先在上方选择要绑定的运营台账号。', 'Select a target admin account above first.')}
+                    </p>
                   ) : (
                     <>
                       {/* Core Access Toggles */}
@@ -1579,7 +1536,7 @@ export function StaffAccessPanel() {
                           {t('账号访问与最高权限', 'Access Status & Role Elevation')}
                         </div>
 
-                        <label className="flex items-start gap-3 cursor-pointer">
+                        <label className="flex items-center gap-3 cursor-pointer">
                           <Checkbox
                             checked={form.enabled}
                             disabled={selfGuard.isSelfAccount || submitting}
@@ -1588,22 +1545,14 @@ export function StaffAccessPanel() {
                             }
                             data-testid="staff-toggle-enabled"
                           />
-                          <div className="space-y-0.5 leading-tight">
-                            <div className="text-sm font-medium text-foreground">
-                              {t('启用运营台访问授权', 'Enable Admin Console Access')}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {t(
-                                '关闭后该员工将立即被拒绝访问所有运营台 API 与页面。',
-                                'Disabling immediately revokes console API and page access.'
-                              )}
-                            </div>
-                          </div>
+                          <span className="text-sm font-medium text-foreground">
+                            {t('启用运营台访问授权', 'Enable Admin Console Access')}
+                          </span>
                         </label>
 
                         <Separator />
 
-                        <label className="flex items-start gap-3 cursor-pointer">
+                        <label className="flex items-center gap-3 cursor-pointer">
                           <Checkbox
                             checked={form.super_admin}
                             disabled={selfGuard.isSelfAccount || submitting}
@@ -1612,32 +1561,24 @@ export function StaffAccessPanel() {
                             }
                             data-testid="staff-toggle-superadmin"
                           />
-                          <div className="space-y-0.5 leading-tight">
-                            <div className="text-sm font-medium text-foreground">
-                              {t('超级管理员（Super Administrator）', 'Super Administrator')}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {t(
-                                '拥有全部页面读写、S4 特批、追踪派发与员工权限分配权。',
-                                'Full access across all pages, S4 overrides, tracking writes, and staff management.'
-                              )}
-                            </div>
-                          </div>
+                          <span className="text-sm font-medium text-foreground">
+                            {t('超级管理员', 'Super Administrator')}
+                          </span>
                         </label>
                       </div>
 
                       {/* Page Permission Matrix */}
                       <div className="space-y-3 rounded-lg border border-border bg-background p-4">
                         <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-semibold text-foreground">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-foreground">
                               {t('可访问页面权限矩阵', 'Page Permissions Matrix')}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {form.super_admin
-                                ? t('超级管理员自动拥有全部页面权限', 'Super administrators automatically have all pages')
-                                : t('按需勾选该员工可见并可调用的业务模块', 'Select allowed console modules')}
-                            </div>
+                            </span>
+                            {form.super_admin && (
+                              <Badge variant="muted" className="text-[10px]">
+                                {t('全部权限', 'All Pages')}
+                              </Badge>
+                            )}
                           </div>
                           {!form.super_admin && (
                             <div className="flex items-center gap-1.5">
@@ -1726,7 +1667,7 @@ export function StaffAccessPanel() {
 
                         <Separator />
 
-                        <label className="flex items-start gap-3 cursor-pointer">
+                        <label className="flex items-center gap-3 cursor-pointer">
                           <Checkbox
                             checked={form.create_invoices}
                             disabled={submitting}
@@ -1735,17 +1676,12 @@ export function StaffAccessPanel() {
                             }
                             data-testid="staff-toggle-create-invoices"
                           />
-                          <div className="space-y-0.5 leading-tight">
-                            <div className="text-sm font-medium text-foreground">
-                              {t('允许创建历史发票（create_invoices）', 'Create Invoices')}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {t('授权发票开具与账单推送能力', 'Allows creating and issuing legacy invoices')}
-                            </div>
-                          </div>
+                          <span className="text-sm font-medium text-foreground">
+                            {t('允许创建历史发票', 'Create Invoices')}
+                          </span>
                         </label>
 
-                        <label className="flex items-start gap-3 cursor-pointer">
+                        <label className="flex items-center gap-3 cursor-pointer">
                           <Checkbox
                             checked={form.manage_payment_limit}
                             disabled={submitting}
@@ -1754,17 +1690,9 @@ export function StaffAccessPanel() {
                             }
                             data-testid="staff-toggle-payment-limit"
                           />
-                          <div className="space-y-0.5 leading-tight">
-                            <div className="text-sm font-medium text-foreground">
-                              {t('大额收款限额管理 / 豁免（manage_payment_limit）', 'Manage Payment Limit / Exemption')}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {t(
-                                '允许为大额订单申请或调整 Oceanpayment 限额策略',
-                                'Allows managing Oceanpayment order thresholds and exemptions'
-                              )}
-                            </div>
-                          </div>
+                          <span className="text-sm font-medium text-foreground">
+                            {t('大额收款限额管理 / 豁免', 'Manage Payment Limit / Exemption')}
+                          </span>
                         </label>
                       </div>
                     </>

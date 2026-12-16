@@ -694,18 +694,10 @@ export default function FinanceReconciliationPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('收款对账与异常', 'Payment Reconciliation & Finance')}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              '集中处理网关异常捕获、定制单幂等退款审计，以及 Outbox 异步事件重试。',
-              'Monitor gateway capture anomalies, audit idempotent custom refunds, and replay outbox events.'
-            )}
-          </p>
-        </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {t('收款对账与异常', 'Payment Reconciliation & Finance')}
+        </h1>
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
@@ -1232,8 +1224,8 @@ export default function FinanceReconciliationPage() {
             <DialogTitle>{t('发起定制单退款', 'Issue Custom Order Refund')}</DialogTitle>
             <DialogDescription>
               {t(
-                '单次退款意图绑定稳定幂等键（遇到 503、409 或退款处理中，刷新后直填亦自动复用同一键）；提交前严格校验订单与流水归属。',
-                'Stable persisted idempotency key per refund intent (auto-recovered even after reload); validates tranche ownership before posting.'
+                '绑定幂等键，异常或退款处理中刷新后自动复用。',
+                'Idempotent refund intent; auto-reused on retry or reload.'
               )}
             </DialogDescription>
           </DialogHeader>
@@ -1427,8 +1419,8 @@ export default function FinanceReconciliationPage() {
             </DialogTitle>
             <DialogDescription>
               {t(
-                `注意：此操作会将挂起退款单 ${closeTarget?.refund_no || ''} 标记为失败（failed，审计码 MERCHANT_CONFIRMED_NOT_REFUNDED），用于释放未在支付渠道实际发生的挂起退款额度。若渠道实际已退款，请勿执行此操作！`,
-                `WARNING: This marks pending refund ${closeTarget?.refund_no || ''} as FAILED (MERCHANT_CONFIRMED_NOT_REFUNDED). Only confirm if you verified with the PSP that NO money was refunded.`
+                `将挂起退款 ${closeTarget?.refund_no || ''} 标记为失败（MERCHANT_CONFIRMED_NOT_REFUNDED）并释放挂起额度。仅在确认渠道未退款时执行。`,
+                `Marks pending refund ${closeTarget?.refund_no || ''} as FAILED (MERCHANT_CONFIRMED_NOT_REFUNDED). Only confirm if the PSP did NOT refund.`
               )}
             </DialogDescription>
           </DialogHeader>
