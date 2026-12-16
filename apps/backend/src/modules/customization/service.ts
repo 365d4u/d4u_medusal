@@ -41,4 +41,9 @@ export default class CustomizationService extends MedusaService({
   upsertProductSpec(input: ProductSpecInput) {
     return upsertProductSpec(database(process.env.DATABASE_URL!), input)
   }
+
+  // Preserve a quote entered by staff between the migration scan and the write.
+  migrateStandardProductSpec(input: ProductSpecInput) {
+    return upsertProductSpec(database(process.env.DATABASE_URL!), input, 'standard-only')
+  }
 }

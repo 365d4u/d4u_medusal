@@ -24,16 +24,17 @@ export async function getProductSpecByProductId(db: Connection, productId: strin
 }
 
 export async function upsertProductSpec(db: Connection, input: ProductSpecInput): Promise<CustomProductPricingSpec>
-export async function upsertProductSpec(db: Connection, input: ProductSpecInput, insertOnly: true): Promise<CustomProductPricingSpec | null>
-export async function upsertProductSpec(db: Connection, input: ProductSpecInput, insertOnly = false) {
+export async function upsertProductSpec(db: Connection, input: ProductSpecInput, guard: true | 'standard-only'): Promise<CustomProductPricingSpec | null>
+export async function upsertProductSpec(db: Connection, input: ProductSpecInput, guard?: true | 'standard-only') {
   const p = normalizeCustomProductPricingInput(input)
   const {rows} = await db.query<SpecRow>(`INSERT INTO d4u_custom_product_spec (id, ${columns})
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-    ON CONFLICT (product_id) WHERE deleted_at IS NULL DO ${insertOnly ? 'NOTHING' : `UPDATE SET
+    ON CONFLICT (product_id) WHERE deleted_at IS NULL DO ${guard === true ? 'NOTHING' : `UPDATE SET
       pricing_mode=excluded.pricing_mode, currency_code=excluded.currency_code,
       deposit_cents=excluded.deposit_cents, estimated_total_min_cents=excluded.estimated_total_min_cents,
       estimated_total_max_cents=excluded.estimated_total_max_cents, estimated_price_note=excluded.estimated_price_note,
-      self_serve_deposit_enabled=excluded.self_serve_deposit_enabled, updated_by=excluded.updated_by, updated_at=now()`}
+      self_serve_deposit_enabled=excluded.self_serve_deposit_enabled, updated_by=excluded.updated_by, updated_at=now()
+      ${guard === 'standard-only' ? "WHERE d4u_custom_product_spec.pricing_mode='standard'" : ''}`}
     RETURNING ${columns}, updated_at`, [newId('cps'), input.product_id, p.pricing_mode, p.currency_code, p.deposit_cents,
       p.estimated_total_min_cents, p.estimated_total_max_cents, p.estimated_price_note, p.self_serve_deposit_enabled, input.updated_by])
   return rows[0] ? dto(rows[0]) : null

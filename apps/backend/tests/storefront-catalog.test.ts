@@ -109,7 +109,7 @@ async function catalogFixture(t, size: number, real = false) {
     CREATE TABLE sales_channel(id text PRIMARY KEY,deleted_at timestamptz,is_disabled boolean DEFAULT false,created_at timestamptz DEFAULT now());
     INSERT INTO sales_channel VALUES('A',null),('B',null);
     CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
-    CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,is_internal boolean,deleted_at timestamptz,handle text,name text,rank int);
+    CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,is_internal boolean,deleted_at timestamptz,handle text,name text,rank int,metadata jsonb);
     CREATE TABLE product_category_product(product_id text,product_category_id text);
     CREATE TABLE product_tags(product_id text,product_tag_id text);
     CREATE TABLE product_tag(id text,value text,deleted_at timestamptz);
@@ -262,7 +262,7 @@ test('legacy price sorting keeps quote and invalid prices stable at the end in b
   const items = ['12.50',50,'invalid',0,null,7,'  ','Infinity',false].map((price,i)=>({
     id:'p'+(i+1),variants:[],metadata:{total_sales:i===0 ? 7 : 0,legacy:{id:i+1,price}},
   }))
-  const scope = {resolve:()=>({listProducts:async()=>items})}
+  const scope = {resolve:()=>({listProducts:async()=>items,listContentRecords:async()=>[]})}
   for (const [orderby,priced] of [['price',[4,6,1]],['price-desc',[1,6,4]]] as const) {
     const res:any = {json:payload=>{res.body=payload}}
     await legacyRoute({scope,query:{action:'products',orderby}} as any,res)
