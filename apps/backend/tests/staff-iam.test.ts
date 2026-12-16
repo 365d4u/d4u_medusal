@@ -12,6 +12,7 @@ import { asValue } from '@medusajs/framework/awilix'
 import { configManager } from '@medusajs/framework/config'
 import loadApi from '@medusajs/medusa/loaders/api'
 import { register } from '../instrumentation'
+import { POST as saveAccess } from '../src/api/admin/staff-access/route'
 import { runtimeIssues } from '../src/lib/runtime-preflight'
 import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { database, sha256 } from '../src/modules/payment-shared/security'
@@ -155,15 +156,103 @@ test('IAM return paths allow queries and fragments at the app root and stay insi
     assert.equal(safeReturn(path),'/app/order-center')
 })
 
+const staffTables = `CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,
+  created_at timestamptz DEFAULT now(),deleted_at timestamptz);
+  CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
+  CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL`
+
+if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 concurrent IAM creation, binding and user edits respect committed staff grants',async t => {
+  const url = new URL(process.env.STAFF_IAM_TEST_PG_URL!)
+  assert.equal(url.hostname,'127.0.0.1')
+  assert.equal(url.search,'')
+  assert.ok(!['','5432','8432'].includes(url.port))
+  const schema = 'staff_iam_'+randomUUID().replace(/-/g,'')
+  url.searchParams.set('options','-c search_path='+schema)
+  url.searchParams.set('application_name',schema)
+  const original = { ...process.env }
+  // Four writers, the gate and a lock observer need independent connections.
+  Object.assign(process.env,{ DATABASE_URL:url.href,STAFF_IAM_ENABLED:'true',IAM_ISSUER:'local',PG_RAW_POOL_MAX:'6' })
+  const db = database(url.href)
+  t.after(async () => {
+    process.env = original
+    try { await db.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE') } finally { await db.end() }
+  })
+  assert.match((await db.query('SHOW server_version')).rows[0].server_version,/^17\./)
+  await db.query('CREATE SCHEMA '+schema)
+  await db.query(staffTables)
+  const migration = new Migration(null!,null!)
+  await migration.up()
+  for (const sql of migration.getQueries()) await db.query(String(sql))
+  await db.query(`INSERT INTO "user"(id) VALUES ('sam'),('wilson'),('usr_ada');
+    INSERT INTO d4u_content_record(id,key,payload) VALUES
+      ('sam','staff:sam','{"enabled":true,"super_admin":true}'),
+      ('wilson','staff:wilson','{"enabled":true,"super_admin":true}');
+    INSERT INTO d4u_staff_iam_binding(id,issuer,subject,display_name) VALUES
+      ('luna','local','luna','Luna'),('other','local','other','Other')`)
+  const createUsers = t.mock.fn(async () => assert.fail('No account should be created'))
+  async function post(actor_id: string, body: object) {
+    const scope = { resolve:() => ({ createUsers }) }
+    const res = { statusCode:200,status(code: number) { this.statusCode=code; return this },
+      json(data: any) { return { status:this.statusCode,data } } }
+    return saveAccess({ scope,auth_context:{ actor_id },body },res)
+  }
+  const ada = { user_id:'usr_ada',enabled:true,pages:['orders','custom-orders','tracking'],
+    custom_order_role:'finance',create_invoices:true,manage_payment_limit:true }
+  const initial = await post('sam',ada)
+  assert.equal(initial.status,200)
+  const expected_grant_updated_at = initial.data.grant.updated_at
+  const edit = { user_id:ada.user_id,pages:[],expected_grant_updated_at }
+  const draft = { iam_binding_id:'luna',pages:[],create_new_user:true,expected_binding_user_id:null }
+
+  // Hold Sam at the grant upsert with both row locks held. Observe the actual
+  // lock waits so the other three transactions start before Sam commits.
+  async function waitForLocks(count: number) {
+    const deadline = Date.now()+5000
+    while (Date.now()<deadline) {
+      const { rows } = await db.query(`SELECT pid FROM pg_stat_activity
+        WHERE application_name=$1 AND wait_event_type='Lock'`,[schema])
+      if (rows.length === count) return
+      await new Promise(resolve => setTimeout(resolve,10))
+    }
+    assert.fail('Expected '+count+' blocked staff writers')
+  }
+  const gate = await db.connect()
+  const writes: ReturnType<typeof post>[] = []
+  try {
+    await gate.query('BEGIN')
+    await gate.query('LOCK TABLE d4u_content_record IN SHARE MODE')
+    writes.push(post('sam',{ ...ada,iam_binding_id:'luna',expected_binding_user_id:null,expected_grant_updated_at }))
+    await waitForLocks(1)
+    writes.push(post('wilson',draft),post('wilson',edit),post('wilson',{ ...edit,iam_binding_id:'other' }))
+    await waitForLocks(4)
+  } finally {
+    await gate.query('ROLLBACK')
+    gate.release()
+  }
+  const [sam,...conflicts] = await Promise.all(writes)
+  assert.equal(sam.status,200)
+  assert.notEqual(sam.data.grant.updated_at,expected_grant_updated_at)
+  for (const result of conflicts) {
+    assert.equal(result.status,409)
+    assert.equal(result.data.code,'STAFF_ACCESS_CONFLICT')
+  }
+  assert.equal(createUsers.mock.callCount(),0)
+  assert.deepEqual((await db.query('SELECT id,user_id FROM d4u_staff_iam_binding ORDER BY id')).rows,
+    [{ id:'luna',user_id:'usr_ada' },{ id:'other',user_id:null }])
+  const saved = (await db.query("SELECT payload FROM d4u_content_record WHERE key='staff:usr_ada'")).rows[0].payload
+  assert.deepEqual(saved.pages,ada.pages)
+  assert.deepEqual(saved,{ ...initial.data.grant,updated_at:sam.data.grant.updated_at })
+  const audits = (await db.query("SELECT payload FROM d4u_content_record WHERE key LIKE 'staff-audit:%'")).rows
+  assert.equal(audits.length,2)
+  assert.deepEqual(audits.find(row => row.payload.iam_binding_id === 'luna')?.payload.previous,initial.data.grant)
+})
+
 test('365D IAM with the real Medusa file router, isolated user module and PGlite',async t => {
   const original = { ...process.env }
   t.after(() => { process.env = original })
   const { pg, rt } = await fixture()
   t.after(() => pg.close())
-  await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,
-    created_at timestamptz DEFAULT now(),deleted_at timestamptz);
-    CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
-    CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL`)
+  await pg.exec(staffTables)
   await nativeReadFixture(pg)
   async function migrate(direction: 'up'|'down') {
     const migrations = [new Migration(null!,null!),new LifetimeMigration(null!,null!),new ConsoleMigration(null!,null!)]
@@ -500,6 +589,49 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     await pg.query('UPDATE "user" SET deleted_at=now() WHERE id=$1',['existing'])
     await request(me,401,rebound)
     assert((await pg.query("SELECT 1 FROM d4u_content_record WHERE key LIKE 'staff-audit:%'")).rows.length>=5)
+  })
+
+  await t.test('staff access validates optional preconditions and returns 409 through the Medusa router',async () => {
+    const iam = { ...allocation,iam_binding_id:'cas' }
+    await pg.query(`INSERT INTO d4u_staff_iam_binding(id,issuer,subject,display_name,avatar_url)
+      VALUES ('cas',$1,'cas','CAS',$2)`,[config.issuer,avatar])
+    const post = async (status: number, body: object) => (await request(admin,status,root,body,same)).data
+    for (const invalid of [
+      { ...iam,create_new_user:'true' }, { ...iam,create_new_user:true,user_id:'' },
+      { ...iam,expected_binding_user_id:0 }, { ...iam,expected_grant_updated_at:false },
+      { ...allocation,user_id:adminId,expected_grant_updated_at:[] },
+    ]) assert.equal((await post(400,invalid)).type,'invalid_data')
+    const count = created.size
+    const { user_id,grant } = await post(200,{ ...iam,user_id:null,create_new_user:true,expected_binding_user_id:null })
+    const edit = { ...allocation,user_id,pages:['tracking'] }
+    const updated = await post(200,{ ...edit,expected_grant_updated_at:grant.updated_at })
+    assert.notEqual(updated.grant.updated_at,grant.updated_at)
+    const avatarCount = updates.length
+    for (const stale of [
+      { ...iam,create_new_user:true },
+      { ...iam,expected_binding_user_id:null },
+      { ...iam,expected_binding_user_id:'other' },
+      { ...iam,expected_binding_user_id:user_id,expected_grant_updated_at:grant.updated_at },
+      { ...edit,pages:[],expected_grant_updated_at:grant.updated_at },
+      { ...edit,pages:[],expected_grant_updated_at:null },
+    ]) {
+      const error = await post(409,stale)
+      assert.equal(error.type,'conflict')
+      assert.equal(error.code,'STAFF_ACCESS_CONFLICT')
+      assert.ok(error.message)
+    }
+    assert.equal(created.size,count+1)
+    assert.equal(updates.length,avatarCount)
+    const listing = (await request(admin,200,root)).data
+    assert.deepEqual(listing.users.find(u => u.id === user_id).grant,updated.grant)
+    const matched = await post(200,{ ...iam,create_new_user:false,expected_binding_user_id:user_id,
+      expected_grant_updated_at:updated.grant.updated_at })
+    assert.equal(matched.user_id,user_id)
+    // Legacy IAM and user edits remain unconditional when all preconditions are absent.
+    assert.deepEqual((await post(200,edit)).grant.pages,edit.pages)
+    assert.deepEqual((await post(200,iam)).grant.pages,iam.pages)
+    await pg.query(`INSERT INTO "user"(id) VALUES ('no-grant')`)
+    await post(200,{ ...edit,user_id:'no-grant',expected_grant_updated_at:null })
   })
 
   await t.test('manual assignment syncs the verified avatar after commit and skips rolled-back assignments',async t => {
