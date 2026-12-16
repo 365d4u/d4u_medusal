@@ -473,6 +473,8 @@ describe('Item 140: Structural, accessibility & security guarantees', () => {
       'aria-expanded={optionsOpen}',
       'aria-haspopup="dialog"',
       "priceState.kind !== 'custom_quote'",
+      'openFloatingContactWidget',
+      'data-floating-contact-external-trigger="true"',
     ]
     for (const token of requiredBarTokens) {
       assert.ok(

@@ -268,6 +268,10 @@ describe('Item 218: PDP above-the-fold copy cleanup & Q&A anchor formatting', ()
     )
     assert.ok(detailSrc.includes('Need Custom Sizing? Ask a Question'))
     assert.ok(detailSrc.includes('href="#questions-discussion"'))
+    // Item 255: custom quote CTA reuses global FloatingContactWidget via floating-contact-bus
+    assert.ok(detailSrc.includes('openFloatingContactWidget'))
+    assert.ok(detailSrc.includes('data-testid="pdp-custom-quote-cta"'))
+    assert.ok(detailSrc.includes('data-floating-contact-external-trigger="true"'))
   })
 })
 

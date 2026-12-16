@@ -23,6 +23,12 @@ import {
   DAILY_SHIPMENTS_API_PATH,
   DAILY_SHIPMENTS_UPSTREAM_PATH,
 } from '../src/lib/daily-shipments.ts'
+import {
+  FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR,
+  FLOATING_CONTACT_OPEN_EVENT,
+  isFloatingContactExternalTriggerTarget,
+  openFloatingContactWidget,
+} from '../src/lib/floating-contact-bus.ts'
 import { SITE_BRAND_ASSETS } from '../src/lib/site-assets.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -207,6 +213,7 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
   it('enforces zero backdrop-blur and zero legacy sms:+16173097363 across all apps/web/src files', () => {
     const guardedWidgetFiles = [
       'src/content/pages/contact-config.ts',
+      'src/lib/floating-contact-bus.ts',
       'src/components/storefront/FloatingContactWidget.tsx',
     ]
     for (const rel of guardedWidgetFiles) {
@@ -283,6 +290,92 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.match(widgetSrc, /h-\[38px\] w-\[38px\]/)
     assert.match(widgetSrc, /shadow-\[0_6px_20px_rgba\(0,0,0,0\.16\)\]/)
   })
+
+  it('Item 255: floating-contact-bus dispatches open event, guards external triggers, and wires PDP quote CTAs + More contact options', () => {
+    // 1. Safe SSR guard when window is undefined
+    assert.equal(openFloatingContactWidget({ source: 'ssr_check' }), false)
+
+    // 2. Dispatches CustomEvent on window when present
+    const dispatched: Array<{ type: string; detail: unknown }> = []
+    const prevWindow = (globalThis as { window?: unknown }).window
+    try {
+      ;(globalThis as { window?: unknown }).window = {
+        dispatchEvent(evt: CustomEvent) {
+          dispatched.push({ type: evt.type, detail: evt.detail })
+          return true
+        },
+      }
+      assert.equal(
+        openFloatingContactWidget({ source: 'pdp_custom_quote_cta' }),
+        true
+      )
+      assert.deepEqual(dispatched, [
+        {
+          type: FLOATING_CONTACT_OPEN_EVENT,
+          detail: { source: 'pdp_custom_quote_cta' },
+        },
+      ])
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWindow
+      }
+    }
+
+    // 3. External trigger outside-click exemption handles elements, nested text nodes, and non-triggers
+    assert.equal(isFloatingContactExternalTriggerTarget(null), false)
+    const matchingEl = {
+      closest: (sel: string) =>
+        sel === `[${FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR}="true"]`
+          ? { tagName: 'BUTTON' }
+          : null,
+    }
+    const nonMatchingEl = {
+      closest: () => null,
+    }
+    assert.equal(
+      isFloatingContactExternalTriggerTarget(matchingEl as unknown as EventTarget),
+      true
+    )
+    assert.equal(
+      isFloatingContactExternalTriggerTarget(
+        { parentElement: matchingEl } as unknown as EventTarget
+      ),
+      true
+    )
+    assert.equal(
+      isFloatingContactExternalTriggerTarget(nonMatchingEl as unknown as EventTarget),
+      false
+    )
+
+    // 4. Source guards for FloatingContactWidget, ProductDetailClient, and ProductStickyActionBar
+    const widgetSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/storefront/FloatingContactWidget.tsx'),
+      'utf8'
+    )
+    assert.ok(widgetSrc.includes('FLOATING_CONTACT_OPEN_EVENT'))
+    assert.ok(widgetSrc.includes('isFloatingContactExternalTriggerTarget'))
+    assert.ok(widgetSrc.includes('data-testid="floating-contact-more-options"'))
+    assert.ok(widgetSrc.includes('mx-5 border-t border-[#EFECE6]'))
+    assert.ok(widgetSrc.includes('More contact options'))
+
+    const detailSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/pdp/ProductDetailClient.tsx'),
+      'utf8'
+    )
+    assert.ok(detailSrc.includes('openFloatingContactWidget'))
+    assert.ok(detailSrc.includes('data-testid="pdp-custom-quote-cta"'))
+    assert.ok(detailSrc.includes('data-floating-contact-external-trigger="true"'))
+
+    const stickySrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/pdp/ProductStickyActionBar.tsx'),
+      'utf8'
+    )
+    assert.ok(stickySrc.includes('openFloatingContactWidget'))
+    assert.ok(stickySrc.includes('data-floating-contact-external-trigger="true"'))
+    assert.equal(stickySrc.includes('href="/contact"'), false)
+  })
 })
 
 describe('Item 244: Production Next.js & Playwright Chromium floating contact regression', () => {
@@ -352,6 +445,45 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     },
   }
 
+  const customQuoteProductDetail = {
+    product: {
+      id: 'prod_item255_custom',
+      handle: 'custom-diamond-pendant',
+      title: 'Bespoke Diamond Lion Medallion',
+      subtitle: 'Custom 14K Gold & VVS Moissanite',
+      description: [
+        'Individually sculpted custom medallion handcrafted in solid 14K gold with hand-set VVS stones tailored to your reference artwork and proportions.',
+        'Every commission begins with a 2D studio sketch, followed by interactive 3D CAD rendering approval before casting and stone setting.',
+        'Weekly bench photo and video updates keep you connected with your jeweler through polishing, diamond-tester verification, and insured worldwide delivery.',
+      ].join('\n\n'),
+      from_price: null,
+      requires_quote: true,
+      custom_pricing: {
+        pricing_mode: 'custom_quote',
+        estimated_price_min_cents: 95000,
+        estimated_price_max_cents: 150000,
+        deposit_amount_cents: 10000,
+        estimated_price_note:
+          'Final quote depends on metal karat, dimensions, and stone coverage.',
+        self_serve_deposit_enabled: false,
+      },
+      sales_channel_id: 'sc_item244',
+      region_id: 'reg_item244_usd',
+      currency_code: 'usd',
+      is_ready_to_ship: false,
+      thumbnail: `${validImgBase}/custom-pdp-1.jpg`,
+      images: [`${validImgBase}/custom-pdp-1.jpg`, `${validImgBase}/custom-pdp-2.jpg`],
+      categories: [{ id: 'cat_hc', handle: 'high-custom', name: 'Custom' }],
+      tags: [],
+      options: [],
+      variants: [],
+    },
+    region: {
+      id: 'reg_item244_usd',
+      currency_code: 'usd',
+    },
+  }
+
   const medusa = createServer((req, res) => {
     const url = req.url ?? '/'
     const pathname = url.split('?', 1)[0] ?? '/'
@@ -375,6 +507,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       res
         .writeHead(200, { 'Content-Type': 'application/json' })
         .end(JSON.stringify(canonicalProductDetail))
+      return
+    }
+    if (pathname === '/store/catalog/products/custom-diamond-pendant') {
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify(customQuoteProductDetail))
       return
     }
     if (pathname === '/store/catalog/products' || pathname.startsWith('/store/products')) {
@@ -969,10 +1107,11 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(await page.getByTestId('floating-contact-close').count(), 0)
     assert.equal(await page.getByTestId('floating-contact-tcpa-notice').count(), 0)
 
-    // Verify all 3 channels + minimal centered Opt-in link
+    // Verify all 3 channels + More contact options + minimal centered Opt-in link
     const smsLink = page.getByTestId('floating-contact-channel-sms')
     const waLink = page.getByTestId('floating-contact-channel-whatsapp')
     const callLink = page.getByTestId('floating-contact-channel-phone')
+    const moreOptionsLink = page.getByTestId('floating-contact-more-options')
     const consentLink = page.getByTestId('floating-contact-sms-consent')
 
     assert.equal(await smsLink.getAttribute('href'), 'sms:+12139299329')
@@ -988,6 +1127,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.match((await callLink.textContent()) ?? '', /Call us/)
     assert.match((await callLink.textContent()) ?? '', /\+1 \(617\) 309-7891/)
 
+    assert.equal(await moreOptionsLink.getAttribute('href'), '/contact')
+    assert.match((await moreOptionsLink.textContent()) ?? '', /More contact options/)
+
     assert.equal(await consentLink.getAttribute('href'), '/sms-consent')
     assert.equal((await consentLink.textContent())?.trim(), 'SMS Opt-in & Consent')
 
@@ -995,17 +1137,22 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const computedVisuals = await page.evaluate(() => {
       const p = document.querySelector('[data-testid="floating-contact-panel"]')
       const b = document.querySelector('[data-testid="floating-contact-trigger"]')
+      const m = document.querySelector('[data-testid="floating-contact-more-options"]')
       return {
         panelBackdrop: p ? getComputedStyle(p).backdropFilter : 'missing',
         triggerBackdrop: b ? getComputedStyle(b).backdropFilter : 'missing',
+        moreBackdrop: m ? getComputedStyle(m).backdropFilter : 'missing',
         panelBg: p ? getComputedStyle(p).backgroundColor : 'missing',
         triggerBg: b ? getComputedStyle(b).backgroundColor : 'missing',
+        moreBg: m ? getComputedStyle(m).backgroundColor : 'missing',
       }
     })
     assert.equal(computedVisuals.panelBackdrop, 'none')
     assert.equal(computedVisuals.triggerBackdrop, 'none')
+    assert.equal(computedVisuals.moreBackdrop, 'none')
     assert.equal(computedVisuals.panelBg, 'rgb(255, 255, 255)')
     assert.equal(computedVisuals.triggerBg, 'rgb(255, 255, 255)')
+    assert.equal(computedVisuals.moreBg, 'rgb(255, 255, 255)')
 
     // Zero coordinate overlap between expanded contact card & bottom-left DailyShipmentsToast
     const panelBox = await panel.boundingBox()
@@ -1255,6 +1402,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const panel = page.getByTestId('floating-contact-panel')
     const smsLink = page.getByTestId('floating-contact-channel-sms')
     const callLink = page.getByTestId('floating-contact-channel-phone')
+    const moreOptionsLink = page.getByTestId('floating-contact-more-options')
     const consentLink = page.getByTestId('floating-contact-sms-consent')
     const scrollBody = page.getByTestId('floating-contact-body')
     await panel.waitFor()
@@ -1330,17 +1478,39 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.ok(scrollMetrics.scrollTop > 0)
 
     const callBox = await callLink.boundingBox()
+    const moreOptionsBox = await moreOptionsLink.boundingBox()
     const consentBox = await consentLink.boundingBox()
     const pinnedTriggerBox = await trigger.boundingBox()
-    assert.ok(callBox && consentBox && pinnedTriggerBox)
+    assert.ok(callBox && moreOptionsBox && consentBox && pinnedTriggerBox)
     assert.ok(
       callBox.y >= 0 && callBox.y + callBox.height <= 360,
       `Scrolled Call us channel ${JSON.stringify(callBox)} must fit inside 640x360 viewport`
     )
     assert.ok(
+      moreOptionsBox.y >= 0 && moreOptionsBox.y + moreOptionsBox.height <= 360,
+      `Scrolled More contact options row ${JSON.stringify(moreOptionsBox)} must fit inside 640x360 viewport`
+    )
+    assert.ok(
       consentBox.y >= 0 && consentBox.y + consentBox.height <= 360,
       `Scrolled Opt-in link ${JSON.stringify(consentBox)} must fit inside 640x360 viewport`
     )
+    const scrolledHitCheck = await page.evaluate(() => {
+      const moreEl = document.querySelector('[data-testid="floating-contact-more-options"]')
+      const consentEl = document.querySelector('[data-testid="floating-contact-sms-consent"]')
+      if (!moreEl || !consentEl) return null
+      const mr = moreEl.getBoundingClientRect()
+      const cr = consentEl.getBoundingClientRect()
+      const moreHit = document.elementFromPoint(mr.left + mr.width / 2, mr.top + mr.height / 2)
+      const consentHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2)
+      return {
+        moreHittable: Boolean(moreHit && moreEl.contains(moreHit)),
+        consentHittable: Boolean(consentHit && consentEl.contains(consentHit)),
+      }
+    })
+    assert.deepEqual(scrolledHitCheck, {
+      moreHittable: true,
+      consentHittable: true,
+    })
     assert.ok(
       pinnedTriggerBox.y >= 0 && pinnedTriggerBox.y + pinnedTriggerBox.height <= 360,
       'Bottom trigger close control must remain visible after scrolling panel body'
@@ -1707,6 +1877,250 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       assert.equal(
         await page.evaluate(() => performance.timeOrigin),
         cartContactOriginTime
+      )
+    }
+  })
+
+  it('Item 255: custom PDP Request a Custom Quote (desktop) & sticky Request Quote (mobile) reuse FloatingContactWidget and route More contact options to /contact', async (t) => {
+    // 1. Desktop 1440x900 custom PDP
+    const desktopPage = await openPage(
+      t,
+      { width: 1440, height: 900 },
+      {
+        mobile: false,
+        deviceScaleFactor: process.env.ITEM255_DESKTOP_SCREENSHOT_PATH ? 2 : undefined,
+      }
+    )
+    await desktopPage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
+
+    const desktopQuoteBtn = desktopPage.getByTestId('pdp-custom-quote-cta')
+    const desktopWidget = desktopPage.getByTestId('floating-contact-widget')
+    const desktopTrigger = desktopPage.getByTestId('floating-contact-trigger')
+    await desktopQuoteBtn.waitFor()
+    await desktopTrigger.waitFor()
+    await assertOfficialTriggerBrandLogo(
+      desktopPage,
+      'desktop /product/custom-diamond-pendant collapsed'
+    )
+
+    assert.equal(await desktopWidget.getAttribute('data-open'), 'false')
+    assert.equal(await desktopPage.getByTestId('floating-contact-panel').count(), 0)
+
+    // Click primary Request a Custom Quote -> stays on PDP, opens FloatingContactWidget panel
+    const desktopOriginTime = await desktopPage.evaluate(() => performance.timeOrigin)
+    await desktopQuoteBtn.click()
+    const desktopPanel = desktopPage.getByTestId('floating-contact-panel')
+    await desktopPanel.waitFor()
+    assert.equal(
+      new URL(desktopPage.url()).pathname,
+      '/product/custom-diamond-pendant',
+      'Clicking Request a Custom Quote must not navigate away from custom PDP'
+    )
+    assert.equal(await desktopWidget.getAttribute('data-open'), 'true')
+    await desktopPage.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-channel-sms'
+    )
+
+    // Verify all 3 channels + More contact options + SMS Opt-in & Consent inside the single shared panel
+    assert.equal(await desktopPage.getByTestId('floating-contact-channel-sms').count(), 1)
+    assert.equal(await desktopPage.getByTestId('floating-contact-channel-whatsapp').count(), 1)
+    assert.equal(await desktopPage.getByTestId('floating-contact-channel-phone').count(), 1)
+    const desktopMoreLink = desktopPage.getByTestId('floating-contact-more-options')
+    assert.equal(await desktopMoreLink.getAttribute('href'), '/contact')
+    assert.match((await desktopMoreLink.textContent()) ?? '', /More contact options/)
+    assert.equal(
+      await desktopPage.getByTestId('floating-contact-sms-consent').getAttribute('href'),
+      '/sms-consent'
+    )
+    await assertZeroOverflow(desktopPage, 'desktop custom PDP quote panel expanded')
+
+    if (process.env.ITEM255_DESKTOP_SCREENSHOT_PATH) {
+      await desktopPage.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="floating-contact-trigger-chevron"]')
+        return Boolean(el && getComputedStyle(el).rotate === '180deg')
+      })
+      await mkdir(path.dirname(process.env.ITEM255_DESKTOP_SCREENSHOT_PATH), {
+        recursive: true,
+      })
+      await desktopPage.screenshot({
+        path: process.env.ITEM255_DESKTOP_SCREENSHOT_PATH,
+        fullPage: false,
+      })
+    }
+
+    // Re-clicking Request a Custom Quote while panel is open keeps panel open (no outside-click dismissal) and focuses SMS channel
+    await desktopQuoteBtn.click()
+    await desktopPage.waitForTimeout(120)
+    assert.equal(await desktopWidget.getAttribute('data-open'), 'true')
+    assert.equal(await desktopPanel.count(), 1)
+    await desktopPage.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-channel-sms'
+    )
+
+    // Scroll down to activate desktop sticky bar, close with Escape, then open via sticky Request a Custom Quote
+    await desktopPage.keyboard.press('Escape')
+    await desktopPage.waitForFunction(
+      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
+    await desktopPage.evaluate(() => {
+      const footer = document.querySelector('footer')
+      if (footer) {
+        const spacer = document.createElement('div')
+        spacer.style.height = '1400px'
+        footer.parentElement?.insertBefore(spacer, footer)
+      }
+      window.scrollTo(0, 950)
+      window.dispatchEvent(new Event('scroll'))
+    })
+    const desktopStickyBar = desktopPage.locator(
+      '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
+    )
+    await desktopStickyBar.waitFor()
+    await desktopPage.waitForTimeout(350)
+    const desktopStickyCta = desktopStickyBar.locator('[data-pdp-sticky-cta="true"]')
+    await desktopStickyCta.click()
+    await desktopPanel.waitFor()
+    const desktopStickyBox = await desktopStickyBar.boundingBox()
+    const desktopPanelBox = await desktopPanel.boundingBox()
+    const desktopTriggerBox = await desktopTrigger.boundingBox()
+    assert.ok(desktopStickyBox && desktopPanelBox && desktopTriggerBox)
+    assert.equal(boxesIntersect(desktopPanelBox, desktopStickyBox), false)
+    assert.equal(boxesIntersect(desktopTriggerBox, desktopStickyBox), false)
+
+    // Clicking "More contact options" closes panel and SPA-navigates to /contact
+    await Promise.all([
+      desktopPage.waitForURL((url) => url.pathname === '/contact'),
+      desktopMoreLink.click(),
+    ])
+    await desktopPage.waitForFunction(
+      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
+    assert.equal(
+      await desktopPage.evaluate(() => performance.timeOrigin),
+      desktopOriginTime,
+      'More contact options should navigate client-side to /contact'
+    )
+
+    // 2. Mobile 390x844 & 360x800 custom PDP (both main CTA & sticky Request Quote)
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 360, height: 800 },
+    ]) {
+      const mobilePage = await openPage(t, vp, {
+        mobile: true,
+        deviceScaleFactor:
+          process.env.ITEM255_MOBILE_SCREENSHOT_PATH && vp.width === 390 ? 2 : undefined,
+      })
+      await mobilePage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
+
+      const mobileQuoteBtn = mobilePage.getByTestId('pdp-custom-quote-cta')
+      const mobileTrigger = mobilePage.getByTestId('floating-contact-trigger')
+      const mobilePanel = mobilePage.getByTestId('floating-contact-panel')
+      await mobileQuoteBtn.waitFor()
+      await mobileTrigger.waitFor()
+      await assertMobileS2Trigger(
+        mobilePage,
+        `mobile ${vp.width}x${vp.height} custom PDP collapsed`,
+        { open: false }
+      )
+
+      // Click main Request a Custom Quote button on mobile
+      await mobileQuoteBtn.click()
+      await mobilePanel.waitFor()
+      assert.equal(new URL(mobilePage.url()).pathname, '/product/custom-diamond-pendant')
+      await assertMobileS2Trigger(
+        mobilePage,
+        `mobile ${vp.width}x${vp.height} custom PDP main CTA expanded`,
+        { open: true }
+      )
+      await assertZeroOverflow(mobilePage, `mobile ${vp.width}x${vp.height} main CTA expanded`)
+
+      // Dismiss panel, scroll to reveal mobile sticky bar, and click sticky Request Quote
+      await mobileTrigger.click()
+      await mobilePage.waitForFunction(
+        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+      )
+      await mobilePage.evaluate(() => {
+        const footer = document.querySelector('footer')
+        if (footer) {
+          const spacer = document.createElement('div')
+          spacer.style.height = '1400px'
+          footer.parentElement?.insertBefore(spacer, footer)
+        }
+        window.scrollTo(0, 950)
+        window.dispatchEvent(new Event('scroll'))
+      })
+      const mobileStickyBar = mobilePage.locator(
+        '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
+      )
+      await mobileStickyBar.waitFor()
+      await mobilePage.waitForTimeout(350)
+
+      const mobileStickyCta = mobileStickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
+      assert.equal((await mobileStickyCta.textContent())?.trim(), 'Request Quote')
+      await mobileStickyCta.click()
+      await mobilePanel.waitFor()
+      assert.equal(new URL(mobilePage.url()).pathname, '/product/custom-diamond-pendant')
+      await assertMobileS2Trigger(
+        mobilePage,
+        `mobile ${vp.width}x${vp.height} custom PDP sticky CTA expanded`,
+        { open: true }
+      )
+
+      const stickyBox = await mobileStickyBar.boundingBox()
+      const triggerBox = await mobileTrigger.boundingBox()
+      const panelBox = await mobilePanel.boundingBox()
+      assert.ok(stickyBox && triggerBox && panelBox)
+      assert.equal(
+        boxesIntersect(panelBox, stickyBox),
+        false,
+        `Mobile ${vp.width}x${vp.height} expanded panel ${JSON.stringify(panelBox)} overlapped sticky bar ${JSON.stringify(stickyBox)}`
+      )
+      assert.equal(
+        boxesIntersect(triggerBox, stickyBox),
+        false,
+        `Mobile ${vp.width}x${vp.height} trigger ${JSON.stringify(triggerBox)} overlapped sticky bar ${JSON.stringify(stickyBox)}`
+      )
+      assert.ok(
+        panelBox.y >= 0 && panelBox.y + panelBox.height <= triggerBox.y,
+        `Mobile ${vp.width}x${vp.height} panel must sit inside viewport strictly above trigger`
+      )
+      assert.ok(
+        triggerBox.y + triggerBox.height <= stickyBox.y,
+        `Mobile ${vp.width}x${vp.height} trigger must sit strictly above sticky bar`
+      )
+      await assertZeroOverflow(
+        mobilePage,
+        `mobile ${vp.width}x${vp.height} custom PDP sticky CTA expanded`
+      )
+
+      if (process.env.ITEM255_MOBILE_SCREENSHOT_PATH && vp.width === 390) {
+        await mkdir(path.dirname(process.env.ITEM255_MOBILE_SCREENSHOT_PATH), {
+          recursive: true,
+        })
+        await mobilePage.screenshot({
+          path: process.env.ITEM255_MOBILE_SCREENSHOT_PATH,
+          fullPage: false,
+        })
+      }
+
+      // Clicking sticky Request Quote again while open keeps panel open (no accidental outside-click dismiss)
+      await mobileStickyCta.click()
+      await mobilePage.waitForTimeout(120)
+      assert.equal(await mobilePanel.count(), 1)
+
+      // Clicking More contact options closes panel and navigates to /contact
+      const mobileMoreLink = mobilePage.getByTestId('floating-contact-more-options')
+      await Promise.all([
+        mobilePage.waitForURL((url) => url.pathname === '/contact'),
+        mobileMoreLink.click(),
+      ])
+      await mobilePage.waitForFunction(
+        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
       )
     }
   })

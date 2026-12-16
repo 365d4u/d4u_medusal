@@ -1445,10 +1445,23 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       (await p.locator('[data-testid="pdp-custom-price-note"]').first().textContent())?.trim(),
       PRICING_RANGE_DEPOSIT.estimated_price_note
     )
-    // Stage 1 CTA invariant: Request a Custom Quote link to /contact, ZERO Add to Bag
-    const quoteCta = p.locator('main a[href="/contact"]').filter({ hasText: 'Request a Custom Quote' }).first()
+    // Stage 1 CTA invariant: Request a Custom Quote opens FloatingContactWidget (Item 255), ZERO Add to Bag
+    const quoteCta = p
+      .locator('main button[data-testid="pdp-custom-quote-cta"]')
+      .filter({ hasText: 'Request a Custom Quote' })
+      .first()
     await quoteCta.waitFor({ state: 'visible' })
     assert.equal(await p.locator('main button', { hasText: /Add to Bag/i }).count(), 0)
+    await quoteCta.click()
+    await p.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    assert.equal(
+      await p.getByTestId('floating-contact-more-options').getAttribute('href'),
+      '/contact'
+    )
+    await p.keyboard.press('Escape')
+    await p.waitForFunction(
+      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
 
     // Verify JSON-LD has NO offers / deposit amount
     const rangeJsonLdRaw = await p.locator('script[type="application/ld+json"]').first().textContent()
@@ -1503,7 +1516,15 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       (await stickyBar.locator('[data-pdp-sticky-deposit-mobile="true"]').textContent())?.trim(),
       '$100 deposit to start'
     )
+    const mobileStickyQuoteCta = stickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
+    assert.equal((await mobileStickyQuoteCta.textContent())?.trim(), 'Request Quote')
+    await mobileStickyQuoteCta.click()
+    await p.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
     await assertLayoutHygiene(p, 'PDP range+deposit 390x844')
+    await p.keyboard.press('Escape')
+    await p.waitForFunction(
+      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+    )
 
     // 2. Single + Deposit + XSS plain-text note check
     await p.setViewportSize({ width: 1440, height: 900 })

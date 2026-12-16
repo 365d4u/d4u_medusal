@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
 import {
   ArrowUp,
   ChevronUp,
@@ -15,6 +14,7 @@ import {
 } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import type { ProductOptionGroup } from '@/lib/catalog-api'
+import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -152,6 +152,12 @@ export function ProductStickyActionBar({
   const handleAddClick = () => {
     setOptionsOpen(false)
     onAddToBag()
+  }
+
+  const handleCustomQuoteClick = () => {
+    setOptionsOpen(false)
+    onCustomQuoteClick?.()
+    openFloatingContactWidget({ source: 'pdp_sticky_custom_quote_cta' })
   }
 
   const handleJumpToPhotos = () => {
@@ -548,15 +554,17 @@ export function ProductStickyActionBar({
 
           {/* Primary Obsidian Pill CTA */}
           {action.kind === 'custom_quote' ? (
-            <Link
-              href="/contact"
-              onClick={onCustomQuoteClick}
+            <button
+              type="button"
+              onClick={handleCustomQuoteClick}
               tabIndex={tabIndex}
+              aria-haspopup="dialog"
               data-pdp-sticky-cta="true"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
+              data-floating-contact-external-trigger="true"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] transition-colors cursor-pointer"
             >
               <span>{action.desktopLabel}</span>
-            </Link>
+            </button>
           ) : action.kind === 'unavailable' ? (
             <button
               type="button"
@@ -716,15 +724,17 @@ export function ProductStickyActionBar({
 
         <div className="shrink-0">
           {action.kind === 'custom_quote' ? (
-            <Link
-              href="/contact"
-              onClick={onCustomQuoteClick}
+            <button
+              type="button"
+              onClick={handleCustomQuoteClick}
               tabIndex={tabIndex}
+              aria-haspopup="dialog"
               data-pdp-sticky-cta-mobile="true"
-              className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
+              data-floating-contact-external-trigger="true"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] transition-colors cursor-pointer"
             >
               {action.mobileLabel}
-            </Link>
+            </button>
           ) : action.kind === 'unavailable' ? (
             <button
               type="button"

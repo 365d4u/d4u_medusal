@@ -40,6 +40,7 @@ import {
   subscribeWishlistProductState,
   writeConfirmedWishlistState,
 } from '@/lib/account-api'
+import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
   PDP_INTERACTION_TAB_EVENT,
   setPendingPdpInteractionIntent,
@@ -1720,20 +1721,24 @@ export function ProductDetailClient({
         {product.isCustomQuote ? (
           <div className="flex flex-col gap-4">
             <div ref={primaryCtaRef} className="flex items-center gap-2.5">
-              <Link
-                href="/contact"
-                onClick={() =>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                data-testid="pdp-custom-quote-cta"
+                data-floating-contact-external-trigger="true"
+                onClick={() => {
                   trackLead?.({
                     leadType: 'custom_inquiry',
                     channel: 'custom_quote_cta',
                     productId: product.id,
                     pageType: 'pdp_custom',
                   })
-                }
-                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                  openFloatingContactWidget({ source: 'pdp_custom_quote_cta' })
+                }}
+                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
               >
                 <span className="truncate">Request a Custom Quote</span>
-              </Link>
+              </button>
               {wishlistButton}
             </div>
 

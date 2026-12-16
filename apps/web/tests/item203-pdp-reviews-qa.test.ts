@@ -1322,9 +1322,23 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         (await p.locator('main [data-testid="pdp-price"]').textContent())?.trim(),
         'Custom Quote'
       )
+      const customQuoteBtn = p.locator(
+        '#pdp-buy-box button[data-testid="pdp-custom-quote-cta"]'
+      )
+      assert.equal((await customQuoteBtn.textContent())?.trim(), 'Request a Custom Quote')
       assert.equal(
-        await p.locator('#pdp-buy-box a:has-text("Request a Custom Quote")').getAttribute('href'),
+        await customQuoteBtn.getAttribute('data-floating-contact-external-trigger'),
+        'true'
+      )
+      await customQuoteBtn.click()
+      await p.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+      assert.equal(
+        await p.getByTestId('floating-contact-more-options').getAttribute('href'),
         '/contact'
+      )
+      await p.keyboard.press('Escape')
+      await p.waitForFunction(
+        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
       )
 
       const buyBoxText = (await p.locator('#pdp-buy-box').textContent()) ?? ''

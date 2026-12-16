@@ -6,6 +6,11 @@ import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
+import {
+  FLOATING_CONTACT_OPEN_EVENT,
+  isFloatingContactExternalTriggerTarget,
+  openFloatingContactWidget,
+} from '@/lib/floating-contact-bus'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   FLOATING_CONTACT_CHANNELS,
@@ -16,6 +21,8 @@ import {
   type ContactChannelDefinition,
   type FloatingContactLayoutMode,
 } from '@/content/pages/contact-config'
+
+export { openFloatingContactWidget }
 
 function BrandBadgeGlyph() {
   return (
@@ -190,6 +197,7 @@ export function FloatingContactWidget() {
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [focusSeq, setFocusSeq] = useState(0)
 
   // Keep client-mount flag and fallback browser pathname synced after commit
   // (never read stale window.location.pathname synchronously during render).
@@ -234,10 +242,23 @@ export function FloatingContactWidget() {
     }
   }, [])
 
-  // Collapse cleanly on route changes (e.g., after clicking SMS Opt-in & Consent)
+  // Collapse cleanly on route changes (e.g., after clicking More contact options or SMS Opt-in & Consent)
   useEffect(() => {
     setOpen(false)
   }, [pathname])
+
+  // Allow external triggers (e.g. PDP Request a Custom Quote CTA) to open or re-focus the single shared panel
+  useEffect(() => {
+    if (layoutMode === 'hidden') return
+    const handleExternalOpen = () => {
+      setOpen(true)
+      setFocusSeq((seq) => seq + 1)
+    }
+    window.addEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
+    return () => {
+      window.removeEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
+    }
+  }, [layoutMode])
 
   // Move focus to the first channel row inside the panel when opened for keyboard accessibility
   useEffect(() => {
@@ -249,7 +270,7 @@ export function FloatingContactWidget() {
       firstChannel?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frameId)
-  }, [open])
+  }, [open, focusSeq])
 
   // Escape key & outside-click dismissal with focus restoration
   useEffect(() => {
@@ -265,6 +286,7 @@ export function FloatingContactWidget() {
       const target = event.target as HTMLElement | null
       if (!target) return
       if (rootRef.current?.contains(target)) return
+      if (isFloatingContactExternalTriggerTarget(target)) return
       const clickedInteractive = Boolean(
         target.closest(
           'a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'
@@ -365,8 +387,26 @@ export function FloatingContactWidget() {
               ))}
             </div>
 
+            {/* Subtle Secondary Navigation Row to /contact */}
+            <div aria-hidden="true" className="mx-5 border-t border-[#EFECE6]" />
+            <Link
+              href="/contact"
+              prefetch={false}
+              onClick={() => setOpen(false)}
+              data-testid="floating-contact-more-options"
+              className="group flex items-center justify-between gap-3 bg-white px-5 py-2.5 text-left text-[13.5px] font-medium leading-[1.35] text-[#555555] no-underline transition-colors hover:bg-[#F7F6F3] hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+            >
+              <span>More contact options</span>
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-[14px] leading-none text-[#555555] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#111111]"
+              >
+                →
+              </span>
+            </Link>
+
             {/* Minimal Centered SMS Opt-in Link */}
-            <div className="bg-white px-5 pt-2 pb-4 text-center">
+            <div className="bg-white px-5 pt-1.5 pb-3.5 text-center">
               <Link
                 href={optInUrl}
                 prefetch={false}
